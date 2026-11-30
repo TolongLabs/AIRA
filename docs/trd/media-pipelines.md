@@ -712,9 +712,10 @@ The watching switch governs intake independently.
 
 ### Opt-In And Hand-Off
 
-An active, unmuted group or DM may opt into `features.autofetch`. It defaults off. In groups, the existing
-mention-gate drop path offers a link to the core. In DMs, the gateway offers an authorized, accepted inbound message once
-and continues its normal reply path. The same gateway delivery path sends the attachments in a separate batch
+An active, unmuted group or DM may opt into `features.autofetch`. It defaults off. In groups, the gateway offers
+each inbound message once, independently of whether the mention gate admits a normal reply. In DMs, the gateway
+offers an authorized, accepted inbound message once and continues its normal reply path. The same gateway delivery
+path sends the attachments in a separate batch
 for that message. The normal reply does not send the fetched files again. Fetching never invokes the model.
 
 ### Delivery Steps
@@ -742,8 +743,8 @@ for that message. The normal reply does not send the fetched files again. Fetchi
   calls, `POST /v1/aira/autofetch/complete` with the key and an ordered boolean outcome per slot.
   A missing completion leaves delivery unknown. Each file has one slot and one adapter outcome.
   A completed or expired batch cannot be claimed again. Restart invalidates outstanding keys and clears leftovers.
-- **Failure is silent.** Nobody asked the bot anything, so a post that cannot be read, a file over its limit or a
-  refused download sends nothing to the chat.
+- **Failure is silent.** A post that cannot be read, a file over its limit or a refused download sends no autofetch
+  message to the chat. A normal reply is unaffected.
 - **Mirror delivery.** A mirror's `read_and_group` grant applies equally to opted-in groups and DMs. Direct chats can
   also fetch independently verified native attachments from platforms with direct delivery support. When configured,
   `social.mirrors.redditGroupChatIds` limits Reddit attachment lookup to listed internal chat IDs that also pass the

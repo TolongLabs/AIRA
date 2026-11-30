@@ -79,7 +79,7 @@ Where the record came from.
 
 ## Architecture
 
-Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and social readers. 128 records, in ID order.
+Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and social readers. 129 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -218,6 +218,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 | ADR-0197 | 2026-11-26 | [Bind Portable Reminders to Routes][ADR-0197]                                           | Accepted                                                      |
 | ADR-0199 | 2026-11-28 | [Protect Only Private Persona Instructions][ADR-0199]                                   | Accepted                                                      |
 | ADR-0200 | 2026-11-28 | [Use the Studio Writer for Host Pack Commands][ADR-0200]                                | Accepted                                                      |
+| ADR-0201 | 2026-11-30 | [Decouple Group Autofetch From the Reply Gate][ADR-0201]                                | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -230,6 +231,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 [ADR-0197]: 0197-bind-portable-reminders-to-routes.md
 [ADR-0199]: 0199-protect-only-private-persona-instructions.md
 [ADR-0200]: 0200-use-the-studio-writer-for-host-pack-commands.md
+[ADR-0201]: 0201-decouple-group-autofetch-from-the-reply-gate.md
 [ADR-0181]: 0181-recover-malformed-api-replies.md
 [ADR-0180]: 0180-fetch-only-verified-youtube-shorts.md
 [ADR-0001]: 0001-build-the-core-as-a-typescript-service-on-node-24.md

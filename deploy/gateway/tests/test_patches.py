@@ -1,5 +1,6 @@
 """Tests for deploy/gateway/patches.py on invented trees. The real gateway tree is never touched here."""
 
+import asyncio
 import importlib.util
 import io
 import json
@@ -515,6 +516,53 @@ class AutofetchPatchTest(unittest.TestCase):
         ok, out = self.apply()
         self.assertTrue(ok, out)
         self.assertIn("already applied", out)
+
+    def test_group_offer_is_independent_of_the_mention_gate(self):
+        fixture = """class Adapter:
+    async def _build_message_event(self, data):
+        \"\"\"Build a message event.\"\"\"
+        try:
+            if not self._should_process_message(data):
+                # [aira] Group auto-fetch: see plugins/social/autofetch.py in
+                # the Waifu repo. Offered in memory, still dropped here.
+                _af = _aira_autofetch()
+                if _af is not None:
+                    _af.offer(self, data)
+                return None
+
+            return data
+        except Exception:
+            return None
+"""
+        self.adapter.write_text(fixture, encoding="utf-8")
+        patch = next(p for p in patches.patches() if p["name"] == "autofetch-all-groups")
+        with redirect_stdout(io.StringIO()) as out:
+            applied = patches.apply_patch(patch, self.tree, check_only=False, python=sys.executable)
+        self.assertTrue(applied, out.getvalue())
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertTrue(patches.apply_patch(patch, self.tree, check_only=False, python=sys.executable))
+        self.assertIn("already applied", out.getvalue())
+        scope = {}
+        exec(compile(self.adapter.read_text(), "adapter", "exec"), scope)
+        adapter = scope["Adapter"]()
+        adapter._should_process_message = mock.Mock()
+        helper = mock.Mock()
+        scope["_aira_autofetch"] = lambda: helper
+        for addressed in (False, True):
+            helper.reset_mock()
+            adapter._should_process_message.return_value = addressed
+            data = {"isGroup": True, "body": "https://x.com/example/status/1", "mentionedIds": ["bot"] if addressed else []}
+            result = asyncio.run(adapter._build_message_event(data))
+            self.assertEqual(result, data if addressed else None)
+            helper.offer.assert_called_once_with(adapter, data)
+
+        helper.reset_mock()
+        dm = {"isGroup": False, "body": "https://x.com/example/status/1"}
+        self.assertEqual(asyncio.run(adapter._build_message_event(dm)), dm)
+        helper.offer.assert_not_called()
+
+        helper.offer.side_effect = RuntimeError("unavailable")
+        self.assertEqual(asyncio.run(adapter._build_message_event(data)), data)
 
 
     def test_dm_offer_runs_only_for_authorized_events_and_preserves_the_reply(self):

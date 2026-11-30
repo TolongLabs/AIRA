@@ -1,13 +1,13 @@
 """AIRA's brain.autofetch: a group's or DM's post links answered with their media (docs/trd/system.md#autofetch).
 
-The adapter's auto-fetch hook hands every group message its mention gate drops
-to `offer`, and every DM the gate passes to `offer` with `accepted=True`. In a
+The adapter's autofetch hook hands every group message to `offer`, regardless of
+the mention gate, and every authorized DM the gate passes with `accepted=True`. In a
 chat whose chats.json entry has `autofetch: true`, a message
 with a link goes to the core, which reads the post links and answers the files
 to send. This module sends them, in order, through the adapter.
 
 Nothing here keeps or logs the text, a link, the sender or the chat. A failure
-is silent: nobody asked the bot anything. No function raises.
+is silent and does not affect normal replies. No function raises.
 """
 
 from __future__ import annotations
@@ -52,8 +52,8 @@ def _truthy(value) -> bool:
 def wanted(data, *, accepted: bool = False) -> str | None:
     """The chat id when this message goes to the core, else None. Never raises.
 
-    The drop path (accepted False) takes only group messages the mention gate dropped. The accepted path takes
-    only DMs it passed, so a message is offered by one path only and a dropped DM is never offered.
+    The group path (accepted False) takes only group messages, independent of the mention gate. The accepted
+    path takes only DMs it passed, so a message is offered by one path only and a dropped DM is never offered.
     """
     try:
         if not isinstance(data, dict) or _truthy(data.get("isGroup")) == accepted:
@@ -150,7 +150,7 @@ async def _run(adapter, chat: str, text: str) -> None:
 
 
 def offer(adapter, data, *, accepted: bool = False) -> None:
-    """A group message the mention gate drops, or a DM it passed when `accepted`.
+    """A group message regardless of the mention gate, or a DM it passed when `accepted`.
 
     Returns at once; the work runs as a task. Never raises.
     """
