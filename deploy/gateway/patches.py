@@ -188,6 +188,33 @@ helper.offer.side_effect = TypeError("old helper")
 exec(compiled, scope)
 '''
 
+GROUP_AUTOFETCH_TEST = r'''import ast, asyncio, sys
+from unittest.mock import Mock
+tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
+fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_build_message_event")
+# Execute the inbound gate without the rest of the event builder's I/O.
+fn.body = next(s.body for s in fn.body if isinstance(s, ast.Try))[:3] + ast.parse("return data").body
+fn.args.args[1].annotation = None
+fn.returns = None
+helper, adapter = Mock(), Mock()
+scope = {"_aira_autofetch": lambda: helper}
+exec(compile(ast.fix_missing_locations(ast.Module(body=[fn], type_ignores=[])), "adapter", "exec"), scope)
+for group in (True, False):
+    for addressed in (True, False):
+        helper.reset_mock()
+        adapter._should_process_message.return_value = addressed
+        data = {"isGroup": group, "body": "https://x.com/example/status/1"}
+        assert asyncio.run(scope[fn.name](adapter, data)) == (data if addressed else None)
+        if group:
+            helper.offer.assert_called_once_with(adapter, data)
+        else:
+            helper.offer.assert_not_called()
+helper.offer.side_effect = RuntimeError("unavailable")
+adapter._should_process_message.return_value = True
+data = {"isGroup": True}
+assert asyncio.run(scope[fn.name](adapter, data)) == data
+'''
+
 
 def patches() -> list[dict]:
     """Every patch, in the order it is applied. Paths are relative to the gateway tree."""
@@ -732,6 +759,35 @@ async def test_reply_prefix_still_injected_when_text_in_history():
             "tests": [["{python}", "-c", DM_AUTOFETCH_TEST, "{target}"]],
             "cwd": ".",
             "why": "an accepted DM never reached brain.autofetch; only dropped group messages were offered",
+        },
+        {
+            "name": "autofetch-all-groups",
+            "target": ADAPTER,
+            "present": "[aira] autofetch-all-groups",
+            "edits": (('''            if not self._should_process_message(data):
+                # [aira] Group auto-fetch: see plugins/social/autofetch.py in
+                # the Waifu repo. Offered in memory, still dropped here.
+                _af = _aira_autofetch()
+                if _af is not None:
+                    _af.offer(self, data)
+                return None
+''',
+                       '''            should_process = self._should_process_message(data)
+            # [aira] autofetch-all-groups: offer once regardless of the mention gate's reply decision.
+            if data.get("isGroup"):
+                try:
+                    _af = _aira_autofetch()
+                    if _af is not None:
+                        _af.offer(self, data)
+                except Exception:
+                    pass
+            if not should_process:
+                return None
+'''),),
+            "syntax": py,
+            "tests": [["{python}", "-c", GROUP_AUTOFETCH_TEST, "{target}"]],
+            "cwd": ".",
+            "why": "addressed group messages skipped autofetch even when the chat opted in",
         },
     ]
 

@@ -90,7 +90,8 @@ Use this procedure when installing media delivery for opted-in groups and direct
 
 1. Copy `deploy/gateway/brain/autofetch.py` and `chatflags.py` into `HERMES_HOME/scripts/brain/`, keeping backups.
 2. Back up the adapter. Run `patches.py --check`, then apply the patches. `autofetch-from-core` loads
-   `brain.autofetch`. `autofetch-dm` offers accepted direct messages to the same module.
+   `brain.autofetch`. `autofetch-dm` offers accepted direct messages to the same module;
+   `autofetch-all-groups` offers group messages independently of the reply gate.
 3. Restart `hermes-gateway` and verify the bridge reports `connected`. Chat owners can enable Post media per chat.
 4. To roll back, restore the adapter and module backups, then restart the gateway.
 
