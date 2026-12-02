@@ -1,0 +1,83 @@
+"""Exact public v0.23.4 photo insertion, preserving the typed and scheduler baselines."""
+
+from __future__ import annotations
+import hashlib
+from . import patches, standalone_patch, standalone_scheduler_patch
+
+VERSION = "hermes-v0.23.4"
+SOURCE_REVISION = "8fc0374447313e276f6b9a2764bfc750190c966a"
+CONSUMER = standalone_patch.TARGET
+ADAPTER = standalone_scheduler_patch.TARGET
+BRIDGE = "scripts/whatsapp-bridge/bridge_helpers.js"
+BRIDGE_SHA256 = "93e3e7500c37f9f7b665e4c76fbc84caea66e5fa9bba4e60f8ac02b5704f3ffc"
+CONSUMER_FIND = b'''                        from gateway.aira_transport import route_typed as _aira_route
+                        return True, await _aira_route(_aira_marker, event, source, runner)
+'''
+CONSUMER_REPLACE = b'''                        # AIRA: the separate native photo generation owns exact admitted events.
+                        from gateway.aira_photo_transport import route_photo
+                        if await route_photo(_aira_marker, event, source, runner):
+                            return True, None
+                        from gateway.aira_transport import route_typed as _aira_route
+                        return True, await _aira_route(_aira_marker, event, source, runner)
+'''
+START = standalone_scheduler_patch.START_ANCHOR
+STOP = standalone_scheduler_patch.STOP_ANCHOR
+START_PHOTO = START + b'''        # AIRA: restart recovery for the selected photo generation.
+        from gateway.aira_photo_transport import start_photo
+        start_photo(self, self._profile_home / "aira-transport.json")
+'''
+STOP_PHOTO = STOP + b'''        from gateway.aira_photo_transport import stop_photo
+        await stop_photo(self)
+'''
+BATCH = b'''            if event.message_type == MessageType.TEXT:
+                self._enqueue_text_event(event)
+'''
+BATCH_PHOTO = b'''            from gateway.aira_photo_transport import isolate_text
+            if event.message_type == MessageType.TEXT and not isolate_text(self, event):
+                self._enqueue_text_event(event)
+'''
+
+def _replace(body, before, after):
+    if body.count(before) != 1:
+        raise ValueError("photo patch anchor mismatch")
+    return body.replace(before, after, 1)
+
+def patch_consumer(body):
+    if standalone_patch.classify_source(body) != "typed":
+        raise ValueError("photo generation needs the exact typed consumer")
+    return _replace(body, CONSUMER_FIND, CONSUMER_REPLACE)
+
+def patch_adapter(body):
+    if standalone_scheduler_patch.classify_source(body) not in ("original", "patched"):
+        raise ValueError("photo generation needs the exact public native adapter")
+    for before, after in ((START, START_PHOTO), (STOP, STOP_PHOTO), (BATCH, BATCH_PHOTO)):
+        body = _replace(body,before,after)
+    return body
+
+def patch_bridge(body):
+    if hashlib.sha256(body).hexdigest() != BRIDGE_SHA256:
+        raise ValueError("unverified public bridge producer")
+    return _replace(body, patches.PHOTO_ORIGIN_FIND.encode(), patches.PHOTO_ORIGIN_REPLACE.encode().replace(b"legacy-photo:", b"standalone-photo:"))
+
+def restore_consumer(body):
+    original = _replace(body, CONSUMER_REPLACE, CONSUMER_FIND)
+    if patch_consumer(original) != body:
+        raise ValueError("foreign photo consumer")
+    return original
+
+def restore_adapter(body):
+    original = body
+    for before, after in ((BATCH_PHOTO,BATCH),(STOP_PHOTO,STOP),(START_PHOTO,START)):
+        original = _replace(original,before,after)
+    if patch_adapter(original)!=body:
+        raise ValueError("foreign photo adapter")
+    return original
+
+def restore_bridge(body):
+    original=_replace(body, patches.PHOTO_ORIGIN_REPLACE.encode().replace(b"legacy-photo:",b"standalone-photo:"), patches.PHOTO_ORIGIN_FIND.encode())
+    if patch_bridge(original)!=body:
+        raise ValueError("foreign photo producer")
+    return original
+
+def helper_digest(common, helper):
+    return hashlib.sha256(common+b"\0"+helper).hexdigest()
