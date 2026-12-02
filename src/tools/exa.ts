@@ -1,6 +1,6 @@
 import { isBlockedPage } from './blocked-page.js'
 import { EXCLUDED_DOMAINS, isExcludedUrl } from './excluded-hosts.js'
-import { isForbiddenUrl, type PagePort, type SearchPort } from './ports.js'
+import { type ImageCandidate, type ImageEvidence, isForbiddenUrl, type PagePort, type SearchPort } from './ports.js'
 
 const EXA_SEARCH_URL = 'https://api.exa.ai/search'
 const DEFAULT_TIMEOUT_MS = 10_000
@@ -63,36 +63,49 @@ function toHttpsUrl(value: unknown): string | undefined {
   }
 }
 
-function mapImageCandidates(raw: unknown): { url: string }[] {
-  const results = readResults(raw).filter((entry) => {
-    const source = (entry as { url?: unknown } | null)?.url
-    return typeof source !== 'string' || !isExcludedUrl(source)
-  })
-  const seen = new Set<string>()
-  const candidates: { url: string }[] = []
-  const add = (value: unknown): void => {
-    if (candidates.length >= MAX_IMAGE_CANDIDATES) return
-    const url = toHttpsUrl(value)
-    if (!url || isForbiddenUrl(url) || seen.has(url)) return
-    seen.add(url)
-    candidates.push({ url })
+function boundedText(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length <= 500 ? collapseWhitespace(value) || undefined : undefined
+}
+
+function mapImageCandidates(raw: unknown): ImageCandidate[] {
+  const results = readResults(raw).slice(0, NUM_RESULTS)
+  const candidates = new Map<string, ImageCandidate>()
+  const add = (value: unknown, evidence: ImageEvidence): void => {
+    const asset =
+      typeof value === 'object' && value !== null ? (value as { url?: unknown; label?: unknown }) : undefined
+    const url = toHttpsUrl(asset ? asset.url : value)
+    if (!url || url.length > 2000 || isForbiddenUrl(url)) return
+    const assetLabel = boundedText(asset?.label)
+    const observation = { ...evidence, ...(assetLabel ? { assetLabel } : {}) }
+    const known = candidates.get(url)
+    if (known) {
+      known.evidence?.push(observation)
+    } else if (candidates.size < MAX_IMAGE_CANDIDATES) {
+      candidates.set(url, { url, evidence: [observation] })
+    }
   }
 
-  for (const entry of results) {
-    if (entry && typeof entry === 'object') {
-      add((entry as { image?: unknown }).image)
+  // Keep legacy main-first order; still collect observations about already-seen URLs after the cap.
+  for (const relation of ['main', 'extra'] as const) {
+    for (const [index, entry] of results.entries()) {
+      if (!entry || typeof entry !== 'object') continue
+      const record = entry as { title?: unknown; url?: unknown; image?: unknown; extras?: { imageLinks?: unknown } }
+      if (typeof record.url === 'string' && isExcludedUrl(record.url)) continue
+      const parentTitle = boundedText(record.title)
+      const parentUrl = typeof record.url === 'string' && !isForbiddenUrl(record.url) ? record.url.trim() : undefined
+      const evidence: ImageEvidence = {
+        ...(parentTitle ? { parentTitle } : {}),
+        ...(parentUrl && parentUrl.length <= 2000 ? { parentUrl } : {}),
+        relation,
+        providerRank: index + 1
+      }
+      if (relation === 'main') add(record.image, evidence)
+      else if (Array.isArray(record.extras?.imageLinks)) {
+        for (const link of record.extras.imageLinks.slice(0, IMAGE_LINKS_PER_RESULT)) add(link, evidence)
+      }
     }
   }
-  for (const entry of results) {
-    if (!entry || typeof entry !== 'object') continue
-    const extras = (entry as { extras?: unknown }).extras
-    if (!extras || typeof extras !== 'object') continue
-    const imageLinks = (extras as { imageLinks?: unknown }).imageLinks
-    if (Array.isArray(imageLinks)) {
-      for (const link of imageLinks) add(link)
-    }
-  }
-  return candidates
+  return [...candidates.values()]
 }
 
 export function createExaSearchPort(options: { apiKey: string; fetch?: typeof fetch; timeoutMs?: number }): SearchPort {

@@ -14,7 +14,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createLogger } from '../../src/records/logger.js'
 import { openDatabase, type Storage, StorageError } from '../../src/storage/database.js'
 import { createDiskGuard } from '../../src/storage/disk-guard.js'
-import { putFile, sweepFiles, writeFileAtomic } from '../../src/storage/files.js'
+import { putFile, readOwnedFile, sweepFiles, writeFileAtomic } from '../../src/storage/files.js'
 import {
   completeJob,
   enqueueJob,
@@ -306,6 +306,79 @@ describe('file writes', () => {
     expect(readFileSync(join(files, first.path))).toEqual(data)
     expect(one(storage, 'SELECT count(*) FROM file')).toBe(1)
     expect(() => putFile(storage, files, { data, ext: '/../x', kind: 'sticker' })).toThrow(/extension/)
+  })
+
+  it('refuses incompatible kind and extension reuse without writing an alternate path', () => {
+    const storage = tmpStorage()
+    const files = join(tmpDir(), 'files')
+    const data = Buffer.from('generated fixture content')
+    const report = putFile(storage, files, { data, ext: '.pdf', kind: 'report' })
+    expect(() => putFile(storage, files, { data, ext: '.pdf', kind: 'photo' })).toThrow(/conflict/)
+    expect(() => putFile(storage, files, { data, ext: '.jpg', kind: 'photo' })).toThrow(/conflict/)
+    expect(() => putFile(storage, files, { data, ext: '.md', kind: 'report' })).toThrow(/conflict/)
+    expect(readdirSync(join(files, report.sha256.slice(0, 2)))).toEqual([report.sha256 + '.pdf'])
+    expect(one(storage, 'SELECT kind FROM file')).toBe('report')
+  })
+
+  it('normalizes JPEG extensions and repairs a missing compatible file at its canonical path', () => {
+    const storage = tmpStorage()
+    const files = join(tmpDir(), 'files')
+    const data = Buffer.from('generated fixture content')
+    const first = putFile(storage, files, { data, ext: '.JPEG', kind: 'photo' })
+    expect(first.path).toBe(`${first.sha256.slice(0, 2)}/${first.sha256}.jpg`)
+    rmSync(join(files, first.path))
+    expect(putFile(storage, files, { data, ext: '.jpg', kind: 'photo' })).toEqual(first)
+    expect(readFileSync(join(files, first.path))).toEqual(data)
+    expect(one(storage, 'SELECT count(*) FROM file')).toBe(1)
+  })
+
+  it('refuses a mismatched canonical row before attempting any repair', () => {
+    const storage = tmpStorage()
+    const files = join(tmpDir(), 'files')
+    const data = Buffer.from('generated fixture content')
+    const first = putFile(storage, files, { data, ext: '.jpg', kind: 'photo' })
+    rmSync(join(files, first.path))
+    storage.tx((db) => db.prepare('UPDATE file SET bytes = bytes + 1 WHERE sha256 = ?').run(first.sha256))
+    expect(() => putFile(storage, files, { data, ext: '.jpg', kind: 'photo' })).toThrow(/conflict/)
+    expect(existsSync(join(files, first.path))).toBe(false)
+  })
+
+  it('refuses corrupt or non-owned existing canonical bytes rather than reusing them', () => {
+    const storage = tmpStorage()
+    const root = tmpDir()
+    const files = join(root, 'files')
+    const data = Buffer.from('generated fixture content')
+    const input = { data, ext: '.jpg', kind: 'photo' }
+    const first = putFile(storage, files, input)
+    const absolute = join(files, first.path)
+    writeFileSync(absolute, Buffer.alloc(data.length))
+    expect(() => putFile(storage, files, input)).toThrow(/conflict/)
+    const foreign = join(root, 'foreign')
+    writeFileSync(foreign, data)
+    rmSync(absolute)
+    symlinkSync(foreign, absolute)
+    expect(() => putFile(storage, files, input)).toThrow(/conflict/)
+    expect(readFileSync(foreign)).toEqual(data)
+  })
+
+  it('reads only bounded bytes from the canonical owned file, never a mismatched row or path', () => {
+    const storage = tmpStorage()
+    const files = join(tmpDir(), 'files')
+    const data = Buffer.from('generated fixture bytes')
+    const file = putFile(storage, files, { data, ext: '.png', kind: 'photo' })
+    expect(readOwnedFile(files, file, data.length)).toEqual(data)
+    expect(readOwnedFile(files, file, data.length - 1)).toBeUndefined()
+    expect(readOwnedFile(files, { ...file, bytes: data.length + 1 }, data.length + 1)).toBeUndefined()
+    expect(readOwnedFile(files, { ...file, path: '../foreign.png' }, data.length)).toBeUndefined()
+    const absolute = join(files, file.path)
+    writeFileSync(absolute, Buffer.alloc(data.length))
+    expect(readOwnedFile(files, file, data.length)).toBeUndefined()
+    rmSync(absolute)
+    expect(readOwnedFile(files, file, data.length)).toBeUndefined()
+    const outside = join(tmpDir(), 'outside.png')
+    writeFileSync(outside, data)
+    symlinkSync(outside, absolute)
+    expect(readOwnedFile(files, file, data.length)).toBeUndefined()
   })
 
   it('the sweep removes a file with no row and records a row with no file', () => {
