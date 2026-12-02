@@ -27,6 +27,24 @@ function candidate(asset: string, title: string, fields: Partial<ImageEvidence> 
 }
 
 describe('subject-grounded photo ranking', () => {
+  it.each(['a red panda', 'the red panda'])(
+    'matches the exact noun phrase despite a conversational article: %s',
+    (target) => {
+      const correct = candidate('red-panda.jpg', 'Red panda | Species profile')
+      const map = candidate('red-panda-map.jpg', 'Red panda')
+      const other = candidate('giant-panda.jpg', 'Giant panda')
+      expect(rankPhotoCandidates(target, [map, other, correct])).toEqual([correct])
+    }
+  )
+
+  it('supports an indefinite vowel article without dropping qualifiers or a proper initial', () => {
+    const oak = candidate('oak-tree.jpg', 'Oak tree')
+    expect(rankPhotoCandidates('an oak tree', [oak])).toEqual([oak])
+    expect(rankPhotoCandidates('an old oak tree', [oak])).toEqual([])
+    expect(rankPhotoCandidates('A. Smith', [candidate('smith.jpg', 'Smith')])).toEqual([])
+    expect(rankPhotoCandidates('the Who', [candidate('who.jpg', 'Who')])).toEqual([])
+  })
+
   it('prefers the individual topic main image over a mention and excludes the circuit map and unlabeled extra', () => {
     const map = candidate('circuit-map.jpg', 'Driver Kestrel')
     const circuit = candidate('race-circuit.jpg', 'Driver Kestrel')

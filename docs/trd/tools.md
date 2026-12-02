@@ -102,6 +102,9 @@ are unchanged. The factual phase permanently withdraws photo preparation, preser
 command ordering and uses the ordinary prompt and external intake. See [Models](models.md#photo-phase-boundary).
 
 Discovery builds a subject-specific query from the frozen span and finite depiction type.
+For candidate comparison only, a leading lowercase English article (`a`, `an`, or `the`) before a
+lowercase term may be omitted. Keep the frozen subject and query unchanged; do not erase other
+qualifiers or a candidate's conflicting subject evidence.
 Retain provider parent title and URL, main/extra relation and rank. An individual subject page can
 qualify its opaque main image; an extra needs asset-specific evidence. Unrelated maps, charts,
 logos, placeholders and conflicting subject evidence fail. Try at most three ranked candidates.
