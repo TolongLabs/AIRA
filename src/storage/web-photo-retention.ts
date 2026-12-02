@@ -10,7 +10,8 @@ export function forgetPhotoEvidence(db: Db, chatId: string, at: string): void {
   db.prepare('DELETE FROM web_photo_clarification WHERE chat_id = ?').run(chatId)
   db.prepare(
     `UPDATE standalone_delivery SET expires_at = min(expires_at, ?)
-     WHERE chat_id = ? AND web_photo_receipt_id IS NOT NULL AND state = 'pending'`
+     WHERE chat_id = ? AND state = 'pending' AND EXISTS (SELECT 1 FROM web_photo_ingress p
+       WHERE p.chat_id=standalone_delivery.chat_id AND p.inbound_mid=standalone_delivery.inbound_mid AND p.disposition='owned')`
   ).run(at, chatId)
   db.prepare(
     `UPDATE web_photo_checkpoint SET confirmed_reply = '', unsent_reply = '', uncertain_reply = '',

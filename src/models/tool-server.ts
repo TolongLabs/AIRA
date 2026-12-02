@@ -125,7 +125,12 @@ export class ToolRunBudget {
         return false
     } else {
       if (this.input.phase === 'photo-facts' && name === PHOTO_TOOL) return false
-      if (!catalog && this.firstTools.length && !this.firstTools.includes(name)) return false
+      if (
+        !catalog &&
+        this.firstTools.length &&
+        (this.input.phase === 'photo-facts' ? this.firstTools[0] !== name : !this.firstTools.includes(name))
+      )
+        return false
     }
     // Legacy dispatch lets the registry record its own post-read refusals.
     return (dispatch && !this.input.sharedBudget) || tool.available?.() !== false

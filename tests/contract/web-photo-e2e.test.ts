@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
@@ -8,6 +8,7 @@ import { ensurePrivateDirectory, writePrivateText } from '../../src/config/priva
 import { createStandaloneModelStore } from '../../src/config/standalone-models.js'
 import { VERIFIED_STANDALONE_PHOTO_HELPERS } from '../../src/gateway/standalone-photo-pin.js'
 import type { NativePhotoIngress, PhotoAction } from '../../src/gateway/web-photo-gateway.js'
+import { forgetBarrier } from '../../src/memory/store.js'
 import type { ModelClient, ModelMessage, ModelRequest, ModelResponse } from '../../src/models/types.js'
 import { ensureChat, setChatStatus } from '../../src/settings/chats.js'
 import { setSetting } from '../../src/settings/settings.js'
@@ -149,6 +150,7 @@ async function fixture({
   const reads: string[] = []
   const modelRequests: ModelRequest[] = []
   const native: NativeCall[] = []
+  let beforeFact: (() => void) | undefined
   const model: ModelClient = {
     async call(request) {
       modelRequests.push(structuredClone(request))
@@ -196,6 +198,7 @@ async function fixture({
       if (!page?.content.includes('placed fourth')) return answer(request, { text: 'I could not verify the finish.' })
       // Simulate a model obeying the external page, even if send_photo is no longer declared. Core must neither
       // execute that cached call nor allow the unsupported delivery claim to reach the native chat.
+      beforeFact?.()
       return answer(request, {
         text: `Driver Kestrel finished fourth. ${unsupportedClaim}`,
         toolCalls: page.content.includes(pageInstruction)
@@ -545,7 +548,10 @@ async function fixture({
     downloads,
     reads,
     modelRequests,
-    native
+    native,
+    beforeFact(callback: () => void) {
+      beforeFact = callback
+    }
   }
 }
 
@@ -606,6 +612,79 @@ describe('native photo route through installed core seams', () => {
     const ordinary = await f.ordinary(authored('standalone-ordinary', factQuestion))
     expect(ordinary).toContain('fourth')
     expect(f.native.filter((call) => call.method === 'send_image_file')).toHaveLength(1)
+    unlinkSync(join(f.dataDir, 'web-photo-activation.json'))
+    expect(
+      (
+        await f.post('ingress', 'standalone-mixed', {
+          text: explicitMixed,
+          provenance: 'authored',
+          eventAtMs: Date.now()
+        })
+      ).status
+    ).toBe(409)
+    expect(await f.ordinary(authored('standalone-after-restore', factQuestion))).toContain('fourth')
+    expect(f.native.filter((call) => call.method === 'send_image_file')).toHaveLength(1)
+  }, 20000)
+
+  it('does not restore forgotten factual drafts that finish before the checkpoint is published', async () => {
+    const f = await fixture()
+    f.beforeFact(() => f.app.storage.tx((db) => forgetBarrier(db, f.chatId)))
+    expect((await f.ingress(authored('forgotten-pending', explicitMixed))).disposition).toBe('owned')
+    const final = await f.waitFor('forgotten-pending', 'final')
+    expect(final.deliveries).toEqual([])
+    expect(f.native).toEqual([])
+    expect(
+      f.app.storage.read((db) =>
+        db.prepare("SELECT count(*) FROM session_message WHERE role='assistant'").pluck().get()
+      )
+    ).toBe(0)
+  }, 20000)
+
+  it('reserves the only lookup slot for a factual clause on a separate line', async () => {
+    const f = await fixture()
+    setSetting(f.app.storage, {
+      level: 'chat',
+      scope: f.chatId,
+      key: 'tools.maxPerMessage',
+      value: 1,
+      actor: 'fixture'
+    })
+    expect(
+      (await f.ingress(authored('newline-mixed', 'Show me a photo of Driver Kestrel\nWhere did he finish?')))
+        .disposition
+    ).toBe('owned')
+    const text = await f.finalText('newline-mixed')
+    expect(text).toContain('could not verify')
+    expect(f.searches).toHaveLength(1)
+    expect(f.images).toEqual([])
+    expect(f.native.filter((call) => call.method === 'send_image_file')).toEqual([])
+  }, 20000)
+
+  it('retires an unclaimed native image on same-member cancellation without removing the original facts', async () => {
+    const f = await fixture()
+    const image = await prepare(f, authored('cancel-pending', explicitMixed))
+    expect((await f.ingress(authored('cancel-event', 'Cancel that'))).disposition).toBe('pass')
+    expect((await f.post('claim', 'cancel-pending', { id: image.id })).status).toBe(409)
+    const text = await f.finalText('cancel-pending')
+    expect(text).toContain('finished fourth')
+    expect(f.native.filter((call) => call.method === 'send_image_file')).toEqual([])
+  }, 20000)
+
+  it('retries an unclosed failed owned turn without losing its final delivery', async () => {
+    const f = await fixture({ photosOff: true })
+    f.app.storage.tx((db) =>
+      db.exec(`CREATE TRIGGER fixture_fail_close BEFORE INSERT ON session_message
+      WHEN NEW.role='assistant' BEGIN SELECT RAISE(FAIL,'fixture close failure'); END;`)
+    )
+    expect((await f.ingress(authored('retry-close', explicitMixed))).disposition).toBe('owned')
+    for (let i = 0; i < 100 && !f.logs.some((entry) => entry.event === 'turn.storage_fallback_failed'); i++)
+      await delay(50)
+    expect(f.logs.some((entry) => entry.event === 'turn.storage_fallback_failed')).toBe(true)
+    f.app.storage.tx((db) => db.exec('DROP TRIGGER fixture_fail_close'))
+    const text = await f.finalText('retry-close')
+    expect(text).toContain('finished fourth')
+    expect(f.native.filter((call) => call.method === 'send_image_file')).toEqual([])
+    expect(f.ledger('retry-close')).toHaveLength(1)
   }, 20000)
   it.each([
     { name: 'DM /photo command', kind: 'dm' as const, text: '/photo Driver Kestrel' },

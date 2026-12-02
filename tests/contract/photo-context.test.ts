@@ -61,6 +61,12 @@ describe('pre-intake photo subject context', () => {
     expect(get('Driver Falcon')).toBeUndefined()
     expect(get('Driver Kestrel', 'other')).toBeUndefined()
     expect(get('yes')).toBeUndefined()
+    const limited = (historyEnabled: boolean, maxMessages: number, windowDays: number) =>
+      f.storage.read((db) =>
+        confirmedPhotoSubject(db, f.attempt, 'Driver Kestrel', f.now, { historyEnabled, maxMessages, windowDays })
+      )
+    expect(limited(false, 40, 30)).toBeUndefined()
+    expect(limited(true, 1, 30)).toBeUndefined()
     f.storage.tx((db) => forgetBarrier(db, f.attempt.chatId, f.now))
     expect(get('Driver Kestrel')).toBeUndefined()
   })

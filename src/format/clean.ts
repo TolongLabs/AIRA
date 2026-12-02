@@ -70,6 +70,7 @@ const FENCE_END_RE = /^ {0,3}```\s*$/
 const SENTENCE_PUNCT_RE = new RegExp(
   `[.!?${ELLIPSIS}${String.fromCodePoint(0x3002)}${String.fromCodePoint(0xff01)}${String.fromCodePoint(0xff1f)}]`
 )
+const SEALED_PHOTO_OUTCOMES = ['confirmed', 'unsent', 'uncertain'] as const
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -502,12 +503,13 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
     }
 
     const allTools = options.toolsOk ?? []
-    const toolsOk =
-      options.photoOutcome && options.photoOutcome !== 'confirmed'
+    const toolsForPhotoOutcome = (outcome: PhotoReplyOutcome | 'pending') =>
+      outcome !== 'confirmed'
         ? allTools.filter((tool) => tool !== 'send_photo')
-        : options.photoOutcome === 'confirmed' && allTools.includes('send_photo')
+        : allTools.includes('send_photo')
           ? ['send_photo', ...allTools.filter((tool) => tool !== 'send_photo')]
           : allTools
+    const toolsOk = options.photoOutcome ? toolsForPhotoOutcome(options.photoOutcome) : allTools
     const listCommand = options.commandTool !== undefined && LIST_COMMAND_TOOLS.has(options.commandTool)
     let maxChars = options.shape.maxChars
     if (listCommand) {
@@ -570,17 +572,30 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
     }
 
     const selectedUrls = footerUrls(options.sources ?? [], marked)
-    const footer =
+    const footerFor = (tools: string[]) =>
       replacedBy || options.footerOff
         ? undefined
-        : buildFooter(toolsOk, options.footer, {
+        : buildFooter(tools, options.footer, {
             ...(options.footerEmoji ? { emoji: options.footerEmoji } : {}),
             sources: selectedUrls
           })
+    const footer = footerFor(toolsOk)
+    const reserveFor = (footer: string | undefined, notice: string | undefined) =>
+      (footer === undefined ? 0 : footer.length + 2) + (notice === undefined ? 0 : notice.length + 2)
+    // All sealed variants use the same factual bubble split, even when a custom
+    // success footer or a translated notice makes one variant longer than the others.
+    const reserveChars =
+      options.photoOutcome === 'pending' || SEALED_PHOTO_OUTCOMES.some((outcome) => outcome === options.photoOutcome)
+        ? Math.max(
+            ...SEALED_PHOTO_OUTCOMES.map((outcome) =>
+              reserveFor(footerFor(toolsForPhotoOutcome(outcome)), photoNotice(outcome, options.photoLanguage))
+            )
+          )
+        : reserveFor(footer, notice)
     const { bubbles, trimmed } = splitBubbles(current, {
       maxChars: options.bubbleMaxChars,
       maxBubbles: options.maxBubbles,
-      reserveChars: (footer === undefined ? 0 : footer.length + 2) + (notice === undefined ? 0 : notice.length + 2)
+      reserveChars
     })
     if (trimmed) steps.push('bubbles_trimmed')
 

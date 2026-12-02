@@ -41,6 +41,8 @@ export interface PhotoGatewayOptions {
   authorized(authorization: string | undefined, routeId: string, profile: string): boolean
   /** Maps native identities and persists the disposition (including a pass) before returning. */
   admit(request: NativePhotoIngress): Promise<'pass' | 'owned' | 'conflict'>
+  /** A restored standalone parent may explicitly pass new events without re-granting an old photo generation. */
+  passInactive?(request: NativePhotoIngress): Promise<boolean> | boolean
   /** Kick durable pending work without waiting for model completion. */
   resumeOwned(binding: PhotoBinding): void
   delivery: ReturnType<typeof createPhotoDelivery>
@@ -122,8 +124,11 @@ export function createPhotoGateway(options: PhotoGatewayOptions) {
       return refusal(400, 'gateway_malformed')
     }
     if (!ready()) return refusal(503, 'service_unavailable')
-    if (!options.authorized(authorization, parsed.input.routeId, parsed.input.profile))
+    if (!options.authorized(authorization, parsed.input.routeId, parsed.input.profile)) {
+      if (parsed.action === 'ingress' && (await options.passInactive?.(parsed.input)))
+        return { status: 200, body: { schemaVersion: 3, disposition: 'pass', phase: 'final', deliveries: [] } }
       return refusal(409, 'photo_route_unavailable')
+    }
     let admitted: 'pass' | 'owned' | undefined
     if (parsed.action === 'ingress') {
       // New and pending chats still need a durable pass for ordinary legacy provisioning.

@@ -31,7 +31,8 @@ export function admitPhotoIngress(
   storage: Storage,
   input: PhotoIngress,
   decision: PhotoDecision,
-  now: () => Date = () => new Date()
+  now: () => Date = () => new Date(),
+  onFresh?: (db: Db) => void
 ): PhotoDisposition {
   return storage.tx((db) => {
     const existing = db
@@ -110,6 +111,7 @@ export function admitPhotoIngress(
         throw new Error('owned photo event has an existing window message')
       }
     }
+    onFresh?.(db)
     return { kind: decision.kind, fresh: true }
   })
 }
@@ -133,8 +135,10 @@ export function claimPhotoAttempt(
        WHERE p.chat_id = ? AND p.inbound_mid = ? AND p.sender_id = ? AND p.route_id = ?
          AND p.disposition = 'owned'
          AND i.state = 'received' AND t.state = 'running' AND t.turn_id = ?
-         AND (s.turn_id IS NULL OR s.turn_id IN (SELECT turn_id FROM turn WHERE state = 'interrupted'))
-         AND (p.attempt_turn_id IS NULL OR p.attempt_turn_id IN (SELECT turn_id FROM turn WHERE state = 'interrupted'))
+         AND (s.turn_id IS NULL OR s.turn_id IN (SELECT turn_id FROM turn WHERE state IN ('interrupted','failed')))
+         AND (p.attempt_turn_id IS NULL OR p.attempt_turn_id IN (SELECT turn_id FROM turn WHERE state IN ('interrupted','failed')))
+         AND NOT EXISTS (SELECT 1 FROM standalone_delivery d WHERE d.chat_id=p.chat_id
+           AND d.inbound_mid=p.inbound_mid AND d.web_photo_receipt_id IS NOT NULL)
          AND (SELECT count(*) FROM inbound_message WHERE turn_id = t.turn_id) = 1`
     )
     .get(input.chatId, input.mid, input.senderId, input.routeId, turnId) as
@@ -145,6 +149,13 @@ export function claimPhotoAttempt(
     'UPDATE web_photo_ingress SET attempt_turn_id = ?, attempt_fence = ? WHERE chat_id = ? AND inbound_mid = ?'
   ).run(turnId, fence, input.chatId, input.mid)
   return true
+}
+
+/** Check final reply authority in the same transaction that will persist it. Cancellation
+ * only revokes the image; forgetting invalidates the factual draft as well. */
+export function photoReplyEpochCurrent(db: Db, input: PhotoBinding): boolean {
+  const request = readPhotoRequest(db, input)
+  return request !== undefined && request.forgetEpoch === forgetEpoch(db, input.chatId)
 }
 
 /** Recheck durable authority before any preparation or its commit. Callers also check current route and policy. */
