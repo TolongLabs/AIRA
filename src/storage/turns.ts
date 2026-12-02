@@ -36,10 +36,11 @@ interface InboundRow {
  */
 export function receiveInbound(
   storage: Storage,
-  input: InboundKey & { senderId: string; onNew?: (db: Db) => void },
+  input: InboundKey & { senderId: string; photoRouteId?: string; onNew?: (db: Db) => void },
   now: Clock = wallClock
 ): InboundStatus {
   return storage.tx((db) => {
+    if (!matchesPhotoOwnership(db, input)) return { status: 'dropped' }
     const inserted = db
       .prepare(
         `INSERT INTO inbound_message (chat_id, mid, sender_id, state, received_at)
@@ -73,6 +74,19 @@ export function receiveInbound(
   })
 }
 
+/** An already owned native event cannot fall through to ordinary completion or a different route. */
+function matchesPhotoOwnership(db: Db, input: InboundKey & { senderId: string; photoRouteId?: string }): boolean {
+  const owner = db
+    .prepare(
+      `SELECT sender_id, route_id FROM web_photo_ingress
+     WHERE chat_id = ? AND inbound_mid = ? AND disposition = 'owned'`
+    )
+    .get(input.chatId, input.mid) as { sender_id: string; route_id: string } | undefined
+  return owner
+    ? owner.sender_id === input.senderId && owner.route_id === input.photoRouteId
+    : input.photoRouteId === undefined
+}
+
 export interface OpenTurnInput {
   turnId: string
   chatId: string
@@ -80,6 +94,8 @@ export interface OpenTurnInput {
   kind: 'reply' | 'command' | 'scheduled'
   /** The inbound messages this turn answers. Empty for a turn the gateway's schedule started without one. */
   mids: readonly string[]
+  /** Only the authenticated native ingress can open an isolated owned photo event. */
+  photoRouteId?: string
   stage?: string
   /** Further writes that must commit with the opening record, such as claiming the window messages. */
   also?: (db: Db) => void
@@ -88,6 +104,12 @@ export interface OpenTurnInput {
 /** Writes the opening turn record and binds its inbound messages to it, in one transaction. */
 export function openTurn(storage: Storage, input: OpenTurnInput, now: Clock = wallClock): void {
   storage.tx((db) => {
+    if (input.photoRouteId !== undefined && input.mids.length !== 1)
+      throw new StorageError('a photo turn must own exactly one inbound message', 'internal')
+    for (const mid of input.mids) {
+      if (!matchesPhotoOwnership(db, { ...input, mid }))
+        throw new StorageError('inbound message belongs to a different delivery route', 'internal')
+    }
     db.prepare(
       `INSERT INTO turn (turn_id, chat_id, sender_id, kind, state, stage, received_at)
        VALUES (?, ?, ?, ?, 'running', ?, ?)`
