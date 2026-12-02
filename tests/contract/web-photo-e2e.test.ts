@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync, unlinkSync } from 'node:fs'
+import { cpSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
@@ -43,7 +43,12 @@ const claimSchema = z.object({
   schemaVersion: z.literal(3),
   delivery: z.discriminatedUnion('kind', [
     z.object({ id: z.string(), kind: z.literal('image'), mime: z.string(), sha256: z.string(), base64: z.string() }),
-    z.object({ id: z.string(), kind: z.literal('text'), bubbles: z.array(z.string()) })
+    z.object({
+      id: z.string(),
+      kind: z.literal('text'),
+      bubbles: z.array(z.string()),
+      sticker: z.object({ sha256: z.string(), base64: z.string() }).optional()
+    })
   ])
 })
 
@@ -51,6 +56,7 @@ type Manifest = z.infer<typeof manifestSchema>
 type NativeCall =
   | { method: 'send_image_file'; chat: string; mime: string; digest: string; bytes: Buffer }
   | { method: 'send'; chat: string; text: string }
+  | { method: 'send_sticker'; chat: string; digest: string; bytes: Buffer }
 
 type Event = Pick<NativePhotoIngress, 'mid' | 'text' | 'provenance' | 'quote' | 'eventAtMs'>
 
@@ -97,15 +103,37 @@ async function fixture({
   photosOff = false,
   searchOff = false,
   kind = 'group',
-  mode = 'legacy'
+  mode = 'legacy',
+  stickerPack = false,
+  stickerRoute = false,
+  expressionsOff = false
 }: {
   candidates?: 'match' | 'unrelated' | 'failed'
   photosOff?: boolean
   searchOff?: boolean
   kind?: 'dm' | 'group'
   mode?: 'legacy' | 'standalone'
+  stickerPack?: boolean
+  stickerRoute?: boolean
+  expressionsOff?: boolean
 } = {}) {
   const root = tmpDir('photo-owned-app-')
+  const stickerFile = join(root, 'characters', 'sticker-fixture', 'stickers', 'smile.webp')
+  if (stickerPack) {
+    const pack = join(root, 'characters', 'sticker-fixture')
+    mkdirSync(join(root, 'characters'), { recursive: true })
+    cpSync('characters/example', pack, { recursive: true })
+    writeFileSync(
+      join(pack, 'card.yml'),
+      readFileSync(join(pack, 'card.yml'), 'utf8').replace('id: example', 'id: sticker-fixture')
+    )
+    writeFileSync(
+      join(pack, 'moods.yml'),
+      readFileSync(join(pack, 'moods.yml'), 'utf8').replaceAll('stickers: []', 'stickers: [smile.webp]')
+    )
+    mkdirSync(join(pack, 'stickers'), { recursive: true })
+    cpSync('tests/fixtures/stickers/smile-512.webp', stickerFile)
+  }
   let fixtureEventAtMs = Math.floor(Date.now() / 1000) * 1000
   if (mode === 'legacy') {
     const dir = join(root, 'legacy-photo')
@@ -119,7 +147,8 @@ async function fixture({
         routeId: ROUTE,
         profile: 'fixture',
         notBeforeMs: fixtureEventAtMs - 60_000,
-        mimes: ['image/jpeg', 'image/png']
+        mimes: ['image/jpeg', 'image/png'],
+        ...(stickerRoute ? { stickerReplies: true } : {})
       })
     )
   } else {
@@ -216,6 +245,7 @@ async function fixture({
   })
   const app = await startApp(model, {
     dataDir: root,
+    ...(stickerPack ? { character: 'sticker-fixture' } : {}),
     ...(mode === 'standalone' ? { env: { AIRA_INSTALL_MODE: 'standalone' } } : {}),
     config: (c) => {
       c.llm.transport = 'api'
@@ -347,7 +377,8 @@ async function fixture({
   }
   for (const [key, off] of [
     ['features.photos', photosOff],
-    ['features.search', searchOff]
+    ['features.search', searchOff],
+    ['expressions', expressionsOff]
   ] as const) {
     if (off) setSetting(app.app.storage, { level: 'chat', scope: chatId, key, value: false, actor: 'test' })
   }
@@ -403,6 +434,11 @@ async function fixture({
       native.push({ method: 'send_image_file', chat, mime: delivery.mime, digest: delivery.sha256, bytes })
     } else {
       for (const text of delivery.bubbles) native.push({ method: 'send', chat, text })
+      if (delivery.sticker) {
+        const bytes = Buffer.from(delivery.sticker.base64, 'base64')
+        expect(sha256(bytes)).toBe(delivery.sticker.sha256)
+        native.push({ method: 'send_sticker', chat, digest: delivery.sticker.sha256, bytes })
+      }
     }
     if (acknowledge) {
       expect(
@@ -542,6 +578,7 @@ async function fixture({
     ordinary,
     ledger,
     counters,
+    stickerFile,
     png,
     images,
     searches,
@@ -600,6 +637,106 @@ afterEach(() => {
 })
 
 describe('native photo route through installed core seams', () => {
+  it('keeps the configured persona sticker on an owned clarification', async () => {
+    const f = await fixture({ stickerPack: true, stickerRoute: true })
+    const event = authored('sticker-clarify', 'Can you show me a photo?')
+    expect((await f.ingress(event)).disposition).toBe('owned')
+    const final = await f.waitFor(event.mid, 'final')
+    expect(final.deliveries).toHaveLength(1)
+    const id = final.deliveries[0]!
+    const reply = await f.dispatch(event.mid, id)
+    expect(reply.kind).toBe('text')
+    expect(f.native.at(-1)).toMatchObject({ method: 'send_sticker', chat: f.chat, bytes: readFileSync(f.stickerFile) })
+    expect(f.native.filter((call) => call.method === 'send_sticker')).toHaveLength(1)
+    expect(f.native.filter((call) => call.method === 'send')).not.toHaveLength(0)
+    expect((await f.post('claim', event.mid, { id: id.id })).status).toBe(409)
+    const stored = f.app.storage.read((db) =>
+      db
+        .prepare(
+          `SELECT t.sticker_id AS sticker, s.content FROM turn t
+      JOIN session_message s ON s.turn_id=t.turn_id AND s.role='assistant'
+      JOIN inbound_message i ON i.turn_id=t.turn_id WHERE i.mid=?`
+        )
+        .get(event.mid)
+    )
+    expect(stored).toMatchObject({ sticker: 'smile.webp', content: expect.not.stringContaining('MEDIA:') })
+  }, 20000)
+
+  it.each(['confirmed', 'failed'] as const)(
+    'sends one persona sticker after a %s photo and final text',
+    async (outcome) => {
+      const f = await fixture({ stickerPack: true, stickerRoute: true })
+      f.app.storage.tx((db) =>
+        db.exec(`CREATE TABLE fixture_sticker_writes (n INTEGER);
+        CREATE TRIGGER count_sticker_insert AFTER INSERT ON chat_state WHEN new.key='lastSticker'
+        BEGIN INSERT INTO fixture_sticker_writes VALUES (1); END;
+        CREATE TRIGGER count_sticker_update AFTER UPDATE ON chat_state WHEN new.key='lastSticker'
+        BEGIN INSERT INTO fixture_sticker_writes VALUES (1); END;`)
+      )
+      const mid = 'sticker-photo'
+      const image = await prepare(f, authored(mid, 'Can you show me a photo of Driver Kestrel?'))
+      if (outcome === 'confirmed') await f.dispatch(mid, image)
+      else {
+        await f.dispatch(mid, image, false)
+        expect((await f.post('ack', mid, { id: image.id, outcome: 'failed' })).status).toBe(200)
+      }
+      const text = await f.finalText(mid)
+      expect(text).toContain(outcome === 'confirmed' ? 'The photo is attached.' : "I couldn't send the photo.")
+      expect(f.native[0]?.method).toBe('send_image_file')
+      expect(f.native.at(-1)).toMatchObject({ method: 'send_sticker', bytes: readFileSync(f.stickerFile) })
+      expect(f.native.filter((call) => call.method === 'send_sticker')).toHaveLength(1)
+      expect(f.app.storage.read((db) => db.prepare('SELECT count(*) FROM fixture_sticker_writes').pluck().get())).toBe(
+        1
+      )
+      expect(f.ledger(mid)).toEqual([
+        { chat: f.chat, kind: 'text', state: 'confirmed', nativeHash: null },
+        {
+          chat: f.chat,
+          kind: 'image',
+          state: outcome,
+          nativeHash: outcome === 'confirmed' ? sha256(Buffer.from('native-fixture-message')) : null
+        }
+      ])
+    },
+    20000
+  )
+
+  it.each([
+    { label: 'old owner marker', opts: { stickerPack: true } },
+    { label: 'expressions off', opts: { stickerPack: true, stickerRoute: true, expressionsOff: true } },
+    { label: 'standalone route', opts: { stickerPack: true, mode: 'standalone' as const } }
+  ])(
+    'keeps the compatible text claim for $label',
+    async ({ opts }) => {
+      const f = await fixture(opts)
+      const mid = 'sticker-disabled'
+      expect((await f.ingress(authored(mid, 'Can you show me a photo?'))).disposition).toBe('owned')
+      await f.finalText(mid)
+      expect(f.native.filter((call) => call.method === 'send_sticker')).toEqual([])
+    },
+    20000
+  )
+
+  it('keeps text when sticker bytes are invalid at claim time', async () => {
+    const f = await fixture({ stickerPack: true, stickerRoute: true })
+    const mid = 'sticker-invalid'
+    expect((await f.ingress(authored(mid, 'Can you show me a photo?'))).disposition).toBe('owned')
+    await f.waitFor(mid, 'final')
+    writeFileSync(f.stickerFile, Buffer.from('not an image'))
+    await f.finalText(mid)
+    expect(f.native.filter((call) => call.method === 'send_sticker')).toEqual([])
+  }, 20000)
+
+  it('rechecks expressions after a persona sticker is selected but before the final claim', async () => {
+    const f = await fixture({ stickerPack: true, stickerRoute: true })
+    const mid = 'sticker-revoked'
+    expect((await f.ingress(authored(mid, 'Can you show me a photo?'))).disposition).toBe('owned')
+    await f.waitFor(mid, 'final')
+    setSetting(f.app.storage, { level: 'chat', scope: f.chatId, key: 'expressions', value: false, actor: 'fixture' })
+    await f.finalText(mid)
+    expect(f.native.filter((call) => call.method === 'send_sticker')).toEqual([])
+  }, 20000)
+
   it('uses the negotiated standalone route for an owned image and the unchanged v2 parent for an ordinary reply', async () => {
     const f = await fixture({ mode: 'standalone' })
     expect(f.parentRoute).toBeTruthy()

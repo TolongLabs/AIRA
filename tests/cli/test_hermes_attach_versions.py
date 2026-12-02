@@ -77,6 +77,7 @@ class AttachVersionPlanningTests(unittest.TestCase):
         self.report = {"state": {"service": "running", "installation": "installed"}, "dashboard": {}}
         self.head = OLD_HEAD
         self.dirty = False
+        self.photo_overlay = False
         self.running = False
         self.args = SimpleNamespace(home=str(self.home), repo_root=self.repo, profile="default",
                                     hermes_dir=str(self.source), hermes_home=str(self.root))
@@ -86,7 +87,10 @@ class AttachVersionPlanningTests(unittest.TestCase):
             if argv[:3] == ["git", "rev-parse", "HEAD"]:
                 return SimpleNamespace(returncode=0, stdout=self.head + "\n")
             if argv[:2] == ["git", "diff"]:
-                self.assertEqual(argv, ["git", "diff", "--quiet", "HEAD", "--", ".", ":!" + TARGET, ":!" + LIFECYCLE])
+                expected = ["git", "diff", "--quiet", "HEAD", "--", ".", ":!" + TARGET, ":!" + LIFECYCLE]
+                if self.photo_overlay:
+                    expected.append(":!" + hermes.photo_patch_module().BRIDGE)
+                self.assertEqual(argv, expected)
                 return SimpleNamespace(returncode=int(self.dirty), stdout="")
             self.fail(f"Unexpected host process: {argv[0]}")
         with ExitStack() as stack:
@@ -133,6 +137,49 @@ class AttachVersionPlanningTests(unittest.TestCase):
         install.atomic_write_text(self.host, json.dumps(host))
         install.atomic_write_text(self.receipt, json.dumps({"schemaVersion": protocol, **{k: v for k, v in route.items() if k != "protocolVersion"}}))
         self.report["hermesRoute"] = route
+
+    def test_exact_historical_and_current_photo_overlay_preserve_parent(self):
+        self.head = CURRENT_HEAD
+        self.args.protocol = "v2"
+        self.prior_attachment("hermes-v0.23.4", protocol=2)
+        photo = hermes.photo_patch_module()
+        consumer, lifecycle = self.target.read_bytes(), self.lifecycle.read_bytes()
+        self.target.write_bytes(b"# synthetic photo consumer")
+        self.lifecycle.write_bytes(b"# synthetic photo lifecycle")
+        bridge = self.source / photo.BRIDGE
+        bridge.parent.mkdir(parents=True)
+        bridge.write_bytes(b"// synthetic photo bridge")
+        common = self.target.with_name("aira_legacy_photo.py")
+        helper = self.target.with_name("aira_photo_transport.py")
+        templates = self.repo / "deploy/gateway"
+        new_pair = ((templates / "legacy_photo.py").read_bytes(), (templates / "standalone_photo_adapter.py").read_bytes())
+        old_pair = (b"# old common fixture", b"# old standalone fixture")
+        real_digest = photo.helper_digest
+        old_digest = "e4bc436c875f988a44572b753e35739126e3d489c52036919770576086741087"
+
+        def digest(first, second):
+            return old_digest if (first, second) == old_pair else real_digest(first, second)
+
+        with patch.object(photo, "restore_consumer", return_value=consumer), \
+             patch.object(photo, "restore_adapter", return_value=lifecycle), \
+             patch.object(photo, "restore_bridge", return_value=b"// reviewed bridge"), \
+             patch.object(photo, "patch_consumer", return_value=self.target.read_bytes()), \
+             patch.object(photo, "patch_adapter", return_value=self.lifecycle.read_bytes()), \
+             patch.object(photo, "helper_digest", side_effect=digest):
+            for pair in (old_pair, new_pair):
+                with self.subTest(digest=digest(*pair)):
+                    self.photo_overlay = True
+                    common.write_bytes(pair[0])
+                    helper.write_bytes(pair[1])
+                    plan = self.plan()
+                    self.assertTrue(plan["photoOverlay"])
+                    self.assertEqual(plan["original"], {**plan["original"], **plan["desired"]})
+                    self.assertEqual((common.read_bytes(), helper.read_bytes()), pair)
+            self.photo_overlay = False
+            helper.write_bytes(b"# foreign")
+            self.dirty = True
+            with self.assertRaises(CommandError):
+                self.plan()
 
     def test_explicit_protocol_migration_plans_without_mutation(self):
         self.prior_attachment("hermes-v0.23.2")

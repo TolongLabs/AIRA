@@ -194,6 +194,12 @@ chat's native image method, and confirms only with a returned native message ID.
 pre-native refusal is failed; ambiguous invocation or lost evidence is unknown. Acknowledgement
 retries never repeat the native call. Final text is sent as trusted ordered bubbles once, with
 an independently recorded outcome. A partial native bubble send is unknown, not retried.
+An owner-legacy route may explicitly negotiate `stickerReplies: true` after the compatible helper
+is installed. Its final text claim may carry one separate, validated persona WebP sticker (digest
+and bounded bytes), selected once by the core, sent after the text and before any report. It is
+not a web photo, does not authorize another photo claim, and never changes the photo outcome.
+The adapter attempts the sticker once within the existing text claim; failure cannot resend text.
+An older marker or standalone route has the original text-claim shape with no sticker.
 Use only fixture-proven adapter revisions and outbound MIME types. Activation follows paired
 installation, pinned source verification and the acceptance gates in [Harness](harness.md#web-photo-acceptance).
 

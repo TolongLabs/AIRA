@@ -58,7 +58,7 @@ import { createToolServer } from './models/tool-server.js'
 import { type ModelClient, ModelError, type ModelResponse } from './models/types.js'
 import { createPromptBuilder, loadHarnessRules } from './prompt/builder.js'
 import type { MoodJudge } from './prompt/mood.js'
-import { withStickers } from './prompt/stickers.js'
+import { readReplySticker, selectReplySticker, withStickers } from './prompt/stickers.js'
 import { createLogger, type Logger } from './records/logger.js'
 import { createRedactor, secretsFromEnv } from './records/redact.js'
 import { pruneRecords } from './records/retention.js'
@@ -249,6 +249,10 @@ export async function createApp(options: AppOptions): Promise<App> {
       const route = photoRouteStatus()
       return route?.routeId === routeId ? route.mimes : []
     }
+    const legacyStickerReplies = (routeId: string) => {
+      const route = legacyPhoto?.status()
+      return route?.routeId === routeId && route.stickerReplies === true
+    }
     const mayPreparePhoto = (routeId: string, chatId: string, senderId?: string): boolean => {
       if (currentPhotoRoute() !== routeId || (standaloneGateway && !standaloneGateway.canDeliverPhoto(routeId, chatId)))
         return false
@@ -273,6 +277,15 @@ export async function createApp(options: AppOptions): Promise<App> {
         if (chat?.status !== 'active') return false
         const allowed = resolveSettings(storage, chat)['allowedSenders']?.value
         return allowed === 'all' || (Array.isArray(allowed) && allowed.includes(senderId))
+      },
+      replySticker: (routeId, chatId, characterId, stickerId) => {
+        if (!legacyStickerReplies(routeId)) return
+        const chat = getChat(storage, chatId)
+        if (chat?.status !== 'active') return
+        const settings = resolveSettings(storage, chat)
+        if (settings['expressions']?.value === false || settings['character']?.value !== characterId) return
+        const pack = packs().packs.get(characterId)
+        return pack ? readReplySticker(pack, stickerId) : undefined
       },
       onSettleError: () => logger.warn('photo.checkpoint_settle_failed'),
       mayDeliverDocument: (routeId, chatId) => {
@@ -783,7 +796,11 @@ export async function createApp(options: AppOptions): Promise<App> {
         nativeOnly: () => !!(legacyPhoto?.selected() || standaloneGateway?.photoSelected()),
         mayPrepare: mayPreparePhoto,
         mimes: photoMimes,
-        cleaner: textCleaner
+        cleaner: textCleaner,
+        selectSticker: (routeId, context, built) =>
+          legacyStickerReplies(routeId)
+            ? selectReplySticker({ context, built }, { storage, hostDataDir, now })
+            : undefined
       },
       ...(footerLinks ? { footerLinks } : {}),
       alerter,

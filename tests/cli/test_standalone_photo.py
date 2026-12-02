@@ -85,11 +85,87 @@ class PhotoAttachmentTests(unittest.TestCase):
                 post.assert_not_called()
                 self.assertFalse(paths["marker"].exists())
 
+    def test_existing_overlay_reuses_installed_digest_on_reapply_and_revoke(self):
+        repo = Path(__file__).resolve().parents[2]
+        templates = repo / "deploy/gateway"
+        new_pair = ((templates / "legacy_photo.py").read_bytes(), (templates / "standalone_photo_adapter.py").read_bytes())
+        old_pair = (b"# synthetic old common", b"# synthetic old public")
+        old_digest = "e4bc436c875f988a44572b753e35739126e3d489c52036919770576086741087"
+        real_digest = source.helper_digest
+
+        def digest(common, public):
+            # Model the historical exact-byte pair without shipping a second copy of the helper.
+            return old_digest if (common, public) == old_pair else real_digest(common, public)
+
+        for pair in (old_pair, new_pair):
+            with self.subTest(digest=digest(*pair)), TemporaryDirectory() as folder:
+                plan, _, _, _, _, args = self.fixture(Path(folder))
+                src, profile = plan["sourceDir"], Path(folder) / "profile"
+                plan.update(profileDir=profile, photoOverlay=True)
+                args.repo_root = repo
+                host = {"profile": "fixture", "routeId": PARENT}
+                paths = [src / name for name in (source.CONSUMER, source.ADAPTER, source.BRIDGE,
+                         "gateway/aira_legacy_photo.py", "gateway/aira_photo_transport.py")]
+                for path, data in zip(paths, (b"# consumer", b"# native", b"# bridge", *pair)):
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                marker = profile / "aira-photo-transport.json"
+                marker.write_text(json.dumps({"schemaVersion": 3, "state": "active", "profile": "fixture",
+                    "parentRouteId": PARENT, "routeId": ROUTE, "helperSha256": digest(*pair), "mimes": photos.MIMES}))
+                marker.chmod(0o600)
+                receipt = plan["home"] / "data/standalone/hermes-photo.json"
+                receipt.write_text(marker.read_text())
+                receipt.chmod(0o600)
+                before = {path: path.read_bytes() for path in paths}
+                with patch.object(photos, "_parent", return_value=(plan, host)), \
+                     patch.object(source, "helper_digest", side_effect=digest), \
+                     patch.object(photos.install, "DeployLock", side_effect=lambda _: contextlib.nullcontext()), \
+                     patch.object(photos.hermes, "SourceLock", side_effect=lambda _: contextlib.nullcontext()), \
+                     patch.object(photos, "_post", return_value={"routeId": ROUTE, "profile": "fixture", "mimes": photos.MIMES}) as post:
+                    photos.run_attach(args, "photo-repeat")
+                    self.assertEqual(post.call_args.args[1]["helperSha256"], digest(*pair))
+                    self.assertEqual(json.loads(marker.read_text())["routeId"], ROUTE)
+                    args.disable = True
+                    post.return_value = None
+                    photos.run_attach(args, "photo-disable")
+                    self.assertEqual(post.call_args.args[1]["helperSha256"], digest(*pair))
+                    self.assertEqual(json.loads(marker.read_text())["state"], "revoked")
+                    self.assertEqual({path: path.read_bytes() for path in paths}, before)
+                    paths[-1].write_bytes(pair[-1] + b"\n# foreign")
+                    with self.assertRaises(ValueError):
+                        photos._plan(args)
+
+    def test_new_overlay_installs_current_templates_and_digest(self):
+        repo = Path(__file__).resolve().parents[2]
+        templates = repo / "deploy/gateway"
+        pair = ((templates / "legacy_photo.py").read_bytes(), (templates / "standalone_photo_adapter.py").read_bytes())
+        with TemporaryDirectory() as folder:
+            plan, _, _, _, _, args = self.fixture(Path(folder))
+            src, profile = plan["sourceDir"], Path(folder) / "profile"
+            plan.update(profileDir=profile, photoOverlay=False)
+            args.repo_root = repo
+            host = {"profile": "fixture", "routeId": PARENT}
+            for rel in (source.CONSUMER, source.ADAPTER, source.BRIDGE):
+                path = src / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"# original fixture")
+            with patch.object(photos, "_parent", return_value=(plan, host)), \
+                 patch.object(source, "patch_consumer", return_value=b"# patched consumer"), \
+                 patch.object(source, "patch_adapter", return_value=b"# patched native"), \
+                 patch.object(source, "patch_bridge", return_value=b"// patched bridge"):
+                _, _, _, desired, base, marker = photos._plan(args)
+                self.assertEqual((desired["common"][0], desired["helper"][0]), pair)
+                self.assertEqual(base["helperSha256"], source.helper_digest(*pair))
+                self.assertIsNone(marker)
+                self.assertNotEqual(base["helperSha256"], "e4bc436c875f988a44572b753e35739126e3d489c52036919770576086741087")
+
     def test_release_helper_digest_is_exact(self):
         root=Path(__file__).resolve().parents[2]
         digest=source.helper_digest((root/"deploy/gateway/legacy_photo.py").read_bytes(),
                                     (root/"deploy/gateway/standalone_photo_adapter.py").read_bytes())
-        self.assertIn(digest,(root/"src/gateway/standalone-photo-pin.ts").read_text())
+        pins = (root/"src/gateway/standalone-photo-pin.ts").read_text()
+        self.assertIn(digest, pins)
+        self.assertIn("e4bc436c875f988a44572b753e35739126e3d489c52036919770576086741087", pins)
 
 if __name__=="__main__":
     unittest.main()

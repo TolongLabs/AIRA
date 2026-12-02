@@ -20,6 +20,11 @@ ROUTE = "12345678-1234-4123-8123-123456789abc"
 TOKEN = "synthetic-token-for-loopback-fixture"
 IMAGE = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGOUbLjDwMDAxMDAwMDAAAAQ4wF5F9HjJgAAAABJRU5ErkJggg==")
 
+STICKER = base64.b64decode("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEAAUAmJaQAA3AA/v89WQAA")
+
+def sticker(data=STICKER):
+    return {"sha256": hashlib.sha256(data).hexdigest(), "base64": base64.b64encode(data).decode()}
+
 
 def event(mid="fixture-mid", **raw):
     data = {"chatId": "fixture-chat@lid", "senderId": "fixture-member@lid", "messageId": mid,
@@ -86,7 +91,9 @@ class Native:
 
     async def send_image_file(self, chat, path):
         file = Path(path)
-        self.calls.append(("image", chat, file.read_bytes(), file.suffix, file.stat().st_mode & 0o777))
+        self.calls.append(("sticker", chat, file.read_bytes(), file.parent.name, file.name, file.stat().st_mode & 0o777)
+                          if file.suffix == ".webp" else
+                          ("image", chat, file.read_bytes(), file.suffix, file.stat().st_mode & 0o777))
         return self.result
 
     async def _aira_photo_send_bubble(self, chat, text):
@@ -171,6 +178,92 @@ class LegacyPhotoTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.adapter.handle(event()))
         await self.adapter.advance()
         self.assertEqual(len(self.native.calls), 3)
+
+    async def test_text_then_one_sticker_survives_lost_ack_and_restart(self):
+        item = {"id": "fixture-text", "kind": "text"}
+        final = manifest("final", [item])
+        self.responses = [final, {"schemaVersion": 3, "delivery": {**item,
+                          "bubbles": ["first", "second"], "sticker": sticker()}},
+                          {"schemaVersion": 3, "accepted": False}]
+        self.assertTrue(await self.adapter.handle(event()))
+        await self.adapter.advance()
+        self.assertEqual(self.native.calls, [("text", "fixture-chat@lid", "first"),
+                                            ("text", "fixture-chat@lid", "second"),
+                                            ("sticker", "fixture-chat@lid", STICKER, "stickers", "selected.webp", 0o600)])
+        self.assertEqual(self.calls[-1][1]["outcome"], "confirmed")
+        self.assertNotIn("nativeId", self.calls[-1][1])
+        journal = json.loads(self.adapter.path.read_text())
+        record = next(iter(journal.values()))
+        self.assertEqual(record["attempts"], {"fixture-text": {"kind": "text", "outcome": "confirmed", "acked": False}})
+        self.assertNotIn(sticker()["base64"], self.adapter.path.read_text())
+        self.adapter = legacy_photo.LegacyPhoto(self.native, self.home)
+        self.responses = [{"schemaVersion": 3, "accepted": True}, final]
+        await self.adapter.advance()
+        self.assertEqual([action for action, _ in self.calls], ["ingress", "claim", "ack", "ack", "resume"])
+        self.assertEqual(self.calls[2], self.calls[3])
+        self.assertEqual(len(self.native.calls), 3)
+
+    async def test_malformed_sticker_claim_fails_before_any_native_effect(self):
+        valid = sticker()
+        for index, invalid in enumerate((None, [], {**valid, "filename": "other.webp"},
+                {**valid, "sha256": "0" * 64}, {**valid, "base64": valid["base64"] + "="},
+                sticker(b"RIFF0000WAVE"), sticker(b"not RIFF"), sticker(STICKER + b"x" * 500_000))):
+            with self.subTest(index=index):
+                item = {"id": f"text-{index}", "kind": "text"}
+                self.responses = [manifest("final", [item]), {"schemaVersion": 3, "delivery": {**item,
+                                  "bubbles": ["fixture"], "sticker": invalid}}, {"schemaVersion": 3, "accepted": True}]
+                self.assertTrue(await self.adapter.handle(event(f"invalid-{index}")))
+                await self.adapter.advance()
+                self.assertEqual(self.calls[-1][1]["outcome"], "failed")
+        self.assertEqual(self.native.calls, [])
+
+    async def test_standalone_custom_configuration_accepts_only_original_text_claim(self):
+        self.adapter = legacy_photo.LegacyPhoto(self.native, self.home, configuration=lambda: legacy_photo._config())
+        for index, extension in enumerate(({}, {"sticker": sticker()})):
+            item = {"id": f"text-{index}", "kind": "text"}
+            self.responses = [manifest("final", [item]), {"schemaVersion": 3, "delivery": {**item,
+                              "bubbles": ["fixture"], **extension}}, {"schemaVersion": 3, "accepted": True}]
+            self.assertTrue(await self.adapter.handle(event(f"standalone-{index}")))
+            await self.adapter.advance()
+            self.assertEqual(self.calls[-1][1]["outcome"], "failed" if extension else "confirmed")
+        self.assertEqual(self.native.calls, [("text", "fixture-chat@lid", "fixture")])
+
+    async def test_sticker_uncertainty_does_not_resend_or_change_image_evidence(self):
+        for index, result in enumerate((None, SimpleNamespace(success=True, message_id=None),
+                                        RuntimeError("synthetic native uncertainty"))):
+            with self.subTest(index=index):
+                self.native.calls.clear()
+                image, text = {"id": f"image-{index}", "kind": "image"}, {"id": f"text-{index}", "kind": "text"}
+                final = manifest("final", [text])
+                self.responses = [manifest("prepared", [image]), {"schemaVersion": 3, "delivery": {**image,
+                                  "mime": "image/png", "sha256": hashlib.sha256(IMAGE).hexdigest(),
+                                  "base64": base64.b64encode(IMAGE).decode()}}, {"schemaVersion": 3, "accepted": True},
+                                  final, {"schemaVersion": 3, "delivery": {**text, "bubbles": ["fixture"],
+                                  "sticker": sticker()}}, {"schemaVersion": 3, "accepted": False}]
+                original = Native.send_image_file
+
+                async def send(chat, path):
+                    sent = await original(self.native, chat, path)
+                    if Path(path).suffix != ".webp":
+                        return sent
+                    if isinstance(result, Exception):
+                        raise result
+                    return result
+
+                self.native.send_image_file = send
+                self.assertTrue(await self.adapter.handle(event(f"uncertain-sticker-{index}")))
+                await self.adapter.advance()
+                await self.adapter.advance()
+                self.assertEqual([call[0] for call in self.native.calls], ["image", "text", "sticker"])
+                image_ack, text_ack = [body for action, body in self.calls if action == "ack"][-2:]
+                self.assertEqual((image_ack["outcome"], image_ack["nativeId"]), ("confirmed", "fixture-native-id"))
+                self.assertEqual(text_ack["outcome"], "unknown")
+                self.assertNotIn("nativeId", text_ack)
+                self.adapter = legacy_photo.LegacyPhoto(self.native, self.home)
+                self.responses = [{"schemaVersion": 3, "accepted": True}, final]
+                await self.adapter.advance()
+                self.assertEqual(self.calls[-2][1], text_ack)
+                self.assertEqual(len(self.native.calls), 3)
 
     async def test_no_second_image_when_resume_changes_delivery_id(self):
         image = lambda ident: {"schemaVersion": 3, "delivery": {"id": ident, "kind": "image",

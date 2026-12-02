@@ -28,6 +28,7 @@ DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 CONFIG_KEYS = ("AIRA_PHOTO_ROUTE_ID", "AIRA_PHOTO_PROFILE", "AIRA_PHOTO_TOKEN_FILE")
 MAX_TEXT = 32768
 MAX_IMAGE = 5_000_000
+MAX_STICKER = 500_000
 MAX_DOCUMENT = 5 * 1024 * 1024
 MAX_RESPONSE = 4 * ((MAX_DOCUMENT + 2) // 3) + 4096
 MAX_JOURNAL = 8 * 1024 * 1024
@@ -266,7 +267,21 @@ def _manifest(value):
     return value if kinds in allowed[value["phase"]] else None
 
 
-def _claimed(value, item, chunk_limit):
+def _decoded_bytes(value, limit):
+    encoded = value.get("base64")
+    if not isinstance(encoded, str) or len(encoded) > 4 * ((limit + 2) // 3) or not _matches(DIGEST, value.get("sha256")):
+        return None
+    try:
+        data = base64.b64decode(encoded, validate=True)
+        if (not 0 < len(data) <= limit or base64.b64encode(data).decode("ascii") != encoded
+                or hashlib.sha256(data).hexdigest() != value["sha256"]):
+            return None
+    except (ValueError, UnicodeError):
+        return None
+    return data
+
+
+def _claimed(value, item, chunk_limit, allow_sticker=False):
     if (not isinstance(value, dict) or set(value) != {"schemaVersion", "delivery"}
             or type(value["schemaVersion"]) is not int or value["schemaVersion"] != 3):
         return None
@@ -275,11 +290,21 @@ def _claimed(value, item, chunk_limit):
         return None
     if item["kind"] == "text":
         bubbles = delivery.get("bubbles")
-        if (set(delivery) != {"id", "kind", "bubbles"} or not isinstance(bubbles, list) or not 1 <= len(bubbles) <= 32
+        fields = {"id", "kind", "bubbles"}
+        if (set(delivery) != fields and (not allow_sticker or set(delivery) != fields | {"sticker"})
+                or not isinstance(bubbles, list) or not 1 <= len(bubbles) <= 32
                 or not all(_bounded_text(line, chunk_limit) and line.strip()
                            for line in bubbles) or sum(len(line.encode("utf-16-le")) // 2 for line in bubbles) > MAX_TEXT):
             return None
-        return bubbles
+        data = None
+        if "sticker" in delivery:
+            sticker = delivery["sticker"]
+            if not isinstance(sticker, dict) or set(sticker) != {"sha256", "base64"}:
+                return None
+            data = _decoded_bytes(sticker, MAX_STICKER)
+            if data is None or data[:4] != b"RIFF" or data[8:12] != b"WEBP":
+                return None
+        return bubbles, data
     mime = delivery.get("mime")
     if item["kind"] == "image":
         if not isinstance(mime, str) or mime not in IMAGE_TYPES or set(delivery) != {"id", "kind", "mime", "sha256", "base64"}:
@@ -290,14 +315,10 @@ def _claimed(value, item, chunk_limit):
                 or set(delivery) != {"id", "kind", "mime", "sha256", "base64", "filename"}):
             return None
         filename, limit = DOCUMENT_TYPES[mime], MAX_DOCUMENT
-    encoded = delivery.get("base64")
-    if not isinstance(encoded, str) or len(encoded) > 4 * ((limit + 2) // 3) or not _matches(DIGEST, delivery.get("sha256")):
+    data = _decoded_bytes(delivery, limit)
+    if data is None:
         return None
     try:
-        data = base64.b64decode(encoded, validate=True)
-        if (not 0 < len(data) <= limit or base64.b64encode(data).decode("ascii") != encoded
-                or hashlib.sha256(data).hexdigest() != delivery["sha256"]):
-            return None
         if mime == "image/png" and not data.startswith(b"\x89PNG\r\n\x1a\n"):
             return None
         if mime == "image/jpeg" and not data.startswith(b"\xff\xd8\xff"):
@@ -506,27 +527,36 @@ class LegacyPhoto:
     async def _native(self, binding, item, payload):
         chat = binding["chat"]
         if item["kind"] == "text":
-            for index, bubble in enumerate(payload):
+            bubbles, sticker = payload
+            for index, bubble in enumerate(bubbles):
                 result = await self.adapter._aira_photo_send_bubble(chat, bubble)
                 if result is None:  # private adapter contract: definite pre-native refusal
                     return ("failed" if index == 0 else "unknown"), None
                 if getattr(result, "success", False) is not True or not _matches(IDENTITY, getattr(result, "message_id", None)):
                     return "unknown", None
-            return "confirmed", None
-        filename, data = payload
+            if sticker is None:
+                return "confirmed", None
+            # The installed sticker-media-type patch recognizes this exact directory and extension.
+            filename, data = "stickers/selected.webp", sticker
+        else:
+            filename, data = payload
+        # After text, even a definite pre-native sticker refusal is a partial delivery.
+        refused = "unknown" if item["kind"] == "text" else "failed"
         try:
             temporary = tempfile.TemporaryDirectory(prefix="aira-photo-")
         except OSError:
-            return "failed", None
+            return refused, None
         with temporary as directory:
             path = Path(directory) / filename
             try:
+                if item["kind"] == "text":
+                    path.parent.mkdir(mode=0o700)
                 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(fd, "wb") as handle:
                     handle.write(data)
             except OSError:
-                return "failed", None
-            if item["kind"] == "image":
+                return refused, None
+            if item["kind"] in ("image", "text"):
                 result = await self.adapter.send_image_file(chat, str(path))
             else:
                 result = await self.adapter.send_document(chat, str(path), file_name=filename)
@@ -553,7 +583,8 @@ class LegacyPhoto:
         self._save()
         response = await asyncio.to_thread(_post, config, "claim", {**binding, "id": item_id})
         try:
-            payload = _claimed(response, item, min(4095, self.adapter._outgoing_chunk_limit()))
+            payload = _claimed(response, item, min(4095, self.adapter._outgoing_chunk_limit()),
+                               allow_sticker=self.configuration is _config)
             current = self.configuration()
             allowed = (current == config and self.compatible()
                        and self.adapter._is_sender_authorized(binding["sender"], binding["kind"], binding["chat"]) is True)

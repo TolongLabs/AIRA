@@ -282,6 +282,10 @@ settings inheritance. Cover one-bubble and max-length rendering, custom or disab
 stickers, report coexistence, delayed/missing native IDs, races, restart at preparation/checkpoint/claim/
 ack/close, route revocation and archive/forget. Run previous/current binary fixtures on the additive
 schema, including rollback and stale event replay. Measure dispatch wait and subscription startup.
+With persona expressions enabled, cover a clarification and a confirmed or unsent owned photo reply.
+Verify exactly one selected sticker, one native attempt after text, no media directive in stored text,
+no repeat after lost acknowledgement, and no change to the image ledger. Cover disabled expressions,
+missing or malformed sticker files, and old legacy/standalone marker compatibility.
 Release requires zero unauthorized or duplicate native attempts, zero wrong fixture subjects, honest
 partial facts, and the installed adapter's verified source and native image MIME evidence.
 

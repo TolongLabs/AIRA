@@ -281,6 +281,13 @@ the gateway's replay journal to resume an uncertain event. Verify paired, health
 if needed, revoke new grants, drain/settle and roll back the pair before resuming ordinary service.
 The selected owner profile must use the independent, reviewed runner hook seam. Verify both the
 public pin and the exact installed owner-patched source in a disposable fixture before activation.
+For persona stickers on owned photo replies, upgrade the core first while retaining the original
+route marker. With the selected gateway stopped and no owned dispatch in flight, replace the helper
+with the fixture-verified revision, verify the existing native `sticker-media-type` hook, then add
+`stickerReplies: true` to the private route marker and restart the gateway. On rollback remove that
+field before restoring the older helper or core; retain the route identity and replay journal.
+The updated standalone CLI recognizes both exact reviewed public helper pairs without rewriting or
+rotating an existing verified pair. It still negotiates no sticker capability for standalone routes.
 
 #### Standard Version-Pinned Attachment
 
