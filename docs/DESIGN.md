@@ -86,7 +86,11 @@ The base pair is white and black with six original AIRA finishes and twenty five
 curated pairing at full color; selecting a palette also selects its recommended texture.
 The owner can then choose any finish independently. The live sample and dashboard
 blend the gradient stops toward the light or dark canvas to keep reading contrast.
-Semantic controls, focus colors and reading surfaces keep their existing roles.
+The selected palette also supplies the reading surfaces, inputs, dialogs, selection accent
+and focus color in both modes. Palette stops are blended toward mode-appropriate neutrals
+for contrast; glass and solid surfaces use the same tint at different opacity. Semantic status
+colors retain their meaning. The original AIRA palette and forced-colors presentation stay
+unchanged. The reference is credited here, not in the dashboard.
 Navigation retains the shell during location changes. Reduced motion falls back to the static finish.
 Navigation uses white at 32 percent in light mode and smoked neutral at 36 percent in dark mode; content cards use white at 73 percent in light or charcoal at 82
 percent in dark. The outer shells lightly diffuse the canvas behind a directional edge highlight. Stipple remains visible through the glass.

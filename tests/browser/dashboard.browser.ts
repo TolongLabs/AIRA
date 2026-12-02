@@ -3,9 +3,12 @@ import { createServer } from 'node:http'
 import { resolve } from 'node:path'
 import { AxeBuilder } from '@axe-core/playwright'
 import { chromium, firefox, webkit } from 'playwright'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { ensureChat, setChatLabel } from '../../src/settings/chats.js'
 import { queueModel, startApp } from '../support/app.js'
+
+// The full cross-browser journey has exceeded the generic 60s budget on CI under parallel load.
+vi.setConfig({ testTimeout: 90_000 })
 
 for (const engine of [chromium, firefox, webkit]) {
   it('opens the production preview, follows links and restores phone focus in ' + engine.name(), async () => {
@@ -242,6 +245,15 @@ for (const engine of [chromium, firefox, webkit]) {
         await page.reload()
         await page.locator('.dashboard-backdrop--lattice').waitFor()
         expect(await texture.textContent()).toContain('Lattice')
+        const readingSurface = () =>
+          page
+            .locator('.appearance-preview')
+            .evaluate((el) => el.ownerDocument.defaultView!.getComputedStyle(el).backgroundColor)
+        const airaColor = await readingSurface()
+        await page.getByRole('radio', { name: /Indigo Hour/ }).check()
+        await expect.poll(readingSurface).not.toBe(airaColor)
+        await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+        await expect.poll(readingSurface).toBe(airaColor)
         await page.goto(origin + '/app/preview/characters/example/edit')
         await page.getByPlaceholder('my-character').fill('sample-copy')
         await page.getByRole('button', { name: 'Copy to editable pack' }).click()

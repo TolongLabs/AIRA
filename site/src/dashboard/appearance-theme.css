@@ -1,0 +1,150 @@
+/* Palette roles follow the selected gradient rather than repainting semantic status hues.
+   The two source stops come from the catalogue; mode blends bound their contrast. */
+:root[data-appearance-palette] {
+  --palette-shell: color-mix(in srgb, #ecebf0 74%, var(--palette-tone));
+  --palette-card: color-mix(in srgb, #fff 70%, var(--palette-tone));
+  --palette-card-secondary: color-mix(in srgb, #fff 78%, var(--palette-highlight));
+  --palette-sunk: color-mix(in srgb, #fff 86%, var(--palette-highlight));
+  --palette-active: color-mix(in srgb, #fff 74%, var(--palette-highlight));
+  --palette-accent: color-mix(in srgb, #14141a 74%, var(--palette-tone));
+  --palette-on-accent: #fff;
+  --palette-up: #0d4633;
+  --palette-down: #6a1429;
+  --palette-amber: #623300;
+  --palette-ink: color-mix(in srgb, #15151b 92%, var(--palette-tone));
+  --palette-muted: color-mix(in srgb, #2b2d33 85%, var(--palette-tone));
+  --palette-faint: color-mix(in srgb, #303138 86%, var(--palette-tone));
+  --palette-line: color-mix(in srgb, #565860 65%, var(--palette-tone));
+  --palette-tile: color-mix(in srgb, var(--palette-card) 73%, transparent);
+  --palette-glass: color-mix(in srgb, var(--palette-shell) 32%, transparent);
+  --palette-inset: color-mix(in srgb, var(--palette-accent) 9%, transparent);
+  --palette-border: color-mix(in srgb, var(--palette-accent) 17%, transparent);
+  --palette-rim: rgb(255 255 255 / 0.7);
+  --palette-edge: rgb(255 255 255 / 0.59);
+  --palette-modal: color-mix(in srgb, var(--palette-card) 94%, transparent);
+}
+
+:root[data-appearance-palette][data-theme='dark'] {
+  --palette-shell: color-mix(in srgb, #101116 85%, var(--palette-tone));
+  --palette-card: color-mix(in srgb, #15151b 72%, var(--palette-tone));
+  --palette-card-secondary: color-mix(in srgb, #15151b 84%, var(--palette-highlight));
+  --palette-sunk: color-mix(in srgb, #0b0c11 83%, var(--palette-highlight));
+  --palette-active: color-mix(in srgb, #14161c 74%, var(--palette-highlight));
+  --palette-accent: color-mix(in srgb, #faf7fc 68%, var(--palette-tone));
+  --palette-on-accent: #101116;
+  --palette-up: #8cf6c1;
+  --palette-down: #ffb8c4;
+  --palette-amber: #ffcf86;
+  --palette-ink: color-mix(in srgb, #f8f7fc 95%, var(--palette-tone));
+  --palette-muted: color-mix(in srgb, #d4d4d9 90%, var(--palette-tone));
+  --palette-faint: color-mix(in srgb, #cdced2 88%, var(--palette-tone));
+  --palette-line: color-mix(in srgb, #8f9097 80%, var(--palette-tone));
+  --palette-tile: color-mix(in srgb, var(--palette-card) 82%, transparent);
+  --palette-glass: color-mix(in srgb, var(--palette-shell) 36%, transparent);
+  --palette-inset: color-mix(in srgb, var(--palette-accent) 10%, transparent);
+  --palette-border: color-mix(in srgb, var(--palette-accent) 18%, transparent);
+  --palette-rim: color-mix(in srgb, var(--palette-accent) 12%, transparent);
+  --palette-edge: color-mix(in srgb, var(--palette-accent) 17%, transparent);
+  --palette-modal: color-mix(in srgb, var(--palette-card) 96%, transparent);
+}
+
+/* Map roles on both the shell and the document, so portalled controls match.
+   AIRA has no appearance-palette attribute and retains its original roles. */
+:root[data-appearance-palette][data-theme],
+:root[data-appearance-palette][data-theme] .dashboard-shell {
+  --paper: var(--palette-card-secondary);
+  --card: var(--palette-card);
+  --card-2: var(--palette-card-secondary);
+  --sunk: var(--palette-sunk);
+  --text: var(--palette-ink);
+  --ink: var(--palette-ink);
+  --read: var(--palette-ink);
+  --muted: var(--palette-muted);
+  --faint: var(--palette-faint);
+  --accent: var(--palette-accent);
+  --on-accent: var(--palette-on-accent);
+  --up: var(--palette-up);
+  --down: var(--palette-down);
+  --amber: var(--palette-amber);
+  --active: var(--palette-active);
+  --accent-soft: var(--palette-active);
+  --line: var(--palette-line);
+  --line-strong: var(--palette-line);
+  --line-2: var(--palette-border);
+  --tile-inset: var(--palette-inset);
+  --tile-edge: var(--palette-border);
+  --rim: var(--palette-rim);
+  --edge: var(--palette-edge);
+  --glass-fill: var(--palette-tile);
+  --glass-edge: var(--palette-border);
+  --chart-ink: var(--palette-accent);
+  --chart-track: var(--palette-inset);
+}
+
+:root[data-appearance-palette][data-theme] .dashboard-shell {
+  --glass: var(--palette-glass);
+  --tile: var(--palette-tile);
+  --glass-fill: var(--tile);
+}
+
+:root[data-appearance-palette][data-theme='dark'] .dashboard-shell {
+  --shell-sheen: linear-gradient(135deg, var(--palette-rim), transparent 36%, transparent 78%, var(--palette-inset));
+}
+
+:root[data-appearance-palette] .dashboard-shell :focus-visible {
+  outline-color: var(--accent);
+}
+
+:root[data-appearance-palette] .dashboard-select-menu {
+  background: var(--card);
+  color: var(--ink);
+  border-color: var(--line);
+}
+:root[data-appearance-palette] .dashboard-select-option[data-highlighted] {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+:root[data-appearance-palette] .dashboard-modal {
+  background: var(--palette-modal);
+  color: var(--ink);
+}
+
+:root[data-appearance-palette] .persona-create-dialog[data-agent='true'] {
+  --agent-panel: var(--card-2);
+  --agent-border: var(--line);
+  --agent-muted: var(--muted);
+  --agent-action: var(--accent);
+  --agent-on-action: var(--on-accent);
+  background: var(--card);
+}
+
+:root[data-appearance-palette][data-surfaces='solid'] {
+  --palette-glass: var(--palette-shell);
+  --palette-tile: var(--palette-card);
+  --palette-modal: var(--palette-card);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-appearance-palette][data-theme] {
+    --palette-glass: var(--palette-shell);
+    --palette-tile: var(--palette-card);
+    --palette-modal: var(--palette-card);
+  }
+}
+
+@supports not (backdrop-filter: blur(1px)) {
+  :root[data-appearance-palette][data-theme] {
+    --palette-glass: var(--palette-shell);
+  }
+}
+
+:root[data-appearance-palette][data-surfaces='solid'] .dashboard-shell {
+  --shell-sheen: none;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-appearance-palette][data-theme] .dashboard-shell {
+    --shell-sheen: none;
+  }
+}

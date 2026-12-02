@@ -43,21 +43,13 @@
 
 .appearance-lede,
 .appearance-hint,
-.appearance-credit,
 .appearance-notice {
   margin: 0;
   color: var(--muted);
 }
 
-.appearance-hint,
-.appearance-credit {
+.appearance-hint {
   font-size: 12px;
-}
-
-.appearance-credit a {
-  color: var(--accent);
-  text-decoration: underline;
-  text-underline-offset: 2px;
 }
 
 .appearance-group {
