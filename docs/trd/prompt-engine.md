@@ -207,6 +207,18 @@ when the deadline allows. If regeneration cannot run or still breaks role, the t
 in-character error line. The cleaner records `fourth_wall`. The failure stores only the matched pattern name as
 `persona_leak`.
 
+### Requested photo outcome
+
+For an owned photo turn, do not trust model prose, Markdown images or transport directives as
+delivery evidence. Keep the factual body and ordinary tool/source formatting. Prepare a bounded
+checkpoint with three fully rendered alternatives: native confirmed, definitely unsent and
+unconfirmed. Render a known failure or policy refusal directly without issuing an image.
+Reserve notice and footer space before splitting, keep the hard chunk and bubble limits, and
+resolve short links once. Preserve factual content before optional prose. Skip sticker selection
+before updating its state. Only a confirmed rendering may use the existing `send_photo` footer
+label. Invalid renderings refuse issuance rather than append an unchecked suffix to closed text.
+Select one immutable rendering in the sole close transaction; history and replay see that text.
+
 ## Tool Footer
 
 When a turn uses a tool, the reply ends with a footer. One line says what the tool did. For research, the footer

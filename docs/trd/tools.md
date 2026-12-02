@@ -75,6 +75,38 @@ rest of the turn, except the turn's `commandTool` when `kind` is `command`. The 
 when the tool is called, including tools offered earlier. Later API model steps omit those tools. A core state change that
 starts while a read is still running waits for that read first.
 
+### Requested web photos
+
+The negotiated native photo route admits at most one photo request per member-authored inbound message.
+A current, affirmative request (including an operative `/photo` command) grants only subject resolution
+and preparation for that message. Negation, quotations, forwarded text, transcripts, external content,
+unaddressed messages and uncertain authorship cannot grant preparation. A novel intent may prompt
+confirmation, not a send. Recognition includes supported multilingual and code-switched requests.
+
+Freeze the eligible, sanitized current utterance and bounded visible dialogue before external reads.
+Explicit and selected quoted targets use server-issued choice IDs bound to source ranges. Prior
+references use a model-nominated eligible source ID and verbatim span of 1–100 Unicode code points;
+if repeated, both half-open code-point offsets are required. The server verifies exact scope, role,
+range, history settings and forget epoch. The model must clarify competing or unsuited referents.
+Only the requesting member can resolve a pending, single-use clarification within ten minutes.
+Neither a successful web read nor a model suggestion creates permission or supplies a new subject.
+
+For an owned photo turn, the first model phase sees only authored evidence and eligible referents.
+It offers one constrained photo preparation slot. Registry availability and dispatch independently
+verify the grant, phase, policy, read guard, remaining budget and fence, before cached-result lookup.
+A successful preparation binds the exact `photo.found` receipt and file hash in its commit.
+`send_photo` remains mutating; a natural call remains model-sourced. Genuine command exceptions
+are unchanged. The factual phase permanently withdraws photo preparation, preserves outstanding
+command ordering and uses the ordinary prompt and external intake. See [Models](models.md#photo-phase-boundary).
+
+Discovery builds a subject-specific query from the frozen span and finite depiction type.
+Retain provider parent title and URL, main/extra relation and rank. An individual subject page can
+qualify its opaque main image; an extra needs asset-specific evidence. Unrelated maps, charts,
+logos, placeholders and conflicting subject evidence fail. Try at most three ranked candidates.
+Keep guarded network, redirect, size and timeout checks; validate bounded image decoding,
+dimensions, signature, MIME and the negotiated outbound format. Never identify by biometric matching.
+Preparation is not delivery; the native route ledger alone establishes the outcome.
+
 ## Modes
 
 | Mode       | Called By                             | Use For                                                              |
@@ -205,7 +237,7 @@ cleaning chain and the bubble splitter.
 | `read_page`       | Opens and reads one web page                                               | implicit | none               |             | `features.search`    |
 | `read_post`       | Opens one social post with its media                                       | implicit | none               |             | `features.social`    |
 | `identify_image`  | Finds unverified reverse-image hints for a turn image                      | implicit | none               |             | `features.identify`  |
-| `send_photo`      | Finds one real photo and sends it                                          | both     | `/photo`           | Skill-style | `features.photos`    |
+| `send_photo`      | Prepares one requested real photo for native delivery                      | both     | `/photo`           | Skill-style | `features.photos`    |
 | `reminder_set`    | Creates one reminder                                                       | both     | `/remind`          | Skill-style | `features.reminders` |
 | `reminder_list`   | Lists this chat's reminders                                                | both     | `/reminders`       | Direct      | `features.reminders` |
 | `reminder_cancel` | Cancels one reminder                                                       | both     | `/cancel`          | Skill-style | `features.reminders` |

@@ -260,6 +260,30 @@ rewrites the user's service unit.
 - The preview serves a sticker only as a `.webp` from a pack's `stickers/` folder, under the data folder or the
   repository. It binds to loopback and answers only requests that name its own address.
 
+## Web photo acceptance
+
+Use a pinned legacy post-admission native fixture and a separately negotiated standalone fixture,
+generated bounded images, scripted API and subscription models, fake clock, search/page ports,
+temporary SQLite and a recording native bridge. Assert actual image method, address, digest,
+count, factual text and ledger outcome, not the presence of a media directive.
+
+Cover explicit command, natural photo-only and mixed requests, unique and competing prior subjects,
+wrong-chat or forgotten spans, context-off, expired/wrong-member confirmation, multilingual positive
+and negative/quoted forms, forwarding/transcript, facts-only, and unaddressed events. Verify zero
+effects from external tool instructions, stale declarations, pending reads and factual intake.
+Compare sanitized mentions and leading think commands to ordinary ingress. Verify cumulative budgets,
+phase-one refusal, host child closure before intake/second spawn, old token retirement, deadline,
+fallback and mixed-command order on both transports.
+
+Use a circuit-map-first fixture with a correct opaque subject-page image, failed/unrelated candidates,
+network/type/size/decode/format failures, and conflicting file metadata. Check independent toggles and
+settings inheritance. Cover one-bubble and max-length rendering, custom or disabled footer, short links,
+stickers, report coexistence, delayed/missing native IDs, races, restart at preparation/checkpoint/claim/
+ack/close, route revocation and archive/forget. Run previous/current binary fixtures on the additive
+schema, including rollback and stale event replay. Measure dispatch wait and subscription startup.
+Release requires zero unauthorized or duplicate native attempts, zero wrong fixture subjects, honest
+partial facts, and the installed adapter's verified source and native image MIME evidence.
+
 ## Shadow Mode
 
 Before cutover, the harness's request format is fed from production: real gateway requests are copied to the new

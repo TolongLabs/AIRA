@@ -145,6 +145,24 @@ The host also reports `aira-router.service` separately. Its local OpenAI-compati
 A pinned regeneration stays on its original role. Switching transports after an API failure cannot repeat tools
 already called in that turn.
 
+### Photo phase boundary
+
+A granted turn shares one deadline, route/role, model attempt and spend allowance, tool count,
+elapsed tool time, call-ID sequence and outstanding command obligations. Initialize the count/time
+limits before declarations or MCP listing. Dispatch rejects cached or stale calls and API batches
+retain the originating phase. If a mixed turn has one remaining call and facts need lookup,
+reserve the call for the facts. Skip preparation when the remaining time cannot support both phases.
+
+End the preparation phase before external intake. API rebuilds the factual prompt and next
+request, not replaying a completed call. Subscription closes the photo-only MCP session and awaits
+the host's bounded child-close acknowledgement before a second process on the same route and model.
+An unconfirmed child exit prevents factual handoff and photo claim. Run ordinary media/link intake
+and full prompt construction outside both tool timers and processes; charge media and model usage
+in their normal categories. The new session has a fresh token and factual-only startup catalog
+with outstanding eligible commands. It gets prior call outcomes and consumed budgets; no photo
+declaration or call can return. Only the factual phase writes reply prose. Preserve fallback
+restrictions after attempted tools and benchmark the extra subscription startup.
+
 ## Host Runner Service
 
 The `claude` program needs the owner's login, which lives in his home folder on the host. A container cannot hold
