@@ -181,6 +181,11 @@ A gateway can continue its prior conversation path only on an explicit pass. Own
 ambiguous response loss and malformed/time-out replies never fall through. Resume the same bound
 event. Completion ingress for an already owned event returns no reply. Check route, chat, sender
 and readiness on every operation. Historical untyped media must not replay on uncertain evidence.
+The owner legacy adapter executes the pinned runner's existing pre-dispatch hook body on the
+individual admitted event before batching, with the same skip/rewrite/allow outcomes and exact
+sender authorization. An ordinary pass records that the hook already ran; mixed preflight and
+non-preflight batches retain the ordinary hook path. Operational prompts and unfamiliar rewrites
+defer to the old gateway without granting a photo.
 
 An owned result returns either prepared image IDs or final text/report IDs, never arbitrary
 paths or media directives. Claim releases bounded canonical bytes only once and only for the
