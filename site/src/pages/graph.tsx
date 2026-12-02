@@ -360,7 +360,7 @@ function GraphCanvas({ focusId }: { focusId?: string } = {}) {
     })
     themeWatch.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['data-theme']
+      attributeFilter: ['data-theme', 'data-appearance-palette']
     })
 
     function resize() {

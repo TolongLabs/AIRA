@@ -52,7 +52,7 @@ export function useApi<T>(path: string | null): Async<T> {
    Charts need real colour values, not `var(--accent)`: Chrome does not
    resolve CSS variables inside SVG *presentation attributes*, which is how
    recharts applies fill and stroke — so the bars rendered invisible. Read the
-   computed value once and re-read whenever the theme flips. */
+   computed value once and re-read whenever the theme or palette changes. */
 
 export function useThemeColors<K extends string>(names: Record<K, string>): Record<K, string> {
   const read = useCallback(() => {
@@ -72,7 +72,7 @@ export function useThemeColors<K extends string>(names: Record<K, string>): Reco
     const mo = new MutationObserver(apply)
     mo.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['data-theme']
+      attributeFilter: ['data-theme', 'data-appearance-palette']
     })
     const mq = window.matchMedia('(prefers-color-scheme: dark)')
     mq.addEventListener('change', apply)
