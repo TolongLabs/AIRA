@@ -4,7 +4,8 @@
   --sidebar-padding: 12px;
   --rail-slot: calc(var(--rail-width) - var(--sidebar-padding) - var(--sidebar-padding) - 2px);
   --glass: color-mix(in srgb, #fff var(--frost-light), transparent);
-  --shell-filter: blur(var(--frost-blur)) saturate(var(--frost-saturation));
+  /* Blend the filtered backdrop with its raw texture, not the reading surfaces. */
+  --shell-filter: blur(var(--frost-blur)) saturate(var(--frost-saturation)) opacity(var(--frost-strength));
   --shell-sheen: linear-gradient(
     135deg,
     rgb(255 255 255 / 0.22),

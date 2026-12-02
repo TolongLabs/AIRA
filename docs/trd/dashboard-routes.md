@@ -148,8 +148,9 @@ return. On narrow screens routine and library detail links bring the selected pa
 
 ## Owner workspace refinements
 
-Shell glass uses the active finish's blur, saturation and tint coverage profile behind navigation,
-content and the live sample, independently of palette tint. Solid reading surfaces,
+Shell glass uses the active finish's blur, saturation, filter strength and tint coverage profile behind navigation,
+content and the live sample, independently of palette tint. Partial filter strength retains a share of the raw
+texture without changing reading-card opacity. Solid reading surfaces,
 reduced transparency, and forced colors provide an opaque alternative. Dashboard controls use
 the shared switch, buttons, choice marks, and menus while retaining accessible names and keyboard input.
 
