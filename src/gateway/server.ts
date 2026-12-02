@@ -14,6 +14,7 @@ import { NO_REPLY, openStream, writeReply } from './response.js'
 import { type StandaloneGateway, StandaloneGatewayError } from './standalone.js'
 import { standaloneReplyText } from './standalone-delivery.js'
 import { MAX_MEDIA_BODY } from './standalone-media.js'
+import type { PhotoAction, PhotoGateway } from './web-photo-gateway.js'
 
 // The OpenAI-compatible endpoint the gateway calls (docs/trd/system.md#gateway-contract).
 // A turn always gets status 200 with a deliverable reply. An error status is only for a request the core
@@ -34,6 +35,7 @@ export interface GatewayServerOptions {
   installationMode?: InstallationMode
   standaloneReadiness?: () => StandaloneReadiness
   standaloneGateway?: StandaloneGateway
+  photoGateway?: PhotoGateway
   /** More fields for the health report, such as the newest snapshot. The updater reads them. */
   health?: () => Record<string, unknown>
   /** Called after each turn request has been answered. It must not throw. */
@@ -63,6 +65,7 @@ type StandaloneAction =
   | 'v2ReminderPoll'
   | 'v2ReminderClaim'
   | 'v2ReminderAck'
+  | 'v3AttachPhoto'
 const STANDALONE_ENDPOINTS = new Map<string, StandaloneAction>([
   ['/v1/aira/attach-check', 'v1Attach'],
   ['/v1/aira/turn', 'v1Turn'],
@@ -73,7 +76,14 @@ const STANDALONE_ENDPOINTS = new Map<string, StandaloneAction>([
   ['/v2/aira/delivery/ack', 'v2Ack'],
   ['/v2/aira/reminders/poll', 'v2ReminderPoll'],
   ['/v2/aira/reminders/claim', 'v2ReminderClaim'],
-  ['/v2/aira/reminders/ack', 'v2ReminderAck']
+  ['/v2/aira/reminders/ack', 'v2ReminderAck'],
+  ['/v3/aira/attach-photo', 'v3AttachPhoto']
+])
+const PHOTO_ENDPOINTS = new Map<string, PhotoAction>([
+  ['/v3/aira/photo/ingress', 'ingress'],
+  ['/v3/aira/photo/resume', 'resume'],
+  ['/v3/aira/photo/claim', 'claim'],
+  ['/v3/aira/photo/ack', 'ack']
 ])
 
 function readBody(request: IncomingMessage, limit: number): Promise<string> {
@@ -375,7 +385,18 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
     try {
       let input: unknown
       try {
-        input = JSON.parse(await readBody(request, isMedia ? MAX_MEDIA_BODY : 256 * 1024))
+        const raw = await readBody(request, action === 'v3AttachPhoto' ? 4096 : isMedia ? MAX_MEDIA_BODY : 256 * 1024)
+        input = JSON.parse(raw)
+        if (action === 'v3AttachPhoto') {
+          // This new contract is flat. Reject duplicate keys (including escaped aliases) before negotiation.
+          const keys = new Set<string>()
+          for (const token of raw.matchAll(/("(?:[^"\\]|\\.)*")\s*(:)?/gs)) {
+            if (!token[2]) continue
+            const key = JSON.parse(token[1]!) as string
+            if (keys.has(key)) throw new Error('duplicate attachment key')
+            keys.add(key)
+          }
+        }
       } catch {
         json(response, 400, { error: { code: 'gateway_malformed' } }, log)
         return
@@ -390,6 +411,15 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
         if (action === 'v2Attach') {
           if (response.destroyed) return
           json(response, 200, { schemaVersion: 2, hermes: adapter.attachTyped(input) }, log)
+          return
+        }
+        if (action === 'v3AttachPhoto') {
+          if (response.destroyed) return
+          if (!options.ready()) {
+            json(response, 503, { error: { code: 'service_unavailable' } }, log)
+            return
+          }
+          json(response, 200, { schemaVersion: 3, photo: adapter.attachPhoto(input) }, log)
           return
         }
         if (action === 'v2Claim') {
@@ -472,6 +502,27 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
   return createServer((request, response) => {
     const path = (request.url ?? '').split('?')[0] ?? ''
     const standalone = options.installationMode === 'standalone'
+    const photo = PHOTO_ENDPOINTS.get(path)
+    if (request.method === 'POST' && photo) {
+      const adapter = options.photoGateway
+      if (!adapter) {
+        json(response, 401, { error: { code: 'gateway_auth_required' } }, log)
+        return
+      }
+      void adapter
+        .handle(
+          photo,
+          request,
+          () => options.ready() && (!standalone || options.chatbotReady?.() === true),
+          options.maxBodyBytes
+        )
+        .then(({ status, body }) => json(response, status, body, log))
+        .catch(() => {
+          log.error('gateway.photo_failed')
+          json(response, 500, { error: { code: 'gateway_failed' } }, log)
+        })
+      return
+    }
     const chatbotActive = !standalone || (options.chatbotReady?.() ?? false)
     if (request.method === 'GET' && path === '/health') {
       const ready = options.ready()

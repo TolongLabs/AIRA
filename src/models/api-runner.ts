@@ -4,9 +4,10 @@ import { BaseLlm, type BaseLlmConnection, BaseTool, InMemoryRunner, LlmAgent } f
 import type { Content, FunctionDeclaration } from '@google/genai'
 import { createLogger, type Logger } from '../records/logger.js'
 import { outcomePayload } from '../tools/outcomes.js'
-import type { ModelCallRecord, OfferedTool, ReplyTarget, RunResult, TurnRunner } from '../turn/types.js'
+import type { ModelCallRecord, OfferedTool, PhotoRunPhase, ReplyTarget, RunResult, TurnRunner } from '../turn/types.js'
 import { retryDelayMs } from './retry-delay.js'
 import type { ReplyRoute } from './routed-client.js'
+import { reserveModelAttempt, ToolRunBudget } from './tool-server.js'
 import {
   type ModelClient,
   ModelError,
@@ -30,7 +31,8 @@ export interface ApiRunnerOptions {
     think: boolean,
     /** A regeneration's route, the model that gave the first reply. Absent: the normal routing. */
     route: ReplyRoute | undefined,
-    deadline: number
+    deadline: number,
+    beforeRetry?: () => void
   ) => ModelClient
   /** The model id asked of the client. A routed client replaces it per role. */
   model: string
@@ -50,17 +52,16 @@ interface LoopState {
   signal: AbortSignal
   deadline: number
   turnId: string
-  toolCalls: number
-  maxCalls: number
-  toolMs: number
-  chainLimit?: 'calls' | 'time'
+  budget: ToolRunBudget
+  phase?: PhotoRunPhase
+  reserveModelAttempt?: () => void
+  sharedIds: boolean
+  /** Only calls in the current provider batch may be dispatched. */
+  batch: Map<string, string>
   usage: ModelUsage
   costUsd: number
   model: string
   text?: string
-  receipts: string[]
-  /** For commands: the named tools offered alone until each has been called once. */
-  firstTools: string[]
   /** A provider's state per step, keyed by the step's first tool call id. Kept for this turn only. */
   replays: Map<string, TurnState>
   /** The first failure of the loop. The agent kit must not swallow it. */
@@ -120,25 +121,11 @@ class SeamLlm extends BaseLlm {
 
   async *generateContentAsync(llmRequest: LlmRequest): AsyncGenerator<LlmResponse, void> {
     const { state } = this
-    const allowed = state.firstTools.length > 0 ? new Set(state.firstTools) : undefined
-    const request: ModelRequest = {
-      role: 'main',
-      model: this.options.model,
-      system: state.system,
-      messages: [...state.messages, ...loopMessages(llmRequest.contents, (callId) => state.replays.get(callId))],
-      // When a chain limit is reached, the tool list is withdrawn and the model answers with what it has.
-      // For commands, only the named tools not yet called are offered until each has been called once. A tool the
-      // registry has withdrawn this turn (a state change after a page read) is not declared; its call is still refused.
-      tools: state.chainLimit
-        ? []
-        : state.tools
-            .filter((tool) => (allowed === undefined || allowed.has(tool.schema.name)) && tool.available?.() !== false)
-            .map((tool) => tool.schema),
-      params: this.options.params ?? {}
-    }
+    const request = this.request(loopMessages(llmRequest.contents, (callId) => state.replays.get(callId)))
     try {
       const response = await this.generateStep(request)
       const toolCalls = response.toolCalls
+      state.batch = new Map(toolCalls.map((call) => [call.id, call.name]))
       if (toolCalls[0] && response.replay) state.replays.set(toolCalls[0].id, response.replay)
       if (toolCalls.length === 0) {
         if (response.text.trim() === '')
@@ -161,6 +148,27 @@ class SeamLlm extends BaseLlm {
     }
   }
 
+  private request(steps: ModelMessage[] = []): ModelRequest {
+    const { state } = this
+    return {
+      role: 'main',
+      model: this.options.model,
+      system: state.system,
+      messages: [...state.messages, ...steps],
+      tools: state.tools.filter((tool) => state.budget.allows(tool)).map((tool) => tool.schema),
+      params: this.options.params ?? {}
+    }
+  }
+
+  /** Preparation is one model step, not a conversational tool loop. */
+  async prepare(): Promise<void> {
+    const response = await this.generateStep(this.request())
+    const call = response.toolCalls[0]
+    const tool = this.state.tools.find((tool) => tool.schema.name === call?.name)
+    if (call && tool) await executeTool(tool, call.args, call.id, this.state, this.options)
+    this.state.text = ''
+  }
+
   private async generateStep(request: ModelRequest) {
     const { state } = this
     const now = () => this.options.now?.().getTime() ?? Date.now()
@@ -169,6 +177,7 @@ class SeamLlm extends BaseLlm {
     let recoveryEnd: number | undefined
     for (let retry = 0; ; retry++) {
       try {
+        state.reserveModelAttempt?.()
         const response = await state.client.call(next, signal)
         state.usage.inputTokens += response.usage.inputTokens
         state.usage.outputTokens += response.usage.outputTokens
@@ -176,10 +185,12 @@ class SeamLlm extends BaseLlm {
         state.costUsd += response.costUsd
         state.model = response.model
         const toolCalls = response.toolCalls.filter((call) => next.tools.some((tool) => tool.name === call.name))
-        if (response.text.trim() || toolCalls.length) return { ...response, toolCalls }
+        if (state.phase === 'photo-prepare' || response.text.trim() || toolCalls.length)
+          return { ...response, toolCalls }
         throw new ModelError('malformed', 'the model returned no text and no tool call')
       } catch (error) {
         if (
+          state.phase === 'photo-prepare' ||
           !(error instanceof ModelError) ||
           error.kind !== 'malformed' ||
           signal.aborted ||
@@ -191,7 +202,7 @@ class SeamLlm extends BaseLlm {
           const remaining = recoveryEnd - now()
           if (remaining <= 0) throw error
           signal = AbortSignal.any([state.signal, AbortSignal.timeout(remaining)])
-          if (state.firstTools.length === 0) {
+          if (state.budget.firstTools.length === 0) {
             const results = request.messages
               .filter((message) => message.role === 'tool')
               .map(({ name, content }) => ({ name, content }))
@@ -243,34 +254,48 @@ class SeamTool extends BaseTool {
   }
 
   async runAsync({ args, toolContext }: RunAsyncToolRequest): Promise<unknown> {
-    const { state, options } = this
-    const now = options.now ?? (() => new Date())
-    if (state.toolCalls >= state.maxCalls) state.chainLimit ??= 'calls'
-    else if (state.toolMs >= options.limits.timeBudgetMs) state.chainLimit ??= 'time'
-    if (state.chainLimit) {
-      return { content: outcomePayload({ kind: 'refused', reason: 'tool limit', code: 'tool_limit' }) }
+    const { state } = this
+    const id = toolContext.functionCallId
+    if (state.sharedIds) {
+      if (id === undefined || state.batch.get(id) !== this.name) {
+        return { content: outcomePayload({ kind: 'refused', reason: 'not now', code: 'not_now' }) }
+      }
+      state.batch.delete(id)
     }
-    state.toolCalls += 1
-    const firstIndex = state.firstTools.indexOf(this.name)
-    if (firstIndex !== -1) state.firstTools.splice(firstIndex, 1)
-    const callId = `${state.turnId}:${toolContext.functionCallId ?? state.toolCalls}`
-    const started = now().getTime()
-    try {
-      // A handler never throws into the loop: a failure is a typed result the model can read.
-      const result = await this.tool.call(args, callId, state.signal)
-      if (result.receiptId) state.receipts.push(result.receiptId)
-      return { content: result.content }
-    } catch (error) {
-      const log =
-        options.logger ??
-        createLogger({ level: 'warn', module: 'api_runner', ...(options.now ? { now: options.now } : {}) })
-      log.warn('api_tool_failed', { turnId: state.turnId, tool: this.name, error })
-      return { content: outcomePayload({ kind: 'error', reason: 'tool threw' }) }
-    } finally {
-      state.toolMs += now().getTime() - started
-      if (state.toolCalls >= state.maxCalls) state.chainLimit ??= 'calls'
-      else if (state.toolMs >= options.limits.timeBudgetMs) state.chainLimit ??= 'time'
+    return executeTool(this.tool, args, id, state, this.options)
+  }
+}
+
+async function executeTool(
+  tool: OfferedTool,
+  args: unknown,
+  id: string | undefined,
+  state: LoopState,
+  options: ApiRunnerOptions
+) {
+  const reservation = state.budget.reserve(tool)
+  if (!reservation) {
+    return {
+      content: state.budget.state.chainLimit
+        ? outcomePayload({ kind: 'refused', reason: 'tool limit', code: 'tool_limit' })
+        : outcomePayload({ kind: 'refused', reason: 'not now', code: 'not_now' })
     }
+  }
+  const callId = `${state.turnId}:${state.sharedIds ? reservation.number : (id ?? reservation.number)}`
+  try {
+    const result = await tool.call(args, callId, state.signal)
+    state.budget.recordResult(callId, result)
+    return { content: result.content }
+  } catch (error) {
+    const log =
+      options.logger ??
+      createLogger({ level: 'warn', module: 'api_runner', ...(options.now ? { now: options.now } : {}) })
+    log.warn('api_tool_failed', { turnId: state.turnId, tool: tool.schema.name, error })
+    const content = outcomePayload({ kind: 'error', reason: 'tool threw' })
+    state.budget.recordResult(callId, { ok: false, content })
+    return { content }
+  } finally {
+    reservation.finish()
   }
 }
 
@@ -295,75 +320,102 @@ export function createApiRunner(options: ApiRunnerOptions): TurnRunner {
       maxToolCalls,
       onCall,
       onSpendError,
-      replyTarget
+      replyTarget,
+      sharedBudget,
+      phase
     }): Promise<RunResult> {
+      if (phase && replyTarget && replyTarget.transport !== 'api')
+        throw new ModelError('transient', 'the reply route is not configured')
       const calls: ModelCallRecord[] = []
-      const offeredNames = new Set(tools.map((tool) => tool.schema.name))
+      const now = options.now ?? (() => new Date())
+      if (phase) {
+        const remaining = context.deadline - now().getTime()
+        if (!Number.isFinite(remaining) || remaining <= 0 || signal.aborted)
+          throw new ModelError('transient', 'turn deadline reached')
+        signal = AbortSignal.any([signal, AbortSignal.timeout(remaining)])
+      }
+      const client = options.clientFor(
+        (record) => {
+          calls.push(record)
+          onCall?.(record)
+        },
+        onSpendError,
+        Boolean(context.think),
+        routeOf(replyTarget),
+        context.deadline,
+        sharedBudget && phase ? () => reserveModelAttempt(sharedBudget, phase) : undefined
+      )
+      const budget = new ToolRunBudget(
+        { tools, firstTools, maxToolCalls, sharedBudget, phase, signal, deadline: context.deadline },
+        options.limits,
+        now
+      )
       const state: LoopState = {
         system,
         messages,
         tools,
-        client: options.clientFor(
-          (record) => {
-            calls.push(record)
-            onCall?.(record)
-          },
-          onSpendError,
-          Boolean(context.think),
-          routeOf(replyTarget),
-          context.deadline
-        ),
+        client,
         signal,
         deadline: context.deadline,
         turnId: context.turnId,
-        toolCalls: 0,
-        maxCalls: Math.min(maxToolCalls ?? options.limits.maxCallsPerTurn, options.limits.maxCallsPerTurn),
+        budget,
+        phase,
+        reserveModelAttempt: sharedBudget && phase ? () => reserveModelAttempt(sharedBudget, phase) : undefined,
+        sharedIds: sharedBudget !== undefined,
+        batch: new Map(),
         replays: new Map(),
-        toolMs: 0,
         usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0 },
         costUsd: 0,
-        model: options.model,
-        receipts: [],
-        // Commands for tools this chat is not offered have nothing to wait for.
-        firstTools: [...new Set(firstTools ?? [])].filter((name) => offeredNames.has(name))
+        model: options.model
       }
-      const agent = new LlmAgent({
-        name: 'turn',
-        model: new SeamLlm(state, options),
-        tools: tools.map((tool) => new SeamTool(tool, state, options))
-      })
-      const runner = new InMemoryRunner({ agent, appName: 'aira' })
       try {
-        const events = runner.runEphemeral({
-          userId: context.chat.chatId,
-          newMessage: { role: 'user', parts: [{ text: TRIGGER }] }
-        })
-        for await (const event of events) {
-          if (state.error !== undefined || signal.aborted) break
-          // The reply is taken from the model adapter, so nothing the agent kit adds can reach the chat.
-          void event
+        const llm = new SeamLlm(state, options)
+        if (phase === 'photo-prepare') await llm.prepare()
+        else {
+          const agent = new LlmAgent({
+            name: 'turn',
+            model: llm,
+            tools: tools.map((tool) => new SeamTool(tool, state, options))
+          })
+          const runner = new InMemoryRunner({ agent, appName: 'aira' })
+          const events = runner.runEphemeral({
+            userId: context.chat.chatId,
+            newMessage: { role: 'user', parts: [{ text: TRIGGER }] }
+          })
+          for await (const event of events) {
+            if (state.error !== undefined || signal.aborted) break
+            // The reply is taken from the model adapter, so nothing the agent kit adds can reach the chat.
+            void event
+          }
         }
       } catch (error) {
         state.error ??= error
+      } finally {
+        const retryable =
+          state.error instanceof ModelError &&
+          state.error.kind !== 'refusal' &&
+          state.error.kind !== 'budget' &&
+          !signal.aborted
+        await budget.close(true, retryable)
       }
       if (state.error !== undefined) {
         if (state.error instanceof ModelError) throw state.error
         throw new ModelError('transient', 'the agent loop failed', { cause: state.error })
       }
-      if (signal.aborted) throw new ModelError('transient', 'aborted')
+      if (signal.aborted || (phase && now().getTime() >= context.deadline)) throw new ModelError('transient', 'aborted')
       if (state.text === undefined) throw new ModelError('malformed', 'the loop ended with no reply')
       const last = calls[calls.length - 1]
       return {
         text: state.text,
         usage: state.usage,
         costUsd: state.costUsd,
-        model: state.model,
+        model: phase ? (last?.model ?? state.model) : state.model,
         role: last?.role ?? 'main',
         transport: 'api',
         calls,
-        toolMs: state.toolMs,
-        chainLimit: state.chainLimit,
-        receipts: state.receipts
+        toolMs: budget.state.toolMs,
+        chainLimit: budget.state.chainLimit,
+        receipts: [...budget.state.receipts]
       }
     }
   }

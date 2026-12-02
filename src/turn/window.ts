@@ -107,7 +107,7 @@ interface Row {
 export function readWindow(
   storage: Storage,
   chatId: string,
-  limits: { windowDays: number; maxMessages: number; excludeAbandonedPortable?: boolean },
+  limits: { windowDays: number; maxMessages: number; excludeAbandonedPortable?: boolean; throughMid?: string },
   now: () => Date = () => new Date()
 ): WindowMessage[] {
   const cutoff = new Date(now().getTime() - limits.windowDays * 86_400_000).toISOString()
@@ -126,12 +126,15 @@ export function readWindow(
            FROM session_message AS message
            WHERE chat_id = ? AND created_at >= ?
              AND ${PORTABLE_HISTORY_VISIBLE}
+             AND (? IS NULL OR position <= (SELECT id FROM session_message WHERE chat_id=message.chat_id AND mid=? AND role='user'))
            ORDER BY position DESC LIMIT ?`
         )
         .all(
           chatId,
           cutoff,
           ...portableHistoryArgs(limits.excludeAbandonedPortable ?? false),
+          limits.throughMid ?? null,
+          limits.throughMid ?? null,
           limits.maxMessages
         ) as Row[]
   )

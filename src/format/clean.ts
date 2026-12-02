@@ -14,6 +14,7 @@ import {
   RESEARCH_TOOLS
 } from './footer.js'
 import { fourthWallBreak } from './fourth-wall.js'
+import { type PhotoReplyOutcome, photoFactualText, photoNotice, photoNoticeLanguage } from './photo-reply.js'
 import { renderWhatsApp } from './render.js'
 
 // Seven-step reply cleaning chain (docs/trd/prompt-engine.md#cleaning-chain).
@@ -53,6 +54,8 @@ export interface CleanOptions {
   turnSources?: TurnSources
   /** False for text code wrote (a direct command's answer), which never steps out of role. */
   fourthWall?: boolean
+  photoOutcome?: PhotoReplyOutcome | 'pending'
+  photoLanguage?: string
 }
 
 const ELLIPSIS = String.fromCodePoint(0x2026)
@@ -469,7 +472,11 @@ function footerUrls(uses: readonly (string | SourceUse)[], marked: readonly stri
 export function cleanReply(text: string, options: CleanOptions): CleanReplyResult {
   const steps: string[] = []
   try {
-    let current = text
+    let current = options.photoOutcome ? photoFactualText(text) : text
+    const notice =
+      options.photoOutcome && options.photoOutcome !== 'pending'
+        ? photoNotice(options.photoOutcome, options.photoLanguage)
+        : undefined
 
     const afterTool = removeToolNarration(current.replace(CODE_REPLY_NOTE_LINE, ''), options.toolNames)
     if (afterTool !== current) {
@@ -494,7 +501,13 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
       current = withoutMarks
     }
 
-    const toolsOk = options.toolsOk ?? []
+    const allTools = options.toolsOk ?? []
+    const toolsOk =
+      options.photoOutcome && options.photoOutcome !== 'confirmed'
+        ? allTools.filter((tool) => tool !== 'send_photo')
+        : options.photoOutcome === 'confirmed' && allTools.includes('send_photo')
+          ? ['send_photo', ...allTools.filter((tool) => tool !== 'send_photo')]
+          : allTools
     const listCommand = options.commandTool !== undefined && LIST_COMMAND_TOOLS.has(options.commandTool)
     let maxChars = options.shape.maxChars
     if (listCommand) {
@@ -546,7 +559,7 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
       current = afterRender
     }
 
-    if (current.trim().length === 0) {
+    if (current.trim().length === 0 && !notice) {
       return {
         content: '',
         bubbleCount: 0,
@@ -567,12 +580,16 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
     const { bubbles, trimmed } = splitBubbles(current, {
       maxChars: options.bubbleMaxChars,
       maxBubbles: options.maxBubbles,
-      reserveChars: footer === undefined ? 0 : footer.length + 2
+      reserveChars: (footer === undefined ? 0 : footer.length + 2) + (notice === undefined ? 0 : notice.length + 2)
     })
     if (trimmed) steps.push('bubbles_trimmed')
 
     const capitalised = options.capitals === false ? bubbles : bubbles.map(capitaliseParagraphs)
     if (capitalised.some((bubble, i) => bubble !== bubbles[i])) steps.push('capitals')
+    if (notice) {
+      if (capitalised.length === 0) capitalised.push(notice)
+      else capitalised[capitalised.length - 1] += `\n\n${notice}`
+    }
     if (footer !== undefined && capitalised.length > 0) {
       capitalised[capitalised.length - 1] = `${capitalised[capitalised.length - 1]}\n\n${footer}`
       steps.push('footer')
@@ -603,9 +620,10 @@ export function createReplyCleaner(
   sources?: (turnId: string) => (string | SourceUse)[]
 ): ReplyCleaner {
   const usesByTurn = new WeakMap<object, (string | SourceUse)[]>()
+  const photoToolsByTurn = new WeakMap<object, string[]>()
 
   return {
-    clean({ text, context, built, run }) {
+    clean({ text, context, built, run, photoOutcome }) {
       try {
         const shapeObj =
           typeof built.shape === 'object' && built.shape !== null ? (built.shape as Record<string, unknown>) : undefined
@@ -626,7 +644,18 @@ export function createReplyCleaner(
           uses = sources?.(context.turnId) ?? []
           usesByTurn.set(context, uses)
         }
+        let recordedTools = photoOutcome ? photoToolsByTurn.get(context) : undefined
+        if (recordedTools === undefined) {
+          recordedTools = toolsOk?.(context.turnId) ?? []
+          if (photoOutcome) photoToolsByTurn.set(context, recordedTools)
+        }
+        const language = photoOutcome
+          ? photoNoticeLanguage(context.settings?.['language']?.value, context.messageText)
+          : undefined
         return cleanReply(text, {
+          ...(photoOutcome
+            ? { photoOutcome, ...(typeof language === 'string' ? { photoLanguage: language } : {}) }
+            : {}),
           toolNames: toolNames ? toolNames() : [],
           speakerNames: [context.character.card.displayName, context.character.card.id],
           lengthBypass,
@@ -642,7 +671,7 @@ export function createReplyCleaner(
             ? []
             : context.delivery?.kind === 'research'
               ? ['web_search', 'read_page']
-              : [...intakeKinds, ...(toolsOk ? toolsOk(context.turnId) : [])],
+              : [...intakeKinds, ...recordedTools],
           ...(context.commandTool === undefined ? {} : { commandTool: context.commandTool }),
           ...(context.character.card.capitaliseBubbles === false ? { capitals: false } : {}),
           ...(context.character.card.toolFooter ? { footer: context.character.card.toolFooter } : {}),

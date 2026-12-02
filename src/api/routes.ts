@@ -33,6 +33,7 @@ export interface SiteApiDeps {
   /** Standalone authority. Only standalone answers the extended health shape. */
   installationMode?: InstallationMode
   standaloneReadiness?: () => StandaloneReadiness
+  outboundPhotosReady?: () => boolean
   registry: ToolRegistry
   extractorAvailable?: boolean
   socialMirrors?: SocialMirrorSettings
@@ -122,6 +123,7 @@ function handleHealth(deps: SiteApiDeps): RouteResult {
       gatewayConnection: readiness?.hermes?.state === 'connected',
       reportDocuments: hasDocumentCapability(readiness?.hermes),
       inboundMedia: hasMediaCapability(readiness?.hermes) && base.roles.media.configured,
+      outboundPhotos: deps.outboundPhotosReady?.() === true,
       scheduler: readiness?.chatbot === 'ready' && hasSchedulerCapability(readiness.hermes)
     }
   })

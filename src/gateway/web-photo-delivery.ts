@@ -32,9 +32,11 @@ interface PhotoDeliveryOptions {
   now?: () => Date
   filesDir: string
   currentRoute: () => string | null
-  mayDeliverPhoto: (routeId: string, chatId: string) => boolean
+  mayDeliverPhoto: (routeId: string, chatId: string, senderId?: string) => boolean
+  mayDeliverReply?: (routeId: string, chatId: string, senderId: string) => boolean
   photoMimes: (routeId: string) => readonly string[]
   mayDeliverDocument?: (routeId: string, chatId: string) => boolean
+  onSettleError?: (error: unknown) => void
 }
 interface PreparedRow {
   receipt_id: string
@@ -259,8 +261,17 @@ function settleCheckpoint(
   })
 }
 
-export function recoverPhotoCheckpoints(storage: Storage, now: () => Date = () => new Date()): void {
-  const ids = storage.read((db) => db.prepare('SELECT turn_id FROM web_photo_checkpoint').pluck().all() as string[])
+export function recoverPhotoCheckpoints(storage: Storage, now: () => Date = () => new Date(), routeId?: string): void {
+  const ids = storage.read(
+    (db) =>
+      db
+        .prepare(
+          `SELECT c.turn_id FROM web_photo_checkpoint c JOIN web_photo_ingress p
+    ON p.chat_id=c.chat_id AND p.inbound_mid=c.inbound_mid WHERE (? IS NULL OR p.route_id=?)`
+        )
+        .pluck()
+        .all(routeId ?? null, routeId ?? null) as string[]
+  )
   for (const id of ids) settleCheckpoint(storage, id, now, true)
 }
 
@@ -268,6 +279,7 @@ export function createPhotoDelivery(storage: Storage, options: PhotoDeliveryOpti
   const now = options.now ?? (() => new Date())
   const current = (input: PhotoBinding) => options.currentRoute() === input.routeId
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
+  let stopped = false
   const settle = (turnId: string, routeId: string, force = false) => {
     const closed = settleCheckpoint(storage, turnId, now, force, options.currentRoute() !== routeId)
     if (closed) {
@@ -276,6 +288,22 @@ export function createPhotoDelivery(storage: Storage, options: PhotoDeliveryOpti
     }
     return closed
   }
+  function scheduleSettle(attempt: PhotoAttempt, delay: number, retryDelay = 250) {
+    if (stopped) return
+    const timer = setTimeout(() => {
+      timers.delete(attempt.turnId)
+      try {
+        settle(attempt.turnId, attempt.routeId, true)
+      } catch (error) {
+        options.onSettleError?.(error)
+        // The sealed checkpoint remains authoritative after a failed write. Keep trying
+        // at a bounded rate; a process restart can also recover it from the same ledger.
+        scheduleSettle(attempt, retryDelay, Math.min(retryDelay * 2, 5000))
+      }
+    }, delay)
+    timer.unref()
+    timers.set(attempt.turnId, timer)
+  }
   function publish(
     attempt: PhotoAttempt,
     sealed: SealedPhotoReply,
@@ -283,7 +311,7 @@ export function createPhotoDelivery(storage: Storage, options: PhotoDeliveryOpti
   ): PhotoDeliveryDescriptor | null {
     if (
       !current(attempt) ||
-      !options.mayDeliverPhoto(attempt.routeId, attempt.chatId) ||
+      !options.mayDeliverPhoto(attempt.routeId, attempt.chatId, attempt.senderId) ||
       ![sealed.confirmed, sealed.unsent, sealed.uncertain].every((value) => photoReplyBubbles(value) !== null)
     )
       return null
@@ -344,17 +372,7 @@ export function createPhotoDelivery(storage: Storage, options: PhotoDeliveryOpti
       also?.(db)
       return { id, kind: 'image' as const }
     })
-    if (result) {
-      const timer = setTimeout(
-        () => {
-          timers.delete(attempt.turnId)
-          settle(attempt.turnId, attempt.routeId, true)
-        },
-        Math.max(0, Date.parse(sealed.dispatchDeadline) - now().getTime())
-      )
-      timer.unref()
-      timers.set(attempt.turnId, timer)
-    }
+    if (result) scheduleSettle(attempt, Math.max(0, Date.parse(sealed.dispatchDeadline) - now().getTime()))
     return result
   }
   function resume(input: PhotoBinding): PhotoManifest | null {
@@ -421,7 +439,7 @@ export function createPhotoDelivery(storage: Storage, options: PhotoDeliveryOpti
           image &&
           image.receipt_id === row.web_photo_receipt_id &&
           image.sha256 === row.file_sha256 &&
-          options.mayDeliverPhoto(input.routeId, input.chatId)
+          options.mayDeliverPhoto(input.routeId, input.chatId, input.senderId)
             ? imageBytes(image, options.filesDir, options.photoMimes(input.routeId))
             : null
         if (!bytes || !image) {
@@ -439,6 +457,12 @@ export function createPhotoDelivery(storage: Storage, options: PhotoDeliveryOpti
           base64: bytes.data.toString('base64')
         }
       } else {
+        if (options.mayDeliverReply?.(input.routeId, input.chatId, input.senderId) === false) {
+          db.prepare(
+            "UPDATE standalone_delivery SET expires_at=min(expires_at,?) WHERE delivery_id=? AND state='pending'"
+          ).run(at, input.id)
+          return null
+        }
         const reply = db
           .prepare(
             `SELECT s.content FROM inbound_message i JOIN turn t ON t.turn_id=i.turn_id JOIN session_message s ON s.turn_id=t.turn_id AND s.role='assistant' AND s.chat_id=i.chat_id
@@ -503,7 +527,15 @@ export function createPhotoDelivery(storage: Storage, options: PhotoDeliveryOpti
     claim,
     ack,
     settle,
+    issueFinal(db: Db, input: PhotoBinding & { turnId: string }) {
+      if (!current(input)) return
+      const report = options.mayDeliverDocument?.(input.routeId, input.chatId)
+        ? readStandaloneReport(db, options.filesDir, input)
+        : null
+      issueOwnedFinal(db, input, now, report ? { sha256: report.sha256, receiptId: report.receiptId } : undefined)
+    },
     closeTimers() {
+      stopped = true
       for (const timer of timers.values()) clearTimeout(timer)
       timers.clear()
     }

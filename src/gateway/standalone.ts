@@ -18,6 +18,7 @@ import type { GatewayRequest } from './request.js'
 import { createStandaloneDeliveryLedger } from './standalone-delivery.js'
 import { decodeDirectMedia, directMediaSchema } from './standalone-media.js'
 import { createStandaloneReminderQueue } from './standalone-reminders.js'
+import { recoverPhotoCheckpoints } from './web-photo-delivery.js'
 
 export const STANDALONE_ADAPTER_VERSION = 'hermes-v0.23.4'
 export const STANDALONE_ADAPTER_VERSIONS = ['hermes-v0.23.2', 'hermes-v0.23.3', STANDALONE_ADAPTER_VERSION] as const
@@ -86,6 +87,37 @@ const typedAttachment = z.discriminatedUnion('action', [
   attachment.extend({ schemaVersion: z.literal(2), action: z.literal('disconnect'), routeId: z.uuid(), deadlineMs }),
   attachment.extend({ schemaVersion: z.literal(2), action: z.literal('downgrade'), routeId: z.uuid(), deadlineMs })
 ])
+// Photo negotiation is deliberately separate from the older exact v1/v2 receipts and envelopes.
+const photoMimes = z.tuple([z.literal('image/jpeg'), z.literal('image/png')])
+const helperHash = z.string().regex(/^[0-9a-f]{64}$/)
+const photoAttachmentBase = z.strictObject({
+  schemaVersion: z.literal(3),
+  adapterVersion: adapterVersionSchema,
+  profile: profileId,
+  parentRouteId: z.uuid(),
+  helperSha256: helperHash,
+  deadlineMs
+})
+const photoAttachment = z.discriminatedUnion('action', [
+  photoAttachmentBase.extend({ action: z.literal('connect'), mimes: photoMimes }),
+  photoAttachmentBase.extend({ action: z.literal('disconnect'), routeId: z.uuid() })
+])
+const photoReceipt = photoAttachmentBase.omit({ deadlineMs: true }).extend({
+  routeId: z.uuid({ version: 'v4' }),
+  notBeforeMs: z.number().int().positive(),
+  mimes: photoMimes
+})
+const photoActivation = z.strictObject({ routeId: z.uuid({ version: 'v4' }), notBeforeMs: z.number().int().positive() })
+export type PhotoRouteStatus = {
+  routeId: string
+  profile: string
+  mimes: readonly ['image/jpeg', 'image/png']
+}
+/** Trusted local release evidence, never inferred from a client capability declaration. */
+export type VerifiedStandalonePhotoHelper = {
+  adapterVersion: (typeof STANDALONE_ADAPTER_VERSIONS)[number]
+  helperSha256: string
+}
 const typedTurn = turnSchema.extend({ schemaVersion: z.literal(2), routeId: z.uuid() })
 const mediaTurn = typedTurn.extend({ media: directMediaSchema })
 const deliveryBinding = z.strictObject({
@@ -146,9 +178,17 @@ export class StandaloneGatewayError extends Error {
 
 const detached: InactiveRoute = { state: 'disconnected', adapterVersion: null, profile: null, verifiedAt: null }
 
-export function createStandaloneGateway(dataRoot: string, storage: Storage, now: () => Date = () => new Date()) {
+export function createStandaloneGateway(
+  dataRoot: string,
+  storage: Storage,
+  now: () => Date = () => new Date(),
+  verifiedPhotoHelpers: readonly VerifiedStandalonePhotoHelper[] = []
+) {
   const token = ensurePrivateToken(dataRoot, 'gateway.token')
   const receiptPath = join(dataRoot, 'standalone', 'hermes.json')
+  const photoReceiptPath = join(dataRoot, 'standalone', 'hermes-photo.json')
+  // Not included in portable backups: a copied database cannot activate an old native route.
+  const photoActivationPath = join(dataRoot, 'web-photo-activation.json')
 
   const status = (): HermesRouteStatus => {
     try {
@@ -178,6 +218,142 @@ export function createStandaloneGateway(dataRoot: string, storage: Storage, now:
     const candidate = header?.match(/^Bearer ([0-9a-f]{64})$/)?.[1]
     return candidate !== undefined && verifyStandaloneOwnerToken(token, candidate)
   }
+
+  const approvedHelper = (version: string, hash: string): boolean =>
+    verifiedPhotoHelpers.some((helper) => helper.adapterVersion === version && helper.helperSha256 === hash)
+
+  const boundPhotoReceipt = (parent: HermesRouteStatus) => {
+    if (parent.state !== 'connected' || parent.protocolVersion !== 2) return null
+    try {
+      const raw = readPrivateText(photoReceiptPath, 4096)
+      if (raw === undefined) return null
+      const parsed = photoReceipt.safeParse(JSON.parse(raw))
+      if (!parsed.success) return null
+      const receipt = parsed.data
+      return receipt.parentRouteId === parent.routeId &&
+        receipt.routeId !== parent.routeId &&
+        receipt.profile === parent.profile &&
+        receipt.adapterVersion === parent.adapterVersion
+        ? receipt
+        : null
+    } catch {
+      return null
+    }
+  }
+
+  const activePhotoStatus = (parent: HermesRouteStatus): PhotoRouteStatus | null => {
+    const receipt = boundPhotoReceipt(parent)
+    if (!receipt || !approvedHelper(receipt.adapterVersion, receipt.helperSha256)) return null
+    try {
+      const raw = readPrivateText(photoActivationPath, 4096)
+      const activation = raw ? photoActivation.safeParse(JSON.parse(raw)) : undefined
+      if (
+        !activation?.success ||
+        activation.data.routeId !== receipt.routeId ||
+        activation.data.notBeforeMs !== receipt.notBeforeMs
+      )
+        return null
+    } catch {
+      return null
+    }
+    const { routeId, profile, mimes } = receipt
+    return { routeId, profile, mimes }
+  }
+
+  const photoStatus = (): PhotoRouteStatus | null => activePhotoStatus(status())
+  const photoCutoff = (routeId: string): number | undefined => {
+    const parent = status()
+    const receipt = boundPhotoReceipt(parent)
+    return activePhotoStatus(parent)?.routeId === routeId ? receipt?.notBeforeMs : undefined
+  }
+  const retirePhotoRoute = (routeId: string) => {
+    // Retire the old generation's prepared/uncertain checkpoints before changing the route authority.
+    recoverPhotoCheckpoints(storage, now, routeId)
+    storage.tx((db) =>
+      db
+        .prepare("UPDATE standalone_delivery SET expires_at=min(expires_at,?) WHERE route_id=? AND state='pending'")
+        .run(now().toISOString(), routeId)
+    )
+    writePrivateText(photoReceiptPath, JSON.stringify({ schemaVersion: 3, state: 'disconnected' }) + '\n', true)
+  }
+
+  const authorizedPhotoRoute = (header: string | undefined, routeId: string, profile: string): boolean => {
+    if (!authorized(header)) return false
+    const route = photoStatus()
+    return route !== null && route.routeId === routeId && route.profile === profile
+  }
+
+  const attachPhoto = (input: unknown): PhotoRouteStatus | null => {
+    const parsed = photoAttachment.safeParse(input)
+    if (!parsed.success) throw new StandaloneGatewayError(400, 'hermes_contract_failed')
+    const data = parsed.data
+    const remaining = data.deadlineMs - now().getTime()
+    if (remaining <= 0 || remaining > 10_000) throw new StandaloneGatewayError(409, 'hermes_contract_failed')
+    const parent = status()
+    if (parent.state === 'connected' && parent.profile !== data.profile)
+      throw new StandaloneGatewayError(409, 'hermes_profile_conflict')
+    if (
+      parent.state !== 'connected' ||
+      parent.protocolVersion !== 2 ||
+      parent.routeId !== data.parentRouteId ||
+      parent.adapterVersion !== data.adapterVersion
+    )
+      throw new StandaloneGatewayError(409, 'hermes_contract_failed')
+    let receipt: z.infer<typeof photoReceipt>
+    if (data.action === 'connect') {
+      if (!approvedHelper(data.adapterVersion, data.helperSha256))
+        throw new StandaloneGatewayError(409, 'hermes_contract_failed')
+      const current = boundPhotoReceipt(parent)
+      if (current) {
+        if (current.helperSha256 === data.helperSha256 && activePhotoStatus(parent)) return photoStatus()
+        // A valid old receipt without its lineage marker is dormant (e.g. restore).
+        // The explicit connect rotates it and fences all pre-activation native timestamps.
+        if (activePhotoStatus(parent)) throw new StandaloneGatewayError(409, 'hermes_contract_failed')
+        retirePhotoRoute(current.routeId)
+      }
+      const { action: _action, deadlineMs: _deadline, ...capability } = data
+      receipt = { ...capability, routeId: randomUUID(), notBeforeMs: Math.ceil(now().getTime() / 1000) * 1000 }
+    } else {
+      const current = boundPhotoReceipt(parent)
+      if (current?.routeId !== data.routeId || current.helperSha256 !== data.helperSha256)
+        throw new StandaloneGatewayError(409, 'hermes_contract_failed')
+      retirePhotoRoute(current.routeId)
+      return null
+    }
+    try {
+      writePrivateText(photoReceiptPath, JSON.stringify(receipt) + '\n', true)
+      writePrivateText(
+        photoActivationPath,
+        JSON.stringify({ routeId: receipt.routeId, notBeforeMs: receipt.notBeforeMs }) + '\n',
+        true
+      )
+    } catch {
+      throw new StandaloneGatewayError(503, 'hermes_contract_failed')
+    }
+    const result = photoStatus()
+    if (data.action === 'connect' ? result === null : result !== null)
+      throw new StandaloneGatewayError(503, 'hermes_contract_failed')
+    return result
+  }
+
+  const mayDeliverOnPhotoRoute = (
+    routeId: string | undefined,
+    chatId: string,
+    feature: 'features.photos' | 'features.reports'
+  ): boolean => {
+    const parent = status()
+    if (!routeId || activePhotoStatus(parent)?.routeId !== routeId) return false
+    // A separate image capability cannot implicitly add document authority to a text-only v2 parent.
+    if (feature === 'features.reports' && !hasDocumentCapability(parent)) return false
+    const chat = getChat(storage, chatId)
+    return chat?.status === 'active' && resolveSetting(storage, chat, feature).value === true
+  }
+
+  const canDeliverPhoto = (routeId: string | undefined, chatId: string): boolean =>
+    mayDeliverOnPhotoRoute(routeId, chatId, 'features.photos')
+
+  const canDeliverPhotoReport = (routeId: string | undefined, chatId: string): boolean =>
+    mayDeliverOnPhotoRoute(routeId, chatId, 'features.reports')
 
   const canDeliverDocument = (routeId: string | undefined, chatId: string): boolean => {
     const route = status()
@@ -281,6 +457,8 @@ export function createStandaloneGateway(dataRoot: string, storage: Storage, now:
         (parsed.data.action === 'disconnect' && current.adapterVersion !== adapterVersion)
       )
         throw new StandaloneGatewayError(409, 'hermes_contract_failed')
+      const photo = boundPhotoReceipt(current)
+      if (photo) retirePhotoRoute(photo.routeId)
       return persist(
         parsed.data.action === 'disconnect'
           ? { schemaVersion: 1, state: 'disconnected' }
@@ -296,6 +474,8 @@ export function createStandaloneGateway(dataRoot: string, storage: Storage, now:
       current.capabilities.every((capability, index) => capability === capabilities[index])
     )
       return current
+    const photo = boundPhotoReceipt(current)
+    if (photo) retirePhotoRoute(photo.routeId)
     return persist({
       schemaVersion: 2,
       state: 'connected',
@@ -431,6 +611,10 @@ export function createStandaloneGateway(dataRoot: string, storage: Storage, now:
   return {
     status,
     authorized,
+    photoStatus,
+    photoCutoff,
+    authorizedPhotoRoute,
+    attachPhoto,
     attach,
     attachTyped,
     parseTurn,
@@ -441,6 +625,8 @@ export function createStandaloneGateway(dataRoot: string, storage: Storage, now:
     ackTyped,
     delivery,
     canDeliverDocument,
+    canDeliverPhoto,
+    canDeliverPhotoReport,
     canReceiveMedia,
     reminderScopeFor,
     mayRunReminder,

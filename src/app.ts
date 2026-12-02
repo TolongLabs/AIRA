@@ -21,10 +21,14 @@ import { withAttachments } from './format/attachments.js'
 import { createReplyCleaner } from './format/clean.js'
 import { createFooterLinks } from './format/short-links.js'
 import { writeChatFlags } from './gateway/chat-flags.js'
+import { createLegacyPhotoAuthority } from './gateway/legacy-photo-authority.js'
 import { discardInterruptedReminders } from './gateway/reminder-scope.js'
 import { writeScheduleFile } from './gateway/schedule.js'
 import { createGatewayServer } from './gateway/server.js'
 import { createStandaloneGateway } from './gateway/standalone.js'
+import { VERIFIED_STANDALONE_PHOTO_HELPERS } from './gateway/standalone-photo-pin.js'
+import { createPhotoDelivery } from './gateway/web-photo-delivery.js'
+import { createPhotoGateway } from './gateway/web-photo-gateway.js'
 import {
   createSystemOneClient,
   createSystemOneMemoryJudge,
@@ -64,7 +68,7 @@ import { renderNote, renderReport } from './render/render.js'
 import { reportFormatSchema } from './render/types.js'
 import { createResearchOffers, type ReportRenderer } from './research/offer.js'
 import { createResearchWorker, type ResearchWorker } from './research/worker.js'
-import { listChats } from './settings/chats.js'
+import { getChat, listChats } from './settings/chats.js'
 import { resolveSettings } from './settings/settings.js'
 import { enabledMirrorAsset, isDouyinRedirectMediaUrl } from './social/mirror-readers.js'
 import { createSocialPostPort } from './social/port.js'
@@ -234,7 +238,54 @@ export async function createApp(options: AppOptions): Promise<App> {
   try {
     if (standalone) discardInterruptedReminders(storage, now)
     const standaloneOwnerToken = standalone ? ensureStandaloneOwnerToken(paths.root) : undefined
-    const standaloneGateway = standalone ? createStandaloneGateway(paths.root, storage, now) : undefined
+    const standaloneGateway = standalone
+      ? createStandaloneGateway(paths.root, storage, now, VERIFIED_STANDALONE_PHOTO_HELPERS)
+      : undefined
+    const legacyPhoto = !standalone ? createLegacyPhotoAuthority(paths.root) : undefined
+    const photoRouteStatus = () => legacyPhoto?.status() ?? standaloneGateway?.photoStatus() ?? null
+    const currentPhotoRoute = () => photoRouteStatus()?.routeId ?? null
+    const photoMimes = (routeId: string): readonly string[] => {
+      const route = photoRouteStatus()
+      return route?.routeId === routeId ? route.mimes : []
+    }
+    const mayPreparePhoto = (routeId: string, chatId: string, senderId?: string): boolean => {
+      if (currentPhotoRoute() !== routeId || (standaloneGateway && !standaloneGateway.canDeliverPhoto(routeId, chatId)))
+        return false
+      const chat = getChat(storage, chatId)
+      if (chat?.status !== 'active') return false
+      const settings = resolveSettings(storage, chat)
+      const allowed = settings['allowedSenders']?.value
+      return (
+        settings['features.photos']?.value === true &&
+        (senderId === undefined || allowed === 'all' || (Array.isArray(allowed) && allowed.includes(senderId)))
+      )
+    }
+    const photoDelivery = createPhotoDelivery(storage, {
+      now,
+      filesDir: paths.files,
+      currentRoute: currentPhotoRoute,
+      photoMimes,
+      mayDeliverPhoto: mayPreparePhoto,
+      mayDeliverReply: (routeId, chatId, senderId) => {
+        if (currentPhotoRoute() !== routeId) return false
+        const chat = getChat(storage, chatId)
+        if (chat?.status !== 'active') return false
+        const allowed = resolveSettings(storage, chat)['allowedSenders']?.value
+        return allowed === 'all' || (Array.isArray(allowed) && allowed.includes(senderId))
+      },
+      onSettleError: () => logger.warn('photo.checkpoint_settle_failed'),
+      mayDeliverDocument: (routeId, chatId) => {
+        if (standaloneGateway) return standaloneGateway.canDeliverPhotoReport(routeId, chatId)
+        const chat = getChat(storage, chatId)
+        return (
+          currentPhotoRoute() === routeId &&
+          chat?.status === 'active' &&
+          resolveSettings(storage, chat)['features.reports']?.value === true
+        )
+      }
+    })
+    closers.push(photoDelivery.closeTimers)
+
     for (const turnId of started.recovery.interruptedTurns) alerter.raise('turn_interrupted', { turnId })
 
     recoverStudioPacks({ paths, storage, now }, (id) => alerter.raise('pack_invalid', { pack: id }))
@@ -320,12 +371,13 @@ export async function createApp(options: AppOptions): Promise<App> {
     /** The API runner on one model, with an optional second model behind it. */
     const apiRunner = (first: RoleTargets, second: RoleTargets | undefined, roleBreaker: Breaker): TurnRunner =>
       createApiRunner({
-        clientFor: (onCall, onSpendError, think, route, deadline) =>
+        clientFor: (onCall, onSpendError, think, route, deadline, beforeRetry) =>
           createRoutedClient({
             main: think ? first.deep : first.normal,
             fallback: second ? (think ? second.deep : second.normal) : undefined,
             ...(route ? { pin: route } : {}),
             deadline,
+            beforeRetry,
             config,
             breaker: roleBreaker,
             storage,
@@ -614,7 +666,20 @@ export async function createApp(options: AppOptions): Promise<App> {
           ? {
               standaloneReportPermission: (context) =>
                 context.delivery.kind === 'reply' &&
-                standaloneGateway.canDeliverDocument(context.typedRouteId, context.chat.chatId),
+                (standaloneGateway.canDeliverDocument(context.typedRouteId, context.chat.chatId) ||
+                  standaloneGateway.canDeliverPhotoReport(context.typedRouteId, context.chat.chatId)),
+              standalonePhotoPermission: (context) => {
+                const photo = standaloneGateway.photoStatus()
+                const parent = standaloneGateway.status()
+                return (
+                  !!photo &&
+                  context.delivery.kind === 'reply' &&
+                  (context.typedRouteId === photo.routeId ||
+                    (parent.state === 'connected' &&
+                      parent.protocolVersion === 2 &&
+                      context.typedRouteId === parent.routeId))
+                )
+              },
               standaloneReminderScope: (context) =>
                 context.delivery.kind === 'reply'
                   ? standaloneGateway.reminderScopeFor(context.typedRouteId, context.chat.chatId)
@@ -711,6 +776,13 @@ export async function createApp(options: AppOptions): Promise<App> {
       runner,
       prompt,
       cleaner,
+      nativePhotos: {
+        delivery: photoDelivery,
+        currentRoute: currentPhotoRoute,
+        mayPrepare: mayPreparePhoto,
+        mimes: photoMimes,
+        cleaner: textCleaner
+      },
       ...(footerLinks ? { footerLinks } : {}),
       alerter,
       tools: registry,
@@ -984,8 +1056,36 @@ export async function createApp(options: AppOptions): Promise<App> {
         ...(hermes ? { hermes } : {})
       }
     }
+    const photoGateway = createPhotoGateway({
+      storage,
+      delivery: photoDelivery,
+      authenticated: (authorization) =>
+        legacyPhoto?.authenticated(authorization) ?? standaloneGateway?.authorized(authorization) ?? false,
+      authorized: (authorization, routeId, profile) =>
+        legacyPhoto?.authorized(authorization, routeId, profile) ??
+        standaloneGateway?.authorizedPhotoRoute(authorization, routeId, profile) ??
+        false,
+      admit: (request) => {
+        const legacy = legacyPhoto?.status()
+        const cutoff =
+          legacy?.routeId === request.routeId ? legacy.notBeforeMs : standaloneGateway?.photoCutoff(request.routeId)
+        if (cutoff === undefined) return Promise.resolve('conflict')
+        // An old, missing, or implausibly future native timestamp never grants an image.
+        // Ordinary facts may still pass through the existing admitted route.
+        const eligible =
+          request.eventAtMs !== undefined &&
+          request.eventAtMs >= cutoff &&
+          request.eventAtMs <= now().getTime() + 120_000
+        return (
+          turns.handlePhotoIngress?.(eligible ? request : { ...request, provenance: 'unknown' }) ??
+          Promise.resolve('conflict')
+        )
+      },
+      resumeOwned: (binding) => turns.resumeOwnedPhoto?.(binding)
+    })
     const server = createGatewayServer({
       turns,
+      photoGateway,
       storage,
       logger,
       redactor,
@@ -999,6 +1099,13 @@ export async function createApp(options: AppOptions): Promise<App> {
       autofetch,
       afterTurn: refreshUnavailableLine,
       health: () => ({
+        webPhotoRoute: currentPhotoRoute()
+          ? {
+              active: true,
+              generation: standalone ? 'standalone' : 'legacy',
+              mimes: photoRouteStatus()?.mimes ?? []
+            }
+          : undefined,
         snapshot: storage.read((db): Record<string, unknown> | undefined => {
           const newest = db.prepare('SELECT id, state, reason FROM backup_run ORDER BY id DESC LIMIT 1')
           return newest.get() as Record<string, unknown> | undefined
@@ -1025,7 +1132,13 @@ export async function createApp(options: AppOptions): Promise<App> {
       marketsPath: config.owner.marketsConfig,
       dashboardEntry: standalone ? true : env.AIRA_DASHBOARD_ENTRY === 'dashboard',
       installationMode,
-      ...(standaloneModels ? { standaloneModels, standaloneReadiness } : {}),
+      ...(standaloneModels
+        ? {
+            standaloneModels,
+            standaloneReadiness,
+            outboundPhotosReady: () => chatbotReadyNow() && !!standaloneGateway?.photoStatus()
+          }
+        : {}),
       ...(options.onActivationRequested ? { onActivationRequested: options.onActivationRequested } : {}),
       ...(standaloneOwnerToken !== undefined ? { standaloneOwnerToken } : {}),
       ...(env.AIRA_OWNER_API_SOCKET ? { ownerApiSocket: env.AIRA_OWNER_API_SOCKET } : {}),

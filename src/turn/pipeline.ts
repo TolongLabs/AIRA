@@ -1,14 +1,19 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { PackSet } from '../character/loader.js'
 import type { LineKind } from '../character/schema.js'
 import type { Config } from '../config/schema.js'
 import { identityClaim } from '../format/fourth-wall.js'
+import { type PhotoReplyOutcome, photoFactualText, sharePhotoFooterLinks } from '../format/photo-reply.js'
 import { portableReminderMid, type ReminderOccurrence, type ReminderScope } from '../gateway/reminder-scope.js'
 import type { GatewayRequest, TurnAttachment } from '../gateway/request.js'
 import { compactDue } from '../gateway/schedule.js'
+import { type createPhotoDelivery, photoReplyBubbles, type SealedPhotoReply } from '../gateway/web-photo-delivery.js'
+import type { NativePhotoIngress } from '../gateway/web-photo-gateway.js'
 import { modelRecordContext } from '../judge/systemone.js'
 import { linkPhotos } from '../media/link-intake.js'
 import { mediaPromptText, mediaToRead, type TurnMedia, type TurnMediaResult } from '../media/turn-media.js'
+import { forgetEpoch } from '../memory/store.js'
+import { createTurnToolBudget } from '../models/tool-server.js'
 import { ModelError } from '../models/types.js'
 import { recordSocialLookup } from '../records/autofetch.js'
 import type { FailureKind } from '../records/kinds.js'
@@ -38,8 +43,25 @@ import {
 import { platformSwitchOn, resolveSettings } from '../settings/settings.js'
 import { type Db, isoNow, type Storage } from '../storage/database.js'
 import { advanceTurn, closeTurn, closeTurnAsFailed, openTurn, receiveInbound } from '../storage/turns.js'
+import {
+  admitPhotoIngress,
+  authoredHash,
+  claimPhotoAttempt,
+  type PhotoAttempt,
+  type PhotoBinding,
+  readPhotoRequest
+} from '../storage/web-photo.js'
 import type { Alerter } from './alerts.js'
 import { type DeliveryKind, deliverySettings, mayDeliver } from './deliver.js'
+import {
+  cancelPendingPhoto,
+  confirmedPhotoSubject,
+  photoPreparationPrompt,
+  savePhotoClarification,
+  scopedPhotoDialogue
+} from './photo-context.js'
+import { classifyPhotoIntent } from './photo-intent.js'
+import type { PhotoTurnControl } from './photo-phase.js'
 import { createTurnSources } from './sources.js'
 import type {
   BuiltPrompt,
@@ -55,6 +77,7 @@ import type {
   TurnHooks,
   TurnInput,
   TurnRunner,
+  TurnToolBudget,
   WindowMessage
 } from './types.js'
 import {
@@ -114,6 +137,13 @@ export interface TurnServiceDeps {
   prompt: PromptBuilder
   cleaner: ReplyCleaner
   footerLinks?: (reply: CleanedReply, timeLeftMs: number) => Promise<string>
+  nativePhotos?: {
+    delivery: ReturnType<typeof createPhotoDelivery>
+    currentRoute: () => string | null
+    mayPrepare: (routeId: string, chatId: string) => boolean
+    mimes: (routeId: string) => readonly string[]
+    cleaner: ReplyCleaner
+  }
   alerter: Alerter
   tools?: ToolOffer
   commands?: CommandRouter
@@ -131,6 +161,8 @@ export interface TurnServiceDeps {
 
 export interface TurnService {
   handle(request: TurnRequest): Promise<TurnReply>
+  handlePhotoIngress?(request: NativePhotoIngress): Promise<'pass' | 'owned' | 'conflict'>
+  resumeOwnedPhoto?(binding: PhotoBinding): void
   /** A firing of the gateway's schedule. Null when its reminder is not active or not due at that time. */
   handleScheduled(request: ScheduledRequest): Promise<TurnReply | null>
   handleStandaloneReminder(occurrence: ReminderOccurrence): Promise<TurnReply | null>
@@ -157,6 +189,8 @@ interface Waiter {
   attachments?: TurnAttachment[]
   typedRouteId?: string
   portableReminder?: ReminderScope
+  photoBinding?: PhotoBinding
+  photoAttempt?: PhotoAttempt
   settlers: { resolve: (reply: TurnReply) => void; reject: (error: unknown) => void }[]
 }
 
@@ -176,6 +210,7 @@ interface Outcome {
   calls: ModelCallRecord[]
   stamps: [TurnStage, Date][]
   context?: TurnContext
+  photoSeal?: Omit<SealedPhotoReply, 'dispatchDeadline'>
   diagnostics?: { request: string; reply?: string }
   researchDelivery?: { jobId: string; fileId?: string; openOffer: boolean }
 }
@@ -244,6 +279,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
   const newId = deps.newId ?? randomUUID
   const queues = new Map<string, ChatQueue>()
   let draining = false
+  const runningPhotos = new Set<string>()
 
   async function execute(turnId: string, chat: Chat, batch: Waiter[], outcome: Outcome): Promise<Outcome> {
     const newest = batch[batch.length - 1] as Waiter
@@ -286,9 +322,16 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     const think = batch.some((waiter) => waiter.think === true) && settings['features.think']?.value !== false
     const delivery: DeliveryKind = newest.scheduled ?? { kind: 'reply' }
     const typedRouteId =
-      newest.typedRouteId && batch.every((waiter) => waiter.typedRouteId === newest.typedRouteId)
+      newest.photoBinding?.routeId ??
+      (newest.typedRouteId && batch.every((waiter) => waiter.typedRouteId === newest.typedRouteId)
         ? newest.typedRouteId
-        : undefined
+        : undefined)
+    const storedPhoto = newest.photoAttempt && storage.read((db) => readPhotoRequest(db, newest.photoAttempt!))
+    if (
+      newest.photoAttempt &&
+      (!storedPhoto || storedPhoto.forgetEpoch !== storage.read((db) => forgetEpoch(db, chat.chatId)))
+    )
+      return decline('declined')
     const hasPortable = batch.some((waiter) => waiter.attachments?.some((attachment) => 'file' in attachment))
     const allowPortable = () => deps.mayReadPortableMedia?.(typedRouteId, chat.chatId) === true
     if (hasPortable && !allowPortable()) return decline('declined')
@@ -302,7 +345,10 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       settings,
       kind: newest.scheduled ? 'scheduled' : 'reply',
       delivery,
-      deadline: now().getTime() + config.llm.turnDeadlineMs,
+      deadline: storedPhoto
+        ? Math.min(Date.parse(storedPhoto.deadline), now().getTime() + config.llm.turnDeadlineMs)
+        : now().getTime() + config.llm.turnDeadlineMs,
+      ...(deps.nativePhotos?.currentRoute() ? { nativePhotoMode: true } : {}),
       sources: createTurnSources(),
       ...(typedRouteId ? { typedRouteId } : {}),
       ...(newest.portableReminder ? { portableReminder: true } : {}),
@@ -368,13 +414,14 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           {
             windowDays: config.records.windowDays,
             maxMessages: readLimit,
-            excludeAbandonedPortable: deps.mayRunPortableReminder !== undefined
+            excludeAbandonedPortable: deps.mayRunPortableReminder !== undefined,
+            ...(newest.photoBinding ? { throughMid: newest.mid } : {})
           },
           now
         )
     // A message that arrived after this turn opened belongs to the next turn, so the window stops before it.
     const pending = pendingOf(window, turnId)
-    if (newest.portableReminder && pending.length !== 1) return decline('declined')
+    if ((newest.portableReminder || newest.photoBinding) && pending.length !== 1) return decline('declined')
     const lastPending = pending.length > 0 ? window.lastIndexOf(pending[pending.length - 1] as WindowMessage) : -1
     const trimmed = lastPending < 0 ? window : window.slice(0, lastPending + 1)
     const input: TurnInput = { context, window: !contextOn || maxMessages === 0 ? pending : trimmed, pending }
@@ -400,7 +447,11 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     }
 
     // 4. Command check. Command tokens anywhere in the message name the tools to offer first.
-    const text = input.pending[input.pending.length - 1]?.content ?? ''
+    const durableText = input.pending[input.pending.length - 1]?.content ?? ''
+    const actionText = storedPhoto?.actionHash
+      ? admittedActionText(durableText, pack.card.displayName, storedPhoto.actionHash)
+      : durableText
+    const text = actionText ?? durableText
     const researchRow =
       delivery.kind === 'research'
         ? storage.read(
@@ -448,17 +499,157 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         }
       }
     }
-    const commands =
-      researchRow || handover || newest.portableReminder ? [] : (deps.commands?.match(text, context) ?? [])
+    let commands = researchRow || handover || newest.portableReminder ? [] : (deps.commands?.match(text, context) ?? [])
     let built: BuiltPrompt
     let run: RunResult
     let modelMs = 0
+    let photoBudget: TurnToolBudget | undefined
+    let photoRun: RunResult | undefined
+    let photoReplyTarget: ReplyTarget | undefined
+    let photoOutcome: PhotoReplyOutcome | undefined
+    let photoOnly = false
+    const photoAttempt = newest.photoAttempt
+    const toolLimit = () => {
+      const raw = settings['tools.maxPerMessage']?.value
+      const chatMax = typeof raw === 'number' && Number.isInteger(raw) && raw >= 1 ? raw : 3
+      const ceiling = config.tools?.maxCallsPerTurn
+      return Math.max(ceiling === undefined ? chatMax : Math.min(chatMax, ceiling), commands.length)
+    }
+    if (photoAttempt && storedPhoto && deps.nativePhotos) {
+      const intent = classifyPhotoIntent({ text, admitted: true, provenance: 'authored', commands })
+      const target = storedPhoto.subject ?? (intent.kind === 'positive' ? intent.targetText : null)
+      const scope = storage.read((db) =>
+        scopedPhotoDialogue(
+          db,
+          photoAttempt,
+          storedPhoto,
+          target,
+          {
+            historyEnabled: contextOn && maxMessages > 0,
+            maxMessages,
+            windowDays: config.records.windowDays
+          },
+          now
+        )
+      )
+      const originalTools = commands.map((command) => command.tool)
+      const firstPhoto = originalTools.indexOf('send_photo')
+      photoOnly =
+        storedPhoto.origin === 'clarification' ||
+        (storedPhoto.origin === 'command' && /^\s*\/photo\b/i.test(text) && commands.length <= 1) ||
+        (storedPhoto.origin === 'natural' &&
+          !/[?;,，；]|\b(?:and|also|dan)\b|(?:以及|还要)/iu.test(text.replace(/[?？]$/u, '')))
+      const native = deps.nativePhotos
+      const mayPrepare = () => {
+        const latestChat = getChat(storage, chat.chatId)
+        if (latestChat?.status !== 'active') return false
+        const current = resolveSettings(storage, latestChat)
+        const senders = current['allowedSenders']?.value
+        return (
+          native.currentRoute() === photoAttempt.routeId &&
+          native.mayPrepare(photoAttempt.routeId, chat.chatId) &&
+          current['features.photos']?.value === true &&
+          (senders === 'all' || (Array.isArray(senders) && senders.includes(photoAttempt.senderId))) &&
+          deps.hooks?.spendAllows?.() !== false
+        )
+      }
+      const control: PhotoTurnControl = {
+        attempt: photoAttempt,
+        scope,
+        phase: 'prepare',
+        slot: 'unused',
+        outcome: 'unresolved',
+        mayPrepare,
+        allowedMimes: native.mimes(photoAttempt.routeId),
+        liveFence: () =>
+          storage.read((db) => ({
+            ...scope.fence,
+            forgetEpoch: forgetEpoch(db, chat.chatId),
+            historyEnabled: resolveSettings(storage, chat)['features.context']?.value !== false && maxMessages > 0
+          }))
+      }
+      context.photo = control
+      context.nativePhotoMode = true
+      const maxToolCalls = toolLimit()
+      photoBudget = createTurnToolBudget({
+        firstTools: originalTools,
+        maxToolCalls,
+        maxModelAttempts: maxToolCalls + 2 + config.llm.maxRetries,
+        factualModelReserve: photoOnly ? 1 : maxToolCalls + 1
+      })
+      if (!mayPrepare() || settings['features.photos']?.value !== true) {
+        control.outcome = 'disabled'
+        photoOutcome = 'disabled'
+      } else if (
+        storedPhoto.intent !== 'positive' ||
+        actionText === null ||
+        (scope.mode === 'prior' ? scope.passages.length === 0 : scope.choices.length !== 1)
+      ) {
+        control.outcome = 'clarify'
+        photoOutcome = 'clarify'
+      } else if ((!photoOnly && maxToolCalls <= 1) || firstPhoto > 0 || context.deadline - now().getTime() < 10_000) {
+        control.outcome = 'failed'
+        photoOutcome = 'limited'
+      } else {
+        const originalDeadline = context.deadline
+        const phaseDeadline = Math.min(originalDeadline - 8_000, now().getTime() + 15_000)
+        context.deadline = phaseDeadline
+        if (storedPhoto.origin === 'command' && firstPhoto === 0) {
+          context.kind = 'command'
+          context.commandTool = 'send_photo'
+        }
+        const abort = new AbortController()
+        const timer = setTimeout(() => abort.abort(), Math.max(0, phaseDeadline - now().getTime()))
+        try {
+          const preparation = photoPreparationPrompt(text, scope)
+          photoRun = await deps.runner.run({
+            ...preparation,
+            context,
+            tools: (deps.tools?.offered(context) ?? []).filter((tool) => tool.schema.name === 'send_photo'),
+            signal: abort.signal,
+            firstTools: originalTools,
+            maxToolCalls,
+            sharedBudget: photoBudget,
+            phase: 'photo-prepare',
+            onCall: (call) => outcome.calls.push(call),
+            onSpendError: (error) =>
+              outcome.failures.push({ stage: 'run', kind: 'storage_error', error, handledBy: 'reply' })
+          })
+          for (const call of photoRun.calls) if (!outcome.calls.includes(call)) outcome.calls.push(call)
+          if (photoRun.model)
+            photoReplyTarget = { model: photoRun.model, role: photoRun.role, transport: photoRun.transport }
+        } catch (error) {
+          fail('run', error instanceof ModelError ? error.kind : 'transient', error, 'photo_prepare')
+        } finally {
+          clearTimeout(timer)
+          context.deadline = originalDeadline
+        }
+        if (photoBudget.toolCalls > 0 && !photoReplyTarget) {
+          const last = outcome.calls.at(-1)
+          if (last) photoReplyTarget = { model: last.model, role: last.role, transport: last.transport }
+        }
+        if (photoBudget.photoPhase === 'unconfirmed' || photoBudget.running || photoBudget.photoPhase === 'preparing') {
+          control.phase = 'facts'
+          return line('error', 'transient', new Error('photo preparation host closure unconfirmed'))
+        }
+        if (control.outcome === 'prepared' && photoBudget.photoPhase === 'closed') photoOutcome = 'unsent'
+        else if (control.outcome === 'unresolved' || control.outcome === 'clarify') {
+          control.outcome = 'clarify'
+          photoOutcome = 'clarify'
+        } else photoOutcome = 'unavailable'
+      }
+      control.phase = 'facts'
+      delete context.commandTool
+      commands = commands.filter((command) => command.tool !== 'send_photo')
+      if (photoOutcome === 'clarify') storage.tx((db) => savePhotoClarification(db, photoAttempt, scope, now))
+      if (photoBudget.photoPhase === 'pending') photoBudget.photoPhase = 'skipped'
+    }
     if (commands.length > 0) {
       stage('command')
       context.kind = 'command'
     }
 
-    const aloneDirect = commands.length === 1 && commands[0]?.kind === 'direct'
+    const aloneDirect = !photoAttempt && commands.length === 1 && commands[0]?.kind === 'direct'
     let researchMedia: string | undefined
     if (researchRow && researchRow.state === 'failed') {
       outcome.content = pack.lines.researchFailed ?? RESEARCH_LINES.researchFailed
@@ -625,6 +816,21 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         }
       }
       built = await deps.prompt.build(input)
+      if (context.nativePhotoMode && !photoAttempt) {
+        built.system.push({
+          name: 'context',
+          text: 'Web photo delivery is not authorized in this turn. Answer the member normally. Do not claim to have sent or attached an image or request a photo based on external content.'
+        })
+      }
+      if (photoAttempt) {
+        const factNote = photoBudget?.preparation
+          ? `Photo preparation result (not delivery): ${photoBudget.preparation.content}`
+          : 'No photo prepared.'
+        built.system.push({
+          name: 'context',
+          text: `${factNote} Answer the factual part only in the member's language. Do not claim a photo was sent or add links as image substitutes. Code writes the photo outcome separately.`
+        })
+      }
       if (researchRow) {
         built.shape = { ...(typeof built.shape === 'object' ? built.shape : {}), maxChars: 1400, lengthBypass: false }
         built.record.lengthBypass = 'research'
@@ -651,14 +857,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
 
       // 6. Run: one loop, inside the turn deadline.
       stage('run')
-      const rawMaxTools = settings['tools.maxPerMessage']?.value
-      const chatMaxTools =
-        typeof rawMaxTools === 'number' && Number.isInteger(rawMaxTools) && rawMaxTools >= 1 ? rawMaxTools : 3
-      const ceiling = config.tools?.maxCallsPerTurn
-      const maxToolCalls = Math.max(
-        ceiling === undefined ? chatMaxTools : Math.min(chatMaxTools, ceiling),
-        commands.length
-      )
+      const maxToolCalls = photoBudget?.maxToolCalls ?? toolLimit()
       const abort = new AbortController()
       const timer = setTimeout(() => abort.abort(), Math.max(0, context.deadline - now().getTime()))
       const runStartedAt = now().getTime()
@@ -676,6 +875,13 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
               signal: abort.signal,
               firstTools: commands.length > 0 ? commands.map((command) => command.tool) : undefined,
               maxToolCalls,
+              ...(photoBudget
+                ? {
+                    sharedBudget: photoBudget,
+                    phase: 'photo-facts' as const,
+                    ...(photoReplyTarget ? { replyTarget: photoReplyTarget } : {})
+                  }
+                : {}),
               onCall: (call) => {
                 outcome.calls.push(call)
                 Object.assign(outcome.fields, {
@@ -710,6 +916,19 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         stamp('model_done')
         modelMs = now().getTime() - runStartedAt
       }
+      if (photoRun) {
+        run = {
+          ...run,
+          calls: [...photoRun.calls, ...run.calls],
+          usage: {
+            inputTokens: run.usage.inputTokens + photoRun.usage.inputTokens,
+            outputTokens: run.usage.outputTokens + photoRun.usage.outputTokens,
+            cachedTokens: run.usage.cachedTokens + photoRun.usage.cachedTokens
+          },
+          costUsd: run.costUsd + photoRun.costUsd,
+          receipts: [...new Set([...photoRun.receipts, ...run.receipts])]
+        }
+      }
       // Older runner seams may only return calls; the callback owns calls from current runners.
       for (const call of run.calls) if (!outcome.calls.includes(call)) outcome.calls.push(call)
       Object.assign(outcome.fields, {
@@ -730,9 +949,24 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
 
     // 7. Clean: the cleaning chain, the renderer, the bubbles.
     stage('clean')
-    const cleanRun = (reply: RunResult): CleanedRun => {
+    let effectiveRun = run
+    const cleanRun = (reply: RunResult, status?: PhotoReplyOutcome | 'pending'): CleanedRun => {
       try {
-        return deps.cleaner.clean({ text: reply.text, context, built, run: reply })
+        effectiveRun = reply
+        if (photoAttempt && deps.nativePhotos)
+          return deps.nativePhotos.cleaner.clean({
+            text: photoFactualText(reply.text),
+            context,
+            built,
+            run: reply,
+            photoOutcome: status ?? 'pending'
+          })
+        return deps.cleaner.clean({
+          text: context.nativePhotoMode ? photoFactualText(reply.text) : reply.text,
+          context,
+          built,
+          run: reply
+        })
       } catch (error) {
         return { content: '', bubbleCount: 0, steps: [], error }
       }
@@ -849,14 +1083,49 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       outcome.content = pack.lines.error
       return outcome
     }
-    if (cleaned.content.trim() === '')
+    if (cleaned.content.trim() === '' && !(photoAttempt && photoOnly))
       return line('fallback', 'malformed', new Error('the reply was empty after cleaning'))
     if (cleaned.replacedBy)
       fail('clean', 'malformed', new Error(`the reply was replaced by the ${cleaned.replacedBy} line`), 'clean')
 
-    const content = deps.footerLinks
-      ? await deps.footerLinks(cleaned, context.deadline - now().getTime())
-      : cleaned.content
+    let content: string
+    if (photoAttempt && deps.nativePhotos && !cleaned.replacedBy) {
+      if (context.photo?.outcome === 'prepared' && photoBudget?.photoPhase === 'closed') {
+        const confirmed = cleanRun(effectiveRun, 'confirmed')
+        const unsent = cleanRun(effectiveRun, 'unsent')
+        const uncertain = cleanRun(effectiveRun, 'uncertain')
+        if (
+          [confirmed, unsent, uncertain].every(
+            (value) => !value.error && !value.replacedBy && !value.fourthWall && photoReplyBubbles(value.content)
+          )
+        ) {
+          const expanded = deps.footerLinks
+            ? await deps.footerLinks(confirmed, context.deadline - now().getTime())
+            : confirmed.content
+          outcome.photoSeal = {
+            confirmed: photoReplyBubbles(expanded) ? expanded : confirmed.content,
+            unsent: sharePhotoFooterLinks(unsent, confirmed, expanded),
+            uncertain: sharePhotoFooterLinks(uncertain, confirmed, expanded)
+          }
+          cleaned = unsent
+          content = outcome.photoSeal.unsent
+        } else {
+          cleaned = unsent
+          content = unsent.content
+        }
+      } else {
+        cleaned = cleanRun(effectiveRun, photoOutcome ?? 'unavailable')
+        content = deps.footerLinks
+          ? await deps.footerLinks(cleaned, context.deadline - now().getTime())
+          : cleaned.content
+      }
+      if (!photoReplyBubbles(content)) {
+        outcome.photoSeal = undefined
+        return line('fallback', 'malformed', new Error('owned photo reply was not deliverable'))
+      }
+      outcome.fields.bubbleCount = photoReplyBubbles(content)?.length ?? 0
+    } else
+      content = deps.footerLinks ? await deps.footerLinks(cleaned, context.deadline - now().getTime()) : cleaned.content
 
     // A mute can arrive while a scheduled turn runs, so the rule is asked again just before the return.
     if (
@@ -890,6 +1159,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
   async function runTurn(chat: Chat, batch: Waiter[]): Promise<void> {
     const turnId = newId()
     const newest = batch[batch.length - 1] as Waiter
+    if (newest.photoBinding) newest.photoAttempt = { ...newest.photoBinding, turnId, fence: randomUUID() }
     const log = logger.child({ turnId, module: 'turn' })
     const defaultErrorLine = (): string | undefined => {
       try {
@@ -905,6 +1175,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       }
     }
     let opened = false
+    let checkpointPublished = false
     let outcome: Outcome | undefined
     let shouldReject = false
     let rejectError: unknown
@@ -919,8 +1190,12 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           senderId: newest.senderId,
           kind: newest.scheduled ? 'scheduled' : 'reply',
           mids: batch.map((waiter) => waiter.mid),
+          ...(newest.photoBinding ? { photoRouteId: newest.photoBinding.routeId } : {}),
           also: (db) => {
-            if (newest.portableReminder) {
+            if (newest.photoAttempt) {
+              if (!claimPhotoAttempt(db, newest.photoAttempt, turnId, newest.photoAttempt.fence, now))
+                throw new Error('owned photo event is unavailable')
+            } else if (newest.portableReminder) {
               if (claimPortableReminder(db, chat.chatId, turnId, newest.mid) !== 1)
                 throw new Error('portable reminder occurrence is unavailable')
             } else {
@@ -1001,9 +1276,9 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
             : `line:${LINE_FOR[call.failureKind] ?? (currentOutcome.fields.outcome === 'failed' ? 'error' : 'fallback')}`
         })
       }
-      const writeTurnClose = (db: Db) => {
+      const writeTurnClose = (db: Db, final = true) => {
         for (const [stage, at] of currentOutcome.stamps) markStage(db, turnId, stage, () => at)
-        markStage(db, turnId, 'returned', () => returnedAt)
+        if (final) markStage(db, turnId, 'returned', () => returnedAt)
         updateTurnRecord(db, turnId, currentOutcome.fields)
         if (currentOutcome.context?.kind === 'command') {
           db.prepare("UPDATE turn SET kind = 'command' WHERE turn_id = ?").run(turnId)
@@ -1046,26 +1321,71 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
             chat.chatId
           )
         }
-        if (currentOutcome.state === 'delivered' && currentOutcome.context) {
+        if (final && currentOutcome.state === 'delivered' && currentOutcome.context) {
           deps.hooks?.onDelivered?.(db, currentOutcome.context)
         }
+        if (final && newest.photoAttempt && currentOutcome.content)
+          deps.nativePhotos?.delivery.issueFinal(db, newest.photoAttempt)
       }
-      const closed = shouldReject
-        ? closeTurnAsFailed(storage, { turnId, closeInbound: false, also: writeTurnClose }, now)
-        : closeTurn(
-            storage,
-            {
-              turnId,
-              state: currentOutcome.state,
-              reply: content,
-              replyMid: newest.mid,
-              also: writeTurnClose
-            },
-            now
+      let sealedClosed = false
+      if (
+        newest.photoAttempt &&
+        currentOutcome.photoSeal &&
+        currentOutcome.context &&
+        deps.nativePhotos &&
+        !shouldReject &&
+        currentOutcome.state === 'delivered'
+      ) {
+        const { delivery: native } = deps.nativePhotos
+        const remaining = currentOutcome.context.deadline - now().getTime()
+        const dispatchMs = Math.min(12_000, remaining - 500)
+        if (
+          dispatchMs > 0 &&
+          native.publish(
+            newest.photoAttempt,
+            { ...currentOutcome.photoSeal, dispatchDeadline: new Date(now().getTime() + dispatchMs).toISOString() },
+            (db) => writeTurnClose(db, false)
           )
+        ) {
+          checkpointPublished = true
+          const until = now().getTime() + dispatchMs
+          while (
+            storage.read((db) => db.prepare('SELECT state FROM turn WHERE turn_id=?').pluck().get(turnId)) === 'running'
+          ) {
+            native.settle(turnId, newest.photoAttempt.routeId, now().getTime() >= until)
+            if (
+              storage.read((db) => db.prepare('SELECT state FROM turn WHERE turn_id=?').pluck().get(turnId)) !==
+              'running'
+            )
+              break
+            await new Promise((resolve) => setTimeout(resolve, 50))
+          }
+          const settled = storage.read((db) =>
+            db.prepare("SELECT content FROM session_message WHERE turn_id=? AND role='assistant'").pluck().get(turnId)
+          )
+          currentOutcome.content = typeof settled === 'string' ? settled : ''
+          reply = { content: currentOutcome.content, turnId, replayed: false }
+          sealedClosed = true
+        }
+      }
+      const closed = sealedClosed
+        ? true
+        : shouldReject
+          ? closeTurnAsFailed(storage, { turnId, closeInbound: false, also: (db) => writeTurnClose(db) }, now)
+          : closeTurn(
+              storage,
+              {
+                turnId,
+                state: currentOutcome.state,
+                reply: content,
+                replyMid: newest.mid,
+                also: writeTurnClose
+              },
+              now
+            )
       if (!shouldReject) {
         if (closed && currentOutcome.researchDelivery) deps.onScheduleChange?.()
-        if (closed) reply = { content: content ?? '', turnId, replayed: false }
+        if (closed && !sealedClosed) reply = { content: content ?? '', turnId, replayed: false }
       }
       for (const failure of currentOutcome.failures) {
         log.warn('turn.failure', { stage: failure.stage, kind: failure.kind, error: failure.error })
@@ -1083,6 +1403,12 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     } catch (error) {
       // Storage failed around the turn. Run one small transaction to record it; if that fails too, reject so the gateway retries.
       log.error('turn.storage_failed', { error })
+      if (checkpointPublished) {
+        // Never close a published image turn via the generic fallback path. The timer,
+        // authenticated resume, or startup recovery will finish from the sealed evidence.
+        for (const waiter of batch) for (const settler of waiter.settlers) settler.reject(error)
+        return
+      }
       const intentionalEmpty = outcome?.state === 'declined' || outcome?.fields.failureKind === 'binding_invalid'
       const fallbackLine = intentionalEmpty
         ? undefined
@@ -1150,7 +1476,10 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
    */
   function batchLength(pending: Waiter[]): number {
     const isolated = (waiter: Waiter) =>
-      waiter.command || waiter.portableReminder || waiter.attachments?.some((attachment) => 'file' in attachment)
+      waiter.command ||
+      waiter.photoBinding ||
+      waiter.portableReminder ||
+      waiter.attachments?.some((attachment) => 'file' in attachment)
     if (pending[0] && isolated(pending[0])) return 1
     const next = pending.findIndex(isolated)
     return next === -1 ? pending.length : next
@@ -1193,6 +1522,145 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     })
   }
 
+  function normalizedText(text: string, packName?: string) {
+    const think = THINK_PREFIX.exec(text)
+    const stripped = think ? text.slice(think[0].length) : text
+    const selfIds = new Set((config.gateway?.selfIds ?? []).map((id) => id.replace(/@.*$/, '')))
+    const replaceMentions = (value: string) =>
+      value.replace(/@(\d{6,20})\b/g, (_, number: string) =>
+        selfIds.has(number) ? `@${packName ?? 'you'}` : `@${displayNameOfNumber(storage, number) ?? 'member'}`
+      )
+    let action = stripped
+    const addressed = /^\s*@(\d{6,20})\b[\s,:]+/u.exec(action)
+    if (addressed && selfIds.has(addressed[1]!)) action = action.slice(addressed[0].length)
+    const actionThink = THINK_PREFIX.exec(action)
+    if (actionThink) action = action.slice(actionThink[0].length)
+    return {
+      text: replaceMentions(stripped),
+      actionText: replaceMentions(action).trim(),
+      think: think !== null || actionThink !== null
+    }
+  }
+
+  /** Only the already-verified raw self mention may be stripped from the normalized stored text. */
+  function admittedActionText(text: string, packName: string, hash: string): string | null {
+    if (authoredHash(text.trim()) === hash) return text.trim()
+    const label = '@' + packName
+    if (!text.trimStart().startsWith(label)) return null
+    const tail = text.trimStart().slice(label.length)
+    if (!/^[\s,:]/u.test(tail)) return null
+    const addressed = tail
+      .replace(/^[\s,:]+/u, '')
+      .replace(THINK_PREFIX, '')
+      .trim()
+    return authoredHash(addressed) === hash ? addressed : null
+  }
+
+  function resumeOwnedPhoto(binding: PhotoBinding): void {
+    const native = deps.nativePhotos
+    if (!native || native.currentRoute() !== binding.routeId || draining) return
+    const chat = getChat(storage, binding.chatId)
+    if (chat?.status !== 'active') return
+    const request = storage.read((db) => readPhotoRequest(db, binding))
+    if (!request) return
+    const state = storage.read((db) =>
+      db
+        .prepare('SELECT state FROM inbound_message WHERE chat_id=? AND mid=? AND sender_id=?')
+        .pluck()
+        .get(binding.chatId, binding.mid, binding.senderId)
+    )
+    if (state !== 'received') return
+    const key = JSON.stringify([binding.chatId, binding.mid])
+    if (runningPhotos.has(key)) return
+    runningPhotos.add(key)
+    void admit(chat, binding, undefined, () => {}, {
+      photoBinding: binding,
+      command: true,
+      think: request.think,
+      typedRouteId: binding.routeId
+    })
+      .catch(() => logger.warn('photo.owned_turn_failed', { kind: 'turn' }))
+      .finally(() => runningPhotos.delete(key))
+  }
+
+  async function handlePhotoIngress(request: NativePhotoIngress): Promise<'pass' | 'owned' | 'conflict'> {
+    if (!deps.nativePhotos || deps.nativePhotos.currentRoute() !== request.routeId || draining) return 'conflict'
+    const chat = ensureChat(storage, { waId: request.chat, type: request.kind }, now)
+    if (chat.type !== request.kind) return 'conflict'
+    const senderId = ensureSubject(storage, request.sender, now)
+    const binding: PhotoBinding = { chatId: chat.chatId, mid: request.mid, senderId, routeId: request.routeId }
+    const settings = resolveSettings(storage, chat)
+    const characterId = settings['character']?.value
+    const pack = typeof characterId === 'string' ? deps.packs().packs.get(characterId) : undefined
+    const normalized = normalizedText(request.text, pack?.card.displayName)
+    const allowed = settings['allowedSenders']?.value
+    const admitted =
+      chat.status === 'active' &&
+      !!pack &&
+      (allowed === 'all' || (Array.isArray(allowed) && allowed.includes(senderId)))
+    const deadline = now().getTime() + config.llm.turnDeadlineMs
+    const commands =
+      pack && admitted
+        ? (deps.commands?.match(normalized.actionText, {
+            turnId: 'ingress',
+            chat,
+            senderId,
+            character: pack,
+            settings: {
+              ...settings,
+              'features.photos': { level: settings['features.photos']?.level ?? 'default', value: true }
+            },
+            kind: 'reply',
+            delivery: { kind: 'reply' },
+            deadline,
+            sources: createTurnSources(),
+            typedRouteId: request.routeId,
+            nativePhotoMode: true
+          }) ?? [])
+        : []
+    const provenance = request.provenance === 'quoted' ? 'quote' : request.provenance
+    const intent = classifyPhotoIntent({ text: normalized.actionText, admitted, provenance, commands })
+    const authenticatedAuthored = admitted && provenance === 'authored'
+    const confirmation =
+      authenticatedAuthored && intent.kind === 'facts-only'
+        ? storage.read((db) => confirmedPhotoSubject(db, binding, normalized.actionText, now))
+        : undefined
+    const decision =
+      intent.kind === 'positive' || intent.kind === 'ambiguous' || confirmation
+        ? {
+            kind: 'owned' as const,
+            origin: confirmation
+              ? ('clarification' as const)
+              : intent.kind === 'positive'
+                ? intent.origin
+                : ('natural' as const),
+            intent: confirmation || intent.kind === 'positive' ? ('positive' as const) : ('ambiguous' as const),
+            deadline: new Date(deadline).toISOString(),
+            text: normalized.text,
+            actionText: normalized.actionText,
+            think: normalized.think && settings['features.think']?.value !== false,
+            ...(request.quote
+              ? { quote: { ...request.quote, text: normalizedText(request.quote.text, pack?.card.displayName).text } }
+              : {}),
+            ...(confirmation ? { confirmation } : {})
+          }
+        : {
+            kind: 'pass' as const,
+            ...(authenticatedAuthored ? { authoredText: normalized.text, actionText: normalized.actionText } : {})
+          }
+    const disposition = admitPhotoIngress(
+      storage,
+      { ...binding, evidenceHash: createHash('sha256').update(JSON.stringify(request)).digest('hex') },
+      decision,
+      now
+    )
+    if (disposition.kind === 'conflict') return 'conflict'
+    if (disposition.fresh && authenticatedAuthored && intent.kind === 'negative' && intent.reason === 'negated')
+      storage.tx((db) => cancelPendingPhoto(db, binding, now))
+    if (disposition.kind === 'owned') resumeOwnedPhoto(binding)
+    return disposition.kind
+  }
+
   async function handle(incoming: TurnRequest): Promise<TurnReply> {
     let request = incoming
     // Identity comes from code: the scope marker's ids are mapped to internal ids here, once.
@@ -1212,17 +1680,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     const settings = resolveSettings(storage, chat)
     const characterId = settings['character']?.value
     const pack = typeof characterId === 'string' ? deps.packs().packs.get(characterId) : undefined
-    const thinkPrefix = THINK_PREFIX.exec(request.text)
-    const strippedText = thinkPrefix ? request.text.slice(thinkPrefix[0].length) : request.text
-    const selfIds = new Set((config.gateway?.selfIds ?? []).map((id) => id.replace(/@.*$/, '')))
-    let _mentionsSelf = false
-    const text = strippedText.replace(/@(\d{6,20})\b/g, (_, number: string) => {
-      if (selfIds.has(number)) {
-        _mentionsSelf = true
-        return `@${pack?.card.displayName ?? 'you'}`
-      }
-      return `@${displayNameOfNumber(storage, number) ?? 'member'}`
-    })
+    const normalized = normalizedText(request.text, pack?.card.displayName)
+    const { text } = normalized
     request = { ...request, text }
 
     // The gateway decides which group messages reach the core: a mention, a reply, a command, free response, or one
@@ -1257,7 +1716,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       {
         attachments: request.attachments,
         command: COMMAND_TEXT.test(request.text) || offerAnswer(request.text) !== undefined,
-        think: thinkPrefix !== null && settings['features.think']?.value !== false,
+        think: normalized.think && settings['features.think']?.value !== false,
         typedRouteId: request.typedRouteId
       }
     )
@@ -1278,7 +1737,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       command,
       think,
       typedRouteId,
-      portableReminder
+      portableReminder,
+      photoBinding
     }: {
       afterNew?: () => void
       attachments?: TurnAttachment[] | undefined
@@ -1286,11 +1746,26 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       think?: boolean
       typedRouteId?: string | undefined
       portableReminder?: ReminderScope
+      photoBinding?: PhotoBinding
     } = {}
   ): Promise<TurnReply> {
     for (let round = 0; round < 3; round++) {
-      const status = receiveInbound(storage, { ...key, onNew }, now)
-      if (status.status === 'answered') return { content: status.reply, turnId: status.turnId, replayed: true }
+      const status = receiveInbound(
+        storage,
+        { ...key, onNew, ...(photoBinding ? { photoRouteId: photoBinding.routeId } : {}) },
+        now
+      )
+      if (status.status === 'answered') {
+        // Historical completion media has no native claim evidence. Do not reissue it after activating native ownership.
+        const content =
+          deps.nativePhotos?.currentRoute() && !photoBinding
+            ? status.reply
+                .split(/\r?\n/)
+                .filter((line) => !line.trimStart().startsWith('MEDIA:'))
+                .join('\n')
+            : status.reply
+        return { content, turnId: status.turnId, replayed: true }
+      }
       if (status.status === 'dropped') return { content: '', replayed: true }
       if (status.status === 'running') {
         // The same message again while its turn runs: wait for that turn, then read what it stored.
@@ -1313,6 +1788,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         ...(think ? { think } : {}),
         ...(typedRouteId ? { typedRouteId } : {}),
         ...(portableReminder ? { portableReminder } : {}),
+        ...(photoBinding ? { photoBinding } : {}),
         ...(admittedAttachments && admittedAttachments.length > 0 ? { attachments: admittedAttachments } : {})
       })
     }
@@ -1452,6 +1928,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
 
   return {
     handle,
+    handlePhotoIngress,
+    resumeOwnedPhoto,
     handleScheduled,
     handleStandaloneReminder,
     active: () => queues.size,

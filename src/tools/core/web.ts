@@ -4,9 +4,11 @@ import { SocialPostError } from '../../social/port.js'
 import { modelPostResult } from '../../social/result.js'
 import { PLATFORM_NAME, readPolicyTarget, recognitionOnlyName, type SocialPostTarget } from '../../social/urls.js'
 import type { Storage } from '../../storage/database.js'
-import { putFile } from '../../storage/files.js'
+import { putFile, readOwnedFile } from '../../storage/files.js'
+import type { PhotoPreparationArgs } from '../../turn/photo-phase.js'
 import { SOURCE_ID, type SourceEntry } from '../../turn/sources.js'
 import type { TurnContext } from '../../turn/types.js'
+import { selectPhotoCandidate, validatePhotoSignature } from '../photo-candidates.js'
 import { isForbiddenUrl, type ToolPorts } from '../ports.js'
 import { switchedOffPost } from '../read-policy.js'
 import { createSearchDepth, webSearchSchema } from '../search-depth.js'
@@ -222,7 +224,61 @@ export function readPostTool(ports: ToolPorts): ToolDefinition<z.infer<typeof re
   }
 }
 
-export function sendPhotoTool(storage: Storage, ports: ToolPorts): ToolDefinition<z.infer<typeof querySchema>> {
+async function prepareOwnedPhoto(storage: Storage, ports: ToolPorts, args: PhotoPreparationArgs, context: ToolContext) {
+  const control = context.photo!
+  context.signal.throwIfAborted()
+  if (args.reuse) {
+    const file = args.reuse
+    const mime = Object.entries(IMAGE_EXTENSIONS).find(([, ext]) => file.path.endsWith(ext))?.[0]
+    const data = readOwnedFile(ports.filesDir, file, MAX_PHOTO_BYTES)
+    if (!data || !mime || !validatePhotoSignature({ data, contentType: mime }, control.allowedMimes)) {
+      return { ok: false, kind: 'unavailable', reason: 'bound photo is no longer available' } as const
+    }
+    const committed = context.commit(() => ({
+      data: { prepared: true },
+      receipt: {
+        kind: 'photo.found',
+        target: file.sha256,
+        state: { attachment: file.path },
+        reuseReceiptId: file.receiptId
+      }
+    }))
+    return { ok: true, data: committed.data } as const
+  }
+  if (!ports.search?.images || !ports.page) {
+    return { ok: false, kind: 'unavailable', reason: 'photo search is not set up' } as const
+  }
+  const candidates = await ports.search.images(args.query, context.signal)
+  const selected = await selectPhotoCandidate({
+    subject: args.subject,
+    depiction: args.depiction,
+    candidates,
+    page: ports.page,
+    allowedMimes: control.allowedMimes,
+    signal: context.signal
+  })
+  if (!selected) return { ok: false, kind: 'unavailable', reason: 'no grounded photo found' } as const
+  context.signal.throwIfAborted()
+  // The registry fences this transaction and binds its receipt to the isolated ingress row.
+  const { data } = context.commit(() => {
+    const stored = putFile(
+      storage,
+      ports.filesDir,
+      { data: selected.data, ext: selected.ext, kind: 'photo' },
+      context.now
+    )
+    return {
+      data: { prepared: true },
+      receipt: { kind: 'photo.found', target: stored.sha256, state: { attachment: stored.path } }
+    }
+  })
+  return { ok: true, data } as const
+}
+
+export function sendPhotoTool(
+  storage: Storage,
+  ports: ToolPorts
+): ToolDefinition<z.infer<typeof querySchema> | PhotoPreparationArgs> {
   return {
     name: 'send_photo',
     description: 'Finds one real photo and attaches it to the reply.',
@@ -236,6 +292,10 @@ export function sendPhotoTool(storage: Storage, ports: ToolPorts): ToolDefinitio
       usage: '/photo <query>'
     },
     async handler(args, context) {
+      if (context.photo) {
+        if (!('subject' in args)) return { ok: false, kind: 'refused', reason: 'photo subject is not grounded' }
+        return prepareOwnedPhoto(storage, ports, args, context)
+      }
       if (!ports.search?.images || !ports.page) {
         return { ok: false, kind: 'unavailable', reason: 'photo search is not set up' }
       }

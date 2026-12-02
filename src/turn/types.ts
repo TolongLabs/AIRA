@@ -8,6 +8,7 @@ import type { Resolved } from '../settings/settings.js'
 import type { ModelPostResult } from '../social/result.js'
 import type { Db } from '../storage/database.js'
 import type { DeliveryKind } from './deliver.js'
+import type { PhotoTurnControl } from './photo-phase.js'
 import type { TurnSources } from './sources.js'
 
 // The turn context and the seams of the turn pipeline (docs/trd/system.md#one-turn).
@@ -28,6 +29,9 @@ export interface TurnContext {
   typedRouteId?: string
   /** A core-owned standalone reminder may return text only; never offer or execute tools. */
   portableReminder?: true
+  /** Native delivery requires an isolated, member-authorized preparation grant. */
+  nativePhotoMode?: boolean
+  photo?: PhotoTurnControl
   /** When all model work of this turn must end, in milliseconds since the epoch. */
   deadline: number
   /** The turn's URLs, registered at steps 2 and 5. Read tools open only these (docs/trd/tools.md#turn-sources). */
@@ -121,16 +125,19 @@ export interface ModelCallRecord {
 }
 
 export interface RunResult {
+  /** The preparation phase returns no member-facing prose. */
   text: string
   usage: ModelUsage
   costUsd: number
   model: string
   role: string
   transport: string
+  /** Cumulative when a shared tool budget is supplied. */
   toolMs?: number
   calls: ModelCallRecord[]
   /** Which chain limit ended the tool chain, if one did. */
   chainLimit?: 'calls' | 'time'
+  /** Cumulative when a shared tool budget is supplied. */
   receipts: string[]
 }
 
@@ -140,6 +147,28 @@ export interface ReplyTarget {
   role: string
   /** The model id as the routed client records it: the configured id, not the provider's report. */
   model: string
+}
+
+export type PhotoRunPhase = 'photo-prepare' | 'photo-facts'
+
+/** Turn-owned accounting, shared by the two photo runs. Only runners mutate it. */
+export interface TurnToolBudget {
+  toolCalls: number
+  toolMs: number
+  modelAttempts: number
+  maxModelAttempts?: number
+  factualModelReserve?: number
+  receipts: string[]
+  chainLimit?: 'calls' | 'time'
+  maxToolCalls?: number
+  timeBudgetMs?: number
+  /** Outstanding obligations, initialized from the full list before preparation. */
+  firstTools?: string[]
+  /** The registry's model-facing outcome of the one attempted photo call, if any. */
+  preparation?: { callId: string; ok: boolean; content: string; receiptId?: string }
+  /** A factual handoff is safe only after closed, or when preparation was skipped. */
+  photoPhase: 'pending' | 'preparing' | 'closed' | 'unconfirmed' | 'skipped'
+  running: boolean
 }
 
 /** Step 6. Models implements it: one loop, one tool set, one voice. It rejects with a ModelError. */
@@ -159,8 +188,11 @@ export interface TurnRunner {
     firstTools?: string[]
     /** Maximum tool calls this turn may make (never above the deployment ceiling in the runner). */
     maxToolCalls?: number
-    /** Regeneration only: the route that gave the first reply. The runner answers on it, or throws. */
+    /** Regeneration or factual handoff: the prior run's route. The runner answers on it, or throws. */
     replyTarget?: ReplyTarget
+    /** Shared by preparation and facts; model usage and calls remain per run. */
+    sharedBudget?: TurnToolBudget
+    phase?: PhotoRunPhase
   }): Promise<RunResult>
 }
 
@@ -181,7 +213,13 @@ export interface CleanedReply {
   footerSources?: { urls: string[]; line: string }
 }
 export interface ReplyCleaner {
-  clean(input: { text: string; context: TurnContext; built: BuiltPrompt; run: RunResult }): CleanedReply
+  clean(input: {
+    text: string
+    context: TurnContext
+    built: BuiltPrompt
+    run: RunResult
+    photoOutcome?: import('../format/photo-reply.js').PhotoReplyOutcome | 'pending'
+  }): CleanedReply
 }
 
 /** Tools offered to this turn, already filtered by the chat's features and permissions. Tools implements it. */
