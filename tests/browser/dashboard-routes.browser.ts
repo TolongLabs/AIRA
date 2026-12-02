@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { resolve } from 'node:path'
+import { AxeBuilder } from '@axe-core/playwright'
 import { chromium } from 'playwright'
 import { expect } from 'playwright/test'
 import { it } from 'vitest'
@@ -671,6 +672,145 @@ it('notices quote control persists and reads back the saved route', async () => 
   }
 })
 
+it('mixes textured palettes, previews safely, and restores a saved device appearance', async () => {
+  const fixture = await startFixture(baseState())
+  const browser = await chromium.launch()
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 810 }, reducedMotion: 'reduce' })
+    const page = await context.newPage()
+    await auth(page, fixture.origin)
+    await page.evaluate(() => localStorage.setItem('aira-appearance', 'lattice'))
+    const url = fixture.origin + '/app/preview/system/appearance'
+    await page.goto(url)
+    const palette = (name: string) => page.getByRole('radio', { name: new RegExp(name) })
+    const finish = page.getByRole('combobox', { name: 'Texture' })
+    const backdrop = page.locator('.dashboard-backdrop')
+    await expect(palette('AIRA')).toBeChecked()
+    await expect(finish).toHaveText('Lattice')
+    await expect(backdrop).toHaveAttribute('data-palette', 'aira')
+    await expect(page.getByRole('radio')).toHaveCount(21)
+    const classicBackground = await backdrop.evaluate(
+      (el) => el.ownerDocument.defaultView!.getComputedStyle(el).backgroundImage
+    )
+    const masks = await page
+      .locator('.appearance-art:not([data-palette="aira"])')
+      .evaluateAll((swatches) =>
+        swatches.map((el) => el.ownerDocument.defaultView!.getComputedStyle(el, '::before').maskImage)
+      )
+    expect(masks).toHaveLength(20)
+    expect(masks).not.toContain('none')
+    expect(new Set(masks).size).toBe(20)
+    await palette('AIRA').focus()
+    await page.keyboard.press('ArrowRight')
+    await expect(palette('Indigo Hour')).toBeChecked()
+    await expect(finish).toHaveText('Hatching')
+    await expect(backdrop).toHaveAttribute('data-palette', 'indigo-hour')
+    await expect(backdrop).toHaveAttribute('data-finish', 'hatching')
+    const coloredBackground = await backdrop.evaluate(
+      (el) => el.ownerDocument.defaultView!.getComputedStyle(el).backgroundImage
+    )
+    expect(coloredBackground).not.toBe(classicBackground)
+    await expect(page.locator('.appearance-swatch')).toHaveCSS('background-image', coloredBackground)
+    await finish.click()
+    await page.getByRole('option', { name: 'Fluted Glass', exact: true }).click()
+    await expect(backdrop).toHaveAttribute('data-finish', 'fluted-glass')
+    expect(await page.evaluate(() => localStorage.getItem('aira-appearance'))).toBe('lattice')
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(palette('AIRA')).toBeChecked()
+    await expect(finish).toHaveText('Lattice')
+    await palette('Indigo Hour').check()
+    await finish.click()
+    await page.getByRole('option', { name: 'Film Grain', exact: true }).click()
+    await page.getByRole('button', { name: 'Apply', exact: true }).click()
+    await page.reload()
+    await expect(palette('Indigo Hour')).toBeChecked()
+    await expect(finish).toHaveText('Film Grain')
+    await expect(backdrop).toHaveAttribute('data-finish', 'film-grain')
+    await screenshot(page, 'appearance-palette-light')
+    const lightBackground = await backdrop.evaluate(
+      (el) => el.ownerDocument.defaultView!.getComputedStyle(el).backgroundImage
+    )
+    const audit = async () => {
+      const result = await new AxeBuilder({ page })
+        .include('.appearance')
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+        .analyze()
+      expect(result.violations.map((row) => row.id)).toEqual([])
+    }
+    await audit()
+    await palette('Kelp Forest').check()
+    await page.getByRole('link', { name: 'Overview', exact: true }).click()
+    await expect(backdrop).toHaveAttribute('data-palette', 'indigo-hour')
+    await page.goto(url)
+    await expect(palette('Indigo Hour')).toBeChecked()
+    await page.evaluate(() => localStorage.setItem('tolongai-theme', 'dark'))
+    await page.reload()
+    await expect(palette('Indigo Hour')).toBeChecked()
+    await expect(backdrop).toHaveAttribute('data-palette', 'indigo-hour')
+    expect(
+      await backdrop.evaluate((el) => el.ownerDocument.defaultView!.getComputedStyle(el).backgroundImage)
+    ).not.toBe(lightBackground)
+    await audit()
+    await screenshot(page, 'appearance-palette-dark')
+    await page.setViewportSize({ width: 320, height: 704 })
+    expect(await page.locator('main').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    await palette('Red Horizon').check()
+    await page.getByRole('button', { name: 'Apply', exact: true }).click()
+    await expect(backdrop).toHaveAttribute('data-palette', 'red-horizon')
+    await page.setViewportSize({ width: 396, height: 704 })
+    await page.locator('main').evaluate((el) => {
+      el.scrollTop = 0
+    })
+    await page.reload()
+    await expect(palette('Red Horizon')).toBeChecked()
+    await screenshot(page, 'appearance-palette-phone')
+    await page.locator('.dashboard-view').getByRole('heading', { name: 'Palette Library' }).scrollIntoViewIfNeeded()
+    await screenshot(page, 'appearance-palette-phone-gallery')
+    await page.emulateMedia({ forcedColors: 'active' })
+    await expect(backdrop).toHaveCSS('background-image', 'none')
+    await page.evaluate(() => localStorage.setItem('aira-appearance', '{"palette":"obsolete","finish":"stipple"}'))
+    await page.reload()
+    await expect(palette('AIRA')).toBeChecked()
+    await expect(finish).toHaveText('Stipple')
+    await page.evaluate(() => localStorage.setItem('aira-appearance', '{invalid-json'))
+    await page.reload()
+    await expect(palette('AIRA')).toBeChecked()
+    await expect(finish).toHaveText('Plain')
+  } finally {
+    await browser.close()
+    await fixture.close()
+  }
+})
+
+it('syncs applied palettes across tabs without overwriting an unsaved preview', async () => {
+  const fixture = await startFixture(baseState())
+  const browser = await chromium.launch()
+  try {
+    const context = await browser.newContext()
+    const page = await context.newPage()
+    const other = await context.newPage()
+    await auth(page, fixture.origin)
+    const url = fixture.origin + '/app/preview/system/appearance'
+    await page.goto(url)
+    await other.goto(url)
+    await other.getByRole('radio', { name: /Cedar Smoke/ }).check()
+    await other.getByRole('button', { name: 'Apply', exact: true }).click()
+    await expect(page.getByRole('radio', { name: /Cedar Smoke/ })).toBeChecked()
+    await expect(page.getByRole('combobox', { name: 'Texture' })).toHaveText('Flow Lines')
+    await page.getByRole('radio', { name: /Yuzu Grove/ }).check()
+    await other.getByRole('radio', { name: /Moon Haze/ }).check()
+    await other.getByRole('button', { name: 'Apply', exact: true }).click()
+    await expect(page.getByRole('radio', { name: /Yuzu Grove/ })).toBeChecked()
+    await expect(page.locator('.dashboard-backdrop')).toHaveAttribute('data-palette', 'yuzu-grove')
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(page.getByRole('radio', { name: /Moon Haze/ })).toBeChecked()
+    await expect(page.getByRole('combobox', { name: 'Texture' })).toHaveText('Film Grain')
+  } finally {
+    await browser.close()
+    await fixture.close()
+  }
+})
+
 it('system health and appearance open on direct paths and appearance persists', async () => {
   const state = baseState()
   const fixture = await startFixture(state)
@@ -703,15 +843,16 @@ it('system health and appearance open on direct paths and appearance persists', 
 
     await page.goto(fixture.origin + '/app/preview/system/appearance')
     await expect(page.getByRole('heading', { name: 'Appearance' })).toBeVisible()
-    const lattice = page.getByRole('radio', { name: /Lattice/ })
-    await expect(lattice).toBeVisible()
-    await lattice.check()
+    const texture = page.getByRole('combobox', { name: 'Texture' })
+    await expect(texture).toBeVisible()
+    await texture.click()
+    await page.getByRole('option', { name: 'Lattice', exact: true }).click()
     await expect(page.locator('.dashboard-backdrop--lattice')).toBeVisible()
     await page.getByRole('button', { name: 'Apply', exact: true }).click()
-    await expect(lattice).toBeFocused()
+    await expect(texture).toBeFocused()
     await page.reload()
     await expect(page.locator('.dashboard-backdrop--lattice')).toBeVisible()
-    await expect(page.getByRole('radio', { name: /Lattice/ })).toBeChecked()
+    await expect(texture).toHaveText('Lattice')
 
     expect(faults).toEqual([])
     await context.close()
@@ -856,12 +997,13 @@ it.each([
         expect(Math.abs(table!.y - 152)).toBeLessThanOrEqual(3)
       }
       if (route === 'system/appearance') {
-        const swatches = page.locator('.appearance-swatch')
-        await expect(swatches).toHaveCount(6)
+        const swatches = page.locator('.appearance-art')
+        await expect(swatches).toHaveCount(21)
         const first = await swatches.nth(0).boundingBox()
         const second = await swatches.nth(1).boundingBox()
         expect(first!.y).toBe(second!.y)
-        expect(first!.height).toBe(width === 396 ? 95 : 140)
+        expect(first!.height).toBeGreaterThan(48)
+        await expect(page.locator('.appearance-swatch')).toBeVisible()
       }
       const expectedSelection = route.split('/')[0]
       await expect(page.locator('aside nav a[aria-current="page"]')).toHaveAttribute(
@@ -1183,7 +1325,8 @@ it('keeps System tabs and device appearance usable on desktop and phone', async 
       await page.setViewportSize({ width: 1440, height: 810 })
     }
     await page.goto(fixture.origin + '/app/preview/system/appearance')
-    await page.getByRole('radio', { name: /Contours/ }).check()
+    await page.getByRole('combobox', { name: 'Texture' }).click()
+    await page.getByRole('option', { name: 'Contours', exact: true }).click()
     await page.getByRole('button', { name: 'Apply', exact: true }).click()
     const diffusion = () =>
       page
@@ -1199,7 +1342,7 @@ it('keeps System tabs and device appearance usable on desktop and phone', async 
     await page.reload()
     await expect(page.locator('html')).toHaveAttribute('data-glow', 'off')
     await expect(page.locator('html')).toHaveAttribute('data-surfaces', 'solid')
-    await expect(page.getByRole('radio', { name: /Contours/ })).toBeChecked()
+    await expect(page.getByRole('combobox', { name: 'Texture' })).toHaveText('Contours')
     expect(await page.getByRole('button', { name: /use default/i }).count()).toBe(0)
     await screenshot(page, 'appearance')
   } finally {

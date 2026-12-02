@@ -1,36 +1,29 @@
 import { useEffect, useRef, useState } from 'react'
+import { Check } from 'lucide-react'
 import { Button, Toggle } from '@/components/ui'
 import { toast } from '@/lib/hooks'
+import { FormSelect } from './form-select'
+import {
+  APPEARANCE_DEFAULT,
+  FINISHES,
+  PALETTES,
+  type AppearanceChoice,
+  finishOf,
+  normalizeAppearance,
+  paletteOf,
+  paletteStyle,
+  sameAppearance
+} from './appearance-materials'
 import './appearance.css'
+import './appearance-textures.css'
 
 export const APPEARANCE_KEY = 'aira-appearance'
 const PREVIEW_EVENT = 'aira:appearance-preview'
 const APPEARANCE_EVENT = 'aira:appearance-change'
 
-export type AppearanceChoice = 'plain' | 'lattice' | 'stipple' | 'shader-gradient' | 'contours' | 'crosshatch'
-
-export const APPEARANCE_DEFAULT: AppearanceChoice = 'plain'
-
-const CHOICES: { value: AppearanceChoice; label: string; hint: string }[] = [
-  { value: 'plain', label: 'Plain', hint: 'Tonal teal base with no pattern.' },
-  { value: 'lattice', label: 'Lattice', hint: 'Subdued ASCII lattice over the base.' },
-  { value: 'stipple', label: 'Stipple', hint: 'Fine dots over the tonal base.' },
-  { value: 'shader-gradient', label: 'Shader Gradient', hint: 'Soft teal light across the workspace.' },
-  { value: 'contours', label: 'Contours', hint: 'Soft concentric lines across the canvas.' },
-  { value: 'crosshatch', label: 'Crosshatch', hint: 'Fine diagonal lines in both directions.' }
-]
-
-function labelOf(value: AppearanceChoice): string {
-  return CHOICES.find((choice) => choice.value === value)?.label ?? 'Plain'
-}
-
-function normalize(value: unknown): AppearanceChoice {
-  return CHOICES.some((choice) => choice.value === value) ? (value as AppearanceChoice) : APPEARANCE_DEFAULT
-}
-
 export function readStoredAppearance(): AppearanceChoice {
   try {
-    return normalize(localStorage.getItem(APPEARANCE_KEY))
+    return normalizeAppearance(localStorage.getItem(APPEARANCE_KEY))
   } catch {
     return APPEARANCE_DEFAULT
   }
@@ -38,7 +31,7 @@ export function readStoredAppearance(): AppearanceChoice {
 
 function storeAppearance(value: AppearanceChoice): boolean {
   try {
-    localStorage.setItem(APPEARANCE_KEY, value)
+    localStorage.setItem(APPEARANCE_KEY, JSON.stringify(value))
     window.dispatchEvent(new CustomEvent(APPEARANCE_EVENT, { detail: value }))
     return true
   } catch {
@@ -50,10 +43,10 @@ function useStoredAppearance(): readonly [AppearanceChoice, (value: AppearanceCh
   const [saved, setSaved] = useState<AppearanceChoice>(() => readStoredAppearance())
   useEffect(() => {
     function onStorage(event: StorageEvent) {
-      if (event.key === null || event.key === APPEARANCE_KEY) setSaved(normalize(event.newValue))
+      if (event.key === null || event.key === APPEARANCE_KEY) setSaved(normalizeAppearance(event.newValue))
     }
     function onLocal(event: Event) {
-      setSaved(normalize((event as CustomEvent).detail))
+      setSaved(normalizeAppearance((event as CustomEvent).detail))
     }
     window.addEventListener('storage', onStorage)
     window.addEventListener(APPEARANCE_EVENT, onLocal)
@@ -87,7 +80,7 @@ export function Backdrop() {
   useEffect(() => {
     const handle = (event: Event) => {
       const value = (event as CustomEvent).detail
-      setPreview(value == null ? null : normalize(value))
+      setPreview(value == null ? null : normalizeAppearance(value))
     }
     window.addEventListener(PREVIEW_EVENT, handle)
     return () => window.removeEventListener(PREVIEW_EVENT, handle)
@@ -165,8 +158,15 @@ export function Backdrop() {
       allowed.removeEventListener('change', hide)
     }
   }, [])
+  const current = preview ?? saved
   return (
-    <div className={'dashboard-backdrop dashboard-backdrop--' + (preview ?? saved)} aria-hidden="true">
+    <div
+      className={'dashboard-backdrop appearance-material dashboard-backdrop--' + current.finish}
+      data-palette={current.palette}
+      data-finish={current.finish}
+      style={paletteStyle(paletteOf(current.palette))}
+      aria-hidden="true"
+    >
       <span ref={glow} className="dashboard-cursor-glow" />
     </div>
   )
@@ -177,11 +177,14 @@ export default function Appearance() {
   const [preview, setPreview] = useState<AppearanceChoice>(() => readStoredAppearance())
   const [notice, setNotice] = useState('')
   const lastSaved = useRef(saved)
-  const dirty = preview !== saved
+  const lastControl = useRef<'palette' | 'texture'>('palette')
+  const dirty = !sameAppearance(preview, saved)
+  const selectedPalette = paletteOf(preview.palette)
 
   useEffect(() => {
-    setPreview((current) => (current === lastSaved.current ? saved : current))
+    const previous = lastSaved.current
     lastSaved.current = saved
+    setPreview((current) => (sameAppearance(current, previous) ? saved : current))
   }, [saved])
 
   useEffect(() => {
@@ -193,8 +196,13 @@ export default function Appearance() {
 
   const choices = useRef<HTMLFieldSetElement>(null)
   function focusChoice(value: AppearanceChoice) {
-    choices.current?.querySelector<HTMLInputElement>(`input[value="${value}"]`)?.focus({ preventScroll: true })
+    if (lastControl.current === 'texture') {
+      document.getElementById('appearance-texture')?.focus()
+    } else {
+      choices.current?.querySelector<HTMLInputElement>(`input[value="${value.palette}"]`)?.focus()
+    }
   }
+
   function apply() {
     if (!dirty) return
     if (storeAppearance(preview)) {
@@ -209,45 +217,130 @@ export default function Appearance() {
 
   return (
     <section className="appearance">
+      <div className="dashboard-pane appearance-preview">
+        <div className="appearance-row">
+          <h2 className="dashboard-pane-title">Live Preview</h2>
+          <span className="appearance-badge">{dirty ? 'Preview' : 'Current'}</span>
+        </div>
+        <div
+          className={'appearance-material appearance-swatch appearance-finish--' + preview.finish}
+          data-palette={preview.palette}
+          data-finish={preview.finish}
+          style={paletteStyle(selectedPalette)}
+          aria-hidden="true"
+        >
+          <div className="appearance-mini-rail">
+            <i />
+            <i />
+            <i />
+            <i />
+          </div>
+          <div className="appearance-mini-workspace">
+            <i />
+            <i />
+            <i />
+          </div>
+        </div>
+        <div>
+          <div className="appearance-preview-name">{selectedPalette.label}</div>
+          <p className="appearance-hint">Colors adapt to Light or Dark for readable surfaces.</p>
+        </div>
+        <div className="appearance-field">
+          <label htmlFor="appearance-texture">Texture</label>
+          <FormSelect
+            id="appearance-texture"
+            label="Texture"
+            value={preview.finish}
+            options={FINISHES}
+            onChange={(finish) => {
+              lastControl.current = 'texture'
+              setPreview((current) => ({ ...current, finish }))
+              setNotice('')
+            }}
+          />
+        </div>
+      </div>
       <div className="dashboard-pane appearance-finishes">
-        <h2 className="dashboard-pane-title">Background Finish</h2>
-        <p className="appearance-lede">Select a finish to preview it on this device.</p>
+        <h2 className="dashboard-pane-title">Palette Library</h2>
+        <p className="appearance-lede">
+          Choose a gradient to preview its signature texture, then mix it with any finish.
+        </p>
         <fieldset ref={choices} className="appearance-group">
-          <legend className="sr-only">Finish</legend>
+          <legend className="sr-only">Palette</legend>
           <div className="appearance-grid">
-            {CHOICES.map((choice) => {
-              const selected = preview === choice.value
-              const badge = selected ? (dirty ? 'Preview' : 'Current') : choice.value === saved ? 'Current' : null
+            {PALETTES.map((palette) => {
+              const selected = preview.palette === palette.value
               return (
-                <label key={choice.value} className="appearance-card">
+                <label key={palette.value} className="appearance-card">
                   <input
                     type="radio"
-                    name="appearance-finish"
-                    value={choice.value}
+                    name="appearance-palette"
+                    aria-label={
+                      palette.value === 'aira' ? palette.label : palette.label + ', ' + finishOf(palette.finish).label
+                    }
+                    value={palette.value}
                     checked={selected}
                     onChange={() => {
-                      setPreview(choice.value)
+                      lastControl.current = 'palette'
+                      setPreview({ palette: palette.value, finish: palette.finish })
                       setNotice('')
                     }}
                   />
-                  <span className={'appearance-swatch appearance-finish--' + choice.value} aria-hidden="true">
-                    <i />
-                    <i />
+                  <span
+                    className="appearance-material appearance-art"
+                    data-palette={palette.value}
+                    data-finish={palette.finish}
+                    style={paletteStyle(palette)}
+                    aria-hidden="true"
+                  >
+                    {selected && (
+                      <span className="appearance-check">
+                        <Check size={15} strokeWidth={2.5} />
+                      </span>
+                    )}
                   </span>
-                  <span className="appearance-row">
-                    <span className="appearance-name">{choice.label}</span>
-                    {badge && <span className="appearance-badge">{badge}</span>}
+                  <span className="appearance-stops" data-palette={palette.value} aria-hidden="true">
+                    {palette.stops.map((stop, index) => (
+                      <span key={index} style={{ backgroundColor: stop }} />
+                    ))}
                   </span>
-                  <span className="appearance-hint">{choice.hint}</span>
+                  <span className="appearance-name">{palette.label}</span>
+                  <span className="appearance-hint">
+                    {palette.value === 'aira' ? 'Original canvas' : finishOf(palette.finish).label}
+                  </span>
                 </label>
               )
             })}
           </div>
         </fieldset>
-        <div className="appearance-actions" data-dirty={dirty}>
+        <p className="appearance-credit">
+          Inspired by{' '}
+          <a href="https://x.com/heydamir/status/2127852614994075657" target="_blank" rel="noreferrer">
+            @heydamir’s textured gradients
+          </a>
+          .
+        </p>
+      </div>
+      <div className="dashboard-pane appearance-display">
+        <h2 className="dashboard-pane-title">Display</h2>
+        <DisplayOption setting="glow" label="Cursor glow" on="on" off="off" defaultOn={true} />
+        <DisplayOption setting="surfaces" label="Solid reading surfaces" on="solid" off="glass" defaultOn={false} />
+      </div>
+      {dirty && (
+        <div className="appearance-actions dashboard-pane">
+          <div className="appearance-pending">
+            <span>Unsaved preview</span>
+            <span className="appearance-hint">
+              {selectedPalette.label} · {finishOf(preview.finish).label}
+            </span>
+            {notice && (
+              <p className="appearance-notice" role="alert">
+                {notice}
+              </p>
+            )}
+          </div>
           <Button
             type="button"
-            disabled={!dirty}
             onClick={() => {
               focusChoice(saved)
               setPreview(saved)
@@ -256,24 +349,20 @@ export default function Appearance() {
           >
             Cancel
           </Button>
-          <Button variant="primary" type="button" disabled={!dirty} onClick={apply}>
+          <Button variant="primary" type="button" onClick={apply}>
             Apply
           </Button>
         </div>
-        <p className="sr-only" role="status">
-          {dirty ? 'Previewing ' + labelOf(preview) + ' — nothing is saved yet.' : 'Showing ' + labelOf(saved) + '.'}
-        </p>
-      </div>
-      <div className="dashboard-pane appearance-display">
-        <h2 className="dashboard-pane-title">Display</h2>
-        <DisplayOption setting="glow" label="Cursor glow" on="on" off="off" defaultOn={true} />
-        <DisplayOption setting="surfaces" label="Solid reading surfaces" on="solid" off="glass" defaultOn={false} />
-      </div>
-      {notice && (
-        <p className="appearance-notice" role="alert">
-          {notice}
-        </p>
       )}
+      <p className="sr-only" role="status">
+        {dirty
+          ? 'Previewing ' +
+            selectedPalette.label +
+            ' with ' +
+            finishOf(preview.finish).label +
+            ' — nothing is saved yet.'
+          : 'Showing ' + selectedPalette.label + ' with ' + finishOf(saved.finish).label + '.'}
+      </p>
     </section>
   )
 }
