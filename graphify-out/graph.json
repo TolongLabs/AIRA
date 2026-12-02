@@ -12017,7 +12017,7 @@
       "file_type": "code",
       "norm_label": "screenshot()",
       "source_file": "tests/browser/dashboard-routes.browser.ts",
-      "source_location": "L1671"
+      "source_location": "L1812"
     },
     {
       "id": "tests_browser_dashboard_routes_browser_searchof",
@@ -93727,7 +93727,7 @@
       "node_kind": "heading",
       "norm_label": "references",
       "source_file": "docs/DESIGN.md",
-      "source_location": "L134"
+      "source_location": "L136"
     },
     {
       "id": "docs_design_source_of_truth",
@@ -93787,7 +93787,7 @@
       "node_kind": "heading",
       "norm_label": "typography",
       "source_file": "docs/DESIGN.md",
-      "source_location": "L122"
+      "source_location": "L124"
     },
     {
       "id": "docs_trd_models_configuration",
@@ -155217,7 +155217,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "tests/browser/dashboard-routes.browser.ts",
-      "source_location": "L1675",
+      "source_location": "L1816",
       "weight": 1.0
     },
     {
@@ -169785,7 +169785,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "tests/browser/dashboard-routes.browser.ts",
-      "source_location": "L1671",
+      "source_location": "L1812",
       "weight": 1.0
     },
     {
@@ -290083,7 +290083,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/DESIGN.md",
-      "source_location": "L122",
+      "source_location": "L124",
       "weight": 1.0
     },
     {
@@ -290094,7 +290094,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/DESIGN.md",
-      "source_location": "L134",
+      "source_location": "L136",
       "weight": 1.0
     },
     {
@@ -359105,5 +359105,5 @@
     }
   ],
   "hyperedges": [],
-  "built_at_commit": "6a80cd7cca73b1780f1d64027b67ae8b996fd01f"
+  "built_at_commit": "6143c0fc051053a69546e23fc21b1b4807c92cab"
 }
