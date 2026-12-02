@@ -1,0 +1,689 @@
+"""Owner legacy Hermes v0.19.1 photo transport (installed as gateway/aira_legacy_photo.py).
+
+The core owns admission and the one-time claim. This helper owns only the native
+attempt and its evidence. No ordinary conversation fallback after an uncertain admission.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextvars
+import hashlib
+import hmac
+import http.client
+import json
+import os
+import re
+import stat
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+ROUTE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
+PROFILE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}\Z")
+IDENTITY = re.compile(r"[A-Za-z0-9@._:+-]{1,256}\Z")
+TOKEN = re.compile(r"[A-Za-z0-9._~+/-]{16,256}={0,2}\Z")
+DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+CONFIG_KEYS = ("AIRA_PHOTO_ROUTE_ID", "AIRA_PHOTO_PROFILE", "AIRA_PHOTO_TOKEN_FILE")
+MAX_TEXT = 32768
+MAX_IMAGE = 5_000_000
+MAX_DOCUMENT = 5 * 1024 * 1024
+MAX_RESPONSE = 4 * ((MAX_DOCUMENT + 2) // 3) + 4096
+MAX_JOURNAL = 8 * 1024 * 1024
+MAX_EVENTS = 4096
+MAX_PENDING = 64
+RECOVERY_SECONDS = 600
+RETENTION_SECONDS = 90 * 24 * 3600
+IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png"}
+DOCUMENT_TYPES = {"application/pdf": "report.pdf", "text/markdown": "report.md"}
+
+
+def configured():
+    return any(key in os.environ for key in CONFIG_KEYS)
+
+
+def _matches(pattern, value):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def _bounded_text(value, limit=MAX_TEXT):
+    return isinstance(value, str) and bool(value) and len(value.encode("utf-16-le")) // 2 <= limit
+
+
+def _unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key")
+        result[key] = value
+    return result
+
+
+def _read_private(path, limit):
+    path = Path(path).absolute()
+    if path.resolve(strict=False) != path:
+        raise ValueError("indirect private file")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o777 != 0o600:
+            raise ValueError("invalid private file")
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("private file too large")
+    return data
+
+
+def _config():
+    route, profile, token_file = (os.environ.get(key) for key in CONFIG_KEYS)
+    url = urlsplit(os.environ.get("AIRA_CORE_URL", ""))
+    if (not _matches(ROUTE, route) or not _matches(PROFILE, profile) or not token_file
+            or Path(token_file).name.startswith(".env")
+            or url.scheme != "http" or url.hostname not in ("127.0.0.1", "localhost")
+            or not url.port or url.username or url.password or url.path not in ("", "/")
+            or url.query or url.fragment):
+        raise ValueError("invalid photo route")
+    token = _read_private(token_file, 512).decode("ascii").strip()
+    if not _matches(TOKEN, token):
+        raise ValueError("invalid photo credential")
+    return {"routeId": route, "profile": profile, "port": url.port, "token": token}
+
+
+def _post(config, action, payload):
+    limit = MAX_RESPONSE if action == "claim" else 65536
+    connection = http.client.HTTPConnection("127.0.0.1", config["port"], timeout=5)
+    try:
+        body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        if len(body) > 256 * 1024:
+            return None
+        connection.request("POST", "/v3/aira/photo/" + action, body, {
+            "Content-Type": "application/json", "Authorization": "Bearer " + config["token"]})
+        response = connection.getresponse()
+        if response.status != 200:
+            return None
+        data = response.read(limit + 1)
+        if len(data) > limit:
+            return None
+        return json.loads(data, object_pairs_hook=_unique)
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    finally:
+        connection.close()
+
+
+def _binding(event, profile):
+    source = getattr(event, "source", None)
+    raw = getattr(event, "raw_message", None)
+    if source is None or not isinstance(raw, dict):
+        return None
+    platform = getattr(source.platform, "value", source.platform)
+    chat, sender, mid, kind = source.chat_id, source.user_id, event.message_id, source.chat_type
+    if (platform != "whatsapp" or kind not in ("dm", "group")
+            or getattr(source, "user_id_alt", None) not in (None, sender)
+            or getattr(source, "chat_id_alt", None) not in (None, chat)
+            or getattr(event, "user_id", None) not in (None, sender)
+            or getattr(source, "message_id", None) not in (None, mid)
+            or not all(_matches(IDENTITY, item) for item in (chat, sender, mid))
+            or raw.get("chatId") != chat or raw.get("senderId") != sender or raw.get("messageId") != mid
+            or type(raw.get("isGroup")) is not bool or raw["isGroup"] != (kind == "group")):
+        return None
+    return {"schemaVersion": 3, "profile": profile, "platform": "whatsapp", "kind": kind,
+            "chat": chat, "sender": sender, "mid": mid}
+
+
+def _event_key(binding):
+    # Route-independent tombstone prevents an owned event crossing generations.
+    return hashlib.sha256(json.dumps([binding[key] for key in ("platform", "chat", "mid")],
+                                     separators=(",", ":")).encode()).hexdigest()
+
+
+def _possible_keys(event):
+    source = getattr(event, "source", None)
+    raw = getattr(event, "raw_message", None)
+    # Look up alternate native chat identities too, before declining a fresh
+    # ambiguous binding. An already journaled event must never fall through.
+    pairs = [(chat, mid)
+             for chat in (getattr(source, "chat_id", None), getattr(source, "chat_id_alt", None))
+             for mid in (getattr(event, "message_id", None), getattr(source, "message_id", None))]
+    if isinstance(raw, dict):
+        pairs.append((raw.get("chatId"), raw.get("messageId")))
+    return {_event_key({"platform": "whatsapp", "chat": chat, "mid": mid})
+            for chat, mid in pairs if _matches(IDENTITY, chat) and _matches(IDENTITY, mid)}
+
+
+def _evidence(config, payload):
+    # A keyed digest lets a matching redelivery restore forgotten ingress
+    # evidence after restart without storing authored or quoted text.
+    data = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode()
+    return hmac.new(config["token"].encode("ascii"), data, hashlib.sha256).hexdigest()
+
+
+def _mention_ids(raw, name):
+    values = raw.get(name)
+    if not isinstance(values, list):
+        return set()
+    return {re.sub(r":\d+(?=@)", "", value.strip()) for value in values
+            if isinstance(value, str) and _matches(IDENTITY, value.strip()) and "@" in value}
+
+
+def _stock_text(raw):
+    """The pinned adapters' ordinary group mention normalization."""
+    text = raw.get("body")
+    if not isinstance(text, str):
+        return None
+    if raw.get("isGroup") is True:
+        cleaned = text
+        for bot in sorted(_mention_ids(raw, "botIds")):
+            bare = bot.split("@", 1)[0]
+            if bare:
+                cleaned = re.sub(rf"@{re.escape(bare)}\b[,:\-]*\s*", "", cleaned)
+        text = cleaned.strip() or text
+    return text
+
+
+def _authored_text(raw, text):
+    if raw.get("body") != text:
+        return None
+    if raw.get("isGroup") is not True:
+        return text
+    cleaned = text
+    # Only native mentionedJid evidence matching a bridge-owned bot identity
+    # may remove an address. Stock's text-only mention heuristic is not proof.
+    for bot in sorted(_mention_ids(raw, "botIds") & _mention_ids(raw, "mentionedIds")):
+        bare = bot.split("@", 1)[0]
+        if bare:
+            cleaned = re.sub(rf"(?<!\S)@{re.escape(bare)}(?=$|\s|[,.!?;，。！？；]|[:\-](?=\s|$))[,:\-]*\s*",
+                             "", cleaned)
+    cleaned = cleaned.strip()
+    # Reject embedded, unmatched or unverified mentions rather than allowing
+    # the core to interpret a rewritten address as an operative request.
+    if not cleaned or "@" in cleaned or cleaned != _stock_text(raw):
+        return None
+    return cleaned
+
+
+def _ingress(event):
+    raw = event.raw_message
+    origin = raw.get("airaPhotoOrigin")
+    receipt = raw.get("readReceiptKey")
+    text, provenance = "", "unknown"
+    if (isinstance(origin, dict) and origin.get("fromMe") is False and raw.get("fromOwner") is False
+            and isinstance(receipt, dict) and receipt.get("fromMe") is False and receipt.get("id") == event.message_id):
+        if origin.get("forwarded") is True:
+            provenance = "forwarded"
+        elif origin.get("forwarded") is False and origin.get("quoted") is True and origin.get("provenance") == "quoted":
+            provenance = "quoted"
+        elif origin.get("forwarded") is False and origin.get("provenance") == "transcript":
+            provenance = "transcript"
+        elif (origin.get("forwarded") is False and origin.get("provenance") == "authored"
+                and raw.get("nativeType") in ("conversation", "extendedTextMessage")
+                and type(origin.get("quoted")) is bool and origin["quoted"] is raw.get("hasQuotedMessage")
+                and _bounded_text(origin.get("text"))):
+            authored = _authored_text(raw, origin["text"])
+            if authored is not None:
+                text, provenance = authored, "authored"
+    result = {"text": text, "provenance": provenance}
+    # Native WhatsApp timestamps are seconds, sometimes encoded as a protobuf Long.
+    # Never substitute arrival time: replay after a restored snapshot must not gain authority.
+    stamp = raw.get("timestamp")
+    if isinstance(stamp, str) and re.fullmatch(r"[0-9]{1,12}", stamp):
+        stamp = int(stamp)
+    elif isinstance(stamp, dict) and set(stamp) == {"low", "high", "unsigned"}:
+        low, high = stamp["low"], stamp["high"]
+        if type(low) is int and type(high) is int and type(stamp["unsigned"]) is bool and 0 <= high <= 1 and -2**31 <= low < 2**32:
+            stamp = high * 2**32 + (low & 0xffffffff)
+    if type(stamp) is int and 0 < stamp <= 4_102_444_800:
+        result["eventAtMs"] = stamp * 1000
+    if provenance == "authored" and origin["quoted"]:
+        quoted = getattr(event, "reply_to_text", None)
+        mid = getattr(event, "reply_to_message_id", None)
+        if (_bounded_text(quoted) and isinstance(raw.get("quotedText"), str)
+                and raw["quotedText"].strip() == quoted and _matches(IDENTITY, raw.get("quotedParticipant"))
+                and mid == raw.get("quotedMessageId") and (mid is None or _matches(IDENTITY, mid))):
+            result["quote"] = {"text": quoted, "ofAira": getattr(event, "reply_to_is_own_message", False) is True}
+            if mid:
+                result["quote"]["id"] = mid
+    return result
+
+
+def _manifest(value):
+    if (not isinstance(value, dict) or set(value) != {"schemaVersion", "disposition", "phase", "deliveries"}
+            or type(value["schemaVersion"]) is not int or value["schemaVersion"] != 3
+            or value["disposition"] not in ("pass", "owned") or value["phase"] not in ("pending", "prepared", "final")
+            or not isinstance(value["deliveries"], list) or len(value["deliveries"]) > 2):
+        return None
+    deliveries = value["deliveries"]
+    for item in deliveries:
+        if not isinstance(item, dict) or set(item) != {"id", "kind"} or not _matches(IDENTITY, item["id"]):
+            return None
+    kinds = [item["kind"] for item in deliveries]
+    if len({item["id"] for item in deliveries}) != len(deliveries):
+        return None
+    if value["disposition"] == "pass":
+        return value if value["phase"] == "final" and not deliveries else None
+    allowed = {"pending": [[]], "prepared": [["image"]], "final": [[], ["text"], ["document"], ["text", "document"]]}
+    return value if kinds in allowed[value["phase"]] else None
+
+
+def _claimed(value, item, chunk_limit):
+    if (not isinstance(value, dict) or set(value) != {"schemaVersion", "delivery"}
+            or type(value["schemaVersion"]) is not int or value["schemaVersion"] != 3):
+        return None
+    delivery = value["delivery"]
+    if not isinstance(delivery, dict) or any(delivery.get(key) != item[key] for key in ("id", "kind")):
+        return None
+    if item["kind"] == "text":
+        bubbles = delivery.get("bubbles")
+        if (set(delivery) != {"id", "kind", "bubbles"} or not isinstance(bubbles, list) or not 1 <= len(bubbles) <= 32
+                or not all(_bounded_text(line, chunk_limit) and line.strip()
+                           for line in bubbles) or sum(len(line.encode("utf-16-le")) // 2 for line in bubbles) > MAX_TEXT):
+            return None
+        return bubbles
+    mime = delivery.get("mime")
+    if item["kind"] == "image":
+        if not isinstance(mime, str) or mime not in IMAGE_TYPES or set(delivery) != {"id", "kind", "mime", "sha256", "base64"}:
+            return None
+        filename, limit = "photo" + IMAGE_TYPES[mime], MAX_IMAGE
+    else:
+        if (not isinstance(mime, str) or mime not in DOCUMENT_TYPES or delivery.get("filename") != DOCUMENT_TYPES[mime]
+                or set(delivery) != {"id", "kind", "mime", "sha256", "base64", "filename"}):
+            return None
+        filename, limit = DOCUMENT_TYPES[mime], MAX_DOCUMENT
+    encoded = delivery.get("base64")
+    if not isinstance(encoded, str) or len(encoded) > 4 * ((limit + 2) // 3) or not _matches(DIGEST, delivery.get("sha256")):
+        return None
+    try:
+        data = base64.b64decode(encoded, validate=True)
+        if (not 0 < len(data) <= limit or base64.b64encode(data).decode("ascii") != encoded
+                or hashlib.sha256(data).hexdigest() != delivery["sha256"]):
+            return None
+        if mime == "image/png" and not data.startswith(b"\x89PNG\r\n\x1a\n"):
+            return None
+        if mime == "image/jpeg" and not data.startswith(b"\xff\xd8\xff"):
+            return None
+        if mime == "application/pdf" and not data.startswith(b"%PDF-"):
+            return None
+        if mime == "text/markdown" and "\x00" in data.decode("utf-8"):
+            return None
+    except (ValueError, UnicodeError):
+        return None
+    return filename, data
+
+
+class LegacyPhoto:
+    """One selected adapter. Journal contains only opaque event bindings and effect evidence."""
+
+    def __init__(self, adapter, home, compatible=lambda: True, *, configuration=_config, active=configured, ingress=_ingress,
+                 preflight=None):
+        self.adapter = adapter
+        self.home = Path(home).absolute()
+        self.path = self.home / "aira-photo-journal.json"
+        self.ready = {}
+        self.ingress = {}
+        self.admitting = set()
+        self.compatible = compatible
+        self.configuration = configuration
+        self.active = active
+        self.ingress_evidence = ingress
+        self.preflight = preflight
+        self.task = None
+        self.records = None
+
+    def _load(self):
+        if self.records is None:
+            try:
+                records = json.loads(_read_private(self.path, MAX_JOURNAL), object_pairs_hook=_unique)
+            except FileNotFoundError:
+                records = {}
+            if not isinstance(records, dict) or len(records) > MAX_EVENTS:
+                raise ValueError("invalid photo journal")
+            for key, record in records.items():
+                if (not _matches(DIGEST, key) or not isinstance(record, dict) or type(record.get("created")) is not int
+                        or set(record) not in ({"created"}, {"created", "binding", "attempts", "final", "owned", "imageAllowed", "evidence"})):
+                    raise ValueError("invalid photo journal record")
+                if "binding" in record:
+                    if any(type(record[field]) is not bool for field in ("final", "owned", "imageAllowed")):
+                        raise ValueError("invalid photo journal state")
+                    if not _matches(DIGEST, record["evidence"]):
+                        raise ValueError("invalid photo journal evidence")
+                    binding = record["binding"]
+                    if (not isinstance(binding, dict) or set(binding) != {"schemaVersion", "routeId", "profile", "platform", "kind", "chat", "sender", "mid"}
+                            or binding["schemaVersion"] != 3 or binding["platform"] != "whatsapp" or binding["kind"] not in ("dm", "group")
+                            or not _matches(ROUTE, binding["routeId"]) or not _matches(PROFILE, binding["profile"])
+                            or not all(_matches(IDENTITY, binding[k]) for k in ("chat", "sender", "mid")) or _event_key(binding) != key
+                            or not isinstance(record["attempts"], dict) or len(record["attempts"]) > 3):
+                        raise ValueError("invalid photo journal binding")
+                    for item_id, attempt in record["attempts"].items():
+                        if (not _matches(IDENTITY, item_id) or not isinstance(attempt, dict)
+                                or set(attempt) - {"kind", "outcome", "nativeId", "acked"} or attempt.get("kind") not in ("image", "text", "document")
+                                or attempt.get("outcome") not in ("failed", "unknown", "confirmed")
+                                or type(attempt.get("acked")) is not bool or ("nativeId" in attempt and (attempt["outcome"] != "confirmed" or not _matches(IDENTITY, attempt["nativeId"])))):
+                            raise ValueError("invalid photo journal attempt")
+            if sum("binding" in record for record in records.values()) > MAX_PENDING:
+                raise ValueError("too many pending photo events")
+            self.records = records
+        return self.records
+
+    def _save(self):
+        data = json.dumps(self.records, separators=(",", ":"), ensure_ascii=True).encode()
+        if len(data) > MAX_JOURNAL or len(self.records) > MAX_EVENTS:
+            raise ValueError("photo journal full")
+        info = self.home.stat(follow_symlinks=False)
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022
+                or self.home.resolve() != self.home):
+            raise ValueError("invalid private journal directory")
+        fd, path = tempfile.mkstemp(prefix=".aira-photo-", dir=self.home)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(path, self.path)
+            directory = os.open(self.home, os.O_DIRECTORY | os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            if os.path.exists(path):
+                os.unlink(path)
+
+    def _finish(self, key):
+        self.records[key] = {"created": self.records[key]["created"]}
+        self._save()
+        self.ready.pop(key, None)
+        self.ingress.pop(key, None)
+
+    def _home_profile(self):
+        return self.home.name if self.home.parent.name == "profiles" else "default"
+
+    def _profile(self, event):
+        source_profile = getattr(event.source, "profile", None)
+        home_profile = self._home_profile()
+        if source_profile not in (None, "", home_profile):
+            raise ValueError("foreign routed profile")
+        return home_profile
+
+    def _remember_redelivery(self, event, record):
+        if record.get("owned") is not False or record["attempts"]:
+            return
+        config = self.configuration()
+        binding = _binding(event, self._profile(event))
+        if binding is None or config["profile"] != binding["profile"]:
+            return
+        binding["routeId"] = config["routeId"]
+        if (binding != record["binding"] or not self.compatible()
+                or self.adapter._is_sender_authorized(binding["sender"], binding["kind"], binding["chat"]) is not True):
+            return
+        payload = {**binding, **self.ingress_evidence(event)}
+        if hmac.compare_digest(record["evidence"], _evidence(config, payload)):
+            self.ingress[_event_key(binding)] = payload
+
+    async def handle(self, event):
+        """True means consume; False leaves the original Hermes path unchanged."""
+        active = self.active()
+        try:
+            records = self._load()
+            for key in _possible_keys(event):
+                if key in records:
+                    if active and key not in self.admitting:
+                        self._remember_redelivery(event, records[key])
+                    return True
+            if not active:
+                return False
+            profile = self._profile(event)
+            binding = _binding(event, profile)
+            if binding is None:
+                # Nothing was admitted to v3. Preserve stock alias/merged-event
+                # admission without a photo grant, after checking all tombstones.
+                return False
+            key = _event_key(binding)
+            raw = event.raw_message
+            receipt = raw.get("readReceiptKey")
+            if (getattr(event, "internal", False) or getattr(event.source, "is_bot", False)
+                    or raw.get("fromOwner") is True or (isinstance(receipt, dict) and receipt.get("fromMe") is True)
+                    or binding["chat"].endswith(("@broadcast", "@newsletter"))):
+                return False
+            # Preserve the original unauthorized-DM pairing and group refusal path.
+            authorized = self.adapter._is_sender_authorized(binding["sender"], binding["kind"], binding["chat"])
+            if authorized is not True or not self.compatible():
+                return False  # let the original runner admit or invoke its pre-dispatch hook
+            config = self.configuration()
+            if config["profile"] != profile:
+                return True
+            binding["routeId"] = config["routeId"]
+            for old, record in list(records.items()):
+                if "binding" not in record and record["created"] < time.time() - RETENTION_SECONDS:
+                    del records[old]
+            if len(records) >= MAX_EVENTS or sum("binding" in record for record in records.values()) >= MAX_PENDING:
+                # No durable admission fence can be allocated. Do not attempt
+                # v3 at all; ordinary paired core ingress cannot grant a photo.
+                return False
+            if self.preflight is not None:
+                gate = self.preflight(event)
+                if gate == "skip":
+                    return True  # the existing runner hook already owns this event
+                if gate != "eligible" or _binding(event, profile) != {k:v for k,v in binding.items() if k != "routeId"}:
+                    return False
+            payload = {**binding, **self.ingress_evidence(event)}
+            records[key] = {"created": int(time.time()), "binding": binding, "attempts": {},
+                            "final": False, "owned": False, "imageAllowed": payload["provenance"] == "authored",
+                            "evidence": _evidence(config, payload)}
+            self._save()  # durable before asking core to own this event
+            self.ingress[key] = payload
+            self.admitting.add(key)
+            try:
+                response = _manifest(await asyncio.to_thread(_post, config, "ingress", payload))
+                if response is not None and response["disposition"] == "pass":
+                    del records[key]
+                    self.ingress.pop(key, None)
+                    self._save()
+                    return False
+                if response is not None:
+                    records[key]["owned"] = True
+                    records[key]["final"] = response["phase"] == "final"
+                    self._save()
+                    self.ready[key] = response
+                    self.ingress.pop(key, None)
+                return True
+            finally:
+                self.admitting.discard(key)
+        except Exception:
+            # No exception or malformed response is authority to run the old photo sender.
+            return active or self.path.exists()
+
+    async def _ack(self, config, binding, item_id, attempt):
+        payload = {**binding, "id": item_id, "outcome": attempt["outcome"]}
+        if "nativeId" in attempt:
+            payload["nativeId"] = attempt["nativeId"]
+        response = await asyncio.to_thread(_post, config, "ack", payload)
+        if (isinstance(response, dict) and set(response) == {"schemaVersion", "accepted"}
+                and type(response["schemaVersion"]) is int and response["schemaVersion"] == 3 and response["accepted"] is True):
+            attempt["acked"] = True
+            self._save()
+
+    async def _native(self, binding, item, payload):
+        chat = binding["chat"]
+        if item["kind"] == "text":
+            for index, bubble in enumerate(payload):
+                result = await self.adapter._aira_photo_send_bubble(chat, bubble)
+                if result is None:  # private adapter contract: definite pre-native refusal
+                    return ("failed" if index == 0 else "unknown"), None
+                if getattr(result, "success", False) is not True or not _matches(IDENTITY, getattr(result, "message_id", None)):
+                    return "unknown", None
+            return "confirmed", None
+        filename, data = payload
+        try:
+            temporary = tempfile.TemporaryDirectory(prefix="aira-photo-")
+        except OSError:
+            return "failed", None
+        with temporary as directory:
+            path = Path(directory) / filename
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
+            except OSError:
+                return "failed", None
+            if item["kind"] == "image":
+                result = await self.adapter.send_image_file(chat, str(path))
+            else:
+                result = await self.adapter.send_document(chat, str(path), file_name=filename)
+        native_id = getattr(result, "message_id", None)
+        raw_response = getattr(result, "raw_response", None)
+        if (getattr(result, "success", False) is True and _matches(IDENTITY, native_id)
+                and not (isinstance(raw_response, dict) and raw_response.get("success") is False)):
+            return "confirmed", native_id if item["kind"] == "image" else None
+        return "unknown", None
+
+    async def _deliver(self, config, record, item):
+        binding, item_id = record["binding"], item["id"]
+        attempts = record["attempts"]
+        if item_id in attempts or any(attempt["kind"] == item["kind"] for attempt in attempts.values()):
+            return
+        if item["kind"] == "image" and (not record["imageAllowed"] or record["final"]):
+            return
+        if (self.configuration() != config or not self.compatible()
+                or self.adapter._is_sender_authorized(binding["sender"], binding["kind"], binding["chat"]) is not True):
+            return
+        # Write the uncertainty fence BEFORE the claim; a lost claim or process death never resends.
+        attempt = {"kind": item["kind"], "outcome": "unknown", "acked": False}
+        attempts[item_id] = attempt
+        self._save()
+        response = await asyncio.to_thread(_post, config, "claim", {**binding, "id": item_id})
+        try:
+            payload = _claimed(response, item, min(4095, self.adapter._outgoing_chunk_limit()))
+            current = self.configuration()
+            allowed = (current == config and self.compatible()
+                       and self.adapter._is_sender_authorized(binding["sender"], binding["kind"], binding["chat"]) is True)
+        except Exception:
+            payload, allowed = None, False
+        if payload is None or not allowed:
+            attempt["outcome"] = "failed"
+        else:
+            try:
+                outcome, native_id = await self._native(binding, item, payload)
+                attempt["outcome"] = outcome
+                if native_id is not None:
+                    attempt["nativeId"] = native_id
+            except Exception:
+                attempt["outcome"] = "unknown"
+        self._save()
+        await self._ack(config, binding, item_id, attempt)
+
+    async def advance(self):
+        """Recover each outstanding event, once per pass, without blocking bridge polling."""
+        if not self.active():
+            return
+        try:
+            config = self.configuration()
+            records = self._load()
+            if config["profile"] != self._home_profile() or not self.compatible():
+                return
+        except Exception:
+            return
+        for key, record in list(records.items()):
+            if "binding" not in record or key in self.admitting:
+                continue
+            binding = record["binding"]
+            try:
+                if record["created"] < time.time() - RECOVERY_SECONDS:
+                    self._finish(key)
+                    continue
+                if binding["routeId"] != config["routeId"] or binding["profile"] != config["profile"]:
+                    continue
+                for item_id, attempt in record["attempts"].items():
+                    if not attempt["acked"]:
+                        await self._ack(config, binding, item_id, attempt)
+                manifest = self.ready.pop(key, None)
+                if manifest is None:
+                    manifest = _manifest(await asyncio.to_thread(_post, config, "resume", binding))
+                    if (manifest is None and key in self.ingress
+                            and self.adapter._is_sender_authorized(binding["sender"], binding["kind"], binding["chat"]) is True
+                            and hmac.compare_digest(record["evidence"], _evidence(config, self.ingress[key]))):
+                        manifest = _manifest(await asyncio.to_thread(_post, config, "ingress", self.ingress[key]))
+                if manifest is None:
+                    continue
+                self.ingress.pop(key, None)
+                if manifest["disposition"] == "pass":
+                    # This is a recovery, not the original explicit pass. No legacy fallthrough.
+                    if not record["owned"]:
+                        self._finish(key)
+                    continue
+                if record["final"] and manifest["phase"] != "final":
+                    continue
+                final = manifest["phase"] == "final"
+                if not record["owned"] or record["final"] != final:
+                    record["owned"] = True
+                    record["final"] = final
+                    self._save()
+                for item in manifest["deliveries"]:
+                    await self._deliver(config, record, item)
+                if (manifest["phase"] == "final"
+                        and all(record["attempts"].get(item["id"], {}).get("acked") for item in manifest["deliveries"])
+                        and all(attempt["acked"] for attempt in record["attempts"].values())):
+                    self._finish(key)
+            except Exception:
+                continue
+
+    async def _run(self):
+        while True:
+            await self.advance()
+            await asyncio.sleep(1)
+
+    def start(self):
+        if (self.active() or self.path.exists()) and not getattr(self.adapter, "_shutting_down", False) and (self.task is None or self.task.done()):
+            self.task = asyncio.create_task(self._run())
+
+    async def stop(self):
+        if self.task is not None:
+            self.task.cancel()
+            try:
+                await self.task
+            except asyncio.CancelledError:
+                pass
+            self.task = None
+
+
+def _owner_runner(adapter):
+    handler = getattr(adapter, "_message_handler", None)
+    runner = getattr(handler, "__self__", None)
+    if runner is not None and callable(getattr(runner, "_aira_photo_preflight", None)):
+        return runner
+    return None
+
+
+def _owner_preflight(adapter, event):
+    runner = _owner_runner(adapter)
+    # Keep plugin subprocess/session context isolated from the adapter's poll task.
+    try:
+        return contextvars.copy_context().run(runner._aira_photo_preflight, event) if runner else "defer"
+    except Exception:
+        return "defer"
+
+
+def _instance(adapter):
+    helper = getattr(adapter, "_aira_photo_helper", None)
+    if helper is None:
+        from hermes_constants import get_hermes_home
+        helper = adapter._aira_photo_helper = LegacyPhoto(adapter, get_hermes_home(),
+            lambda: _owner_runner(adapter) is not None, preflight=lambda event: _owner_preflight(adapter, event))
+    return helper
+
+
+async def consume(adapter, event):
+    helper = None
+    try:
+        helper = _instance(adapter)
+        if getattr(adapter, "_shutting_down", False):
+            return configured() or helper.path.exists()
+        result = await helper.handle(event)
+        helper.start()
+        return result
+    except Exception:
+        return configured() or (helper is not None and helper.path.exists())
+
+
+def start(adapter):
+    _instance(adapter).start()

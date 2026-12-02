@@ -9,6 +9,9 @@ after the old script, on the same tree:
     deploy/gateway/patches.py --hermes-agent ~/.hermes-staging/hermes-agent
     deploy/gateway/patches.py --hermes-agent PATH --only sticker-media-type
 
+The dormant legacy-photo patch is opt-in (--only legacy-photo). Its pinned
+helper must already be present at gateway/aira_legacy_photo.py.
+
 Rules, the same as the old script's:
 
 - Anchor-based. Every anchor must be found exactly once before anything is written, or the patch stops and says so.
@@ -21,6 +24,7 @@ A removal is applied when its mark is absent. Standard library only, for the gat
 from __future__ import annotations
 
 import argparse
+import hashlib
 import shutil
 import subprocess
 import sys
@@ -29,6 +33,303 @@ from pathlib import Path
 
 BRIDGE = "scripts/whatsapp-bridge"
 ADAPTER = "plugins/platforms/whatsapp/adapter.py"
+PHOTO_PIN = "26e0b1c12c2bbc2d1ef4640df18abff2d737445a"
+PHOTO_BRIDGE = BRIDGE + "/bridge_helpers.js"
+PHOTO_FILES = (ADAPTER, PHOTO_BRIDGE, "gateway/run.py", "gateway/platforms/base.py",
+               "gateway/platforms/whatsapp_common.py", BRIDGE + "/bridge.js", BRIDGE + "/package-lock.json")
+# Exact public pin and observed owner-patched source. Do not accept merely
+# similar anchors (or mix files from different reviewed baselines). Bridge
+# send behavior and the runner authorization callback are part of this pin.
+PHOTO_BASELINES = (
+    ("46d547f9cee9d8cf9c0f8b2409e180eae710daf1283f2a6fa0507b0b03d287ac",
+     "84c6d36d68b203b0f2867022319e87484d417b06bf342e9704777c124a81236a",
+     "4f28e30bdc426e175e1acd8bd64df7239e617e7afca1f800f408bddbc7296097",
+     "67826f5556415cfa9d61cdba1a897cf5b01e3c94b5d4bd3ed395c10d15f54840",
+     "2205d4b3287b18fb318fd066b792c4d9e2e0311b1e6ffd0bf948fc85471570ca",
+     "9e1c4745da7d385a56fe3e48ff510e94f577ccd4cd01daa66c02d69267226185",
+     "346391bab09f6e264e454d776c4461fc3b112ab1038b76e308b9d2c78d29119d"),
+    ("5f9e9a289880ed1b4c837817b57969431d1a0307ea002a25af4a7d7f78824efa",
+     "b49304c1a25f59302cfdad36a10e24577cf50085e0f942d8e782b71b2e4ae9bd",
+     "9af6fdf3b913e030b79f873f590226ab72014b5593662a1d32013a9324a69ec8",
+     "85193f527765c7bff19e9b2f9f6a5a11cdd5ba1007c1b2665c4e8836c582c590",
+     "0b330327ad60c09123fea087eb7389a141db20ca88aa77de8a5a769d2efdcbca",
+     "e816773e1f60ee9687af265caaae9b32ec424f3dd799dcd9506a1589f7fb4564",
+     "346391bab09f6e264e454d776c4461fc3b112ab1038b76e308b9d2c78d29119d"),
+)
+
+PHOTO_POLL_FIND = '''    async def _poll_messages(self) -> None:
+        """Poll the bridge for incoming messages."""
+        import aiohttp
+
+        while self._running:
+'''
+PHOTO_POLL_REPLACE = '''    async def _poll_messages(self) -> None:
+        """Keep the photo recovery worker inside the native poll lifecycle."""
+        try:
+            await self._aira_photo_poll_messages()
+        finally:
+            helper = getattr(self, "_aira_photo_helper", None)
+            if helper is not None:
+                await helper.stop()
+
+    async def _aira_photo_poll_messages(self) -> None:
+        """Poll the bridge for incoming messages."""
+        import aiohttp
+        # [aira] legacy-photo: install dormant; recover only the selected owner route.
+        try:
+            from gateway import aira_legacy_photo as _photo
+            _photo.start(self)
+        except Exception:
+            _photo = None
+
+        while self._running:
+'''
+PHOTO_EVENT_FIND = '''                                asyncio.create_task(self._send_read_receipt(msg_data))
+                                if'''
+PHOTO_EVENT_REPLACE = '''                                asyncio.create_task(self._send_read_receipt(msg_data))
+                                # Preserve individual MID before any adapter batching.
+                                if _photo is not None:
+                                    if await _photo.consume(self, event):
+                                        continue
+                                else:
+                                    from hermes_constants import get_hermes_home
+                                    if (any(key in os.environ for key in ("AIRA_PHOTO_ROUTE_ID", "AIRA_PHOTO_PROFILE", "AIRA_PHOTO_TOKEN_FILE"))
+                                            or (Path(get_hermes_home()) / "aira-photo-journal.json").exists()):
+                                        continue
+                                if'''
+PHOTO_STOP_FIND = '''        # doesn't race us and report the intentional termination as fatal.
+        self._shutting_down = True
+'''
+PHOTO_STOP_REPLACE = '''        # doesn't race us and report the intentional termination as fatal.
+        # [aira] legacy-photo: settle/cancel the adapter's worker before transport shutdown.
+        self._shutting_down = True
+        _photo_helper = getattr(self, "_aira_photo_helper", None)
+        if _photo_helper is not None:
+            await _photo_helper.stop()
+'''
+PHOTO_BUBBLE_FIND = '''        except Exception as e:
+            return SendResult(success=False, error=str(e))
+
+    async def send_poll(
+        self,
+        chat_id: str,
+'''
+PHOTO_BUBBLE_REPLACE = '''        except Exception as e:
+            return SendResult(success=False, error=str(e))
+
+    async def _aira_photo_send_bubble(self, chat_id: str, content: str) -> SendResult | None:
+        """Send one already-rendered trusted bubble without Hermes formatting or retry."""
+        if not self._running or not self._http_session or await self._check_managed_bridge_exit():
+            return None  # definite refusal before calling the bridge
+        if not content or len(content.encode("utf-16-le")) // 2 > min(4095, self._outgoing_chunk_limit()):
+            return None
+        try:
+            import aiohttp
+            async with self._http_session.post(
+                f"http://127.0.0.1:{self._bridge_port}/send",
+                json={"chatId": to_whatsapp_jid(chat_id), "message": content},
+                timeout=aiohttp.ClientTimeout(total=30),
+            ) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    ids = data.get("messageIds")
+                    if data.get("success") is False or (ids is not None and ids != [data.get("messageId")]):
+                        return SendResult(success=False)
+                    return SendResult(success=True, message_id=data.get("messageId"))
+        except Exception:
+            pass
+        return SendResult(success=False)
+
+    async def send_poll(
+        self,
+        chat_id: str,
+'''
+# The legacy runner normally executes this hook after adapter batching. Extract its exact
+# pinned body into one method so the native-event preflight and ordinary runner share the
+# same skip/rewrite/allow semantics; there is no parallel policy implementation.
+PHOTO_RUNNER = "gateway/run.py"
+PHOTO_BASE = "gateway/platforms/base.py"
+PHOTO_RUNNER_HOOK_FIND = '''        # Fire pre_gateway_dispatch plugin hook for user-originated messages.
+        # Plugins receive the MessageEvent and may return a dict influencing flow:
+        #   {"action": "skip",    "reason": ...}    -> drop (no reply, plugin handled)
+        #   {"action": "rewrite", "text":  ...}     -> replace event.text, continue
+        #   {"action": "allow"}   /   None          -> normal dispatch
+        # Hook runs BEFORE auth so plugins can handle unauthorized senders
+        # (e.g. customer handover ingest) without triggering the pairing flow.
+        if not is_internal:
+            try:
+                from hermes_cli.lifecycle import invoke_hook as _invoke_hook
+                _hook_results = _invoke_hook(
+                    "pre_gateway_dispatch",
+                    event=event,
+                    gateway=self,
+                    # getattr: bare-runner tests build GatewayRunner via
+                    # object.__new__ without __init__ (pitfall #17), and the
+                    # hook must not fail dispatch over a missing attribute.
+                    session_store=getattr(self, "session_store", None),
+                )
+            except Exception as _hook_exc:
+                logger.warning("pre_gateway_dispatch invocation failed: %s", _hook_exc)
+                _hook_results = []
+
+            for _result in _hook_results:
+                if not isinstance(_result, dict):
+                    continue
+                _action = _result.get("action")
+                if _action == "skip":
+                    logger.info(
+                        "pre_gateway_dispatch skip: reason=%s platform=%s chat=%s",
+                        _result.get("reason"),
+                        source.platform.value if source.platform else "unknown",
+                        source.chat_id or "unknown",
+                    )
+                    return None
+                if _action == "rewrite":
+                    _new_text = _result.get("text")
+                    if isinstance(_new_text, str):
+                        event = dataclasses.replace(event, text=_new_text)
+                        source = event.source
+                    break
+                if _action == "allow":
+                    break
+
+'''
+PHOTO_RUNNER_HOOK_REPLACE = '''        # [aira] legacy-photo: an individual preflight must not run the hooks twice.
+        if not is_internal and not getattr(event, "_aira_photo_hooks_checked", False):
+            event, _ = self._aira_photo_dispatch_hooks(event)
+            if event is None:
+                return None
+            source = event.source
+
+'''
+PHOTO_RUNNER_HANDLE_FIND = '    async def _handle_message(self, event: MessageEvent) -> Optional[str]:\n'
+PHOTO_RUNNER_HANDLE_REPLACE = '''    def _aira_photo_dispatch_hooks(self, event):
+        source = event.source
+        is_internal = bool(getattr(event, "internal", False))
+        hook_ok = True
+''' + PHOTO_RUNNER_HOOK_FIND.replace(
+    "                _hook_results = []\n", "                _hook_results = []\n                hook_ok = False\n"
+).replace("                    return None\n", "                    return None, hook_ok\n") + '''        return event, hook_ok
+
+    def _aira_photo_preflight(self, event):
+        # Selected independent WhatsApp profile only. The ordinary runner retains
+        # startup restore, unauthorized pairing, and all non-native paths.
+        source = getattr(event, "source", None)
+        if (source is None or source.platform != Platform.WHATSAPP or getattr(event, "internal", False)
+                or getattr(getattr(self, "config", None), "multiplex_profiles", False)
+                or getattr(self, "_startup_restore_in_progress", False)
+                or not self._is_user_authorized(source)):
+            return "defer"
+        try:
+            from gateway.platforms.base import coerce_plaintext_gateway_command
+            trial = dataclasses.replace(event)
+            coerce_plaintext_gateway_command(trial)
+            if trial.text != event.text:
+                return "defer"
+            key = self._session_key_for_source(source)
+            state = self._peek_session_state(key)
+            from tools import clarify_gateway, slash_confirm
+            from tools.approval import has_blocking_approval
+            if ((state is not None and state.persistent.update_prompt_pending)
+                    or clarify_gateway.get_pending_for_session(key, include_choice_prompts=True) is not None
+                    or slash_confirm.get_pending(key) or has_blocking_approval(key)):
+                return "defer"
+            from gateway.session_context import reset_session_vars
+            reset_session_vars()
+            self._scale_to_zero_note_real_inbound()
+        except Exception:
+            return "defer"
+        original_text = event.text
+        handled, hook_ok = self._aira_photo_dispatch_hooks(event)
+        if handled is None:
+            return "skip"
+        # Stock rewrite only replaces text. Preserve the normal rewritten value
+        # for an ordinary pass and mark the exact event before it may be merged.
+        event.text = handled.text
+        event._aira_photo_hooks_checked = True
+        # The owner noslash hook may add the non-command word joiner. An arbitrary
+        # semantic rewrite is not member-authored photo evidence.
+        unchanged = event.text == original_text or (isinstance(original_text, str) and event.text == "\\u2060" + original_text)
+        return "eligible" if hook_ok and unchanged and self._is_user_authorized(event.source) else "defer"
+
+''' + PHOTO_RUNNER_HANDLE_FIND
+PHOTO_BASE_EVENT_FIND = '''    raw_message: Any = None
+    message_id: Optional[str] = None
+'''
+PHOTO_BASE_EVENT_REPLACE = PHOTO_BASE_EVENT_FIND + '''    # [aira] legacy-photo: this individual native event already ran the runner hooks.
+    _aira_photo_hooks_checked: bool = field(default=False, kw_only=True)
+'''
+PHOTO_BASE_MERGE_FIND = '''    existing = pending_messages.get(session_key)
+    if existing:
+        existing_is_photo = getattr(existing, "message_type", None) == MessageType.PHOTO
+'''
+PHOTO_BASE_MERGE_REPLACE = '''    existing = pending_messages.get(session_key)
+    if existing:
+        # A mixed preflight/unpreflight merge must retain the ordinary hook path.
+        existing._aira_photo_hooks_checked = (getattr(existing, "_aira_photo_hooks_checked", False)
+                                               and getattr(event, "_aira_photo_hooks_checked", False))
+        existing_is_photo = getattr(existing, "message_type", None) == MessageType.PHOTO
+'''
+PHOTO_ADAPTER_MERGE_FIND = '''            self._pending_text_batches[key] = event
+        else:
+            if event.text:
+'''
+PHOTO_ADAPTER_MERGE_REPLACE = '''            self._pending_text_batches[key] = event
+        else:
+            existing._aira_photo_hooks_checked = (getattr(existing, "_aira_photo_hooks_checked", False)
+                                                   and getattr(event, "_aira_photo_hooks_checked", False))
+            if event.text:
+'''
+
+PHOTO_ORIGIN_FIND = '''    nativeType,
+    nativeMetadata,
+    mediaUrls,
+'''
+PHOTO_ORIGIN_REPLACE = '''    nativeType,
+    // [aira] legacy-photo: preserve original authored text before synthetic
+    // media notes, quote attachment promotion and Python scope stamping.
+    airaPhotoOrigin: (() => {
+      const fromMe = msg.key?.fromMe;
+      const score = contextInfo?.forwardingScore;
+      const flag = contextInfo?.isForwarded;
+      const forwardingKnown = (flag === undefined || flag === null || typeof flag === 'boolean')
+        && (score === undefined || score === null || (Number.isSafeInteger(score) && score >= 0));
+      const forwarded = flag === true || (Number.isSafeInteger(score) && score > 0);
+      const quoted = hasQuotedMessage;
+      const completeQuote = quoted || !(quotedMessageId || quotedParticipant || quotedRemoteJid);
+      const textTypes = ['conversation', 'extendedTextMessage'];
+      const direct = msg.message === messageContent
+        && Object.keys(messageContent).every(key => textTypes.includes(key) || key === 'messageContextInfo')
+        && textTypes.filter(key => messageContent[key] !== undefined && messageContent[key] !== null).length === 1;
+      const ownText = nativeType === 'conversation' ? messageContent.conversation
+        : nativeType === 'extendedTextMessage' ? messageContent.extendedTextMessage?.text : '';
+      const authored = fromMe === false && direct && forwardingKnown && !forwarded && completeQuote
+        && typeof ownText === 'string' && ownText.length > 0
+        && (nativeType === 'conversation' || nativeType === 'extendedTextMessage');
+      const provenance = authored ? 'authored'
+        : forwarded ? 'forwarded'
+        : nativeType === 'audioMessage' || nativeType === 'pttMessage' ? 'transcript'
+        : quoted ? 'quoted' : 'unknown';
+      return { text: authored ? ownText : '', provenance, fromMe: typeof fromMe === 'boolean' ? fromMe : null,
+        forwarded: forwardingKnown ? forwarded : null, quoted };
+    })(),
+    nativeMetadata,
+    mediaUrls,
+'''
+PHOTO_ORIGIN_TEST = '''
+import { extractBridgeEvent, mediaPayloadForFile } from "./scripts/whatsapp-bridge/bridge_helpers.js";
+import assert from "node:assert/strict";
+const base = {chatId: "fixture-chat@lid", senderId: "fixture-member@lid", senderNumber: "fixture", botIds: []};
+const event = await extractBridgeEvent({...base, msg: {
+  key: {id: "fixture-mid", fromMe: false, remoteJid: base.chatId},
+  message: {conversation: "/photo fixture"}
+}});
+assert.equal(event.airaPhotoOrigin.provenance, "authored");
+assert.equal(event.airaPhotoOrigin.text, "/photo fixture");
+const image = mediaPayloadForFile({buffer: Buffer.from("fixture"), filePath: "photo.png", mediaType: "image"});
+assert.equal(image.mimetype, "image/png");
+assert.equal(image.image.toString(), "fixture");
+'''
 
 STICKER_TEST = '''import asyncio
 from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
@@ -789,6 +1090,29 @@ async def test_reply_prefix_still_injected_when_text_in_history():
             "cwd": ".",
             "why": "addressed group messages skipped autofetch even when the chat opted in",
         },
+        {
+            "name": "legacy-photo",
+            "target": ADAPTER,
+            "targets": [ADAPTER] * 5 + [PHOTO_BRIDGE, PHOTO_RUNNER, PHOTO_RUNNER, PHOTO_BASE, PHOTO_BASE],
+            "present": "[aira] legacy-photo:",
+            "edits": ((PHOTO_POLL_FIND, PHOTO_POLL_REPLACE),
+                      (PHOTO_EVENT_FIND, PHOTO_EVENT_REPLACE),
+                      (PHOTO_STOP_FIND, PHOTO_STOP_REPLACE),
+                      (PHOTO_BUBBLE_FIND, PHOTO_BUBBLE_REPLACE),
+                      (PHOTO_ADAPTER_MERGE_FIND, PHOTO_ADAPTER_MERGE_REPLACE),
+                      (PHOTO_ORIGIN_FIND, PHOTO_ORIGIN_REPLACE),
+                      (PHOTO_RUNNER_HOOK_FIND, PHOTO_RUNNER_HOOK_REPLACE),
+                      (PHOTO_RUNNER_HANDLE_FIND, PHOTO_RUNNER_HANDLE_REPLACE),
+                      (PHOTO_BASE_EVENT_FIND, PHOTO_BASE_EVENT_REPLACE),
+                      (PHOTO_BASE_MERGE_FIND, PHOTO_BASE_MERGE_REPLACE)),
+            "syntax": ["{python}", "-S", "-m", "py_compile", "{target}"],
+            "syntax_by_target": {PHOTO_BRIDGE: node},
+            "tests": [["node", "--input-type=module", "-e", PHOTO_ORIGIN_TEST]],
+            "cwd": ".",
+            "photo_pin": True,
+            "opt_in": True,
+            "why": "one admitted native event owns its photo claim before Hermes can merge or answer it",
+        },
     ]
 
 
@@ -802,6 +1126,37 @@ def is_applied(patch: dict, text: str) -> bool:
     return patch["absent"] not in text
 
 
+def _photo_source_supported(patch, tree, texts):
+    """Compare the reviewed files, reconstructing originals only for a fully applied patch."""
+    try:
+        head = subprocess.check_output(["git", "-C", str(tree), "rev-parse", "HEAD"],
+                                       text=True, stderr=subprocess.DEVNULL).strip()
+        if head != PHOTO_PIN:
+            return False
+        helper = tree / "gateway/aira_legacy_photo.py"
+        if helper.resolve() != helper or helper.read_bytes() != Path(__file__).with_name("legacy_photo.py").read_bytes():
+            return False
+        originals = dict(texts)
+        marked = [is_applied(patch, text) for text in texts.values()]
+        if any(marked):
+            if not all(marked):
+                return False
+            for rel, (find, replace) in reversed(list(zip(patch["targets"], patch["edits"]))):
+                if originals[rel].count(replace) != 1:
+                    return False
+                originals[rel] = originals[rel].replace(replace, find, 1)
+        hashes = []
+        for rel in PHOTO_FILES:
+            path = tree / rel
+            if path.resolve() != path:
+                return False
+            raw = originals[rel].encode("utf-8") if rel in originals else path.read_bytes()
+            hashes.append(hashlib.sha256(raw).hexdigest())
+        return tuple(hashes) in PHOTO_BASELINES
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+
+
 def apply_patch(patch: dict, tree: Path, *, check_only: bool, python: str) -> bool:
     """Applies one patch. True when it is in place afterwards."""
     name = patch["name"]
@@ -812,7 +1167,18 @@ def apply_patch(patch: dict, tree: Path, *, check_only: bool, python: str) -> bo
         if not target.exists():
             print(f"  {name}: TARGET MISSING: {target}")
             return False
-    texts = {rel: target.read_text(encoding="utf-8") for rel, target in files.items()}
+        if patch.get("photo_pin") and target.resolve() != target:
+            print(f"  {name}: UNSUPPORTED (indirect source file)")
+            return False
+    try:
+        texts = {rel: target.read_text(encoding="utf-8") if not patch.get("photo_pin")
+                 else target.read_bytes().decode("utf-8") for rel, target in files.items()}
+    except (OSError, UnicodeError):
+        print(f"  {name}: UNSUPPORTED (unreadable source)")
+        return False
+    if patch.get("photo_pin") and not _photo_source_supported(patch, tree, texts):
+        print(f"  {name}: UNSUPPORTED (source pin, reviewed files or helper differs)")
+        return False
     if all(is_applied(patch, texts[rel]) for rel in unique_rels):
         print(f"  {name}: already applied")
         return True
@@ -848,7 +1214,8 @@ def apply_patch(patch: dict, tree: Path, *, check_only: bool, python: str) -> bo
         return False
 
     cwd = tree / patch["cwd"]
-    syntax_cmds = [_argv(patch["syntax"], tree, files[rel], python) for rel in unique_rels]
+    syntax_cmds = [_argv(patch.get("syntax_by_target", {}).get(rel, patch["syntax"]),
+                         tree, files[rel], python) for rel in unique_rels]
     test_cmds = [_argv(cmd, tree, files[unique_rels[0]], python) for cmd in patch["tests"]]
     for argv in [*syntax_cmds, *test_cmds]:
         try:
@@ -878,7 +1245,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     venv = tree / "venv" / "bin" / "python"
     python = args.python or (str(venv) if venv.exists() else sys.executable)
-    chosen = [p for p in patches() if args.only in (None, p["name"])]
+    chosen = [p for p in patches() if args.only == p["name"]
+              or (args.only is None and not p.get("opt_in"))]
     if not chosen:
         print(f"no patch named {args.only}")
         return 2
