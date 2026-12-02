@@ -253,6 +253,15 @@ jobs:
           path: hermes-fixture-typed-baseline
           persist-credentials: false
 
+      - name: Check out the exact legacy owner photo fixture
+        if: matrix.arch == 'amd64' && needs.image-scope.outputs.docs_only != 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: NousResearch/hermes-agent
+          ref: 26e0b1c12c2bbc2d1ef4640df18abff2d737445a
+          path: hermes-fixture-owner-photo
+          persist-credentials: false
+
       - name: Install the pinned public fixture dependencies
         if: needs.image-scope.outputs.docs_only != 'true'
         run: |
@@ -272,6 +281,9 @@ jobs:
             fi
             (cd "$fixture" && "$RUNNER_TEMP/aira-uv/bin/uv" sync --locked --python 3.14 --group dev --extra messaging)
           done
+          if [ "$ARCH" = amd64 ]; then
+            (cd "$GITHUB_WORKSPACE/hermes-fixture-owner-photo" && "$RUNNER_TEMP/aira-uv/bin/uv" sync --locked --python 3.13 --extra dev --extra messaging)
+          fi
 
       - name: Exercise exact image install, update, rollback and restore
         if: needs.image-scope.outputs.docs_only != 'true'
@@ -353,7 +365,22 @@ jobs:
             python3 tests/install/run_hermes_typed_fixture.py "$fixture" --documents
             python3 tests/install/run_hermes_typed_fixture.py "$fixture" --media
             python3 tests/install/run_hermes_typed_fixture.py "$fixture" --scheduler
+            if [ -z "$suffix" ]; then
+              python3 tests/install/run_hermes_standalone_photo_fixture.py "$fixture" --python "$fixture/.venv/bin/python"
+            fi
           done
+          if [ "$ARCH" = amd64 ]; then
+            fixture="$GITHUB_WORKSPACE/hermes-fixture-owner-photo"
+            python3 tests/install/run_hermes_legacy_photo_fixture.py "$fixture" --python "$fixture/.venv/bin/python"
+          fi
+
+      - name: Verify the installed separate photo attachment and paired rollback
+        if: needs.image-scope.outputs.docs_only != 'true'
+        run: |
+          python3 tests/install/run_standalone_photo_attachment.py \
+            --home "$RUNNER_TEMP/aira-install" \
+            --profile-home "$RUNNER_TEMP/aira-hermes-profile" \
+            --bad-image "aira-onboarding-bad:${SHORT_SHA}"
 
       - name: Log in to GHCR after the native tests pass
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
