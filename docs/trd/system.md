@@ -192,6 +192,11 @@ an independently recorded outcome. A partial native bubble send is unknown, not 
 Use only fixture-proven adapter revisions and outbound MIME types. Activation follows paired
 installation, pinned source verification and the acceptance gates in [Harness](harness.md#web-photo-acceptance).
 
+Only a bridge-proven native event timestamp at or after the selected generation's activation cutoff
+can authorize an image. Missing, old or implausibly future timestamps can never grant image authority.
+The public route's separate activation marker is local to the live data lineage and is not included
+in the portable backup. Restoring a backup requires explicitly connecting a new photo generation.
+
 ## Gateway Contract
 
 The gateway calls `POST /v1/chat/completions` on the core. The shapes below were measured on the pinned, patched

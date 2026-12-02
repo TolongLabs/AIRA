@@ -284,6 +284,12 @@ schema, including rollback and stale event replay. Measure dispatch wait and sub
 Release requires zero unauthorized or duplicate native attempts, zero wrong fixture subjects, honest
 partial facts, and the installed adapter's verified source and native image MIME evidence.
 
+The CI image job runs `tests/install/run_hermes_legacy_photo_fixture.py` against the exact owner
+legacy source pin and `tests/install/run_hermes_standalone_photo_fixture.py` against the supported
+public attachment. Both exercise native admission and the actual adapter/bridge method with
+synthetic events. The core contract fixtures also verify timestamp/replay rejection, a restored
+receipt without local activation proof and transient checkpoint final-close failures.
+
 ## Shadow Mode
 
 Before cutover, the harness's request format is fed from production: real gateway requests are copied to the new

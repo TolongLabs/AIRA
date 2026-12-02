@@ -252,6 +252,33 @@ JSON commands emit one result object. The reader does not upload anything.
 
 ### Hermes Attachment Transaction
 
+#### Separate Web Photo Activation
+
+For a selected public Hermes v0.23.4 typed attachment, run `aira attach-web-photos --dry-run`.
+Stop the selected gateway and run `aira attach-web-photos --apply --yes`; restart and verify the
+separate outbound-photo readiness. The command requires the reviewed public source and helper
+digests and an exact existing typed parent. It rejects unfamiliar overlays or shared profiles.
+The old text, document, scheduler and inbound-media capability envelope remains unchanged.
+
+To disable, stop the selected gateway and run `aira attach-web-photos --disable --apply --yes`.
+This revokes new dispatch rights and retains the native journal and replay suppression overlay.
+Restart the selected gateway and verify ordinary typed conversation. Do not restore an old core
+or adapter generation while an owned image may be in flight. A portable restore does not carry the
+live photo activation proof; reconnect explicitly before granting new photos.
+
+For legacy owner mode, use the exact reviewed v0.19.1 gateway pin and the opt-in `legacy-photo`
+patch only. Install the reviewed helper as `gateway/aira_legacy_photo.py` while the gateway is
+stopped. Run the pinned-source patch check. The core reads a private `legacy-photo/route.json`
+under its data root with schema version 3, active state, route ID, profile, `notBeforeMs` and the
+ordered JPEG/PNG MIME pair. Use an independent owned gateway token, the exact route/profile and
+the loopback core URL in the selected gateway's private service configuration. At activation or
+after restoring an older snapshot, generate a fresh UUID and credential and set the cutoff to the
+current time rounded up to the next second. Never restore an earlier activation marker or discard
+the gateway's replay journal to resume an uncertain event. Verify paired, healthy ingress first;
+if needed, revoke new grants, drain/settle and roll back the pair before resuming ordinary service.
+
+#### Standard Version-Pinned Attachment
+
 `aira attach-hermes --profile NAME --dry-run` checks the selected standalone install, pinned public
 Hermes source tree, exact original or already-applied adapter file, profile scope and authenticated
 route prerequisites without writing files, restarting, or contacting a real messaging account.
