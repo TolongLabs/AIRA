@@ -102,8 +102,10 @@ The outer shells diffuse the canvas behind a directional edge highlight. The act
 selects a bounded frosting profile: smooth gradients use lighter diffusion, fine grain and
 etching use moderate frost, and geometric, digital and coarse relief textures use deeper
 diffusion and a denser palette-tinted fill. The texture stays crisp in the gutters and
-softens underneath the sidebar and content shell. The miniature live preview uses the same
-treatment. Profiles follow the chosen finish independently of the palette.
+remains recognizable underneath the sidebar and content shell: the filtered backdrop
+blends with the raw texture at a finish-specific strength, independently of the tint
+and reading-card coverage. The miniature live preview uses the same treatment.
+Profiles follow the chosen finish independently of the palette.
 Solid reading surfaces and reduced transparency use opaque panels. Borders stay restrained and gutters shared, keeping the quiet bento base
 plane calm. Each view leads with one dominant diagnostic (never a fake chart) and smaller
 paired tools, stacking to a single column on phone.

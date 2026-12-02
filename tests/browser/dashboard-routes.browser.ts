@@ -940,6 +940,134 @@ it('keeps every desktop rail icon fixed through reveal, conceal, reversal and re
   }
 })
 
+it('retains recognizable Engraving detail through both frosted shells in Chromium', async () => {
+  const fixture = await startFixture(baseState())
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+    await auth(page, fixture.origin)
+    await page.goto(fixture.origin + '/app/preview/system/appearance')
+    await page.getByRole('radio', { name: /Snow Country/ }).check()
+    await page.getByRole('combobox', { name: 'Texture' }).click()
+    await page.getByRole('option', { name: 'Engraving', exact: true }).click()
+    await expect(page.locator('.dashboard-backdrop')).toHaveAttribute('data-finish', 'engraving')
+    await page.addStyleTag({
+      content: `
+        [data-frost-probe] .dashboard-shell > :is(aside, main) > * { visibility: hidden !important; }
+        [data-frost-probe='raw'] .dashboard-shell > :is(aside, main) {
+          background: transparent !important; backdrop-filter: none !important;
+        }
+        [data-frost-probe='raw'] .dashboard-shell::before { backdrop-filter: none !important; }
+        [data-frost-mask='off'] .dashboard-backdrop::before { opacity: 0 !important; }
+      `
+    })
+    const root = page.locator('html')
+    const capture = async (probe: 'raw' | 'glass', mask: 'on' | 'off') => {
+      await root.evaluate(
+        async (el, { probe, mask }) => {
+          el.dataset.frostProbe = probe
+          el.dataset.frostMask = mask
+          const view = el.ownerDocument.defaultView!
+          await new Promise<void>((done) => view.requestAnimationFrame(() => view.requestAnimationFrame(() => done())))
+        },
+        { probe, mask }
+      )
+      return (await page.screenshot({ clip: { x: 24, y: 620, width: 700, height: 90 } })).toString('base64')
+    }
+    const evidence: { mode: string; surface: string; retained: number; rawRms: number; minContrast: number }[] = []
+    for (const mode of ['light', 'dark']) {
+      if (mode === 'dark') await page.getByRole('button', { name: 'Switch to dark mode' }).click()
+      await expect(root).toHaveAttribute('data-theme', mode)
+      await screenshot(page, 'engraving-' + mode)
+      const samples = [
+        await capture('raw', 'on'),
+        await capture('raw', 'off'),
+        await capture('glass', 'on'),
+        await capture('glass', 'off')
+      ]
+      await root.evaluate((el) => {
+        delete el.dataset.frostProbe
+        delete el.dataset.frostMask
+      })
+      const measurements = await root.evaluate(async (el, samples) => {
+        const doc = el.ownerDocument
+        const images = await Promise.all(
+          samples.map(async (sample) => {
+            const img = doc.createElement('img')
+            img.src = 'data:image/png;base64,' + sample
+            await img.decode()
+            const canvas = doc.createElement('canvas')
+            canvas.width = img.width
+            canvas.height = img.height
+            const ctx = canvas.getContext('2d')!
+            ctx.drawImage(img, 0, 0)
+            return ctx.getImageData(0, 0, img.width, img.height).data
+          })
+        )
+        const luma = (pixels: Uint8ClampedArray, i: number) =>
+          pixels[i]! * 0.2126 + pixels[i + 1]! * 0.7152 + pixels[i + 2]! * 0.0722
+        const linear = Array.from({ length: 256 }, (_, channel) => {
+          const x = channel / 255
+          return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4
+        })
+        const relativeLuma = (pixels: Uint8ClampedArray, i: number) =>
+          linear[pixels[i]!]! * 0.2126 + linear[pixels[i + 1]!]! * 0.7152 + linear[pixels[i + 2]!]! * 0.0722
+        const canvas = doc.createElement('canvas')
+        canvas.width = canvas.height = 1
+        const ctx = canvas.getContext('2d')!
+        ctx.fillStyle = doc.defaultView!.getComputedStyle(el.querySelector('.appearance-hint')!).color
+        ctx.fillRect(0, 0, 1, 1)
+        const muted = relativeLuma(ctx.getImageData(0, 0, 1, 1).data, 0)
+        return [
+          [20, 200],
+          [280, 660]
+        ].map(([left, right]) => {
+          let energy = 0
+          let matched = 0
+          let rawSum = 0
+          let glassSum = 0
+          let minContrast = Infinity
+          for (let y = 0; y < 90; y++) {
+            for (let x = left!; x < right!; x++) {
+              const i = (y * 700 + x) * 4
+              const raw = luma(images[0]!, i) - luma(images[1]!, i)
+              const glass = luma(images[2]!, i) - luma(images[3]!, i)
+              energy += raw * raw
+              matched += raw * glass
+              rawSum += raw
+              glassSum += glass
+              const background = relativeLuma(images[2]!, i)
+              minContrast = Math.min(
+                minContrast,
+                (Math.max(muted, background) + 0.05) / (Math.min(muted, background) + 0.05)
+              )
+            }
+          }
+          // Center the differences so flat tint or the blurred mask's mean cannot count as texture.
+          const count = 90 * (right! - left!)
+          energy -= (rawSum * rawSum) / count
+          matched -= (rawSum * glassSum) / count
+          return { retained: matched / energy, rawRms: Math.sqrt(energy / count), minContrast }
+        })
+      }, samples)
+      for (const [index, { retained, rawRms, minContrast }] of measurements.entries()) {
+        const surface = index === 0 ? 'sidebar' : 'workspace'
+        evidence.push({ mode, surface, retained, rawRms, minContrast })
+      }
+    }
+    if (process.env.AIRA_REFINEMENT_SCREENS) console.log('Matched Engraving signal:', evidence)
+    for (const { mode, surface, retained, rawRms, minContrast } of evidence) {
+      expect(rawRms, `${mode} ${surface} raw Engraving`).toBeGreaterThan(1)
+      expect(retained, `${mode} ${surface} retained texture signal`).toBeGreaterThanOrEqual(0.18)
+      expect(retained, `${mode} ${surface} retained texture signal`).toBeLessThanOrEqual(0.34)
+      expect(minContrast, `${mode} ${surface} worst pixel contrast for muted text`).toBeGreaterThanOrEqual(4.5)
+    }
+  } finally {
+    await browser.close()
+    await fixture.close()
+  }
+})
+
 it('adapts glass frosting to the texture while keeping palette and solid modes independent', async () => {
   const fixture = await startFixture(baseState())
   const browser = await chromium.launch()
@@ -1041,19 +1169,31 @@ it('keeps all catalogue pairings frosted in both modes without changing their ba
       )
     expect(pairs).toHaveLength(20)
     const profiles = [
-      { name: 'smooth', blur: 5, finishes: ['plain', 'shader-gradient'] },
+      { name: 'smooth', blur: 5, strength: 1, finishes: ['plain', 'shader-gradient'] },
       {
         name: 'fine',
         blur: 8,
+        strength: 0.6,
         finishes: ['lattice', 'stipple', 'crosshatch', 'hatching', 'film-grain', 'engraving', 'mezzotint']
       },
       {
         name: 'geometric',
         blur: 11,
+        strength: 0.65,
         finishes: ['ring-halftone', 'triangle-dots', 'led-matrix', 'hex-dots', 'braille', 'diamond-dots', 'halftone']
       },
-      { name: 'screen', blur: 10, finishes: ['digits', 'ascii', 'bayer-dither', 'pixel-dither', 'crt-scanlines'] },
-      { name: 'relief', blur: 13, finishes: ['contours', 'flow-lines', 'fluted-glass', 'wave-lines', 'contour-bands'] }
+      {
+        name: 'screen',
+        blur: 10,
+        strength: 0.75,
+        finishes: ['digits', 'ascii', 'bayer-dither', 'pixel-dither', 'crt-scanlines']
+      },
+      {
+        name: 'relief',
+        blur: 13,
+        strength: 0.7,
+        finishes: ['contours', 'flow-lines', 'fluted-glass', 'wave-lines', 'contour-bands']
+      }
     ]
     const additionalFinishes = profiles
       .flatMap(({ finishes }) => finishes)
@@ -1086,6 +1226,7 @@ it('keeps all catalogue pairings frosted in both modes without changing their ba
           }
         })
         expect(treatment.rail, pair.finish).toContain(`blur(${profile.blur}px)`)
+        expect(treatment.rail, pair.finish).toContain(`opacity(${profile.strength})`)
         await expect
           .poll(() =>
             page

@@ -3,6 +3,7 @@
 :root {
   --frost-blur: 5px;
   --frost-saturation: 110%;
+  --frost-strength: 1;
   --frost-light: 32%;
   --frost-dark: 36%;
 }
@@ -10,6 +11,7 @@
 :root[data-glass-profile='fine'] {
   --frost-blur: 8px;
   --frost-saturation: 108%;
+  --frost-strength: 0.6;
   --frost-light: 36%;
   --frost-dark: 40%;
 }
@@ -17,6 +19,7 @@
 :root[data-glass-profile='geometric'] {
   --frost-blur: 11px;
   --frost-saturation: 105%;
+  --frost-strength: 0.65;
   --frost-light: 42%;
   --frost-dark: 46%;
 }
@@ -24,6 +27,7 @@
 :root[data-glass-profile='screen'] {
   --frost-blur: 10px;
   --frost-saturation: 102%;
+  --frost-strength: 0.75;
   --frost-light: 45%;
   --frost-dark: 49%;
 }
@@ -31,6 +35,7 @@
 :root[data-glass-profile='relief'] {
   --frost-blur: 13px;
   --frost-saturation: 104%;
+  --frost-strength: 0.7;
   --frost-light: 40%;
   --frost-dark: 44%;
 }
