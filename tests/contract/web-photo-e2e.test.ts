@@ -692,6 +692,11 @@ describe('native photo route through installed core seams', () => {
       name: 'addressed group natural photo-only request',
       kind: 'group' as const,
       text: 'Can you show me a photo of Driver Kestrel?'
+    },
+    {
+      name: 'addressed group second-person chat shorthand',
+      kind: 'group' as const,
+      text: 'Can u show me a pic of Driver Kestrel?'
     }
   ])(
     'delivers one relevant native image for $name',
