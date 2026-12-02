@@ -252,12 +252,17 @@ PHOTO_RUNNER_HANDLE_REPLACE = '''    def _aira_photo_dispatch_hooks(self, event)
         unchanged = event.text == original_text or (isinstance(original_text, str) and event.text == "\\u2060" + original_text)
         return "eligible" if hook_ok and unchanged and self._is_user_authorized(event.source) else "defer"
 
-''' + PHOTO_RUNNER_HANDLE_FIND
+    async def _handle_message(
+        self, event: MessageEvent
+    ) -> Optional[str]:
+'''
 PHOTO_BASE_EVENT_FIND = '''    raw_message: Any = None
     message_id: Optional[str] = None
 '''
-PHOTO_BASE_EVENT_REPLACE = PHOTO_BASE_EVENT_FIND + '''    # [aira] legacy-photo: this individual native event already ran the runner hooks.
+PHOTO_BASE_EVENT_REPLACE = '''    raw_message: Any = None
+    # [aira] legacy-photo: this individual native event already ran the runner hooks.
     _aira_photo_hooks_checked: bool = field(default=False, kw_only=True)
+    message_id: Optional[str] = None
 '''
 PHOTO_BASE_MERGE_FIND = '''    existing = pending_messages.get(session_key)
     if existing:
