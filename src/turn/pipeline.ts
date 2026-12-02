@@ -49,6 +49,7 @@ import {
   claimPhotoAttempt,
   type PhotoAttempt,
   type PhotoBinding,
+  photoReplyEpochCurrent,
   readPhotoRequest
 } from '../storage/web-photo.js'
 import type { Alerter } from './alerts.js'
@@ -140,6 +141,7 @@ export interface TurnServiceDeps {
   nativePhotos?: {
     delivery: ReturnType<typeof createPhotoDelivery>
     currentRoute: () => string | null
+    nativeOnly?: () => boolean
     mayPrepare: (routeId: string, chatId: string) => boolean
     mimes: (routeId: string) => readonly string[]
     cleaner: ReplyCleaner
@@ -348,7 +350,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       deadline: storedPhoto
         ? Math.min(Date.parse(storedPhoto.deadline), now().getTime() + config.llm.turnDeadlineMs)
         : now().getTime() + config.llm.turnDeadlineMs,
-      ...(deps.nativePhotos?.currentRoute() ? { nativePhotoMode: true } : {}),
+      ...(deps.nativePhotos?.nativeOnly?.() || deps.nativePhotos?.currentRoute() ? { nativePhotoMode: true } : {}),
       sources: createTurnSources(),
       ...(typedRouteId ? { typedRouteId } : {}),
       ...(newest.portableReminder ? { portableReminder: true } : {}),
@@ -534,11 +536,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       )
       const originalTools = commands.map((command) => command.tool)
       const firstPhoto = originalTools.indexOf('send_photo')
-      photoOnly =
-        storedPhoto.origin === 'clarification' ||
-        (storedPhoto.origin === 'command' && /^\s*\/photo\b/i.test(text) && commands.length <= 1) ||
-        (storedPhoto.origin === 'natural' &&
-          !/[?;,，；]|\b(?:and|also|dan)\b|(?:以及|还要)/iu.test(text.replace(/[?？]$/u, '')))
+      photoOnly = storedPhoto.origin === 'clarification' || (intent.kind === 'positive' && intent.photoOnly)
       const native = deps.nativePhotos
       const mayPrepare = () => {
         const latestChat = getChat(storage, chat.chatId)
@@ -562,15 +560,28 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         mayPrepare,
         allowedMimes: native.mimes(photoAttempt.routeId),
         liveFence: () =>
-          storage.read((db) => ({
-            ...scope.fence,
-            forgetEpoch: forgetEpoch(db, chat.chatId),
-            historyEnabled: resolveSettings(storage, chat)['features.context']?.value !== false && maxMessages > 0
-          }))
+          storage.read((db) => {
+            const current = resolveSettings(storage, chat)
+            const limits = photoHistoryLimits(current)
+            const live = scopedPhotoDialogue(db, photoAttempt, storedPhoto, target, limits, now)
+            if (
+              live.mode !== scope.mode ||
+              !scope.passages.every((original) =>
+                live.passages.some(
+                  (passage) =>
+                    passage.sourceId === original.sourceId &&
+                    passage.position === original.position &&
+                    passage.text === original.text
+                )
+              )
+            )
+              return undefined
+            return live.fence
+          })
       }
       context.photo = control
       context.nativePhotoMode = true
-      const maxToolCalls = toolLimit()
+      const maxToolCalls = Math.min(toolLimit(), config.tools?.maxCallsPerTurn ?? toolLimit())
       photoBudget = createTurnToolBudget({
         firstTools: originalTools,
         maxToolCalls,
@@ -995,6 +1006,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
             context,
             signal: abort.signal,
             maxToolCalls: 0,
+            ...(photoBudget ? { sharedBudget: photoBudget, phase: 'photo-facts' as const } : {}),
             onCall: (call) => {
               outcome.calls.push(call)
             },
@@ -1254,7 +1266,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       }
 
       // 8. Return: store the reply and close the turn record in one transaction. Only then is it sent.
-      const content = currentOutcome.state === 'declined' ? undefined : currentOutcome.content
+      let content = currentOutcome.state === 'declined' ? undefined : currentOutcome.content
       currentOutcome.fields.replyChars = content?.length ?? 0
       const returnedAt = now()
       currentOutcome.fields.totalMs = Math.max(0, returnedAt.getTime() - Date.parse(arrivedAt))
@@ -1370,19 +1382,30 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       }
       const closed = sealedClosed
         ? true
-        : shouldReject
-          ? closeTurnAsFailed(storage, { turnId, closeInbound: false, also: (db) => writeTurnClose(db) }, now)
-          : closeTurn(
-              storage,
-              {
-                turnId,
-                state: currentOutcome.state,
-                reply: content,
-                replyMid: newest.mid,
-                also: writeTurnClose
-              },
-              now
-            )
+        : storage.tx((db) => {
+            if (newest.photoAttempt && !photoReplyEpochCurrent(db, newest.photoAttempt)) {
+              // A forget that landed during model work precludes re-storing that draft.
+              content = undefined
+              currentOutcome.content = undefined
+              currentOutcome.diagnostics = undefined
+              currentOutcome.state = 'declined'
+              Object.assign(currentOutcome.fields, { outcome: 'declined', replyChars: 0, bubbleCount: 0 })
+              shouldReject = false
+            }
+            return shouldReject
+              ? closeTurnAsFailed(storage, { turnId, closeInbound: false, also: (db) => writeTurnClose(db) }, now)
+              : closeTurn(
+                  storage,
+                  {
+                    turnId,
+                    state: currentOutcome.state,
+                    reply: content,
+                    replyMid: newest.mid,
+                    also: writeTurnClose
+                  },
+                  now
+                )
+          })
       if (!shouldReject) {
         if (closed && currentOutcome.researchDelivery) deps.onScheduleChange?.()
         if (closed && !sealedClosed) reply = { content: content ?? '', turnId, replayed: false }
@@ -1410,40 +1433,46 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         return
       }
       const intentionalEmpty = outcome?.state === 'declined' || outcome?.fields.failureKind === 'binding_invalid'
-      const fallbackLine = intentionalEmpty
-        ? undefined
-        : (outcome?.context?.character.lines.error ?? defaultErrorLine())
+      let fallbackLine = intentionalEmpty ? undefined : (outcome?.context?.character.lines.error ?? defaultErrorLine())
       if (!opened || (!intentionalEmpty && fallbackLine === undefined)) {
         shouldReject = true
         rejectError = error
       }
       if (opened) {
         try {
-          const closed = closeTurnAsFailed(
-            storage,
-            {
-              turnId,
-              reply: fallbackLine,
-              replyMid: newest.mid,
-              closeInbound: !shouldReject,
-              also: (db, stage) => {
-                updateTurnRecord(db, turnId, { outcome: 'failed', failureKind: 'storage_error' })
-                recordFailure(
-                  db,
-                  {
-                    turnId,
-                    stage,
-                    kind: 'storage_error',
-                    error,
-                    handledBy: shouldReject ? 'unavailable' : intentionalEmpty ? 'no_reply' : 'line:error'
-                  },
-                  deps.redactor,
-                  now
-                )
-              }
-            },
-            now
-          )
+          const closed = storage.tx((db) => {
+            if (newest.photoAttempt && !photoReplyEpochCurrent(db, newest.photoAttempt)) {
+              fallbackLine = undefined
+              shouldReject = false
+            }
+            return closeTurnAsFailed(
+              storage,
+              {
+                turnId,
+                reply: fallbackLine,
+                replyMid: newest.mid,
+                closeInbound: !shouldReject,
+                also: (db, stage) => {
+                  updateTurnRecord(db, turnId, { outcome: 'failed', failureKind: 'storage_error' })
+                  recordFailure(
+                    db,
+                    {
+                      turnId,
+                      stage,
+                      kind: 'storage_error',
+                      error,
+                      handledBy: shouldReject ? 'unavailable' : intentionalEmpty ? 'no_reply' : 'line:error'
+                    },
+                    deps.redactor,
+                    now
+                  )
+                  if (!shouldReject && newest.photoAttempt && fallbackLine)
+                    deps.nativePhotos?.delivery.issueFinal(db, newest.photoAttempt)
+                }
+              },
+              now
+            )
+          })
           if (!closed) {
             shouldReject = true
             rejectError = error
@@ -1572,6 +1601,15 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     if (state !== 'received') return
     const key = JSON.stringify([binding.chatId, binding.mid])
     if (runningPhotos.has(key)) return
+    storage.tx((db) => {
+      // A failed close can leave a running row after the local promise has ended.
+      // Only mark this owned, unsealed attempt interrupted; checkpoint recovery owns sealed rows.
+      db.prepare(
+        `UPDATE turn SET state='interrupted',ended_at=? WHERE state='running' AND turn_id = (
+        SELECT attempt_turn_id FROM web_photo_ingress WHERE chat_id=? AND inbound_mid=? AND sender_id=? AND route_id=?)
+        AND NOT EXISTS (SELECT 1 FROM web_photo_checkpoint c WHERE c.turn_id=turn.turn_id)`
+      ).run(now().toISOString(), binding.chatId, binding.mid, binding.senderId, binding.routeId)
+    })
     runningPhotos.add(key)
     void admit(chat, binding, undefined, () => {}, {
       photoBinding: binding,
@@ -1581,6 +1619,18 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     })
       .catch(() => logger.warn('photo.owned_turn_failed', { kind: 'turn' }))
       .finally(() => runningPhotos.delete(key))
+  }
+
+  function photoHistoryLimits(settings: ReturnType<typeof resolveSettings>) {
+    const value = settings['context.maxMessages']?.value
+    const limit =
+      deps.maxWindowMessages ??
+      (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 100 ? value : 40)
+    return {
+      historyEnabled: settings['features.context']?.value !== false && limit > 0,
+      maxMessages: limit,
+      windowDays: config.records.windowDays
+    }
   }
 
   async function handlePhotoIngress(request: NativePhotoIngress): Promise<'pass' | 'owned' | 'conflict'> {
@@ -1623,7 +1673,9 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     const authenticatedAuthored = admitted && provenance === 'authored'
     const confirmation =
       authenticatedAuthored && intent.kind === 'facts-only'
-        ? storage.read((db) => confirmedPhotoSubject(db, binding, normalized.actionText, now))
+        ? storage.read((db) =>
+            confirmedPhotoSubject(db, binding, normalized.actionText, now, photoHistoryLimits(settings))
+          )
         : undefined
     const decision =
       intent.kind === 'positive' || intent.kind === 'ambiguous' || confirmation
@@ -1652,11 +1704,12 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       storage,
       { ...binding, evidenceHash: createHash('sha256').update(JSON.stringify(request)).digest('hex') },
       decision,
-      now
+      now,
+      authenticatedAuthored && intent.kind === 'negative' && intent.reason === 'negated'
+        ? (db) => cancelPendingPhoto(db, binding, now)
+        : undefined
     )
     if (disposition.kind === 'conflict') return 'conflict'
-    if (disposition.fresh && authenticatedAuthored && intent.kind === 'negative' && intent.reason === 'negated')
-      storage.tx((db) => cancelPendingPhoto(db, binding, now))
     if (disposition.kind === 'owned') resumeOwnedPhoto(binding)
     return disposition.kind
   }
@@ -1758,7 +1811,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       if (status.status === 'answered') {
         // Historical completion media has no native claim evidence. Do not reissue it after activating native ownership.
         const content =
-          deps.nativePhotos?.currentRoute() && !photoBinding
+          (deps.nativePhotos?.nativeOnly?.() || deps.nativePhotos?.currentRoute()) && !photoBinding
             ? status.reply
                 .split(/\r?\n/)
                 .filter((line) => !line.trimStart().startsWith('MEDIA:'))

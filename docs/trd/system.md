@@ -196,6 +196,8 @@ Only a bridge-proven native event timestamp at or after the selected generation'
 can authorize an image. Missing, old or implausibly future timestamps can never grant image authority.
 The public route's separate activation marker is local to the live data lineage and is not included
 in the portable backup. Restoring a backup requires explicitly connecting a new photo generation.
+An authenticated stale generation with the same verified typed parent may receive a durably recorded
+explicit pass for a new ordinary event. A previously owned or conflicting MID still cannot fall through.
 
 ## Gateway Contract
 

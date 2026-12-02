@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -68,7 +68,7 @@ import { renderNote, renderReport } from './render/render.js'
 import { reportFormatSchema } from './render/types.js'
 import { createResearchOffers, type ReportRenderer } from './research/offer.js'
 import { createResearchWorker, type ResearchWorker } from './research/worker.js'
-import { getChat, listChats } from './settings/chats.js'
+import { ensureChat, ensureSubject, getChat, listChats } from './settings/chats.js'
 import { resolveSettings } from './settings/settings.js'
 import { enabledMirrorAsset, isDouyinRedirectMediaUrl } from './social/mirror-readers.js'
 import { createSocialPostPort } from './social/port.js'
@@ -82,6 +82,7 @@ import type { Storage } from './storage/database.js'
 import { createOffsite } from './storage/offsite.js'
 import { type SnapshotReason, type SnapshotResult, startSnapshotTimer, takeSnapshot } from './storage/snapshot.js'
 import { type DataPaths, startStorage } from './storage/startup.js'
+import { admitPhotoIngress } from './storage/web-photo.js'
 import { createCommandRouter } from './tools/commands.js'
 import { registerCoreTools } from './tools/core/index.js'
 import { createExaPagePort, createExaSearchPort } from './tools/exa.js'
@@ -779,6 +780,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       nativePhotos: {
         delivery: photoDelivery,
         currentRoute: currentPhotoRoute,
+        nativeOnly: () => !!(legacyPhoto?.selected() || standaloneGateway?.photoSelected()),
         mayPrepare: mayPreparePhoto,
         mimes: photoMimes,
         cleaner: textCleaner
@@ -1065,6 +1067,33 @@ export async function createApp(options: AppOptions): Promise<App> {
         legacyPhoto?.authorized(authorization, routeId, profile) ??
         standaloneGateway?.authorizedPhotoRoute(authorization, routeId, profile) ??
         false,
+      passInactive: (request) => {
+        const parent = standaloneGateway?.status()
+        if (
+          parent?.state !== 'connected' ||
+          parent.protocolVersion !== 2 ||
+          parent.profile !== request.profile ||
+          parent.routeId === request.routeId ||
+          currentPhotoRoute() === request.routeId
+        )
+          return false
+        const chat = ensureChat(storage, { waId: request.chat, type: request.kind }, now)
+        if (chat.type !== request.kind) return false
+        const senderId = ensureSubject(storage, request.sender, now)
+        const result = admitPhotoIngress(
+          storage,
+          {
+            chatId: chat.chatId,
+            senderId,
+            mid: request.mid,
+            routeId: request.routeId,
+            evidenceHash: createHash('sha256').update(JSON.stringify(request)).digest('hex')
+          },
+          { kind: 'pass' },
+          now
+        )
+        return result.kind === 'pass'
+      },
       admit: (request) => {
         const legacy = legacyPhoto?.status()
         const cutoff =

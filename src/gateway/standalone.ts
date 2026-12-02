@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { readPrivateText, writePrivateText } from '../config/private-store.js'
@@ -612,6 +613,7 @@ export function createStandaloneGateway(
     status,
     authorized,
     photoStatus,
+    photoSelected: () => existsSync(photoReceiptPath),
     photoCutoff,
     authorizedPhotoRoute,
     attachPhoto,

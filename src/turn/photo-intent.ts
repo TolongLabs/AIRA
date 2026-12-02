@@ -20,7 +20,13 @@ export interface PhotoIntentInput {
 }
 
 export type PhotoIntent =
-  | { kind: 'positive'; origin: 'command' | 'natural'; targetText: string | null }
+  | {
+      kind: 'positive'
+      origin: 'command' | 'natural'
+      targetText: string | null
+      /** No additional factual clause or admitted command needs a reply. Use for the factual budget reserve. */
+      photoOnly: boolean
+    }
   | { kind: 'facts-only' }
   | { kind: 'negative'; reason: 'provenance' | 'unaddressed' | 'negated' | 'quoted' | 'non-operative' }
   | { kind: 'ambiguous' }
@@ -29,6 +35,8 @@ export type PhotoIntent =
 // boundaries as tools/commands.ts when locating the operative request in the authored utterance.
 const COMMAND_TOKEN = /(?:^|[ \t\r\n])\/([A-Za-z][A-Za-z0-9]*)(?=$|\s|[.,!?;:](?=\s|$))/g
 const QUOTED = /["`“”„«»「」『』‘]|(?:^|[\s(])['’]|(?:^|\n)\s*>/u
+const SCOPED_CANCELLATION =
+  /^(?:actually,?\s+)?(?:please\s+)?(?:cancel\s+(?:that|it)|scratch\s+that|forget\s+it|(?:(?:i|i['’]ve)\s+)?changed\s+my\s+mind)(?:,?\s+please)?[.!。！]*$/iu
 const NEGATED = [
   /\b(?:no\s+(?:photos?|pics?|pictures?|images?|portraits?|need|thanks)|do\s+not|don['’]?t|never|not\s+(?:send|show|need|want|now|yet|a\s+photo))\b/iu,
   /\b(?:without|skip)\s+(?:a\s+|the\s+)?(?:photos?|pictures?|images?|portraits?)\b/iu,
@@ -104,7 +112,12 @@ function commandIntent(text: string, commands: readonly CommandMatch[]): PhotoIn
   const separated = /[.!?。！？;；,，\n]\s*$|\band\s+$/iu.test(prefix)
   const last = separated ? '' : (parts.pop() ?? '')
   if (!COMMAND_PREFIX.test(last ? last + ' ' : '') || !parts.every(factOrCourtesy)) return { kind: 'ambiguous' }
-  return { kind: 'positive', origin: 'command', targetText: photo.rest || null }
+  return {
+    kind: 'positive',
+    origin: 'command',
+    targetText: photo.rest || null,
+    photoOnly: commands.length === 1 && parts.every((clause) => COURTESY.test(clause))
+  }
 }
 
 /** Positive evidence permits subject resolution only. targetText is a referring phrase, not a grounded entity. */
@@ -114,6 +127,8 @@ export function classifyPhotoIntent(input: PhotoIntentInput): PhotoIntent {
     return { kind: 'negative', reason: 'provenance' }
 
   const text = input.text.trim()
+  // A standalone retraction can refer to a pending photo without naming it. The caller owns that scope check.
+  if (SCOPED_CANCELLATION.test(text)) return { kind: 'negative', reason: 'negated' }
   if (!visualCue(text)) return { kind: 'facts-only' }
   if (NEGATED.some((pattern) => pattern.test(text))) return { kind: 'negative', reason: 'negated' }
   if (QUOTED.test(text)) return { kind: 'negative', reason: 'quoted' }
@@ -125,14 +140,16 @@ export function classifyPhotoIntent(input: PhotoIntentInput): PhotoIntent {
   const parts = clauses(text)
   const targets: (string | null)[] = []
   let otherClause = false
+  let photoOnly = input.commands.length === 0
   for (const clause of parts) {
     const request = REQUESTS.map((pattern) => pattern.exec(clause)).find(Boolean)
     if (request && !/\b(?:but|however|instead|rather than|and then)\b|但是|不过|不過/iu.test(request[1] ?? ''))
       targets.push(request[1]?.trim() || null)
     else if (!factOrCourtesy(clause)) otherClause = true
+    else if (!COURTESY.test(clause)) photoOnly = false
   }
   if (targets.length === 1 && !otherClause)
-    return { kind: 'positive', origin: 'natural', targetText: targets[0] ?? null }
+    return { kind: 'positive', origin: 'natural', targetText: targets[0] ?? null, photoOnly }
   if (targets.length > 0 || otherClause) return { kind: 'ambiguous' }
   return { kind: 'facts-only' }
 }

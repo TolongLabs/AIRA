@@ -265,6 +265,9 @@ This revokes new dispatch rights and retains the native journal and replay suppr
 Restart the selected gateway and verify ordinary typed conversation. Do not restore an old core
 or adapter generation while an owned image may be in flight. A portable restore does not carry the
 live photo activation proof; reconnect explicitly before granting new photos.
+The standalone updater refuses a binary switch or automatic rollback until the separate core
+receipt records explicit revocation. A restored stale public marker can pass new ordinary events
+through the verified typed parent, but cannot regain photo authority without a new connection.
 
 For legacy owner mode, use the exact reviewed v0.19.1 gateway pin and the opt-in `legacy-photo`
 patch only. Install the reviewed helper as `gateway/aira_legacy_photo.py` while the gateway is

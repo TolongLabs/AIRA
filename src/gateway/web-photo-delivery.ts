@@ -4,7 +4,12 @@ import { markStage, updateTurnRecord } from '../records/turn-record.js'
 import { type Db, type Storage } from '../storage/database.js'
 import { readOwnedFile } from '../storage/files.js'
 import { closeTurn } from '../storage/turns.js'
-import { hasPhotoAuthority, type PhotoAttempt, type PhotoBinding } from '../storage/web-photo.js'
+import {
+  hasPhotoAuthority,
+  type PhotoAttempt,
+  type PhotoBinding,
+  photoReplyEpochCurrent
+} from '../storage/web-photo.js'
 import { MAX_PHOTO_BYTES, validatePhotoSignature } from '../tools/photo-candidates.js'
 import { BUBBLE_BREAK, NO_REPLY } from './response.js'
 import { claimDeliveryRow, type DeliveryOutcome, finishDeliveryRow } from './standalone-delivery.js'
@@ -130,7 +135,7 @@ export function issueOwnedFinal(
   report?: { sha256: string; receiptId: string }
 ): void {
   const binding = owner(db, input)
-  if (binding?.attempt_turn_id !== input.turnId) return
+  if (binding?.attempt_turn_id !== input.turnId || !photoReplyEpochCurrent(db, input)) return
   const reply = db
     .prepare(
       `SELECT s.content FROM inbound_message i JOIN turn t ON t.turn_id = i.turn_id
@@ -230,8 +235,15 @@ function settleCheckpoint(
         : row.state === 'failed' || row.state === 'pending'
           ? row.unsent_reply
           : row.uncertain_reply
+    const binding = { chatId: row.chat_id, mid: row.inbound_mid, senderId: row.sender_id, routeId: row.route_id }
     const content =
-      row.active && !routeLost && !metadata.forgotten && photoReplyBubbles(selected) ? selected : undefined
+      row.active &&
+      !routeLost &&
+      !metadata.forgotten &&
+      photoReplyEpochCurrent(db, binding) &&
+      photoReplyBubbles(selected)
+        ? selected
+        : undefined
     return closeTurn(
       storage,
       {
@@ -381,17 +393,15 @@ export function createPhotoDelivery(storage: Storage, options: PhotoDeliveryOpti
     if (!binding) return null
     if (binding.attempt_turn_id) settle(binding.attempt_turn_id, input.routeId)
     return storage.read((db) => {
-      const turn = db
-        .prepare(
-          `SELECT t.state FROM inbound_message i JOIN turn t ON t.turn_id=i.turn_id WHERE i.chat_id=? AND i.mid=? AND i.sender_id=?`
-        )
+      const inbound = db
+        .prepare(`SELECT state FROM inbound_message WHERE chat_id=? AND mid=? AND sender_id=?`)
         .pluck()
         .get(input.chatId, input.mid, input.senderId)
       const checkpoint = db
         .prepare('SELECT 1 FROM web_photo_checkpoint WHERE chat_id=? AND inbound_mid=?')
         .pluck()
         .get(input.chatId, input.mid)
-      const phase = checkpoint ? 'prepared' : turn && turn !== 'running' && turn !== 'interrupted' ? 'final' : 'pending'
+      const phase = checkpoint ? 'prepared' : inbound === 'answered' || inbound === 'dropped' ? 'final' : 'pending'
       const rows = db
         .prepare(
           `SELECT delivery_id AS id, CASE WHEN web_photo_receipt_id IS NOT NULL THEN 'image' ELSE kind END AS kind
@@ -457,7 +467,10 @@ export function createPhotoDelivery(storage: Storage, options: PhotoDeliveryOpti
           base64: bytes.data.toString('base64')
         }
       } else {
-        if (options.mayDeliverReply?.(input.routeId, input.chatId, input.senderId) === false) {
+        if (
+          !photoReplyEpochCurrent(db, input) ||
+          options.mayDeliverReply?.(input.routeId, input.chatId, input.senderId) === false
+        ) {
           db.prepare(
             "UPDATE standalone_delivery SET expires_at=min(expires_at,?) WHERE delivery_id=? AND state='pending'"
           ).run(at, input.id)

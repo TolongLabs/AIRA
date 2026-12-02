@@ -45,20 +45,57 @@ export function photoNotice(outcome: PhotoReplyOutcome, language?: string): stri
   return (notices[language?.split('-')[0] ?? 'en'] ?? notices.en)![outcome]
 }
 
+// Keep the delimiters so removing a claim does not remove the next factual clause
+// or leave a dangling conjunction after the previous one.
+const CLAUSE_SEPARATOR =
+  /([.!?。！？\r\n]+[ \t]*|[,;，；][ \t]*(?:(?:and|but|while|so|yet|dan|tetapi|namun)\b[ \t]+|(?:以及|而且|但是|并且|並且))?|:[ \t]+|：[ \t]*|[ \t]+(?:and|but|while|so|yet|dan|tetapi|namun)[ \t]+|[ \t]+[–—][ \t]+|以及|而且|但是|并且|並且)/giu
+const SENTENCE_END = /^[.!?。！？\r\n]/u
+
+const DELIVERY_CLAUSES = [
+  /^(?:(?:here(?:['’]s| is)|there(?:['’]s| is))\s+(?:the|a|your)\s+(?:photo|picture|image|portrait)|(?:i(?:['’]ve| have| will| just)?|we(?:['’]ve| have)?)\s+(?:sent|attached|uploaded|included|send|attach)\s+(?:you\s+)?(?:the\s+|a\s+|your\s+)?(?:photo|picture|image|portrait)s?)\b.*$/iu,
+  /^(?:我(?:已经|已|刚刚)?(?:发送|发给你|附上)(?:了)?(?:照片|图片)|(?:ini|berikut) gambar(?:nya)?|(?:saya|kami) (?:sudah |telah )?(?:hantar|menghantar|lampirkan) gambar).*$/iu
+]
+// A passive statement with an agent, historical time or other destination is not
+// a bare claim about native delivery in this reply, even across a comma.
+const PASSIVE_CLAUSES = [
+  /^(?:(?:the|a|your|this)\s+)?(?:photo|picture|image|portrait)s?\s+(?:is|has been|was)\s+(?:attached|sent|uploaded)(?:\s+(?:successfully|here|(?:just )?now|above|below|to you|for you))*$/iu,
+  /^(?:照片|图片)(?:已经|已)(?:发送|附上)$/u
+]
+const QUALIFIER =
+  /^(?:yesterday|today|earlier|last|previously|then|later|by|in|on|at|for|to|before|after|during|since|according to)\b|^(?:昨天|前天|上次)/iu
+const COMMA = /^[,，][ \t]*$/u
+
+function stripDeliveryClauses(text: string): string {
+  const parts = text.split(CLAUSE_SEPARATOR)
+  let content = ''
+  let separator = ''
+  for (let i = 0; i < parts.length; i += 2) {
+    const clause = parts[i]!
+    const next = parts[i + 1] ?? ''
+    const qualified =
+      (COMMA.test(parts[i - 1] ?? '') && QUALIFIER.test(parts[i - 2]?.trim() ?? '')) ||
+      (COMMA.test(next) && QUALIFIER.test(parts[i + 2]?.trim() ?? ''))
+    const claim =
+      DELIVERY_CLAUSES.some((pattern) => pattern.test(clause.trim())) ||
+      (!qualified && PASSIVE_CLAUSES.some((pattern) => pattern.test(clause.trim())))
+    if (claim) {
+      if (!content.trim()) separator = ''
+      else if (!SENTENCE_END.test(separator)) separator = next
+    } else {
+      content += separator + clause
+      separator = next
+    }
+  }
+  return content + separator
+}
+
 /** Remove only delivery directives/claims, not ordinary facts about a photo or its subject. */
 export function photoFactualText(text: string): string {
-  return text
+  const factual = text
     .replace(/!\[[^\]\n]*\]\([^\n)]*\)/gu, '')
     .replace(/^\s*MEDIA:.*$/gim, '')
-    .replace(
-      /\b(?:(?:here(?:'s| is)|there(?:'s| is))\s+(?:the|a|your)\s+(?:photo|picture|image|portrait)|(?:i(?:'ve| have| will| just)?|we(?:'ve| have)?)\s+(?:sent|attached|uploaded|included|send|attach)\s+(?:you\s+)?(?:the\s+|a\s+|your\s+)?(?:photo|picture|image|portrait)s?\b|(?:photo|picture|image|portrait)\s+(?:is|has been|was)\s+(?:attached|sent|uploaded))[^.!?\n]*[.!?]?/giu,
-      ''
-    )
-    .replace(
-      /(?:我(?:已经|已|刚刚)?(?:发送|发给你|附上)(?:了)?(?:照片|图片)|(?:照片|图片)(?:已经|已)(?:发送|附上)|(?:ini|berikut) gambar(?:nya)?|(?:saya|kami) (?:sudah |telah )?(?:hantar|menghantar|lampirkan) gambar)[^。.!?！\n]*[。.!?！]?/giu,
-      ''
-    )
     .replaceAll(BUBBLE_BREAK, '')
+  return stripDeliveryClauses(factual)
     .replace(/^[ \t,;:]+|[ \t]+$/gm, '')
     .trim()
 }

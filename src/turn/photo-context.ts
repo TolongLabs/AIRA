@@ -43,12 +43,32 @@ interface WindowRow {
   assistant_dialogue: number
 }
 
+type PhotoHistoryLimits = { historyEnabled: boolean; maxMessages: number; windowDays: number }
+
+function retainedScopeSource(
+  db: Db,
+  chatId: string,
+  position: number,
+  limits: PhotoHistoryLimits,
+  now: () => Date
+): string | undefined {
+  if (!limits.historyEnabled || limits.maxMessages <= 0) return undefined
+  const oldest = new Date(now().getTime() - limits.windowDays * 86_400_000).toISOString()
+  return db
+    .prepare(
+      `SELECT content FROM (SELECT id,content FROM session_message WHERE chat_id=? AND created_at>=?
+    ORDER BY id DESC LIMIT ?) WHERE id=?`
+    )
+    .pluck()
+    .get(chatId, oldest, Math.min(limits.maxMessages, 100), position) as string | undefined
+}
+
 export function scopedPhotoDialogue(
   db: Db,
   attempt: PhotoAttempt,
   request: StoredPhotoRequest,
   targetText: string | null,
-  limits: { historyEnabled: boolean; maxMessages: number; windowDays: number },
+  limits: PhotoHistoryLimits,
   now: () => Date
 ): PhotoSubjectScope {
   const epoch = forgetEpoch(db, attempt.chatId)
@@ -80,6 +100,15 @@ export function scopedPhotoDialogue(
   }
   if (!current) return freezePhotoSubjectScope(fence, [], { kind: 'prior' }, ['photo', 'portrait', 'full-body'])
   const allowed = ['photo', 'portrait', 'full-body'] as const
+  if (request.origin === 'clarification') {
+    const evidence = request.subjectEvidence ? (JSON.parse(request.subjectEvidence) as { position?: unknown }) : {}
+    const source =
+      typeof evidence.position === 'number'
+        ? retainedScopeSource(db, attempt.chatId, evidence.position, limits, now)
+        : undefined
+    if (!request.subject || !source || !sanitized(source).includes(request.subject))
+      return freezePhotoSubjectScope(fence, [], { kind: 'prior' }, allowed)
+  }
   const explicit = request.subject ?? targetText
   if (explicit && safePhrase(explicit.trim())) {
     const p = passage(request.subject ? request.subject : current.content, current.id, 'current', 'user')
@@ -202,7 +231,14 @@ export function savePhotoClarification(db: Db, attempt: PhotoAttempt, scope: Pho
 }
 
 /** A confirmation must name one saved subject span; unrelated prose and other members cannot consume the row. */
-export function confirmedPhotoSubject(db: Db, binding: PhotoBinding, text: string, now: () => Date) {
+export function confirmedPhotoSubject(
+  db: Db,
+  binding: PhotoBinding,
+  text: string,
+  now: () => Date,
+  limits = { historyEnabled: true, maxMessages: 100, windowDays: 30 }
+) {
+  if (!limits.historyEnabled || limits.maxMessages <= 0) return
   const row = db
     .prepare(
       `SELECT origin_mid,choices FROM web_photo_clarification WHERE chat_id=? AND sender_id=? AND route_id=? AND forget_epoch=? AND expires_at>?`
@@ -227,10 +263,7 @@ export function confirmedPhotoSubject(db: Db, binding: PhotoBinding, text: strin
   const selected = matches.length === 1 ? matches[0] : undefined
   const subject = affirm || ordinal ? selected?.text : input
   if (!selected || !subject || !safePhrase(subject)) return
-  const source = db
-    .prepare('SELECT content FROM session_message WHERE chat_id=? AND id=?')
-    .pluck()
-    .get(binding.chatId, selected.position)
+  const source = retainedScopeSource(db, binding.chatId, selected.position, limits, now)
   if (typeof source !== 'string' || !sanitized(source).includes(subject)) return
   return {
     originMid: row.origin_mid,
@@ -244,18 +277,19 @@ export function confirmedPhotoSubject(db: Db, binding: PhotoBinding, text: strin
 
 export function cancelPendingPhoto(db: Db, binding: PhotoBinding, now: () => Date): void {
   const at = now().toISOString()
-  db.prepare('DELETE FROM web_photo_clarification WHERE chat_id=? AND sender_id=?').run(
+  db.prepare('DELETE FROM web_photo_clarification WHERE chat_id=? AND sender_id=? AND route_id=?').run(
     binding.chatId,
-    binding.senderId
+    binding.senderId,
+    binding.routeId
   )
   db.prepare(
     `UPDATE web_photo_ingress SET cancelled_at=coalesce(cancelled_at,?)
-     WHERE chat_id=? AND sender_id=? AND disposition='owned' AND NOT EXISTS (
+     WHERE chat_id=? AND sender_id=? AND route_id=? AND disposition='owned' AND NOT EXISTS (
        SELECT 1 FROM standalone_delivery d WHERE d.chat_id=web_photo_ingress.chat_id AND d.inbound_mid=web_photo_ingress.inbound_mid
          AND d.web_photo_receipt_id IS NOT NULL AND d.state<>'pending')`
-  ).run(at, binding.chatId, binding.senderId)
+  ).run(at, binding.chatId, binding.senderId, binding.routeId)
   db.prepare(
     `UPDATE standalone_delivery SET expires_at=min(expires_at,?) WHERE chat_id=? AND web_photo_receipt_id IS NOT NULL AND state='pending'
-       AND EXISTS (SELECT 1 FROM web_photo_ingress p WHERE p.chat_id=standalone_delivery.chat_id AND p.inbound_mid=standalone_delivery.inbound_mid AND p.sender_id=?)`
-  ).run(at, binding.chatId, binding.senderId)
+       AND EXISTS (SELECT 1 FROM web_photo_ingress p WHERE p.chat_id=standalone_delivery.chat_id AND p.inbound_mid=standalone_delivery.inbound_mid AND p.sender_id=? AND p.route_id=?)`
+  ).run(at, binding.chatId, binding.senderId, binding.routeId)
 }
