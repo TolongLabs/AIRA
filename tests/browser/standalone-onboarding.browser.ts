@@ -111,6 +111,8 @@ it('walks standalone setup, saves private credentials and verifies activation af
     await page.getByText(/Standalone supports text replies only/).waitFor()
     expect(await page.getByText('Send a sticker with replies', { exact: true }).count()).toBe(0)
     expect(await page.getByRole('switch', { name: 'Reports' }).count()).toBe(0)
+    const photos = page.getByRole('switch', { name: /^Send Web Photos\b/ })
+    expect(await photos.count()).toBe(0)
 
     // Synthetic negotiation changes only the authenticated capability. No WhatsApp account or send is used.
     const gatewayToken = readFileSync(join(root, 'standalone', 'gateway.token'), 'utf8').trim()
@@ -161,6 +163,7 @@ it('walks standalone setup, saves private credentials and verifies activation af
     await page.reload()
     await page.getByRole('switch', { name: 'Media watching' }).waitFor()
     expect(await page.getByRole('switch', { name: 'Reminders' }).count()).toBe(0)
+    expect(await photos.count()).toBe(0)
     expect(
       (
         await attach([
@@ -181,6 +184,56 @@ it('walks standalone setup, saves private credentials and verifies activation af
     await page.getByRole('switch', { name: 'Reports' }).waitFor({ state: 'hidden' })
     await page.getByRole('switch', { name: 'Media watching' }).waitFor({ state: 'hidden' })
     await page.getByRole('switch', { name: 'Reminders' }).waitFor({ state: 'hidden' })
+
+    // Exercise the protected health contract independently of the photo transport's app wiring.
+    const healthPath = '/owner-api/core/health'
+    const health = await fetch(origin + healthPath, { headers: { 'x-tolongai-token': token } })
+    expect(health.status).toBe(200)
+    expect(await health.json()).toMatchObject({ capabilities: { outboundPhotos: false } })
+    let outboundPhotos: boolean | undefined
+    await page.route('**' + healthPath, async (route) => {
+      const response = await route.fetch()
+      expect(response.status()).toBe(200)
+      const body = await response.json()
+      body.capabilities.reportDocuments = true
+      body.capabilities.inboundMedia = outboundPhotos !== true
+      if (outboundPhotos === undefined) delete body.capabilities.outboundPhotos
+      else body.capabilities.outboundPhotos = outboundPhotos
+      await route.fulfill({ response, json: body })
+    })
+    const featuresUrl = page.url()
+    const defaultsUrl = origin + '/app/preview/chats/defaults'
+    for (const url of [featuresUrl, defaultsUrl]) {
+      for (const capability of [undefined, false, true]) {
+        outboundPhotos = capability
+        if (page.url() === url) await page.reload()
+        else await page.goto(url)
+        await page.getByRole('switch', { name: 'Reports' }).waitFor()
+        await photos.waitFor({ state: capability === true ? 'visible' : 'hidden' })
+        expect(await page.getByRole('switch', { name: 'Media watching' }).count()).toBe(capability === true ? 0 : 1)
+        expect(await page.getByRole('switch', { name: /^Image identification\b/ }).count()).toBe(0)
+        expect(await page.getByRole('switch', { name: /^Post media\b/ }).count()).toBe(0)
+      }
+    }
+    await page.goto(featuresUrl)
+    await photos.waitFor()
+    const photoHeader = page.getByText('Send Web Photos', { exact: true }).first().locator('xpath=..')
+    const clearPhoto = photoHeader.getByRole('button', { name: 'Use Defaults', exact: true })
+    expect(await photos.getAttribute('aria-checked')).toBe('true')
+    await photos.click()
+    await clearPhoto.waitFor()
+    outboundPhotos = false
+    await page.evaluate("window.dispatchEvent(new Event('focus'))")
+    await photos.waitFor({ state: 'hidden' })
+    outboundPhotos = true
+    await page.evaluate("window.dispatchEvent(new Event('focus'))")
+    await clearPhoto.waitFor()
+    expect(await photos.getAttribute('aria-checked')).toBe('false')
+    await clearPhoto.click()
+    await clearPhoto.waitFor({ state: 'hidden' })
+    expect(await photos.getAttribute('aria-checked')).toBe('true')
+    await page.unroute('**' + healthPath)
+
     // Emulate the exact older readback shape; the new UI must omit media on writes.
     let oldCoreWrites = 0
     await page.route('**/owner-api/core/standalone-config', async (route) => {
@@ -211,4 +264,4 @@ it('walks standalone setup, saves private credentials and verifies activation af
     await browser.close()
     for (const app of apps) await app.close()
   }
-})
+}, 120_000)

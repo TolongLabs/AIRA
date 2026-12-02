@@ -1,7 +1,12 @@
 import { useEffect, useState } from 'react'
 import { core, type StandaloneControls } from '@/lib/core'
 
-const unavailable: StandaloneControls = { reportDocuments: false, inboundMedia: false, scheduler: false }
+const unavailable: StandaloneControls = {
+  reportDocuments: false,
+  inboundMedia: false,
+  outboundPhotos: false,
+  scheduler: false
+}
 
 /** Read only authenticated owner health; old or unreachable cores keep the control hidden. */
 export function useStandaloneCapabilities(standalone: boolean): StandaloneControls {
@@ -20,6 +25,7 @@ export function useStandaloneCapabilities(standalone: boolean): StandaloneContro
                 ? {
                     reportDocuments: health.capabilities?.reportDocuments === true,
                     inboundMedia: health.capabilities?.inboundMedia === true,
+                    outboundPhotos: health.capabilities?.outboundPhotos === true,
                     scheduler: health.capabilities?.scheduler === true
                   }
                 : unavailable
