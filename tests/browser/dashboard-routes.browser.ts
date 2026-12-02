@@ -802,6 +802,160 @@ it('mixes textured palettes, previews safely, and restores a saved device appear
   }
 })
 
+it('themes glass, solid surfaces and controls with the active palette without showing attribution', async () => {
+  const fixture = await startFixture(baseState())
+  const browser = await chromium.launch()
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 810 }, reducedMotion: 'reduce' })
+    const page = await context.newPage()
+    await auth(page, fixture.origin)
+    const url = fixture.origin + '/app/preview/system/appearance'
+    await page.goto(url)
+    const color = (selector: string) =>
+      page
+        .locator(selector)
+        .first()
+        .evaluate((el) => el.ownerDocument.defaultView!.getComputedStyle(el).backgroundColor)
+    const main = 'main'
+    const panel = '.appearance-preview'
+    const field = '#appearance-texture'
+    const active = 'aside .dashboard-active-pill'
+    const surfaces = () => Promise.all([main, panel, field, active].map(color))
+    const opacity = (selector: string) =>
+      page
+        .locator(selector)
+        .first()
+        .evaluate((el) => {
+          const doc = el.ownerDocument
+          const canvas = doc.createElement('canvas')
+          canvas.width = canvas.height = 1
+          const ctx = canvas.getContext('2d')!
+          ctx.fillStyle = doc.defaultView!.getComputedStyle(el).backgroundColor
+          ctx.fillRect(0, 0, 1, 1)
+          return ctx.getImageData(0, 0, 1, 1).data[3]
+        })
+    const original = await surfaces()
+    await page.getByRole('radio', { name: /Indigo Hour/ }).check()
+    await expect(page.locator('.dashboard-backdrop')).toHaveAttribute('data-palette', 'indigo-hour')
+    const indigoGlass = await surfaces()
+    for (const [index, value] of indigoGlass.entries()) expect(value).not.toBe(original[index])
+    expect(await opacity(main)).toBeLessThan(255)
+    expect(await opacity(panel)).toBeLessThan(255)
+    await screenshot(page, 'appearance-surfaces-light-glass')
+    const solid = page.getByRole('switch', { name: 'Solid reading surfaces' })
+    await solid.click()
+    await expect(solid).toBeChecked()
+    const indigoSolid = await surfaces()
+    expect(indigoSolid[0]).not.toBe(indigoSolid[1])
+    expect(await opacity(main)).toBe(255)
+    expect(await opacity(panel)).toBe(255)
+    expect(indigoSolid[0]).not.toBe(indigoGlass[0])
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    const airaSolid = await surfaces()
+    expect(airaSolid[0]).not.toBe(indigoSolid[0])
+    expect(airaSolid[0]).toBe('rgb(244, 248, 247)')
+    await page.getByRole('radio', { name: /Red Horizon/ }).check()
+    await page.getByRole('button', { name: 'Apply', exact: true }).click()
+    const redSolid = await surfaces()
+    expect(redSolid[0]).not.toBe(airaSolid[0])
+    expect(redSolid[1]).not.toBe(indigoSolid[1])
+    await page.reload()
+    await expect(page.getByRole('radio', { name: /Red Horizon/ })).toBeChecked()
+    expect(await surfaces()).toEqual(redSolid)
+    await page.getByRole('link', { name: 'Overview', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'Overview', level: 1 })).toBeVisible()
+    expect(await color(main)).toBe(redSolid[0])
+    await expect(page.locator('.operations-board')).toBeVisible()
+    await screenshot(page, 'overview-surfaces-light-solid')
+    await page.goto(url)
+    await expect(page.getByRole('radio', { name: /Red Horizon/ })).toBeChecked()
+    await page.getByRole('button', { name: 'Switch to dark mode' }).click()
+    const darkRed = await surfaces()
+    expect(darkRed[0]).not.toBe(redSolid[0])
+    expect(darkRed[0]).not.toBe(darkRed[1])
+    expect(await opacity(main)).toBe(255)
+    expect(await opacity(panel)).toBe(255)
+    await screenshot(page, 'appearance-surfaces-dark-solid')
+    await page.getByRole('combobox', { name: 'Texture' }).click()
+    expect(await color('.dashboard-select-menu')).toBe(darkRed[1])
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('link', { name: /textured gradients/i })).toHaveCount(0)
+    await page.emulateMedia({ forcedColors: 'active' })
+    await expect(page.locator('.dashboard-backdrop')).toHaveCSS('background-image', 'none')
+    await expect(page.locator('html')).not.toHaveAttribute('data-appearance-palette')
+    await page.emulateMedia({ forcedColors: 'none' })
+    await expect(page.locator('html')).toHaveAttribute('data-appearance-palette', 'red-horizon')
+  } finally {
+    await browser.close()
+    await fixture.close()
+  }
+})
+
+it('keeps the palette reading roles above 4.5:1 in both modes for every gradient', async () => {
+  const fixture = await startFixture(baseState())
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 810 }, reducedMotion: 'reduce' })
+    await auth(page, fixture.origin)
+    await page.goto(fixture.origin + '/app/preview/system/appearance')
+    const palettes = await page
+      .locator('input[name="appearance-palette"]')
+      .evaluateAll((inputs) => inputs.map((input) => input.getAttribute('value')!).filter((id) => id !== 'aira'))
+    expect(palettes).toHaveLength(20)
+    for (const mode of ['light', 'dark']) {
+      await page.evaluate((mode) => localStorage.setItem('tolongai-theme', mode), mode)
+      await page.reload()
+      for (const palette of palettes) {
+        await page.locator('html').evaluate((el, palette) => {
+          const view = el.ownerDocument.defaultView!
+          const value = JSON.stringify({ palette, finish: 'plain' })
+          view.localStorage.setItem('aira-appearance', value)
+          // Exercise the same storage event the dashboard receives from another tab.
+          view.dispatchEvent(new view.StorageEvent('storage', { key: 'aira-appearance', newValue: value }))
+        }, palette)
+        await expect(page.locator('html')).toHaveAttribute('data-appearance-palette', palette)
+        const ratios = await page.locator('.dashboard-shell').evaluate((el) => {
+          const doc = el.ownerDocument
+          const probe = doc.createElement('span')
+          el.append(probe)
+          const canvas = doc.createElement('canvas')
+          canvas.width = canvas.height = 1
+          const ctx = canvas.getContext('2d')!
+          const luminance = (token: string) => {
+            probe.style.color = 'var(--' + token + ')'
+            ctx.fillStyle = doc.defaultView!.getComputedStyle(probe).color
+            ctx.fillRect(0, 0, 1, 1)
+            const channels = [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3).map((channel) => {
+              const x = channel / 255
+              return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4
+            })
+            return channels[0]! * 0.2126 + channels[1]! * 0.7152 + channels[2]! * 0.0722
+          }
+          const contrast = (foreground: string, background: string) => {
+            const a = luminance(foreground)
+            const b = luminance(background)
+            return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+          }
+          const results = ['palette-shell', 'card', 'sunk', 'active'].flatMap((background) =>
+            ['ink', 'muted', 'faint', 'accent', 'up', 'down', 'amber'].map((foreground) => ({
+              role: foreground + '/' + background,
+              ratio: contrast(foreground, background)
+            }))
+          )
+          results.push({ role: 'on-accent/accent', ratio: contrast('on-accent', 'accent') })
+          probe.remove()
+          return results
+        })
+        for (const { role, ratio } of ratios)
+          expect(ratio, mode + ' ' + palette + ' ' + role).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+  } finally {
+    await browser.close()
+    await fixture.close()
+  }
+})
+
 it('syncs applied palettes across tabs without overwriting an unsaved preview', async () => {
   const fixture = await startFixture(baseState())
   const browser = await chromium.launch()
@@ -816,12 +970,14 @@ it('syncs applied palettes across tabs without overwriting an unsaved preview', 
     await other.getByRole('radio', { name: /Cedar Smoke/ }).check()
     await other.getByRole('button', { name: 'Apply', exact: true }).click()
     await expect(page.getByRole('radio', { name: /Cedar Smoke/ })).toBeChecked()
+    await expect(page.locator('html')).toHaveAttribute('data-appearance-palette', 'cedar-smoke')
     await expect(page.getByRole('combobox', { name: 'Texture' })).toHaveText('Flow Lines')
     await page.getByRole('radio', { name: /Yuzu Grove/ }).check()
     await other.getByRole('radio', { name: /Moon Haze/ }).check()
     await other.getByRole('button', { name: 'Apply', exact: true }).click()
     await expect(page.getByRole('radio', { name: /Yuzu Grove/ })).toBeChecked()
     await expect(page.locator('.dashboard-backdrop')).toHaveAttribute('data-palette', 'yuzu-grove')
+    await expect(page.locator('html')).toHaveAttribute('data-appearance-palette', 'yuzu-grove')
     await page.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(page.getByRole('radio', { name: /Moon Haze/ })).toBeChecked()
     await expect(page.getByRole('combobox', { name: 'Texture' })).toHaveText('Film Grain')

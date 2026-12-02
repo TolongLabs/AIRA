@@ -252,6 +252,8 @@ palette and the saved finish. Unknown palette or finish IDs restore their respec
 defaults; malformed JSON restores both defaults. The appearance page previews the draft
 locally; Apply writes the pair, Cancel or leaving the view restores the saved pair.
 Other tabs observe saved changes through the storage event; an unsaved draft is retained.
+The selected palette drives the backdrop and the dashboard reading-surface and accent roles
+together. Solid surfaces use the palette-derived opaque fill; forced colors use system colors.
 The Light/Dark, cursor glow, and solid surface preferences remain independent.
 
 | Field                                                                                                           | Authority and source                                                     | Mutability                                             | Writer, revision, audit                                                                            | Applies                                                | Conflict or pending gate                                                                                         | Tests                                                                                                                                                                   |

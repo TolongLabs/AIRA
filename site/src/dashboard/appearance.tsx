@@ -16,6 +16,7 @@ import {
 } from './appearance-materials'
 import './appearance.css'
 import './appearance-textures.css'
+import './appearance-theme.css'
 
 export const APPEARANCE_KEY = 'aira-appearance'
 const PREVIEW_EVENT = 'aira:appearance-preview'
@@ -159,12 +160,38 @@ export function Backdrop() {
     }
   }, [])
   const current = preview ?? saved
+  const palette = paletteOf(current.palette)
+
+  // Keep portals and the shell in the same palette as the live backdrop.
+  useLayoutEffect(() => {
+    if (palette.value === 'aira') return
+    const root = document.documentElement
+    const forced = matchMedia('(forced-colors: active)')
+    const reset = () => {
+      delete root.dataset.appearancePalette
+      root.style.removeProperty('--palette-tone')
+      root.style.removeProperty('--palette-highlight')
+    }
+    const sync = () => {
+      if (forced.matches) return reset()
+      root.dataset.appearancePalette = palette.value
+      root.style.setProperty('--palette-tone', palette.stops[2])
+      root.style.setProperty('--palette-highlight', palette.stops[3])
+    }
+    sync()
+    forced.addEventListener('change', sync)
+    return () => {
+      forced.removeEventListener('change', sync)
+      reset()
+    }
+  }, [palette])
+
   return (
     <div
       className={'dashboard-backdrop appearance-material dashboard-backdrop--' + current.finish}
       data-palette={current.palette}
       data-finish={current.finish}
-      style={paletteStyle(paletteOf(current.palette))}
+      style={paletteStyle(palette)}
       aria-hidden="true"
     >
       <span ref={glow} className="dashboard-cursor-glow" />
@@ -267,7 +294,7 @@ export default function Appearance() {
         </div>
         <div>
           <div className="appearance-preview-name">{selectedPalette.label}</div>
-          <p className="appearance-hint">Colors adapt to Light or Dark for readable surfaces.</p>
+          <p className="appearance-hint">The palette colors the whole dashboard in Light or Dark.</p>
         </div>
         <div className="appearance-field">
           <label htmlFor="appearance-texture">Texture</label>
@@ -337,13 +364,6 @@ export default function Appearance() {
             })}
           </div>
         </fieldset>
-        <p className="appearance-credit">
-          Inspired by{' '}
-          <a href="https://x.com/heydamir/status/2127852614994075657" target="_blank" rel="noreferrer">
-            @heydamir’s textured gradients
-          </a>
-          .
-        </p>
       </div>
       <div className="dashboard-pane appearance-display">
         <h2 className="dashboard-pane-title">Display</h2>
