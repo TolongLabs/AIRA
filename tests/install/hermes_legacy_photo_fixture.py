@@ -25,6 +25,8 @@ IMAGE = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQV
 
 JPEG = base64.b64decode("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAACAAIDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDLooor7g+LP//Z")
 
+STICKER = base64.b64decode("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEAAUAmJaQAA3AA/v89WQAA")
+
 def native_events():
     """Run the installed bridge extraction code on generated native structures."""
     program = r"""
@@ -90,7 +92,8 @@ console.log(JSON.stringify(result));
 
 
 @pytest.mark.asyncio
-async def test_installed_poll_admission_and_native_image_effect(tmp_path, monkeypatch):
+@pytest.mark.parametrize("with_sticker", [False, True])
+async def test_installed_poll_admission_and_native_image_effect(tmp_path, monkeypatch, with_sticker):
     events = native_events()
     # Actual adapter receives normalized bridge events; only loopback transports are fake.
     queue = list(events)
@@ -128,6 +131,15 @@ async def test_installed_poll_admission_and_native_image_effect(tmp_path, monkey
         body = await request.json()
         if request.path == "/send-media":
             path = Path(body["filePath"])
+            if path.suffix == ".webp":
+                assert with_sticker and body["mediaType"] == "sticker"
+                assert path.parent.name == "stickers" and path.name == "selected.webp"
+                assert path.read_bytes() == STICKER
+                assert path.stat().st_mode & 0o777 == 0o600
+                assert path.parent.stat().st_mode & 0o777 == 0o700
+                files.append(path)
+                native.append(("sticker", body["chatId"], hashlib.sha256(STICKER).hexdigest()))
+                return web.json_response({"messageId": "fixture-native-sticker"} if body["chatId"] == events[0]["chatId"] else {})
             expected = IMAGE if body["chatId"] == events[0]["chatId"] else JPEG
             assert body["mediaType"] == "image" and path.suffix == (".png" if expected == IMAGE else ".jpg")
             assert path.read_bytes() == expected
@@ -167,6 +179,8 @@ async def test_installed_poll_admission_and_native_image_effect(tmp_path, monkey
                             "sha256": hashlib.sha256(data).hexdigest(), "base64": base64.b64encode(data).decode()}
             else:
                 delivery = {**descriptor(mid, "text"), "bubbles": ["fourth", "Photo sent." if mid == "photo" else "Photo confirmation unavailable."]}
+                if with_sticker:
+                    delivery["sticker"] = {"sha256": hashlib.sha256(STICKER).hexdigest(), "base64": base64.b64encode(STICKER).decode()}
             return web.json_response({"schemaVersion": 3, "delivery": delivery})
         assert action == "ack"
         acks.append(body)
@@ -273,6 +287,11 @@ async def test_installed_poll_admission_and_native_image_effect(tmp_path, monkey
     assert {item[2] for item in native if item[0] == "image"} == {hashlib.sha256(data).hexdigest() for data in (IMAGE, JPEG)}
     assert [item[2] for item in native if item[:2] == ("text", events[0]["chatId"])] == ["fourth", "Photo sent."]
     assert [item[2] for item in native if item[:2] == ("text", events[1]["chatId"])] == ["fourth", "Photo confirmation unavailable."]
+    for chat in (events[0]["chatId"], events[1]["chatId"]):
+        assert [kind for kind, candidate, _ in native if candidate == chat] == ["image", "text", "text"] + (["sticker"] if with_sticker else [])
+    assert {item["mid"]: item["outcome"] for item in acks if item["id"].endswith("-text")} == {
+        "photo": "confirmed", "group": "unknown" if with_sticker else "confirmed"}
+    assert all("nativeId" not in item for item in acks if item["id"].endswith("-text"))
     assert all(not path.exists() and not path.parent.exists() for path in files)
     assert {item["mid"]: item["outcome"] for item in acks if item["id"].endswith("-image")} == {"photo": "confirmed", "group": "unknown"}
     ingress = {body["mid"]: body for action, body in wire if action == "ingress"}

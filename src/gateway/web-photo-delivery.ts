@@ -24,7 +24,7 @@ export type PhotoManifest = {
 export type PhotoClaim = PhotoBinding & { id: string }
 export type ClaimedPhotoDelivery =
   | { id: string; kind: 'image'; mime: string; sha256: string; base64: string }
-  | { id: string; kind: 'text'; bubbles: string[] }
+  | { id: string; kind: 'text'; bubbles: string[]; sticker?: { sha256: string; base64: string } }
   | ({ id: string; kind: 'document'; base64: string } & ReportDocumentMetadata)
 
 export interface SealedPhotoReply {
@@ -39,6 +39,7 @@ interface PhotoDeliveryOptions {
   currentRoute: () => string | null
   mayDeliverPhoto: (routeId: string, chatId: string, senderId?: string) => boolean
   mayDeliverReply?: (routeId: string, chatId: string, senderId: string) => boolean
+  replySticker?: (routeId: string, chatId: string, characterId: string, stickerId: string) => Buffer | undefined
   photoMimes: (routeId: string) => readonly string[]
   mayDeliverDocument?: (routeId: string, chatId: string) => boolean
   onSettleError?: (error: unknown) => void
@@ -487,7 +488,27 @@ export function createPhotoDelivery(storage: Storage, options: PhotoDeliveryOpti
         if (row.kind === 'text') {
           const bubbles = photoReplyBubbles(reply)
           if (!bubbles) return null
-          payload = { id: input.id, kind: 'text', bubbles }
+          const selection = options.replySticker
+            ? (db.prepare('SELECT character_id, sticker_id FROM turn WHERE turn_id=?').get(row.turn_id) as
+                { character_id: string | null; sticker_id: string | null } | undefined)
+            : undefined
+          const sticker =
+            selection?.character_id && selection.sticker_id
+              ? options.replySticker?.(input.routeId, input.chatId, selection.character_id, selection.sticker_id)
+              : undefined
+          payload = {
+            id: input.id,
+            kind: 'text',
+            bubbles,
+            ...(sticker
+              ? {
+                  sticker: {
+                    sha256: createHash('sha256').update(sticker).digest('hex'),
+                    base64: sticker.toString('base64')
+                  }
+                }
+              : {})
+          }
         } else {
           if (!row.file_sha256 || !row.report_receipt_id || !options.mayDeliverDocument?.(input.routeId, input.chatId))
             return null

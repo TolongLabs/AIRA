@@ -145,6 +145,11 @@ export interface TurnServiceDeps {
     mayPrepare: (routeId: string, chatId: string) => boolean
     mimes: (routeId: string) => readonly string[]
     cleaner: ReplyCleaner
+    selectSticker?: (
+      routeId: string,
+      context: TurnContext,
+      built: BuiltPrompt
+    ) => { stickerId: string; mediaPath: string } | undefined
   }
   alerter: Alerter
   tools?: ToolOffer
@@ -1136,6 +1141,16 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         return line('fallback', 'malformed', new Error('owned photo reply was not deliverable'))
       }
       outcome.fields.bubbleCount = photoReplyBubbles(content)?.length ?? 0
+      // The renderings above are pure. Select the configured expression once, after their text is valid.
+      try {
+        const selected = deps.nativePhotos.selectSticker?.(photoAttempt.routeId, context, built)
+        if (selected) {
+          outcome.fields.stickerId = selected.stickerId
+          outcome.fields.attachments = [...(outcome.fields.attachments ?? []), selected.mediaPath]
+        }
+      } catch (error) {
+        outcome.failures.push({ stage: 'clean', kind: 'storage_error', error, handledBy: 'stickers' })
+      }
     } else
       content = deps.footerLinks ? await deps.footerLinks(cleaned, context.deadline - now().getTime()) : cleaned.content
 

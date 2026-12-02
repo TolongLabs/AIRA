@@ -5,6 +5,10 @@ import hashlib
 from . import patches, standalone_patch, standalone_scheduler_patch
 
 VERSION = "hermes-v0.23.4"
+VERIFIED_HELPER_DIGESTS = (
+    "e4bc436c875f988a44572b753e35739126e3d489c52036919770576086741087",
+    "04bb30f8e0c6f2cf9a6c6839f051f4bcea8e8c9e24805a531d1658eaf47ec165",
+)
 SOURCE_REVISION = "8fc0374447313e276f6b9a2764bfc750190c966a"
 CONSUMER = standalone_patch.TARGET
 ADAPTER = standalone_scheduler_patch.TARGET
@@ -81,3 +85,10 @@ def restore_bridge(body):
 
 def helper_digest(common, helper):
     return hashlib.sha256(common+b"\0"+helper).hexdigest()
+
+
+def verified_helper_digest(common, helper):
+    digest = helper_digest(common, helper)
+    if digest not in VERIFIED_HELPER_DIGESTS:
+        raise ValueError("unverified photo helper pair")
+    return digest

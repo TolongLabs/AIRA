@@ -192,10 +192,8 @@ def _plan(args):
         photo_patch.restore_consumer(_read(source / patch.TARGET)[0])
         photo_patch.restore_adapter(_read(source / scheduler_patch.TARGET)[0])
         photo_patch.restore_bridge(_read(source / photo_patch.BRIDGE)[0])
-        photo_base = Path(args.repo_root) / "deploy/gateway" if args.repo_root else Path(__file__).resolve().parents[1] / "gateway"
-        for installed, template in (("aira_legacy_photo.py", "legacy_photo.py"), ("aira_photo_transport.py", "standalone_photo_adapter.py")):
-            if _read(source / "gateway" / installed)[0] != _read(photo_base / template)[0]:
-                raise ValueError("photo helper mismatch")
+        photo_patch.verified_helper_digest(_read(source / "gateway/aira_legacy_photo.py")[0],
+                                           _read(source / "gateway/aira_photo_transport.py")[0])
         photo_overlay = True
     except (OSError, ValueError):
         pass

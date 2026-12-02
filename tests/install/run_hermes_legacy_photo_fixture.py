@@ -90,6 +90,11 @@ def main():
                 raise ValueError("unreviewed bridge bytes were accepted")
         finally:
             bridge.write_bytes(original)
+        # Verify the pristine legacy-photo source tuple and drift refusal before composing
+        # the independently tested sticker patch on a disposable public fixture only.
+        if args.owner_baseline is None:
+            run([sys.executable, str(ROOT / "deploy/gateway/patches.py"), "--hermes-agent", str(tree),
+                 "--only", "sticker-media-type", "--python", str(python)], root, env)
         test = tree / "tests/gateway/test_aira_legacy_photo_fixture.py"
         shutil.copyfile(ROOT / "tests/install/hermes_legacy_photo_fixture.py", test)
         run([str(python), "-S", "-m", "pytest", "-p", "pytest_asyncio.plugin", "-q",

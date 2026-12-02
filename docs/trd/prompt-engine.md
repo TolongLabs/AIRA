@@ -304,8 +304,12 @@ The core decides the bubbles. The gateway only delivers them.
   chat. The model never sees or chooses it.
 - The sticker is sent as a second message after the text. A mood with no sticker, or a chat with expressions
   switched off, sends text only.
-- The core names the sticker as the last line of the content: `MEDIA:<hostDataDir>/characters/<id>/stickers/<file>.webp`.
-  The gateway sends every `MEDIA:` file after all text bubbles.
+- Ordinary legacy replies name the sticker as the last line of content:
+  `MEDIA:<hostDataDir>/characters/<id>/stickers/<file>.webp`. The gateway sends every `MEDIA:` file after all text bubbles.
+- Owned photo replies on a compatible owner-legacy route select the same mood sticker once, after the
+  final text rendering is valid, and record its identifier. The assistant text has no media directive.
+  The final one-time text claim reads and validates the selected pack's current sticker separately;
+  expressions and the assigned pack must still be enabled at claim. Standalone routes remain text-only.
 - The gateway sends a `.webp` as a photo unless told otherwise. The gateway patch `sticker-media-type` sends a `.webp`
   under a `stickers/` folder as a sticker. The bridge's sticker route then delivers a native WhatsApp sticker: a pack
   sticker sent that way arrived as a sticker in a real group on 16 Nov 2026.

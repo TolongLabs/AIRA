@@ -10,7 +10,8 @@ const marker = z.strictObject({
   routeId: z.uuid(),
   profile: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
   notBeforeMs: z.number().int().positive(),
-  mimes: z.tuple([z.literal('image/jpeg'), z.literal('image/png')])
+  mimes: z.tuple([z.literal('image/jpeg'), z.literal('image/png')]),
+  stickerReplies: z.literal(true).optional()
 })
 
 /** Owner-legacy route authority is separate from the standalone credential and old SSE seam. */

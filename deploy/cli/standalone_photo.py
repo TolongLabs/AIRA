@@ -67,7 +67,6 @@ def _plan(args):
     roots = Path(args.repo_root) / "deploy/gateway" if args.repo_root else Path(__file__).resolve().parents[1] / "gateway"
     common = (roots / "legacy_photo.py").read_bytes()
     public = (roots / "standalone_photo_adapter.py").read_bytes()
-    digest = photo.helper_digest(common, public)
     paths = {"consumer": src / photo.CONSUMER, "native": src / photo.ADAPTER,
              "producer": src / photo.BRIDGE, "common": src / "gateway/aira_legacy_photo.py",
              "helper": src / "gateway/aira_photo_transport.py", "marker": profile_dir / "aira-photo-transport.json"}
@@ -85,6 +84,7 @@ def _plan(args):
                    "native": (photo.patch_adapter(original["native"][0]), original["native"][1]),
                    "producer": (photo.patch_bridge(original["producer"][0]), original["producer"][1]),
                    "common": (common, 0o644), "helper": (public,0o644)}
+    digest = photo.verified_helper_digest(desired["common"][0], desired["helper"][0])
     for name in ("consumer","native","common","helper"):
         compile(desired[name][0],str(paths[name]),"exec")
     marker = _read_marker(paths["marker"])
