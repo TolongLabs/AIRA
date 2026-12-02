@@ -263,6 +263,7 @@ function Dashboard() {
       <>
         <button
           className="dashboard-brand"
+          aria-expanded={mobile ? undefined : !compact}
           aria-label={mobile ? 'AIRA, close navigation' : compact ? 'Expand sidebar' : 'AIRA, collapse sidebar'}
           onClick={() => {
             if (mobile) drawer.current?.close()

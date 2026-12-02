@@ -188,6 +188,7 @@
   display: grid;
   border: 1px solid var(--edge);
   background: var(--glass);
+  backdrop-filter: var(--shell-filter);
   border-radius: 5px;
   padding: 6px;
   align-content: start;

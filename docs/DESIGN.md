@@ -23,7 +23,11 @@ between these two arrangements without introducing a third.
 The sidebar and content share a fixed viewport height. Content scrolls inside the workspace. Spacing and tonal
 surfaces separate sections. Loading placeholders follow the geometry of the pending content.
 The expanded sidebar measures 248 pixels and the compact rail 80 pixels, and both keep the
-same order and active state. The Japanese-inspired robot head has a transparent background. Its ink is true black #000000 in Light
+same order and active state. Both use the same fixed leading icon column: the glyph,
+navigation icons and theme icon stay at their compact coordinates while the outer edge
+and the workspace move together. The text is clipped by the expanding edge and fades
+in or out without altering the icon layout. The transition can reverse in place;
+reduced motion switches immediately. The Japanese-inspired robot head has a transparent background. Its ink is true black #000000 in Light
 and true white #FFFFFF in Dark, with no coloured backplate and transparent cut-outs. It
 sits to the left of the Brand text and the pairing stays fixed across themes and widths;
 the compact rail keeps the glyph only. Mouse or keyboard focus crossfades the glyph to the
@@ -92,8 +96,14 @@ for contrast; glass and solid surfaces use the same tint at different opacity. S
 colors retain their meaning. The original AIRA palette and forced-colors presentation stay
 unchanged. The reference is credited here, not in the dashboard.
 Navigation retains the shell during location changes. Reduced motion falls back to the static finish.
-Navigation uses white at 32 percent in light mode and smoked neutral at 36 percent in dark mode; content cards use white at 73 percent in light or charcoal at 82
-percent in dark. The outer shells lightly diffuse the canvas behind a directional edge highlight. Stipple remains visible through the glass.
+Smooth navigation glass uses white at 32 percent in light mode and smoked neutral at 36 percent in dark mode.
+Content cards use white at 73 percent in light or charcoal at 82 percent in dark.
+The outer shells diffuse the canvas behind a directional edge highlight. The active finish
+selects a bounded frosting profile: smooth gradients use lighter diffusion, fine grain and
+etching use moderate frost, and geometric, digital and coarse relief textures use deeper
+diffusion and a denser palette-tinted fill. The texture stays crisp in the gutters and
+softens underneath the sidebar and content shell. The miniature live preview uses the same
+treatment. Profiles follow the chosen finish independently of the palette.
 Solid reading surfaces and reduced transparency use opaque panels. Borders stay restrained and gutters shared, keeping the quiet bento base
 plane calm. Each view leads with one dominant diagnostic (never a fake chart) and smaller
 paired tools, stacking to a single column on phone.
