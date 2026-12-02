@@ -81,10 +81,14 @@ selection clears.
 ## Surfaces, layout, and modality
 
 Appearance lives at /system/appearance for the dashboard owner and device, not per chat.
-The base pair is white and black with a selectable static ASCII lattice or stipple,
-ShaderGradient layer, or plain finish, while focus and reading surfaces sit above
-that base plane. Navigation retains the shell during location changes. Reduced motion falls back to the static finish. Navigation uses white at 32 percent in light mode and smoked neutral at 36
-percent in dark mode; content cards use white at 73 percent in light or charcoal at 82
+The base pair is white and black with six original AIRA finishes and twenty five-stop
+[reference-inspired gradient palettes][textured-gradients]. The palette gallery shows each
+curated pairing at full color; selecting a palette also selects its recommended texture.
+The owner can then choose any finish independently. The live sample and dashboard
+blend the gradient stops toward the light or dark canvas to keep reading contrast.
+Semantic controls, focus colors and reading surfaces keep their existing roles.
+Navigation retains the shell during location changes. Reduced motion falls back to the static finish.
+Navigation uses white at 32 percent in light mode and smoked neutral at 36 percent in dark mode; content cards use white at 73 percent in light or charcoal at 82
 percent in dark. The outer shells lightly diffuse the canvas behind a directional edge highlight. Stipple remains visible through the glass.
 Solid reading surfaces and reduced transparency use opaque panels. Borders stay restrained and gutters shared, keeping the quiet bento base
 plane calm. Each view leads with one dominant diagnostic (never a fake chart) and smaller
@@ -129,3 +133,4 @@ the visuals.
 [shadcn-field]: https://ui.shadcn.com/docs/components/field
 [bento-grid]: https://shadcnstudio.com/blocks/bento-grid/bento-grid
 [shadergradient]: https://github.com/ruucm/shadergradient
+[textured-gradients]: https://x.com/heydamir/status/2127852614994075657

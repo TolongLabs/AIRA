@@ -246,6 +246,14 @@ failure. Core paths such as `/api/chats` keep their own shapes. See
 
 ## Appearance
 
+The dashboard stores the palette and finish together under `aira-appearance` as JSON
+with `palette` and `finish` string IDs. Existing plain-text finish IDs restore the AIRA
+palette and the saved finish. Unknown palette or finish IDs restore their respective
+defaults; malformed JSON restores both defaults. The appearance page previews the draft
+locally; Apply writes the pair, Cancel or leaving the view restores the saved pair.
+Other tabs observe saved changes through the storage event; an unsaved draft is retained.
+The Light/Dark, cursor glow, and solid surface preferences remain independent.
+
 | Field                                                                                                                                            | Authority and source                                                     | Mutability                                             | Writer, revision, audit                                                                            | Applies                   | Conflict or pending gate                                                                                                                   | Tests                                                                                                                                                                   |
 | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Theme, rail, and backdrop (`tolongai-theme` in `site/src/components/shell.tsx`, legacy `mirai-theme` migration) and market sort (`markets.sort`) | Owner device `localStorage`                                              | Immediate local preference; per device, never per chat | Browser writes only; no core route, no audit row                                                   | Immediately on the device | Restore defaults locally when obsolete; validate restored theme, rail, and backdrop values; reduced motion falls back to the static finish | `tests/browser/dashboard-routes.browser.ts` verifies the backdrop after refresh. Market sort has no field-level browser assertion.                                      |

@@ -1,0 +1,218 @@
+/* The reference palettes keep all five stops. Only the backdrop and live sample
+   are blended toward the mode's reading canvas. Swatches show the full colors. */
+:where(.appearance-material) {
+  --appearance-base: #eef3f1;
+  --appearance-blend: 65%;
+  --texture-ink: #102725;
+  isolation: isolate;
+  background: var(--canvas-glow), var(--canvas-fill);
+}
+
+[data-theme='dark'] .appearance-material {
+  --appearance-base: #10191b;
+  --appearance-blend: 74%;
+  --texture-ink: #eff7f5;
+}
+
+:is(.dashboard-backdrop, .appearance-swatch)[data-palette]:not([data-palette='aira']) {
+  background: var(--appearance-tonal);
+}
+
+.appearance-art:not([data-palette='aira']) {
+  background: var(--appearance-raw);
+}
+
+.appearance-material::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--texture-ink);
+  opacity: var(--texture-opacity, 0.12);
+  mask-image: var(--texture-mask, none);
+  mask-size: var(--texture-size, auto);
+  mask-repeat: repeat;
+}
+
+.appearance-art::before {
+  background: white;
+  mix-blend-mode: overlay;
+  opacity: var(--swatch-texture-opacity, 0.74);
+}
+
+/* The classic AIRA finishes retain their original backgrounds and assets. */
+[data-finish='plain']::before,
+[data-palette='aira']:is(
+    [data-finish='lattice'],
+    [data-finish='stipple'],
+    [data-finish='shader-gradient'],
+    [data-finish='contours'],
+    [data-finish='crosshatch']
+  )::before {
+  display: none;
+}
+
+.appearance-material[data-finish='lattice'] {
+  --texture-mask:
+    repeating-linear-gradient(0deg, transparent 0 21px, black 21px 22px),
+    repeating-linear-gradient(90deg, transparent 0 21px, black 21px 22px);
+}
+
+.appearance-material[data-finish='stipple'] {
+  --texture-mask: radial-gradient(circle, black 0 1px, transparent 1.4px);
+  --texture-size: 14px 14px;
+}
+
+.appearance-material[data-finish='shader-gradient'] {
+  --texture-mask: radial-gradient(ellipse at 20% 8%, black, transparent 65%);
+  --texture-opacity: 0.18;
+}
+
+.appearance-material[data-finish='contours'] {
+  --texture-mask: repeating-radial-gradient(
+    ellipse at 0% 120%,
+    transparent 0 17px,
+    black 18px 19px,
+    transparent 20px 26px
+  );
+}
+
+.appearance-material[data-finish='crosshatch'] {
+  --texture-mask:
+    repeating-linear-gradient(45deg, transparent 0 12px, black 12px 13px),
+    repeating-linear-gradient(-45deg, transparent 0 12px, black 12px 13px);
+}
+
+.appearance-material[data-finish='hatching'] {
+  --texture-mask: repeating-linear-gradient(135deg, black 0 2px, transparent 2px 11px);
+}
+
+.appearance-material[data-finish='flow-lines'] {
+  --texture-mask: url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22120%22%20height%3D%2248%22%20viewBox%3D%220%200%20120%2048%22%3E%3Cpath%20d%3D%22M0%206%20C30%200%2050%2011%2075%206%20S100%209%20120%206%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%221.5%22%2F%3E%3Cpath%20d%3D%22M0%2018%20C30%2013%2050%2023%2075%2018%20S100%2021%20120%2018%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%221.5%22%2F%3E%3Cpath%20d%3D%22M0%2030%20C30%2026%2050%2035%2075%2030%20S100%2033%20120%2030%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%221.5%22%2F%3E%3Cpath%20d%3D%22M0%2042%20C30%2039%2050%2047%2075%2042%20S100%2045%20120%2042%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%221.5%22%2F%3E%3C%2Fsvg%3E');
+  --texture-size: 120px 48px;
+}
+
+.appearance-material[data-finish='film-grain'] {
+  --texture-mask: url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22128%22%20height%3D%22128%22%20viewBox%3D%220%200%20128%20128%22%3E%3Cfilter%20id%3D%22n%22%20x%3D%220%22%20y%3D%220%22%20width%3D%22100%25%22%20height%3D%22100%25%22%3E%3CfeTurbulence%20type%3D%22fractalNoise%22%20baseFrequency%3D%220.82%22%20numOctaves%3D%223%22%20seed%3D%229%22%20stitchTiles%3D%22stitch%22%2F%3E%3CfeColorMatrix%20type%3D%22matrix%22%20values%3D%220%200%200%200%200%20%200%200%200%200%200%20%200%200%200%200%200%20%200%200%200%203%20-1%22%2F%3E%3C%2Ffilter%3E%3Crect%20width%3D%22128%22%20height%3D%22128%22%20filter%3D%22url(%23n)%22%2F%3E%3C%2Fsvg%3E');
+  --texture-size: 128px 128px;
+  --texture-opacity: 0.1;
+  --swatch-texture-opacity: 0.58;
+}
+
+.appearance-material[data-finish='digits'] {
+  --texture-mask: url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2264%22%20height%3D%2264%22%20viewBox%3D%220%200%2064%2064%22%3E%3Cg%20font-family%3D%22monospace%22%20font-size%3D%2211%22%20font-weight%3D%22bold%22%3E%3Ctext%20x%3D%220%22%20y%3D%2212%22%20textLength%3D%2264%22%20lengthAdjust%3D%22spacingAndGlyphs%22%3E17360428%3C%2Ftext%3E%3Ctext%20x%3D%220%22%20y%3D%2228%22%20textLength%3D%2264%22%20lengthAdjust%3D%22spacingAndGlyphs%22%3E42718365%3C%2Ftext%3E%3Ctext%20x%3D%220%22%20y%3D%2244%22%20textLength%3D%2264%22%20lengthAdjust%3D%22spacingAndGlyphs%22%3E86520471%3C%2Ftext%3E%3Ctext%20x%3D%220%22%20y%3D%2260%22%20textLength%3D%2264%22%20lengthAdjust%3D%22spacingAndGlyphs%22%3E29357108%3C%2Ftext%3E%3C%2Fg%3E%3C%2Fsvg%3E');
+  --texture-size: 64px 64px;
+}
+
+.appearance-material[data-finish='ring-halftone'] {
+  --texture-mask: radial-gradient(circle, transparent 0 2px, black 2.2px 3.3px, transparent 3.6px);
+  --texture-size: 13px 13px;
+}
+
+.appearance-material[data-finish='engraving'] {
+  --texture-mask:
+    repeating-linear-gradient(125deg, black 0 1.5px, transparent 1.5px 9px),
+    repeating-linear-gradient(55deg, transparent 0 8px, #0006 8px 9px);
+}
+
+.appearance-material[data-finish='triangle-dots'] {
+  --texture-mask: url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2232%22%20height%3D%2228%22%20viewBox%3D%220%200%2032%2028%22%3E%3Cpath%20d%3D%22M8%202%2014%2013%202%2013Z%20M24%2026%2018%2015%2030%2015Z%22%2F%3E%3C%2Fsvg%3E');
+  --texture-size: 32px 28px;
+}
+
+.appearance-material[data-finish='led-matrix'] {
+  --texture-mask: radial-gradient(circle, black 0 3px, transparent 3.5px);
+  --texture-size: 13px 13px;
+}
+
+.appearance-material[data-finish='hex-dots'] {
+  --texture-mask: url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2214%22%20height%3D%2224%22%20viewBox%3D%220%200%2014%2024%22%3E%3Ccircle%20cx%3D%227%22%20cy%3D%226%22%20r%3D%223%22%2F%3E%3Ccircle%20cx%3D%220%22%20cy%3D%2218%22%20r%3D%223%22%2F%3E%3Ccircle%20cx%3D%2214%22%20cy%3D%2218%22%20r%3D%223%22%2F%3E%3C%2Fsvg%3E');
+  --texture-size: 14px 24px;
+}
+
+.appearance-material[data-finish='fluted-glass'] {
+  --texture-mask: repeating-linear-gradient(90deg, transparent 0px, #0003 2px, black 4px, #0005 6px, transparent 14px);
+  --texture-opacity: 0.22;
+  --swatch-texture-opacity: 0.92;
+}
+
+.appearance-material[data-finish='wave-lines'] {
+  --texture-mask: url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2272%22%20height%3D%2228%22%20viewBox%3D%220%200%2072%2028%22%3E%3Cpath%20d%3D%22M0%207%20Q18%20-1%2036%207%20T72%207%20M0%2021%20Q18%2013%2036%2021%20T72%2021%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%2F%3E%3C%2Fsvg%3E');
+  --texture-size: 72px 28px;
+}
+
+.appearance-material[data-finish='contour-bands'] {
+  --texture-mask: repeating-radial-gradient(
+    ellipse at 68% -50%,
+    transparent 0 35px,
+    black 35px 36px,
+    #0004 37px 55px,
+    transparent 56px 64px
+  );
+}
+
+.appearance-material[data-finish='ascii'] {
+  --texture-mask: url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2264%22%20height%3D%2264%22%20viewBox%3D%220%200%2064%2064%22%3E%3Cg%20font-family%3D%22monospace%22%20font-size%3D%2211%22%20font-weight%3D%22bold%22%3E%3Ctext%20x%3D%220%22%20y%3D%2212%22%20textLength%3D%2264%22%20lengthAdjust%3D%22spacingAndGlyphs%22%3E%40%25%23*%2B%3D-%3A%3C%2Ftext%3E%3Ctext%20x%3D%220%22%20y%3D%2228%22%20textLength%3D%2264%22%20lengthAdjust%3D%22spacingAndGlyphs%22%3E%2B%3D%23%25%40*%3A.%3C%2Ftext%3E%3Ctext%20x%3D%220%22%20y%3D%2244%22%20textLength%3D%2264%22%20lengthAdjust%3D%22spacingAndGlyphs%22%3E%25*%2B%3D-%23%40%3A%3C%2Ftext%3E%3Ctext%20x%3D%220%22%20y%3D%2260%22%20textLength%3D%2264%22%20lengthAdjust%3D%22spacingAndGlyphs%22%3E%40%2B.%23%25*%3D%3A%3C%2Ftext%3E%3C%2Fg%3E%3C%2Fsvg%3E');
+  --texture-size: 64px 64px;
+}
+
+.appearance-material[data-finish='braille'] {
+  --texture-mask: url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2240%22%20height%3D%2232%22%20viewBox%3D%220%200%2040%2032%22%3E%3Ccircle%20cx%3D%222%22%20cy%3D%223%22%20r%3D%221.7%22%2F%3E%3Ccircle%20cx%3D%222%22%20cy%3D%2210%22%20r%3D%221.7%22%2F%3E%3Ccircle%20cx%3D%229%22%20cy%3D%2210%22%20r%3D%221.7%22%2F%3E%3Ccircle%20cx%3D%229%22%20cy%3D%2217%22%20r%3D%221.7%22%2F%3E%3Ccircle%20cx%3D%2222%22%20cy%3D%223%22%20r%3D%221.7%22%2F%3E%3Ccircle%20cx%3D%2229%22%20cy%3D%223%22%20r%3D%221.7%22%2F%3E%3Ccircle%20cx%3D%2222%22%20cy%3D%2210%22%20r%3D%221.7%22%2F%3E%3Ccircle%20cx%3D%2229%22%20cy%3D%2217%22%20r%3D%221.7%22%2F%3E%3Ccircle%20cx%3D%2222%22%20cy%3D%2224%22%20r%3D%221.7%22%2F%3E%3Ccircle%20cx%3D%229%22%20cy%3D%2224%22%20r%3D%221.7%22%2F%3E%3C%2Fsvg%3E');
+  --texture-size: 40px 32px;
+}
+
+.appearance-material[data-finish='mezzotint'] {
+  --texture-mask: url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2296%22%20height%3D%2296%22%20viewBox%3D%220%200%2096%2096%22%3E%3Cfilter%20id%3D%22n%22%20x%3D%220%22%20y%3D%220%22%20width%3D%22100%25%22%20height%3D%22100%25%22%3E%3CfeTurbulence%20type%3D%22fractalNoise%22%20baseFrequency%3D%220.22%22%20numOctaves%3D%222%22%20seed%3D%2223%22%20stitchTiles%3D%22stitch%22%2F%3E%3CfeColorMatrix%20type%3D%22matrix%22%20values%3D%220%200%200%200%200%20%200%200%200%200%200%20%200%200%200%200%200%20%200%200%200%203%20-1%22%2F%3E%3C%2Ffilter%3E%3Crect%20width%3D%2296%22%20height%3D%2296%22%20filter%3D%22url(%23n)%22%2F%3E%3C%2Fsvg%3E');
+  --texture-size: 96px 96px;
+  --swatch-texture-opacity: 0.6;
+}
+
+.appearance-material[data-finish='diamond-dots'] {
+  --texture-mask: url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2214%22%20height%3D%2214%22%20viewBox%3D%220%200%2014%2014%22%3E%3Cpath%20d%3D%22M7%202%2012%207%207%2012%202%207Z%22%2F%3E%3C%2Fsvg%3E');
+  --texture-size: 14px 14px;
+}
+
+.appearance-material[data-finish='bayer-dither'] {
+  --texture-mask: conic-gradient(black 25%, transparent 0 50%, black 0 75%, transparent 0);
+  --texture-size: 10px 10px;
+}
+
+.appearance-material[data-finish='pixel-dither'] {
+  --texture-mask: url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2240%22%20height%3D%2240%22%20viewBox%3D%220%200%2040%2040%22%3E%3Crect%20x%3D%221%22%20y%3D%221%22%20width%3D%228%22%20height%3D%228%22%20opacity%3D%220.35%22%2F%3E%3Crect%20x%3D%2211%22%20y%3D%221%22%20width%3D%228%22%20height%3D%228%22%20opacity%3D%220.7%22%2F%3E%3Crect%20x%3D%2221%22%20y%3D%221%22%20width%3D%228%22%20height%3D%228%22%20opacity%3D%220.5%22%2F%3E%3Crect%20x%3D%2231%22%20y%3D%221%22%20width%3D%228%22%20height%3D%228%22%20opacity%3D%220.9%22%2F%3E%3Crect%20x%3D%221%22%20y%3D%2211%22%20width%3D%228%22%20height%3D%228%22%20opacity%3D%220.8%22%2F%3E%3Crect%20x%3D%2211%22%20y%3D%2211%22%20width%3D%228%22%20height%3D%228%22%20opacity%3D%220.3%22%2F%3E%3Crect%20x%3D%2221%22%20y%3D%2211%22%20width%3D%228%22%20height%3D%228%22%20opacity%3D%220.9%22%2F%3E%3Crect%20x%3D%2231%22%20y%3D%2211%22%20width%3D%228%22%20height%3D%228%22%20opacity%3D%220.4%22%2F%3E%3Crect%20x%3D%221%22%20y%3D%2221%22%20width%3D%228%22%20height%3D%228%22%20opacity%3D%220.5%22%2F%3E%3Crect%20x%3D%2211%22%20y%3D%2221%22%20width%3D%228%22%20height%3D%228%22%20opacity%3D%220.8%22%2F%3E%3Crect%20x%3D%2221%22%20y%3D%2221%22%20width%3D%228%22%20height%3D%228%22%20opacity%3D%220.45%22%2F%3E%3Crect%20x%3D%2231%22%20y%3D%2221%22%20width%3D%228%22%20height%3D%228%22%20opacity%3D%220.7%22%2F%3E%3Crect%20x%3D%221%22%20y%3D%2231%22%20width%3D%228%22%20height%3D%228%22%20opacity%3D%220.9%22%2F%3E%3Crect%20x%3D%2211%22%20y%3D%2231%22%20width%3D%228%22%20height%3D%228%22%20opacity%3D%220.5%22%2F%3E%3Crect%20x%3D%2221%22%20y%3D%2231%22%20width%3D%228%22%20height%3D%228%22%20opacity%3D%220.6%22%2F%3E%3Crect%20x%3D%2231%22%20y%3D%2231%22%20width%3D%228%22%20height%3D%228%22%20opacity%3D%220.3%22%2F%3E%3C%2Fsvg%3E');
+  --texture-size: 40px 40px;
+}
+
+.appearance-material[data-finish='crt-scanlines'] {
+  --texture-mask: url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2218%22%20height%3D%2218%22%20viewBox%3D%220%200%2018%2018%22%3E%3Crect%20x%3D%221%22%20y%3D%221%22%20width%3D%224%22%20height%3D%227%22%20rx%3D%221%22%2F%3E%3Crect%20x%3D%227%22%20y%3D%221%22%20width%3D%224%22%20height%3D%227%22%20rx%3D%221%22%20opacity%3D%22.7%22%2F%3E%3Crect%20x%3D%2213%22%20y%3D%221%22%20width%3D%224%22%20height%3D%227%22%20rx%3D%221%22%20opacity%3D%22.45%22%2F%3E%3Crect%20x%3D%221%22%20y%3D%2210%22%20width%3D%224%22%20height%3D%227%22%20rx%3D%221%22%20opacity%3D%22.55%22%2F%3E%3Crect%20x%3D%227%22%20y%3D%2210%22%20width%3D%224%22%20height%3D%227%22%20rx%3D%221%22%2F%3E%3Crect%20x%3D%2213%22%20y%3D%2210%22%20width%3D%224%22%20height%3D%227%22%20rx%3D%221%22%20opacity%3D%22.75%22%2F%3E%3C%2Fsvg%3E');
+  --texture-size: 18px 18px;
+}
+
+.appearance-material[data-finish='halftone'] {
+  --texture-mask: url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2220%22%20height%3D%2220%22%20viewBox%3D%220%200%2020%2020%22%3E%3Ccircle%20cx%3D%225%22%20cy%3D%225%22%20r%3D%223.8%22%2F%3E%3Ccircle%20cx%3D%2215%22%20cy%3D%2215%22%20r%3D%223.8%22%2F%3E%3C%2Fsvg%3E');
+  --texture-size: 20px 20px;
+}
+
+.appearance-art[data-finish='crt-scanlines']::before {
+  background: repeating-linear-gradient(90deg, #f58d96 0 6px, #8fcf9d 6px 12px, #8aaae4 12px 18px);
+}
+
+@media (prefers-contrast: more) {
+  .appearance-material:is(.dashboard-backdrop, .appearance-swatch) {
+    --appearance-blend: 90%;
+    --texture-opacity: 0.04;
+  }
+}
+
+@media (forced-colors: active) {
+  .appearance-material[data-palette] {
+    background: Canvas !important;
+  }
+  .appearance-material::before {
+    display: none;
+  }
+  .appearance-art,
+  .appearance-stops {
+    border: 1px solid CanvasText;
+  }
+}
