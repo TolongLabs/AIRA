@@ -311,7 +311,7 @@ jobs:
             --hermes-dir "$profile/hermes-agent" --hermes-home "$profile" \
             --migration-ref ae2a81ccc00e9b7c06301523e5bb09608397149c --migration-version hermes-v0.23.2 \
             --uv-bin "$RUNNER_TEMP/aira-uv/bin/uv" \
-            --update-image "$NEXT" --bad-image "$BAD" "${previous_args[@]}"
+            --update-image "$NEXT" --bad-image "$BAD" --keep-container "${previous_args[@]}"
 
       - name: Exercise additional exact stock attachments
         if: needs.image-scope.outputs.docs_only != 'true'

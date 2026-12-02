@@ -498,6 +498,8 @@ def main() -> int:
     parser.add_argument("--update-image", help="Loaded compatible second candidate.")
     parser.add_argument("--bad-image", help="Loaded candidate with a failing isolated deploy probe.")
     parser.add_argument("--previous-image", help="Loaded exact previous release for the migrated-store compatibility gate.")
+    parser.add_argument("--keep-container", action="store_true",
+                        help="Stop rather than remove the verified disposable container for a subsequent smoke.")
     args = parser.parse_args()
     image, home = args.image, Path(args.home).expanduser().absolute()
     repo_root = Path(__file__).resolve().parents[2]
@@ -841,8 +843,9 @@ def main() -> int:
                   and read_private(home / "data/standalone/owner.token", "Owner token") == owner_token,
                   "rollback_failed", "The previous image, owner token or ports changed on rollback.")
 
-        note("step 12/12 teardown task-owned project only")
-        code, _, err = run([*compose_base(home, project), "down"], STEP_TIMEOUT_S)
+        note("step 12/12 stop or tear down task-owned project only")
+        lifecycle = ["stop", "aira"] if args.keep_container else ["down"]
+        code, _, err = run([*compose_base(home, project), *lifecycle], STEP_TIMEOUT_S)
         check(code == 0, "teardown_failed", f"Compose down failed. {scrub(err[-500:])}",
               "Remove the task-owned project manually; never use -v or prune.")
         elapsed = time.monotonic() - start

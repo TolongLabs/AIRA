@@ -6,7 +6,7 @@ import json
 import time
 from pathlib import Path
 
-from smoke import (SECRETS, STEP_TIMEOUT_S, SETUP_TIMEOUT_S, check, compose_base, http_call,
+from smoke import (SECRETS, STEP_TIMEOUT_S, SETUP_TIMEOUT_S, check, compose_base, discover_launcher, http_call,
                    http_gateway, read_private, run, run_json, note)
 
 
@@ -24,8 +24,7 @@ def main():
     check(home.name == "aira-install" and profile.name == "aira-hermes-profile"
           and manifest.get("mode") == "standalone" and source.is_dir(),
           "photo_fixture", "Select the disposable smoke installation and its pinned profile.")
-    checkout = Path(__file__).resolve().parents[2]
-    launcher = str(checkout / "aira")
+    launcher = discover_launcher()
     owner = read_private(home / "data/standalone/owner.token", "Fixture owner token")
     token = read_private(home / "data/standalone/gateway.token", "Fixture gateway token")
     SECRETS.extend([owner, token])
@@ -33,7 +32,9 @@ def main():
     project = manifest["project"]
     try:
         code, setup = run_json(launcher, ["setup", "--home", str(home), "--no-open"], SETUP_TIMEOUT_S)
-        check(code == 0 and setup.get("state", {}).get("service") == "running", "photo_setup", "Fixture did not resume.")
+        check(code == 0 and setup.get("state", {}).get("service") == "running"
+              and setup.get("imageId") == manifest["imageId"], "photo_setup",
+              f"Fixture did not resume its verified image: {setup.get('error', {}).get('code', code)}.")
         attach = ["attach-hermes", "--home", str(home), "--profile", "default", "--hermes-dir", str(source), "--hermes-home", str(profile)]
         code, _ = run_json(launcher, [*attach, "--apply", "--yes"], STEP_TIMEOUT_S)
         check(code == 0, "photo_parent", "Could not reselect the original attachment.")
