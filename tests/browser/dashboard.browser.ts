@@ -96,8 +96,9 @@ for (const engine of [chromium, firefox, webkit]) {
         await page.setViewportSize({ width: 1440, height: 810 })
         const collapse = page.getByRole('button', { name: 'Collapse sidebar' })
         const collapseIcon = collapse.locator('svg')
+        await expect.poll(async () => (await page.locator('aside').boundingBox())?.width).toBe(248)
         await page.emulateMedia({ reducedMotion: 'no-preference' })
-        await collapse.hover()
+        await collapse.locator('.dashboard-mark').hover()
         expect((await collapseIcon.boundingBox())?.height).toBe(22)
         await expect
           .poll(() => collapseIcon.evaluate((icon) => icon.ownerDocument.defaultView?.getComputedStyle(icon).opacity))
