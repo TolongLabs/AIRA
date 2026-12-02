@@ -103,6 +103,15 @@
 :root[data-appearance-palette] .dashboard-select-option[data-highlighted] {
   background: var(--accent-soft);
   color: var(--ink);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+:root[data-appearance-palette] .dashboard-shell .mkd-up {
+  color: var(--up);
+}
+:root[data-appearance-palette] .dashboard-shell .mkd-down {
+  color: var(--down);
 }
 
 :root[data-appearance-palette] .dashboard-modal {

@@ -547,6 +547,23 @@ it('markets cold tabs render fixtures and an unavailable settings source offers 
     await expect(page.getByRole('link', { name: 'Watchlist' })).toHaveAttribute('aria-current', 'page')
     await expect(page.getByRole('listbox', { name: 'Followed instruments' })).toBeVisible()
     await expect(page.getByRole('option', { name: /SPX/ }).first()).toBeVisible()
+    const grid = page.locator('.mkd-chart .recharts-cartesian-grid line').first()
+    await expect(grid).toBeAttached()
+    const gridStroke = () => grid.evaluate((el) => el.ownerDocument.defaultView!.getComputedStyle(el).stroke)
+    const originalStroke = await gridStroke()
+    expect(originalStroke).not.toBe('none')
+    const other = await context.newPage()
+    await other.route('**/*', (route) =>
+      new URL(route.request().url()).origin === fixture.origin ? route.continue() : route.abort()
+    )
+    await other.goto(fixture.origin + '/app/preview/system/appearance')
+    await other.getByRole('radio', { name: /Shrine Gate/ }).check()
+    await other.getByRole('button', { name: 'Apply', exact: true }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-appearance-palette', 'shrine-gate')
+    await expect.poll(gridStroke).not.toBe(originalStroke)
+    expect(await gridStroke()).not.toBe('none')
+    await expect(page.locator('.mkd-up').first()).toHaveCSS('color', 'rgb(13, 70, 51)')
+    await other.close()
 
     await page.goto(fixture.origin + '/app/preview/markets/alerts')
     await expect(page.getByRole('link', { name: 'Alerts and Delivery' })).toHaveAttribute('aria-current', 'page')
@@ -741,6 +758,7 @@ it('mixes textured palettes, previews safely, and restores a saved device appear
     await palette('Kelp Forest').check()
     await page.getByRole('link', { name: 'Overview', exact: true }).click()
     await expect(backdrop).toHaveAttribute('data-palette', 'indigo-hour')
+    await expect(page.locator('html')).toHaveAttribute('data-appearance-palette', 'indigo-hour')
     await page.goto(url)
     await expect(palette('Indigo Hour')).toBeChecked()
     await page.evaluate(() => localStorage.setItem('tolongai-theme', 'dark'))
@@ -845,17 +863,20 @@ it('themes glass, solid surfaces and controls with the active palette without sh
     const solid = page.getByRole('switch', { name: 'Solid reading surfaces' })
     await solid.click()
     await expect(solid).toBeChecked()
+    await expect(page.locator('html')).toHaveAttribute('data-surfaces', 'solid')
     const indigoSolid = await surfaces()
     expect(indigoSolid[0]).not.toBe(indigoSolid[1])
     expect(await opacity(main)).toBe(255)
     expect(await opacity(panel)).toBe(255)
     expect(indigoSolid[0]).not.toBe(indigoGlass[0])
     await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(page.locator('html')).not.toHaveAttribute('data-appearance-palette')
     const airaSolid = await surfaces()
     expect(airaSolid[0]).not.toBe(indigoSolid[0])
     expect(airaSolid[0]).toBe('rgb(244, 248, 247)')
     await page.getByRole('radio', { name: /Red Horizon/ }).check()
     await page.getByRole('button', { name: 'Apply', exact: true }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-appearance-palette', 'red-horizon')
     const redSolid = await surfaces()
     expect(redSolid[0]).not.toBe(airaSolid[0])
     expect(redSolid[1]).not.toBe(indigoSolid[1])
@@ -870,6 +891,7 @@ it('themes glass, solid surfaces and controls with the active palette without sh
     await page.goto(url)
     await expect(page.getByRole('radio', { name: /Red Horizon/ })).toBeChecked()
     await page.getByRole('button', { name: 'Switch to dark mode' }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
     const darkRed = await surfaces()
     expect(darkRed[0]).not.toBe(redSolid[0])
     expect(darkRed[0]).not.toBe(darkRed[1])
@@ -878,7 +900,27 @@ it('themes glass, solid surfaces and controls with the active palette without sh
     await screenshot(page, 'appearance-surfaces-dark-solid')
     await page.getByRole('combobox', { name: 'Texture' }).click()
     expect(await color('.dashboard-select-menu')).toBe(darkRed[1])
+    await page.keyboard.press('ArrowDown')
+    await expect(page.locator('.dashboard-select-option[data-highlighted]')).toHaveCSS('outline-width', '2px')
     await page.keyboard.press('Escape')
+    await page.goto(fixture.origin + '/app/preview/system/health')
+    await page.getByRole('button', { name: 'Restart Service', exact: true }).click()
+    await expect(page.getByRole('dialog')).toBeVisible()
+    expect(await color('.dashboard-modal')).toBe(darkRed[1])
+    await page.keyboard.press('Escape')
+    await page.goto(url)
+    await expect(page.getByRole('radio', { name: /Red Horizon/ })).toBeChecked()
+    await page.getByRole('switch', { name: 'Solid reading surfaces' }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-surfaces', 'glass')
+    expect(await opacity(main)).toBeLessThan(255)
+    const cdp = await context.newCDPSession(page)
+    await cdp.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }]
+    })
+    await expect.poll(() => opacity(main)).toBe(255)
+    await expect.poll(() => opacity(panel)).toBe(255)
+    await cdp.send('Emulation.setEmulatedMedia', { features: [] })
+    await cdp.detach()
     await expect(page.getByRole('link', { name: /textured gradients/i })).toHaveCount(0)
     await page.emulateMedia({ forcedColors: 'active' })
     await expect(page.locator('.dashboard-backdrop')).toHaveCSS('background-image', 'none')
@@ -921,31 +963,49 @@ it('keeps the palette reading roles above 4.5:1 in both modes for every gradient
           const canvas = doc.createElement('canvas')
           canvas.width = canvas.height = 1
           const ctx = canvas.getContext('2d')!
-          const luminance = (token: string) => {
+          const color = (token: string) => {
             probe.style.color = 'var(--' + token + ')'
-            ctx.fillStyle = doc.defaultView!.getComputedStyle(probe).color
-            ctx.fillRect(0, 0, 1, 1)
+            return doc.defaultView!.getComputedStyle(probe).color
+          }
+          const luminance = (...fills: string[]) => {
+            ctx.clearRect(0, 0, 1, 1)
+            for (const fill of fills) {
+              ctx.fillStyle = fill
+              ctx.fillRect(0, 0, 1, 1)
+            }
             const channels = [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3).map((channel) => {
               const x = channel / 255
               return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4
             })
             return channels[0]! * 0.2126 + channels[1]! * 0.7152 + channels[2]! * 0.0722
           }
-          const contrast = (foreground: string, background: string) => {
-            const a = luminance(foreground)
-            const b = luminance(background)
-            return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
-          }
-          const results = ['palette-shell', 'card', 'sunk', 'active'].flatMap((background) =>
-            ['ink', 'muted', 'faint', 'accent', 'up', 'down', 'amber'].map((foreground) => ({
-              role: foreground + '/' + background,
-              ratio: contrast(foreground, background)
+          const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+          const foregrounds = ['ink', 'muted', 'faint', 'accent', 'up', 'down', 'amber']
+          const compare = (role: string, ...fills: string[]) =>
+            foregrounds.map((foreground) => ({
+              role: foreground + '/' + role,
+              ratio: contrast(luminance(color(foreground)), luminance(...fills))
             }))
+          const results = ['palette-shell', 'card', 'sunk', 'active'].flatMap((background) =>
+            compare(background, color(background))
           )
-          results.push({ role: 'on-accent/accent', ratio: contrast('on-accent', 'accent') })
+          results.push({
+            role: 'on-accent/accent',
+            ratio: contrast(luminance(color('on-accent')), luminance(color('accent')))
+          })
+          // The plain finish has exactly five opaque tonal stops. Composite the
+          // actual glass and pane fills over every stop, not just opaque tokens.
+          const backdrop = el.querySelector('.dashboard-backdrop')!
+          const gradient = doc.defaultView!.getComputedStyle(backdrop).backgroundImage
+          const stops = gradient.match(/(?:color|rgba?)\([^)]*\)/g) ?? []
+          for (const [index, stop] of stops.entries()) {
+            results.push(...compare('glass-' + index, stop, color('glass')))
+            results.push(...compare('tile-' + index, stop, color('glass'), color('tile')))
+          }
           probe.remove()
           return results
         })
+        expect(ratios.filter(({ role }) => role.startsWith('ink/glass-'))).toHaveLength(5)
         for (const { role, ratio } of ratios)
           expect(ratio, mode + ' ' + palette + ' ' + role).toBeGreaterThanOrEqual(4.5)
       }
@@ -980,6 +1040,7 @@ it('syncs applied palettes across tabs without overwriting an unsaved preview', 
     await expect(page.locator('html')).toHaveAttribute('data-appearance-palette', 'yuzu-grove')
     await page.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(page.getByRole('radio', { name: /Moon Haze/ })).toBeChecked()
+    await expect(page.locator('html')).toHaveAttribute('data-appearance-palette', 'moon-haze')
     await expect(page.getByRole('combobox', { name: 'Texture' })).toHaveText('Film Grain')
     const yuzu = page.getByRole('radio', { name: /Yuzu Grove/ })
     await yuzu.check()
