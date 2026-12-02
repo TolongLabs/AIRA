@@ -152,6 +152,9 @@ elapsed tool time, call-ID sequence and outstanding command obligations. Initial
 limits before declarations or MCP listing. Dispatch rejects cached or stale calls and API batches
 retain the originating phase. If a mixed turn has one remaining call and facts need lookup,
 reserve the call for the facts. Skip preparation when the remaining time cannot support both phases.
+The model-attempt allowance counts API requests including provider retries and subscription child
+starts. Reserve the factual loop's baseline requests before preparation, including the final answer.
+The preparation's retries cannot consume that reserve.
 
 End the preparation phase before external intake. API rebuilds the factual prompt and next
 request, not replaying a completed call. Subscription closes the photo-only MCP session and awaits

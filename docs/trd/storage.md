@@ -105,6 +105,9 @@ acknowledgements are idempotent; a late confirmation does not alter immutable re
 Private verbatim columns are excluded from archive and scrubbed with content retention or forget.
 Keep only dedup tombstones within inbound retention; temporary turn links cascade or null safely.
 Restore requires a new route generation plus an authoritative event cutoff before redispatch.
+Standalone stores its activation proof in the private live data root `web-photo-activation.json`,
+outside the portable backup inventory. A restored photo receipt alone is dormant; an explicit
+verified reconnect rotates the photo route and records a fresh cutoff rounded up to the next second.
 
 The file store loads the canonical row before writing. Equal bytes can reuse a compatible kind,
 canonical MIME/extension, path and size, including the repair of a missing file. Incompatible

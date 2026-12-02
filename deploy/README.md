@@ -51,3 +51,9 @@ main-branch deploy share a host lock. Both verify the site and a synthetic gatew
 an update. The turn uses a temporary database and a deterministic model inside the deployed image.
 
 See [Deployment](../docs/trd/deployment.md) for installation, health checks, snapshots and rollback.
+
+## Requested web photos
+
+Native photos need a separately verified core/gateway pair. Existing transport stays unchanged
+when that pair is absent. See [Separate Web Photo Activation](../docs/trd/deployment.md#separate-web-photo-activation)
+for public attachment, owner legacy activation, revocation and restore fencing.
