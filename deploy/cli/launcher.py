@@ -84,6 +84,10 @@ def install_runtime(repo_root):
         (Path(repo_root) / "deploy" / "gateway" / "standalone_patch.py", "standalone_patch.py"),
     ):
         files[name] = source_path.read_text(encoding="utf-8")
+    # The native photo overlay uses the exact gateway package for its inverse patches.
+    for name in ("patches", "standalone_patch", "standalone_scheduler_patch", "standalone_photo_patch",
+                 "legacy_photo", "standalone_photo_adapter"):
+        files["gateway/" + name + ".py"] = (source.parent / "gateway" / (name + ".py")).read_text(encoding="utf-8")
     digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
     target = runtime_dir(CLI_VERSION + "-" + digest[:16])
     ensure_private_dir(runtime_root())
@@ -95,6 +99,7 @@ def install_runtime(repo_root):
             staging = Path(tempfile.mkdtemp(prefix=".runtime-", dir=runtime_root()))
             try:
                 ensure_private_dir(staging / "cli")
+                ensure_private_dir(staging / "gateway")
                 for name, contents in files.items():
                     atomic_write_text(staging / name, contents, mode=0o700 if name == "aira" else 0o600)
                 fsync_dir(staging)
@@ -104,7 +109,7 @@ def install_runtime(repo_root):
                 if staging.exists():
                     shutil.rmtree(staging)
         # An existing digest is reusable only if every owned byte matches.
-        for directory in (target, target / "cli"):
+        for directory in (target, target / "cli", target / "gateway"):
             check_owned(directory, "runtime directory")
             if not directory.is_dir() or directory.stat().st_mode & 0o777 != 0o700:
                 raise conflict_error("install_ambiguous", "The immutable CLI runtime has unsafe permissions.")

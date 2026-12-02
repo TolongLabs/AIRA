@@ -106,6 +106,42 @@ def _remove_journal(home: Path) -> None:
         pass
 
 
+def _require_delivery_revoked(home: Path, stage: str) -> None:
+    """Do not switch an image while a separate delivery receipt is unresolved.
+
+    Missing receipts are normal for ordinary v2 installs. Only the exact
+    persisted disconnect tombstone proves explicit revocation otherwise.
+    Never reconcile or replace delivery state as part of an image switch.
+    """
+    err = conflict_error(
+        "capability_revocation_required",
+        "The separate delivery capability is active or its receipt cannot be verified.",
+        stage=stage,
+        recovery="Have the installation owner explicitly revoke the separate capability before retrying. "
+                 "Preserve its receipt, the parent route, and any unfinished update journal.")
+
+    def unique_object(pairs):
+        value = dict(pairs)
+        if len(value) != len(pairs):
+            raise ValueError("Duplicate receipt fields")
+        return value
+
+    try:
+        raw = install.read_owned_text(home / "data/standalone/hermes-photo.json", 4096)
+    except FileNotFoundError:
+        return
+    except (CommandError, OSError, ValueError) as exc:
+        raise err from exc
+    try:
+        receipt = json.loads(raw, object_pairs_hook=unique_object)
+    except (ValueError, RecursionError) as exc:
+        raise err from exc
+    if (receipt == {"schemaVersion": 3, "state": "disconnected"}
+            and type(receipt["schemaVersion"]) is int):
+        return
+    raise err
+
+
 def _docker_image_id(ref: str) -> str | None:
     """Exact image digest for a ref, or None when the ref is absent."""
     code, out, _ = compose.run(["docker", "image", "inspect", "--format", "{{.Id}}", ref], timeout_s=10)
@@ -217,6 +253,7 @@ def _probe_candidate(home: Path, project: str) -> bool:
 
 def _recover_previous(home: Path, manifest, journal: dict) -> None:
     """Rewrite .env to the previous pin, start it, and verify ID, ports, health."""
+    _require_delivery_revoked(home, "recovery")
     repo, tag = compose.split_image_ref(journal["previousTag"])
     _rewrite_env_image(home, repo, tag)
     try:
@@ -285,13 +322,16 @@ def _recover_and_report(op: str, err: CommandError, home: Path, manifest, journa
     try:
         _recover_previous(home, manifest, journal)
         _remove_journal(home)
-    except (CommandError, OSError, ValueError, compose.RunError, KeyboardInterrupt):
+    except (CommandError, OSError, ValueError, compose.RunError, KeyboardInterrupt) as exc:
+        recovery = "Recover manually from the retained backup reference; data was not restored automatically."
+        if isinstance(exc, CommandError) and exc.code == "capability_revocation_required":
+            recovery = exc.recovery + " Retain update.json and the backup; no data was restored automatically."
         ferr = rollback_error(
             "rollback_failed",
             "Update failed and recovery failed; journal update.json retained. "
             f"Check backup {backup_id} under data/deploy-recovery/.",
             stage="recovery",
-            recovery="Recover manually from the retained backup reference; data was not restored automatically.")
+            recovery=recovery)
         report = _observe_best_effort(home, manifest)
         result = error_envelope("update", op, ferr, report["state"], checks,
                                 warnings + report["warnings"], report["dashboard"])
@@ -379,6 +419,7 @@ def update_command(args, home, manifest, op) -> dict:
             install.check_owned(home, "installation")
 
             pending = _read_journal(home)
+            _require_delivery_revoked(home, "recover" if pending is not None else "plan")
             if pending is not None:
                 stage = "recover"
                 progress("Recovering the unfinished update.")
@@ -485,6 +526,7 @@ def update_command(args, home, manifest, op) -> dict:
                                         "Retry when no turn is active.", retryable=True)
 
             stage = "prepare"
+            _require_delivery_revoked(home, stage)
             planned_journal = {"schemaVersion": 1, "operationId": op, "project": project,
                        "sitePort": bindings[9890][1], "corePort": bindings[9881][1],
                        "priorRef": prior_ref, "priorRelease": manifest.release,
@@ -508,6 +550,7 @@ def update_command(args, home, manifest, op) -> dict:
                                         retryable=True) from exc
 
             stage = "switch"
+            _require_delivery_revoked(home, stage)
             repo, tag = compose.split_image_ref(next_pin)
             _rewrite_env_image(home, repo, tag)
 

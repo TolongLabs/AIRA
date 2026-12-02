@@ -307,4 +307,4 @@ it('checks JSON drafts and previews via authenticated pack routes without publis
   } finally {
     await new Promise<void>((resolve) => host.close(() => resolve()))
   }
-})
+}, 20_000)

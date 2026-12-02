@@ -17,6 +17,14 @@ from urllib.parse import urlsplit
 from . import compose, configure, hermes_versions, install, operations
 from .result import CommandError, args_error, conflict_error, error_envelope, ok_envelope, operational_error, rollback_error
 
+def photo_patch_module():
+    # Checkout and installed launchers use deploy/ (or the runtime) as their root.
+    if __package__ == "cli":
+        from gateway import standalone_photo_patch
+    else:
+        from ..gateway import standalone_photo_patch
+    return standalone_photo_patch
+
 COMMAND = "attach-hermes"
 PROFILE_PROBE = r"""
 import json, sys
@@ -176,8 +184,25 @@ def _plan(args):
     source = _owned_dir(args.hermes_dir or root / "hermes-agent")
     profile_dir = _owned_dir(root if args.profile == "default" else root / "profiles" / args.profile)
     head = _process(["git", "rev-parse", "HEAD"], source, root)
-    dirty = _process(["git", "diff", "--quiet", "HEAD", "--", ".", ":!" + patch.TARGET,
-                      ":!" + scheduler_patch.TARGET], source, root)
+    # A separately installed photo overlay is recognized only by exact inverse patches and helper
+    # bytes. Existing typed attachments remain readable and identical reattach stays idempotent.
+    photo_patch = photo_patch_module()
+    photo_overlay = False
+    try:
+        photo_patch.restore_consumer(_read(source / patch.TARGET)[0])
+        photo_patch.restore_adapter(_read(source / scheduler_patch.TARGET)[0])
+        photo_patch.restore_bridge(_read(source / photo_patch.BRIDGE)[0])
+        photo_base = Path(args.repo_root) / "deploy/gateway" if args.repo_root else Path(__file__).resolve().parents[1] / "gateway"
+        for installed, template in (("aira_legacy_photo.py", "legacy_photo.py"), ("aira_photo_transport.py", "standalone_photo_adapter.py")):
+            if _read(source / "gateway" / installed)[0] != _read(photo_base / template)[0]:
+                raise ValueError("photo helper mismatch")
+        photo_overlay = True
+    except (OSError, ValueError):
+        pass
+    dirty_excludes = [":!" + patch.TARGET, ":!" + scheduler_patch.TARGET]
+    if photo_overlay:
+        dirty_excludes.append(":!" + photo_patch.BRIDGE)
+    dirty = _process(["git", "diff", "--quiet", "HEAD", "--", ".", *dirty_excludes], source, root)
     version = hermes_versions.version_for_head(head.stdout.strip()) if head and not head.returncode else None
     if version is None or not dirty or dirty.returncode:
         _refuse("hermes_unsupported", "The public Hermes tree is not the exact supported revision.",
@@ -197,7 +222,9 @@ def _plan(args):
     original = {"source": _read(target), "lifecycle": _read(lifecycle), "helper": _read(helper, optional=True),
                 "marker": _read(marker, private=True, optional=True), "receipt": _read(receipt, private=True, optional=True),
                 "host": _read(host_receipt, private=True, optional=True)}
-    kind = patch.classify_source(original["source"][0])
+    base_source = photo_patch.restore_consumer(original["source"][0]) if photo_overlay else original["source"][0]
+    base_lifecycle = photo_patch.restore_adapter(original["lifecycle"][0]) if photo_overlay else original["lifecycle"][0]
+    kind = patch.classify_source(base_source)
     previous = (hermes_versions.known_helper(mods["helper"], mods["typed"], mods["document"], mods["media"],
                                             original["helper"][0], scheduler=mods["scheduler"])
                 if original["helper"] else None)
@@ -205,7 +232,7 @@ def _plan(args):
     previous_capabilities = list(previous_capabilities)
     if kind == "unsupported" or (original["helper"] and previous_version is None):
         _refuse("hermes_unsupported", "The adapter source or existing helper is unfamiliar.")
-    if scheduler_patch.classify_source(original["lifecycle"][0]) != (
+    if scheduler_patch.classify_source(base_lifecycle) != (
             "patched" if "scheduler" in previous_capabilities else "original"):
         _refuse("hermes_unsupported", "The lifecycle source does not match the reviewed helper generation.")
     capabilities = (requested_capabilities.split(",") if requested_capabilities is not None
@@ -255,6 +282,9 @@ def _plan(args):
     changing_version = any(old is not None and old != version for old in prior_versions)
     changing_capabilities = previous_protocol == 2 and protocol == 2 and capabilities != previous_capabilities
     changing = changing_version or changing_protocol or changing_capabilities
+    if photo_overlay and changing:
+        _refuse("hermes_contract_failed", "The photo overlay retains replay suppression for its typed parent.",
+                "Revoke web photos first; keep the verified overlay through the deduplication horizon.")
     if changing and source != root / "hermes-agent":
         _refuse("hermes_contract_failed", "Version, protocol or capability migration requires the selected root's exclusive source checkout.")
     if kind == "original" or changing:
@@ -322,12 +352,15 @@ def _plan(args):
         _refuse("hermes_unsupported", "The pinned Hermes virtual environment is unavailable.")
     python, binary = environments[0]
     if protocol == 2 or typed_history:
-        patched = patch.select_protocol(original["source"][0], protocol)
+        patched = patch.select_protocol(base_source, protocol)
     else:
         patched = patch.patch_source(original["source"][0]) if kind == "original" else original["source"][0]
     compile(patched, str(target), "exec")
-    lifecycle_patched = scheduler_patch.select_scheduler(original["lifecycle"][0],
+    lifecycle_patched = scheduler_patch.select_scheduler(base_lifecycle,
                                                          protocol == 2 and "scheduler" in capabilities)
+    if photo_overlay:
+        patched = photo_patch.patch_consumer(patched)
+        lifecycle_patched = photo_patch.patch_adapter(lifecycle_patched)
     compile(lifecycle_patched, str(lifecycle), "exec")
     same_route = typed_history and not changing
     if protocol == 2:
@@ -347,7 +380,7 @@ def _plan(args):
                     "marker": original["marker"] if original["marker"] and preserve_marker else ((json.dumps(expected, sort_keys=True) + "\n").encode(), 0o600),
                     "host": (original["host"] if original["host"] and preserve else
                              ((json.dumps(host_record, sort_keys=True) + "\n").encode(), 0o600))},
-        "kind": kind, "adapter": adapter,
+        "kind": kind, "adapter": adapter, "photoOverlay": photo_overlay,
         "typedAdapter": typed_adapter,
         "protocol": protocol, "typedTransaction": protocol == 2 or typed_history,
         "capabilities": capabilities if protocol == 2 else [],

@@ -96,6 +96,9 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(launcher.install_runtime(str(REPO))[0], target)
         self.assertEqual(main_file.stat().st_mtime_ns, before)
         self.assertEqual(shim.read_bytes(), initial)
+        installed_help = subprocess.run([str(shim), "attach-web-photos", "--help"], capture_output=True, text=True, timeout=10)
+        self.assertEqual(installed_help.returncode, 0, installed_help.stderr)
+        self.assertIn("--dry-run", installed_help.stdout)
         main_file.write_text("foreign fixture")
         with self.assertRaises(CommandError):
             launcher.install_runtime(str(REPO))
