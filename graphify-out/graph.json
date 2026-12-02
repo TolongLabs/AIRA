@@ -5227,7 +5227,7 @@
       "file_type": "code",
       "norm_label": "photodepiction",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L151"
+      "source_location": "L158"
     },
     {
       "id": "src_tools_photo_candidates_photomime",
@@ -5240,7 +5240,7 @@
       "file_type": "code",
       "norm_label": "photomime",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L149"
+      "source_location": "L156"
     },
     {
       "id": "src_tools_photo_candidates_validatedphoto",
@@ -5253,7 +5253,7 @@
       "file_type": "code",
       "norm_label": "validatedphoto",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L152"
+      "source_location": "L159"
     },
     {
       "id": "src_tools_ports_imagecandidate",
@@ -22317,7 +22317,7 @@
       "file_type": "code",
       "norm_label": "signal()",
       "source_file": "tests/unit/photo-candidates.test.ts",
-      "source_location": "L108"
+      "source_location": "L126"
     },
     {
       "id": "scripts_updater_update_updaterops_activeturns",
@@ -32793,7 +32793,7 @@
       "file_type": "code",
       "norm_label": "downloadcandidate()",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L308"
+      "source_location": "L315"
     },
     {
       "id": "src_tools_photo_candidates_mentions",
@@ -32829,7 +32829,7 @@
       "file_type": "code",
       "norm_label": "normalizemime()",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L160"
+      "source_location": "L167"
     },
     {
       "id": "src_tools_photo_candidates_plausibledimensions",
@@ -32841,7 +32841,7 @@
       "file_type": "code",
       "norm_label": "plausibledimensions()",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L206"
+      "source_location": "L213"
     },
     {
       "id": "src_tools_photo_candidates_publicurl",
@@ -32877,7 +32877,7 @@
       "file_type": "code",
       "norm_label": "selectphotocandidate()",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L328"
+      "source_location": "L335"
     },
     {
       "id": "src_tools_photo_candidates_signaturematches",
@@ -32889,7 +32889,7 @@
       "file_type": "code",
       "norm_label": "signaturematches()",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L174"
+      "source_location": "L181"
     },
     {
       "id": "src_tools_photo_candidates_topicpage",
@@ -32913,7 +32913,7 @@
       "file_type": "code",
       "norm_label": "validatephotoimage()",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L235"
+      "source_location": "L242"
     },
     {
       "id": "src_tools_photo_candidates_validatephotosignature",
@@ -32925,7 +32925,7 @@
       "file_type": "code",
       "norm_label": "validatephotosignature()",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L220"
+      "source_location": "L227"
     },
     {
       "id": "src_tools_photo_candidates_words",
@@ -32961,7 +32961,7 @@
       "file_type": "code",
       "norm_label": "download()",
       "source_file": "tests/unit/photo-candidates.test.ts",
-      "source_location": "L209"
+      "source_location": "L227"
     },
     {
       "id": "tests_unit_photo_candidates_test_image",
@@ -32973,7 +32973,7 @@
       "file_type": "code",
       "norm_label": "image()",
       "source_file": "tests/unit/photo-candidates.test.ts",
-      "source_location": "L82"
+      "source_location": "L100"
     },
     {
       "id": "tests_unit_photo_candidates_test_start",
@@ -32985,7 +32985,7 @@
       "file_type": "code",
       "norm_label": "start()",
       "source_file": "tests/unit/photo-candidates.test.ts",
-      "source_location": "L259"
+      "source_location": "L277"
     },
     {
       "id": "site_src_pages_graph_graphcanvas",
@@ -75942,7 +75942,7 @@
       "file_type": "code",
       "norm_label": "formats",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L142"
+      "source_location": "L149"
     },
     {
       "id": "src_tools_photo_candidates_max_photo_bytes",
@@ -75953,7 +75953,7 @@
       "file_type": "code",
       "norm_label": "max_photo_bytes",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L134"
+      "source_location": "L141"
     },
     {
       "id": "src_tools_photo_candidates_run",
@@ -75964,7 +75964,7 @@
       "file_type": "code",
       "norm_label": "run",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L140"
+      "source_location": "L147"
     },
     {
       "id": "tests_unit_photo_candidates_test",
@@ -75986,7 +75986,7 @@
       "file_type": "code",
       "norm_label": "portable",
       "source_file": "tests/unit/photo-candidates.test.ts",
-      "source_location": "L107"
+      "source_location": "L125"
     },
     {
       "id": "release_please_config",
@@ -162838,7 +162838,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L166",
+      "source_location": "L173",
       "weight": 1.0
     },
     {
@@ -162862,7 +162862,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L108",
+      "source_location": "L115",
       "weight": 1.0
     },
     {
@@ -162874,7 +162874,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L113",
+      "source_location": "L120",
       "weight": 1.0
     },
     {
@@ -162886,7 +162886,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L114",
+      "source_location": "L121",
       "weight": 1.0
     },
     {
@@ -162898,7 +162898,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L74",
+      "source_location": "L76",
       "weight": 1.0
     },
     {
@@ -162910,7 +162910,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L79",
+      "source_location": "L86",
       "weight": 1.0
     },
     {
@@ -162922,7 +162922,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L88",
+      "source_location": "L95",
       "weight": 1.0
     },
     {
@@ -162934,7 +162934,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L89",
+      "source_location": "L96",
       "weight": 1.0
     },
     {
@@ -162946,7 +162946,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L338",
+      "source_location": "L345",
       "weight": 1.0
     },
     {
@@ -162958,7 +162958,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L341",
+      "source_location": "L348",
       "weight": 1.0
     },
     {
@@ -162970,7 +162970,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L342",
+      "source_location": "L349",
       "weight": 1.0
     },
     {
@@ -162982,7 +162982,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L198",
+      "source_location": "L205",
       "weight": 1.0
     },
     {
@@ -163030,7 +163030,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L242",
+      "source_location": "L249",
       "weight": 1.0
     },
     {
@@ -163042,7 +163042,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L251",
+      "source_location": "L258",
       "weight": 1.0
     },
     {
@@ -163054,7 +163054,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L295",
+      "source_location": "L302",
       "weight": 1.0
     },
     {
@@ -163066,7 +163066,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L225",
+      "source_location": "L232",
       "weight": 1.0
     },
     {
@@ -163078,7 +163078,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L225",
+      "source_location": "L232",
       "weight": 1.0
     },
     {
@@ -187479,6 +187479,18 @@
     },
     {
       "source": "tests_unit_photo_candidates_test",
+      "target": "tests_unit_photo_candidates_test_image",
+      "relation": "contains",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "call",
+      "source_file": "tests/unit/photo-candidates.test.ts",
+      "source_location": "L100",
+      "weight": 1.0
+    },
+    {
+      "source": "tests_unit_photo_candidates_test",
       "target": "tests_unit_photo_candidates_test_signal",
       "relation": "contains",
       "_origin": "ast",
@@ -187486,7 +187498,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "tests/unit/photo-candidates.test.ts",
-      "source_location": "L108",
+      "source_location": "L126",
       "weight": 1.0
     },
     {
@@ -187499,18 +187511,6 @@
       "context": "call",
       "source_file": "tests/unit/photo-candidates.test.ts",
       "source_location": "L14",
-      "weight": 1.0
-    },
-    {
-      "source": "tests_unit_photo_candidates_test",
-      "target": "tests_unit_photo_candidates_test_image",
-      "relation": "contains",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "context": "call",
-      "source_file": "tests/unit/photo-candidates.test.ts",
-      "source_location": "L82",
       "weight": 1.0
     },
     {
@@ -352325,7 +352325,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L134",
+      "source_location": "L141",
       "weight": 1.0
     },
     {
@@ -352336,7 +352336,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L140",
+      "source_location": "L147",
       "weight": 1.0
     },
     {
@@ -352347,7 +352347,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L142",
+      "source_location": "L149",
       "weight": 1.0
     },
     {
@@ -352358,7 +352358,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L151",
+      "source_location": "L158",
       "weight": 1.0
     },
     {
@@ -352369,7 +352369,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L152",
+      "source_location": "L159",
       "weight": 1.0
     },
     {
@@ -352380,7 +352380,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L160",
+      "source_location": "L167",
       "weight": 1.0
     },
     {
@@ -352391,7 +352391,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L165",
+      "source_location": "L172",
       "weight": 1.0
     },
     {
@@ -352402,18 +352402,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L174",
-      "weight": 1.0
-    },
-    {
-      "source": "src_tools_photo_candidates",
-      "target": "src_tools_photo_candidates_plausibledimensions",
-      "relation": "contains",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L206",
+      "source_location": "L181",
       "weight": 1.0
     },
     {
@@ -352429,13 +352418,24 @@
     },
     {
       "source": "src_tools_photo_candidates",
+      "target": "src_tools_photo_candidates_plausibledimensions",
+      "relation": "contains",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "src/tools/photo-candidates.ts",
+      "source_location": "L213",
+      "weight": 1.0
+    },
+    {
+      "source": "src_tools_photo_candidates",
       "target": "src_tools_photo_candidates_validatephotosignature",
       "relation": "contains",
       "_origin": "ast",
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L220",
+      "source_location": "L227",
       "weight": 1.0
     },
     {
@@ -352446,18 +352446,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L235",
-      "weight": 1.0
-    },
-    {
-      "source": "src_tools_photo_candidates",
-      "target": "src_tools_photo_candidates_downloadcandidate",
-      "relation": "contains",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L308",
+      "source_location": "L242",
       "weight": 1.0
     },
     {
@@ -352473,13 +352462,24 @@
     },
     {
       "source": "src_tools_photo_candidates",
+      "target": "src_tools_photo_candidates_downloadcandidate",
+      "relation": "contains",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "src/tools/photo-candidates.ts",
+      "source_location": "L315",
+      "weight": 1.0
+    },
+    {
+      "source": "src_tools_photo_candidates",
       "target": "src_tools_photo_candidates_selectphotocandidate",
       "relation": "contains",
       "_origin": "ast",
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "src/tools/photo-candidates.ts",
-      "source_location": "L328",
+      "source_location": "L335",
       "weight": 1.0
     },
     {
@@ -361433,7 +361433,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "tests/unit/photo-candidates.test.ts",
-      "source_location": "L107",
+      "source_location": "L125",
       "weight": 1.0
     },
     {
@@ -361444,7 +361444,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "tests/unit/photo-candidates.test.ts",
-      "source_location": "L230",
+      "source_location": "L248",
       "weight": 1.0
     },
     {
@@ -361455,7 +361455,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "tests/unit/photo-candidates.test.ts",
-      "source_location": "L259",
+      "source_location": "L277",
       "weight": 1.0
     },
     {
@@ -380458,7 +380458,7 @@
       "confidence_score": 0.85,
       "context": "argument",
       "source_file": "tests/unit/photo-candidates.test.ts",
-      "source_location": "L39",
+      "source_location": "L57",
       "weight": 1.0
     },
     {
@@ -385649,5 +385649,5 @@
     }
   ],
   "hyperedges": [],
-  "built_at_commit": "85b3285d064c48c23d8821152504f22809b5a7e1"
+  "built_at_commit": "193bb8169e6563a574c1f5ee16aef400d52ea4b4"
 }
