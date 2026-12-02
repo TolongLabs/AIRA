@@ -168,6 +168,30 @@ Direct inbound
 attachments must be selected-profile owned cache files with a reviewed normalized event type, size, content
 and lifetime. A retained remote URL, quoted workspace file, other profile or special file is not direct media.
 
+### Native web photo delivery
+
+A separately negotiated native photo revision supports an authenticated structured post-admission
+inbound event, resume, claim and acknowledgement, with its own route generation and outbound
+image capability. The legacy owner hook and standalone revision use separate route authority and
+the same [private ledger](storage.md#requested-photo-delivery). Existing completion/SSE and earlier
+standalone schemas do not acquire photo authority.
+
+Bind event provenance, admitted sender, internal chat, native MID and active route at first receipt.
+A gateway can continue its prior conversation path only on an explicit pass. Owned events,
+ambiguous response loss and malformed/time-out replies never fall through. Resume the same bound
+event. Completion ingress for an already owned event returns no reply. Check route, chat, sender
+and readiness on every operation. Historical untyped media must not replay on uncertain evidence.
+
+An owned result returns either prepared image IDs or final text/report IDs, never arbitrary
+paths or media directives. Claim releases bounded canonical bytes only once and only for the
+original event. The adapter verifies bytes, size, MIME, signature and digest, uses the original
+chat's native image method, and confirms only with a returned native message ID. Definite
+pre-native refusal is failed; ambiguous invocation or lost evidence is unknown. Acknowledgement
+retries never repeat the native call. Final text is sent as trusted ordered bubbles once, with
+an independently recorded outcome. A partial native bubble send is unknown, not retried.
+Use only fixture-proven adapter revisions and outbound MIME types. Activation follows paired
+installation, pinned source verification and the acceptance gates in [Harness](harness.md#web-photo-acceptance).
+
 ## Gateway Contract
 
 The gateway calls `POST /v1/chat/completions` on the core. The shapes below were measured on the pinned, patched

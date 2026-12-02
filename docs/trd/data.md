@@ -128,6 +128,13 @@ The dashboard uses the [state ownership matrix](dashboard-state.md) for scope, a
 
 Each optional chat feature is one `features.*` key. A tool or behaviour names the key that enables it.
 
+### Send web photos
+
+The existing Boolean `features.photos` (default true) controls both conversational and explicit
+web photo preparation. It is independent of search, inbound identification, post media, social
+and autofetch. Existing global, type and chat inheritance, revision checking and nullable clear
+semantics remain. Native outbound route availability is separate from the saved switch.
+
 ### Feedback Data
 
 Migration `0013_feedback.sql` adds two add-only `STRICT` tables:

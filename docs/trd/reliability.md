@@ -65,6 +65,22 @@ inserted once. A repeat resolves like this:
 | Running      | Waits for that turn, then reads what it stored. Retried up to 3 times. |
 | Otherwise    | Runs again as a retry.                                                 |
 
+### Owned photo turns
+
+An owned photo MID is isolated before batching, persists its isolation with receipt, and cannot be
+claimed by an ordinary pending turn, including after restart. Only the same chat, sender, event
+and eligible attempt can retry. A newer same-member cancellation may retire an unclaimed request;
+it cannot recall a claim. Other waiters are context only, not members of the photo turn.
+
+A prepared checkpoint is returned before turn close so the adapter can claim and acknowledge.
+The dispatch interval is bounded by the remaining turn deadline with time reserved for final
+close and text; 12 seconds is the initial hypothesis, to be measured with synthetic upload delays
+before choosing the default. At expiry, an unclaimed item is retired and a claimed item without
+evidence is uncertain. Finish even when the adapter never resumes, and recover sealed checkpoints
+before general interruption. Uncertain attempts are not sent again. Stop new grants, settle or
+retire pending checkpoints, retain consumed tombstones and revoke the route before rollback.
+Keep ingress suppression through the replay horizon.
+
 ## Deadlines
 
 | Limit                    | Default                                           | Applies To                                                               |

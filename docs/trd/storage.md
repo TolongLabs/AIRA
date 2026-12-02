@@ -80,6 +80,36 @@ Scheduler items are text-only, use the same expiry/terminal state and retained a
 cannot be obtained by the ordinary delivery endpoints. A claim with revoked authority permanently
 expires the unclaimed item, never reopens a claimed item. No extra message text or provider ID is stored.
 
+### Requested photo delivery
+
+The shared physical `standalone_delivery` ledger gains a nullable `web_photo_receipt_id` marker.
+A photo uses the historical file storage class with a non-null hash and no report or reminder
+binding, logical kind image, and position 2. Text stays at position 0 and report at 1.
+A partial unique index admits one requested image per chat and inbound MID. Old generations
+must never enumerate these rows; their missing report receipt makes the file unclaimable.
+No table replacement, source enum rewrite, or separate send ledger is needed.
+
+Private request, disposition, clarification and checkpoint records bind the request MID, sender,
+route, expiry, forget fence, exact validated subject and preparation call/receipt. Persist ownership,
+isolation and inbound/window rows atomically. Preparation's receipt binding is committed atomically
+with the successful tool result. Reuse only that exact binding on recovery, never a receipt selected
+by digest alone. The checkpoint seals the three validated renderings and needed close metadata,
+before issuing the image item in the same transaction. Claim verifies current permission,
+canonical file ownership, size, digest, signature, MIME and checkpoint, and consumes the item
+before releasing bytes. The final close selects one rendering based on durable native evidence,
+answers the original MID, issues the final text/report items, and retires the checkpoint atomically.
+
+A restart settles checkpoints before general interruption. An unclaimed expired item is unsent;
+a claimed item without terminal evidence is uncertain and never returned to pending. Identical
+acknowledgements are idempotent; a late confirmation does not alter immutable reply history.
+Private verbatim columns are excluded from archive and scrubbed with content retention or forget.
+Keep only dedup tombstones within inbound retention; temporary turn links cascade or null safely.
+Restore requires a new route generation plus an authoritative event cutoff before redispatch.
+
+The file store loads the canonical row before writing. Equal bytes can reuse a compatible kind,
+canonical MIME/extension, path and size, including the repair of a missing file. Incompatible
+metadata is refused before writing an alternate path; a conflict never reclassifies a file.
+
 ### Standalone deploy backup
 
 The host update transaction holds `deploy.lock` and gracefully stops the sole writer before taking its coherent

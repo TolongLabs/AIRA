@@ -64,6 +64,11 @@ from this page after an audit.
 | FR-44 | Shipped | src/tools/lessons/index.ts                                                    | tests/harness                                             | tools.md   | None.                                                                                                |
 | FR-25 | Partial | src/tools/registry.ts                                                         | tests/contract                                            | tools.md   | Seam built; no server enabled and startup lives elsewhere.                                           |
 
+Issue [#361](https://github.com/TolongLabs/AIRA/issues/361): native conversational web photos are
+a staged contract, not shipped until the legacy and separately negotiated standalone installed
+fixtures satisfy [web photo acceptance](harness.md#web-photo-acceptance). The existing `/photo`
+and feature switch remain available on their verified prior release during pairing.
+
 ## Memory
 
 | ID    | Status  | Main Code Paths                                             | Test Paths      | TRD Module | Gap                                                       |

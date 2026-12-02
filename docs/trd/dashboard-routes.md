@@ -146,6 +146,10 @@ service summary of 359 ms, first-route JavaScript of 438,212 decoded bytes and a
 Each met the legacy limits. The chat directory restores the exact originating link on history and breadcrumb
 return. On narrow screens routine and library detail links bring the selected panel into view.
 
+Chat Settings and defaults label the outbound image switch Send Web Photos. It retains the scoped
+override, visible source and Use Defaults behavior; standalone visibility follows the distinct
+outbound image capability, not inbound image support.
+
 ## Owner workspace refinements
 
 Shell glass uses the active finish's blur, saturation, filter strength and tint coverage profile behind navigation,
