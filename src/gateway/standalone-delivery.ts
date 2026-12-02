@@ -17,6 +17,43 @@ type Issue = Binding & { turnId: string; replayed: boolean }
 type Claim = Binding & { id: string }
 type ReminderDelivery = { reminderId: string; dueAt: string }
 export type DeliveryOutcome = 'confirmed' | 'failed' | 'unknown'
+/** Both negotiated readers use the same irreversible row transitions. */
+export function claimDeliveryRow(db: Db, id: string, at: string): boolean {
+  return (
+    db
+      .prepare(
+        "UPDATE standalone_delivery SET state = 'claimed', claimed_at = ? WHERE delivery_id = ? AND state = 'pending' AND expires_at > ?"
+      )
+      .run(at, id, at).changes === 1
+  )
+}
+export function finishDeliveryRow(
+  db: Db,
+  id: string,
+  state: unknown,
+  outcome: DeliveryOutcome,
+  at: string,
+  nativeHash: string | null = null,
+  existingHash: string | null = null
+): boolean {
+  if (state === outcome) return existingHash === nativeHash
+  if (state !== 'claimed') return false
+  return (
+    db
+      .prepare(
+        "UPDATE standalone_delivery SET state = ?, finished_at = ?, web_photo_native_id_hash = ? WHERE delivery_id = ? AND state = 'claimed'"
+      )
+      .run(outcome, at, nativeHash, id).changes === 1
+  )
+}
+function isOwnedPhoto(db: Db, input: Binding): boolean {
+  return (
+    db
+      .prepare("SELECT 1 FROM web_photo_ingress WHERE chat_id = ? AND inbound_mid = ? AND disposition = 'owned'")
+      .pluck()
+      .get(input.chatId, input.mid) === 1
+  )
+}
 export interface DeliveryDescriptor {
   id: string
   kind: 'text' | 'document'
@@ -73,7 +110,7 @@ export function createStandaloneDeliveryLedger(
     if (input.replayed || !current(input)) return []
     const at = now()
     return storage.tx((db) => {
-      if (storedReply(db, input) === null || !current(input)) return []
+      if (isOwnedPhoto(db, input) || storedReply(db, input) === null || !current(input)) return []
       const id = randomUUID()
       const inserted = db
         .prepare(
@@ -127,12 +164,13 @@ export function createStandaloneDeliveryLedger(
     if (!current(input)) return null
     const at = now().toISOString()
     return storage.tx((db) => {
+      if (isOwnedPhoto(db, input)) return null
       const row = db
         .prepare(
           `SELECT turn_id, kind, file_sha256, report_receipt_id FROM standalone_delivery
            WHERE delivery_id = ? AND route_id = ? AND chat_id = ? AND inbound_mid = ?
-             AND state = 'pending' AND expires_at > ?
-             AND reminder_id IS ? AND reminder_due_at IS ?`
+             AND state = 'pending' AND expires_at > ? AND web_photo_receipt_id IS NULL
+             AND reminder_id IS ? AND reminder_due_at IS ? AND web_photo_receipt_id IS NULL`
         )
         .get(
           input.id,
@@ -154,12 +192,7 @@ export function createStandaloneDeliveryLedger(
           : null
       if (row.kind === 'document' && !document) return null
       if (!current(input)) return null
-      const claimed = db
-        .prepare(
-          `UPDATE standalone_delivery SET state = 'claimed', claimed_at = ? WHERE delivery_id = ? AND state = 'pending'`
-        )
-        .run(at, input.id)
-      if (claimed.changes !== 1 || !current(input)) return null
+      if (!claimDeliveryRow(db, input.id, at) || !current(input)) return null
       if (!document) return { id: input.id, kind: 'text', text }
       const { data, receiptId: _receiptId, ...metadata } = document
       return { id: input.id, kind: 'document', ...metadata, base64: data.toString('base64') }
@@ -169,23 +202,16 @@ export function createStandaloneDeliveryLedger(
   function ackBound(input: Claim & { outcome: DeliveryOutcome }, reminder?: ReminderDelivery): boolean {
     if (!current(input)) return false
     return storage.tx((db) => {
+      if (isOwnedPhoto(db, input)) return false
       const state = db
         .prepare(
           `SELECT state FROM standalone_delivery
            WHERE delivery_id = ? AND route_id = ? AND chat_id = ? AND inbound_mid = ?
-             AND reminder_id IS ? AND reminder_due_at IS ?`
+             AND reminder_id IS ? AND reminder_due_at IS ? AND web_photo_receipt_id IS NULL`
         )
         .pluck()
         .get(input.id, input.routeId, input.chatId, input.mid, reminder?.reminderId ?? null, reminder?.dueAt ?? null)
-      if (state === input.outcome) return true
-      if (state !== 'claimed' || !current(input)) return false
-      return (
-        db
-          .prepare(
-            `UPDATE standalone_delivery SET state = ?, finished_at = ? WHERE delivery_id = ? AND state = 'claimed'`
-          )
-          .run(input.outcome, now().toISOString(), input.id).changes === 1
-      )
+      return current(input) && finishDeliveryRow(db, input.id, state, input.outcome, now().toISOString())
     })
   }
 

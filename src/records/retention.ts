@@ -1,5 +1,6 @@
 import { pruneFeedbackAnswers } from '../feedback/store.js'
 import { type Db, type Storage } from '../storage/database.js'
+import { prunePhotoEvidence } from '../storage/web-photo-retention.js'
 
 // Retention pruning by table (docs/trd/records.md#retention).
 
@@ -127,6 +128,8 @@ export function pruneRecords(
       [retentionCutoff],
       beforeDelete
     )
+
+    prunePhotoEvidence(db, nowIso, windowCutoff, retentionCutoff)
 
     const inserted = db
       .prepare(

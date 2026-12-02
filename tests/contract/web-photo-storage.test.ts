@@ -274,3 +274,48 @@ describe('ordinary ingress cannot borrow owned photo work', () => {
     expect(storage.read((db) => db.prepare('SELECT count(*) FROM turn').pluck().get())).toBe(0)
   })
 })
+
+describe('private photo evidence retention', () => {
+  it('forgets sealed variants, subject and clarification, without reopening a native claim', () => {
+    const clock = () => new Date(NOW)
+    const { storage, chatId, senderId, receive, open } = fixture()
+    receive('photo')
+    open('photo', 'turn-a')
+    own(storage, chatId, 'photo', senderId)
+    image(storage, chatId, 'turn-a', 'photo', 'image-a')
+    storage.tx((db) => {
+      db.prepare("UPDATE web_photo_ingress SET subject = 'Fixture subject', depiction = 'portrait'").run()
+      db.prepare(
+        `INSERT INTO web_photo_checkpoint (turn_id,chat_id,inbound_mid,created_at,dispatch_deadline,
+        confirmed_reply,unsent_reply,uncertain_reply,close_metadata)
+        VALUES ('turn-a',?,'photo',?,?,'private confirmed','private failed','private unknown','{}')`
+      ).run(chatId, NOW, DEADLINE)
+      db.prepare(
+        `INSERT INTO web_photo_clarification (chat_id,sender_id,origin_mid,route_id,forget_epoch,expires_at,prompt,choices)
+        VALUES (?,?,'photo','route-a',0,?,'private question','[]')`
+      ).run(chatId, senderId, DEADLINE)
+      forgetBarrier(db, chatId, clock)
+    })
+    expect(
+      storage.read((db) => db.prepare('SELECT subject, depiction, cancelled_at FROM web_photo_ingress').get())
+    ).toMatchObject({
+      subject: null,
+      depiction: null,
+      cancelled_at: NOW
+    })
+    expect(
+      storage.read((db) =>
+        db.prepare('SELECT confirmed_reply, unsent_reply, uncertain_reply FROM web_photo_checkpoint').get()
+      )
+    ).not.toEqual({
+      confirmed_reply: 'private confirmed',
+      unsent_reply: 'private failed',
+      uncertain_reply: 'private unknown'
+    })
+    expect(storage.read((db) => db.prepare('SELECT count(*) FROM web_photo_clarification').pluck().get())).toBe(0)
+    expect(storage.read((db) => db.prepare('SELECT state, expires_at FROM standalone_delivery').get())).toEqual({
+      state: 'pending',
+      expires_at: NOW
+    })
+  })
+})
