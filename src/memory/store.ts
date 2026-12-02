@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { type Db, isoNow, type Storage } from '../storage/database.js'
+import { forgetPhotoEvidence } from '../storage/web-photo-retention.js'
 import {
   FORGOTTEN_KEY,
   FORGOTTEN_MESSAGE,
@@ -373,6 +374,7 @@ export function forgetBarrier(db: Db, chatId: string, now: Clock = wallClock): n
        forget_epoch = memory_cursor.forget_epoch + 1,
        updated_at = excluded.updated_at`
   ).run(chatId, newestId, at)
+  forgetPhotoEvidence(db, chatId, at)
 
   const queuedJobs = db
     .prepare("SELECT job_id FROM memory_job WHERE chat_id = ? AND state = 'queued'")

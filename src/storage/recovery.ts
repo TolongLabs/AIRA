@@ -1,5 +1,6 @@
 import { mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { recoverPhotoCheckpoints } from '../gateway/web-photo-delivery.js'
 import { isoNow, type Storage } from './database.js'
 import { insertFailure } from './failures.js'
 import { type SweepResult, sweepFiles } from './files.js'
@@ -121,6 +122,7 @@ export function sweepSnapshots(storage: Storage, snapshotsDir: string, now: () =
 
 export function runRecovery(storage: Storage, options: RecoveryOptions): RecoveryReport {
   const now = options.now ?? (() => new Date())
+  recoverPhotoCheckpoints(storage, now)
   const interruptedTurns = interruptRunningTurns(storage, now)
   let releasedLeases = 0
   for (const table of JOB_TABLES) releasedLeases += releaseLeases(storage, table, undefined, now)
