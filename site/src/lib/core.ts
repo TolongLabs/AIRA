@@ -73,10 +73,12 @@ export interface StandaloneCapabilities {
   /** Absent on older cores; only an explicit true enables the existing Reports control. */
   reportDocuments?: boolean
   inboundMedia?: boolean
+  /** Absent on older cores; only explicit true enables Send Web Photos. */
+  outboundPhotos?: boolean
 }
 
 export type StandaloneControls = Required<
-  Pick<StandaloneCapabilities, 'reportDocuments' | 'inboundMedia' | 'scheduler'>
+  Pick<StandaloneCapabilities, 'reportDocuments' | 'inboundMedia' | 'outboundPhotos' | 'scheduler'>
 >
 
 export interface CoreHealth {

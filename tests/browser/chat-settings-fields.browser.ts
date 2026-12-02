@@ -188,13 +188,13 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
       await tab('Reply').click()
       await expect(panel.getByLabel('Context size')).toHaveValue('40')
 
-      // Features tab: all fifteen toggles inventoried, one changed and cleared.
+      // Features tab: all fifteen toggles inventoried, with overrides and clears.
       await tab('Features').click()
       const features = [
         'Reminders',
         'Web search',
         'Social posts',
-        'Photos',
+        'Send Web Photos',
         'Media watching',
         'Deeper thinking',
         'Feedback',
@@ -210,6 +210,18 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
       for (const name of features) {
         await expect(panel.getByRole('switch', { name }).first()).toBeVisible()
       }
+      await expect(panel.getByText(/Separate from inbound image identification and post media\./)).toBeVisible()
+      const photos = panel.getByRole('switch', { name: /^Send Web Photos\b/ })
+      const photoOverride = async (source: string, checked: boolean) => {
+        await expect(rowHeader('Send Web Photos').getByText(source, { exact: true })).toBeVisible()
+        await expect(photos).toBeChecked({ checked })
+        await photos.click()
+        await expect(photos).toBeChecked({ checked: !checked })
+        await clear('Send Web Photos')
+        await expect(photos).toBeChecked({ checked })
+        await expect(rowHeader('Send Web Photos').getByText(source, { exact: true })).toBeVisible()
+      }
+      await photoOverride('built-in default', true)
       await panel.getByRole('switch', { name: 'Reminders' }).click()
       await clear('Reminders')
       // Reports owns the default document format row while it stays on.
@@ -304,6 +316,8 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
       await tab('Reply').click()
       await expect(panel.getByText('Free response', { exact: true })).toHaveCount(0)
       await expect(panel.getByText('Name call', { exact: true })).toHaveCount(0)
+      await tab('Features').click()
+      await photoOverride('built-in default', true)
 
       // Group defaults override global and clearing the group reveals global.
       await page.goto(origin + '/app/preview/chats/defaults')
@@ -315,6 +329,11 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
       const defaultsLanguage = defaultsSection.getByLabel('language code')
       const scope = page.getByRole('complementary', { name: 'Defaults level' })
       const defaultsLanguageHeader = defaultsSection.getByText('Language', { exact: true }).locator('xpath=..')
+      const defaultsPhotos = defaultsSection.getByRole('switch', { name: /^Send Web Photos\b/ })
+      const defaultsPhotosHeader = defaultsSection
+        .getByText('Send Web Photos', { exact: true })
+        .first()
+        .locator('xpath=..')
       const setDefaultLanguage = async (value: string) => {
         await defaultsLanguage.fill(value)
         await defaultsSection.getByRole('button', { name: 'Save language', exact: true }).click()
@@ -322,14 +341,28 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
       }
       await expect(scope.getByRole('button', { name: 'Global', exact: true })).toHaveAttribute('aria-pressed', 'true')
       await setDefaultLanguage('en')
+      await expect(defaultsPhotosHeader.getByText('Built-in default', { exact: true })).toBeVisible()
+      await expect(defaultsPhotos).toBeChecked()
+      await defaultsPhotos.click()
+      await expect(defaultsPhotosHeader.getByText('Set here', { exact: true })).toBeVisible()
+      await expect(defaultsPhotos).not.toBeChecked()
       await scope.getByRole('button', { name: 'Group defaults', exact: true }).click()
       await expect(defaultsLanguage).toHaveValue('en')
       await expect(defaultsLanguageHeader.getByRole('button', { name: 'Use Defaults', exact: true })).toHaveCount(0)
       await setDefaultLanguage('ms')
+      await expect(defaultsPhotosHeader.getByText('From global', { exact: true })).toBeVisible()
+      await expect(defaultsPhotos).not.toBeChecked()
+      await defaultsPhotos.click()
+      await expect(defaultsPhotosHeader.getByText('Set here', { exact: true })).toBeVisible()
+      await expect(defaultsPhotos).toBeChecked()
 
       await page.goto(settingsUrl)
       await expect(rowHeader('Language').getByText('from group defaults', { exact: true })).toBeVisible()
       await expect(panel.getByLabel('language code')).toHaveValue('ms')
+      await tab('Features').click()
+      await photoOverride('from group defaults', true)
+      await page.goto(origin + '/app/preview/chats/' + encodeURIComponent(dm.chatId) + '/settings#features')
+      await photoOverride('from global', false)
 
       await page.goto(origin + '/app/preview/chats/defaults')
       await expect(defaultsLanguage).toHaveValue('en')
@@ -360,6 +393,28 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
       await defaultsLanguageHeader.getByRole('button', { name: 'Use Defaults', exact: true }).click()
       await expect(defaultsLanguage).toHaveValue('en')
       await expect(defaultsLanguageHeader.getByRole('button', { name: 'Use Defaults', exact: true })).toHaveCount(0)
+      await defaultsPhotosHeader.getByRole('button', { name: 'Use Defaults', exact: true }).click()
+      await expect(defaultsPhotosHeader.getByText('From global', { exact: true })).toBeVisible()
+      await expect(defaultsPhotos).not.toBeChecked()
+      await scope.getByRole('button', { name: 'DM defaults', exact: true }).click()
+      await expect(defaultsPhotosHeader.getByText('From global', { exact: true })).toBeVisible()
+      await expect(defaultsPhotos).not.toBeChecked()
+      await defaultsPhotos.click()
+      await expect(defaultsPhotosHeader.getByText('Set here', { exact: true })).toBeVisible()
+      await expect(defaultsPhotos).toBeChecked()
+      await page.goto(origin + '/app/preview/chats/' + encodeURIComponent(dm.chatId) + '/settings#features')
+      await photoOverride('from DM defaults', true)
+      await page.goto(origin + '/app/preview/chats/defaults')
+      await scope.getByRole('button', { name: 'DM defaults', exact: true }).click()
+      await expect(defaultsPhotosHeader.getByText('Set here', { exact: true })).toBeVisible()
+      await defaultsPhotosHeader.getByRole('button', { name: 'Use Defaults', exact: true }).click()
+      await expect(defaultsPhotosHeader.getByText('From global', { exact: true })).toBeVisible()
+      await expect(defaultsPhotos).not.toBeChecked()
+      await scope.getByRole('button', { name: 'Global', exact: true }).click()
+      await expect(defaultsPhotos).not.toBeChecked()
+      await defaultsPhotosHeader.getByRole('button', { name: 'Use Defaults', exact: true }).click()
+      await expect(defaultsPhotosHeader.getByText('Built-in default', { exact: true })).toBeVisible()
+      await expect(defaultsPhotos).toBeChecked()
 
       await page.goto(settingsUrl)
       await expect(rowHeader('Language').getByText('from global', { exact: true })).toBeVisible()
@@ -374,4 +429,4 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
     host.closeAllConnections()
     await new Promise<void>((done) => host.close(() => done()))
   }
-})
+}, 120_000)

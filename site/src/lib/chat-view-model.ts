@@ -19,7 +19,11 @@ export const CHAT_FEATURE_DEFINITIONS: readonly ChatFeatureDefinition[] = [
   { key: 'features.reminders', label: 'Reminders', hint: 'Off: /remind and set-reminder tools are not offered.' },
   { key: 'features.search', label: 'Web search', hint: 'Off: no search or page reading.' },
   { key: 'features.social', label: 'Social posts', hint: 'Off: links to posts are not read.' },
-  { key: 'features.photos', label: 'Photos', hint: 'Off: no photo is sent.' },
+  {
+    key: 'features.photos',
+    label: 'Send Web Photos',
+    hint: 'Allow sending web photos in replies or on request. Separate from inbound image identification and post media.'
+  },
   { key: 'features.media', label: 'Media watching', hint: 'Off: pictures, audio and video are not read.' },
   {
     key: 'features.think',
@@ -50,6 +54,7 @@ export const standaloneChatFeature = (key: string, controls: StandaloneControls)
   ['features.search', 'features.social', 'features.think'].includes(key) ||
   (key === 'features.reports' && controls.reportDocuments) ||
   (key === 'features.media' && controls.inboundMedia) ||
+  (key === 'features.photos' && controls.outboundPhotos) ||
   (key === 'features.reminders' && controls.scheduler)
 
 /** Presentation and validation helpers for one chat's resolved settings row. */
