@@ -101,6 +101,13 @@ def build_parser():
     apply.add_argument("--dry-run", action="store_true")
     apply.add_argument("--apply", action="store_true")
     attach.add_argument("--yes", action="store_true")
+    photos = sub.add_parser("attach-web-photos", help="Select or revoke the verified standalone web-photo route.")
+    _globals(photos, True)
+    action = photos.add_mutually_exclusive_group(required=True)
+    action.add_argument("--dry-run",action="store_true")
+    action.add_argument("--apply",action="store_true")
+    photos.add_argument("--disable",action="store_true")
+    photos.add_argument("--yes",action="store_true")
     update_parser = sub.add_parser("update", help="Verify and switch a standalone stable release.")
     _globals(update_parser, True)
     update_parser.add_argument("--image", help="Explicit loaded compatible fixture image.")
@@ -268,6 +275,9 @@ def main(argv=None, repo_root=None):
             result = configure.run_config(args, op)
         elif command == "attach-hermes":
             result = hermes.run_attach(args, op)
+        elif command == "attach-web-photos":
+            from . import standalone_photo
+            result = standalone_photo.run_attach(args,op)
         elif command == "update":
             home, _ = install.resolve_home(args.home)
             result = update.update_command(args, home, install.read_manifest(home), op)
@@ -285,7 +295,8 @@ def main(argv=None, repo_root=None):
         result = error_envelope(command, op, operational_error("path_unwritable", "Installation state could not be read.",
                                                                command, "Check the selected installation and permissions."))
     reference = result["operationId"]
-    component = {"setup": "setup", "update": "update", "restore": "update", "attach-hermes": "gateway"}.get(command, "cli")
+    component = {"setup": "setup", "update": "update", "restore": "update", "attach-hermes": "gateway",
+                 "attach-web-photos": "gateway"}.get(command, "cli")
     log = operations.log_event(component, reference,
                                result.get("error", {}).get("stage", command),
                                result.get("error", {}).get("code", "ok"), result["outcome"])

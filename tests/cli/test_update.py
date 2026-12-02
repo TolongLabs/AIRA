@@ -154,6 +154,133 @@ class UpdateTests(unittest.TestCase):
     def run_update(self):
         return update.update_command(SimpleNamespace(image=None), self.home, self.manifest, "5" * 32)
 
+    def capability_receipt(self, value):
+        path = self.home / "data/standalone/hermes-photo.json"
+        private(path, json.dumps(value))
+        return path
+
+    def test_active_delivery_receipt_refuses_update_without_mutation(self):
+        receipt = self.capability_receipt({"schemaVersion": 3, "routeId": "fixture-route"})
+        env_before = (self.home / ".env").read_bytes()
+        receipt_before = receipt.read_bytes()
+        result = self.run_update()
+        self.assertEqual(result["outcome"], "error")
+        self.assertEqual(result["error"]["code"], "capability_revocation_required")
+        self.assertEqual(self.trace, [])
+        self.assertEqual((self.home / ".env").read_bytes(), env_before)
+        self.assertEqual(install.read_manifest(self.home).imageId, self.OLD)
+        self.assertEqual(receipt.read_bytes(), receipt_before)
+        self.assertFalse((self.home / "update.json").exists())
+
+    def test_only_explicit_disconnected_receipt_allows_update(self):
+        receipt = self.capability_receipt({"schemaVersion": 3, "state": "disconnected"})
+        parent = receipt.with_name("hermes.json")
+        private(parent, '{"protocolVersion":2,"routeId":"fixture-parent"}')
+        parent_before = parent.read_bytes()
+        before = receipt.read_bytes()
+        self.assertEqual(self.run_update()["outcome"], "ok")
+        self.assertEqual(receipt.read_bytes(), before)
+        self.assertEqual(parent.read_bytes(), parent_before)
+        self.assertEqual(install.read_manifest(self.home).imageId, self.NEW)
+
+    def test_invalid_or_unreadable_receipt_fails_closed(self):
+        receipt = self.home / "data/standalone/hermes-photo.json"
+        for contents, mode in (
+            ("not JSON", 0o600),
+            ('{"schemaVersion":4,"state":"disconnected"}', 0o600),
+            ('{"schemaVersion":3.0,"state":"disconnected"}', 0o600),
+            ('{"schemaVersion":3,"state":"disconnected","routeId":"fixture-route"}', 0o600),
+            ('{"schemaVersion":3,"state":"disconnected"}', 0o644),
+            ('{"schemaVersion":3,"state":"connected","state":"disconnected"}', 0o600),
+        ):
+            with self.subTest(contents=contents, mode=mode):
+                private(receipt, contents)
+                receipt.chmod(mode)
+                result = self.run_update()
+                self.assertEqual(result["outcome"], "error")
+                self.assertEqual(result["error"]["code"], "capability_revocation_required")
+                self.assertEqual(self.trace, [])
+                self.assertFalse((self.home / "update.json").exists())
+
+    def test_symlink_receipt_is_not_treated_as_revoked(self):
+        target = self.home / "fixture-receipt.json"
+        private(target, '{"schemaVersion":3,"state":"disconnected"}')
+        receipt = self.home / "data/standalone/hermes-photo.json"
+        receipt.symlink_to(target)
+        result = self.run_update()
+        self.assertEqual(result["error"]["code"], "capability_revocation_required")
+        self.assertEqual(self.trace, [])
+        self.assertTrue(receipt.is_symlink())
+
+    def test_receipt_appearing_during_drain_prevents_stop(self):
+        def idle(*_args):
+            self.capability_receipt({"schemaVersion": 3, "routeId": "fixture-route"})
+            return True
+
+        with patch.object(update, "_wait_for_idle", side_effect=idle):
+            result = self.run_update()
+        self.assertEqual(result["outcome"], "error")
+        self.assertEqual(result["error"]["code"], "capability_revocation_required")
+        self.assertNotIn(("stop", None), self.trace)
+        self.assertFalse((self.home / "update.json").exists())
+
+    def test_receipt_appearing_at_stop_prevents_image_switch(self):
+        before = (self.home / ".env").read_bytes()
+
+        def stop(*_args):
+            self.capability_receipt({"schemaVersion": 3, "routeId": "fixture-route"})
+            self.trace.append(("stop", None))
+
+        with patch.object(compose, "compose_stop", side_effect=stop):
+            result = self.run_update()
+        self.assertEqual(result["outcome"], "error")
+        self.assertEqual(result["error"]["code"], "rollback_failed")
+        self.assertNotIn(("start", self.NEW), self.trace)
+        self.assertEqual((self.home / ".env").read_bytes(), before)
+        self.assertTrue((self.home / "update.json").exists())
+
+    def test_rollback_refuses_new_active_receipt_and_retains_journal(self):
+        def failed_probe(*_args):
+            self.capability_receipt({"schemaVersion": 3, "routeId": "fixture-route"})
+            return False
+
+        with patch.object(update, "_probe_candidate", side_effect=failed_probe):
+            result = self.run_update()
+        self.assertEqual(result["error"]["code"], "rollback_failed")
+        self.assertIn("revok", result["error"]["recovery"].lower())
+        self.assertEqual(self.active, self.NEW)
+        self.assertTrue((self.home / "update.json").exists())
+        self.assertEqual(install.read_manifest(self.home).imageId, self.OLD)
+
+    def test_unfinished_restore_refuses_active_receipt_before_switch(self):
+        self.probe_ok = False
+        self.fail_recovery = True
+        self.assertEqual(self.run_update()["error"]["code"], "rollback_failed")
+        journal = self.home / "update.json"
+        journal_before = journal.read_bytes()
+        env_before = (self.home / ".env").read_bytes()
+        self.capability_receipt({"schemaVersion": 3, "routeId": "fixture-route"})
+        self.trace.clear()
+        self.fail_recovery = False
+        result = self.run_update()
+        self.assertEqual(result["error"]["code"], "capability_revocation_required")
+        self.assertEqual(self.trace, [])
+        self.assertEqual(journal.read_bytes(), journal_before)
+        self.assertEqual((self.home / ".env").read_bytes(), env_before)
+
+    def test_unfinished_restore_accepts_explicit_disconnected_receipt(self):
+        self.probe_ok = False
+        self.fail_recovery = True
+        self.assertEqual(self.run_update()["error"]["code"], "rollback_failed")
+        receipt = self.capability_receipt({"schemaVersion": 3, "state": "disconnected"})
+        before = receipt.read_bytes()
+        self.fail_recovery = False
+        result = self.run_update()
+        self.assertEqual(result["error"]["code"], "update_rolled_back")
+        self.assertEqual(self.active, self.OLD)
+        self.assertEqual(receipt.read_bytes(), before)
+        self.assertFalse((self.home / "update.json").exists())
+
     def test_good_update_pins_before_pull_and_commits_after_verified_snapshot(self):
         result = self.run_update()
         self.assertEqual(result["outcome"], "ok")
