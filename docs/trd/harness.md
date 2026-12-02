@@ -289,6 +289,9 @@ legacy source pin and `tests/install/run_hermes_standalone_photo_fixture.py` aga
 public attachment. Both exercise native admission and the actual adapter/bridge method with
 synthetic events. The core contract fixtures also verify timestamp/replay rejection, a restored
 receipt without local activation proof and transient checkpoint final-close failures.
+The image job then runs `tests/install/run_standalone_photo_attachment.py` against the disposable
+installed core and selected public checkout: actual CLI attach, repeat, dormant restore reconciliation,
+revocation, ordinary typed ingress and a tested incompatible-candidate rollback.
 
 ## Shadow Mode
 

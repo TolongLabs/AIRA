@@ -279,6 +279,8 @@ after restoring an older snapshot, generate a fresh UUID and credential and set 
 current time rounded up to the next second. Never restore an earlier activation marker or discard
 the gateway's replay journal to resume an uncertain event. Verify paired, healthy ingress first;
 if needed, revoke new grants, drain/settle and roll back the pair before resuming ordinary service.
+The selected owner profile must use the independent, reviewed runner hook seam. Verify both the
+public pin and the exact installed owner-patched source in a disposable fixture before activation.
 
 #### Standard Version-Pinned Attachment
 
