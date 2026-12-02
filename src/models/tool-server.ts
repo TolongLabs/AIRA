@@ -6,17 +6,203 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import type { Logger } from '../records/logger.js'
 import { outcomePayload } from '../tools/outcomes.js'
-import type { OfferedTool } from '../turn/types.js'
+import type { OfferedTool, PhotoRunPhase, TurnToolBudget } from '../turn/types.js'
+import { ModelError } from './types.js'
 
 const MAX_BODY_BYTES = 1024 * 1024
+
+const PHOTO_TOOL = 'send_photo'
+
+type ToolLimits = { maxCallsPerTurn: number; timeBudgetMs: number }
+
+export function createTurnToolBudget(
+  options: {
+    firstTools?: string[]
+    maxToolCalls?: number
+    maxModelAttempts?: number
+    factualModelReserve?: number
+  } = {}
+): TurnToolBudget {
+  return {
+    toolCalls: 0,
+    toolMs: 0,
+    modelAttempts: 0,
+    maxModelAttempts: options.maxModelAttempts,
+    factualModelReserve: options.factualModelReserve,
+    receipts: [],
+    maxToolCalls: options.maxToolCalls,
+    firstTools: options.firstTools && [...new Set(options.firstTools)],
+    photoPhase: 'pending',
+    running: false
+  }
+}
+
+/** Each actual model request or subscription child consumes the same turn allowance. */
+export function reserveModelAttempt(budget: TurnToolBudget | undefined, phase: PhotoRunPhase | undefined): void {
+  if (!budget || !phase) return
+  const cap =
+    (budget.maxModelAttempts ?? Infinity) - (phase === 'photo-prepare' ? (budget.factualModelReserve ?? 0) : 0)
+  if (budget.modelAttempts >= cap) throw new ModelError('budget', 'turn model attempt allowance reached')
+  budget.modelAttempts++
+}
+
+/** A run-local fence around the turn's shared counters. Preparation cannot be entered twice. */
+export class ToolRunBudget {
+  readonly state: TurnToolBudget
+  private active = true
+  private slotUsed = false
+  private readonly inFlight = new Map<Promise<void>, number>()
+
+  constructor(
+    private readonly input: {
+      tools: OfferedTool[]
+      firstTools?: string[]
+      maxToolCalls?: number
+      sharedBudget?: TurnToolBudget
+      phase?: PhotoRunPhase
+      signal: AbortSignal
+      deadline?: number
+    },
+    limits: ToolLimits,
+    private readonly now: () => Date
+  ) {
+    if (input.phase && !input.sharedBudget) throw new ModelError('transient', 'photo phase needs a shared budget')
+    const state = input.sharedBudget ?? createTurnToolBudget()
+    if (
+      state.running ||
+      (!input.phase && state.photoPhase !== 'pending') ||
+      (input.phase === 'photo-prepare' && state.photoPhase !== 'pending') ||
+      (input.phase === 'photo-facts' && (state.photoPhase === 'preparing' || state.photoPhase === 'unconfirmed'))
+    ) {
+      throw new ModelError('transient', 'photo phase is not available')
+    }
+    this.state = state
+    state.maxToolCalls = Math.min(
+      state.maxToolCalls ?? Infinity,
+      input.maxToolCalls ?? Infinity,
+      limits.maxCallsPerTurn
+    )
+    state.timeBudgetMs = Math.min(state.timeBudgetMs ?? Infinity, limits.timeBudgetMs)
+    state.firstTools ??= [...new Set(input.firstTools ?? [])]
+    if (input.phase === 'photo-prepare') state.photoPhase = 'preparing'
+    else {
+      if (input.phase === 'photo-facts' && state.photoPhase === 'pending') state.photoPhase = 'skipped'
+      const names = new Set(input.tools.map((tool) => tool.schema.name))
+      state.firstTools = state.firstTools.filter(
+        (name) => names.has(name) && (input.phase !== 'photo-facts' || name !== PHOTO_TOOL)
+      )
+    }
+    state.running = true
+    this.refreshLimit()
+  }
+
+  get firstTools(): string[] {
+    return this.state.firstTools ?? []
+  }
+
+  private refreshLimit(): void {
+    if (this.state.toolCalls >= (this.state.maxToolCalls ?? Infinity)) this.state.chainLimit ??= 'calls'
+    else {
+      const pendingMs = this.input.phase
+        ? [...this.inFlight.values()].reduce((total, start) => total + Math.max(0, this.now().getTime() - start), 0)
+        : 0
+      if (this.state.toolMs + pendingMs >= (this.state.timeBudgetMs ?? Infinity)) this.state.chainLimit ??= 'time'
+    }
+  }
+
+  allows(tool: OfferedTool, catalog = false, dispatch = false): boolean {
+    this.refreshLimit()
+    if (
+      !this.active ||
+      this.input.signal.aborted ||
+      this.state.chainLimit ||
+      (this.input.phase && this.input.deadline !== undefined && this.now().getTime() >= this.input.deadline)
+    )
+      return false
+    const name = tool.schema.name
+    if (this.input.phase === 'photo-prepare') {
+      if (name !== PHOTO_TOOL || this.slotUsed || (this.firstTools.length && this.firstTools[0] !== PHOTO_TOOL))
+        return false
+    } else {
+      if (this.input.phase === 'photo-facts' && name === PHOTO_TOOL) return false
+      if (!catalog && this.firstTools.length && !this.firstTools.includes(name)) return false
+    }
+    // Legacy dispatch lets the registry record its own post-read refusals.
+    return (dispatch && !this.input.sharedBudget) || tool.available?.() !== false
+  }
+
+  /** Reserves synchronously before the handler runs. The registry still owns access and commit checks. */
+  reserve(tool: OfferedTool): { number: number; finish: () => void } | undefined {
+    if (!this.allows(tool, false, true)) return undefined
+    if (this.input.phase === 'photo-prepare') this.slotUsed = true
+    const number = ++this.state.toolCalls
+    const firstIndex = this.firstTools.indexOf(tool.schema.name)
+    if (firstIndex !== -1) this.firstTools.splice(firstIndex, 1)
+    const started = this.now().getTime()
+    let resolve!: () => void
+    const pending = new Promise<void>((done) => {
+      resolve = done
+    })
+    this.inFlight.set(pending, started)
+    return {
+      number,
+      finish: () => {
+        this.state.toolMs += Math.max(0, this.now().getTime() - started)
+        this.inFlight.delete(pending)
+        this.refreshLimit()
+        resolve()
+      }
+    }
+  }
+
+  recordResult(callId: string, result: { ok: boolean; content: string; receiptId?: string }): void {
+    if (result.receiptId) this.state.receipts.push(result.receiptId)
+    if (this.input.phase === 'photo-prepare') {
+      this.state.preparation = { callId, ok: result.ok, content: result.content, receiptId: result.receiptId }
+    }
+  }
+
+  /** Disable dispatch immediately. A handoff with an unsettled handler is never considered closed. */
+  async close(confirmed = true, retryable = false): Promise<void> {
+    if (!this.active) return
+    this.active = false
+    if (this.input.phase && this.inFlight.size) {
+      const signal = this.input.signal
+      if (!signal.aborted) {
+        let onAbort: () => void = () => {}
+        try {
+          await Promise.race([
+            Promise.all(this.inFlight.keys()),
+            new Promise<void>((resolve) => {
+              onAbort = resolve
+              signal.addEventListener('abort', onAbort, { once: true })
+            })
+          ])
+        } finally {
+          signal.removeEventListener('abort', onAbort)
+        }
+      }
+    }
+    if (this.input.phase && (!confirmed || this.inFlight.size)) {
+      this.state.photoPhase = 'unconfirmed'
+    } else if (this.input.phase === 'photo-prepare') {
+      if (retryable && !this.slotUsed) this.state.photoPhase = 'pending'
+      else {
+        this.state.photoPhase = 'closed'
+        this.state.firstTools = this.firstTools.filter((name) => name !== PHOTO_TOOL)
+      }
+    }
+    this.state.running = false
+  }
+}
 
 export interface ToolSession {
   /** A random token: 32 bytes from randomBytes, as hex. It names this turn to the tool server. */
   token: string
   /** What the turn's tool calls did so far. */
-  state: { toolCalls: number; toolMs: number; chainLimit?: 'calls' | 'time'; receipts: string[] }
+  state: TurnToolBudget
   /** Ends the session. Its token is refused from now on. Safe to call twice. */
-  end(): void
+  end(confirmed?: boolean, retryable?: boolean): Promise<void>
 }
 
 export interface ToolServer {
@@ -26,7 +212,11 @@ export interface ToolServer {
     turnId: string
     tools: OfferedTool[]
     firstTool?: string
+    firstTools?: string[]
+    phase?: PhotoRunPhase
+    sharedBudget?: TurnToolBudget
     maxToolCalls?: number
+    deadline?: number
     signal: AbortSignal
   }): ToolSession
   close(): Promise<void>
@@ -36,10 +226,10 @@ interface ActiveSession {
   turnId: string
   tools: OfferedTool[]
   toolsByName: Map<string, OfferedTool>
-  firstTool?: string
-  maxCalls: number
+  phase?: PhotoRunPhase
   signal: AbortSignal
-  state: ToolSession['state']
+  abort: AbortController
+  budget: ToolRunBudget
 }
 
 function bearerToken(req: IncomingMessage): string | undefined {
@@ -99,10 +289,7 @@ export function createToolServer(options: {
     const server = new Server({ name: 'aira-tools', version: '1.0.0' }, { capabilities: { tools: {} } })
 
     server.setRequestHandler(ListToolsRequestSchema, async () => {
-      const visible =
-        session.firstTool === undefined
-          ? session.tools
-          : session.tools.filter((tool) => tool.schema.name === session.firstTool)
+      const visible = session.tools.filter((tool) => session.budget.allows(tool, session.phase === 'photo-facts'))
       return {
         tools: visible.map((tool) => ({
           name: tool.schema.name,
@@ -124,50 +311,37 @@ export function createToolServer(options: {
           content: [{ type: 'text', text: outcomePayload({ kind: 'refused', reason: 'unknown tool' }) }]
         }
       }
-      if (session.firstTool !== undefined && toolName !== session.firstTool) {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: outcomePayload({ kind: 'refused', reason: 'not now', code: 'not_now' }) }]
-        }
-      }
-
-      const { state } = session
-      if (state.toolCalls >= session.maxCalls) state.chainLimit ??= 'calls'
-      else if (state.toolMs >= options.limits.timeBudgetMs) state.chainLimit ??= 'time'
-      if (state.chainLimit) {
+      const reservation = session.budget.reserve(tool)
+      const { state } = session.budget
+      if (!reservation) {
         return {
           isError: true,
           content: [
             {
               type: 'text',
-              text: outcomePayload({ kind: 'refused', reason: 'tool limit', code: 'tool_limit' })
+              text: state.chainLimit
+                ? outcomePayload({ kind: 'refused', reason: 'tool limit', code: 'tool_limit' })
+                : outcomePayload({ kind: 'refused', reason: 'not now', code: 'not_now' })
             }
           ]
         }
       }
-
-      state.toolCalls += 1
-      if (session.firstTool === toolName) session.firstTool = undefined
-      const callId = `${session.turnId}:${state.toolCalls}`
-      const started = now().getTime()
+      const callId = `${session.turnId}:${reservation.number}`
       try {
         // A handler never throws into the MCP server: a failure is a typed result the model can read.
         const result = await tool.call(args, callId, session.signal)
-        if (result.receiptId) state.receipts.push(result.receiptId)
+        session.budget.recordResult(callId, result)
         return {
           ...(result.ok ? {} : { isError: true }),
           content: [{ type: 'text', text: result.content }]
         }
       } catch (error) {
         options.logger.warn('mcp_tool_failed', { turnId: session.turnId, tool: toolName, error })
-        return {
-          isError: true,
-          content: [{ type: 'text', text: outcomePayload({ kind: 'error', reason: 'tool threw' }) }]
-        }
+        const content = outcomePayload({ kind: 'error', reason: 'tool threw' })
+        session.budget.recordResult(callId, { ok: false, content })
+        return { isError: true, content: [{ type: 'text', text: content }] }
       } finally {
-        state.toolMs += now().getTime() - started
-        if (state.toolCalls >= session.maxCalls) state.chainLimit ??= 'calls'
-        else if (state.toolMs >= options.limits.timeBudgetMs) state.chainLimit ??= 'time'
+        reservation.finish()
       }
     })
 
@@ -196,6 +370,10 @@ export function createToolServer(options: {
       return
     }
 
+    if (token === undefined || sessions.get(token) !== session) {
+      res.writeHead(401).end()
+      return
+    }
     const mcpServer = buildMcpServer(session)
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
@@ -229,27 +407,38 @@ export function createToolServer(options: {
 
     open(turn): ToolSession {
       const token = randomBytes(32).toString('hex')
-      const state: ToolSession['state'] = { toolCalls: 0, toolMs: 0, receipts: [] }
+      const abort = new AbortController()
+      const budget = new ToolRunBudget(
+        { ...turn, firstTools: turn.firstTools ?? (turn.firstTool ? [turn.firstTool] : undefined) },
+        options.limits,
+        now
+      )
       const session: ActiveSession = {
         turnId: turn.turnId,
         tools: turn.tools,
         toolsByName: new Map(turn.tools.map((tool) => [tool.schema.name, tool])),
-        firstTool: turn.tools.some((tool) => tool.schema.name === turn.firstTool) ? turn.firstTool : undefined,
-        maxCalls: Math.min(turn.maxToolCalls ?? options.limits.maxCallsPerTurn, options.limits.maxCallsPerTurn),
-        signal: turn.signal,
-        state
+        phase: turn.phase,
+        signal: turn.phase ? AbortSignal.any([turn.signal, abort.signal]) : turn.signal,
+        abort,
+        budget
       }
       sessions.set(token, session)
       return {
         token,
-        state,
-        end() {
+        state: budget.state,
+        end(confirmed = true, retryable = false) {
           sessions.delete(token)
+          if (turn.phase) abort.abort()
+          return budget.close(confirmed, retryable)
         }
       }
     },
 
     close(): Promise<void> {
+      for (const session of sessions.values()) {
+        session.abort.abort()
+        void session.budget.close(false)
+      }
       sessions.clear()
       if (!httpServer.listening) return Promise.resolve()
       return new Promise((resolve, reject) => {

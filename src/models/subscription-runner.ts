@@ -1,7 +1,7 @@
 import type { Logger } from '../records/logger.js'
 import type { ModelCallRecord, ReplyTarget, RunResult, TurnRunner } from '../turn/types.js'
 import type { Breaker } from './breaker.js'
-import type { ToolServer } from './tool-server.js'
+import { reserveModelAttempt, type ToolServer } from './tool-server.js'
 import { ModelError, type ModelFailureKind, type ModelMessage, type ModelUsage, type PromptBlock } from './types.js'
 
 export interface SubscriptionRunnerOptions {
@@ -39,6 +39,17 @@ interface RunnerResultLine {
     output_tokens?: unknown
     cache_read_input_tokens?: unknown
     cache_creation_input_tokens?: unknown
+  }
+}
+
+function resultUsage(result: RunnerResultLine): ModelUsage {
+  // The program reports input without its cache reads and writes.
+  const cacheRead = Number(result.usage?.cache_read_input_tokens ?? 0)
+  const cacheWrite = Number(result.usage?.cache_creation_input_tokens ?? 0)
+  return {
+    inputTokens: Number(result.usage?.input_tokens ?? 0) + cacheRead + cacheWrite,
+    outputTokens: Number(result.usage?.output_tokens ?? 0),
+    cachedTokens: cacheRead
   }
 }
 
@@ -96,6 +107,24 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
   return {
     async run(input): Promise<RunResult> {
       const pinned = input.replyTarget
+      const { phase, sharedBudget } = input
+      if (!phase && sharedBudget && sharedBudget.photoPhase !== 'pending')
+        throw new ModelError('transient', 'photo phase is not available')
+      if (
+        phase &&
+        (!sharedBudget ||
+          sharedBudget.running ||
+          sharedBudget.photoPhase === 'unconfirmed' ||
+          (phase === 'photo-prepare' && sharedBudget.photoPhase !== 'pending'))
+      ) {
+        throw new ModelError('transient', 'photo phase is not available')
+      }
+      if (
+        phase &&
+        (!Number.isFinite(input.context.deadline) || input.signal.aborted || input.context.deadline <= now().getTime())
+      ) {
+        throw new ModelError('transient', 'turn deadline reached')
+      }
       // The fallback model's answer, recorded under the fallback role.
       const answerFromFallback = async (
         fallback: TurnRunner,
@@ -112,13 +141,32 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
         })
         return {
           ...answer,
+          ...(phase && failedCall?.usage
+            ? {
+                usage: {
+                  inputTokens: answer.usage.inputTokens + failedCall.usage.inputTokens,
+                  outputTokens: answer.usage.outputTokens + failedCall.usage.outputTokens,
+                  cachedTokens: answer.usage.cachedTokens + failedCall.usage.cachedTokens
+                }
+              }
+            : {}),
+          ...(phase && failedCall?.costUsd !== undefined ? { costUsd: answer.costUsd + failedCall.costUsd } : {}),
           role: 'fallback',
           calls: failedCall ? [failedCall, ...answer.calls] : answer.calls
         }
       }
       // A regeneration stays on the route that gave the reply: it fails rather than moving to another model.
       const runFallback = async (error: ModelError, failedCall?: ModelCallRecord): Promise<RunResult> => {
-        if (!pinned && error.kind !== 'refusal' && options.fallback && !input.signal.aborted) {
+        if (
+          !pinned &&
+          error.kind !== 'refusal' &&
+          (!phase || error.kind !== 'budget') &&
+          options.fallback &&
+          !input.signal.aborted &&
+          !sharedBudget?.toolCalls &&
+          sharedBudget?.photoPhase !== 'unconfirmed' &&
+          (phase !== 'photo-prepare' || sharedBudget?.photoPhase === 'pending')
+        ) {
           return answerFromFallback(options.fallback, failedCall)
         }
         throw error
@@ -129,27 +177,45 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
         return answerFromFallback(options.fallback, undefined, { ...pinned, role: 'main' })
       }
 
+      if (
+        phase &&
+        pinned &&
+        (pinned.transport !== 'subscription' ||
+          pinned.role !== (options.role ?? 'main') ||
+          (options.model !== '' && pinned.model !== options.model))
+      ) {
+        throw new ModelError('transient', 'the reply route is not configured')
+      }
       if (options.breaker.isOpen(options.role ?? 'main')) {
         return runFallback(new ModelError('rate_limit', 'subscription breaker is open'))
       }
 
       const startedAt = now()
+      const remaining = input.context.deadline - startedAt.getTime()
+      if (phase && remaining <= 0) throw new ModelError('transient', 'turn deadline reached')
+      const signal = phase ? AbortSignal.any([input.signal, AbortSignal.timeout(remaining)]) : input.signal
+      reserveModelAttempt(sharedBudget, phase)
       const session = options.toolServer.open({
         turnId: input.context.turnId,
         tools: input.tools,
-        firstTool: input.firstTools?.[0],
+        firstTools: input.firstTools,
+        sharedBudget,
+        phase,
         maxToolCalls: input.maxToolCalls,
-        signal: input.signal
+        deadline: input.context.deadline,
+        signal
       })
 
       let initModel: string | undefined
       let failure: ModelError | undefined
       let rawText = ''
+      let lastResult: RunnerResultLine | undefined
+      let confirmed = !phase
       const rawEffort = input.context.think && options.deepEffort ? options.deepEffort : options.effort
       const effort = rawEffort === '' ? 'medium' : rawEffort
 
       try {
-        const timeoutMs = Math.max(1000, input.context.deadline - startedAt.getTime())
+        const timeoutMs = Math.max(phase ? 1 : 1000, input.context.deadline - startedAt.getTime())
         const system = renderSystem(
           input.system,
           input.tools.map((tool) => tool.schema.name)
@@ -163,7 +229,9 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
           tools: { url: options.subscription.toolServerUrl, token: session.token },
           timeoutMs
         }
-        if (options.model !== '') payload['model'] = options.model
+        if (phase) payload['phase'] = phase
+        const requestedModel = phase && pinned ? pinned.model : options.model
+        if (requestedModel !== '') payload['model'] = requestedModel
         payload['effort'] = effort
 
         let response: Response
@@ -175,7 +243,7 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
               authorization: `Bearer ${options.runnerToken}`
             },
             body: JSON.stringify(payload),
-            signal: input.signal
+            signal
           })
         } catch {
           failure = new ModelError('transient', 'subscription runner request failed')
@@ -183,6 +251,8 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
         }
 
         if (!failure) {
+          // The host rejects these envelopes before starting a child.
+          if (phase && [400, 401, 403, 404, 405, 413].includes(response.status)) confirmed = true
           if (response.status === 401 || response.status === 403) {
             failure = new ModelError('auth', 'subscription runner authentication failed')
           } else if (response.status >= 500) {
@@ -197,18 +267,12 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
             }
           }
         }
-      } finally {
-        session.end()
-      }
-
-      if (!failure) {
-        if (input.signal.aborted) {
-          failure = new ModelError('transient', 'aborted')
-        } else {
-          let lastResult: RunnerResultLine | undefined
+        if (!failure) {
+          if (signal.aborted) failure = new ModelError('transient', 'aborted')
           let runnerError: string | undefined
           let assistantError: string | undefined
-          for (const line of rawText.split('\n')) {
+          const lines = rawText.trimEnd().split('\n')
+          for (const [index, line] of lines.entries()) {
             const trimmed = line.trim()
             if (trimmed === '') continue
             let parsed: Record<string, unknown>
@@ -217,7 +281,10 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
             } catch {
               continue
             }
-            if (parsed['type'] === 'runner_error') {
+            if (parsed === null || typeof parsed !== 'object') continue
+            if (parsed['type'] === 'runner_closed' && index === lines.length - 1) {
+              confirmed = true
+            } else if (parsed['type'] === 'runner_error') {
               runnerError = typeof parsed['kind'] === 'string' ? parsed['kind'] : 'unknown'
             } else if (
               parsed['type'] === 'system' &&
@@ -234,53 +301,62 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
 
           // A failed result says why the run failed. The program then exits with an error, so the runner's exit line
           // is only the cause when no failed result came.
-          if (lastResult && (lastResult.is_error === true || lastResult.subtype !== 'success')) {
+          if (phase && !confirmed) {
+            failure = new ModelError('transient', 'subscription child close not confirmed')
+          } else if (lastResult && (lastResult.is_error === true || lastResult.subtype !== 'success')) {
             failure = new ModelError(classifyFailure(lastResult, assistantError), 'subscription run failed')
           } else if (runnerError !== undefined) {
             failure = new ModelError('transient', `subscription runner error: ${runnerError}`)
           } else if (!lastResult) {
             failure = new ModelError('malformed', 'subscription runner returned no result')
-          } else if (typeof lastResult.result !== 'string' || lastResult.result === '') {
+          } else if (typeof lastResult.result !== 'string' || (phase !== 'photo-prepare' && lastResult.result === '')) {
             failure = new ModelError('malformed', 'subscription runner returned an empty result')
-          } else {
-            const durationMs = Math.max(0, now().getTime() - startedAt.getTime())
-            const model = initModel ?? (options.model || 'subscription')
-            // The program reports input without its cache reads and writes; count them in, as the API runner does.
-            const cacheRead = Number(lastResult.usage?.cache_read_input_tokens ?? 0)
-            const cacheWrite = Number(lastResult.usage?.cache_creation_input_tokens ?? 0)
-            const usage: ModelUsage = {
-              inputTokens: Number(lastResult.usage?.input_tokens ?? 0) + cacheRead + cacheWrite,
-              outputTokens: Number(lastResult.usage?.output_tokens ?? 0),
-              cachedTokens: cacheRead
-            }
-            const costUsd = typeof lastResult.total_cost_usd === 'number' ? lastResult.total_cost_usd : 0
-            const call: ModelCallRecord = {
-              role: options.role ?? 'main',
-              model,
-              transport: 'subscription',
-              effort,
-              attempt: 1,
-              startedAt,
-              durationMs,
-              usage,
-              costUsd
-            }
-            input.onCall?.(call)
-            return {
-              text: lastResult.result,
-              usage,
-              costUsd,
-              model,
-              role: options.role ?? 'main',
-              transport: 'subscription',
-              calls: [call],
-              toolMs: session.state.toolMs,
-              chainLimit: session.state.chainLimit,
-              receipts: session.state.receipts
-            }
           }
         }
+      } finally {
+        await session.end(
+          confirmed,
+          Boolean(failure && failure.kind !== 'refusal' && failure.kind !== 'budget' && !signal.aborted)
+        )
       }
+      if (phase && (!confirmed || sharedBudget?.photoPhase === 'unconfirmed')) {
+        failure = new ModelError('transient', 'subscription child or tool close not confirmed')
+      }
+      if (signal.aborted || (phase && now().getTime() >= input.context.deadline))
+        failure = new ModelError('transient', 'aborted')
+      const model = phase
+        ? pinned?.model || options.model || initModel || 'subscription'
+        : (initModel ?? (options.model || 'subscription'))
+      if (!failure && lastResult) {
+        const durationMs = Math.max(0, now().getTime() - startedAt.getTime())
+        const usage = resultUsage(lastResult)
+        const costUsd = typeof lastResult.total_cost_usd === 'number' ? lastResult.total_cost_usd : 0
+        const call: ModelCallRecord = {
+          role: options.role ?? 'main',
+          model,
+          transport: 'subscription',
+          effort,
+          attempt: 1,
+          startedAt,
+          durationMs,
+          usage,
+          costUsd
+        }
+        input.onCall?.(call)
+        return {
+          text: phase === 'photo-prepare' ? '' : (lastResult.result as string),
+          usage,
+          costUsd,
+          model,
+          role: options.role ?? 'main',
+          transport: 'subscription',
+          calls: [call],
+          toolMs: session.state.toolMs,
+          chainLimit: session.state.chainLimit,
+          receipts: [...session.state.receipts]
+        }
+      }
+      failure ??= new ModelError('malformed', 'subscription runner returned no result')
 
       if (failure.kind === 'rate_limit' || failure.kind === 'auth') {
         options.breaker.open(options.role ?? 'main')
@@ -295,17 +371,19 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
 
       const failedCall: ModelCallRecord = {
         role: options.role ?? 'main',
-        model: initModel ?? (options.model || 'subscription'),
+        model,
         transport: 'subscription',
         effort,
         attempt: 1,
         startedAt,
         durationMs: Math.max(0, now().getTime() - startedAt.getTime()),
+        ...(phase && lastResult?.usage ? { usage: resultUsage(lastResult) } : {}),
+        ...(phase && typeof lastResult?.total_cost_usd === 'number' ? { costUsd: lastResult.total_cost_usd } : {}),
         error: failure,
         failureKind: failure.kind
       }
       input.onCall?.(failedCall)
-      if (session.state.toolCalls > 0) throw failure
+      if (session.state.toolCalls > 0 || (phase && !confirmed) || signal.aborted) throw failure
       return runFallback(failure, failedCall)
     }
   }
@@ -338,6 +416,9 @@ export function withSubscriptionFallback(api: TurnRunner, wrapper: TurnRunner): 
       } catch (error) {
         if (
           usedTool ||
+          input.sharedBudget?.toolCalls ||
+          input.sharedBudget?.photoPhase === 'unconfirmed' ||
+          (input.phase === 'photo-prepare' && input.sharedBudget?.photoPhase !== 'pending') ||
           input.signal.aborted ||
           !(error instanceof ModelError) ||
           error.kind === 'refusal' ||

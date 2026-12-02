@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { forgetEpoch } from '../memory/store.js'
 import { storeUserMessage } from '../turn/window.js'
 import { type Db, isoNow, type Storage } from './database.js'
@@ -11,12 +12,16 @@ export interface PhotoBinding {
 export type PhotoIngress = PhotoBinding & { evidenceHash: string }
 export type PhotoOrigin = 'command' | 'natural' | 'clarification'
 export type PhotoDecision =
-  | { kind: 'pass' }
+  | { kind: 'pass'; authoredText?: string; actionText?: string }
   | {
       kind: 'owned'
       origin: PhotoOrigin
       deadline: string
       text: string
+      actionText?: string
+      think?: boolean
+      intent?: 'positive' | 'ambiguous'
+      confirmation?: { originMid: string; subject: FrozenPhotoSubject }
       quote?: { text: string; id?: string; ofAira: boolean }
     }
 export type PhotoDisposition = { kind: 'pass' | 'owned'; fresh: boolean } | { kind: 'conflict' }
@@ -56,8 +61,8 @@ export function admitPhotoIngress(
     if (owned && decision.deadline <= at) return { kind: 'conflict' }
     db.prepare(
       `INSERT INTO web_photo_ingress
-       (chat_id, inbound_mid, sender_id, route_id, evidence_hash, disposition, origin, created_at, deadline, forget_epoch)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (chat_id, inbound_mid, sender_id, route_id, evidence_hash, disposition, origin, created_at, deadline, forget_epoch, authored_hash, action_hash, think, intent_kind)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       input.chatId,
       input.mid,
@@ -68,9 +73,29 @@ export function admitPhotoIngress(
       owned ? decision.origin : null,
       at,
       owned ? decision.deadline : at,
-      forgetEpoch(db, input.chatId)
+      forgetEpoch(db, input.chatId),
+      owned
+        ? authoredHash(decision.text)
+        : decision.authoredText === undefined
+          ? null
+          : authoredHash(decision.authoredText),
+      decision.actionText === undefined ? null : authoredHash(decision.actionText),
+      Number(owned && !!decision.think),
+      owned ? (decision.intent ?? 'positive') : null
     )
     if (owned) {
+      if (decision.confirmation) {
+        const { originMid, subject } = decision.confirmation
+        const removed = db
+          .prepare(
+            'DELETE FROM web_photo_clarification WHERE chat_id=? AND sender_id=? AND origin_mid=? AND route_id=? AND expires_at>? AND forget_epoch=?'
+          )
+          .run(input.chatId, input.senderId, originMid, input.routeId, at, forgetEpoch(db, input.chatId))
+        if (removed.changes !== 1) throw new Error('photo clarification expired')
+        db.prepare(
+          'UPDATE web_photo_ingress SET subject=?,depiction=?,subject_evidence=? WHERE chat_id=? AND inbound_mid=?'
+        ).run(subject.text, subject.depiction, JSON.stringify(subject.evidence), input.chatId, input.mid)
+      }
       db.prepare(
         `INSERT INTO inbound_message (chat_id, mid, sender_id, state, received_at)
          VALUES (?, ?, ?, 'received', ?)`
@@ -95,9 +120,8 @@ export function claimPhotoAttempt(
   input: PhotoBinding,
   turnId: string,
   fence: string,
-  now: () => Date
+  _now: () => Date
 ): boolean {
-  const at = isoNow(now)
   const row = db
     .prepare(
       `SELECT p.attempt_turn_id, s.id
@@ -107,13 +131,13 @@ export function claimPhotoAttempt(
        JOIN session_message s ON s.chat_id = i.chat_id AND s.mid = i.mid AND s.sender_id = i.sender_id AND s.role = 'user'
        JOIN chat c ON c.chat_id = p.chat_id AND c.status = 'active'
        WHERE p.chat_id = ? AND p.inbound_mid = ? AND p.sender_id = ? AND p.route_id = ?
-         AND p.disposition = 'owned' AND p.cancelled_at IS NULL AND p.deadline > ? AND p.forget_epoch = ?
+         AND p.disposition = 'owned'
          AND i.state = 'received' AND t.state = 'running' AND t.turn_id = ?
          AND (s.turn_id IS NULL OR s.turn_id IN (SELECT turn_id FROM turn WHERE state = 'interrupted'))
          AND (p.attempt_turn_id IS NULL OR p.attempt_turn_id IN (SELECT turn_id FROM turn WHERE state = 'interrupted'))
          AND (SELECT count(*) FROM inbound_message WHERE turn_id = t.turn_id) = 1`
     )
-    .get(input.chatId, input.mid, input.senderId, input.routeId, at, forgetEpoch(db, input.chatId), turnId) as
+    .get(input.chatId, input.mid, input.senderId, input.routeId, turnId) as
     { attempt_turn_id: string | null; id: number } | undefined
   if (!row) return false
   db.prepare('UPDATE session_message SET turn_id = ? WHERE id = ?').run(turnId, row.id)
@@ -220,4 +244,53 @@ export function bindPreparedPhoto(db: Db, attempt: PhotoAttempt, prepared: Prepa
       .run(attempt.turnId, prepared.callId, prepared.receiptId, prepared.sha256, attempt.chatId, attempt.mid)
       .changes === 1
   )
+}
+
+export function authoredHash(text: string): string {
+  return createHash('sha256').update(text).digest('hex')
+}
+
+export interface StoredPhotoRequest {
+  origin: PhotoOrigin
+  intent: 'positive' | 'ambiguous'
+  deadline: string
+  think: boolean
+  forgetEpoch: number
+  actionHash: string | null
+  subject: string | null
+  depiction: string | null
+  subjectEvidence: string | null
+}
+export function readPhotoRequest(db: Db, input: PhotoBinding): StoredPhotoRequest | undefined {
+  const row = db
+    .prepare(
+      `SELECT origin,intent_kind,deadline,think,forget_epoch,action_hash,subject,depiction,subject_evidence FROM web_photo_ingress
+     WHERE chat_id=? AND inbound_mid=? AND sender_id=? AND route_id=? AND disposition='owned'`
+    )
+    .get(input.chatId, input.mid, input.senderId, input.routeId) as
+    | {
+        origin: PhotoOrigin
+        intent_kind: 'positive' | 'ambiguous' | null
+        deadline: string
+        think: number
+        forget_epoch: number
+        action_hash: string | null
+        subject: string | null
+        depiction: string | null
+        subject_evidence: string | null
+      }
+    | undefined
+  return row
+    ? {
+        origin: row.origin,
+        intent: row.intent_kind ?? 'ambiguous',
+        deadline: row.deadline,
+        think: row.think === 1,
+        forgetEpoch: row.forget_epoch,
+        actionHash: row.action_hash,
+        subject: row.subject,
+        depiction: row.depiction,
+        subjectEvidence: row.subject_evidence
+      }
+    : undefined
 }

@@ -90,7 +90,8 @@ function isValidRequest(body) {
   if (typeof body.tools.url !== 'string' || !LOOPBACK_URL_RE.test(body.tools.url)) return false
   if (typeof body.tools.token !== 'string' || !HEX_TOKEN_RE.test(body.tools.token)) return false
   if (typeof body.timeoutMs !== 'number' || !Number.isFinite(body.timeoutMs)) return false
-  if (body.timeoutMs < 1000 || body.timeoutMs > 600000) return false
+  if (body.phase !== undefined && body.phase !== 'photo-prepare' && body.phase !== 'photo-facts') return false
+  if (body.timeoutMs < (body.phase ? 1 : 1000) || body.timeoutMs > 600000) return false
   return true
 }
 
@@ -147,6 +148,12 @@ async function handleRun(req, res) {
   } catch (error) {
     await cleanup()
     throw error
+  }
+
+  // A phased caller may time out while we create the private files. Do not start a late child.
+  if (body.phase && res.destroyed) {
+    await cleanup()
+    return
   }
 
   const args = [
@@ -206,6 +213,16 @@ async function handleRun(req, res) {
     }
   })
 
+  // Reserve the close acknowledgement for this service, not the child's output.
+  const writeChildLine = (line) => {
+    if (body.phase) {
+      try {
+        if (JSON.parse(line)?.type === 'runner_closed') return
+      } catch {}
+    }
+    if (!res.writableEnded) res.write(`${line}\n`)
+  }
+
   child.stdout.setEncoding('utf8')
   child.stdout.on('data', (chunk) => {
     buffer += chunk
@@ -213,7 +230,7 @@ async function handleRun(req, res) {
     while (nl !== -1) {
       const line = buffer.slice(0, nl)
       buffer = buffer.slice(nl + 1)
-      if (!res.writableEnded) res.write(`${line}\n`)
+      writeChildLine(line)
       nl = buffer.indexOf('\n')
     }
   })
@@ -235,14 +252,17 @@ async function handleRun(req, res) {
     clearTimeout(timer)
     activeChildren.delete(child)
     if (buffer !== '' && !res.writableEnded) {
-      res.write(`${buffer}\n`)
+      writeChildLine(buffer)
       buffer = ''
     }
     if (!timedOut && !clientClosed && code !== 0 && !res.writableEnded) {
       res.write(`${JSON.stringify({ type: 'runner_error', kind: 'exit', code: code ?? 1 })}\n`)
     }
     await cleanup()
-    if (!res.writableEnded) res.end()
+    if (!res.writableEnded) {
+      if (body.phase) res.write(`${JSON.stringify({ type: 'runner_closed' })}\n`)
+      res.end()
+    }
     process.stdout.write(`run ended code=${code ?? 'null'} ms=${Date.now() - started}\n`)
   })
 

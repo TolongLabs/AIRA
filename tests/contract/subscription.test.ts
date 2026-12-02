@@ -12,7 +12,7 @@ import {
   renderSystem,
   withSubscriptionFallback
 } from '../../src/models/subscription-runner.js'
-import { createToolServer, type ToolServer } from '../../src/models/tool-server.js'
+import { createToolServer, createTurnToolBudget, type ToolServer } from '../../src/models/tool-server.js'
 import { ModelError } from '../../src/models/types.js'
 import { createLogger } from '../../src/records/logger.js'
 import type { OfferedTool, ReplyTarget, RunResult, TurnContext, TurnRunner } from '../../src/turn/types.js'
@@ -189,6 +189,150 @@ describe('the subscription transport', () => {
   }
 
   describe('tool server', () => {
+    it('retires the photo token and permits one cached factual catalog subject to command order and remaining budget', async () => {
+      let clock = 0
+      const { server, url } = await startToolServer({ maxCallsPerTurn: 4, timeBudgetMs: 100 }, () => new Date(clock))
+      const log: { args: unknown; callId: string }[] = []
+      const photo = makeTool('send_photo', log, {
+        receipt: true,
+        delay: () => {
+          clock += 10
+        }
+      })
+      const weather = makeTool('weather', log, {
+        delay: () => {
+          clock += 20
+        }
+      })
+      const race = makeTool('race_result', log, {
+        delay: () => {
+          clock += 30
+        }
+      })
+      const page = makeTool('page', log)
+      const sharedBudget = createTurnToolBudget({
+        maxToolCalls: 3,
+        firstTools: ['send_photo', 'weather', 'race_result'],
+        maxModelAttempts: 2,
+        factualModelReserve: 1
+      })
+      const input = {
+        turnId: 'phase',
+        tools: [photo, weather, race, page],
+        sharedBudget,
+        signal: new AbortController().signal
+      }
+      const prep = server.open({ ...input, phase: 'photo-prepare' })
+      const first = await mcpClient(url, prep.token)
+      expect((await first.listTools()).tools.map((t) => t.name)).toEqual(['send_photo'])
+      expect((await first.callTool({ name: 'weather' })).isError).toBe(true)
+      const both = await Promise.all([first.callTool({ name: 'send_photo' }), first.callTool({ name: 'send_photo' })])
+      expect(both.filter((r) => !r.isError)).toHaveLength(1)
+      expect((await first.listTools()).tools).toEqual([])
+      await prep.end()
+      expect(sharedBudget.photoPhase).toBe('closed')
+      clock += 500
+      const facts = server.open({ ...input, phase: 'photo-facts' })
+      const second = await mcpClient(url, facts.token)
+      expect((await second.listTools()).tools.map((t) => t.name)).toEqual(['weather', 'race_result', 'page'])
+      expect(
+        (await fetch(`${url}/mcp`, { method: 'POST', headers: { Authorization: `Bearer ${prep.token}` }, body: '{}' }))
+          .status
+      ).toBe(401)
+      expect((await second.callTool({ name: 'send_photo' })).isError).toBe(true)
+      expect((await second.callTool({ name: 'page' })).isError).toBe(true)
+      expect((await second.callTool({ name: 'weather' })).isError).toBeFalsy()
+      expect((await second.callTool({ name: 'page' })).isError).toBe(true)
+      expect((await second.callTool({ name: 'race_result' })).isError).toBeFalsy()
+      expect((await second.listTools()).tools).toEqual([])
+      expect((await second.callTool({ name: 'page' })).isError).toBe(true)
+      expect(log.map((x) => x.callId)).toEqual(['phase:1', 'phase:2', 'phase:3'])
+      expect(sharedBudget).toMatchObject({
+        toolCalls: 3,
+        toolMs: 60,
+        receipts: ['rcpt_1'],
+        chainLimit: 'calls',
+        firstTools: []
+      })
+      await facts.end()
+      await first.close()
+      await second.close()
+    })
+
+    it('withdraws a cached factual tool after policy changes and refuses calls after the time budget', async () => {
+      let clock = 0
+      let available = true
+      const { server, url } = await startToolServer({ maxCallsPerTurn: 4, timeBudgetMs: 10 }, () => new Date(clock))
+      const log: { args: unknown; callId: string }[] = []
+      const weather = makeTool('weather', log, {
+        delay: () => {
+          clock += 10
+        }
+      })
+      const race = { ...makeTool('race_result', log), available: () => available }
+      const sharedBudget = createTurnToolBudget()
+      const facts = server.open({
+        turnId: 'cached-facts',
+        tools: [weather, race],
+        sharedBudget,
+        phase: 'photo-facts',
+        signal: new AbortController().signal
+      })
+      const client = await mcpClient(url, facts.token)
+      expect((await client.listTools()).tools.map((t) => t.name)).toEqual(['weather', 'race_result'])
+      available = false
+      expect((await client.callTool({ name: 'race_result' })).isError).toBe(true)
+      expect((await client.listTools()).tools.map((t) => t.name)).toEqual(['weather'])
+      expect((await client.callTool({ name: 'weather' })).isError).toBeFalsy()
+      expect((await client.listTools()).tools).toEqual([])
+      expect((await client.callTool({ name: 'weather' })).isError).toBe(true)
+      expect(sharedBudget).toMatchObject({ toolCalls: 1, toolMs: 10, chainLimit: 'time' })
+      expect(log.map((t) => t.callId)).toEqual(['cached-facts:1'])
+      await facts.end()
+      await client.close()
+    })
+
+    it('retires a token before waiting for an in-flight preparation to settle', async () => {
+      const { server, url } = await startToolServer()
+      const abort = new AbortController()
+      let entered!: () => void
+      let finish!: () => void
+      const started = new Promise<void>((resolve) => {
+        entered = resolve
+      })
+      const hold = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      const tool = {
+        ...makeTool('send_photo', []),
+        async call(_args: unknown, _id: string, signal: AbortSignal) {
+          entered()
+          await hold
+          expect(signal.aborted).toBe(true)
+          return { ok: false, content: 'closed' }
+        }
+      }
+      const sharedBudget = createTurnToolBudget()
+      const input = { turnId: 'drain', tools: [tool], sharedBudget, signal: abort.signal }
+      const prep = server.open({ ...input, phase: 'photo-prepare' })
+      const client = await mcpClient(url, prep.token)
+      const call = client.callTool({ name: 'send_photo' })
+      await started
+      const closed = prep.end()
+      expect(
+        (await fetch(`${url}/mcp`, { method: 'POST', headers: { Authorization: `Bearer ${prep.token}` }, body: '{}' }))
+          .status
+      ).toBe(401)
+      expect(() => server.open({ ...input, phase: 'photo-facts' })).toThrow(/phase/)
+      finish()
+      await call
+      await closed
+      expect(sharedBudget.photoPhase).toBe('closed')
+      const facts = server.open({ ...input, phase: 'photo-facts' })
+      await facts.end()
+      await client.close()
+    })
+
     it('answers 401 without a token, with a wrong token, and after end()', async () => {
       const { server, url } = await startToolServer()
       const session = server.open({ turnId: 't-auth', tools: [], signal: new AbortController().signal })
@@ -550,6 +694,153 @@ describe('the subscription transport', () => {
         ['search']
       )
       expect(sys).toBe('Core block.\n\nTools:\n- mcp__aira__search: finds stuff\n- other: untouched')
+    })
+
+    it('waits for a host child-close acknowledgement before rebuilding the factual session', async () => {
+      const { server, url } = await startToolServer()
+      const log: { args: unknown; callId: string }[] = []
+      const tokens: string[] = []
+      const events: string[] = []
+      const runner = createSubscriptionRunner({
+        subscription: { runnerUrl, toolServerUrl: url },
+        model: 'fake-model',
+        effort: '',
+        runnerToken: RUNNER_TOKEN,
+        toolServer: server,
+        breaker: createBreaker({ breakerMs: 60_000 }),
+        logger: createLogger({ level: 'error', module: 'sub-test' }),
+        fetch: async (input, init) => {
+          const payload = JSON.parse(String(init?.body))
+          tokens.push(payload.tools.token)
+          events.push(`spawn:${payload.phase}`)
+          const response = await fetch(input, init)
+          const raw = await response.text()
+          expect(JSON.parse(raw.trim().split('\n').at(-1)!)).toMatchObject({ type: 'runner_closed' })
+          events.push('closed')
+          return new Response(raw, { status: response.status })
+        }
+      })
+      const sharedBudget = createTurnToolBudget({
+        maxToolCalls: 3,
+        firstTools: ['send_photo', 'weather', 'race_result']
+      })
+      const input = {
+        system: [],
+        tools: [makeTool('send_photo', log, { receipt: true }), makeTool('weather', log), makeTool('race_result', log)],
+        context: makeContext('turn-photo', 8000),
+        signal: new AbortController().signal,
+        sharedBudget
+      }
+      const prep = await runner.run({
+        ...input,
+        phase: 'photo-prepare',
+        messages: [
+          { role: 'user', content: 'CALL send_photo {"q":"Driver Kestrel"}\nCALL send_photo {}\nCALL weather {}' }
+        ]
+      })
+      expect(prep.text).toBe('')
+      expect(sharedBudget.photoPhase).toBe('closed')
+      expect(sharedBudget.toolCalls).toBe(1)
+      expect(
+        (await fetch(`${url}/mcp`, { method: 'POST', headers: { Authorization: `Bearer ${tokens[0]}` }, body: '{}' }))
+          .status
+      ).toBe(401)
+      events.push('intake')
+      const facts = await runner.run({
+        ...input,
+        phase: 'photo-facts',
+        replyTarget: { transport: prep.transport, role: prep.role, model: prep.model },
+        messages: [{ role: 'user', content: 'CALL weather {}\nCALL race_result {}\nCALL send_photo {}' }]
+      })
+      expect(JSON.parse(facts.text).tools).toEqual(['weather', 'race_result'])
+      expect(events).toEqual(['spawn:photo-prepare', 'closed', 'intake', 'spawn:photo-facts', 'closed'])
+      expect(tokens[0]).not.toBe(tokens[1])
+      expect(log.map((x) => x.callId)).toEqual(['turn-photo:1', 'turn-photo:2', 'turn-photo:3'])
+      expect(facts.receipts).toEqual(['rcpt_1'])
+      expect([prep.costUsd, facts.costUsd]).toEqual([0.012, 0.012])
+      expect(sharedBudget.modelAttempts).toBe(2)
+    })
+
+    it('does not spawn a factual process or fallback after an unconfirmed prepare close', async () => {
+      const { server, url } = await startToolServer()
+      const fallback = makeFallback()
+      const fetchMock = vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              type: 'result',
+              subtype: 'success',
+              result: 'not closed',
+              usage: { input_tokens: 5, output_tokens: 2 },
+              total_cost_usd: 0.002
+            }) + '\n'
+          )
+      )
+      const onCall = vi.fn()
+      const runner = createSubscriptionRunner({
+        subscription: { runnerUrl, toolServerUrl: url },
+        model: 'fake-model',
+        effort: '',
+        runnerToken: RUNNER_TOKEN,
+        toolServer: server,
+        breaker: createBreaker({ breakerMs: 60_000 }),
+        fallback,
+        logger: createLogger({ level: 'error', module: 'sub-test' }),
+        fetch: fetchMock
+      })
+      const sharedBudget = createTurnToolBudget()
+      const input = {
+        system: [],
+        messages: [{ role: 'user' as const, content: 'Driver Kestrel' }],
+        tools: [],
+        context: makeContext('unconfirmed'),
+        signal: new AbortController().signal,
+        sharedBudget,
+        onCall
+      }
+      await expect(runner.run({ ...input, phase: 'photo-prepare' })).rejects.toMatchObject({ kind: 'transient' })
+      expect(sharedBudget.photoPhase).toBe('unconfirmed')
+      await expect(runner.run({ ...input, phase: 'photo-facts' })).rejects.toMatchObject({ kind: 'transient' })
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(fallback.calls).toBe(0)
+      expect(onCall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          failureKind: 'transient',
+          usage: { inputTokens: 5, outputTokens: 2, cachedTokens: 0 },
+          costUsd: 0.002
+        })
+      )
+    })
+
+    it('does not start a phase when the turn deadline is exhausted', async () => {
+      const { server, url } = await startToolServer()
+      const fetchMock = vi.fn(async () => {
+        throw new Error('must not spawn')
+      })
+      const fallback = makeFallback()
+      const runner = createSubscriptionRunner({
+        subscription: { runnerUrl, toolServerUrl: url },
+        model: 'fake-model',
+        effort: '',
+        runnerToken: RUNNER_TOKEN,
+        toolServer: server,
+        breaker: createBreaker({ breakerMs: 60_000 }),
+        fallback,
+        logger: createLogger({ level: 'error', module: 'sub-test' }),
+        fetch: fetchMock
+      })
+      const input = {
+        system: [],
+        messages: [],
+        tools: [],
+        context: makeContext('expired', -1),
+        signal: new AbortController().signal,
+        sharedBudget: createTurnToolBudget()
+      }
+      await expect(runner.run({ ...input, phase: 'photo-prepare' })).rejects.toMatchObject({ kind: 'transient' })
+      await expect(runner.run({ ...input, phase: 'photo-facts' })).rejects.toMatchObject({ kind: 'transient' })
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(fallback.calls).toBe(0)
     })
 
     it('runs a full turn with two CALL lines, returning reply, usage, call record, and receipts', async () => {

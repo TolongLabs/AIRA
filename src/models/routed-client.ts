@@ -37,6 +37,8 @@ export interface RoutedClientOptions {
   now?: () => Date
   /** A regeneration's route. Only this role and model answer, and no other target does. */
   pin?: ReplyRoute
+  /** The caller accounts for the first request; every additional actual attempt uses this gate. */
+  beforeRetry?: () => void
 }
 
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -98,6 +100,7 @@ export function createRoutedClient(options: RoutedClientOptions): ModelClient {
         return { ok: false, error: new ModelError('rate_limit', 'the reply route is rate limited') }
       }
 
+      if (attemptState.count > 0) options.beforeRetry?.()
       attemptState.count += 1
       const attempt = attemptState.count
       const startedAt = now()

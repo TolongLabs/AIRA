@@ -40,6 +40,7 @@ export interface CoreToolOptions {
   identify?: IdentifyToolOptions
   standaloneTextOnly?: boolean
   standaloneReportPermission?: (context: TurnContext) => boolean
+  standalonePhotoPermission?: (context: TurnContext) => boolean
   standaloneReminderScope?: ReminderScopeFor
 }
 
@@ -74,6 +75,9 @@ export function registerCoreTools(
     registry.register({ ...reminderListTool(storage, scopeFor), permission })
     registry.register({ ...reminderCancelTool(storage, ports, logger, scopeFor), permission })
   }
+  if (options.standaloneTextOnly && options.standalonePhotoPermission) {
+    registry.register({ ...sendPhotoTool(storage, ports), permission: options.standalonePhotoPermission })
+  }
   registry.register(setMuteTool(storage))
   if (!options.standaloneTextOnly) {
     registry.register(makeReportTool(storage, ports))
@@ -85,5 +89,5 @@ export function registerCoreTools(
     registry.register({ ...makeReportTool(storage, ports), permission: options.standaloneReportPermission })
   }
   registry.register(helpTool(registry))
-  registry.register(listTool(registry))
+  registry.register(listTool({ ...registry, offered: (context) => registry.offered(context, true) }))
 }

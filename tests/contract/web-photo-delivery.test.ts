@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createStandaloneDeliveryLedger } from '../../src/gateway/standalone-delivery.js'
 import { createPhotoDelivery, recoverPhotoCheckpoints } from '../../src/gateway/web-photo-delivery.js'
 import { ensureChat, setChatStatus } from '../../src/settings/chats.js'
@@ -57,13 +57,15 @@ function fixture() {
   }
   let time = start
   let enabled = true
+  let senderAllowed = true
   let route: string | null = attempt.routeId
   const now = () => new Date(time)
   const delivery = createPhotoDelivery(storage, {
     now,
     filesDir,
     currentRoute: () => route,
-    mayDeliverPhoto: () => enabled,
+    mayDeliverPhoto: () => enabled && senderAllowed,
+    mayDeliverReply: () => senderAllowed,
     photoMimes: () => ['image/jpeg', 'image/png']
   })
   cleanup.push(delivery.closeTimers)
@@ -122,6 +124,9 @@ function fixture() {
     disable: () => {
       enabled = false
     },
+    removeSender: () => {
+      senderAllowed = false
+    },
     revoke: () => {
       route = null
     }
@@ -168,6 +173,39 @@ describe('one native photo attempt and immutable reply', () => {
     expect(f.delivery.claim({ ...f.attempt, id: image.id })).toBeNull()
     expect(f.delivery.resume(f.attempt)!.phase).toBe('final')
     expect(f.content()).toBe(reply.unsent)
+    const text = f.delivery.resume(f.attempt)!.deliveries[0]!
+    expect(f.delivery.claim({ ...f.attempt, id: text.id })).toMatchObject({ kind: 'text' })
+  })
+
+  it('does not dispatch final text when the member loses reply permission', () => {
+    const f = fixture()
+    const image = f.seal()!
+    f.removeSender()
+    expect(f.delivery.claim({ ...f.attempt, id: image.id })).toBeNull()
+    const text = f.delivery.resume(f.attempt)!.deliveries[0]!
+    expect(f.delivery.claim({ ...f.attempt, id: text.id })).toBeNull()
+    expect(f.delivery.resume(f.attempt)!.deliveries).toEqual([])
+  })
+
+  it('retries a transient failed final close from the same sealed checkpoint', async () => {
+    vi.useFakeTimers()
+    try {
+      const f = fixture()
+      const image = f.seal()!
+      expect(f.delivery.claim({ ...f.attempt, id: image.id })).not.toBeNull()
+      const tx = vi.spyOn(f.storage, 'tx').mockImplementationOnce(() => {
+        throw new Error('fixture write failure')
+      })
+      f.advance(12_000)
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(f.content()).toBeUndefined()
+      tx.mockRestore()
+      await vi.advanceTimersByTimeAsync(250)
+      expect(f.content()).toBe(reply.uncertain)
+      expect(f.delivery.claim({ ...f.attempt, id: image.id })).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('recovers an interrupted ambiguous native attempt as unknown without another image', () => {

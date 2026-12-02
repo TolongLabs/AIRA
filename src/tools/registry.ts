@@ -6,10 +6,20 @@ import type { Redactor } from '../records/redact.js'
 import { recordFailure, recordToolCall } from '../records/turn-record.js'
 import type { SocialLookupObservation, SocialLookupObserver } from '../social/types.js'
 import { type Db, isoNow, type Storage } from '../storage/database.js'
+import { bindPreparedPhoto, freezePhotoSubject, readPhotoRequest } from '../storage/web-photo.js'
+import {
+  currentPhotoGrant,
+  type PhotoPreparationArgs,
+  type PhotoTurnControl,
+  photoNominationSchema,
+  photoPhaseAllows,
+  readBoundPhoto
+} from '../turn/photo-phase.js'
+import { groundPhotoSubject } from '../turn/photo-subject.js'
 import { type SourceLookup, searchLookup } from '../turn/sources.js'
 import type { OfferedTool, TurnContext } from '../turn/types.js'
 import { outcomePayload } from './outcomes.js'
-import type { Receipt, ReceiptDraft, ToolContext, ToolDefinition, ToolResult } from './types.js'
+import type { Receipt, ReceiptDraft, ToolContext, ToolDefinition, ToolFailure, ToolResult } from './types.js'
 
 const TOOL_NAME = /^[a-z][a-z0-9_]{1,39}$/
 const EXTERNAL_TOOL_NAME = /^[a-z][a-z0-9_-]{0,31}\.[A-Za-z0-9_-]{1,64}$/
@@ -73,8 +83,8 @@ export interface ToolRegistry {
   takeSources(turnId: string): SourceUse[]
   /** May this chat use this tool, in any mode? Feature switch and permission. */
   enabled(name: string, context: TurnContext): boolean
-  /** The tools the model may call this turn: mode `both` or `implicit`, and enabled. Implements `ToolOffer`. */
-  offered(context: TurnContext): OfferedTool[]
+  /** The tools the model may call this turn. Catalog mode is for `/list`, not for execution. */
+  offered(context: TurnContext, catalog?: boolean): OfferedTool[]
   /** The commands this chat may use, sorted by name. */
   commands(context: TurnContext): CommandEntry[]
   /** Runs one call. Never throws: every failure is a typed result. */
@@ -110,6 +120,12 @@ interface StoredReceiptRow {
   target: string | null
   state: string | null
   chat_id: string
+}
+
+interface PhotoCall {
+  control: PhotoTurnControl
+  args: PhotoPreparationArgs
+  source: 'model' | 'command'
 }
 
 function formatZodIssues(error: z.ZodError): string {
@@ -185,25 +201,49 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     return false
   }
 
-  const offeredDefs = (context: TurnContext): ToolDefinition[] =>
-    [...tools.values()].filter((def) => (def.mode === 'both' || def.mode === 'implicit') && enabled(def.name, context))
+  const phaseAvailable = (name: string, context: TurnContext): boolean => {
+    if (!photoPhaseAllows(name, context)) return false
+    const photo = context.photo
+    if (name !== 'send_photo' || !photo) return true
+    try {
+      return photo.slot === 'unused' && deps.storage.read((db) => currentPhotoGrant(db, context, photo, now))
+    } catch {
+      return false
+    }
+  }
+
+  const offeredDefs = (context: TurnContext, catalog = false): ToolDefinition[] =>
+    [...tools.values()].filter(
+      (def) =>
+        (def.mode === 'both' || def.mode === 'implicit') &&
+        (catalog || phaseAvailable(def.name, context)) &&
+        enabled(def.name, context)
+    )
 
   // Once a page or post is read, core state changes are refused for the rest of the turn, except the turn's
-  // command tool. Undefined when the call may run.
-  const readTainted = (def: ToolDefinition, context: TurnContext): ToolResult | undefined => {
+  // command tool. Owned photo preparation is deliberately stricter, even for /photo. Undefined when the call may run.
+  const readTainted = (def: ToolDefinition, context: TurnContext): ToolFailure | undefined => {
     if (!def.mutates || !context.sources.readThisTurn()) return undefined
-    if (context.kind === 'command' && context.commandTool === def.name) return undefined
+    if (context.kind === 'command' && context.commandTool === def.name && !(context.photo && def.name === 'send_photo'))
+      return undefined
     return { ok: false, kind: 'refused', reason: 'state change after a page read', code: 'after_read' }
   }
 
-  const offeredExternals = (context: TurnContext): ExternalTool[] =>
-    [...externalTools.values()].filter((ext) => isExternalEnabled(ext, context))
+  const offeredExternals = (context: TurnContext, catalog = false): ExternalTool[] =>
+    [...externalTools.values()].filter(
+      (ext) => isExternalEnabled(ext, context) && (catalog || phaseAvailable(ext.name, context))
+    )
+
+  const offeredDescription = (def: ToolDefinition, context: TurnContext, catalog = false): string =>
+    !catalog && def.name === 'send_photo' && context.photo
+      ? 'Prepares one real photo of the grounded subject for later delivery. Does not send it.'
+      : def.description
 
   const checkAccess = (
     def: ToolDefinition,
     source: 'model' | 'command',
     context: TurnContext
-  ): ToolResult | undefined => {
+  ): ToolFailure | undefined => {
     if (context.portableReminder) return { ok: false, kind: 'refused', reason: 'standalone reminder is text only' }
     if (def.mode === 'explicit' && source === 'model') {
       return { ok: false, kind: 'refused', reason: 'tool is explicit only' }
@@ -230,6 +270,9 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
       return { ok: false, kind: 'invalid', reason: 'call id belongs to another call' }
     }
     const parsed = JSON.parse(row.result) as { ok: true; data: unknown; receiptId?: string }
+    if (def.name === 'send_photo' && (parsed.data as { prepared?: boolean } | null)?.prepared === true) {
+      return { ok: false, kind: 'refused', reason: 'a native preparation receipt is not a legacy attachment' }
+    }
     const receiptRow = deps.storage.read(
       (db) =>
         db
@@ -263,7 +306,8 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     parsedArgs: unknown,
     context: TurnContext,
     call: { callId: string; signal?: AbortSignal },
-    observeSocialLookup?: SocialLookupObserver
+    observeSocialLookup?: SocialLookupObserver,
+    photoCall?: PhotoCall
   ): Promise<{ result: ToolResult; error?: unknown }> => {
     const timeoutMs = def.timeoutMs ?? deps.config.tools.defaultTimeoutMs
     const controller = new AbortController()
@@ -271,6 +315,22 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     if (call.signal) {
       if (call.signal.aborted) controller.abort(call.signal.reason)
       else call.signal.addEventListener('abort', onParentAbort, { once: true })
+    }
+
+    const checkPhotoCommit = (db: Db) => {
+      if (!photoCall) return
+      const { control, args, source } = photoCall
+      const frozen = readPhotoRequest(db, control.attempt)
+      if (
+        controller.signal.aborted ||
+        control.slot !== 'used' ||
+        !currentPhotoGrant(db, context, control, now) ||
+        checkAccess(def, source, context) ||
+        frozen?.subject !== args.subject ||
+        frozen.depiction !== args.depiction
+      ) {
+        throw new Error('photo preparation authority expired')
+      }
     }
 
     let committedResult: { ok: true; data: unknown; receipt: Receipt } | undefined
@@ -291,6 +351,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
       }
       commitCalled = true
       const out = deps.storage.tx((db) => {
+        checkPhotoCommit(db)
         const { data, receipt: draft } = write(db)
         const at = isoNow(now)
         const reused = draft.reuseReceiptId
@@ -342,6 +403,43 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
           )
         }
 
+        if (photoCall) {
+          const { control, args } = photoCall
+          checkPhotoCommit(db)
+          const bound = readBoundPhoto(db, control.attempt)
+          if (args.reuse) {
+            if (
+              !bound ||
+              !reused ||
+              bound.receiptId !== args.reuse.receiptId ||
+              bound.callId !== args.reuse.callId ||
+              bound.sha256 !== args.reuse.sha256 ||
+              bound.path !== args.reuse.path ||
+              bound.bytes !== args.reuse.bytes ||
+              receiptId !== bound.receiptId ||
+              draft.target !== bound.sha256
+            ) {
+              throw new Error('photo receipt reuse is not the bound preparation')
+            }
+          } else if (
+            bound !== undefined ||
+            reused ||
+            !draft.target ||
+            !bindPreparedPhoto(
+              db,
+              control.attempt,
+              {
+                callId: call.callId,
+                receiptId,
+                sha256: draft.target
+              },
+              now
+            )
+          ) {
+            throw new Error('photo receipt could not bind to its request')
+          }
+        }
+
         const receipt: Receipt = {
           receiptId,
           callId: reused?.call_id ?? call.callId,
@@ -385,7 +483,11 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     })
 
     const handlerPromise = Promise.resolve()
-      .then(() => def.handler(parsedArgs, toolContext))
+      .then(() => {
+        // The grant can close between reserving the slot and this handler microtask.
+        if (photoCall) deps.storage.read(checkPhotoCommit)
+        return def.handler(parsedArgs, toolContext)
+      })
       .then((value) => ({ timedOut: false as const, value }))
       .catch((err: unknown) => ({ timedOut: false as const, err }))
 
@@ -431,6 +533,81 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
       ended = true
       if (timer !== undefined) clearTimeout(timer)
       call.signal?.removeEventListener('abort', onParentAbort)
+    }
+  }
+
+  const preparePhoto = async (
+    def: ToolDefinition,
+    args: unknown,
+    context: TurnContext,
+    control: PhotoTurnControl,
+    call: { callId: string; source: 'model' | 'command'; signal?: AbortSignal }
+  ): Promise<{ result: ToolResult; error?: unknown }> => {
+    const finish = (result: ToolFailure, outcome: PhotoTurnControl['outcome']) => {
+      if (control.outcome === 'unresolved') control.outcome = outcome
+      return { result }
+    }
+    try {
+      const refused = checkAccess(def, call.source, context) ?? readTainted(def, context)
+      if (refused) return finish(refused, 'disabled')
+      const prep = deps.storage.tx((db) => {
+        if (call.signal?.aborted || control.slot !== 'used' || !currentPhotoGrant(db, context, control, now))
+          return undefined
+        const request = readPhotoRequest(db, control.attempt)
+        const command = context.kind === 'command' && context.commandTool === def.name
+        if (!request || (call.source === 'command') !== command || command !== (request.origin === 'command'))
+          return undefined
+        // A model-supplied call id is never authority to reuse a previous result.
+        if (db.prepare('SELECT 1 FROM tool_result WHERE call_id = ?').get(call.callId)) return undefined
+        const parsed = photoNominationSchema(control.scope, request.depiction).safeParse(args)
+        const live = control.liveFence()
+        if (!parsed.success || !live) return 'clarify' as const
+        const subject = groundPhotoSubject(control.scope, parsed.data, live)
+        if (subject.kind !== 'grounded') return 'clarify' as const
+        if (request.subject !== null) {
+          // Retry or an authenticated confirmation. Never replace the already frozen target.
+          if (request.subject !== subject.subject || request.depiction !== subject.depiction) return 'clarify' as const
+        } else if (
+          !freezePhotoSubject(
+            db,
+            control.attempt,
+            {
+              text: subject.subject,
+              depiction: subject.depiction,
+              evidence: { sourceId: subject.sourceId, range: subject.range }
+            },
+            now
+          )
+        )
+          return undefined
+
+        const reuse = readBoundPhoto(db, control.attempt)
+        if (reuse === null) return 'failed' as const
+        const modifier =
+          subject.depiction === 'photo'
+            ? 'photo'
+            : subject.depiction === 'portrait'
+              ? 'portrait photo'
+              : 'full body photo'
+        return {
+          query: `${subject.subject} ${modifier}`,
+          subject: subject.subject,
+          depiction: subject.depiction,
+          ...(reuse ? { reuse } : {})
+        }
+      })
+      if (prep === undefined)
+        return finish({ ok: false, kind: 'refused', reason: 'photo preparation is not authorized' }, 'disabled')
+      if (prep === 'clarify')
+        return finish({ ok: false, kind: 'refused', reason: 'photo subject needs clarification' }, 'clarify')
+      if (prep === 'failed')
+        return finish({ ok: false, kind: 'error', reason: 'bound photo evidence is unavailable' }, 'failed')
+      const ran = await runHandler(def, prep, context, call, undefined, { control, args: prep, source: call.source })
+      if (control.outcome === 'unresolved') control.outcome = ran.result.ok ? 'prepared' : 'failed'
+      return ran
+    } catch (error) {
+      const failed = finish({ ok: false, kind: 'error', reason: 'photo preparation failed' }, 'failed')
+      return { ...failed, error }
     }
   }
 
@@ -625,7 +802,10 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     name: string,
     args: unknown,
     context: TurnContext,
-    call: { callId: string; source: 'model' | 'command'; signal?: AbortSignal }
+    call: { callId: string; source: 'model' | 'command'; signal?: AbortSignal },
+    startedPhoto: PhotoTurnControl | undefined,
+    startedPhase: PhotoTurnControl['phase'] | undefined,
+    reserved: boolean
   ): Promise<ToolResult> => {
     const startedAt = now()
     if (name === 'web_search' || name === 'read_page' || name === 'read_post') {
@@ -640,7 +820,23 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     let socialLookup: SocialLookupObservation | undefined
     const def = tools.get(name)
     const ext = def ? undefined : externalTools.get(name)
-    if (def) {
+    if (
+      startedPhoto !== context.photo ||
+      startedPhase !== context.photo?.phase ||
+      !photoPhaseAllows(name, context) ||
+      (name === 'send_photo' && startedPhoto && !reserved)
+    ) {
+      result = { ok: false, kind: 'refused', reason: 'tool is not available in this photo phase' }
+    } else if (name === 'send_photo' && startedPhoto) {
+      if (!def) {
+        startedPhoto.outcome = 'disabled'
+        result = { ok: false, kind: 'unavailable', reason: 'photo preparation is not set up' }
+      } else {
+        const ran = await preparePhoto(def, args, context, startedPhoto, call)
+        result = ran.result
+        error = ran.error
+      }
+    } else if (def) {
       const refused = checkAccess(def, call.source, context) ?? readTainted(def, context)
       if (refused) {
         result = refused
@@ -732,23 +928,34 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
 
     enabled,
 
-    offered(context: TurnContext): OfferedTool[] {
-      const coreOffered: OfferedTool[] = offeredDefs(context).map((def) => ({
+    offered(context: TurnContext, catalog = false): OfferedTool[] {
+      const coreOffered: OfferedTool[] = offeredDefs(context, catalog).map((def) => ({
         schema: {
           name: def.name,
-          description: def.description,
-          parameters: z.toJSONSchema(def.schema) as Record<string, unknown>
+          description: offeredDescription(def, context, catalog),
+          parameters: z.toJSONSchema(
+            !catalog && def.name === 'send_photo' && context.photo
+              ? photoNominationSchema(
+                  context.photo.scope,
+                  deps.storage.read((db) => readPhotoRequest(db, context.photo!.attempt)?.depiction)
+                )
+              : def.schema
+          ) as Record<string, unknown>
         },
         call: makeOfferedCall(def.name, context),
-        available: () => readTainted(def, context) === undefined
+        available: () =>
+          phaseAvailable(def.name, context) &&
+          readTainted(def, context) === undefined &&
+          (def.name !== 'send_photo' || !context.photo || enabled(def.name, context))
       }))
-      const extOffered: OfferedTool[] = offeredExternals(context).map((ext) => ({
+      const extOffered: OfferedTool[] = offeredExternals(context, catalog).map((ext) => ({
         schema: {
           name: wireName(ext.name),
           description: ext.description,
           parameters: ext.parameters
         },
-        call: makeOfferedCall(ext.name, context)
+        call: makeOfferedCall(ext.name, context),
+        available: () => phaseAvailable(ext.name, context)
       }))
       return [...coreOffered, ...extOffered]
     },
@@ -772,9 +979,19 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
 
     async call(name, args, context, call): Promise<ToolResult> {
       const def = tools.get(name)
+      const startedPhoto = context.photo
+      const startedPhase = startedPhoto?.phase
+      // Claim the only photo slot synchronously, before waiting for pending reads or running any handler.
+      const reserved =
+        name === 'send_photo' &&
+        startedPhoto?.phase === 'prepare' &&
+        startedPhoto.slot === 'unused' &&
+        startedPhoto.outcome === 'unresolved'
+      if (reserved) startedPhoto.slot = 'used'
       // A core state change waits for the page reads still running in this turn, so its check sees their outcome.
-      if (def?.mutates) await context.sources.settled()
-      const run = dispatch(name, args, context, call)
+      if (def?.mutates && photoPhaseAllows(name, context) && (name !== 'send_photo' || !startedPhoto || reserved))
+        await context.sources.settled()
+      const run = dispatch(name, args, context, call, startedPhoto, startedPhase, reserved)
       const depthSearch = name === 'web_search' && typeof args === 'object' && args !== null && 'fields' in args
       if (READ_TOOLS.has(name) || depthSearch) context.sources.track(run)
       return run
@@ -782,7 +999,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
 
     rulesText(context: TurnContext): string {
       const items = [
-        ...offeredDefs(context).map((def) => ({ name: def.name, description: def.description })),
+        ...offeredDefs(context).map((def) => ({ name: def.name, description: offeredDescription(def, context) })),
         ...offeredExternals(context).map((ext) => ({ name: wireName(ext.name), description: ext.description }))
       ]
       if (items.length === 0) return 'Tools: none available this turn.'
