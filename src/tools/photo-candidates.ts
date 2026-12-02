@@ -71,7 +71,14 @@ function assetScore(filename: string, observation: ImageEvidence, subject: strin
  * from provider text. URL-only legacy candidates intentionally cannot qualify for this path.
  */
 export function rankPhotoCandidates(subject: string, candidates: readonly ImageCandidate[]): ImageCandidate[] {
-  const target = words(subject)
+  // A conversational determiner is not part of the depiction; keep the original grounded span
+  // and query intact. Preserve capitalized names/initials and every other qualifier.
+  const target = words(
+    subject
+      .trim()
+      .normalize('NFKC')
+      .replace(/^(?:a|an|the)\s+(?=\p{Ll})/u, '')
+  )
   if (!target || Array.from(subject).length > 100) return []
   const grouped = new Map<string, ImageEvidence[]>()
   if (candidates.length > MAX_CANDIDATES) return []
