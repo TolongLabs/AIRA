@@ -820,6 +820,289 @@ it('mixes textured palettes, previews safely, and restores a saved device appear
   }
 })
 
+it('keeps every desktop rail icon fixed through reveal, conceal, reversal and reduced motion', async () => {
+  const fixture = await startFixture(baseState())
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 810 }, reducedMotion: 'no-preference' })
+    await auth(page, fixture.origin)
+    await page.goto(fixture.origin + '/app/preview/overview')
+    await expect(page.getByRole('heading', { name: 'Overview', level: 1 })).toBeVisible()
+    const aside = page.locator('aside')
+    await screenshot(page, 'rail-expanded')
+    const sample = (reverse = false) =>
+      aside.evaluate(async (el, reverse) => {
+        const view = el.ownerDocument.defaultView!
+        const button = el.querySelector('button')!
+        const icons = [
+          ...el.querySelectorAll('.dashboard-mark, nav[aria-label="Main navigation"] a > svg, .dashboard-theme > svg')
+        ]
+        const label = el.querySelector('.dashboard-nav-label')!
+        const measure = () => {
+          const rail = el.getBoundingClientRect()
+          const text = label.getBoundingClientRect()
+          return {
+            width: rail.width,
+            right: rail.right,
+            workspace: el.ownerDocument.querySelector('main')!.getBoundingClientRect().left,
+            labelX: text.x,
+            labelWidth: text.width,
+            opacity: Number(view.getComputedStyle(label).opacity),
+            icons: icons.map((icon) => {
+              const r = icon.getBoundingClientRect()
+              return [r.x + r.width / 2, r.y + r.height / 2]
+            })
+          }
+        }
+        const frames = [measure()]
+        const initialWidth = frames[0]!.width
+        const targetWidth = reverse ? initialWidth : initialWidth === 80 ? 248 : 80
+        button.click()
+        const start = view.performance.now()
+        let reversed = false
+        do {
+          await new Promise<void>((done) => view.requestAnimationFrame(() => done()))
+          const frame = measure()
+          frames.push(frame)
+          if (reverse && !reversed && frame.width > 82 && frame.width < 246) {
+            button.click()
+            reversed = true
+          } else if (
+            (!reverse || reversed) &&
+            frame.width === targetWidth &&
+            frame.opacity === (targetWidth === 80 ? 0 : 1)
+          ) {
+            break
+          }
+        } while (view.performance.now() - start < 1500)
+        return frames
+      }, reverse)
+    const collapse = await sample()
+    await screenshot(page, 'rail-compact')
+    const expand = await sample()
+    const collapseAgain = await sample()
+    const reversal = await sample(true)
+    const anchor = collapse[0]!
+    expect(anchor.width).toBe(248)
+    expect(anchor.icons).toHaveLength(9)
+    for (const frame of [...collapse, ...expand, ...collapseAgain, ...reversal]) {
+      expect(Math.abs(frame.workspace - frame.right - 8)).toBeLessThanOrEqual(1)
+      expect(Math.abs(frame.labelX - anchor.labelX)).toBeLessThanOrEqual(1)
+      expect(Math.abs(frame.labelWidth - (frame.width - 80))).toBeLessThanOrEqual(1)
+      frame.icons.forEach(([x, y], i) => {
+        expect(Math.abs(x! - anchor.icons[i]![0]!)).toBeLessThanOrEqual(0.6)
+        expect(Math.abs(y! - anchor.icons[i]![1]!)).toBeLessThanOrEqual(0.6)
+      })
+    }
+    expect(collapse.at(-1)!.width).toBe(80)
+    expect(collapse.at(-1)!.labelWidth).toBeLessThanOrEqual(1)
+    expect(collapse.at(-1)!.opacity).toBe(0)
+    expect(expand.at(-1)!.width).toBe(248)
+    expect(expand.at(-1)!.labelWidth).toBeGreaterThan(100)
+    expect(expand.at(-1)!.opacity).toBe(1)
+    for (const frames of [collapse, expand]) {
+      expect(frames.some(({ width }) => width > 82 && width < 246)).toBe(true)
+      expect(frames.some(({ opacity }) => opacity > 0 && opacity < 1)).toBe(true)
+    }
+    const reversalPeak = Math.max(...reversal.map(({ width }) => width))
+    expect(reversalPeak).toBeGreaterThan(82)
+    expect(reversalPeak).toBeLessThan(246)
+    expect(reversal.at(-1)!.width).toBe(80)
+    expect(reversal.at(-1)!.opacity).toBe(0)
+    await expect(page.getByRole('button', { name: 'Expand sidebar' })).toHaveAttribute('aria-expanded', 'false')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.getByRole('button', { name: 'Expand sidebar' }).click()
+    await expect(page.getByRole('button', { name: /collapse sidebar/i })).toHaveAttribute('aria-expanded', 'true')
+    expect((await aside.boundingBox())!.width).toBe(248)
+    await expect(page.locator('aside nav a[aria-current="page"]')).toHaveAttribute('href', '/app/preview/overview')
+    await page.setViewportSize({ width: 1000, height: 300 })
+    const mode = aside.getByRole('button', { name: 'Switch to dark mode' })
+    await mode.scrollIntoViewIfNeeded()
+    const expandedMode = (await mode.locator('svg').boundingBox())!
+    await aside.evaluate((el) => el.querySelector('button')!.click())
+    await expect(aside.getByRole('button', { name: 'Expand sidebar' })).toHaveAttribute('aria-expanded', 'false')
+    await mode.scrollIntoViewIfNeeded()
+    await expect(mode).toBeInViewport()
+    expect(Math.abs((await mode.locator('svg').boundingBox())!.x - expandedMode.x)).toBeLessThanOrEqual(0.6)
+    await page.setViewportSize({ width: 396, height: 704 })
+    await expect(page.getByRole('button', { name: 'Open navigation' })).toBeVisible()
+    await page.getByRole('button', { name: 'Open navigation' }).click()
+    await expect(page.getByRole('dialog')).toBeVisible()
+    const drawer = (await page.getByRole('dialog').boundingBox())!
+    expect(drawer.x).toBeGreaterThanOrEqual(0)
+    expect(drawer.x + drawer.width).toBeLessThanOrEqual(396)
+    expect(drawer.y + drawer.height).toBeLessThanOrEqual(704)
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('button', { name: 'Open navigation' })).toBeFocused()
+  } finally {
+    await browser.close()
+    await fixture.close()
+  }
+})
+
+it('adapts glass frosting to the texture while keeping palette and solid modes independent', async () => {
+  const fixture = await startFixture(baseState())
+  const browser = await chromium.launch()
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 810 }, reducedMotion: 'reduce' })
+    const page = await context.newPage()
+    await auth(page, fixture.origin)
+    await page.goto(fixture.origin + '/app/preview/system/appearance')
+    const filter = (selector: string, pseudo?: string) =>
+      page
+        .locator(selector)
+        .first()
+        .evaluate((el, pseudo) => el.ownerDocument.defaultView!.getComputedStyle(el, pseudo).backdropFilter, pseudo)
+    const opacity = () =>
+      page.locator('.dashboard-shell > aside').evaluate((el) => {
+        const doc = el.ownerDocument
+        const canvas = doc.createElement('canvas')
+        canvas.width = canvas.height = 1
+        const ctx = canvas.getContext('2d')!
+        ctx.fillStyle = doc.defaultView!.getComputedStyle(el).backgroundColor
+        ctx.fillRect(0, 0, 1, 1)
+        return ctx.getImageData(0, 0, 1, 1).data[3]
+      })
+    const cases = [
+      ['AIRA', 'smooth', 5, 32],
+      ['Moon Haze', 'fine', 8, 36],
+      ['Red Horizon', 'geometric', 11, 42],
+      ['Kyoto Dusk', 'screen', 10, 45],
+      ['Kelp Forest', 'relief', 13, 40]
+    ] as const
+    for (const [palette, profile, blur, coverage] of cases) {
+      await page.getByRole('radio', { name: new RegExp(palette) }).check()
+      await screenshot(page, 'glass-' + profile)
+      await expect(page.locator('html')).toHaveAttribute('data-glass-profile', profile)
+      await expect.poll(() => filter('.dashboard-shell > aside')).toContain('blur(' + blur + 'px)')
+      const asideFilter = await filter('.dashboard-shell > aside')
+      await expect.poll(() => filter('.dashboard-shell', '::before')).toBe(asideFilter)
+      await expect.poll(() => filter('.appearance-mini-rail')).toBe(asideFilter)
+      await expect.poll(() => filter('.appearance-mini-workspace')).toBe(asideFilter)
+      expect(await opacity()).toBeCloseTo(coverage * 2.55, 0)
+    }
+    const shellTint = () =>
+      page
+        .locator('html')
+        .evaluate((el) => el.ownerDocument.defaultView!.getComputedStyle(el).getPropertyValue('--palette-shell'))
+    const kelpTint = await shellTint()
+    const texture = page.getByRole('combobox', { name: 'Texture' })
+    await texture.click()
+    await page.getByRole('option', { name: 'Film Grain', exact: true }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-glass-profile', 'fine')
+    await expect(page.getByRole('radio', { name: /Kelp Forest/ })).toBeChecked()
+    expect(await shellTint()).toBe(kelpTint)
+    await page.getByRole('button', { name: 'Apply', exact: true }).click()
+    await page.reload()
+    await expect(page.locator('html')).toHaveAttribute('data-glass-profile', 'fine')
+    await page.getByRole('button', { name: 'Switch to dark mode' }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    expect(await opacity()).toBeCloseTo(40 * 2.55, 0)
+    await screenshot(page, 'glass-fine-dark')
+    await page.getByRole('switch', { name: 'Solid reading surfaces' }).click()
+    await expect.poll(() => filter('.dashboard-shell', '::before')).toBe('none')
+    expect(await filter('.dashboard-shell > aside')).toBe('none')
+    expect(await filter('.appearance-mini-rail')).toBe('none')
+    expect(await filter('.appearance-mini-workspace')).toBe('none')
+    expect(await opacity()).toBe(255)
+    await page.getByRole('switch', { name: 'Solid reading surfaces' }).click()
+    const cdp = await context.newCDPSession(page)
+    await cdp.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }]
+    })
+    await expect.poll(() => filter('.dashboard-shell', '::before')).toBe('none')
+    expect(await filter('.appearance-mini-rail')).toBe('none')
+    expect(await filter('.appearance-mini-workspace')).toBe('none')
+    await cdp.send('Emulation.setEmulatedMedia', { features: [] })
+    await cdp.detach()
+    await page.emulateMedia({ forcedColors: 'active' })
+    await expect.poll(() => filter('.dashboard-shell', '::before')).toBe('none')
+    expect(await filter('.appearance-mini-rail')).toBe('none')
+    expect(await filter('.appearance-mini-workspace')).toBe('none')
+  } finally {
+    await browser.close()
+    await fixture.close()
+  }
+})
+
+it('keeps all catalogue pairings frosted in both modes without changing their backdrop', async () => {
+  const fixture = await startFixture(baseState())
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 810 }, reducedMotion: 'reduce' })
+    await auth(page, fixture.origin)
+    await page.goto(fixture.origin + '/app/preview/system/appearance')
+    const pairs = await page
+      .locator('.appearance-art')
+      .evaluateAll((cards) =>
+        cards
+          .map((card) => ({ palette: card.getAttribute('data-palette')!, finish: card.getAttribute('data-finish')! }))
+          .filter(({ palette }) => palette !== 'aira')
+      )
+    expect(pairs).toHaveLength(20)
+    const profiles = [
+      { name: 'smooth', blur: 5, finishes: ['plain', 'shader-gradient'] },
+      {
+        name: 'fine',
+        blur: 8,
+        finishes: ['lattice', 'stipple', 'crosshatch', 'hatching', 'film-grain', 'engraving', 'mezzotint']
+      },
+      {
+        name: 'geometric',
+        blur: 11,
+        finishes: ['ring-halftone', 'triangle-dots', 'led-matrix', 'hex-dots', 'braille', 'diamond-dots', 'halftone']
+      },
+      { name: 'screen', blur: 10, finishes: ['digits', 'ascii', 'bayer-dither', 'pixel-dither', 'crt-scanlines'] },
+      { name: 'relief', blur: 13, finishes: ['contours', 'flow-lines', 'fluted-glass', 'wave-lines', 'contour-bands'] }
+    ]
+    const additionalFinishes = profiles
+      .flatMap(({ finishes }) => finishes)
+      .filter((finish) => !pairs.some((pair) => pair.finish === finish))
+      .map((finish) => ({ palette: 'indigo-hour', finish }))
+    await page.goto(fixture.origin + '/app/preview/overview')
+    for (const mode of ['light', 'dark']) {
+      await page.evaluate((mode) => localStorage.setItem('tolongai-theme', mode), mode)
+      await page.reload()
+      await expect(page.locator('html')).toHaveAttribute('data-theme', mode)
+      await expect(page.locator('.operations-board')).toBeVisible()
+      for (const pair of [...pairs, ...additionalFinishes]) {
+        await page.locator('html').evaluate((el, pair) => {
+          const view = el.ownerDocument.defaultView!
+          const value = JSON.stringify(pair)
+          view.localStorage.setItem('aira-appearance', value)
+          view.dispatchEvent(new view.StorageEvent('storage', { key: 'aira-appearance', newValue: value }))
+        }, pair)
+        const backdrop = page.locator('.dashboard-backdrop')
+        await expect(backdrop).toHaveAttribute('data-palette', pair.palette)
+        await expect(backdrop).toHaveAttribute('data-finish', pair.finish)
+        const profile = profiles.find(({ finishes }) => finishes.includes(pair.finish))!
+        await expect(page.locator('html')).toHaveAttribute('data-glass-profile', profile.name)
+        const treatment = await page.locator('.dashboard-shell').evaluate((el) => {
+          const view = el.ownerDocument.defaultView!
+          const aside = el.querySelector('aside')!
+          return {
+            rail: view.getComputedStyle(aside).backdropFilter,
+            canvas: view.getComputedStyle(el.querySelector('.dashboard-backdrop')!).backdropFilter
+          }
+        })
+        expect(treatment.rail, pair.finish).toContain(`blur(${profile.blur}px)`)
+        await expect
+          .poll(() =>
+            page
+              .locator('.dashboard-shell')
+              .evaluate((el) => el.ownerDocument.defaultView!.getComputedStyle(el, '::before').backdropFilter)
+          )
+          .toBe(treatment.rail)
+        expect(treatment.canvas).toBe('none')
+        if (pairs.includes(pair)) await screenshot(page, 'palette-overview-' + mode + '-' + pair.palette)
+      }
+    }
+  } finally {
+    await browser.close()
+    await fixture.close()
+  }
+})
+
 it('themes glass, solid surfaces and controls with the active palette without showing attribution', async () => {
   const fixture = await startFixture(baseState())
   const browser = await chromium.launch()

@@ -1,3 +1,40 @@
+/* One bounded diffusion profile per texture family. Palette tint is supplied
+   independently by the active palette; the raw backdrop stays sharp in gutters. */
+:root {
+  --frost-blur: 5px;
+  --frost-saturation: 110%;
+  --frost-light: 32%;
+  --frost-dark: 36%;
+}
+
+:root[data-glass-profile='fine'] {
+  --frost-blur: 8px;
+  --frost-saturation: 108%;
+  --frost-light: 36%;
+  --frost-dark: 40%;
+}
+
+:root[data-glass-profile='geometric'] {
+  --frost-blur: 11px;
+  --frost-saturation: 105%;
+  --frost-light: 42%;
+  --frost-dark: 46%;
+}
+
+:root[data-glass-profile='screen'] {
+  --frost-blur: 10px;
+  --frost-saturation: 102%;
+  --frost-light: 45%;
+  --frost-dark: 49%;
+}
+
+:root[data-glass-profile='relief'] {
+  --frost-blur: 13px;
+  --frost-saturation: 104%;
+  --frost-light: 40%;
+  --frost-dark: 44%;
+}
+
 /* Palette roles follow the selected gradient rather than repainting semantic status hues.
    The two source stops come from the catalogue; mode blends bound their contrast. */
 :root[data-appearance-palette] {
@@ -16,7 +53,7 @@
   --palette-faint: color-mix(in srgb, #303138 86%, var(--palette-tone));
   --palette-line: color-mix(in srgb, #565860 65%, var(--palette-tone));
   --palette-tile: color-mix(in srgb, var(--palette-card) 73%, transparent);
-  --palette-glass: color-mix(in srgb, var(--palette-shell) 32%, transparent);
+  --palette-glass: color-mix(in srgb, var(--palette-shell) var(--frost-light), transparent);
   --palette-inset: color-mix(in srgb, var(--palette-accent) 9%, transparent);
   --palette-border: color-mix(in srgb, var(--palette-accent) 17%, transparent);
   --palette-rim: rgb(255 255 255 / 0.7);
@@ -40,7 +77,7 @@
   --palette-faint: color-mix(in srgb, #cdced2 88%, var(--palette-tone));
   --palette-line: color-mix(in srgb, #8f9097 80%, var(--palette-tone));
   --palette-tile: color-mix(in srgb, var(--palette-card) 82%, transparent);
-  --palette-glass: color-mix(in srgb, var(--palette-shell) 36%, transparent);
+  --palette-glass: color-mix(in srgb, var(--palette-shell) var(--frost-dark), transparent);
   --palette-inset: color-mix(in srgb, var(--palette-accent) 10%, transparent);
   --palette-border: color-mix(in srgb, var(--palette-accent) 18%, transparent);
   --palette-rim: color-mix(in srgb, var(--palette-accent) 12%, transparent);

@@ -102,6 +102,10 @@ WebKit. A separate Chromium sweep exercised 23 synthetic routes and states at 32
 also checked with a focused inspector. At 320 px its search and inspector fit on screen and Tab, arrows,
 Enter and Escape operate the graph without a pointer.
 
+The desktop rail keeps its icon centers anchored across the compact and expanded widths.
+A clipped label column reveals or conceals text as the outer edge and workspace resize.
+Reduced motion changes width and labels immediately; phone navigation remains a drawer.
+
 On fine pointing devices, the cursor glow fades smoothly into the backdrop at every edge, including
 while moving diagonally. Touch, reduced motion and forced colors use the static backdrop.
 
@@ -144,7 +148,8 @@ return. On narrow screens routine and library detail links bring the selected pa
 
 ## Owner workspace refinements
 
-Shell glass diffuses the selected finish behind navigation and content. Solid reading surfaces,
+Shell glass uses the active finish's blur, saturation and tint coverage profile behind navigation,
+content and the live sample, independently of palette tint. Solid reading surfaces,
 reduced transparency, and forced colors provide an opaque alternative. Dashboard controls use
 the shared switch, buttons, choice marks, and menus while retaining accessible names and keyboard input.
 

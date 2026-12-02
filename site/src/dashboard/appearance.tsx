@@ -161,6 +161,15 @@ export function Backdrop() {
   }, [])
   const current = preview ?? saved
   const palette = paletteOf(current.palette)
+  const glassProfile = finishOf(current.finish).glass
+
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    root.dataset.glassProfile = glassProfile
+    return () => {
+      delete root.dataset.glassProfile
+    }
+  }, [glassProfile])
 
   // Keep portals and the shell in the same palette as the live backdrop.
   useLayoutEffect(() => {
