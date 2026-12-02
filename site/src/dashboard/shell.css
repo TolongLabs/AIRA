@@ -629,6 +629,12 @@
 [data-theme='dark'] .dashboard-select-option[data-highlighted] {
   background: #164f47;
 }
+@media (forced-colors: active) {
+  .dashboard-select-option[data-highlighted] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
 
 .system-health {
   display: grid;

@@ -39,7 +39,7 @@ type Palette = {
   stops: readonly [string, string, string, string, string]
 }
 
-export const PALETTES: readonly Palette[] = [
+export const PALETTES = [
   { value: 'aira', label: 'AIRA', finish: 'plain', stops: ['#d4e7e4', '#edf3f1', '#b9d6d3', '#c4d9d8', '#94c5bf'] },
   {
     value: 'indigo-hour',
@@ -161,13 +161,14 @@ export const PALETTES: readonly Palette[] = [
     finish: 'halftone',
     stops: ['#0C0B0C', '#7A2621', '#D7585E', '#EEB0BD', '#C2C6CD']
   }
-]
+] as const satisfies readonly Palette[]
 
-export type AppearanceChoice = { palette: string; finish: Finish }
+export type PaletteId = (typeof PALETTES)[number]['value']
+export type AppearanceChoice = { palette: PaletteId; finish: Finish }
 export const APPEARANCE_DEFAULT: AppearanceChoice = { palette: 'aira', finish: 'plain' }
 
-export function paletteOf(value: unknown): Palette {
-  return PALETTES.find((palette) => palette.value === value) ?? PALETTES[0]!
+export function paletteOf(value: unknown) {
+  return PALETTES.find((palette) => palette.value === value) ?? PALETTES[0]
 }
 
 export function finishOf(value: unknown) {

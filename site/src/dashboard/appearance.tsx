@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Check } from 'lucide-react'
 import { Button, Toggle } from '@/components/ui'
 import { toast } from '@/lib/hooks'
@@ -178,6 +178,7 @@ export default function Appearance() {
   const [notice, setNotice] = useState('')
   const lastSaved = useRef(saved)
   const lastControl = useRef<'palette' | 'texture'>('palette')
+  const pendingFocus = useRef(false)
   const dirty = !sameAppearance(preview, saved)
   const selectedPalette = paletteOf(preview.palette)
 
@@ -195,13 +196,36 @@ export default function Appearance() {
   }, [preview])
 
   const choices = useRef<HTMLFieldSetElement>(null)
-  function focusChoice(value: AppearanceChoice) {
+  const actions = useRef<HTMLDivElement>(null)
+
+  // Selecting a palette can mount the sticky action bar below the focused radio.
+  // If it covers the card, keep the selected card and its focus ring in view.
+  useLayoutEffect(() => {
+    const active = document.activeElement
+    const bar = actions.current?.getBoundingClientRect()
+    if (!dirty || !active || !bar || !choices.current?.contains(active)) return
+    const bounds = active.getBoundingClientRect()
+    if (bounds.bottom + 4 > bar.top && bounds.top < bar.bottom) {
+      active.scrollIntoView({ block: 'center', inline: 'nearest' })
+    }
+  }, [dirty, preview])
+
+  const focusChoice = useCallback((value: AppearanceChoice) => {
     if (lastControl.current === 'texture') {
       document.getElementById('appearance-texture')?.focus()
     } else {
       choices.current?.querySelector<HTMLInputElement>(`input[value="${value.palette}"]`)?.focus()
     }
-  }
+  }, [])
+
+  // A second tab can apply this exact draft while one of the pending actions has focus.
+  // Move focus back to a choice when that save removes the action bar.
+  useEffect(() => {
+    if (!dirty && pendingFocus.current) {
+      pendingFocus.current = false
+      focusChoice(preview)
+    }
+  }, [dirty, preview, focusChoice])
 
   function apply() {
     if (!dirty) return
@@ -327,7 +351,18 @@ export default function Appearance() {
         <DisplayOption setting="surfaces" label="Solid reading surfaces" on="solid" off="glass" defaultOn={false} />
       </div>
       {dirty && (
-        <div className="appearance-actions dashboard-pane">
+        <div
+          className="appearance-actions dashboard-pane"
+          ref={actions}
+          onFocusCapture={() => {
+            pendingFocus.current = true
+          }}
+          onBlurCapture={(event) => {
+            if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
+              pendingFocus.current = false
+            }
+          }}
+        >
           <div className="appearance-pending">
             <span>Unsaved preview</span>
             <span className="appearance-hint">
