@@ -52,14 +52,14 @@ const FACTUAL =
   /^(?:where|when|who|which|what|why|how|did|does|do|is|was|were|are|has|have|describe|explain|tell me|siapa|apa|bila|di mana|berapa|kenapa|bagaimana)\b|(?:吗|嗎|呢|几|幾|什么|什麼|哪里|哪裡|多少)$/iu
 const FACTUAL_VISUAL = /^(?:describe\b|what (?:do|does|did) .+ look like$|who (?:took|shot|captured)\b|how many\b)/iu
 const COURTESY = /^(?:hey|hi|hello|please|thanks|thank you|tolong|terima kasih|你好|谢谢|謝謝)$/iu
-const COMMAND_PREFIX = /^(?:(?:hey|hi)\s+)?(?:(?:can|could|would)\s+you\s+)?(?:please\s*)?$/iu
+const COMMAND_PREFIX = /^(?:(?:hey|hi)\s+)?(?:(?:can|could|would)\s+(?:you|u)\s+)?(?:please\s*)?$/iu
 
 // Match a bounded set of whole request clauses, not mentions of image-related words.
 const REQUESTS = [
-  /^(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:send|show|find|get|give)\s+(?:(?:me|us)\s+)?(?:a\s+|the\s+)?(?:photo|photograph|picture|pic|image|portrait)(?:\s+(?:of|showing)\s+(.+?))?(?:\s+please)?$/iu,
+  /^(?:please\s+)?(?:(?:can|could|would)\s+(?:you|u)\s+)?(?:send|show|find|get|give|look\s+for)\s+(?:(?:me|us)\s+)?(?:a\s+|the\s+)?(?:photo|photograph|picture|pic|image|portrait)(?:\s+(?:of|showing)\s+(.+?))?(?:\s+please)?$/iu,
   /^(?:a\s+)?(?:photo|photograph|picture|pic|image|portrait)\s+of\s+(.+?)\s+please$/iu,
-  /^(?:(?:can|could|would) you\s+)?show\s+(?:me|us)\s+what\s+(?:they|he|she|it)\s+look[s]?\s+like(?:\s+please)?$/iu,
-  /^(?:(?:can|could|would) you\s+)?show\s+(?:me|us)\s+what\s+(.+?)\s+looks?\s+like(?:\s+please)?$/iu,
+  /^(?:(?:can|could|would)\s+(?:you|u)\s+)?show\s+(?:me|us)\s+what\s+(?:they|he|she|it)\s+look[s]?\s+like(?:\s+please)?$/iu,
+  /^(?:(?:can|could|would)\s+(?:you|u)\s+)?show\s+(?:me|us)\s+what\s+(.+?)\s+looks?\s+like(?:\s+please)?$/iu,
   /^(?:boleh\s+|tolong\s+)(?:awak\s+|you\s+)?(?:tunjuk(?:kan)?|hantar|kirim|bagi|kongsi)\s+(?:saya\s+|me\s+)?(?:gambar|foto|imej|photo|picture)(?:\s+(.+?))?$/iu,
   /^(?:可以|能不能|能|请|請)?(?:给我|給我|发我|發我)?(?:看看|看一下|发送|發送|发|發|给|給)(?:我)?(?:一[张張幅])?(.+?)(?:的)?(?:照片|相片|图片|圖片)(?:吗|嗎|吧)?$/u
 ]
@@ -67,7 +67,7 @@ const REQUESTS = [
 function clauses(text: string): string[] {
   return text
     .split(
-      /[!?。！？;；\n,，]|\.(?=\s|$)|\band\s+(?=(?:(?:can|could|would) you|send|show|find|get|give|tell me|describe|explain|where|when|who|what)\b)/iu
+      /[!?。！？;；\n,，]|\.(?=\s|$)|\band\s+(?=(?:(?:can|could|would)\s+(?:you|u)|send|show|find|get|give|look\s+for|tell me|describe|explain|where|when|who|what)\b)/iu
     )
     .map((clause) => clause.trim().replace(/^(?:and|also|dan)\s+/iu, ''))
     .filter(Boolean)

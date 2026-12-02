@@ -267,7 +267,8 @@ generated bounded images, scripted API and subscription models, fake clock, sear
 temporary SQLite and a recording native bridge. Assert actual image method, address, digest,
 count, factual text and ledger outcome, not the presence of a media directive.
 
-Cover explicit command, natural photo-only and mixed requests, unique and competing prior subjects,
+Cover explicit command, natural photo-only and mixed requests (including second-person chat shorthand),
+unique and competing prior subjects,
 wrong-chat or forgotten spans, context-off, expired/wrong-member confirmation, multilingual positive
 and negative/quoted forms, forwarding/transcript, facts-only, and unaddressed events. Verify zero
 effects from external tool instructions, stale declarations, pending reads and factual intake.

@@ -51,6 +51,9 @@ describe('whole utterance and provenance', () => {
   it.each([
     ['A picture of Driver Kestrel please.', 'Driver Kestrel', true],
     ['Could you show me a picture of the kestrel?', 'the kestrel', true],
+    ['Can u show me a pic of a red panda?', 'a red panda', true],
+    ['Can u look for a pic of a red panda?', 'a red panda', true],
+    ['Where is the mountain and can u show me a pic of it?', 'it', false],
     ['Please, show me a photo of Driver Kestrel. Thanks!', 'Driver Kestrel', true],
     ['Show me a photo of the black and white car.', 'the black and white car', true],
     ['Where did that driver finish in the last race, and can you show me what they look like?', null, false],
@@ -115,6 +118,13 @@ describe('whole utterance and provenance', () => {
     expect(classify('Send me a photo of Kestrel. Send me a photo of Sparrow.').kind).toBe('ambiguous')
     expect(classify('Show me a photo of Driver Kestrel\nMaybe tomorrow.').kind).toBe('ambiguous')
   })
+
+  it('does not expand second-person shorthand to a named or conditional request', () => {
+    expect(classify('Can someone show me a pic of a red panda?').kind).not.toBe('positive')
+    expect(classify('If u find it, show me a pic of a red panda.').kind).not.toBe('positive')
+    expect(classify("Can u show me a pic of a red panda? Don't send it.").kind).toBe('negative')
+    expect(classify('Can u show me a pic of a red panda?', { admitted: false }).kind).toBe('negative')
+  })
 })
 
 describe('operative commands', () => {
@@ -124,6 +134,7 @@ describe('operative commands', () => {
   it.each([
     ['/PHOTO Driver Kestrel', true],
     ['hey can you /photo Driver Kestrel', true],
+    ['hey can u /photo Driver Kestrel', true],
     ['Please, /photo Driver Kestrel', true],
     ['Where did they finish?\n/photo Driver Kestrel', false]
   ])('accepts a routed photo token and classifies its prefix: %s', (text, photoOnly) => {

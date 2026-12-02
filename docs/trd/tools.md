@@ -81,7 +81,9 @@ The negotiated native photo route admits at most one photo request per member-au
 A current, affirmative request (including an operative `/photo` command) grants only subject resolution
 and preparation for that message. Negation, quotations, forwarded text, transcripts, external content,
 unaddressed messages and uncertain authorship cannot grant preparation. A novel intent may prompt
-confirmation, not a send. Recognition includes supported multilingual and code-switched requests.
+confirmation, not a send. Recognition includes supported multilingual and code-switched requests,
+common second-person chat shorthand (`can u`) and explicit `look for a pic of ...` requests.
+The same authored, addressed and affirmative requirements apply to these forms.
 
 Freeze the eligible, sanitized current utterance and bounded visible dialogue before external reads.
 Explicit and selected quoted targets use server-issued choice IDs bound to source ranges. Prior
