@@ -65,6 +65,9 @@ export function claimPending(
       `UPDATE session_message SET turn_id = ?
        WHERE chat_id = ? AND role = 'user' AND id <= ?
          AND (? = 0 OR mid IS NULL OR substr(mid,1,?) <> ?)
+         AND NOT EXISTS (SELECT 1 FROM web_photo_ingress photo
+           WHERE photo.chat_id = session_message.chat_id AND photo.inbound_mid = session_message.mid
+             AND photo.disposition = 'owned')
          AND (turn_id IS NULL
            OR turn_id IN (SELECT turn_id FROM turn WHERE chat_id = ? AND state = 'interrupted'))`
     )
