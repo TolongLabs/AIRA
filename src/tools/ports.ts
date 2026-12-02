@@ -29,10 +29,25 @@ export interface MemoryPort {
   lingo(db: Db, input: { chatId: string; word: string; meaning: string; turnId: string }): string
 }
 
+/** Untrusted provider evidence; rank is the one-based parent result position. */
+export interface ImageEvidence {
+  parentTitle?: string
+  parentUrl?: string
+  relation: 'main' | 'extra'
+  providerRank: number
+  assetLabel?: string
+}
+
+export interface ImageCandidate {
+  url: string
+  /** Optional for legacy providers. Preserve all bounded observations, even for duplicate asset URLs. */
+  evidence?: ImageEvidence[]
+}
+
 export interface SearchPort {
   search(query: string, signal: AbortSignal): Promise<{ title: string; url: string; snippet: string }[]>
   depthSearch?(query: string, signal: AbortSignal): ReturnType<SearchPort['search']>
-  images?(query: string, signal: AbortSignal): Promise<{ url: string }[]>
+  images?(query: string, signal: AbortSignal): Promise<ImageCandidate[]>
 }
 
 export interface PagePort {

@@ -1,0 +1,349 @@
+import { execFile } from 'node:child_process'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { readWebpInfo } from '../character/webp.js'
+import { type ImageCandidate, type ImageEvidence, isForbiddenUrl, type PagePort } from './ports.js'
+
+const MAX_CANDIDATES = 10
+const MAX_OBSERVATIONS = 20
+const MAX_ATTEMPTS = 3
+
+function words(text: string): string {
+  return text
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
+    .trim()
+}
+
+function mentions(text: string, subject: string): boolean {
+  return ` ${words(text)} `.includes(` ${subject} `)
+}
+
+const NON_DEPICTION =
+  /(?:^| )(?:maps?|circuits?|charts?|logos?|avatars?|placeholder|thumbnails?|icons?|diagrams?|standings|results|infographics?|flags?|silhouette)(?: |$)/
+const GENERIC_ASSET =
+  /^(?:photo|portrait|headshot|image|img|picture|cover|profile|dsc|px|asset|opaque|main|media)(?: ?\d+)?$/
+
+/** URL path evidence is separate from provider labels. Never use query parameters or fragments. */
+function decodedPath(url: string): string | undefined {
+  try {
+    return decodeURIComponent(new URL(url).pathname)
+  } catch {
+    return undefined
+  }
+}
+
+function publicUrl(url: string): boolean {
+  return url.length <= 2000 && !isForbiddenUrl(url)
+}
+
+function negativeEvidence(text: string, subject: string): boolean {
+  return NON_DEPICTION.test(` ${words(text)} `.replaceAll(` ${subject} `, ' '))
+}
+
+/** Exact individual page titles, with a conventional site/profile suffix, are stronger than name mentions. */
+function topicPage(title: string, parent: string, subject: string): boolean {
+  const path = decodedPath(parent)
+  if (!path || negativeEvidence(title, subject) || negativeEvidence(path, subject)) return false
+  const heading = words(title.split(/\s+[|–—-]\s+|\s*\|\s*|:\s+/u, 1)[0] ?? '')
+  return (
+    heading === subject ||
+    ['biography', 'profile', 'official site', 'official website'].some((end) => heading === `${subject} ${end}`)
+  )
+}
+
+function assetScore(filename: string, observation: ImageEvidence, subject: string): number {
+  const label = words(observation.assetLabel ?? '')
+  // Explicit negative or conflicting asset evidence overrides even an exact parent page.
+  if (negativeEvidence(filename, subject) || negativeEvidence(label, subject)) return -1
+  if (label && !mentions(label, subject) && !GENERIC_ASSET.test(label)) return -1
+  const named = mentions(filename, subject)
+  const opaque = !filename || /^[a-f0-9 ]+$/.test(filename) || /^[a-z]{0,8}\d+[a-z0-9]*$/.test(filename)
+  if (!named && !opaque && !GENERIC_ASSET.test(filename)) return -1
+  return named || mentions(label, subject) ? 1 : 0
+}
+
+/**
+ * Rank only evidence for the already-grounded subject. No permission or identity is inferred
+ * from provider text. URL-only legacy candidates intentionally cannot qualify for this path.
+ */
+export function rankPhotoCandidates(subject: string, candidates: readonly ImageCandidate[]): ImageCandidate[] {
+  const target = words(subject)
+  if (!target || Array.from(subject).length > 100) return []
+  const grouped = new Map<string, ImageEvidence[]>()
+  if (candidates.length > MAX_CANDIDATES) return []
+  for (const candidate of candidates) {
+    if (!publicUrl(candidate.url) || new URL(candidate.url).protocol !== 'https:') continue
+    const evidence = grouped.get(candidate.url) ?? []
+    if (evidence.length + (candidate.evidence?.length ?? 0) > MAX_OBSERVATIONS) return []
+    evidence.push(...(candidate.evidence ?? []))
+    grouped.set(candidate.url, evidence)
+  }
+
+  const ranked: { candidate: ImageCandidate; score: number; rank: number }[] = []
+  for (const [url, evidence] of grouped) {
+    const path = decodedPath(url)
+    if (!path || negativeEvidence(path, target)) continue
+    const filename = words((path.split('/').at(-1) ?? '').replace(/\.[a-z0-9]{2,5}$/i, ''))
+    let score = 0
+    let rank = Infinity
+    let conflicted = false
+    const qualifyingParents = new Set<string>()
+    const otherMainParents = new Set<string>()
+    for (const observation of evidence) {
+      const parent = observation.parentUrl
+      const title = observation.parentTitle ?? ''
+      if (
+        !parent ||
+        !publicUrl(parent) ||
+        title.length > 500 ||
+        (observation.assetLabel?.length ?? 0) > 500 ||
+        !Number.isSafeInteger(observation.providerRank) ||
+        observation.providerRank < 1
+      )
+        continue
+      const asset = assetScore(filename, observation, target)
+      if (asset < 0) {
+        conflicted = true
+        break
+      }
+      const focus = topicPage(title, parent, target)
+      if (observation.relation === 'main' && title && !mentions(title, target)) otherMainParents.add(parent)
+      const relevance =
+        observation.relation === 'main' && focus ? 3 : asset ? (observation.relation === 'main' ? 2 : 1) : 0
+      if (!relevance) continue
+      qualifyingParents.add(parent)
+      if (relevance > score) {
+        score = relevance
+        rank = observation.providerRank
+      } else if (relevance === score) rank = Math.min(rank, observation.providerRank)
+    }
+    if ([...otherMainParents].some((parent) => [...qualifyingParents].some((qualified) => qualified !== parent)))
+      conflicted = true
+    if (score && !conflicted) ranked.push({ candidate: { url, evidence }, score, rank })
+  }
+  return ranked
+    .sort((a, b) => b.score - a.score || a.rank - b.rank)
+    .slice(0, MAX_ATTEMPTS)
+    .map(({ candidate }) => candidate)
+}
+
+export const MAX_PHOTO_BYTES = 5_000_000
+const MAX_PIXELS = 16_000_000
+const MAX_DIMENSION = 4096
+const MIN_DIMENSION = 160
+const DECODE_TIMEOUT_MS = 3000
+const SELECTION_TIMEOUT_MS = 10000
+const run = promisify(execFile)
+
+const FORMATS = {
+  'image/jpeg': { ext: '.jpg', demuxer: 'jpeg_pipe' },
+  'image/png': { ext: '.png', demuxer: 'png_pipe' },
+  'image/webp': { ext: '.webp', demuxer: 'webp_pipe' },
+  'image/gif': { ext: '.gif', demuxer: 'gif' }
+} as const
+
+export type PhotoMime = keyof typeof FORMATS
+/** Accepts all grounded subject depictions; object is an alias for a generic photo. */
+export type PhotoDepiction = 'photo' | 'portrait' | 'full-body' | 'object'
+export interface ValidatedPhoto {
+  data: Buffer
+  mime: PhotoMime
+  ext: (typeof FORMATS)[PhotoMime]['ext']
+  width: number
+  height: number
+}
+
+function normalizeMime(raw: string): string {
+  const mime = raw.split(';', 1)[0]?.trim().toLowerCase() ?? ''
+  return mime === 'image/jpg' ? 'image/jpeg' : mime
+}
+
+function photoMime(raw: string): PhotoMime | undefined {
+  const mime = normalizeMime(raw)
+  return Object.hasOwn(FORMATS, mime) ? (mime as PhotoMime) : undefined
+}
+
+/**
+ * Synchronous claim-time signature check for already-decoded bytes, after a bounded canonical file read.
+ * Requires a canonical MIME. This is not a substitute for decoding new untrusted bytes during preparation.
+ */
+export function signatureMatches(data: Buffer, mime: PhotoMime): boolean {
+  if (data.length === 0 || data.length > MAX_PHOTO_BYTES) return false
+  switch (mime) {
+    case 'image/jpeg':
+      return (
+        data.length >= 5 &&
+        data.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])) &&
+        data.subarray(-2).equals(Buffer.from([0xff, 0xd9]))
+      )
+    case 'image/png': {
+      if (!data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return false
+      // Require a complete static PNG, including IEND; a decoder can otherwise recover some truncated inputs.
+      for (let offset = 8; offset + 12 <= data.length;) {
+        const length = data.readUInt32BE(offset)
+        const end = offset + 12 + length
+        if (end > data.length) return false
+        const kind = data.toString('ascii', offset + 4, offset + 8)
+        if (kind === 'acTL') return false
+        if (kind === 'IEND') return length === 0 && end === data.length
+        offset = end
+      }
+      return false
+    }
+    case 'image/webp': {
+      const info = readWebpInfo(data)
+      return !!info && !info.animated && data.readUInt32LE(4) + 8 === data.length
+    }
+    case 'image/gif':
+      return data.length >= 14 && ['GIF87a', 'GIF89a'].includes(data.toString('ascii', 0, 6)) && data.at(-1) === 0x3b
+  }
+}
+
+function plausibleDimensions(width: number, height: number, depiction: PhotoDepiction): boolean {
+  const ratio = width / height
+  return (
+    Number.isSafeInteger(width) &&
+    Number.isSafeInteger(height) &&
+    Math.min(width, height) >= MIN_DIMENSION &&
+    Math.max(width, height) <= MAX_DIMENSION &&
+    width * height <= MAX_PIXELS &&
+    ratio >= 1 / 3 &&
+    ratio <= (depiction === 'portrait' || depiction === 'full-body' ? 2.5 : 3)
+  )
+}
+
+/** The negotiated format and canonical extension, with bounded signature checks but no decoding. */
+export function validatePhotoSignature(
+  file: { data: Buffer; contentType: string },
+  allowedMimes: readonly string[]
+): Pick<ValidatedPhoto, 'mime' | 'ext'> | undefined {
+  const mime = photoMime(file.contentType)
+  if (!mime || !allowedMimes.some((value) => normalizeMime(value) === mime) || !signatureMatches(file.data, mime))
+    return
+  return { mime, ext: FORMATS[mime].ext }
+}
+
+/**
+ * Validate original bytes (no transcoding). Only an explicitly negotiated, legacy-allowlisted MIME
+ * can pass. Fixed local image demuxers, one decoder thread, a pixel/allocation limit, two-frame
+ * cap (reject animation), small output and a kill deadline bound decoding. Shape is not identity.
+ */
+export async function validatePhotoImage(
+  file: { data: Buffer; contentType: string },
+  depiction: PhotoDepiction,
+  allowedMimes: readonly string[],
+  callerSignal: AbortSignal
+): Promise<ValidatedPhoto | undefined> {
+  if (callerSignal.aborted) return
+  const format = validatePhotoSignature(file, allowedMimes)
+  if (!format) return
+  const { mime } = format
+  const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(DECODE_TIMEOUT_MS)])
+  let root: string | undefined
+  try {
+    root = await mkdtemp(join(tmpdir(), 'aira-photo-'))
+    const input = join(root, 'image')
+    await writeFile(input, file.data, { signal })
+    const { stdout, stderr } = await run(
+      'ffmpeg',
+      [
+        '-nostdin',
+        '-v',
+        'error',
+        '-xerror',
+        '-max_alloc',
+        '67108864',
+        '-protocol_whitelist',
+        'file',
+        '-f',
+        FORMATS[mime].demuxer,
+        '-threads',
+        '1',
+        '-max_pixels',
+        String(MAX_PIXELS),
+        '-err_detect',
+        'crccheck+explode',
+        '-i',
+        input,
+        '-map',
+        '0:v:0',
+        '-frames:v',
+        '2',
+        '-threads',
+        '1',
+        '-f',
+        'framehash',
+        '-hash',
+        'sha256',
+        'pipe:1'
+      ],
+      { signal, killSignal: 'SIGKILL', maxBuffer: 64_000 }
+    )
+    // framehash emits one line per decoded raw frame and a dimensions header. A header alone is not a decode.
+    const dimensions = /^#dimensions 0: (\d+)x(\d+)$/m.exec(stdout)
+    const frames = stdout.split('\n').filter((line) => /^\s*0\s*,/.test(line))
+    const width = Number(dimensions?.[1])
+    const height = Number(dimensions?.[2])
+    if (
+      stderr ||
+      frames.length !== 1 ||
+      !(Number(frames[0]?.split(',')[4]) > 0) ||
+      !plausibleDimensions(width, height, depiction) ||
+      signal.aborted
+    )
+      return
+    return { data: file.data, ...format, width, height }
+  } catch {
+    return undefined
+  } finally {
+    if (root) await rm(root, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+/** The guarded downloader may still be resolving DNS at abort. Stop waiting, not the guard. */
+async function downloadCandidate(page: Pick<PagePort, 'download'>, url: string, signal: AbortSignal) {
+  signal.throwIfAborted()
+  let abort = () => {}
+  const interrupted = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+  })
+  try {
+    return await Promise.race([interrupted, page.download(url, signal, MAX_PHOTO_BYTES)])
+  } finally {
+    signal.removeEventListener('abort', abort)
+  }
+}
+
+/**
+ * Later owned preparation caller: search once using the frozen subject and finite depiction, then
+ * pass the candidates and the existing guarded PagePort here, with the route's verified MIME list.
+ * undefined means no reliable match (including timeout); this helper neither grants consent nor writes/sends.
+ * On success the caller can putFile({ data: result.data, ext: result.ext, kind: 'photo' }) and bind its receipt.
+ */
+export async function selectPhotoCandidate(input: {
+  subject: string
+  depiction: PhotoDepiction
+  candidates: readonly ImageCandidate[]
+  page: Pick<PagePort, 'download'>
+  allowedMimes: readonly string[]
+  signal: AbortSignal
+}): Promise<ValidatedPhoto | undefined> {
+  if (!input.allowedMimes.some((mime) => photoMime(mime))) return
+  const signal = AbortSignal.any([input.signal, AbortSignal.timeout(SELECTION_TIMEOUT_MS)])
+  for (const candidate of rankPhotoCandidates(input.subject, input.candidates)) {
+    if (signal.aborted) return
+    try {
+      const file = await downloadCandidate(input.page, candidate.url, signal)
+      const validated = await validatePhotoImage(file, input.depiction, input.allowedMimes, signal)
+      if (validated) return validated
+    } catch {
+      // A failed or refused download consumes one of the three attempts.
+    }
+  }
+  return undefined
+}

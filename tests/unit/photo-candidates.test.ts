@@ -1,0 +1,302 @@
+import { execFileSync } from 'node:child_process'
+import { describe, expect, it } from 'vitest'
+import {
+  rankPhotoCandidates,
+  selectPhotoCandidate,
+  signatureMatches,
+  validatePhotoImage,
+  validatePhotoSignature
+} from '../../src/tools/photo-candidates.js'
+import { createFetchPagePort, type ImageCandidate, type ImageEvidence } from '../../src/tools/ports.js'
+
+const subject = 'Driver Kestrel'
+
+function candidate(asset: string, title: string, fields: Partial<ImageEvidence> = {}): ImageCandidate {
+  return {
+    url: `https://assets.example.test/${asset}`,
+    evidence: [
+      {
+        parentTitle: title,
+        parentUrl: 'https://one.example.test/driver-kestrel',
+        relation: 'main',
+        providerRank: 1,
+        ...fields
+      }
+    ]
+  }
+}
+
+describe('subject-grounded photo ranking', () => {
+  it('prefers the individual topic main image over a mention and excludes the circuit map and unlabeled extra', () => {
+    const map = candidate('circuit-map.jpg', 'Driver Kestrel')
+    const circuit = candidate('race-circuit.jpg', 'Driver Kestrel')
+    const anonymousResults = candidate('b8492', 'Driver Kestrel | Site', {
+      parentUrl: 'https://one.example.test/race-results'
+    })
+    const portrait = candidate('a7f192', 'Driver Kestrel | Racing profiles', { providerRank: 3 })
+    const mention = candidate('driver-kestrel.jpg', 'Interviews with Driver Kestrel and Driver Falcon')
+    const extra = candidate('b8491', 'Driver Kestrel', { relation: 'extra' })
+    expect(rankPhotoCandidates(subject, [map, circuit, anonymousResults, mention, extra, portrait])).toEqual([
+      portrait,
+      mention
+    ])
+  })
+
+  it('requires a specific subject for extras, and refuses misleading labels or other individuals', () => {
+    const relevant = candidate('b84a1', 'Race coverage', {
+      relation: 'extra',
+      assetLabel: 'Driver Kestrel at the podium'
+    })
+    const logo = candidate('c7291', 'Driver Kestrel', { assetLabel: 'Driver Kestrel team logo' })
+    const other = candidate('driver-falcon.jpg', 'Driver Kestrel')
+    const results = candidate('a92b1', 'Driver Kestrel - Race results')
+    const placeholder = candidate('avatar-placeholder.png', 'Driver Kestrel')
+    expect(rankPhotoCandidates(subject, [logo, other, results, placeholder, relevant])).toEqual([relevant])
+  })
+
+  it('does not mistake a numeric-prefixed different name or graphic directory for an opaque asset', () => {
+    expect(
+      rankPhotoCandidates(subject, [candidate('2020-driver-falcon.jpg', subject), candidate('charts/a72f', subject)])
+    ).toEqual([])
+  })
+
+  it('abstains on conflicting evidence for the same image, including duplicate records', () => {
+    const one = candidate('b78a', 'Driver Kestrel')
+    const two = candidate('b78a', 'Driver Falcon', {
+      parentUrl: 'https://two.example.test/driver-falcon'
+    })
+    expect(rankPhotoCandidates(subject, [one, two])).toEqual([])
+    expect(rankPhotoCandidates(subject, [{ ...one, evidence: [...one.evidence!, ...two.evidence!] }])).toEqual([])
+  })
+
+  it('requires grounded evidence and HTTPS, handles Unicode subject names, and caps the ranked attempts at three', () => {
+    const fixtures = Array.from({ length: 5 }, (_, i) =>
+      candidate(`a9b${i}`, '蓝色小鸟 | Species profiles', { providerRank: 5 - i })
+    )
+    const forbidden = { ...fixtures[0]!, url: 'https://localhost/photo.jpg' }
+    const ungrounded = { url: 'https://assets.example.test/蓝色小鸟.jpg' }
+    expect(rankPhotoCandidates('蓝色小鸟', [forbidden, ungrounded, ...fixtures])).toEqual(fixtures.slice(2).reverse())
+  })
+})
+
+function image(format: 'png' | 'mjpeg' | 'webp' | 'gif', width = 320, height = 480): Buffer {
+  return execFileSync(
+    'ffmpeg',
+    [
+      '-nostdin',
+      '-v',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      `testsrc=size=${width}x${height}:rate=1`,
+      '-frames:v',
+      '1',
+      '-threads',
+      '1',
+      '-c:v',
+      format,
+      '-f',
+      'image2pipe',
+      'pipe:1'
+    ],
+    { maxBuffer: 5_000_000, timeout: 5000 }
+  )
+}
+
+const portable = ['image/jpeg', 'image/png']
+const signal = () => new AbortController().signal
+
+describe('bounded image validation', () => {
+  it('accepts real portrait JPEG and object PNG, keeping original bytes and canonical MIME', async () => {
+    const jpeg = image('mjpeg')
+    const png = image('png', 640, 320)
+    expect(
+      await validatePhotoImage({ data: jpeg, contentType: 'Image/JPG; charset=binary' }, 'portrait', portable, signal())
+    ).toEqual({ data: jpeg, mime: 'image/jpeg', ext: '.jpg', width: 320, height: 480 })
+    expect(await validatePhotoImage({ data: png, contentType: 'image/png' }, 'object', portable, signal())).toEqual({
+      data: png,
+      mime: 'image/png',
+      ext: '.png',
+      width: 640,
+      height: 320
+    })
+  })
+
+  it('rejects spoofed MIME, truncated data, oversized bytes, thumbnails and extreme aspect ratios', async () => {
+    const png = image('png')
+    const bad = [
+      { data: png, contentType: 'image/jpeg' },
+      { data: Buffer.from('<html>not media</html>'), contentType: 'image/png' },
+      { data: png.subarray(0, png.length - 13), contentType: 'image/png' },
+      { data: Buffer.alloc(5_000_001), contentType: 'image/png' },
+      { data: image('png', 32, 32), contentType: 'image/png' },
+      { data: image('png', 1200, 200), contentType: 'image/png' }
+    ]
+    for (const attempt of bad) expect(await validatePhotoImage(attempt, 'portrait', portable, signal())).toBeUndefined()
+  })
+
+  it('refuses a pixel bomb even when compressed bytes fit the download cap', async () => {
+    const png = image('png', 4100, 4000)
+    expect(png.length).toBeLessThan(5_000_000)
+    expect(
+      await validatePhotoImage({ data: png, contentType: 'image/png' }, 'object', portable, signal())
+    ).toBeUndefined()
+  })
+
+  it('rechecks the synchronous signature and MIME for an already validated stored file', () => {
+    const jpeg = image('mjpeg')
+    expect(signatureMatches(jpeg, 'image/jpeg')).toBe(true)
+    expect(signatureMatches(jpeg, 'image/png')).toBe(false)
+    expect(signatureMatches(jpeg.subarray(0, jpeg.length - 2), 'image/jpeg')).toBe(false)
+    expect(validatePhotoSignature({ data: jpeg, contentType: 'image/jpeg' }, portable)).toEqual({
+      mime: 'image/jpeg',
+      ext: '.jpg'
+    })
+    expect(validatePhotoSignature({ data: jpeg, contentType: 'image/png' }, portable)).toBeUndefined()
+    expect(validatePhotoSignature({ data: jpeg, contentType: 'image/jpeg' }, ['image/png'])).toBeUndefined()
+    expect(
+      validatePhotoSignature({ data: jpeg.subarray(0, jpeg.length - 2), contentType: 'image/jpeg' }, portable)
+    ).toBeUndefined()
+  })
+
+  it('rejects internally damaged bytes even when the signature check passes', async () => {
+    const png = image('png')
+    const idat = png.indexOf('IDAT', 8, 'ascii')
+    expect(idat).toBeGreaterThan(8)
+    png[idat + 4] = 0
+    expect(signatureMatches(png, 'image/png')).toBe(true)
+    expect(
+      await validatePhotoImage({ data: png, contentType: 'image/png' }, 'photo', portable, signal())
+    ).toBeUndefined()
+  })
+
+  it('requires negotiated MIME and refuses aborted validation', async () => {
+    const webp = image('webp')
+    const file = { data: webp, contentType: 'image/webp' }
+    expect(await validatePhotoImage(file, 'portrait', portable, signal())).toBeUndefined()
+    expect(await validatePhotoImage(file, 'portrait', ['image/webp'], signal())).toMatchObject({
+      mime: 'image/webp',
+      ext: '.webp',
+      width: 320,
+      height: 480
+    })
+    const gif = image('gif')
+    expect(
+      await validatePhotoImage({ data: gif, contentType: 'image/gif' }, 'portrait', ['image/gif'], signal())
+    ).toMatchObject({
+      mime: 'image/gif',
+      ext: '.gif',
+      width: 320,
+      height: 480
+    })
+    const aborted = AbortSignal.abort()
+    expect(await validatePhotoImage(file, 'portrait', ['image/webp'], aborted)).toBeUndefined()
+  })
+
+  it('tries ranked candidates at most three times, skips invalid and unsupported downloads, returns validated bytes', async () => {
+    const candidates = Array.from({ length: 5 }, (_, i) => candidate(`a9b${i}`, subject, { providerRank: i + 1 }))
+    const tried: string[] = []
+    const png = image('png')
+    const webp = image('webp')
+    const result = await selectPhotoCandidate({
+      subject,
+      depiction: 'portrait',
+      candidates,
+      allowedMimes: portable,
+      signal: signal(),
+      page: {
+        async download(url, receivedSignal, maxBytes) {
+          expect(receivedSignal.aborted).toBe(false)
+          expect(maxBytes).toBe(5_000_000)
+          tried.push(url)
+          if (tried.length === 1) return { data: webp, contentType: 'image/webp' }
+          if (tried.length === 2) return { data: Buffer.from('not an image'), contentType: 'image/png' }
+          return { data: png, contentType: 'image/png' }
+        }
+      }
+    })
+    expect(tried).toEqual(candidates.slice(0, 3).map(({ url }) => url))
+    expect(result).toMatchObject({ data: png, mime: 'image/png', ext: '.png' })
+    tried.length = 0
+    expect(
+      await selectPhotoCandidate({
+        subject,
+        depiction: 'portrait',
+        candidates,
+        allowedMimes: portable,
+        signal: signal(),
+        page: {
+          async download(url) {
+            tried.push(url)
+            throw new Error('fixture refused')
+          }
+        }
+      })
+    ).toBeUndefined()
+    expect(tried).toEqual(candidates.slice(0, 3).map(({ url }) => url))
+  })
+})
+
+describe('guarded selection', () => {
+  it('keeps DNS, redirect and streamed byte guards when using the existing page port', async () => {
+    const candidates = [
+      candidate('a1', subject, { providerRank: 1 }),
+      candidate('a2', subject, { providerRank: 2 }),
+      candidate('a3', subject, { providerRank: 3 }),
+      candidate('a4', subject, { providerRank: 4 })
+    ]
+    const seen: string[] = []
+    let lookups = 0
+    const page = createFetchPagePort({
+      lookup: async () => [++lookups === 1 ? '127.0.0.1' : '192.0.2.10'],
+      fetch: async (url) => {
+        seen.push(String(url))
+        if (String(url).endsWith('/a2'))
+          return new Response(null, { status: 302, headers: { location: 'https://127.0.0.1/a' } })
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new Uint8Array(2_500_001))
+              controller.enqueue(new Uint8Array(2_500_000))
+              controller.close()
+            }
+          }),
+          { headers: { 'content-type': 'image/png' } }
+        )
+      }
+    })
+    expect(
+      await selectPhotoCandidate({
+        subject,
+        depiction: 'portrait',
+        candidates,
+        page,
+        allowedMimes: portable,
+        signal: signal()
+      })
+    ).toBeUndefined()
+    expect(seen).toEqual(candidates.slice(1, 3).map(({ url }) => url))
+  })
+
+  it('stops waiting at caller abort even if a lookup or port has not settled', async () => {
+    const controller = new AbortController()
+    let attempts = 0
+    const selected = selectPhotoCandidate({
+      subject,
+      depiction: 'portrait',
+      candidates: [candidate('a1', subject), candidate('a2', subject)],
+      allowedMimes: portable,
+      signal: controller.signal,
+      page: {
+        download: async () => {
+          attempts++
+          controller.abort()
+          return new Promise(() => {})
+        }
+      }
+    })
+    expect(await selected).toBeUndefined()
+    expect(attempts).toBe(1)
+  })
+})

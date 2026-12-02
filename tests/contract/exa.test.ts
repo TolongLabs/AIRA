@@ -217,12 +217,96 @@ describe('createExaSearchPort', () => {
       numResults: 5,
       contents: { extras: { imageLinks: 3 } }
     })
-    expect(candidates).toEqual([
+    expect(candidates?.map(({ url }) => ({ url }))).toEqual([
       { url: 'https://a.test/main-1.jpg' },
       { url: 'https://c.test/main-3.png' },
       { url: 'https://a.test/link-1.png' },
       { url: 'https://b.test/link-2.webp' },
       { url: 'https://c.test/link-3.gif' }
+    ])
+  })
+
+  it('keeps distinct parent evidence for the same image without changing legacy URL order', async () => {
+    const url = 'https://assets.example.test/f7a2'
+    const port = createExaSearchPort({
+      apiKey: 'fixture',
+      fetch: async () =>
+        Response.json({
+          results: [
+            { title: 'Driver Kestrel', url: 'https://one.example.test/kestrel', image: url },
+            {
+              title: 'Driver Falcon',
+              url: 'https://two.example.test/falcon',
+              image: url,
+              extras: { imageLinks: [{ url: 'https://assets.example.test/a9', label: 'Driver Falcon portrait' }] }
+            }
+          ]
+        })
+    })
+    expect(await port.images?.('Driver Kestrel driver photo', new AbortController().signal)).toEqual([
+      {
+        url,
+        evidence: [
+          {
+            parentTitle: 'Driver Kestrel',
+            parentUrl: 'https://one.example.test/kestrel',
+            relation: 'main',
+            providerRank: 1
+          },
+          {
+            parentTitle: 'Driver Falcon',
+            parentUrl: 'https://two.example.test/falcon',
+            relation: 'main',
+            providerRank: 2
+          }
+        ]
+      },
+      {
+        url: 'https://assets.example.test/a9',
+        evidence: [
+          {
+            parentTitle: 'Driver Falcon',
+            parentUrl: 'https://two.example.test/falcon',
+            relation: 'extra',
+            providerRank: 2,
+            assetLabel: 'Driver Falcon portrait'
+          }
+        ]
+      }
+    ])
+  })
+
+  it('preserves bounded original result positions and HTTP parent evidence while still requiring HTTPS images', async () => {
+    const port = createExaSearchPort({
+      apiKey: 'fixture',
+      fetch: async () =>
+        Response.json({
+          results: [
+            null,
+            {
+              title: 'Synthetic subject',
+              url: 'http://example.test/subject',
+              image: 'https://assets.example.test/a1',
+              extras: {
+                imageLinks: [
+                  'https://assets.example.test/a2',
+                  'http://assets.example.test/a3',
+                  'https://assets.example.test/a4',
+                  'https://assets.example.test/a5'
+                ]
+              }
+            }
+          ]
+        })
+    })
+    const candidates = await port.images?.('subject photo', new AbortController().signal)
+    expect(candidates?.map(({ url }) => url)).toEqual([
+      'https://assets.example.test/a1',
+      'https://assets.example.test/a2',
+      'https://assets.example.test/a4'
+    ])
+    expect(candidates?.[0]?.evidence).toEqual([
+      { parentTitle: 'Synthetic subject', parentUrl: 'http://example.test/subject', relation: 'main', providerRank: 2 }
     ])
   })
 
@@ -247,7 +331,7 @@ describe('createExaSearchPort', () => {
     const port = createExaSearchPort({ apiKey: 'k', fetch: fakeFetch })
     const candidates = await port.images?.('cats', new AbortController().signal)
     expect(candidates).toHaveLength(10)
-    expect(candidates?.slice(0, 5)).toEqual([
+    expect(candidates?.slice(0, 5).map(({ url }) => ({ url }))).toEqual([
       { url: 'https://example.test/main-0.jpg' },
       { url: 'https://example.test/main-1.jpg' },
       { url: 'https://example.test/main-2.jpg' },
