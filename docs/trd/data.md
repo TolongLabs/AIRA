@@ -130,8 +130,7 @@ Each optional chat feature is one `features.*` key. A tool or behaviour names th
 
 ### Send web photos
 
-The existing Boolean `features.photos` (default true) controls both conversational and explicit
-web photo preparation. It is independent of search, inbound identification, post media, social
+The existing Boolean `features.photos` (default true) controls conversational web photo preparation. No member slash command grants photo delivery. It is independent of search, inbound identification, post media, social
 and autofetch. Existing global, type and chat inheritance, revision checking and nullable clear
 semantics remain. Native outbound route availability is separate from the saved switch.
 

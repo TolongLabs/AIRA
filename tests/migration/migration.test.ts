@@ -100,6 +100,43 @@ describe('migrations from an empty file', () => {
   })
 })
 
+describe('policy tool call audit migration', () => {
+  it('preserves existing tool IDs and social children, admits policy and remains readable by previous schema', () => {
+    const storage = tmpStorage({ migrate: false })
+    const migrations = readMigrations()
+    const previous = migrations.filter((m) => m.version <= 21)
+    applyMigrations(storage, previous)
+    storage.tx((db) => {
+      db.exec(`INSERT INTO turn (turn_id, chat_id, sender_id, kind, state, stage, received_at)
+        VALUES ('fixture-turn','fixture-chat','fixture-member','reply','running','run','2026-01-01');
+        INSERT INTO tool_call (id,turn_id,tool,source,started_at,duration_ms,outcome)
+        VALUES (7,'fixture-turn','read_post','model','2026-01-01',2,'ok');
+        INSERT INTO social_turn_lookup (tool_call_id,ordinal,started_at,elapsed_ms,platform,input_form,outcome,attempts)
+        VALUES (7,0,'2026-01-01',2,'fixture','url','ok','[]');`)
+    })
+    expect(applyMigrations(storage, migrations)).toEqual([22])
+    storage.tx((db) => {
+      db.exec(`INSERT INTO tool_call (turn_id,tool,source,started_at,duration_ms,outcome)
+        VALUES ('fixture-turn','send_photo','policy','2026-01-01',3,'ok');`)
+    })
+    expect(storage.read((db) => db.prepare('SELECT id,source FROM tool_call ORDER BY id').all())).toEqual([
+      { id: 7, source: 'model' },
+      { id: 8, source: 'policy' }
+    ])
+    expect(storage.read((db) => db.prepare('SELECT tool_call_id,ordinal FROM social_turn_lookup').all())).toEqual([
+      { tool_call_id: 7, ordinal: 0 }
+    ])
+    expect(storage.read((db) => db.prepare('PRAGMA foreign_key_check').all())).toEqual([])
+    expect(applyMigrations(storage, previous)).toEqual([])
+    storage.tx((db) => {
+      db.exec(
+        "INSERT INTO tool_call (turn_id,tool,source,started_at,duration_ms,outcome) VALUES ('fixture-turn','web_search','command','2026-01-01',1,'ok')"
+      )
+    })
+    expect(storage.read((db) => db.prepare('SELECT count(*) FROM tool_call').pluck().get())).toBe(3)
+  })
+})
+
 describe('migration ledger', () => {
   const first = 'CREATE TABLE note (id INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;'
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyPhotoIntent, type PhotoIntentInput } from '../../src/turn/photo-intent.js'
+import { classifyPhotoIntent, type PhotoIntentInput, photoFactualQuestion } from '../../src/turn/photo-intent.js'
 
 function classify(text: string, overrides: Partial<PhotoIntentInput> = {}) {
   return classifyPhotoIntent({ text, admitted: true, provenance: 'authored', commands: [], ...overrides })
@@ -56,6 +56,9 @@ describe('whole utterance and provenance', () => {
     ['Send the red panda pic.', 'red panda', true],
     ['Where is Mount Fuji? Can u show me the Mount Fuji photo?', 'Mount Fuji', false],
     ['Hey where is Mount Fuji? Can you show me a photo of it?', 'Mount Fuji', false],
+    ['Where is Mount Fuji? Send a photo.', 'Mount Fuji', false],
+    ['Who is Driver Kestrel? Fetch me few pics of her.', 'Driver Kestrel', false],
+    ['Can I see a photo of Mount Fuji?', 'Mount Fuji', true],
     ['Hi, where is Mount Fuji? Show me a photo of it.', 'Mount Fuji', false],
     ['Hey can you show me a photo of Mount Fuji?', 'Mount Fuji', true],
     ['Where is the mountain and can u show me a pic of it?', 'it', false],
@@ -75,6 +78,7 @@ describe('whole utterance and provenance', () => {
   it.each([
     'Where did Driver Kestrel finish?',
     'Describe their appearance.',
+    'How does Driver Kestrel look like?',
     'What is a photo finish?',
     'Was it a photo finish?'
   ])('does not mistake a factual question for consent: %s', (text) => {
@@ -120,6 +124,8 @@ describe('whole utterance and provenance', () => {
 
   it('keeps novel visual requests and competing direct requests ambiguous', () => {
     expect(classify('An image would be nice.').kind).toBe('ambiguous')
+    expect(classify('Send a photo of Mount Fuji or Mount Everest.').kind).toBe('ambiguous')
+    expect(classify('Where is Mount Fuji? Send me a photo of her.').kind).toBe('ambiguous')
     expect(classify('Hey where is Mount Fuji or Mount Everest? Can you show me a photo of it?').kind).toBe('ambiguous')
     expect(classify('Where is the mountain? Show me a photo of it.')).toMatchObject({
       kind: 'positive',
@@ -138,57 +144,15 @@ describe('whole utterance and provenance', () => {
   })
 })
 
-describe('operative commands', () => {
-  const photo = { name: 'photo', tool: 'send_photo', kind: 'skill', rest: 'Driver Kestrel' } as const
-  const search = { name: 'search', tool: 'search', kind: 'skill', rest: 'race results' } as const
-
-  it.each([
-    ['/PHOTO Driver Kestrel', true],
-    ['hey can you /photo Driver Kestrel', true],
-    ['hey can u /photo Driver Kestrel', true],
-    ['Please, /photo Driver Kestrel', true],
-    ['Where did they finish?\n/photo Driver Kestrel', false]
-  ])('accepts a routed photo token and classifies its prefix: %s', (text, photoOnly) => {
-    expect(classify(text, { commands: [photo] })).toEqual({
-      kind: 'positive',
-      origin: 'command',
-      targetText: 'Driver Kestrel',
-      photoOnly
-    })
-  })
-
-  it('uses the caller router results, including command cap and permission', () => {
-    const text = '/search race results /photo Driver Kestrel'
-    expect(classify(text, { commands: [search, photo] })).toEqual({
-      kind: 'positive',
-      origin: 'command',
-      targetText: 'Driver Kestrel',
-      photoOnly: false
-    })
-    expect(classify('/photo Driver Kestrel /search race results', { commands: [photo, search] })).toEqual({
-      kind: 'positive',
-      origin: 'command',
-      targetText: 'Driver Kestrel',
-      photoOnly: false
-    })
-    expect(classify(text, { commands: [search] }).kind).not.toBe('positive')
-    expect(classify('/photo Driver Kestrel').kind).not.toBe('positive')
-  })
-
-  it.each([
-    'He said /photo Driver Kestrel',
-    'Example: /photo Driver Kestrel',
-    'Do not /photo Driver Kestrel',
-    'Use "/photo Driver Kestrel" as an example',
-    'https://example.invalid/photo Driver Kestrel',
-    '/photo/path Driver Kestrel',
-    '/photo.txt Driver Kestrel',
-    '/photo Driver Kestrel but no photo',
-    'The command /photo Driver Kestrel',
-    'What does /photo Driver Kestrel'
-  ])('never promotes a mentioned or invalid token, even with a router match: %s', (text) => {
-    expect(classify(text, { commands: [photo] }).kind).not.toBe('positive')
-  })
+describe('retired photo syntax', () => {
+  const old = { name: 'photo', tool: 'send_photo', kind: 'skill', rest: 'Driver Kestrel' } as const
+  it.each(['/PHOTO Driver Kestrel', 'Please /photo Driver Kestrel', 'Where did they finish? /photo Driver Kestrel'])(
+    'never authorizes an obsolete slash command: %s',
+    (text) => {
+      expect(classify(text, { commands: [old] }).kind).toBe('negative')
+      expect(classify(text).kind).toBe('negative')
+    }
+  )
 })
 
 describe('conservative scope regressions', () => {
@@ -215,12 +179,14 @@ describe('conservative scope regressions', () => {
     ).not.toBe('positive')
   })
 
-  it.each(['What does Kestrel look like?', 'Who took that photo?', 'Describe the picture.'])(
-    'recognizes facts-only visual questions: %s',
-    (text) => {
-      expect(classify(text).kind).toBe('facts-only')
-    }
-  )
+  it.each([
+    'What does Kestrel look like?',
+    'Does Driver Kestrel look like Driver Osprey?',
+    'Who took that photo?',
+    'Describe the picture.'
+  ])('recognizes facts-only visual questions: %s', (text) => {
+    expect(classify(text).kind).toBe('facts-only')
+  })
 
   it.each([
     ['Can you show me what that driver looks like?', 'that driver', true],
@@ -228,20 +194,6 @@ describe('conservative scope regressions', () => {
     ['请发一张风雀的照片。', '风雀', true]
   ])('recognizes narrowly worded direct requests: %s', (text, targetText, photoOnly) => {
     expect(classify(text)).toEqual({ kind: 'positive', origin: 'natural', targetText, photoOnly })
-  })
-})
-
-it('recognizes a routed command even when the argument starts with a racing term', () => {
-  expect(
-    classify('/photo finish', {
-      commands: [{ name: 'photo', tool: 'send_photo', kind: 'skill', rest: 'finish' }]
-    })
-  ).toEqual({ kind: 'positive', origin: 'command', targetText: 'finish', photoOnly: true })
-  expect(classify('/photo', { commands: [{ name: 'photo', tool: 'send_photo', kind: 'skill', rest: '' }] })).toEqual({
-    kind: 'positive',
-    origin: 'command',
-    targetText: null,
-    photoOnly: true
   })
 })
 
@@ -259,4 +211,13 @@ it('distinguishes requesting an image of a racing finish from discussing the rac
 it('does not combine multiple natural requests into one target or grant a contradicted request', () => {
   expect(classify('Send me a photo of Kestrel and send me a picture of Sparrow.').kind).toBe('ambiguous')
   expect(classify('Send me a photo of Kestrel without sending it.').kind).not.toBe('positive')
+})
+
+it.each([
+  ['Hey where is Mount Fuji? Can you show me a photo of it?', 'where is Mount Fuji'],
+  ['Who is Driver Kestrel? Fetch me few pics of her.', 'Who is Driver Kestrel'],
+  ['Show me a photo of Mount Fuji.', ''],
+  ['What does Mount Fuji look like?', 'What does Mount Fuji look like']
+])('projects only the factual request in %s', (text, facts) => {
+  expect(photoFactualQuestion(text)).toBe(facts)
 })

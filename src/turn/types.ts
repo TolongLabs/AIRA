@@ -68,6 +68,8 @@ export interface WindowMessage {
   content: string
   /** A reply code wrote with no model call, such as a direct command's answer. */
   byCode?: boolean
+  /** An owned photo reply whose delivery wording is not persona history. */
+  photoReply?: boolean
   /** The message a user message quotes. It is untrusted and never part of the sender's own text. */
   quote?: { text: string; ofAira: boolean }
   at: string
@@ -102,6 +104,12 @@ export interface OfferedTool {
   available?(): boolean
   /** Runs one call. It never throws: a failure is a typed result. */
   call(
+    args: unknown,
+    callId: string,
+    signal: AbortSignal
+  ): Promise<{ ok: boolean; content: string; receiptId?: string }>
+  /** Code-only preparation of a validated pinned photo. Never exposed in the model tool schema. */
+  policyCall?(
     args: unknown,
     callId: string,
     signal: AbortSignal

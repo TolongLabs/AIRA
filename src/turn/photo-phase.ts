@@ -20,6 +20,8 @@ export interface PhotoTurnControl {
   /** Current delivery capability, membership and settings (the runners own the shared budget). */
   readonly mayPrepare: () => boolean
   readonly allowedMimes: readonly string[]
+  /** Exact code-selected nomination, never supplied by a model. */
+  readonly policyNomination?: { choiceId: string; depiction: PhotoDepiction }
   /** Current scope fence; absent when the frozen dialogue is no longer eligible. */
   readonly liveFence: () => PhotoSubjectFence | undefined
 }
@@ -40,6 +42,19 @@ export function photoNominationSchema(scope: PhotoSubjectScope, frozenDepiction?
   }
   const choices = scope.choices.map((choice) => choice.choiceId)
   return photoChoiceNominationSchema.extend({ depiction, choiceId: choices.length ? z.enum(choices) : z.string() })
+}
+
+/** A single current pinned subject may be prepared by code, but not an alternative or compound request. */
+export function pinnedPhotoNomination(scope: PhotoSubjectScope, depiction: PhotoDepiction = 'photo') {
+  if (scope.mode !== 'explicit' || scope.choices.length !== 1 || !scope.depictions.includes(depiction)) return undefined
+  const choice = scope.choices[0]!
+  if (
+    /\b(?:and|or|either|versus|vs|between|whichever|whoever|whatever|someone|anyone|somebody|something|this|that)\b|[&/;:]/iu.test(
+      choice.verbatim
+    )
+  )
+    return undefined
+  return { choiceId: choice.choiceId, depiction }
 }
 
 /** Rechecked synchronously at dispatch, before freezing, and in the receipt transaction. */
@@ -67,7 +82,6 @@ export function currentPhotoGrant(db: Db, context: TurnContext, control: PhotoTu
     const live = control.liveFence()
     const frozen = scope.fence
     const request = readPhotoRequest(db, attempt)
-    const command = context.kind === 'command' && context.commandTool === 'send_photo'
     return (
       !!live &&
       live.chatId === frozen.chatId &&
@@ -79,7 +93,7 @@ export function currentPhotoGrant(db: Db, context: TurnContext, control: PhotoTu
       control.mayPrepare() &&
       hasPhotoAuthority(db, attempt, attempt.turnId, attempt.fence, now) &&
       request.intent === 'positive' &&
-      command === (request.origin === 'command') &&
+      request.origin !== 'command' &&
       (request.depiction === null || scope.depictions.some((value) => value === request.depiction))
     )
   } catch {

@@ -165,12 +165,14 @@ export function recordModelCall(
   return Number(result.lastInsertRowid)
 }
 
+export type ToolCallSource = 'model' | 'command' | 'policy'
+
 export function recordToolCall(
   db: Db,
   call: {
     turnId: string
     tool: string
-    source: 'model' | 'command'
+    source: ToolCallSource
     startedAt: Date
     durationMs: number
     outcome: string

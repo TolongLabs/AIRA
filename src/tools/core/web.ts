@@ -283,14 +283,9 @@ export function sendPhotoTool(
     name: 'send_photo',
     description: 'Finds one real photo and attaches it to the reply.',
     schema: querySchema,
-    mode: 'both',
+    mode: 'implicit',
     mutates: true,
     feature: 'features.photos',
-    command: {
-      names: ['photo'],
-      kind: 'skill',
-      usage: '/photo <query>'
-    },
     async handler(args, context) {
       if (context.photo) {
         if (!('subject' in args)) return { ok: false, kind: 'refused', reason: 'photo subject is not grounded' }

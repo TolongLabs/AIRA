@@ -209,15 +209,21 @@ in-character error line. The cleaner records `fourth_wall`. The failure stores o
 
 ### Requested photo outcome
 
-For an owned photo turn, do not trust model prose, Markdown images or transport directives as
-delivery evidence. Keep the factual body and ordinary tool/source formatting. Prepare a bounded
-checkpoint with three fully rendered alternatives: native confirmed, definitely unsent and
-unconfirmed. Render a known failure or policy refusal directly without issuing an image.
-Reserve notice and footer space before splitting, keep the hard chunk and bubble limits, and
-resolve short links once. Preserve factual content before optional prose. Skip sticker selection
-before updating its state. Only a confirmed rendering may use the existing `send_photo` footer
-label. Invalid renderings refuse issuance rather than append an unchecked suffix to closed text.
-Select one immutable rendering in the sole close transaction; history and replay see that text.
+For an owned photo turn, the persona writes factual content only. Do not include photo
+preparation payloads, status, tool instructions or historical delivery copy in its prompt projection.
+Keep immutable member-visible history in storage and strip delivery narration only for replay of
+photo replies. Photo-only turns do not call the persona model.
+
+Code owns the localized outcome, not model prose. Suppress model claims, refusals, mechanical
+clarification and instructions about photo delivery, preserving legitimate facts about photographs.
+Seal fully rendered confirmed, definitely unsent and uncertain variants before issuing the image;
+select one based on native evidence. A settled factual failure or empty cleaned prose must not
+discard an independently prepared image; record the factual failure and use a safe pack fallback.
+A confirmed mixed reply needs no redundant success notice;
+a confirmed photo-only reply uses a short conversational acknowledgment. A failed or unclear photo
+request gets one short natural explanation or question, never slash advice or tool/budget jargon.
+Do not include a photo tool label in the member footer. Preserve factual sources, hard bubble
+limits, short-link sharing, independent sticker selection and the sole immutable close transaction.
 
 ## Tool Footer
 

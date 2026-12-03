@@ -22,8 +22,7 @@ const HELP_TEXT: Readonly<Record<string, string>> = {
   pdf: 'Makes a PDF from your open research offer.',
   report: 'Opens the private feedback form for this conversation.',
   search: 'Searches the web.',
-  read: 'Reads a web page.',
-  photo: 'Sends a photo.'
+  read: 'Reads a web page.'
 }
 
 /** The first sentence of a model-facing description, for a command with no plain text of its own. */
@@ -76,7 +75,10 @@ export function listTool(registry: ToolRegistry): ToolDefinition<z.infer<typeof 
       directArgs: () => ({})
     },
     handler(_args, context) {
-      const tools = registry.offered(context).map((item) => item.schema.name)
+      const tools = registry
+        .offered(context)
+        .map((item) => item.schema.name)
+        .filter((name) => name !== 'send_photo')
       const features: Record<string, boolean> = {}
       for (const [key, resolved] of Object.entries(context.settings)) {
         if (key.startsWith('features.')) {

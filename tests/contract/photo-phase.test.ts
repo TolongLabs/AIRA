@@ -134,8 +134,12 @@ function fixture(options: { standalone?: boolean; prior?: boolean; command?: boo
     feedback: { formUrl: '', referenceEntryId: '', refTtlHours: 168 },
     ...(options.standalone ? { standaloneTextOnly: true, standalonePhotoPermission: permission } : {})
   })
-  const invoke = (name: string, args: unknown, callId = 'fixture-call', source: 'model' | 'command' = 'model') =>
-    registry.call(name, args, context, { callId, source })
+  const invoke = (
+    name: string,
+    args: unknown,
+    callId = 'fixture-call',
+    source: 'model' | 'command' | 'policy' = 'model'
+  ) => registry.call(name, args, context, { callId, source })
   const nomination = options.prior
     ? { sourceId: 'fixture-passage', verbatim: subject, depiction: 'portrait' }
     : { choiceId: scope.choices[0]!.choiceId, depiction: 'portrait' }
@@ -313,17 +317,17 @@ describe('isolated photo preparation', () => {
     expect(storage.read((db) => db.prepare('SELECT subject FROM web_photo_ingress').pluck().get())).toBeNull()
   })
 
-  it('denies native unowned calls and preserves the static command catalog and legacy behavior', async () => {
+  it('denies native unowned calls and removes the photo command from the catalog', async () => {
     const { registry, context, invoke, nomination, images, download } = fixture()
     download.mockResolvedValueOnce({ data: png(), contentType: 'image/png' })
     expect((await invoke('send_photo', nomination)).ok).toBe(true)
     context.photo = undefined
     expect(registry.enabled('send_photo', context)).toBe(true)
-    expect(registry.commands(context)).toContainEqual(expect.objectContaining({ name: 'photo' }))
+    expect(registry.commands(context)).not.toContainEqual(expect.objectContaining({ name: 'photo' }))
     expect(registry.offered(context).map((tool) => tool.schema.name)).not.toContain('send_photo')
     expect(await invoke('list', {}, 'list-call', 'command')).toMatchObject({
       ok: true,
-      data: { tools: expect.arrayContaining(['send_photo']) }
+      data: { tools: expect.not.arrayContaining(['send_photo']) }
     })
     expect(await invoke('send_photo', { query: subject })).toMatchObject({ ok: false, kind: 'refused' })
     context.nativePhotoMode = false
@@ -358,15 +362,16 @@ describe('isolated photo preparation', () => {
     expect(storage.read((db) => db.prepare('SELECT subject FROM web_photo_ingress').pluck().get())).toBeNull()
   })
 
-  it('waits for a pending page read and refuses a state change even for an owned photo command', async () => {
-    const { context, photo, invoke, images, nomination } = fixture({ command: true })
+  it('waits for a pending page read and refuses a state change for a policy-owned photo', async () => {
+    const { context, photo, invoke, images, nomination } = fixture()
+    Object.assign(photo, { policyNomination: nomination })
     let finishRead!: () => void
     context.sources.track(
       new Promise<void>((resolve) => {
         finishRead = resolve
       })
     )
-    const call = invoke('send_photo', nomination, 'command-call', 'command')
+    const call = invoke('send_photo', nomination, 'policy-call', 'policy')
     expect(photo.slot).toBe('used')
     context.sources.markRead()
     finishRead()
@@ -410,25 +415,32 @@ describe('isolated photo preparation', () => {
     expect(images).not.toHaveBeenCalled()
   })
 
-  it('records the actual command source, never a synthetic command exemption', async () => {
-    const actual = fixture({ command: true })
+  it('records actual policy preparation and refuses retired command authority', async () => {
+    const actual = fixture()
+    Object.assign(actual.photo, { policyNomination: actual.nomination })
     actual.download.mockResolvedValueOnce({ data: png(), contentType: 'image/png' })
     expect(
       (
-        await actual.registry
-          .offered(actual.context)[0]!
-          .call(actual.nomination, 'actual-command', new AbortController().signal)
+        await actual.registry.offered(actual.context)[0]!.policyCall!(
+          actual.nomination,
+          'actual-policy',
+          new AbortController().signal
+        )
       ).ok
     ).toBe(true)
-    expect(actual.storage.read((db) => db.prepare('SELECT source FROM tool_call').pluck().get())).toBe('command')
-    const natural = fixture()
-    natural.context.kind = 'command'
-    natural.context.commandTool = 'send_photo'
-    expect(await natural.invoke('send_photo', natural.nomination, 'synthetic-command', 'command')).toMatchObject({
+    expect(actual.storage.read((db) => db.prepare('SELECT source FROM tool_call').pluck().get())).toBe('policy')
+    const retired = fixture({ command: true })
+    expect(await retired.invoke('send_photo', retired.nomination, 'retired-command', 'command')).toMatchObject({
       ok: false,
       kind: 'refused'
     })
-    expect(natural.images).not.toHaveBeenCalled()
+    expect(retired.images).not.toHaveBeenCalled()
+    const mismatched = fixture()
+    Object.assign(mismatched.photo, { policyNomination: mismatched.nomination })
+    expect(
+      await mismatched.invoke('send_photo', { ...mismatched.nomination, depiction: 'photo' }, 'wrong-policy', 'policy')
+    ).toMatchObject({ ok: false })
+    expect(mismatched.images).not.toHaveBeenCalled()
   })
 
   it('does not replace a frozen subject with another grounded nomination', async () => {

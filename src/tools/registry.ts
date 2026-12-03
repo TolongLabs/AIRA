@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { recordSocialLookup } from '../records/autofetch.js'
 import type { Logger } from '../records/logger.js'
 import type { Redactor } from '../records/redact.js'
-import { recordFailure, recordToolCall } from '../records/turn-record.js'
+import { recordFailure, recordToolCall, type ToolCallSource } from '../records/turn-record.js'
 import type { SocialLookupObservation, SocialLookupObserver } from '../social/types.js'
 import { type Db, isoNow, type Storage } from '../storage/database.js'
 import { bindPreparedPhoto, freezePhotoSubject, readPhotoRequest } from '../storage/web-photo.js'
@@ -92,7 +92,7 @@ export interface ToolRegistry {
     name: string,
     args: unknown,
     context: TurnContext,
-    call: { callId: string; source: 'model' | 'command'; signal?: AbortSignal }
+    call: { callId: string; source: ToolCallSource; signal?: AbortSignal }
   ): Promise<ToolResult>
   /** Text for prompt block 3: one line per tool offered this turn (`- <name>: <description>`), under a short heading. */
   rulesText(context: TurnContext): string
@@ -125,7 +125,7 @@ interface StoredReceiptRow {
 interface PhotoCall {
   control: PhotoTurnControl
   args: PhotoPreparationArgs
-  source: 'model' | 'command'
+  source: ToolCallSource
 }
 
 function formatZodIssues(error: z.ZodError): string {
@@ -221,7 +221,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     )
 
   // Once a page or post is read, core state changes are refused for the rest of the turn, except the turn's
-  // command tool. Owned photo preparation is deliberately stricter, even for /photo. Undefined when the call may run.
+  // command tool. Owned photo preparation is deliberately stricter, including code-owned policy calls. Undefined when the call may run.
   const readTainted = (def: ToolDefinition, context: TurnContext): ToolFailure | undefined => {
     if (!def.mutates || !context.sources.readThisTurn()) return undefined
     if (context.kind === 'command' && context.commandTool === def.name && !(context.photo && def.name === 'send_photo'))
@@ -239,12 +239,10 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
       ? 'Prepares one real photo of the grounded subject for later delivery. Does not send it.'
       : def.description
 
-  const checkAccess = (
-    def: ToolDefinition,
-    source: 'model' | 'command',
-    context: TurnContext
-  ): ToolFailure | undefined => {
+  const checkAccess = (def: ToolDefinition, source: ToolCallSource, context: TurnContext): ToolFailure | undefined => {
     if (context.portableReminder) return { ok: false, kind: 'refused', reason: 'standalone reminder is text only' }
+    if (source === 'policy' && (def.name !== 'send_photo' || !context.photo))
+      return { ok: false, kind: 'refused', reason: 'policy preparation is not authorized' }
     if (def.mode === 'explicit' && source === 'model') {
       return { ok: false, kind: 'refused', reason: 'tool is explicit only' }
     }
@@ -541,7 +539,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     args: unknown,
     context: TurnContext,
     control: PhotoTurnControl,
-    call: { callId: string; source: 'model' | 'command'; signal?: AbortSignal }
+    call: { callId: string; source: ToolCallSource; signal?: AbortSignal }
   ): Promise<{ result: ToolResult; error?: unknown }> => {
     const finish = (result: ToolFailure, outcome: PhotoTurnControl['outcome']) => {
       if (control.outcome === 'unresolved') control.outcome = outcome
@@ -554,14 +552,20 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
         if (call.signal?.aborted || control.slot !== 'used' || !currentPhotoGrant(db, context, control, now))
           return undefined
         const request = readPhotoRequest(db, control.attempt)
-        const command = context.kind === 'command' && context.commandTool === def.name
-        if (!request || (call.source === 'command') !== command || command !== (request.origin === 'command'))
-          return undefined
+        if (!request || request.origin === 'command' || call.source === 'command') return undefined
         // A model-supplied call id is never authority to reuse a previous result.
         if (db.prepare('SELECT 1 FROM tool_result WHERE call_id = ?').get(call.callId)) return undefined
         const parsed = photoNominationSchema(control.scope, request.depiction).safeParse(args)
         const live = control.liveFence()
         if (!parsed.success || !live) return 'clarify' as const
+        if (
+          call.source === 'policy' &&
+          (!control.policyNomination ||
+            !('choiceId' in parsed.data) ||
+            parsed.data.choiceId !== control.policyNomination.choiceId ||
+            parsed.data.depiction !== control.policyNomination.depiction)
+        )
+          return 'clarify' as const
         const subject = groundPhotoSubject(control.scope, parsed.data, live)
         if (subject.kind !== 'grounded') return 'clarify' as const
         if (request.subject !== null) {
@@ -650,7 +654,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     name: string,
     args: unknown,
     context: TurnContext,
-    call: { callId: string; source: 'model' | 'command' },
+    call: { callId: string; source: ToolCallSource },
     startedAt: Date,
     outcome: ToolResult,
     error: unknown,
@@ -712,7 +716,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
 
   const checkExternalAccess = (
     ext: ExternalTool,
-    source: 'model' | 'command',
+    source: ToolCallSource,
     context: TurnContext
   ): ToolResult | undefined => {
     if (source !== 'model') {
@@ -783,9 +787,14 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
   }
 
   const makeOfferedCall =
-    (name: string, context: TurnContext) => async (args: unknown, callId: string, signal: AbortSignal) => {
-      // The tool a skill-style command names is called for the person who typed the command.
-      const source = context.kind === 'command' && context.commandTool === name ? 'command' : 'model'
+    (name: string, context: TurnContext, policy = false) =>
+    async (args: unknown, callId: string, signal: AbortSignal) => {
+      // The policy entry point exists only on the core-owned photo tool, not the model schema.
+      const source = policy
+        ? 'policy'
+        : context.kind === 'command' && context.commandTool === name
+          ? 'command'
+          : 'model'
       const result = await registry.call(name, args, context, { callId, source, signal })
       if (result.ok) {
         return {
@@ -802,7 +811,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     name: string,
     args: unknown,
     context: TurnContext,
-    call: { callId: string; source: 'model' | 'command'; signal?: AbortSignal },
+    call: { callId: string; source: ToolCallSource; signal?: AbortSignal },
     startedPhoto: PhotoTurnControl | undefined,
     startedPhase: PhotoTurnControl['phase'] | undefined,
     reserved: boolean
@@ -821,6 +830,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     const def = tools.get(name)
     const ext = def ? undefined : externalTools.get(name)
     if (
+      (call.source === 'policy' && (name !== 'send_photo' || !startedPhoto)) ||
       startedPhoto !== context.photo ||
       startedPhase !== context.photo?.phase ||
       !photoPhaseAllows(name, context) ||
@@ -943,6 +953,9 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
           ) as Record<string, unknown>
         },
         call: makeOfferedCall(def.name, context),
+        ...(def.name === 'send_photo' && context.photo?.policyNomination
+          ? { policyCall: makeOfferedCall(def.name, context, true) }
+          : {}),
         available: () =>
           phaseAvailable(def.name, context) &&
           readTainted(def, context) === undefined &&

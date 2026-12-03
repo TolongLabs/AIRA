@@ -78,32 +78,32 @@ starts while a read is still running waits for that read first.
 ### Requested web photos
 
 The negotiated native photo route admits at most one photo request per member-authored inbound message.
-A current, affirmative request (including an operative `/photo` command) grants only subject resolution
-and preparation for that message. Negation, quotations, forwarded text, transcripts, external content,
-unaddressed messages and uncertain authorship cannot grant preparation. A novel intent may prompt
-confirmation, not a send. Recognition includes supported multilingual and code-switched requests,
-common second-person chat shorthand (`can u`), explicit `look for a pic of ...` requests, and
-addressed imperative noun-phrase requests such as `send the red panda pic`.
-The same authored, addressed and affirmative requirements apply to these forms. Recognize ordinary
-leading greetings. For a direct photo of `it` following exactly one separate `where is <named subject>?`
-question, pin the verbatim same-utterance subject instead of searching older history for the pronoun.
-Competing or unsuited antecedents remain unresolved; the normal model and subject-fence checks apply.
+A current affirmative conversational request grants only subject resolution and preparation for that
+message. Negation, quotations, forwarding, transcripts, external content, unaddressed or uncertain
+authorship and retired slash syntax cannot grant preparation. The member asks naturally; there is no
+photo command or tool-catalog entry in member-facing help. Unnegotiated conversation paths cannot
+issue a new untyped photo. The owner feature switch remains independent.
 
-Freeze the eligible, sanitized current utterance and bounded visible dialogue before external reads.
-Explicit and selected quoted targets use server-issued choice IDs bound to source ranges. Prior
-references use a model-nominated eligible source ID and verbatim span of 1–100 Unicode code points;
-if repeated, both half-open code-point offsets are required. The server verifies exact scope, role,
-range, history settings and forget epoch. The model must clarify competing or unsuited referents.
-Only the requesting member can resolve a pending, single-use clarification within ten minutes.
-Neither a successful web read nor a model suggestion creates permission or supplies a new subject.
+Recognize supported multilingual and code-switched requests, common greeting/shorthand, direct
+imperatives and plural picture requests (at most one image). Resolve a direct exact subject or one
+uniquely compatible named antecedent in a preceding separate factual question, including an omitted
+object or pronoun. Distinguish describing an appearance from asking to see a picture. Competing
+referents, role mismatch, and uncertain consent clarify; no external fact read can supply authority.
 
-For an owned photo turn, the first model phase sees only authored evidence and eligible referents.
-It offers one constrained photo preparation slot. Registry availability and dispatch independently
-verify the grant, phase, policy, read guard, remaining budget and fence, before cached-result lookup.
-A successful preparation binds the exact `photo.found` receipt and file hash in its commit.
-`send_photo` remains mutating; a natural call remains model-sourced. Genuine command exceptions
-are unchanged. The factual phase permanently withdraws photo preparation, preserves outstanding
-command ordering and uses the ordinary prompt and external intake. See [Models](models.md#photo-phase-boundary).
+Freeze eligible sanitized current utterance and bounded visible dialogue before external reads.
+Server-issued choice IDs bind exact current subject ranges. Code can prepare a single unambiguous
+current pinned choice without a model nomination; use a literal requested depiction or default photo.
+Open or uncertain references use one model nomination against eligible scoped dialogue, never an
+invented entity. The server validates range, role, live history settings and forget epoch. Only the
+requesting member can resolve a pending single-use clarification within ten minutes.
+
+One shared preparation slot runs through the registry before intake. Code-owned preparation records
+source `policy`, counts one tool/time reservation and zero model attempts; model resolution of open
+references records `model`. Grant, phase, permission, read guard, budget and fence are rechecked before
+cached lookup, freeze and receipt commit. A successful preparation binds the exact `photo.found` receipt
+and file hash. Existing command-origin tombstones and sealed delivery claims remain readable but
+unprepared retired commands cannot gain new photo authority. The factual phase permanently withdraws
+photo preparation and observes remaining command order. See [Models](models.md#photo-phase-boundary).
 
 Discovery builds a subject-specific query from the frozen span and finite depiction type.
 For candidate comparison only, a leading lowercase English article (`a`, `an`, or `the`) before a
@@ -249,7 +249,7 @@ cleaning chain and the bubble splitter.
 | `read_page`       | Opens and reads one web page                                               | implicit | none               |             | `features.search`    |
 | `read_post`       | Opens one social post with its media                                       | implicit | none               |             | `features.social`    |
 | `identify_image`  | Finds unverified reverse-image hints for a turn image                      | implicit | none               |             | `features.identify`  |
-| `send_photo`      | Prepares one requested real photo for native delivery                      | both     | `/photo`           | Skill-style | `features.photos`    |
+| `send_photo`      | Internal preparation of one requested real photo                           | implicit | —                  | —           | `features.photos`    |
 | `reminder_set`    | Creates one reminder                                                       | both     | `/remind`          | Skill-style | `features.reminders` |
 | `reminder_list`   | Lists this chat's reminders                                                | both     | `/reminders`       | Direct      | `features.reminders` |
 | `reminder_cancel` | Cancels one reminder                                                       | both     | `/cancel`          | Skill-style | `features.reminders` |

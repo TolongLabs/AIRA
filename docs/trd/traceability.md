@@ -66,8 +66,9 @@ from this page after an audit.
 
 Issue [#361](https://github.com/TolongLabs/AIRA/issues/361): native conversational web photos are
 a staged contract, not shipped until the legacy and separately negotiated standalone installed
-fixtures satisfy [web photo acceptance](harness.md#web-photo-acceptance). The existing `/photo`
-and feature switch remain available on their verified prior release during pairing.
+fixtures and live evidence satisfy [web photo acceptance](harness.md#web-photo-acceptance). The
+owner retired the member photo slash command; natural requests and the existing feature switch
+remain. Code executes unambiguous preparations and the native ledger owns member-visible outcomes.
 
 ## Memory
 
