@@ -95,7 +95,15 @@ function currentLocationTarget(text: string, parts: readonly string[], target: s
   const question = meaningful[0]!
   const match = /^where\s+is\s+(.+)$/iu.exec(question)
   const at = text.indexOf(question)
-  if (!match || at < 0 || !text.slice(at + question.length).trimStart().startsWith('?')) return target
+  if (
+    !match ||
+    at < 0 ||
+    !text
+      .slice(at + question.length)
+      .trimStart()
+      .startsWith('?')
+  )
+    return target
   const candidate = match[1]!.trim()
   if (/\b(?:and|or|either|versus|vs|between|near|relative to|in relation to|next to)\b|[&/;:]/iu.test(candidate))
     return false

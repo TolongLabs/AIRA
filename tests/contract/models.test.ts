@@ -322,8 +322,10 @@ describe('openai-client', () => {
     expect(credit.kind).toBe('rate_limit')
     expect(credit.message).toBe('HTTP 400: invalid_request_error')
     expect(
-      errorForStatus(400, JSON.stringify({ error: { type: 'invalid_request_error', message: 'Invalid credit field.' } }))
-        .kind
+      errorForStatus(
+        400,
+        JSON.stringify({ error: { type: 'invalid_request_error', message: 'Invalid credit field.' } })
+      ).kind
     ).toBe('malformed')
     expect(
       errorForStatus(400, JSON.stringify({ error: { type: 'invalid_request_error', message: 'Invalid tool schema.' } }))
