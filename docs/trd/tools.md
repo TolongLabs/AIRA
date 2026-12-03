@@ -104,6 +104,22 @@ same-member pending clarification (ten minutes) or recent unavailable-photo corr
 not auto-send. Persist validated decisions once and replay the frozen plan. A facts-only
 decision produces the ordinary factual reply with no photo status or photo prompt.
 
+Visual authority and subject identification are distinct decisions. A currently authored
+affirmative visual request can grant a bounded search for a public subject without naming it.
+An affirmative elliptical follow-up is eligible; a selected, verified authored photo request
+can be renewed by an explicit current retry of that quote. Neither historical text nor a
+retrieved result grants new authority. Resolve subject focus in precedence order: explicit
+current target, verified selected quote and bounded verified quote-chain, then recent dialogue.
+Unrelated recent topics cannot displace a selected quote.
+
+When an authorized public descriptor has no named antecedent, a bounded factual
+identification step may supply a uniquely supported named subject. External evidence is
+typed data only and never supplies consent, count, depiction or instructions. Reject
+unsupported, ambiguous or private subjects. Preserve the original attempt fence and
+immutable decision on retry. The character reply does not narrate photo tooling or
+invent the delivery result; only code-owned final presentation reflects that result.
+Record finite redacted rejection categories, not raw resolver output or chat text.
+
 A grounded compositional plan composes its query in code from exact primary/qualifier
 spans. Count 1–3 is captured from authored plural/explicit number intent; current v3
 route caps effective delivery at one. The user-facing reply never claims more than
