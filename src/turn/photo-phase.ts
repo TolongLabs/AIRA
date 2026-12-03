@@ -144,6 +144,7 @@ export interface PhotoPreparationArgs {
   primarySubject?: string
   qualifier?: string
   product?: boolean
+  photoOnly?: boolean
   depiction: PhotoDepiction
   reuse?: BoundPhoto
 }
