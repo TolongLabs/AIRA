@@ -84,40 +84,50 @@ authorship and retired slash syntax cannot grant preparation. The member asks na
 photo command or tool-catalog entry in member-facing help. Unnegotiated conversation paths cannot
 issue a new untyped photo. The owner feature switch remains independent.
 
-Recognize supported multilingual and code-switched requests, common greeting/shorthand, direct
-imperatives, continuation questions, and explicit requests to show an appearance (at most one image).
-Resolve a direct exact subject or one uniquely compatible named antecedent in a preceding separate
-factual question, including an omitted object or pronoun. A clear question about what a subject looks like implies a photo, even without a
-separate send/show request. Comparisons, private/self appearance, figurative questions and questions
-about existing photos remain factual. Competing referents, role mismatch, and uncertain consent clarify; no external fact read can supply authority.
+A deterministic exact current subject is the fast path. Other authored visual cues (including
+appearance, examples/variants, pronouns and combined factual/show requests) provisionally own
+a turn. Ingress is model-free. Direct commands keep their ordinary routing. Reject explicit
+negative, cancelled, quoted-command, non-operative or unverified consent. A provisional
+candidate is not permission to prepare.
 
-Freeze eligible sanitized current utterance and bounded visible dialogue before external reads.
-Server-issued choice IDs bind exact current subject ranges. Code can prepare a single unambiguous
-current pinned choice without a model nomination; use a literal requested depiction or default photo.
-Open or uncertain references use one model nomination against eligible scoped dialogue, never an
-invented entity. The server validates range, role, live history settings and forget epoch. Only the
-requesting member can resolve a pending single-use clarification within ten minutes.
+Use one separate bounded tool-less semantic decision for unresolved candidates. The resolver
+returns facts-only, clarification, or a grounded plan with current intent evidence, one exact
+primary subject and at most one compatible object qualifier, depiction, requested count and
+reply mode. Code locates verbatim spans in typed current/verified quote/prior passages and
+validates the live route, member, cutoff, history and forget fence. Previous delivered
+assistant prose, including a search-assisted reply, can provide data-only subject evidence
+for a new unambiguous current visual request; never expose raw external results or let
+historical prose grant consent or count. No invented query/subject. Only a verified
+same-member pending clarification (ten minutes) or recent unavailable-photo correction
+(two minutes) may authorize a bounded continuation, consumed once. Ordinary recall does
+not auto-send. Persist validated decisions once and replay the frozen plan. A facts-only
+decision produces the ordinary factual reply with no photo status or photo prompt.
 
-One shared preparation slot runs through the registry before intake. Code-owned preparation records
-source `policy`, counts one tool/time reservation and zero model attempts; model resolution of open
-references records `model`. Grant, phase, permission, read guard, budget and fence are rechecked before
-cached lookup, freeze and receipt commit. A successful preparation binds the exact `photo.found` receipt
-and file hash. Existing command-origin tombstones and sealed delivery claims remain readable but
-unprepared retired commands cannot gain new photo authority. The factual phase permanently withdraws
-photo preparation and observes remaining command order. See [Models](models.md#photo-phase-boundary).
+A grounded compositional plan composes its query in code from exact primary/qualifier
+spans. Count 1–3 is captured from authored plural/explicit number intent; current v3
+route caps effective delivery at one. The user-facing reply never claims more than
+actually sent. Multi-image delivery requires a subsequent negotiated route version.
+Code dispatches the one preparation slot through the registry as `policy`; a resolver
+model use is separately audited. Grant, live scope, settings, phase, read guard,
+budget and fence are checked again before cache lookup, freeze, discovery and receipt
+commit. A successful v3 preparation binds the exact `photo.found` receipt and file hash.
+The factual phase irrevocably withdraws photo dispatch. See [Models](models.md#photo-phase-boundary).
 
 Discovery builds a subject-specific query from the frozen span and finite depiction type, including
 an explicitly requested aerial view. Prefer the dedicated Google Images provider using the existing
-SerpApi credential when configured; use Exa page-image discovery when that provider is absent,
-unavailable or yields no eligible image evidence. Provider calls and at most three guarded download
-attempts remain inside the one preparation budget. Only the frozen subject and depiction leave the
+SerpApi credential when configured; start at most one bounded Exa hedge after 2.5 seconds
+when primary remains pending or is unavailable/ineligible. Prefer eligible dedicated evidence
+within the discovery deadline, cancel losing work, and reserve download/decode time. At most
+three guarded download attempts remain inside one preparation budget. Only the frozen subject and depiction leave the
 chat. A provider spelling correction can supply a comparison-only alternate for one single-token
 edit of a word with at least five characters. For a longer misspelling in a lowercase multiword phrase,
 three distinct source domains with the same leading image title phrase may support a unique one-token alternate
 (at most three character edits, at least seven characters for three edits). Reject conflicting
 alternates. This never replaces the authored subject or permission.
 Dedicated results bind the image-specific title to the original HTTPS asset and source page. Require
-matching title evidence (including a literal `X city` / `city of X` reordering), exclude products,
+matching title evidence (including a literal `X city` / `city of X` reordering). For grounded
+merchandise, match primary and qualifier independently and allow product-marked original assets;
+otherwise exclude product listings. Reject
 posters and graphics, prefer non-stock/non-social sources, and retain the original guard, byte and decoder checks. For aerial requests require image-specific
 viewpoint evidence, not an arbitrary ground-level photo.
 For candidate comparison only, a leading lowercase English article (`a`, `an`, or `the`) before a
