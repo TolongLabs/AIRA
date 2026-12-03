@@ -43,7 +43,7 @@ const raw = await extractBridgeEvent({
   msg: {key: {id: mid, fromMe: false, remoteJid: chat, participant: sender},
     message: {extendedTextMessage: {text, contextInfo: {mentionedJid: mentioned ? [bot] : []}}},
     messageTimestamp: 1796240000},
-  chatId: chat, senderId: sender, senderNumber: "fixture", botIds: [bot], isGroup: true
+  chatId: chat, senderId: sender, senderNumber: "fixture", botIds: ["fixture-bot@12@lid"], isGroup: true
 });
 raw.fromOwner = false;
 console.log(JSON.stringify(raw));

@@ -344,6 +344,25 @@ class LegacyPhotoTests(unittest.IsolatedAsyncioTestCase):
                 payload = self.calls[-1][1]
                 self.assertEqual((payload["provenance"], payload["text"]), expected)
 
+    async def test_native_mention_canonicalizes_only_a_numeric_linked_device_suffix(self):
+        for index, (bot, mention, expected) in enumerate((
+                ("fixture-bot@12@lid", "fixture-bot@lid", ("authored", "/photo fixture")),
+                ("fixture-bot:12@s.whatsapp.net", "fixture-bot@s.whatsapp.net", ("authored", "/photo fixture")),
+                ("fixture-bot@lid", "fixture-bot@7@lid", ("authored", "/photo fixture")),
+                ("fixture-bot@12@lid", "fixture-bot@s.whatsapp.net", ("unknown", "")),
+                ("fixture-bot@not-a-device@lid", "fixture-bot@lid", ("unknown", "")),
+        )):
+            with self.subTest(bot=bot, mention=mention):
+                self.responses = [manifest("final", disposition="pass")]
+                text = "@fixture-bot /photo fixture"
+                message = event(f"linked-device-{index}", isGroup=True, body=text,
+                                nativeType="extendedTextMessage", botIds=[bot], mentionedIds=[mention],
+                                airaPhotoOrigin={"text": text, "provenance": "authored", "fromMe": False,
+                                                 "forwarded": False, "quoted": False})
+                self.assertFalse(await self.adapter.handle(message))
+                payload = self.calls[-1][1]
+                self.assertEqual((payload["provenance"], payload["text"]), expected)
+
     async def test_fresh_alias_uses_ordinary_path_but_known_event_is_suppressed(self):
         fresh = event("fresh-alias", body="Hello")
         fresh.source.user_id_alt = "fixture-alternate@lid"

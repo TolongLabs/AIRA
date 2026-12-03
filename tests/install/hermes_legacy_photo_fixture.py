@@ -37,7 +37,7 @@ const make = async (id, message, options = {}) => {
   const chatId = options.group ? group : chat;
   const sender = options.sender || member;
   const raw = await extractBridgeEvent({msg: {key: {id, fromMe, remoteJid: chatId, participant: sender}, message, messageTimestamp: 1796240000},
-    chatId, senderId: sender, senderNumber: "fixture", botIds: [bot], isGroup: !!options.group});
+    chatId, senderId: sender, senderNumber: "fixture", botIds: ["fixture-bot@12@lid"], isGroup: !!options.group});
   raw.fromOwner = fromMe;
   return raw;
 };

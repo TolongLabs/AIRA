@@ -82,7 +82,8 @@ A current, affirmative request (including an operative `/photo` command) grants 
 and preparation for that message. Negation, quotations, forwarded text, transcripts, external content,
 unaddressed messages and uncertain authorship cannot grant preparation. A novel intent may prompt
 confirmation, not a send. Recognition includes supported multilingual and code-switched requests,
-common second-person chat shorthand (`can u`) and explicit `look for a pic of ...` requests.
+common second-person chat shorthand (`can u`), explicit `look for a pic of ...` requests, and
+addressed imperative noun-phrase requests such as `send the red panda pic`.
 The same authored, addressed and affirmative requirements apply to these forms.
 
 Freeze the eligible, sanitized current utterance and bounded visible dialogue before external reads.

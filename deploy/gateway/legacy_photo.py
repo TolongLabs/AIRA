@@ -164,8 +164,16 @@ def _mention_ids(raw, name):
     values = raw.get(name)
     if not isinstance(values, list):
         return set()
-    return {re.sub(r":\d+(?=@)", "", value.strip()) for value in values
-            if isinstance(value, str) and _matches(IDENTITY, value.strip()) and "@" in value}
+    canonical = set()
+    for value in values:
+        if not isinstance(value, str) or not _matches(IDENTITY, value.strip()):
+            continue
+        # The bridge normalizes user:device@domain to user@device@domain.
+        # Match only the same native user and domain, never a bare-ID alias.
+        match = re.fullmatch(r"([A-Za-z0-9._+-]+)(?:[:@][0-9]+)?@(lid|s\.whatsapp\.net)", value.strip())
+        if match:
+            canonical.add(f"{match[1]}@{match[2]}")
+    return canonical
 
 
 def _stock_text(raw):

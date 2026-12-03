@@ -186,6 +186,10 @@ individual admitted event before batching, with the same skip/rewrite/allow outc
 sender authorization. An ordinary pass records that the hook already ran; mixed preflight and
 non-preflight batches retain the ordinary hook path. Operational prompts and unfamiliar rewrites
 defer to the old gateway without granting a photo.
+Accept a native mention when the bridge-owned and native mentioned JIDs differ only by a numeric
+linked-device suffix (including the bridge’s `user@device@domain` encoding). Compare the canonical
+user and domain, never the bare user across domains; malformed and unverified mentions still cannot
+grant authorship.
 
 An owned result returns either prepared image IDs or final text/report IDs, never arbitrary
 paths or media directives. Claim releases bounded canonical bytes only once and only for the
