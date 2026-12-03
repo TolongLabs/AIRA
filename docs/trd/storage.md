@@ -410,6 +410,14 @@ same-member, same-route live clarification or recent unavailable-photo reference
 window pruning scrub the resolution plan and revoke pending authority. Existing ingress rows
 and single-image receipts remain valid; v3 effective count remains one.
 
+Verified quote focus uses same-chat retained message identity and exact content with
+the original cutoff and forget epoch. A native assistant message identity is recorded only
+from authoritative delivery evidence. Follow a bounded verified quote chain; never
+reconstruct authority by matching free text from an unverified quote. Any retained factual
+subject evidence is bound to the same photo attempt and subject plan, and is scrubbed
+with its authority on expiry or forget. Only finite redacted rejection categories survive
+as diagnostics.
+
 For owned photo preparation, `tool_call.photo_failure_reason` is a nullable finite, redacted
 code. An authorized, completed origin with an actual unavailable call (or typed provider/
 selection timeout/error without a receipt) may supply the short correction window.
