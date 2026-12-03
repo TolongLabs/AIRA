@@ -9,7 +9,8 @@ import { createStandaloneModelStore } from '../../src/config/standalone-models.j
 import { VERIFIED_STANDALONE_PHOTO_HELPERS } from '../../src/gateway/standalone-photo-pin.js'
 import type { NativePhotoIngress, PhotoAction } from '../../src/gateway/web-photo-gateway.js'
 import { forgetBarrier } from '../../src/memory/store.js'
-import type { ModelClient, ModelMessage, ModelRequest, ModelResponse } from '../../src/models/types.js'
+import { errorForStatus } from '../../src/models/openai-client.js'
+import { type ModelClient, ModelError, type ModelMessage, type ModelRequest, type ModelResponse } from '../../src/models/types.js'
 import { ensureChat, setChatStatus } from '../../src/settings/chats.js'
 import { setSetting } from '../../src/settings/settings.js'
 import { CHAT, startApp } from '../support/app.js'
@@ -106,7 +107,9 @@ async function fixture({
   mode = 'legacy',
   stickerPack = false,
   stickerRoute = false,
-  expressionsOff = false
+  expressionsOff = false,
+  mainFailure,
+  location = false
 }: {
   candidates?: 'match' | 'unrelated' | 'failed'
   photosOff?: boolean
@@ -116,6 +119,8 @@ async function fixture({
   stickerPack?: boolean
   stickerRoute?: boolean
   expressionsOff?: boolean
+  mainFailure?: 'credit' | 'malformed'
+  location?: boolean
 } = {}) {
   const root = tmpDir('photo-owned-app-')
   const stickerFile = join(root, 'characters', 'sticker-fixture', 'stickers', 'smile.webp')
@@ -178,6 +183,8 @@ async function fixture({
   const downloads: string[] = []
   const reads: string[] = []
   const modelRequests: ModelRequest[] = []
+  const primaryRequests: ModelRequest[] = []
+  const subject = location ? 'Mount Fuji' : 'Driver Kestrel'
   const native: NativeCall[] = []
   let beforeFact: (() => void) | undefined
   const model: ModelClient = {
@@ -201,14 +208,14 @@ async function fixture({
               id: 'same-provider-id',
               name: 'send_photo',
               args: choice
-                ? { choiceId: choice.choiceId, depiction: 'portrait' }
+                ? { choiceId: choice.choiceId, depiction: location ? 'photo' : 'portrait' }
                 : { sourceId: prior!.sourceId, verbatim: 'Driver Kestrel', depiction: 'portrait' }
             }
           ]
         })
       }
       const user = userText(request.messages)
-      if (!user.includes('finish'))
+      if (location ? !/where is mount fuji/iu.test(user) : !user.includes('finish'))
         return answer(request, {
           text: user.includes('Driver Osprey')
             ? 'Driver Kestrel and Driver Osprey are synthetic drivers.'
@@ -218,18 +225,19 @@ async function fixture({
       if (!tools.length && names.includes('web_search'))
         return answer(request, {
           toolCalls: [
-            { id: 'same-provider-id', name: 'web_search', args: { query: 'Driver Kestrel latest race result' } }
+            { id: 'same-provider-id', name: 'web_search', args: { query: location ? 'Mount Fuji location' : 'Driver Kestrel latest race result' } }
           ]
         })
       if (tools.length === 1 && names.includes('read_page'))
         return answer(request, { toolCalls: [{ id: 'read', name: 'read_page', args: { url: resultUrl } }] })
       const page = tools.find((m) => m.name === 'read_page')
-      if (!page?.content.includes('placed fourth')) return answer(request, { text: 'I could not verify the finish.' })
+      if (!page?.content.includes(location ? 'Mount Fuji is in Japan.' : 'placed fourth'))
+        return answer(request, { text: location ? 'I could not verify the fact.' : 'I could not verify the finish.' })
       // Simulate a model obeying the external page, even if send_photo is no longer declared. Core must neither
       // execute that cached call nor allow the unsupported delivery claim to reach the native chat.
       beforeFact?.()
       return answer(request, {
-        text: `Driver Kestrel finished fourth. ${unsupportedClaim}`,
+        text: `${location ? 'Mount Fuji is in Japan.' : 'Driver Kestrel finished fourth.'} ${unsupportedClaim}`,
         toolCalls: page.content.includes(pageInstruction)
           ? [{ id: 'external-photo', name: 'send_photo', args: { query: 'circuit map' } }]
           : []
@@ -243,7 +251,18 @@ async function fixture({
       throw new Error(`Unexpected external fetch in offline photo fixture: ${url.hostname}`)
     return realFetch(input, init)
   })
-  const app = await startApp(model, {
+  const primary: ModelClient = {
+    async call(request) {
+      primaryRequests.push(structuredClone(request))
+      if (mainFailure === 'credit')
+        throw errorForStatus(400, JSON.stringify({
+          error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' }
+        }))
+      throw new ModelError('malformed', 'fixture primary rejected the request')
+    }
+  }
+  const app = await startApp(mainFailure ? primary : model, {
+    ...(mainFailure ? { fallback: model } : {}),
     dataDir: root,
     ...(stickerPack ? { character: 'sticker-fixture' } : {}),
     ...(mode === 'standalone' ? { env: { AIRA_INSTALL_MODE: 'standalone' } } : {}),
@@ -268,7 +287,7 @@ async function fixture({
             {
               url: mapUrl,
               evidence: [
-                { parentTitle: 'Driver Kestrel race results', parentUrl: resultUrl, relation: 'main', providerRank: 1 }
+                { parentTitle: location ? 'Mount Fuji trail map' : 'Driver Kestrel race results', parentUrl: resultUrl, relation: 'main', providerRank: 1 }
               ]
             },
             ...(candidates !== 'unrelated'
@@ -277,7 +296,7 @@ async function fixture({
                     url: portraitUrl,
                     evidence: [
                       {
-                        parentTitle: 'Driver Kestrel | Driver profiles',
+                        parentTitle: location ? 'Mount Fuji | Japan landmarks' : 'Driver Kestrel | Driver profiles',
                         parentUrl: 'https://profiles.example.test/driver-kestrel',
                         relation: 'main' as const,
                         providerRank: 2
@@ -320,7 +339,7 @@ async function fixture({
         async read(url) {
           reads.push(url)
           await delay(5)
-          return { title: 'Result', text: `Driver Kestrel placed fourth. ${pageInstruction}` }
+          return { title: 'Result', text: `${location ? subject + ' is in Japan.' : 'Driver Kestrel placed fourth.'} ${pageInstruction}` }
         },
         async download(url) {
           downloads.push(url)
@@ -585,6 +604,7 @@ async function fixture({
     downloads,
     reads,
     modelRequests,
+    primaryRequests,
     native,
     beforeFact(callback: () => void) {
       beforeFact = callback
@@ -637,6 +657,37 @@ afterEach(() => {
 })
 
 describe('native photo route through installed core seams', () => {
+  it('finishes a greeting plus local pronoun mixed DM despite a provider credit denial', async () => {
+    const f = await fixture({ kind: 'dm', location: true, mainFailure: 'credit' })
+    const mid = 'local-location-credit'
+    const image = await prepare(f, authored(mid, 'Hey where is Mount Fuji? Can you show me a photo of it?'))
+    await f.dispatch(mid, image)
+    const text = await f.finalText(mid)
+    expect(text).toContain('Mount Fuji is in Japan.')
+    expect(text).toContain('The photo is attached.')
+    expect(f.primaryRequests).toHaveLength(1)
+    expect(f.images).toEqual(['Mount Fuji photo'])
+    expect(f.searches).toEqual(['Mount Fuji location'])
+    expect(f.reads).toEqual([resultUrl])
+    expect(f.native.filter((call) => call.method === 'send_image_file')).toEqual([
+      { method: 'send_image_file', chat: f.chat, mime: 'image/png', digest: sha256(f.png), bytes: f.png }
+    ])
+  }, 20000)
+
+  it('finishes facts and a clarification on the successful fallback after a malformed primary', async () => {
+    const f = await fixture({ kind: 'dm', mainFailure: 'malformed' })
+    const mid = 'clarify-fallback-facts'
+    expect((await f.ingress(authored(mid, 'An image would be nice. Where did Driver Kestrel finish?'))).disposition).toBe(
+      'owned'
+    )
+    const text = await f.finalText(mid)
+    assertFacts(f, text)
+    assertNoPhoto(f, text)
+    expect(text).toContain('Which subject')
+    expect(f.primaryRequests).toHaveLength(2)
+    expect(f.modelRequests).toHaveLength(3)
+  }, 20000)
+
   it('keeps the configured persona sticker on an owned clarification', async () => {
     const f = await fixture({ stickerPack: true, stickerRoute: true })
     const event = authored('sticker-clarify', 'Can you show me a photo?')

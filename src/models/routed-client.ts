@@ -39,6 +39,8 @@ export interface RoutedClientOptions {
   pin?: ReplyRoute
   /** The caller accounts for the first request; every additional actual attempt uses this gate. */
   beforeRetry?: () => void
+  /** A bounded photo phase keeps a fallback that has already answered; never re-probe the failed primary. */
+  retainFallback?: boolean
 }
 
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -67,6 +69,7 @@ function toModelError(err: unknown): ModelError {
 export function createRoutedClient(options: RoutedClientOptions): ModelClient {
   const now = options.now ?? (() => new Date())
   const sleep = options.sleep ?? defaultSleep
+  let fallbackRetained = false
 
   const checkBudget = () => {
     if (!spendState(options.storage, options.config.llm.monthlyBudgetUsd, now).repliesAllowed) {
@@ -217,7 +220,7 @@ export function createRoutedClient(options: RoutedClientOptions): ModelClient {
       }
       let lastError: ModelError | undefined
 
-      if (!options.breaker.isOpen('main')) {
+      if (!fallbackRetained && !options.breaker.isOpen('main')) {
         const result = await callTarget('main', options.main, request, attemptState, signal)
         if (result.ok) return result.response
         lastError = result.error
@@ -225,7 +228,10 @@ export function createRoutedClient(options: RoutedClientOptions): ModelClient {
 
       if (options.fallback && !options.breaker.isOpen('fallback')) {
         const result = await callTarget('fallback', options.fallback, request, attemptState, signal)
-        if (result.ok) return result.response
+        if (result.ok) {
+          fallbackRetained ||= options.retainFallback === true
+          return result.response
+        }
         lastError = result.error
       }
 

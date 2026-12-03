@@ -84,7 +84,10 @@ unaddressed messages and uncertain authorship cannot grant preparation. A novel 
 confirmation, not a send. Recognition includes supported multilingual and code-switched requests,
 common second-person chat shorthand (`can u`), explicit `look for a pic of ...` requests, and
 addressed imperative noun-phrase requests such as `send the red panda pic`.
-The same authored, addressed and affirmative requirements apply to these forms.
+The same authored, addressed and affirmative requirements apply to these forms. Recognize ordinary
+leading greetings. For a direct photo of `it` following exactly one separate `where is <named subject>?`
+question, pin the verbatim same-utterance subject instead of searching older history for the pronoun.
+Competing or unsuited antecedents remain unresolved; the normal model and subject-fence checks apply.
 
 Freeze the eligible, sanitized current utterance and bounded visible dialogue before external reads.
 Explicit and selected quoted targets use server-issued choice IDs bound to source ranges. Prior
