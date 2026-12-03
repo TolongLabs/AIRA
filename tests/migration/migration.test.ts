@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Storage } from '../../src/storage/database.js'
 import { applyMigrations, planMigrations, readMigrations } from '../../src/storage/migrate.js'
+import { photoPreparationFailureSchema } from '../../src/turn/photo-resolution-types.js'
 import { tmpDir, tmpStorage } from '../support/tmp.js'
 
 // The Migration suite (docs/trd/storage.md#tests). It runs in CI on every change.
@@ -114,7 +115,12 @@ describe('policy tool call audit migration', () => {
         INSERT INTO social_turn_lookup (tool_call_id,ordinal,started_at,elapsed_ms,platform,input_form,outcome,attempts)
         VALUES (7,0,'2026-01-01',2,'fixture','url','ok','[]');`)
     })
-    expect(applyMigrations(storage, migrations)).toEqual([22])
+    expect(
+      applyMigrations(
+        storage,
+        migrations.filter((m) => m.version <= 22)
+      )
+    ).toEqual([22])
     storage.tx((db) => {
       db.exec(`INSERT INTO tool_call (turn_id,tool,source,started_at,duration_ms,outcome)
         VALUES ('fixture-turn','send_photo','policy','2026-01-01',3,'ok');`)
@@ -134,6 +140,169 @@ describe('policy tool call audit migration', () => {
       )
     })
     expect(storage.read((db) => db.prepare('SELECT count(*) FROM tool_call').pluck().get())).toBe(3)
+  })
+})
+
+describe('photo resolution migration', () => {
+  it('adds nullable decisions without changing old ingress writes, reads or foreign keys', () => {
+    const storage = tmpStorage({ migrate: false })
+    const migrations = readMigrations()
+    const previous = migrations.filter((m) => m.version <= 22)
+    applyMigrations(storage, previous)
+    const insert = (mid: string) =>
+      storage.tx((db) =>
+        db
+          .prepare(
+            `INSERT INTO web_photo_ingress
+        (chat_id,inbound_mid,sender_id,route_id,evidence_hash,disposition,origin,created_at,deadline,forget_epoch,intent_kind)
+        VALUES ('fixture-chat',?,'fixture-member','fixture-route',?,'owned','natural','2026-01-01','2026-01-02',0,'ambiguous')`
+          )
+          .run(mid, 'a'.repeat(64))
+      )
+    insert('before')
+    storage.tx((db) =>
+      db.exec(`INSERT INTO web_photo_clarification
+      (chat_id,sender_id,origin_mid,route_id,forget_epoch,expires_at,prompt,choices)
+      VALUES ('fixture-chat','fixture-member','before','fixture-route',0,'2026-01-02','fixture','[]')`)
+    )
+    expect(applyMigrations(storage, migrations)).toEqual([23])
+    expect(applyMigrations(storage, previous)).toEqual([])
+    insert('after')
+    expect(
+      storage.read((db) =>
+        db
+          .prepare(
+            'SELECT intent_kind,gate_kind,resolution_state,resolution_plan,resolution_source,requested_count,continuation_consumed_by FROM web_photo_ingress ORDER BY inbound_mid'
+          )
+          .all()
+      )
+    ).toEqual(
+      Array.from({ length: 2 }, () => ({
+        intent_kind: 'ambiguous',
+        gate_kind: null,
+        resolution_state: null,
+        resolution_plan: null,
+        resolution_source: null,
+        requested_count: null,
+        continuation_consumed_by: null
+      }))
+    )
+    expect(() => storage.tx((db) => db.exec('UPDATE web_photo_ingress SET requested_count=4'))).toThrow(/CHECK/)
+    expect(storage.read((db) => db.prepare('SELECT origin_mid FROM web_photo_clarification').pluck().all())).toEqual([
+      'before'
+    ])
+    storage.check()
+  })
+
+  it('scrubs new resolution plans when an older release forgets, prunes or cancels', () => {
+    const storage = tmpStorage({ migrate: false })
+    const migrations = readMigrations()
+    const previous = migrations.filter((m) => m.version <= 22)
+    applyMigrations(storage, previous)
+    expect(applyMigrations(storage, migrations)).toEqual([23])
+    expect(applyMigrations(storage, previous)).toEqual([])
+    storage.tx((db) => {
+      const insert = db.prepare(`INSERT INTO web_photo_ingress
+        (chat_id,inbound_mid,sender_id,route_id,evidence_hash,disposition,origin,created_at,deadline,forget_epoch,
+        intent_kind,gate_kind,resolution_state,resolution_source,resolution_plan,requested_count)
+        VALUES (?,?,'fixture-member','fixture-route',?,'owned','natural',?,'2026-01-02',0,
+        'ambiguous','candidate','authorized','model','{"decision":"photo"}',1)`)
+      for (const [chat, mid, at] of [
+        ['forget-chat', 'forget', '2026-01-01'],
+        ['fixture-chat', 'prune', '2026-01-01'],
+        ['fixture-chat', 'cancel', '2026-01-02'],
+        ['fixture-chat', 'keep', '2026-01-02']
+      ])
+        insert.run(chat, mid, 'a'.repeat(64), at)
+      // These are the old release's SQL statements, which do not know resolution_plan.
+      db.prepare(
+        `UPDATE web_photo_ingress SET subject=NULL,depiction=NULL,subject_evidence=NULL,
+        cancelled_at=coalesce(cancelled_at,?) WHERE chat_id=? AND disposition='owned'`
+      ).run('2026-01-03', 'forget-chat')
+      db.prepare(
+        `UPDATE web_photo_ingress SET subject=NULL,depiction=NULL,subject_evidence=NULL,
+        cancelled_at=coalesce(cancelled_at,?) WHERE created_at<? AND disposition='owned'`
+      ).run('2026-01-03', '2026-01-02')
+      db.prepare(`UPDATE web_photo_ingress SET cancelled_at=coalesce(cancelled_at,?) WHERE inbound_mid=?`).run(
+        '2026-01-03',
+        'cancel'
+      )
+    })
+    expect(
+      storage.read((db) =>
+        db
+          .prepare(
+            'SELECT inbound_mid,resolution_plan,resolution_state,cancelled_at FROM web_photo_ingress ORDER BY inbound_mid'
+          )
+          .all()
+      )
+    ).toEqual([
+      ...['cancel', 'forget'].map((inbound_mid) => ({
+        inbound_mid,
+        resolution_plan: null,
+        resolution_state: 'authorized',
+        cancelled_at: '2026-01-03'
+      })),
+      {
+        inbound_mid: 'keep',
+        resolution_plan: '{"decision":"photo"}',
+        resolution_state: 'authorized',
+        cancelled_at: null
+      },
+      { inbound_mid: 'prune', resolution_plan: null, resolution_state: 'authorized', cancelled_at: '2026-01-03' }
+    ])
+    storage.check()
+  })
+
+  it('preserves old tool audit writes and restricts typed photo failure reasons to the shared enum', () => {
+    const storage = tmpStorage({ migrate: false })
+    const migrations = readMigrations()
+    const previous = migrations.filter((m) => m.version <= 22)
+    applyMigrations(storage, previous)
+    storage.tx((db) =>
+      db.exec(
+        `INSERT INTO turn (turn_id,chat_id,sender_id,kind,state,stage,received_at)
+        VALUES ('fixture-turn','fixture-chat','fixture-member','reply','running','run','2026-01-01')`
+      )
+    )
+    const legacyWrite = () =>
+      storage.tx((db) =>
+        db.exec(
+          `INSERT INTO tool_call (turn_id,tool,source,started_at,duration_ms,outcome)
+        VALUES ('fixture-turn','send_photo','policy','2026-01-01',1,'timeout')`
+        )
+      )
+    legacyWrite()
+    expect(applyMigrations(storage, migrations)).toEqual([23])
+    expect(applyMigrations(storage, previous)).toEqual([])
+    legacyWrite()
+    expect(
+      storage.read((db) =>
+        db.prepare('SELECT photo_failure_reason,photo_provider_diagnostics FROM tool_call ORDER BY id').all()
+      )
+    ).toEqual(Array.from({ length: 2 }, () => ({ photo_failure_reason: null, photo_provider_diagnostics: null })))
+    const typedWrite = (reason: string) =>
+      storage.tx((db) =>
+        db
+          .prepare(
+            `INSERT INTO tool_call (turn_id,tool,source,started_at,duration_ms,outcome,photo_failure_reason)
+        VALUES ('fixture-turn','send_photo','policy','2026-01-01',1,'error',?)`
+          )
+          .run(reason)
+      )
+    for (const reason of photoPreparationFailureSchema.options) expect(typedWrite(reason).changes).toBe(1)
+    expect(() => typedWrite('unrecognized_reason')).toThrow(/CHECK/)
+    const diagnostic = JSON.stringify([
+      { provider: 'fixture', elapsedMs: 42, candidates: 2, eligible: 1, outcome: 'ok' }
+    ])
+    storage.tx((db) => db.prepare('UPDATE tool_call SET photo_provider_diagnostics=? WHERE id=1').run(diagnostic))
+    expect(
+      storage.read((db) => db.prepare('SELECT photo_provider_diagnostics FROM tool_call WHERE id=1').pluck().get())
+    ).toBe(diagnostic)
+    expect(() =>
+      storage.tx((db) => db.prepare('UPDATE tool_call SET photo_provider_diagnostics=? WHERE id=1').run('not JSON'))
+    ).toThrow(/CHECK/)
+    storage.check()
   })
 })
 

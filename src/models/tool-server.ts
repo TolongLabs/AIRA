@@ -12,6 +12,7 @@ import { ModelError } from './types.js'
 const MAX_BODY_BYTES = 1024 * 1024
 
 const PHOTO_TOOL = 'send_photo'
+const PREPARATION_CLOSE_MS = 250
 
 type ToolLimits = { maxCallsPerTurn: number; timeBudgetMs: number }
 
@@ -21,14 +22,19 @@ export function createTurnToolBudget(
     maxToolCalls?: number
     maxModelAttempts?: number
     factualModelReserve?: number
+    preparationTimeBudgetMs?: number
   } = {}
 ): TurnToolBudget {
   return {
     toolCalls: 0,
     toolMs: 0,
+    preparationToolMs: 0,
+    factualToolMs: 0,
+    resolverAttempts: 0,
     modelAttempts: 0,
     maxModelAttempts: options.maxModelAttempts,
     factualModelReserve: options.factualModelReserve,
+    preparationTimeBudgetMs: options.preparationTimeBudgetMs,
     receipts: [],
     maxToolCalls: options.maxToolCalls,
     firstTools: options.firstTools && [...new Set(options.firstTools)],
@@ -40,10 +46,28 @@ export function createTurnToolBudget(
 /** Each actual model request or subscription child consumes the same turn allowance. */
 export function reserveModelAttempt(budget: TurnToolBudget | undefined, phase: PhotoRunPhase | undefined): void {
   if (!budget || !phase) return
-  const cap =
-    (budget.maxModelAttempts ?? Infinity) - (phase === 'photo-prepare' ? (budget.factualModelReserve ?? 0) : 0)
-  if (budget.modelAttempts >= cap) throw new ModelError('budget', 'turn model attempt allowance reached')
+  const cap = (budget.maxModelAttempts ?? Infinity) - (phase !== 'photo-facts' ? (budget.factualModelReserve ?? 0) : 0)
+  if (budget.modelAttempts >= cap || (phase === 'photo-resolve' && budget.resolverAttempts >= 2))
+    throw new ModelError('budget', 'turn model attempt allowance reached')
   budget.modelAttempts++
+  if (phase === 'photo-resolve') budget.resolverAttempts++
+}
+
+/** Stop waiting on preparation at its own deadline, without claiming the handler has settled. */
+export async function waitForPreparation<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  let onAbort: () => void = () => {}
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(new ModelError('transient', 'photo preparation time allowance reached'))
+        if (signal.aborted) onAbort()
+        else signal.addEventListener('abort', onAbort, { once: true })
+      })
+    ])
+  } finally {
+    signal.removeEventListener('abort', onAbort)
+  }
 }
 
 /** A run-local fence around the turn's shared counters. Preparation cannot be entered twice. */
@@ -51,6 +75,9 @@ export class ToolRunBudget {
   readonly state: TurnToolBudget
   private active = true
   private slotUsed = false
+  private readonly preparationAbort = new AbortController()
+  private preparationCloseDeadline = Infinity
+  private readonly entryPhase: TurnToolBudget['photoPhase']
   private readonly inFlight = new Map<Promise<void>, number>()
 
   constructor(
@@ -67,26 +94,38 @@ export class ToolRunBudget {
     private readonly now: () => Date
   ) {
     if (input.phase && !input.sharedBudget) throw new ModelError('transient', 'photo phase needs a shared budget')
+    if (input.phase === 'photo-resolve' && input.tools.length)
+      throw new ModelError('malformed', 'photo resolver cannot offer tools')
     const state = input.sharedBudget ?? createTurnToolBudget()
     if (
       state.running ||
       (!input.phase && state.photoPhase !== 'pending') ||
-      (input.phase === 'photo-prepare' && state.photoPhase !== 'pending') ||
-      (input.phase === 'photo-facts' && (state.photoPhase === 'preparing' || state.photoPhase === 'unconfirmed'))
+      (input.phase === 'photo-resolve' && state.photoPhase !== 'pending') ||
+      (input.phase === 'photo-prepare' && state.photoPhase !== 'pending' && state.photoPhase !== 'resolved') ||
+      (input.phase === 'photo-facts' &&
+        (state.photoPhase === 'resolving' || state.photoPhase === 'preparing' || state.photoPhase === 'unconfirmed'))
     ) {
       throw new ModelError('transient', 'photo phase is not available')
     }
     this.state = state
+    this.entryPhase = state.photoPhase
+    if (input.phase === 'photo-resolve') {
+      state.photoPhase = 'resolving'
+      state.running = true
+      return
+    }
     state.maxToolCalls = Math.min(
       state.maxToolCalls ?? Infinity,
       input.maxToolCalls ?? Infinity,
       limits.maxCallsPerTurn
     )
-    state.timeBudgetMs = Math.min(state.timeBudgetMs ?? Infinity, limits.timeBudgetMs)
+    if (input.phase === 'photo-prepare') state.preparationTimeBudgetMs ??= limits.timeBudgetMs
+    else state.timeBudgetMs = Math.min(state.timeBudgetMs ?? Infinity, limits.timeBudgetMs)
     state.firstTools ??= [...new Set(input.firstTools ?? [])]
     if (input.phase === 'photo-prepare') state.photoPhase = 'preparing'
     else {
-      if (input.phase === 'photo-facts' && state.photoPhase === 'pending') state.photoPhase = 'skipped'
+      if (input.phase === 'photo-facts' && (state.photoPhase === 'pending' || state.photoPhase === 'resolved'))
+        state.photoPhase = 'skipped'
       const names = new Set(input.tools.map((tool) => tool.schema.name))
       state.firstTools = state.firstTools.filter(
         (name) => names.has(name) && (input.phase !== 'photo-facts' || name !== PHOTO_TOOL)
@@ -101,12 +140,17 @@ export class ToolRunBudget {
   }
 
   private refreshLimit(): void {
+    if (this.input.phase === 'photo-resolve') return
     if (this.state.toolCalls >= (this.state.maxToolCalls ?? Infinity)) this.state.chainLimit ??= 'calls'
     else {
       const pendingMs = this.input.phase
         ? [...this.inFlight.values()].reduce((total, start) => total + Math.max(0, this.now().getTime() - start), 0)
         : 0
-      if (this.state.toolMs + pendingMs >= (this.state.timeBudgetMs ?? Infinity)) this.state.chainLimit ??= 'time'
+      if (
+        this.input.phase !== 'photo-prepare' &&
+        this.state.factualToolMs + pendingMs >= (this.state.timeBudgetMs ?? Infinity)
+      )
+        this.state.chainLimit ??= 'time'
     }
   }
 
@@ -120,7 +164,9 @@ export class ToolRunBudget {
     )
       return false
     const name = tool.schema.name
+    if (this.input.phase === 'photo-resolve') return false
     if (this.input.phase === 'photo-prepare') {
+      if (this.state.preparationToolMs >= (this.state.preparationTimeBudgetMs ?? Infinity)) return false
       if (name !== PHOTO_TOOL || this.slotUsed || (this.firstTools.length && this.firstTools[0] !== PHOTO_TOOL))
         return false
     } else {
@@ -137,13 +183,29 @@ export class ToolRunBudget {
   }
 
   /** Reserves synchronously before the handler runs. The registry still owns access and commit checks. */
-  reserve(tool: OfferedTool): { number: number; finish: () => void } | undefined {
+  reserve(tool: OfferedTool): { number: number; signal: AbortSignal; finish: () => void } | undefined {
     if (!this.allows(tool, false, true)) return undefined
     if (this.input.phase === 'photo-prepare') this.slotUsed = true
     const number = ++this.state.toolCalls
     const firstIndex = this.firstTools.indexOf(tool.schema.name)
     if (firstIndex !== -1) this.firstTools.splice(firstIndex, 1)
     const started = this.now().getTime()
+    const remaining =
+      this.input.phase === 'photo-prepare'
+        ? Math.min(
+            (this.state.preparationTimeBudgetMs ?? Infinity) - this.state.preparationToolMs,
+            (this.input.deadline ?? Infinity) - started
+          )
+        : Infinity
+    let signal = this.input.signal
+    if (this.input.phase === 'photo-prepare') {
+      // Spend part of the existing allowance on settling cancellation, not on starting more work.
+      this.preparationCloseDeadline = started + remaining
+      const closeReserve = Math.min(PREPARATION_CLOSE_MS, Math.floor(remaining / 4))
+      const signals = [signal, this.preparationAbort.signal]
+      if (Number.isFinite(remaining)) signals.push(AbortSignal.timeout(Math.max(0, remaining - closeReserve)))
+      signal = AbortSignal.any(signals)
+    }
     let resolve!: () => void
     const pending = new Promise<void>((done) => {
       resolve = done
@@ -151,8 +213,12 @@ export class ToolRunBudget {
     this.inFlight.set(pending, started)
     return {
       number,
+      signal,
       finish: () => {
-        this.state.toolMs += Math.max(0, this.now().getTime() - started)
+        const elapsed = Math.max(0, this.now().getTime() - started)
+        this.state.toolMs += elapsed
+        if (this.input.phase === 'photo-prepare') this.state.preparationToolMs += elapsed
+        else this.state.factualToolMs += elapsed
         this.inFlight.delete(pending)
         this.refreshLimit()
         resolve()
@@ -171,7 +237,23 @@ export class ToolRunBudget {
   async close(confirmed = true, retryable = false): Promise<void> {
     if (!this.active) return
     this.active = false
-    if (this.input.phase && this.inFlight.size) {
+    if (this.input.phase === 'photo-prepare' && this.inFlight.size) {
+      this.preparationAbort.abort()
+      const remaining = Math.min(PREPARATION_CLOSE_MS, this.preparationCloseDeadline - this.now().getTime())
+      if (remaining > 0) {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([
+            Promise.all(this.inFlight.keys()),
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, remaining)
+            })
+          ])
+        } finally {
+          clearTimeout(timer)
+        }
+      }
+    } else if (this.input.phase && this.inFlight.size) {
       const signal = this.input.signal
       if (!signal.aborted) {
         let onAbort: () => void = () => {}
@@ -190,8 +272,10 @@ export class ToolRunBudget {
     }
     if (this.input.phase && (!confirmed || this.inFlight.size)) {
       this.state.photoPhase = 'unconfirmed'
+    } else if (this.input.phase === 'photo-resolve') {
+      this.state.photoPhase = retryable ? 'pending' : 'resolved'
     } else if (this.input.phase === 'photo-prepare') {
-      if (retryable && !this.slotUsed) this.state.photoPhase = 'pending'
+      if (retryable && !this.slotUsed) this.state.photoPhase = this.entryPhase
       else {
         this.state.photoPhase = 'closed'
         this.state.firstTools = this.firstTools.filter((name) => name !== PHOTO_TOOL)
@@ -332,21 +416,36 @@ export function createToolServer(options: {
         }
       }
       const callId = `${session.turnId}:${reservation.number}`
-      try {
-        // A handler never throws into the MCP server: a failure is a typed result the model can read.
-        const result = await tool.call(args, callId, session.signal)
-        session.budget.recordResult(callId, result)
-        return {
-          ...(result.ok ? {} : { isError: true }),
-          content: [{ type: 'text', text: result.content }]
+      const work = (async () => {
+        try {
+          // A handler never throws into the MCP server: a failure is a typed result the model can read.
+          const result = await tool.call(
+            args,
+            callId,
+            session.phase ? AbortSignal.any([session.signal, reservation.signal]) : session.signal
+          )
+          session.budget.recordResult(callId, result)
+          return {
+            ...(result.ok ? {} : { isError: true }),
+            content: [{ type: 'text', text: result.content }]
+          }
+        } catch (error) {
+          options.logger.warn('mcp_tool_failed', { turnId: session.turnId, tool: toolName, error })
+          const content = outcomePayload({ kind: 'error', reason: 'tool threw' })
+          session.budget.recordResult(callId, { ok: false, content })
+          return { isError: true, content: [{ type: 'text', text: content }] }
+        } finally {
+          reservation.finish()
         }
-      } catch (error) {
-        options.logger.warn('mcp_tool_failed', { turnId: session.turnId, tool: toolName, error })
-        const content = outcomePayload({ kind: 'error', reason: 'tool threw' })
-        session.budget.recordResult(callId, { ok: false, content })
-        return { isError: true, content: [{ type: 'text', text: content }] }
-      } finally {
-        reservation.finish()
+      })()
+      if (session.phase !== 'photo-prepare') return work
+      try {
+        return await waitForPreparation(work, reservation.signal)
+      } catch {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: outcomePayload({ kind: 'error', reason: 'photo preparation timed out' }) }]
+        }
       }
     })
 

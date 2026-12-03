@@ -33,13 +33,16 @@ async function freePort(): Promise<number> {
   })
 }
 
-async function startRunner(port: number): Promise<{ proc: ChildProcess; stdoutLines: string[] }> {
+async function startRunner(
+  port: number,
+  program = [process.execPath, FAKE_CLAUDE_PATH]
+): Promise<{ proc: ChildProcess; stdoutLines: string[] }> {
   const proc = spawn(process.execPath, [RUNNER_PATH], {
     env: {
       ...process.env,
       RUNNER_PORT: String(port),
       RUNNER_TOKEN,
-      RUNNER_PROGRAM: JSON.stringify([process.execPath, FAKE_CLAUDE_PATH])
+      RUNNER_PROGRAM: JSON.stringify(program)
     },
     stdio: ['ignore', 'pipe', 'pipe']
   })
@@ -759,6 +762,75 @@ describe('the subscription transport', () => {
       expect(facts.receipts).toEqual(['rcpt_1'])
       expect([prep.costUsd, facts.costUsd]).toEqual([0.012, 0.012])
       expect(sharedBudget.modelAttempts).toBe(2)
+    })
+
+    it.each([
+      {
+        scenario: 'SIGTERM-resistant child closes after escalation',
+        program:
+          "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); setTimeout(() => process.exit(1), 4500)",
+        error: 'subscription runner error: timeout',
+        phase: 'pending'
+      },
+      {
+        scenario: 'stdout stays open beyond the host hard deadline',
+        program:
+          "require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'], { stdio: ['ignore', 'inherit', 'ignore'] }); setInterval(() => {}, 1000)",
+        error: 'subscription child or tool close not confirmed',
+        phase: 'unconfirmed'
+      }
+    ])('handles a resolver timeout when $scenario', async ({ program, error, phase }) => {
+      const port = await freePort()
+      const { proc, stdoutLines } = await startRunner(port, [process.execPath, '-e', program, '--'])
+      try {
+        const { server, url } = await startToolServer()
+        const sharedBudget = createTurnToolBudget({ maxModelAttempts: 2, factualModelReserve: 1 })
+        const runner = createSubscriptionRunner({
+          subscription: { runnerUrl: `http://127.0.0.1:${port}`, toolServerUrl: url },
+          model: 'fixture',
+          effort: '',
+          runnerToken: RUNNER_TOKEN,
+          toolServer: server,
+          breaker: createBreaker({ breakerMs: 60_000 }),
+          logger: createLogger({ level: 'error', module: 'sub-test' })
+        })
+        const context = makeContext('timeout-close', 2000)
+        await expect(
+          runner.run({
+            system: [],
+            messages: [],
+            tools: [],
+            context,
+            signal: new AbortController().signal,
+            sharedBudget,
+            phase: 'photo-resolve'
+          })
+        ).rejects.toMatchObject({ kind: 'transient', message: error })
+        expect(Date.now()).toBeLessThan(context.deadline)
+        expect(sharedBudget).toMatchObject({ photoPhase: phase, running: false, resolverAttempts: 1 })
+        const openFacts = () =>
+          server.open({
+            turnId: 'timeout-close',
+            tools: [],
+            sharedBudget,
+            phase: 'photo-facts',
+            signal: new AbortController().signal
+          })
+        if (phase === 'unconfirmed') expect(openFacts).toThrow(/phase/)
+        else await openFacts().end()
+      } finally {
+        try {
+          // Let even the late-close fixture finish so the host removes its scratch files before shutdown.
+          await vi.waitFor(() => expect(stdoutLines.some((line) => line.startsWith('run ended '))).toBe(true), {
+            timeout: 2500
+          })
+        } finally {
+          await new Promise<void>((resolve) => {
+            proc.once('exit', () => resolve())
+            proc.kill('SIGTERM')
+          })
+        }
+      }
     })
 
     it('does not spawn a factual process or fallback after an unconfirmed prepare close', async () => {

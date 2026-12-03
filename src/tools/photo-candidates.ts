@@ -4,7 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { readWebpInfo } from '../character/webp.js'
-import { type ImageCandidate, type ImageEvidence, isForbiddenUrl, type PagePort } from './ports.js'
+import {
+  type ImageCandidate,
+  type ImageEvidence,
+  isForbiddenUrl,
+  type PagePort,
+  type PhotoComposition
+} from './ports.js'
 
 const MAX_CANDIDATES = 10
 const MAX_OBSERVATIONS = 20
@@ -72,8 +78,45 @@ export function photoSubjectCorrection(subject: string, alternative: string, max
   return variant.join(' ')
 }
 
-function mentions(text: string, subject: string): boolean {
-  return ` ${words(text)} `.includes(` ${subject} `)
+export function mentionsPhotoSubject(text: string, subject: string): boolean {
+  // Han text does not normally contain word separators. Keep the exact grounded sequence,
+  // requiring at least two Han characters; do not enable substring matches for Latin names.
+  const normalized = words(text)
+  if (/^\p{Script=Han}{2,}$/u.test(subject)) return normalized.includes(subject)
+  return ` ${normalized} `.includes(` ${subject} `)
+}
+
+/** Compare only exact words or bounded regular English singular/plural variants. */
+function equivalentWord(left: string, right: string): boolean {
+  if (left === right) return true
+  const plural = (single: string, multiple: string) =>
+    /^[a-z]{3,}$/.test(single) &&
+    (multiple === single + 's' ||
+      (/(?:s|x|z|ch|sh)$/.test(single) && multiple === single + 'es') ||
+      (/[^aeiou]y$/.test(single) && multiple === single.slice(0, -1) + 'ies'))
+  return plural(left, right) || plural(right, left)
+}
+
+function mentionsComponent(text: string, component: string, exact = false): boolean {
+  const comparison = photoComparisonSubject(component.replace(/^['’]s\s+/u, ''))
+  if (/^\p{Script=Han}{2,}$/u.test(comparison))
+    return exact ? words(text) === comparison : mentionsPhotoSubject(text, comparison)
+  const target = comparison.split(' ')
+  const tokens = words(text).split(' ')
+  return (
+    !!target[0] &&
+    (!exact || tokens.length === target.length) &&
+    tokens.some((_, start) => target.every((word, index) => equivalentWord(word, tokens[start + index] ?? '')))
+  )
+}
+
+export function matchesPhotoComposition(text: string, options: PhotoComposition): boolean {
+  return (
+    !!options.primarySubject &&
+    !!options.qualifier &&
+    mentionsComponent(text, options.primarySubject) &&
+    mentionsComponent(text, options.qualifier)
+  )
 }
 
 const NON_DEPICTION =
@@ -114,7 +157,7 @@ function topicPage(title: string, parent: string, subject: string): boolean {
  * These two reviewed URL formats carry the same numeric item identity in the page and image path.
  */
 function sameStockPhotoItem(url: string, parent: string, title: string, subject: string): boolean {
-  if (!mentions(title, subject) || negativeEvidence(title, subject)) return false
+  if (!mentionsPhotoSubject(title, subject) || negativeEvidence(title, subject)) return false
   const asset = new URL(url)
   const item = new URL(parent)
   if (
@@ -150,11 +193,11 @@ function assetScore(filename: string, observation: ImageEvidence, subject: strin
   const label = words(observation.assetLabel ?? '')
   // Explicit negative or conflicting asset evidence overrides even an exact parent page.
   if (negativeEvidence(filename, subject) || negativeEvidence(label, subject)) return -1
-  if (label && !mentions(label, subject) && !GENERIC_ASSET.test(label)) return -1
-  const named = mentions(filename, subject)
+  if (label && !mentionsPhotoSubject(label, subject) && !GENERIC_ASSET.test(label)) return -1
+  const named = mentionsPhotoSubject(filename, subject)
   const opaque = !filename || /^[a-f0-9 ]+$/.test(filename) || /^[a-z]{0,8}\d+[a-z0-9]*$/.test(filename)
   if (!named && !opaque && !GENERIC_ASSET.test(filename)) return -1
-  return named || mentions(label, subject) ? 1 : 0
+  return named || mentionsPhotoSubject(label, subject) ? 1 : 0
 }
 
 /**
@@ -162,18 +205,20 @@ function assetScore(filename: string, observation: ImageEvidence, subject: strin
  * from provider text. URL-only legacy candidates intentionally cannot qualify for this path.
  */
 const AERIAL_EVIDENCE = /\b(?:aerial|bird s? eye|from above|from the sky|overhead|drone)\b/iu
-const IMAGE_NON_PHOTO = /\b(?:posters?|wall art|vectors?|illustrations?|clipart|3d render)\b/iu
+const IMAGE_NON_PHOTO =
+  /\b(?:graphics?|posters?|wall art|vectors?|illustrations?|clipart|3d render)\b|海报|海報|插画|插畫|图标|圖標|地图|地圖/iu
 const LOWER_QUALITY_IMAGE = /\bstock (?:photo|image)s?\b|(?:^|\.)(?:instagram\.com|facebook\.com|fbsbx\.com)$/iu
 
 export function rankPhotoCandidates(
   subject: string,
   candidates: readonly ImageCandidate[],
-  options: { comparisonSubject?: string; depiction?: PhotoDepiction } = {}
+  options: PhotoComposition & { comparisonSubject?: string; depiction?: PhotoDepiction } = {}
 ): ImageCandidate[] {
   // A conversational determiner is not part of the depiction; keep the original grounded span
   // and query intact. Preserve capitalized names/initials and every other qualifier.
   const target = photoComparisonSubject(subject)
   if (!target || Array.from(subject).length > 100) return []
+  const composition = !!options.primarySubject && !!options.qualifier
   const dedicatedTargets = dedicatedPhotoSubjects(subject)
   const corrected = options.comparisonSubject
     ? photoSubjectCorrection(subject, options.comparisonSubject, 3)
@@ -215,23 +260,72 @@ export function rankPhotoCandidates(
         !AERIAL_EVIDENCE.test(words(`${title} ${filename} ${observation.assetLabel ?? ''}`))
       )
         continue
+      if (observation.isProduct && !options.product) {
+        conflicted = true
+        break
+      }
+      if (composition) {
+        const label = observation.assetLabel ?? ''
+        const parentPath = decodedPath(parent) ?? ''
+        const isGraphic = [title, path, label, parentPath].some(
+          (text) => negativeEvidence(text, target) || IMAGE_NON_PHOTO.test(words(text))
+        )
+        const namedAsset = matchesPhotoComposition(filename, options) || matchesPhotoComposition(label, options)
+        const opaque =
+          !filename ||
+          /^[a-f0-9 ]+$/.test(filename) ||
+          /^[a-z]{0,8}\d+[a-z0-9]*$/.test(filename) ||
+          GENERIC_ASSET.test(filename)
+        const labelConflict = !!label && !GENERIC_ASSET.test(words(label)) && !matchesPhotoComposition(label, options)
+        const filenameConflict =
+          !opaque &&
+          !matchesPhotoComposition(filename, options) &&
+          (observation.relation !== 'image' ||
+            !(
+              mentionsComponent(filename, options.primarySubject!, true) ||
+              mentionsComponent(filename, options.qualifier!, true)
+            ))
+        if (isGraphic || !matchesPhotoComposition(title, options) || labelConflict || filenameConflict) {
+          conflicted = true
+          break
+        }
+        // Page-image extras need asset-specific evidence, not merely a title mentioning both components.
+        if (observation.relation !== 'image' && !namedAsset) continue
+        const penalty =
+          Number(observation.isProduct === true) * 3 +
+          (LOWER_QUALITY_IMAGE.test(title) || LOWER_QUALITY_IMAGE.test(new URL(url).hostname) ? 2 : 0)
+        const relevance = Math.max(
+          1,
+          (observation.relation === 'image' ? 6 : observation.relation === 'main' ? 3 : 2) - penalty
+        )
+        if (relevance > score) {
+          score = relevance
+          rank = observation.providerRank
+        } else if (relevance === score) rank = Math.min(rank, observation.providerRank)
+        continue
+      }
       if (observation.relation === 'image') {
         const match =
-          dedicatedTargets.find((t) => mentions(title, t)) ??
-          (corrected && mentions(title, corrected) ? corrected : undefined)
+          dedicatedTargets.find((t) => mentionsPhotoSubject(title, t)) ??
+          (corrected && mentionsPhotoSubject(title, corrected) ? corrected : undefined)
         if (
           !match ||
           negativeEvidence(title, match) ||
           negativeEvidence(path, match) ||
           negativeEvidence(decodedPath(parent) ?? '', match) ||
-          IMAGE_NON_PHOTO.test(words(title).replace(match, ''))
+          [title, path, observation.assetLabel ?? '', decodedPath(parent) ?? ''].some(
+            (text) => IMAGE_NON_PHOTO.test(words(text).replace(match, '')) || negativeEvidence(text, match)
+          ) ||
+          (!!observation.assetLabel &&
+            !GENERIC_ASSET.test(words(observation.assetLabel)) &&
+            !mentionsPhotoSubject(observation.assetLabel, match))
         ) {
           conflicted = true
           break
         }
         const qualityPenalty =
           LOWER_QUALITY_IMAGE.test(title) || LOWER_QUALITY_IMAGE.test(new URL(url).hostname) ? 2 : 0
-        const relevance = (match === corrected ? 5 : 6) - qualityPenalty
+        const relevance = (match === corrected ? 5 : 6) - qualityPenalty - (observation.isProduct ? 3 : 0)
         qualifyingParents.add(parent)
         if (relevance > score) {
           score = relevance
@@ -246,7 +340,7 @@ export function rankPhotoCandidates(
         break
       }
       const focus = stockItem || topicPage(title, parent, target)
-      if (observation.relation === 'main' && title && !mentions(title, target)) otherMainParents.add(parent)
+      if (observation.relation === 'main' && title && !mentionsPhotoSubject(title, target)) otherMainParents.add(parent)
       const relevance =
         observation.relation === 'main' && focus ? 3 : asset ? (observation.relation === 'main' ? 2 : 1) : 0
       if (!relevance) continue
@@ -440,7 +534,7 @@ export async function validatePhotoImage(
 }
 
 /** The guarded downloader may still be resolving DNS at abort. Stop waiting, not the guard. */
-async function downloadCandidate(page: Pick<PagePort, 'download'>, url: string, signal: AbortSignal) {
+async function waitForPhotoWork<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
   signal.throwIfAborted()
   let abort = () => {}
   const interrupted = new Promise<never>((_, reject) => {
@@ -448,19 +542,14 @@ async function downloadCandidate(page: Pick<PagePort, 'download'>, url: string, 
     signal.addEventListener('abort', abort, { once: true })
   })
   try {
-    return await Promise.race([interrupted, page.download(url, signal, MAX_PHOTO_BYTES)])
+    return await Promise.race([interrupted, work()])
   } finally {
     signal.removeEventListener('abort', abort)
   }
 }
 
-/**
- * Later owned preparation caller: search once using the frozen subject and finite depiction, then
- * pass the candidates and the existing guarded PagePort here, with the route's verified MIME list.
- * undefined means no reliable match (including timeout); this helper neither grants consent nor writes/sends.
- * On success the caller can putFile({ data: result.data, ext: result.ext, kind: 'photo' }) and bind its receipt.
- */
-export async function selectPhotoCandidate(input: {
+/** Owned preparation uses grounded evidence and the existing guarded page port; no storage or delivery. */
+export type PhotoSelectionInput = PhotoComposition & {
   subject: string
   depiction: PhotoDepiction
   candidates: readonly ImageCandidate[]
@@ -468,21 +557,55 @@ export async function selectPhotoCandidate(input: {
   page: Pick<PagePort, 'download'>
   allowedMimes: readonly string[]
   signal: AbortSignal
-}): Promise<ValidatedPhoto | undefined> {
-  if (!input.allowedMimes.some((mime) => photoMime(mime))) return
-  const signal = AbortSignal.any([input.signal, AbortSignal.timeout(SELECTION_TIMEOUT_MS)])
-  for (const candidate of rankPhotoCandidates(input.subject, input.candidates, {
-    comparisonSubject: input.comparisonSubject,
-    depiction: input.depiction
-  })) {
-    if (signal.aborted) return
+  deadline?: number
+  now?: () => number
+}
+
+export type PhotoSelectionFailure =
+  'no_eligible_candidates' | 'all_downloads_failed' | 'all_decodes_failed' | 'budget_exhausted'
+export type PhotoSelectionResult = { photo: ValidatedPhoto } | { reason: PhotoSelectionFailure }
+
+export async function selectPhotoCandidateDetailed(input: PhotoSelectionInput): Promise<PhotoSelectionResult> {
+  const now = input.now ?? Date.now
+  const remaining = () => (input.deadline === undefined ? SELECTION_TIMEOUT_MS : input.deadline - now())
+  const cap = remaining()
+  if (input.signal.aborted || cap <= 0) return { reason: 'budget_exhausted' }
+  const signal = AbortSignal.any([input.signal, AbortSignal.timeout(Math.ceil(Math.min(cap, SELECTION_TIMEOUT_MS)))])
+  const exhausted = () => signal.aborted || remaining() <= 0
+  const ranked = rankPhotoCandidates(input.subject, input.candidates, input)
+  if (!ranked.length) return { reason: 'no_eligible_candidates' }
+  if (!input.allowedMimes.some((mime) => photoMime(mime))) return { reason: 'all_decodes_failed' }
+  let downloaded = false
+  for (const candidate of ranked) {
+    if (exhausted()) return { reason: 'budget_exhausted' }
     try {
-      const file = await downloadCandidate(input.page, candidate.url, signal)
-      const validated = await validatePhotoImage(file, input.depiction, input.allowedMimes, signal)
-      if (validated) return validated
+      const downloadSignal = AbortSignal.any([signal, AbortSignal.timeout(Math.ceil(Math.min(4000, remaining())))])
+      const file = await waitForPhotoWork(
+        () => input.page.download(candidate.url, downloadSignal, MAX_PHOTO_BYTES),
+        downloadSignal
+      )
+      if (exhausted()) return { reason: 'budget_exhausted' }
+      if (downloadSignal.aborted) continue
+      downloaded = true
+      const decodeSignal = AbortSignal.any([
+        signal,
+        AbortSignal.timeout(Math.ceil(Math.min(DECODE_TIMEOUT_MS, remaining())))
+      ])
+      const validated = await waitForPhotoWork(
+        () => validatePhotoImage(file, input.depiction, input.allowedMimes, decodeSignal),
+        decodeSignal
+      )
+      if (exhausted()) return { reason: 'budget_exhausted' }
+      if (validated && !decodeSignal.aborted) return { photo: validated }
     } catch {
       // A failed or refused download consumes one of the three attempts.
     }
   }
-  return undefined
+  return { reason: exhausted() ? 'budget_exhausted' : downloaded ? 'all_decodes_failed' : 'all_downloads_failed' }
+}
+
+/** Compatibility wrapper: undefined means no reliable photo (including timeout). */
+export async function selectPhotoCandidate(input: PhotoSelectionInput): Promise<ValidatedPhoto | undefined> {
+  const result = await selectPhotoCandidateDetailed(input)
+  return 'photo' in result ? result.photo : undefined
 }

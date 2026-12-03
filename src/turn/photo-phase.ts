@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { Db } from '../storage/database.js'
 import { hasPhotoAuthority, type PhotoAttempt, readPhotoRequest } from '../storage/web-photo.js'
+import type { AuthorizedPhotoPlan, PhotoProviderDiagnostics } from './photo-resolution-types.js'
 import {
   type PhotoDepiction,
   type PhotoSubjectFence,
@@ -22,6 +23,11 @@ export interface PhotoTurnControl {
   readonly allowedMimes: readonly string[]
   /** Exact code-selected nomination, never supplied by a model. */
   readonly policyNomination?: { choiceId: string; depiction: PhotoDepiction }
+  /** Immutable semantic grant, validated against the live dialogue before each preparation step. */
+  readonly resolvedPlan?: AuthorizedPhotoPlan
+  readonly photoOnly?: boolean
+  /** Code-owned, redacted discovery measurements; never part of the persona prompt. */
+  discoveryDiagnostics?: PhotoProviderDiagnostics
   /** Current scope fence; absent when the frozen dialogue is no longer eligible. */
   readonly liveFence: () => PhotoSubjectFence | undefined
 }
@@ -42,6 +48,10 @@ export function photoNominationSchema(scope: PhotoSubjectScope, frozenDepiction?
   }
   const choices = scope.choices.map((choice) => choice.choiceId)
   return photoChoiceNominationSchema.extend({ depiction, choiceId: choices.length ? z.enum(choices) : z.string() })
+}
+
+export function photoPolicyNominationSchema(nomination: NonNullable<PhotoTurnControl['policyNomination']>) {
+  return z.strictObject({ choiceId: z.literal(nomination.choiceId), depiction: z.literal(nomination.depiction) })
 }
 
 /** A single current pinned subject may be prepared by code, but not an alternative or compound request. */
@@ -92,7 +102,15 @@ export function currentPhotoGrant(db: Db, context: TurnContext, control: PhotoTu
       request?.forgetEpoch === scope.fence.forgetEpoch &&
       control.mayPrepare() &&
       hasPhotoAuthority(db, attempt, attempt.turnId, attempt.fence, now) &&
-      request.intent === 'positive' &&
+      (control.resolvedPlan
+        ? request.resolutionState === 'authorized' &&
+          JSON.stringify(request.resolutionPlan) === JSON.stringify(control.resolvedPlan)
+        : request.intent === 'positive' &&
+          (request.resolutionState == null ||
+            request.resolutionState === 'pending' ||
+            (request.resolutionState === 'authorized' &&
+              !request.resolutionPlan &&
+              request.gateKind === 'fast_path'))) &&
       request.origin !== 'command' &&
       (request.depiction === null || scope.depictions.some((value) => value === request.depiction))
     )

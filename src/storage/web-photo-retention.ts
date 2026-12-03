@@ -3,7 +3,7 @@ import type { Db } from './database.js'
 /** Scrub drafts before the same-chat forget transaction commits. Never reopen a native claim. */
 export function forgetPhotoEvidence(db: Db, chatId: string, at: string): void {
   db.prepare(
-    `UPDATE web_photo_ingress SET subject = NULL, depiction = NULL, subject_evidence = NULL,
+    `UPDATE web_photo_ingress SET subject = NULL, depiction = NULL, subject_evidence = NULL, resolution_plan = NULL,
        cancelled_at = coalesce(cancelled_at, ?)
      WHERE chat_id = ? AND disposition = 'owned'`
   ).run(at, chatId)
@@ -23,7 +23,7 @@ export function forgetPhotoEvidence(db: Db, chatId: string, at: string): void {
 /** Private verbatim data follows the window lifetime; dedup bindings follow the inbound lifetime. */
 export function prunePhotoEvidence(db: Db, at: string, windowCutoff: string, retentionCutoff: string): void {
   db.prepare(
-    `UPDATE web_photo_ingress SET subject = NULL, depiction = NULL, subject_evidence = NULL,
+    `UPDATE web_photo_ingress SET subject = NULL, depiction = NULL, subject_evidence = NULL, resolution_plan = NULL,
        cancelled_at = coalesce(cancelled_at, ?)
      WHERE created_at < ? AND disposition = 'owned'`
   ).run(at, windowCutoff)

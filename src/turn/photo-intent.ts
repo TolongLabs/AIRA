@@ -36,6 +36,44 @@ export type PhotoIntent =
 // Retired syntax is never affirmative evidence, even if an old caller still supplies a router match.
 const RETIRED_PHOTO = /(?:^|\s)\/photo(?=$|\s|[.,!?;:](?=\s|$))/iu
 const QUOTED = /["`“”„«»「」『』‘]|(?:^|[\s(])['’]|(?:^|\n)\s*>/u
+const QUOTED_TITLE = /["“「『«]([^"”」』»\r\n]+)["”」』»]/gu
+const SHOW_CUE =
+  /\b(?:show(?:\s+(?:me|us))?|(?:can|could|may)\s+i\s+see|(?:let me|i want to)\s+see|tunjuk(?:kan)?|lihatkan|perlihatkan|nak tengok|boleh tengok)\b|给我看看|給我看看|看看|看一下|让我看|讓我看|展示|看[^。！？\n]{0,30}(?:什么样子|什麼樣子)/iu
+// A noun phrase asking for examples is visual only when it names a tangible depiction/product.
+const PHYSICAL_EXAMPLES =
+  /^(?:(?:please[, ]+)?(?:(?:some|any|a few|few|several|more|two|three|\d+)\s+)?(?:examples|variants|versions)\s+of\s+.+\b(?:figurines?|figures?|plush(?:ies?| toys?)?|toys?|dolls?|model cars?|replicas?|statues?|keychains?|products?|photos?|pictures?|images?)\b|(?:(?:tolong|boleh)\s+)?(?:beberapa|dua|tiga)?\s*(?:contoh|varian)\s+.*\b(?:model kereta|boneka|patung|mainan|gambar|foto)\b|(?:请|請)?(?:给我|給我|来|來)?(?:几|幾|一|两|兩|二|三|一些)(?:个|個|款|种|種|张|張).*(?:毛绒玩具|毛絨玩具|公仔|玩偶|手办|手辦|模型|照片|图片|圖片).*(?:例子|示例|款式|样式|樣式))/iu
+const EXAMPLE_LABEL = /^(?:example|contoh)\s*[:：]/iu
+const PRIVATE_VISUAL =
+  /\b(?:show|send|find|get|share|see)\b[^.!?。！？]*?\b(?:my|your|our)\s+(?!way\b)|\b(?:show|see)\s+(?:me\s+|us\s+)?(?:yourself|myself|ourselves|what (?:i|you|we) (?:look|looks) like)\b|\b(?:show|see)\b[^.!?。！？]*?\b(?:what|how)\s+(?:the\s+)?(?:weather|forecast|schedule|plan|future|outlook)\b/iu
+const COMPARISON = /\b(?:look(?:s)?|appearance)\b[^.!?。！？]*\b(?:compared|compare|versus|vs)\b/iu
+const MULTILINGUAL_PRIVATE =
+  /(?:\b(?:rupa|gambar|foto|tunjuk(?:kan)?|lihat|tengok)\b[^.!?。！？]*\b(?:saya|awak|anda|kamu|kami|kita|milik saya|milik awak)\b|(?:看|发|發|给|給|照片|图片|圖片)[^。！？\n]*(?:你的|我的|我们的|我們的|你自己|我自己)|(?:看|看看)(?:你|我)(?:是|长|長)什么样|(?:看|看看)(?:你|我)(?:是|长|長)什麼樣)/iu
+function multilingualPrivate(text: string): boolean {
+  // In a delivery construction, "tunjuk saya gambar X" names the recipient, not the depicted subject.
+  const withoutRecipient = text.replace(
+    /\b(tunjuk(?:kan)?|lihatkan|hantar|kirim|bagi|kongsi)\s+saya(?=\s+(?:(?:satu|dua|tiga|beberapa)\s+)?(?:gambar|foto|imej|photo|picture)\b)/giu,
+    '$1'
+  )
+  return MULTILINGUAL_PRIVATE.test(withoutRecipient)
+}
+const SHOW_FACTS =
+  /\bshow\s+(?:(?:me|us)\s+)?(?:what happened|how to|how\s+(?![^.!?;]*\blooks?\s+like\b)[^.!?;]+|(?:the\s+)?(?:prices?|results?|scores?|statistics|stats|numbers?|calculations?|steps?|proof|schedule|forecast|weather|facts?|reason|answer))\b|\b(?:tunjuk(?:kan)?|lihatkan)\s+(?:saya\s+)?(?:keputusan|skor|harga|cara|langkah|statistik)\b|(?:给我看看|給我看看|看看|展示|看一下)\s*(?:比分|结果|結果|价格|價格|数据|數據|步骤|步驟|怎么做|怎麼做)/iu
+
+function unquotedText(text: string): string {
+  return text.replace(QUOTED_TITLE, ' ')
+}
+
+function quotedCommand(text: string): boolean {
+  if (!unquotedText(text).trim() && QUOTED.test(text)) return true
+  return (
+    QUOTED.test(unquotedText(text)) ||
+    [...text.matchAll(QUOTED_TITLE)].some(
+      (match) =>
+        SHOW_CUE.test(match[1]!) ||
+        (/\b(?:send|show|find|get|give|fetch|share|attach|look for)\b/iu.test(match[1]!) && VISUAL_CUE.test(match[1]!))
+    )
+  )
+}
 const SCOPED_CANCELLATION =
   /^(?:actually,?\s+)?(?:please\s+)?(?:cancel\s+(?:that|it)|scratch\s+that|forget\s+it|(?:(?:i|i['’]ve)\s+)?changed\s+my\s+mind)(?:,?\s+please)?[.!。！]*$/iu
 const NEGATED = [
@@ -46,7 +84,7 @@ const NEGATED = [
   /\b(?:jangan|tak\s+(?:nak|mahu|perlu|payah|usah)|tidak\s+(?:mahu|perlu|usah))\b|不要|不用|不需要|不必|别|別|不想|无需|無需/iu
 ]
 const NON_OPERATIVE =
-  /\b(?:if|unless|suppose|hypothetical(?:ly)?|pretend|example|e\.g\.|said|says|asked|quote|quoted|command|translation|translate|repeat|how to|how do i|(?:once|after) you|when you (?:find|know)|kalau|jika|contoh|katanya)\b|如果|假如|要是|例如|比如|他说|她说|他說|她說|引用|命令|翻译|翻譯/iu
+  /\b(?:if|unless|suppose|hypothetical(?:ly)?|pretend|e\.g\.|said|says|asked|quote|quoted|command|translation|translate|repeat|how to|how do i|(?:once|after) you|when you (?:find|know)|kalau|jika|katanya)\b|如果|假如|要是|例如|比如|他说|她说|他說|她說|引用|命令|翻译|翻譯/iu
 const VISUAL_CUE =
   /\b(?:photos?|photographs?|pictures?|pics?|images?|portraits?|look(?:s)?\s+like|gambar|foto|imej|rupa)\b|照片|相片|图片|圖片|图像|圖像|长什么样|長什麼樣/iu
 const FACTUAL =
@@ -146,11 +184,15 @@ export function classifyPhotoIntent(input: PhotoIntentInput): PhotoIntent {
   // A standalone retraction can refer to a pending photo without naming it. The caller owns that scope check.
   if (SCOPED_CANCELLATION.test(text)) return { kind: 'negative', reason: 'negated' }
   if (RETIRED_PHOTO.test(text)) return { kind: 'negative', reason: 'non-operative' }
-  if (!visualCue(text)) return { kind: 'facts-only' }
+  const broadCue = SHOW_CUE.test(text) || PHYSICAL_EXAMPLES.test(text)
+  if (!visualCue(text) && !broadCue) return { kind: 'facts-only' }
+  if (input.commands.some((command) => command.kind === 'direct')) return { kind: 'facts-only' }
   if (NEGATED.some((pattern) => pattern.test(text))) return { kind: 'negative', reason: 'negated' }
-  if (QUOTED.test(text)) return { kind: 'negative', reason: 'quoted' }
-  if (NON_OPERATIVE.test(text) || text.includes('@')) return { kind: 'negative', reason: 'non-operative' }
+  if (quotedCommand(text)) return { kind: 'negative', reason: 'quoted' }
+  if (NON_OPERATIVE.test(text) || EXAMPLE_LABEL.test(text) || text.includes('@'))
+    return { kind: 'negative', reason: 'non-operative' }
 
+  if (PRIVATE_VISUAL.test(text) || multilingualPrivate(text) || COMPARISON.test(text)) return { kind: 'facts-only' }
   const parts = clauses(text)
   const targets: (string | null)[] = []
   let otherClause = false
@@ -185,6 +227,64 @@ export function classifyPhotoIntent(input: PhotoIntentInput): PhotoIntent {
     if (target === false) return { kind: 'ambiguous' }
     return { kind: 'positive', origin: 'natural', targetText: target, photoOnly, ...(depiction ? { depiction } : {}) }
   }
-  if (targets.length > 0 || otherClause) return { kind: 'ambiguous' }
+  if (
+    targets.length > 0 ||
+    otherClause ||
+    (broadCue &&
+      !parts.some((clause) => {
+        const view = APPEARANCE.exec(clause)
+        return view && NON_PUBLIC_APPEARANCE.test(view[1]!)
+      }))
+  )
+    return { kind: 'ambiguous' }
   return { kind: 'facts-only' }
+}
+
+/** Current positive visual evidence, not a grant. Bare show may refer to an image or a factual answer. */
+export function hasPhotoIntentCue(text: string): boolean {
+  const intent = classifyPhotoIntent({ text, admitted: true, provenance: 'authored', commands: [] })
+  if (intent.kind === 'positive') return true
+  if (intent.kind === 'negative') return false
+  if (intent.kind === 'ambiguous' && PHYSICAL_EXAMPLES.test(text)) return true
+  if (/^(?:looks? like|macam mana rupa|bagaimana rupa)$/iu.test(text.trim())) return true
+  if (intent.kind !== 'ambiguous' || SHOW_FACTS.test(text)) return false
+  const unquoted = unquotedText(text)
+  return (
+    (SHOW_CUE.test(unquoted) &&
+      (!/\bshow\b/iu.test(unquoted) ||
+        /(?:^|[.!?,;\n]\s*|\band\s+|\bthen\s+)(?:please\s+)?(?:(?:can|could|would)\s+(?:you|u)\s+)?show\b/iu.test(
+          unquoted
+        ))) ||
+    (/\b(?:send|find|get|give|fetch|share|attach|look for|want|need)\b/iu.test(unquoted) && visualCue(unquoted)) ||
+    /\b(?:photos?|pictures?|images?|pics?)\s+would be nice\b/iu.test(unquoted) ||
+    /\b(?:what|how)\b[^.!?]*\blooks? like\b|\b(?:macam mana|bagaimana)\s+rupa\b|是什么样子|是什麼樣子/iu.test(unquoted)
+  )
+}
+
+/** A bounded follow-up can be considered only with a separate, live continuation grant. */
+export function isPhotoContinuationCue(text: string): boolean {
+  const input = text.trim()
+  if (
+    !input ||
+    [...input].length > 160 ||
+    quotedCommand(input) ||
+    SCOPED_CANCELLATION.test(input) ||
+    RETIRED_PHOTO.test(input) ||
+    NEGATED.some((pattern) => pattern.test(input)) ||
+    NON_OPERATIVE.test(input) ||
+    PRIVATE_VISUAL.test(input) ||
+    multilingualPrivate(input) ||
+    COMPARISON.test(input)
+  )
+    return false
+  if (
+    /^(?:the\s+)?[\p{L}\p{N}][\p{L}\p{N} '’-]{0,80},\s*please[.!]?$/iu.test(input) &&
+    !/^(?:what|where|when|who|why|how|tell|explain|describe|remember|recall|search|find|show|send|give|can|could|would|is|are|did|do)\b/iu.test(
+      input
+    )
+  )
+    return true
+  return /^(?:yes(?: please)?|yeah|yep|correct|right|ya|betul|是的?|对|對|(?:the )?(?:first|second|third|other|1|2|3)(?: one)?|(?:please )?(?:try|show|send)(?: it| that| them)? again|again please|that one|this one|(?:no[, ]+|actually[, ]+)?(?:i meant|i mean|not that one,? but)\s+[^.!?;\n]+|(?:actually|no)[, ]+[^.!?;\n]+)[.!。！]?$/iu.test(
+    input
+  )
 }

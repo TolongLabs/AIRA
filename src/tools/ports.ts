@@ -36,6 +36,8 @@ export interface ImageEvidence {
   relation: 'main' | 'extra' | 'image'
   providerRank: number
   assetLabel?: string
+  /** Dedicated provider identified this original as a commercial product. */
+  isProduct?: boolean
 }
 
 export interface ImageCandidate {
@@ -44,9 +46,15 @@ export interface ImageCandidate {
   evidence?: ImageEvidence[]
 }
 
+export interface PhotoComposition {
+  primarySubject?: string
+  qualifier?: string
+  product?: boolean
+}
+
 export interface PhotoSearchPort {
   find(
-    input: { subject: string; query: string },
+    input: { subject: string; query: string; timeoutMs?: number } & PhotoComposition,
     signal: AbortSignal
   ): Promise<{
     candidates: ImageCandidate[]

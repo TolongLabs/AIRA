@@ -409,3 +409,7 @@ replay it instead of re-running a resolver. An authorized continuation atomicall
 same-member, same-route live clarification or recent unavailable-photo reference. Forget and
 window pruning scrub the resolution plan and revoke pending authority. Existing ingress rows
 and single-image receipts remain valid; v3 effective count remains one.
+
+For owned photo preparation, `tool_call.photo_failure_reason` is a nullable finite, redacted
+code. An authorized, completed origin with an actual unavailable call (or typed provider/
+selection timeout/error without a receipt) may supply the short correction window.

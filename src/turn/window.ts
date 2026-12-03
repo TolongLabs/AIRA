@@ -121,7 +121,8 @@ export function readWindow(
                SELECT 1 FROM model_call WHERE model_call.turn_id = message.turn_id) THEN 1 ELSE 0 END AS by_code,
              CASE WHEN role = 'assistant' AND EXISTS (
                SELECT 1 FROM web_photo_ingress p WHERE p.chat_id=message.chat_id
-                 AND p.attempt_turn_id=message.turn_id AND p.disposition='owned') THEN 1 ELSE 0 END AS photo_reply,
+                 AND p.attempt_turn_id=message.turn_id AND p.disposition='owned'
+                 AND coalesce(p.resolution_state,'pending')<>'facts_only') THEN 1 ELSE 0 END AS photo_reply,
              CASE WHEN role = 'assistant' THEN coalesce(
                (SELECT max(asked.id) FROM session_message AS asked
                 WHERE asked.chat_id = message.chat_id AND asked.turn_id = message.turn_id AND asked.role = 'user'),

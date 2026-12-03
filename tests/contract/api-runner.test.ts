@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createApiRunner } from '../../src/models/api-runner.js'
 import { createBreaker } from '../../src/models/breaker.js'
-import { createRoutedClient } from '../../src/models/routed-client.js'
+import { createRoutedClient, photoResolverEffort } from '../../src/models/routed-client.js'
 import { createTurnToolBudget } from '../../src/models/tool-server.js'
 import { type ModelClient, ModelError, type ModelRequest, type ModelResponse } from '../../src/models/types.js'
 import { createLogger } from '../../src/records/logger.js'
@@ -70,12 +70,239 @@ function run(
   return runner.run({ system, messages: window, tools, context, signal: new AbortController().signal })
 }
 
+it('uses a verified no-reasoning resolver mode without changing persona effort', () => {
+  const fallback = { provider: 'openai-compatible', model: 'deepseek-ai/DeepSeek-V4.1-Flash-1017', effort: 'high' }
+  expect(photoResolverEffort(fallback)).toBe('none')
+  expect(fallback.effort).toBe('high')
+  expect(photoResolverEffort({ provider: 'anthropic', model: 'fixture', effort: 'medium' })).toBe('')
+  expect(photoResolverEffort({ provider: 'openai-compatible', model: 'fixture', effort: 'high' })).toBe('low')
+})
+
 describe('the API runner', () => {
+  it('resolves with one tool-less JSON step, preserving obligations and returning its text', async () => {
+    const model = queueModel([{ text: '{"selected":"fixture"}' }])
+    const sharedBudget = createTurnToolBudget({
+      firstTools: ['send_photo', 'lookup'],
+      maxModelAttempts: 3,
+      factualModelReserve: 1
+    })
+    const runner = createApiRunner({
+      clientFor: (_record, _error, think) => {
+        expect(think).toBe(false)
+        return model
+      },
+      model: 'main-model',
+      limits: { maxCallsPerTurn: 3, timeBudgetMs: 100 },
+      params: { response_format: { type: 'json_object' }, max_tokens: 5000 }
+    })
+    const input = {
+      system,
+      messages: window,
+      tools: [],
+      context: { ...context, think: true, deadline: Date.now() + 5000 },
+      signal: new AbortController().signal,
+      sharedBudget,
+      phase: 'photo-resolve' as const,
+      validateResolutionText: (text: string) => JSON.parse(text).selected === 'fixture'
+    }
+    const result = await runner.run(input)
+    expect(result.text).toBe('{"selected":"fixture"}')
+    expect(model.requests).toHaveLength(1)
+    expect(model.requests[0]).toMatchObject({ tools: [], params: { max_tokens: 300 } })
+    expect(model.requests[0]?.params).not.toHaveProperty('response_format')
+    expect(sharedBudget).toMatchObject({
+      photoPhase: 'resolved',
+      firstTools: ['send_photo', 'lookup'],
+      toolCalls: 0,
+      modelAttempts: 1,
+      resolverAttempts: 1
+    })
+    await expect(runner.run(input)).rejects.toMatchObject({ kind: 'transient' })
+  })
+
+  it('rejects resolver tools and unsolicited tool calls without executing them', async () => {
+    const model = queueModel([{ text: '{}', toolCalls: [call('bad')] }])
+    const sharedBudget = createTurnToolBudget()
+    const log: { args: unknown; callId: string }[] = []
+    const runner = createApiRunner({
+      clientFor: () => model,
+      model: 'main-model',
+      limits: { maxCallsPerTurn: 3, timeBudgetMs: 100 }
+    })
+    const input = {
+      system,
+      messages: window,
+      tools: [],
+      context: { ...context, deadline: Date.now() + 5000 },
+      signal: new AbortController().signal,
+      sharedBudget,
+      phase: 'photo-resolve' as const
+    }
+    await expect(runner.run({ ...input, tools: [lookupTool(log)] })).rejects.toMatchObject({ kind: 'malformed' })
+    expect(model.requests).toHaveLength(0)
+    await expect(runner.run(input)).rejects.toMatchObject({ kind: 'malformed' })
+    expect(log).toEqual([])
+    expect(sharedBudget.toolCalls).toBe(0)
+    expect(model.requests).toHaveLength(1)
+  })
+
+  it.each([0, 50])('falls back on invalid resolver schema only when credit permits (%s)', async (monthlyBudgetUsd) => {
+    const main = queueModel([{ text: '{"wrong":true}' }, { text: 'Factual reply.' }])
+    const fallback = queueModel([{ text: '{"selected":"fixture"}' }])
+    const storage = tmpStorage()
+    const sharedBudget = createTurnToolBudget({ maxModelAttempts: 3, factualModelReserve: 1 })
+    const runner = createApiRunner({
+      clientFor: (onCall, _error, _think, _route, deadline, beforeRetry, phase, validateResolutionText) =>
+        createRoutedClient({
+          main: { client: main, model: 'main-model' },
+          fallback: { client: fallback, model: 'fallback-model' },
+          config: { llm: { maxRetries: 0, monthlyBudgetUsd: monthlyBudgetUsd || 0.001 } },
+          storage,
+          transport: 'api',
+          breaker: createBreaker({ breakerMs: 1000 }),
+          deadline,
+          beforeRetry,
+          phase,
+          validateResolutionText,
+          onCall
+        }),
+      model: 'main-model',
+      limits: { maxCallsPerTurn: 3, timeBudgetMs: 100 }
+    })
+    const input = {
+      system,
+      messages: window,
+      tools: [],
+      context: { ...context, deadline: Date.now() + 5000 },
+      signal: new AbortController().signal,
+      sharedBudget,
+      phase: 'photo-resolve' as const,
+      validateResolutionText: (text: string) => JSON.parse(text).selected === 'fixture'
+    }
+    const result = runner.run(input)
+    if (!monthlyBudgetUsd) {
+      await expect(result).rejects.toMatchObject({ kind: 'budget' })
+      expect(fallback.requests).toHaveLength(0)
+      expect(sharedBudget.modelAttempts).toBe(1)
+      const deniedBudget = createTurnToolBudget({ maxModelAttempts: 3, factualModelReserve: 1 })
+      await expect(runner.run({ ...input, sharedBudget: deniedBudget })).rejects.toMatchObject({ kind: 'budget' })
+      expect(deniedBudget.modelAttempts).toBe(0)
+    } else {
+      expect(await result).toMatchObject({ text: '{"selected":"fixture"}', role: 'fallback' })
+      expect(fallback.requests).toHaveLength(1)
+      expect(sharedBudget.modelAttempts).toBe(2)
+      const facts = await runner.run({
+        ...input,
+        phase: 'photo-facts'
+      })
+      expect(facts.text).toBe('Factual reply.')
+      expect(sharedBudget.modelAttempts).toBe(3)
+      expect(main.requests).toHaveLength(2)
+    }
+    if (!monthlyBudgetUsd) expect(main.requests).toHaveLength(1)
+  })
+
+  it('uses the unused second resolver attempt to repair invalid grounding only when primary was skipped', async () => {
+    const main = queueModel([])
+    const fallback = queueModel([{ text: '{"subject":"that bird"}' }, { text: '{"subject":"shoebill"}' }])
+    const breaker = createBreaker({ breakerMs: 60_000 })
+    breaker.open('main')
+    const storage = tmpStorage()
+    const sharedBudget = createTurnToolBudget({ maxModelAttempts: 3, factualModelReserve: 1 })
+    const runner = createApiRunner({
+      clientFor: (onCall, onSpendError, _think, pin, deadline, beforeRetry, phase, validateResolutionText) =>
+        createRoutedClient({
+          main: { client: main, model: 'main' },
+          fallback: { client: fallback, model: 'fallback' },
+          breaker,
+          storage,
+          transport: 'api',
+          config: { llm: { maxRetries: 0, monthlyBudgetUsd: 50 } },
+          onCall,
+          onSpendError,
+          pin,
+          deadline,
+          beforeRetry,
+          phase,
+          validateResolutionText
+        }),
+      model: 'main',
+      limits: { maxCallsPerTurn: 3, timeBudgetMs: 100 }
+    })
+    const result = await runner.run({
+      system,
+      messages: window,
+      tools: [],
+      context: { ...context, deadline: Date.now() + 5000 },
+      signal: new AbortController().signal,
+      sharedBudget,
+      phase: 'photo-resolve',
+      validateResolutionText: (text) => JSON.parse(text).subject === 'shoebill'
+    })
+    expect(result.text).toBe('{"subject":"shoebill"}')
+    expect(main.requests).toHaveLength(0)
+    expect(fallback.requests).toHaveLength(2)
+    expect(sharedBudget.resolverAttempts).toBe(2)
+    expect(result.calls.map((c) => c.failureKind)).toEqual(['malformed', undefined])
+  })
+
+  it.each(['rate_limit', 'auth', 'transient'] as const)(
+    'handles a resolver %s with no same-role retry',
+    async (kind) => {
+      const main = queueModel([new ModelError(kind, 'fixture failure')])
+      const fallback = queueModel([{ text: '{}' }])
+      const breaker = createBreaker({ breakerMs: 60_000 })
+      const storage = tmpStorage()
+      const sharedBudget = createTurnToolBudget({ maxModelAttempts: 3, factualModelReserve: 1 })
+      const runner = createApiRunner({
+        clientFor: (onCall, _error, _think, _route, deadline, beforeRetry, phase) =>
+          createRoutedClient({
+            main: { client: main, model: 'main-model' },
+            fallback: { client: fallback, model: 'fallback-model' },
+            config: { llm: { maxRetries: 3, monthlyBudgetUsd: 50 } },
+            storage,
+            transport: 'api',
+            breaker,
+            deadline,
+            beforeRetry,
+            phase,
+            onCall,
+            sleep: async () => {
+              throw Error('resolver must not sleep')
+            }
+          }),
+        model: 'main-model',
+        limits: { maxCallsPerTurn: 3, timeBudgetMs: 100 }
+      })
+      const result = runner.run({
+        system,
+        messages: window,
+        tools: [],
+        context: { ...context, deadline: Date.now() + 5000 },
+        signal: new AbortController().signal,
+        sharedBudget,
+        phase: 'photo-resolve'
+      })
+      if (kind === 'transient') {
+        await expect(result).rejects.toMatchObject({ kind })
+        expect(fallback.requests).toHaveLength(0)
+        expect(sharedBudget.modelAttempts).toBe(1)
+        expect(breaker.isOpen('main')).toBe(false)
+      } else {
+        expect(await result).toMatchObject({ role: 'fallback', text: '{}' })
+        expect(fallback.requests).toHaveLength(1)
+        expect(sharedBudget.modelAttempts).toBe(2)
+        expect(breaker.isOpen('main')).toBe(true)
+      }
+      expect(main.requests).toHaveLength(1)
+    }
+  )
+
   it('settles one photo slot, then uses cumulative limits and fresh call IDs in the factual run', async () => {
     const log: { args: unknown; callId: string }[] = []
     let clock = 0
     const photo = lookupTool(log, () => {
-      clock += 20
+      clock += 150
     })
     photo.schema.name = 'send_photo'
     const weather = lookupTool(log, () => {
@@ -93,7 +320,11 @@ describe('the API runner', () => {
       limits: { maxCallsPerTurn: 3, timeBudgetMs: 100 },
       now: () => new Date(clock)
     })
-    const sharedBudget = createTurnToolBudget({ maxToolCalls: 2, firstTools: ['send_photo', 'weather'] })
+    const sharedBudget = createTurnToolBudget({
+      maxToolCalls: 2,
+      preparationTimeBudgetMs: 200,
+      firstTools: ['send_photo', 'weather']
+    })
     const input = {
       system,
       messages: window,
@@ -103,7 +334,7 @@ describe('the API runner', () => {
       sharedBudget
     }
     const preparation = await runner.run({ ...input, tools: [photo], phase: 'photo-prepare' })
-    expect(preparation).toMatchObject({ text: '', toolMs: 20, receipts: ['r_1'] })
+    expect(preparation).toMatchObject({ text: '', toolMs: 150, receipts: ['r_1'] })
     expect(sharedBudget.photoPhase).toBe('closed')
     expect(sharedBudget.preparation).toEqual({
       callId: 'turn-1:1',
@@ -119,11 +350,34 @@ describe('the API runner', () => {
       phase: 'photo-facts',
       replyTarget: { transport: preparation.transport, role: preparation.role, model: preparation.model }
     })
-    expect(facts).toMatchObject({ text: 'Sunny.', toolMs: 50, receipts: ['r_1', 'r_2'], chainLimit: 'calls' })
-    expect(sharedBudget.toolCalls).toBe(2)
+    expect(facts).toMatchObject({ text: 'Sunny.', toolMs: 180, receipts: ['r_1', 'r_2'], chainLimit: 'calls' })
+    expect(sharedBudget).toMatchObject({ toolCalls: 2, preparationToolMs: 150, factualToolMs: 30 })
     expect(model.requests.slice(1).map((r) => r.tools.map((t) => t.name))).toEqual([['weather'], []])
     expect(log.map((t) => t.callId)).toEqual(['turn-1:1', 'turn-1:2'])
   })
+
+  it('fails closed if a preparation handler ignores its independent time allowance', async () => {
+    const photo = lookupTool([], () => new Promise<void>(() => {}))
+    photo.schema.name = 'send_photo'
+    const model = queueModel([{ toolCalls: [call('photo', 'send_photo')] }])
+    const runner = createApiRunner({
+      clientFor: () => model,
+      model: 'main-model',
+      limits: { maxCallsPerTurn: 3, timeBudgetMs: 100 }
+    })
+    const sharedBudget = createTurnToolBudget({ preparationTimeBudgetMs: 10 })
+    const input = {
+      system,
+      messages: window,
+      tools: [photo],
+      context: { ...context, deadline: Date.now() + 5000 },
+      sharedBudget,
+      signal: new AbortController().signal
+    }
+    await expect(runner.run({ ...input, phase: 'photo-prepare' })).rejects.toMatchObject({ kind: 'transient' })
+    expect(sharedBudget).toMatchObject({ photoPhase: 'unconfirmed', toolCalls: 1 })
+    await expect(runner.run({ ...input, phase: 'photo-facts' })).rejects.toMatchObject({ kind: 'transient' })
+  }, 1000)
 
   it('closes preparation after early prose and permanently withdraws it from facts', async () => {
     const photoLog: { args: unknown; callId: string }[] = []
@@ -207,7 +461,11 @@ describe('the API runner', () => {
       limits: { maxCallsPerTurn: 3, timeBudgetMs: 100 }
     })
     const sharedBudget = createTurnToolBudget({ maxToolCalls: limit === 'calls' ? 0 : 3 })
-    if (limit === 'time') sharedBudget.toolMs = 100
+    if (limit === 'time') {
+      sharedBudget.toolMs = 100
+      sharedBudget.factualToolMs = 100
+      sharedBudget.preparationTimeBudgetMs = 0
+    }
     const input = {
       system,
       messages: window,
@@ -216,7 +474,9 @@ describe('the API runner', () => {
       signal: new AbortController().signal,
       sharedBudget
     }
-    expect((await runner.run({ ...input, phase: 'photo-prepare' })).chainLimit).toBe(limit)
+    expect((await runner.run({ ...input, phase: 'photo-prepare' })).chainLimit).toBe(
+      limit === 'calls' ? 'calls' : undefined
+    )
     expect((await runner.run({ ...input, phase: 'photo-facts' })).chainLimit).toBe(limit)
     expect(model.requests.map((r) => r.tools)).toEqual([[], []])
     expect(photoLog).toEqual([])

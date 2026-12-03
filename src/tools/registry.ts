@@ -13,8 +13,11 @@ import {
   type PhotoTurnControl,
   photoNominationSchema,
   photoPhaseAllows,
+  photoPolicyNominationSchema,
   readBoundPhoto
 } from '../turn/photo-phase.js'
+import { photoPreparationFailureSchema, photoProviderDiagnosticsSchema } from '../turn/photo-resolution-types.js'
+import { photoResolutionSubject } from '../turn/photo-resolver.js'
 import { groundPhotoSubject } from '../turn/photo-subject.js'
 import { type SourceLookup, searchLookup } from '../turn/sources.js'
 import type { OfferedTool, TurnContext } from '../turn/types.js'
@@ -496,7 +499,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
       }
       if (race.timedOut) {
         return {
-          result: { ok: false, kind: 'timeout', reason: 'tool timed out' },
+          result: { ok: false, kind: 'timeout', reason: photoCall ? 'budget_exhausted' : 'tool timed out' },
           error: new Error(`${def.name} timed out`)
         }
       }
@@ -555,19 +558,28 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
         if (!request || request.origin === 'command' || call.source === 'command') return undefined
         // A model-supplied call id is never authority to reuse a previous result.
         if (db.prepare('SELECT 1 FROM tool_result WHERE call_id = ?').get(call.callId)) return undefined
-        const parsed = photoNominationSchema(control.scope, request.depiction).safeParse(args)
         const live = control.liveFence()
-        if (!parsed.success || !live) return 'clarify' as const
-        if (
-          call.source === 'policy' &&
-          (!control.policyNomination ||
-            !('choiceId' in parsed.data) ||
-            parsed.data.choiceId !== control.policyNomination.choiceId ||
-            parsed.data.depiction !== control.policyNomination.depiction)
-        )
-          return 'clarify' as const
-        const subject = groundPhotoSubject(control.scope, parsed.data, live)
-        if (subject.kind !== 'grounded') return 'clarify' as const
+        if (!live) return 'clarify' as const
+        const plan = control.resolvedPlan
+        const policy = control.policyNomination
+        let subject: { subject: string; depiction: PhotoPreparationArgs['depiction']; evidence: object }
+        if (plan) {
+          if (call.source !== 'policy' || !policy || !photoPolicyNominationSchema(policy).safeParse(args).success)
+            return 'clarify' as const
+          subject = {
+            subject: photoResolutionSubject(plan),
+            depiction: plan.depiction,
+            evidence: { primary: plan.primary, ...(plan.qualifier ? { qualifier: plan.qualifier } : {}) }
+          }
+        } else {
+          const parsed = photoNominationSchema(control.scope, request.depiction).safeParse(args)
+          if (!parsed.success) return 'clarify' as const
+          if (call.source === 'policy' && (!policy || !photoPolicyNominationSchema(policy).safeParse(args).success))
+            return 'clarify' as const
+          const grounded = groundPhotoSubject(control.scope, parsed.data, live)
+          if (grounded.kind !== 'grounded') return 'clarify' as const
+          subject = { ...grounded, evidence: { sourceId: grounded.sourceId, range: grounded.range } }
+        }
         if (request.subject !== null) {
           // Retry or an authenticated confirmation. Never replace the already frozen target.
           if (request.subject !== subject.subject || request.depiction !== subject.depiction) return 'clarify' as const
@@ -578,7 +590,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
             {
               text: subject.subject,
               depiction: subject.depiction,
-              evidence: { sourceId: subject.sourceId, range: subject.range }
+              evidence: subject.evidence
             },
             now
           )
@@ -599,6 +611,19 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
           query: `${subject.subject} ${modifier}`,
           subject: subject.subject,
           depiction: subject.depiction,
+          ...(control.photoOnly ? { photoOnly: true } : {}),
+          ...(plan
+            ? {
+                primarySubject: plan.primary.verbatim,
+                ...(plan.qualifier ? { qualifier: plan.qualifier.verbatim } : {})
+              }
+            : {}),
+          ...(plan?.qualifier ||
+          /\b(?:plush(?:ie)?s?|figurines?|figures?|toys?|replicas?|collectibles?|models?|dolls?|keychains?|mugs?|phones?|smartphones?|iphone|laptops?|tablets?|cameras?|shoes?|sneakers?|watches?|cars?|bicycles?|furniture|patung|boneka)\b|毛绒玩具|毛絨玩具|手办|手辦|模型|公仔/iu.test(
+            subject.subject
+          )
+            ? { product: true }
+            : {}),
           ...(reuse ? { reuse } : {})
         }
       })
@@ -665,8 +690,25 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     if (outcome.ok) noteSources(name, args, outcome.data, context, call.callId)
     const durationMs = Math.max(0, now().getTime() - startedAt.getTime())
     const outcomeLabel = outcome.ok ? 'ok' : outcome.kind
-    if (name === 'send_photo' && !outcome.ok && outcome.kind === 'unavailable')
-      deps.logger.info('photo.preparation_unavailable', { turnId: context.turnId, reason: outcome.reason })
+    const photoFailure =
+      name === 'send_photo' && context.photo && !outcome.ok
+        ? photoPreparationFailureSchema.safeParse(outcome.reason)
+        : undefined
+    const photoFailureReason = photoFailure?.success ? photoFailure.data : undefined
+    const diagnostics =
+      name === 'send_photo' && context.photo
+        ? photoProviderDiagnosticsSchema.safeParse(context.photo.discoveryDiagnostics)
+        : undefined
+    const photoProviderDiagnostics = diagnostics?.success ? diagnostics.data : undefined
+    if (
+      name === 'send_photo' &&
+      !outcome.ok &&
+      (outcome.kind === 'unavailable' || outcome.kind === 'timeout' || outcome.kind === 'error')
+    )
+      deps.logger.info('photo.preparation_unavailable', {
+        turnId: context.turnId,
+        reason: photoFailureReason ?? outcome.kind
+      })
 
     const receiptId = outcome.ok ? outcome.receipt?.receiptId : undefined
     try {
@@ -679,6 +721,8 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
           durationMs,
           outcome: outcomeLabel,
           receiptId,
+          photoFailureReason,
+          photoProviderDiagnostics,
           args
         })
         if (!outcome.ok && (outcome.kind === 'timeout' || outcome.kind === 'error' || outcome.kind === 'refused')) {
@@ -950,10 +994,12 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
           description: offeredDescription(def, context, catalog),
           parameters: z.toJSONSchema(
             !catalog && def.name === 'send_photo' && context.photo
-              ? photoNominationSchema(
-                  context.photo.scope,
-                  deps.storage.read((db) => readPhotoRequest(db, context.photo!.attempt)?.depiction)
-                )
+              ? context.photo.resolvedPlan && context.photo.policyNomination
+                ? photoPolicyNominationSchema(context.photo.policyNomination)
+                : photoNominationSchema(
+                    context.photo.scope,
+                    deps.storage.read((db) => readPhotoRequest(db, context.photo!.attempt)?.depiction)
+                  )
               : def.schema
           ) as Record<string, unknown>
         },

@@ -1,0 +1,757 @@
+import { describe, expect, it } from 'vitest'
+import type { PhotoResolutionScope } from '../../src/turn/photo-resolution-types.js'
+import {
+  parsePhotoResolverOutput,
+  photoContinuationIsCorrection,
+  photoResolutionFacts,
+  photoResolutionPrompt,
+  photoResolutionSubject,
+  resolveExactPhotoCorrection,
+  resolveFrozenPhotoRetry,
+  revalidatePhotoResolutionPlan,
+  validatePhotoResolution
+} from '../../src/turn/photo-resolver.js'
+
+function scope(current: string, prior = 'Kestrel won the race.'): PhotoResolutionScope {
+  const fence = { chatId: 'chat', requestId: 'request', cutoff: 2, forgetEpoch: 0, historyEnabled: true }
+  return {
+    fence,
+    passages: [
+      {
+        sourceId: 'prior',
+        chatId: 'chat',
+        forgetEpoch: 0,
+        position: 1,
+        kind: 'prior',
+        role: 'assistant',
+        provenance: 'dialogue',
+        text: prior
+      },
+      {
+        sourceId: 'current',
+        chatId: 'chat',
+        forgetEpoch: 0,
+        position: 2,
+        kind: 'current',
+        role: 'user',
+        provenance: 'dialogue',
+        text: current
+      }
+    ]
+  }
+}
+const raw = (overrides: Record<string, unknown> = {}) =>
+  JSON.stringify({
+    decision: 'photo',
+    intentVerbatim: 'Show me',
+    subject: { sourceId: 'prior', verbatim: 'Kestrel' },
+    depiction: 'photo',
+    requestedCount: 1,
+    replyMode: 'photo_only',
+    ...overrides
+  })
+describe('semantic photo resolver', () => {
+  it('parses only strict decisions or a single JSON fence', () => {
+    expect(parsePhotoResolverOutput('{"decision":"facts_only"}')).toEqual({ decision: 'facts_only' })
+    expect(parsePhotoResolverOutput('```json\n{"decision":"facts_only"}\n```')).toEqual({ decision: 'facts_only' })
+    for (const invalid of [
+      'extra ' + raw(),
+      raw({ query: 'Kestrel' }),
+      raw({ requestedCount: 4 }),
+      raw({ subject: { sourceId: 'prior', verbatim: 'Kestrel', range: { start: 0, end: 7 } } })
+    ])
+      expect(parsePhotoResolverOutput(invalid)).toBeUndefined()
+  })
+  it('uses prior delivered assistant subject only and persists stable coordinates', () => {
+    const s = scope('Show me her.')
+    const plan = validatePhotoResolution(raw(), s)
+    expect(plan).toMatchObject({
+      decision: 'photo',
+      primary: { position: 1, kind: 'prior', role: 'assistant', verbatim: 'Kestrel', range: { start: 0, end: 7 } },
+      replyMode: 'photo_only'
+    })
+    expect(
+      revalidatePhotoResolutionPlan(plan!, {
+        ...s,
+        passages: s.passages.map((p) => ({ ...p, sourceId: 'retry-' + p.sourceId }))
+      })
+    ).toBe(true)
+    expect(revalidatePhotoResolutionPlan(plan!, scope('Show me her.', 'Kestrel lost the race.'))).toBe(false)
+    expect(photoResolutionPrompt(s).messages).toHaveLength(1)
+  })
+  it('requires an exact occurrence for repeated Unicode spans', () => {
+    const s = scope('Show me her.', '🦜 Kestrel and Kestrel')
+    expect(validatePhotoResolution(raw(), s)).toBeUndefined()
+    expect(
+      validatePhotoResolution(raw({ subject: { sourceId: 'prior', verbatim: 'Kestrel', occurrence: 2 } }), s)
+    ).toMatchObject({ primary: { range: { start: 14, end: 21 } } })
+  })
+  it.each(['What happened?', 'Do not show me her.', '"Show me her."', 'Show me my dog.'])(
+    'does not grant consent for %s',
+    (current) => {
+      expect(validatePhotoResolution(raw(), scope(current))).toBeUndefined()
+    }
+  )
+  it('rejects invented, open, private and improperly fenced subjects', () => {
+    for (const verbatim of ['Sparrow', 'the winner', 'him', 'my friend', 'https://example.test'])
+      expect(
+        validatePhotoResolution(
+          raw({ subject: { sourceId: 'prior', verbatim } }),
+          scope('Show me her.', verbatim === 'Sparrow' ? 'Kestrel' : verbatim)
+        )
+      ).toBeUndefined()
+    const s = scope('Show me her.')
+    expect(validatePhotoResolution(raw(), { ...s, fence: { ...s.fence, historyEnabled: false } })).toBeUndefined()
+    expect(
+      validatePhotoResolution(raw(), {
+        ...s,
+        passages: s.passages.map((p) => (p.kind === 'prior' ? { ...p, role: 'tool' } : p))
+      })
+    ).toBeUndefined()
+  })
+  it('requires current count evidence and composes a grounded physical qualifier', () => {
+    const s = scope("Show me three examples of Kestrel's plush.")
+    const overrides = {
+      subject: { sourceId: 'current', verbatim: 'Kestrel' },
+      qualifier: { sourceId: 'current', verbatim: 'plush' },
+      requestedCount: 3,
+      countVerbatim: 'three examples'
+    }
+    const plan = validatePhotoResolution(raw(overrides), s)
+    expect(plan?.decision).toBe('photo')
+    if (plan?.decision !== 'photo') throw new Error('expected photo')
+    expect(photoResolutionSubject(plan)).toBe('Kestrel plush')
+    expect(plan.requestedCount).toBe(3)
+    expect(validatePhotoResolution(raw({ ...overrides, countVerbatim: 'Kestrel' }), s)).toBeUndefined()
+    expect(
+      validatePhotoResolution(raw({ ...overrides, qualifier: { sourceId: 'current', verbatim: 'examples' } }), s)
+    ).toBeUndefined()
+  })
+  it('preserves factual clauses even with a photo-only nomination', () => {
+    const s = scope('Where did Kestrel finish? Show me her.')
+    const plan = validatePhotoResolution(raw({ stripRequestVerbatim: 'Show me her.' }), s)
+    expect(plan?.decision).toBe('photo')
+    if (plan?.decision !== 'photo') throw new Error('expected photo')
+    expect(plan.replyMode).toBe('mixed')
+    expect(photoResolutionFacts(plan, s.passages[1]!.text)).toBe('Where did Kestrel finish?')
+    const appearance = scope('What does Kestrel look like?')
+    expect(
+      validatePhotoResolution(
+        raw({ intentVerbatim: 'look like', stripRequestVerbatim: 'What does Kestrel look like?' }),
+        appearance
+      )
+    ).toMatchObject({ replyMode: 'mixed', decision: 'photo' })
+  })
+  it('grounds a corrected subject without the surrounding specificity words', () => {
+    const s = scope('No, a horned puffin specifically.')
+    expect(
+      validatePhotoResolution(
+        raw({ intentVerbatim: null, subject: { sourceId: 'current', verbatim: 'horned puffin' } }),
+        s,
+        { originMid: 'previous', kind: 'unavailable' }
+      )
+    ).toMatchObject({ decision: 'photo', primary: { verbatim: 'horned puffin' } })
+  })
+  it('anchors a plural object requested with a possessive and size adjective', () => {
+    const s = scope('Show me some examples of his little plushies.')
+    expect(
+      validatePhotoResolution(
+        raw({
+          qualifier: { sourceId: 'current', verbatim: 'plushies' },
+          requestedCount: 3,
+          countVerbatim: 'some examples'
+        }),
+        s
+      )
+    ).toMatchObject({ decision: 'photo', requestedCount: 3, qualifier: { verbatim: 'plushies' } })
+  })
+  it('requires a supplied continuation for a correction with null intent', () => {
+    const s = scope('Actually, I meant Kestrel.')
+    const decision = raw({ intentVerbatim: null, subject: { sourceId: 'current', verbatim: 'Kestrel' } })
+    expect(validatePhotoResolution(decision, s)).toBeUndefined()
+    const plan = validatePhotoResolution(decision, s, { originMid: 'previous', kind: 'clarification' })
+    expect(plan).toMatchObject({ decision: 'photo', intent: null, replyMode: 'photo_only' })
+    expect(revalidatePhotoResolutionPlan(plan!, s)).toBe(true)
+  })
+})
+
+describe('semantic resolution hard forms', () => {
+  it.each([
+    ['Find Kestrel and show me her.', 'show me', 'mixed'],
+    ['Macam mana rupa Kestrel?', 'macam mana rupa', 'mixed'],
+    ['看它是什么样子', '看它是什么样子', 'mixed'],
+    ['Show me what Kestrel looks like.', 'Show me', 'mixed']
+  ])('retains facts in %s', (text, cue, mode) => {
+    const actualCue = text.includes(cue) ? cue : 'Macam mana rupa'
+    expect(
+      validatePhotoResolution(raw({ intentVerbatim: actualCue, stripRequestVerbatim: text }), scope(text))
+    ).toMatchObject({
+      decision: 'photo',
+      replyMode: mode
+    })
+  })
+  it('grounds Malay product examples and clamps a requested larger number', () => {
+    const s = scope('Tunjuk tiga contoh model kereta.')
+    expect(
+      validatePhotoResolution(
+        raw({
+          intentVerbatim: 'Tunjuk',
+          subject: { sourceId: 'current', verbatim: 'model kereta' },
+          requestedCount: 3,
+          countVerbatim: 'tiga contoh'
+        }),
+        s
+      )
+    ).toMatchObject({ decision: 'photo', requestedCount: 3 })
+    expect(
+      validatePhotoResolution(
+        raw({
+          subject: { sourceId: 'current', verbatim: 'Kestrel' },
+          requestedCount: 3,
+          countVerbatim: 'five photos'
+        }),
+        scope('Show me five photos of Kestrel.')
+      )
+    ).toMatchObject({ decision: 'photo', requestedCount: 3 })
+  })
+  it('requires a relation between subject and qualifier', () => {
+    const photo = raw({ qualifier: { sourceId: 'prior', verbatim: 'plush' } })
+    expect(validatePhotoResolution(photo, scope('Show me her.', 'Kestrel won. Sparrow has a plush.'))).toBeUndefined()
+    expect(validatePhotoResolution(photo, scope('Show me her plush.', 'Kestrel’s plush is available.'))).toMatchObject({
+      decision: 'photo'
+    })
+    expect(
+      validatePhotoResolution(
+        raw({ qualifier: { sourceId: 'current', verbatim: '毛绒玩具' }, intentVerbatim: '给我看看' }),
+        scope('给我看看她的毛绒玩具。')
+      )
+    ).toMatchObject({ decision: 'photo' })
+    expect(
+      validatePhotoResolution(
+        raw({ qualifier: { sourceId: 'current', verbatim: 'plush' } }),
+        scope('Show me her plush.')
+      )
+    ).toMatchObject({ decision: 'photo' })
+  })
+  it('accepts a bounded exact correction with live continuation but no ordinary recall', () => {
+    const text = 'The black swan, please.'
+    const s = scope(text)
+    const decision = raw({ intentVerbatim: null, subject: { sourceId: 'current', verbatim: 'The black swan' } })
+    expect(validatePhotoResolution(decision, s)).toBeUndefined()
+    expect(validatePhotoResolution(decision, s, { originMid: 'previous', kind: 'clarification' })).toMatchObject({
+      decision: 'photo',
+      replyMode: 'photo_only',
+      intent: null
+    })
+    expect(
+      validatePhotoResolution(raw({ intentVerbatim: null }), scope('Where did Kestrel finish?'), {
+        originMid: 'previous',
+        kind: 'clarification'
+      })
+    ).toBeUndefined()
+  })
+  it.each(['I am Kestrel.', 'My name is Kestrel.', 'You are Kestrel.', 'My friend Kestrel won.'])(
+    'rejects wrong-role or privately owned person evidence: %s',
+    (prior) => {
+      expect(validatePhotoResolution(raw(), scope('Show me her.', prior))).toBeUndefined()
+    }
+  )
+  it('rejects a stale persisted exact span and an unrelated count', () => {
+    const s = scope('Show me her.')
+    const plan = validatePhotoResolution(raw(), s)!
+    expect(revalidatePhotoResolutionPlan(plan, scope('Show me her.', 'Kestrel won another race.'))).toBe(false)
+    expect(
+      validatePhotoResolution(
+        raw({ requestedCount: 3, countVerbatim: 'three' }),
+        scope('Kestrel won three races. Show me her.')
+      )
+    ).toBeUndefined()
+  })
+  it('does not strip a factual statement appended to a delivery request', () => {
+    const text = 'Show me her. Kestrel finished fourth.'
+    const plan = validatePhotoResolution(raw({ stripRequestVerbatim: text }), scope(text))
+    expect(plan).toMatchObject({ decision: 'photo', replyMode: 'mixed' })
+    if (plan?.decision === 'photo') expect(photoResolutionFacts(plan, text)).toBe(text)
+  })
+})
+
+it.each([
+  ['给我看看风雀毛绒玩具。', '给我看看', '风雀', '毛绒玩具', '风雀毛绒玩具'],
+  ['Tunjuk Kestrel model kereta.', 'Tunjuk', 'Kestrel', 'model kereta', 'Kestrel model kereta']
+])('composes contiguous bilingual product spans in %s', (text, cue, primary, qualifier, subject) => {
+  const plan = validatePhotoResolution(
+    raw({
+      intentVerbatim: cue,
+      subject: { sourceId: 'current', verbatim: primary },
+      qualifier: { sourceId: 'current', verbatim: qualifier }
+    }),
+    scope(text)
+  )
+  expect(plan?.decision).toBe('photo')
+  if (plan?.decision === 'photo') expect(photoResolutionSubject(plan)).toBe(subject)
+})
+
+it('does not infer image counts from unrelated quantity within a subject', () => {
+  expect(
+    validatePhotoResolution(
+      raw({ requestedCount: 3, countVerbatim: 'three' }),
+      scope('Show me the winner of three races.')
+    )
+  ).toBeUndefined()
+})
+
+it('keeps a comma-separated factual assertion', () => {
+  const text = 'Show me her, she finished fourth.'
+  expect(validatePhotoResolution(raw({ stripRequestVerbatim: text }), scope(text))).toMatchObject({
+    decision: 'photo',
+    replyMode: 'mixed'
+  })
+})
+
+describe('current binding and requested presentation', () => {
+  it.each([
+    ['Show me Sparrow.', 'Show me'],
+    ['Show me a photo of Sparrow.', 'Show me'],
+    ['Who is Sparrow? Show me her.', 'Show me'],
+    ['Kestrel won. Show me Sparrow.', 'Show me'],
+    ['Macam mana rupa Sparrow?', 'Macam mana rupa'],
+    ['给我看看风雀。', '给我看看'],
+    ['Some examples of Sparrow figurines, please.', 'Some examples']
+  ])('does not substitute a prior Kestrel for %s', (text, cue) => {
+    expect(validatePhotoResolution(raw({ intentVerbatim: cue }), scope(text))).toBeUndefined()
+  })
+  it('anchors the explicit current target even when other prior names exist', () => {
+    const s = scope('Show me Sparrow.', 'Kestrel and Falcon were mentioned.')
+    expect(validatePhotoResolution(raw({ subject: { sourceId: 'current', verbatim: 'Sparrow' } }), s)).toMatchObject({
+      decision: 'photo',
+      primary: { verbatim: 'Sparrow', kind: 'current' }
+    })
+  })
+  it('rejects competing unqualified prior referents and an explicit mismatch of role', () => {
+    expect(validatePhotoResolution(raw(), scope('Show me her.', 'Kestrel and Sparrow are drivers.'))).toBeUndefined()
+    expect(validatePhotoResolution(raw(), scope('Show me her.', 'Kestrel is a toy car.'))).toBeUndefined()
+    expect(
+      validatePhotoResolution(raw({ intentVerbatim: 'Show me' }), scope('Show me it.', 'Kestrel is a driver.'))
+    ).toBeUndefined()
+  })
+  it.each(['aerial', 'full-body'])('rejects unrequested %s depiction', (depiction) => {
+    expect(validatePhotoResolution(raw({ depiction }), scope('Show me her.'))).toBeUndefined()
+  })
+  it('rejects lower-case alternatives under an unresolved prior reference', () => {
+    const s = scope('Show me it please.', 'I would like a picture of a puffin or a pelican.')
+    for (const verbatim of ['a puffin or a pelican', 'puffin', 'pelican'])
+      expect(validatePhotoResolution(raw({ subject: { sourceId: 'prior', verbatim } }), s)).toBeUndefined()
+  })
+  it('accepts a partial exact visual cue inside the complete authenticated request clause', () => {
+    const s = scope('Can I see Mount Fuji from above?')
+    expect(
+      validatePhotoResolution(
+        raw({
+          intentVerbatim: 'see Mount Fuji from above',
+          subject: { sourceId: 'current', verbatim: 'Mount Fuji' },
+          depiction: 'aerial'
+        }),
+        s
+      )
+    ).toMatchObject({ decision: 'photo', depiction: 'aerial' })
+  })
+  it('normalizes a suggested portrait to the actual generic photo request', () => {
+    expect(validatePhotoResolution(raw({ depiction: 'portrait' }), scope('Show me her.'))).toMatchObject({
+      decision: 'photo',
+      depiction: 'photo'
+    })
+  })
+  it.each(['Actually, I am busy instead.', 'I meant after lunch.', 'The schedule, please.'])(
+    'does not authorize nonvisual correction %s',
+    (text) => {
+      const s = scope(text)
+      const continuation = { originMid: 'previous', kind: 'clarification' } as const
+      expect(resolveExactPhotoCorrection(s, continuation)).toBeUndefined()
+      const value = text.includes('busy') ? 'I am busy' : text.includes('lunch') ? 'after lunch' : 'The schedule'
+      expect(
+        validatePhotoResolution(
+          raw({ intentVerbatim: null, subject: { sourceId: 'current', verbatim: value } }),
+          s,
+          continuation
+        )
+      ).toBeUndefined()
+    }
+  )
+  it('replays the frozen aerial and compositional subject only with exact retained spans', () => {
+    const continuation = { originMid: 'previous', kind: 'unavailable' } as const
+    const original = scope("Show me three examples of Kestrel's plush.")
+    const origin = validatePhotoResolution(
+      raw({
+        subject: { sourceId: 'current', verbatim: 'Kestrel' },
+        qualifier: { sourceId: 'current', verbatim: 'plush' },
+        requestedCount: 3,
+        countVerbatim: 'three examples'
+      }),
+      original
+    )
+    expect(origin?.decision).toBe('photo')
+    if (origin?.decision !== 'photo') throw new Error('expected photo')
+    const newest = { ...original.passages[1]!, sourceId: 'retry', position: 3, text: 'Try again.' }
+    const retry = {
+      ...original,
+      fence: { ...original.fence, cutoff: 3 },
+      passages: [...original.passages.map((p) => ({ ...p, kind: 'prior' as const })), newest]
+    }
+    expect(
+      resolveFrozenPhotoRetry(retry, continuation, {
+        position: 2,
+        subject: 'Kestrel plush',
+        depiction: 'photo',
+        plan: origin
+      })
+    ).toMatchObject({ decision: 'photo', qualifier: { verbatim: 'plush' }, requestedCount: 1 })
+    const aerial = {
+      ...retry,
+      passages: [
+        { ...original.passages[1]!, kind: 'prior' as const, text: 'Send me a photo of Mount Fuji from above.' },
+        newest
+      ]
+    }
+    expect(
+      resolveFrozenPhotoRetry(aerial, continuation, { position: 2, subject: 'Mount Fuji', depiction: 'aerial' })
+    ).toMatchObject({ decision: 'photo', depiction: 'aerial', primary: { verbatim: 'Mount Fuji' } })
+    expect(
+      resolveFrozenPhotoRetry({ ...retry, passages: [newest] }, continuation, {
+        position: 2,
+        subject: 'Kestrel plush',
+        depiction: 'photo',
+        plan: origin
+      })
+    ).toBeUndefined()
+  })
+  it('keeps contiguous Han composition and the frozen repeated-subject range on retry', () => {
+    const continuation = { originMid: 'old', kind: 'unavailable' } as const
+    const original = scope('给我看看风雀毛绒玩具。')
+    const origin = validatePhotoResolution(
+      raw({
+        intentVerbatim: '给我看看',
+        subject: { sourceId: 'current', verbatim: '风雀' },
+        qualifier: { sourceId: 'current', verbatim: '毛绒玩具' }
+      }),
+      original
+    )
+    if (origin?.decision !== 'photo') throw new Error('expected photo')
+    const newest = { ...original.passages[1]!, sourceId: 'retry', position: 3, text: 'Try again.' }
+    const retry = {
+      ...original,
+      fence: { ...original.fence, cutoff: 3 },
+      passages: [...original.passages.map((p) => ({ ...p, kind: 'prior' as const })), newest]
+    }
+    const composed = resolveFrozenPhotoRetry(retry, continuation, {
+      position: 2,
+      subject: '风雀毛绒玩具',
+      depiction: 'photo',
+      plan: origin
+    })
+    if (!composed) throw new Error('expected retry')
+    expect(photoResolutionSubject(composed)).toBe('风雀毛绒玩具')
+    const repeated = 'Where is Mount Fuji? Send me a photo of Mount Fuji.'
+    const start = [...repeated.slice(0, repeated.lastIndexOf('Mount Fuji'))].length
+    const duplicate = {
+      ...retry,
+      passages: [{ ...original.passages[1]!, kind: 'prior' as const, text: repeated }, newest]
+    }
+    expect(
+      resolveFrozenPhotoRetry(duplicate, continuation, {
+        position: 2,
+        subject: 'Mount Fuji',
+        depiction: 'photo',
+        range: { start, end: start + 10 }
+      })
+    ).toMatchObject({ primary: { range: { start, end: start + 10 } } })
+  })
+  it('resolves an exact current correction without asking the model to choose from history', () => {
+    const continuation = { originMid: 'prior', kind: 'clarification' } as const
+    expect(resolveExactPhotoCorrection(scope('The black swan, please.', 'Kestrel won.'), continuation)).toMatchObject({
+      decision: 'photo',
+      primary: { verbatim: 'black swan', kind: 'current' },
+      intent: null,
+      continuation
+    })
+    expect(resolveExactPhotoCorrection(scope('No, a horned puffin specifically.'), continuation)).toMatchObject({
+      primary: { verbatim: 'horned puffin' }
+    })
+    expect(resolveExactPhotoCorrection(scope('Actually, tell me about racing.'), continuation)).toBeUndefined()
+    expect(resolveExactPhotoCorrection(scope('I meant her.'), continuation)).toBeUndefined()
+  })
+  it.each([
+    ['Show me Sparrow from above.', 'Show me', 'aerial'],
+    ['Show me a portrait of Sparrow.', 'Show me', 'portrait'],
+    ['Show me a full-body photo of Sparrow.', 'Show me', 'full-body'],
+    ['从空中看风雀是什么样子？', '从空中看风雀是什么样子', 'aerial']
+  ])('binds requested view in %s', (text, cue, depiction) => {
+    const name = text.includes('Sparrow') ? 'Sparrow' : '风雀'
+    const overrides = { intentVerbatim: cue, subject: { sourceId: 'current', verbatim: name }, depiction }
+    expect(validatePhotoResolution(raw(overrides), scope(text))).toMatchObject({ decision: 'photo', depiction })
+    expect(validatePhotoResolution(raw({ ...overrides, depiction: 'photo' }), scope(text))).toBeUndefined()
+  })
+  it('does not take a viewpoint from a separate factual clause', () => {
+    expect(
+      validatePhotoResolution(raw({ depiction: 'aerial' }), scope('I saw an aerial photo. Show me her.'))
+    ).toBeUndefined()
+  })
+  it('admits physical product examples without a show verb', () => {
+    const text = 'Some examples of Kestrel figurines, please.'
+    const decision = raw({
+      intentVerbatim: 'Some examples',
+      subject: { sourceId: 'current', verbatim: 'Kestrel' },
+      qualifier: { sourceId: 'current', verbatim: 'figurines' },
+      requestedCount: 3,
+      countVerbatim: 'Some examples'
+    })
+    expect(validatePhotoResolution(decision, scope(text))).toMatchObject({ decision: 'photo', requestedCount: 3 })
+    expect(
+      validatePhotoResolution(
+        raw({ intentVerbatim: 'Some examples' }),
+        scope('Some examples of how to calculate scores, please.')
+      )
+    ).toBeUndefined()
+  })
+  it.each([
+    ['Show me two photos of Kestrel.', 'two photos', 2],
+    ['Show me 2 pictures of Kestrel.', '2 pictures', 2],
+    ['Show me five photos of Kestrel.', 'five photos', 3],
+    ['Show me some photos of Kestrel.', 'some photos', 3],
+    ['Show me pictures of Kestrel.', 'pictures', 3]
+  ])('requires the authored count in %s', (text, countVerbatim, count) => {
+    const overrides = { subject: { sourceId: 'current', verbatim: 'Kestrel' }, countVerbatim }
+    expect(validatePhotoResolution(raw({ ...overrides, requestedCount: count }), scope(text))).toMatchObject({
+      decision: 'photo',
+      requestedCount: count
+    })
+    for (const wrong of [1, 2, 3].filter((n) => n !== count))
+      expect(validatePhotoResolution(raw({ ...overrides, requestedCount: wrong }), scope(text))).toBeUndefined()
+  })
+  it('does not allow an omitted explicit count or an arbitrary count on replay', () => {
+    const s = scope('Show me two photos of Kestrel.')
+    const overrides = { subject: { sourceId: 'current', verbatim: 'Kestrel' } }
+    expect(validatePhotoResolution(raw(overrides), s)).toBeUndefined()
+    const plan = validatePhotoResolution(raw({ ...overrides, requestedCount: 2, countVerbatim: 'two photos' }), s)
+    expect(plan?.decision).toBe('photo')
+    if (plan?.decision === 'photo') expect(revalidatePhotoResolutionPlan({ ...plan, requestedCount: 1 }, s)).toBe(false)
+  })
+})
+
+describe('configured holdout regressions', () => {
+  it('grounds a named model plus toy cars and three requested examples', () => {
+    const text = 'Show me three examples of Volkswagen Beetle toy cars.'
+    const decision = raw({
+      subject: { sourceId: 'current', verbatim: 'Volkswagen Beetle' },
+      qualifier: { sourceId: 'current', verbatim: 'toy cars' },
+      requestedCount: 3,
+      countVerbatim: 'three examples'
+    })
+    const plan = validatePhotoResolution(decision, scope(text))
+    expect(plan).toMatchObject({ decision: 'photo', requestedCount: 3, qualifier: { verbatim: 'toy cars' } })
+    if (plan?.decision === 'photo') expect(photoResolutionSubject(plan)).toBe('Volkswagen Beetle toy cars')
+  })
+  it.each(['No, a horned puffin specifically.', 'The black swan, please.'])(
+    'canonicalizes an exact correction copied into intent only with a supplied continuation: %s',
+    (text) => {
+      const subject = text.includes('puffin') ? 'horned puffin' : 'black swan'
+      const decision = raw({
+        intentVerbatim: text,
+        subject: { sourceId: 'current', verbatim: subject },
+        replyMode: 'mixed'
+      })
+      expect(validatePhotoResolution(decision, scope(text))).toBeUndefined()
+      expect(validatePhotoResolution(decision, scope(text), { originMid: 'old', kind: 'unavailable' })).toMatchObject({
+        decision: 'photo',
+        intent: null,
+        replyMode: 'photo_only'
+      })
+      expect(
+        validatePhotoResolution(raw({ intentVerbatim: text }), scope(text), { originMid: 'old', kind: 'unavailable' })
+      ).toBeUndefined()
+    }
+  )
+  it('uses pure directive mode despite a mixed model nomination', () => {
+    const text = 'Show me that bird.'
+    expect(validatePhotoResolution(raw({ replyMode: 'mixed' }), scope(text, 'Kestrel is a bird.'))).toMatchObject({
+      decision: 'photo',
+      replyMode: 'photo_only'
+    })
+    expect(
+      validatePhotoResolution(raw({ replyMode: 'mixed' }), scope('Where did Kestrel finish? Show me her.'))
+    ).toMatchObject({ decision: 'photo', replyMode: 'mixed' })
+  })
+  it('keeps the Malay name with its physical noun', () => {
+    const text = 'Macam mana rupa bunga Rafflesia?'
+    expect(
+      validatePhotoResolution(
+        raw({
+          intentVerbatim: 'Macam mana rupa',
+          subject: { sourceId: 'current', verbatim: 'bunga Rafflesia' },
+          replyMode: 'mixed'
+        }),
+        scope(text)
+      )
+    ).toMatchObject({ decision: 'photo', replyMode: 'mixed' })
+  })
+})
+
+it('does not treat a role title with a name as an open reference', () => {
+  expect(validatePhotoResolution(raw(), scope('Show me Driver Sparrow.'))).toBeUndefined()
+  expect(
+    validatePhotoResolution(
+      raw({ subject: { sourceId: 'current', verbatim: 'Driver Sparrow' } }),
+      scope('Show me Driver Sparrow.')
+    )
+  ).toMatchObject({ decision: 'photo' })
+})
+
+it('does not use an older referent when a clear current antecedent is named', () => {
+  expect(validatePhotoResolution(raw(), scope('Sparrow won the race. Show me her.'))).toBeUndefined()
+  expect(
+    validatePhotoResolution(
+      raw({ subject: { sourceId: 'current', verbatim: 'Sparrow' } }),
+      scope('Sparrow won the race. Show me her.')
+    )
+  ).toMatchObject({ decision: 'photo' })
+})
+
+it('rejects separate competing prior people and a prior race in place of a person', () => {
+  expect(
+    validatePhotoResolution(raw(), scope('Show me her.', 'Kestrel won the race. Sparrow was second.'))
+  ).toBeUndefined()
+  expect(
+    validatePhotoResolution(
+      raw({ subject: { sourceId: 'prior', verbatim: 'Falcon Grand Prix' } }),
+      scope('Show me her.', 'Kestrel won the Falcon Grand Prix.')
+    )
+  ).toBeUndefined()
+})
+
+it('prefers the exact current coordinate when the model selected an identical prior name', () => {
+  expect(validatePhotoResolution(raw(), scope('Show me Kestrel.'))).toMatchObject({
+    decision: 'photo',
+    primary: { kind: 'current', verbatim: 'Kestrel' }
+  })
+})
+
+describe('current physical qualifier relevance', () => {
+  it.each(['Show me her plush.', 'Show me her little plush.', 'Who is Kestrel? Show me her plush.'])(
+    'requires the requested product in %s',
+    (text) => {
+      expect(validatePhotoResolution(raw(), scope(text))).toBeUndefined()
+      const decision = raw({ qualifier: { sourceId: 'current', verbatim: 'plush' } })
+      expect(validatePhotoResolution(decision, scope(text))).toMatchObject({
+        decision: 'photo',
+        qualifier: { verbatim: 'plush' }
+      })
+    }
+  )
+  it('only admits a historically grounded qualifier if it matches the current requested item', () => {
+    const decision = raw({ qualifier: { sourceId: 'prior', verbatim: 'plush' } })
+    expect(validatePhotoResolution(decision, scope('Show me her.', 'Kestrel’s plush is available.'))).toBeUndefined()
+    expect(
+      validatePhotoResolution(decision, scope('Show me her figurine.', 'Kestrel’s plush is available.'))
+    ).toBeUndefined()
+    const s = scope('Show me her plush.', 'Kestrel’s plush is available.')
+    const plan = validatePhotoResolution(decision, s)
+    expect(plan).toMatchObject({ decision: 'photo', qualifier: { kind: 'prior', verbatim: 'plush' } })
+    if (plan?.decision === 'photo') {
+      const { qualifier: _qualifier, ...incomplete } = plan
+      expect(revalidatePhotoResolutionPlan(incomplete, s)).toBe(false)
+    }
+  })
+  it('preserves a standalone explicit product as one exact subject', () => {
+    const s = scope('Show me a red panda plush toy.')
+    const plan = validatePhotoResolution(raw({ subject: { sourceId: 'current', verbatim: 'red panda plush toy' } }), s)
+    expect(plan).toMatchObject({ decision: 'photo', primary: { verbatim: 'red panda plush toy' } })
+    if (plan?.decision === 'photo') {
+      expect(plan.qualifier).toBeUndefined()
+      expect(photoResolutionSubject(plan)).toBe('red panda plush toy')
+    }
+  })
+  it('does not smuggle a historical product into an ordinary person request as a single subject', () => {
+    expect(
+      validatePhotoResolution(
+        raw({ subject: { sourceId: 'prior', verbatim: 'Kestrel’s plush' } }),
+        scope('Show me her.', 'Kestrel’s plush is available.')
+      )
+    ).toBeUndefined()
+  })
+})
+
+describe('exact correction policy classification', () => {
+  const continuation = { originMid: 'old', kind: 'unavailable' } as const
+  it('recognizes a revalidated current correction including the deterministic policy helper', () => {
+    const s = scope('No, a horned puffin specifically.')
+    const plan = resolveExactPhotoCorrection(s, continuation)
+    expect(plan).toBeDefined()
+    expect(photoContinuationIsCorrection(plan!, s)).toBe(true)
+    expect(photoContinuationIsCorrection(plan!, scope('No, a black swan specifically.'))).toBe(false)
+  })
+  it('does not label a continuation retry or a fresh visual request as a correction', () => {
+    const s = scope('Yes.')
+    const plan = validatePhotoResolution(raw({ intentVerbatim: null }), s, continuation)
+    expect(plan).toBeDefined()
+    expect(photoContinuationIsCorrection(plan!, s)).toBe(false)
+    const fresh = scope('Show me her.')
+    expect(photoContinuationIsCorrection(validatePhotoResolution(raw(), fresh)!, fresh)).toBe(false)
+  })
+})
+
+describe('non-subject continuations', () => {
+  const continuation = { originMid: 'old', kind: 'clarification' } as const
+  it.each([
+    ['Later, please.', 'Later'],
+    ['I meant tomorrow.', 'tomorrow'],
+    ['The first one, please.', 'first one'],
+    ['No, next week specifically.', 'next week'],
+    ['That bird, please.', 'That bird']
+  ])('rejects a non-subject correction in both policy and semantic resolver: %s', (text, subject) => {
+    const s = scope(text)
+    expect(resolveExactPhotoCorrection(s, continuation)).toBeUndefined()
+    expect(
+      validatePhotoResolution(
+        raw({ intentVerbatim: null, subject: { sourceId: 'current', verbatim: subject } }),
+        s,
+        continuation
+      )
+    ).toBeUndefined()
+  })
+  it.each(['First one.', 'The second one, please.', '3.'])(
+    'does not guess an ordinal from prior dialogue: %s',
+    (text) => {
+      const s = scope(text)
+      expect(validatePhotoResolution(raw({ intentVerbatim: null }), s, continuation)).toBeUndefined()
+    }
+  )
+})
+
+it('provides the failed retry subject as data only without the origin MID', () => {
+  const continuation = { originMid: 'origin-token', kind: 'unavailable' } as const
+  const retrySubject = { subject: 'Kestrel', depiction: 'photo' } as const
+  const prompt = photoResolutionPrompt(scope('Yes.'), continuation, retrySubject)
+  expect(JSON.parse(prompt.messages[0]!.content)).toMatchObject({ continuation: { kind: 'unavailable', retrySubject } })
+  expect(JSON.stringify(prompt)).not.toContain('origin-token')
+  expect(prompt.system[0]!.text).toContain('exact failed subject')
+})
+
+it('does not guess the first one from a fresh visual request', () => {
+  expect(validatePhotoResolution(raw(), scope('Show me the first one.'))).toBeUndefined()
+})
+it('accepts an affirmative retry without interpreting Yes as a named correction', () => {
+  const s = scope('Yes, please.')
+  const continuation = { originMid: 'old', kind: 'unavailable' } as const
+  expect(resolveExactPhotoCorrection(s, continuation)).toBeUndefined()
+  const retry = validatePhotoResolution(raw({ intentVerbatim: null }), s, continuation)
+  expect(retry).toBeDefined()
+  expect(photoContinuationIsCorrection(retry!, s)).toBe(false)
+})
+it('validates a Malay recipient with explicit public subject', () => {
+  const s = scope('Boleh tunjuk saya gambar Gunung Fuji?')
+  expect(
+    validatePhotoResolution(
+      raw({ intentVerbatim: 'Boleh tunjuk saya gambar', subject: { sourceId: 'current', verbatim: 'Gunung Fuji' } }),
+      s
+    )
+  ).toMatchObject({ decision: 'photo', primary: { verbatim: 'Gunung Fuji' } })
+})

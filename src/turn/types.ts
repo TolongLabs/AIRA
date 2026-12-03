@@ -157,25 +157,30 @@ export interface ReplyTarget {
   model: string
 }
 
-export type PhotoRunPhase = 'photo-prepare' | 'photo-facts'
+export type PhotoRunPhase = 'photo-resolve' | 'photo-prepare' | 'photo-facts'
 
-/** Turn-owned accounting, shared by the two photo runs. Only runners mutate it. */
+/** Turn-owned accounting, shared by the photo phases. Only runners mutate it. */
 export interface TurnToolBudget {
   toolCalls: number
   toolMs: number
+  preparationToolMs: number
+  factualToolMs: number
   modelAttempts: number
+  resolverAttempts: number
   maxModelAttempts?: number
   factualModelReserve?: number
   receipts: string[]
   chainLimit?: 'calls' | 'time'
   maxToolCalls?: number
   timeBudgetMs?: number
+  /** Independent preparation tool allowance; defaults to the runner tool time limit. */
+  preparationTimeBudgetMs?: number
   /** Outstanding obligations, initialized from the full list before preparation. */
   firstTools?: string[]
   /** The registry's model-facing outcome of the one attempted photo call, if any. */
   preparation?: { callId: string; ok: boolean; content: string; receiptId?: string }
-  /** A factual handoff is safe only after closed, or when preparation was skipped. */
-  photoPhase: 'pending' | 'preparing' | 'closed' | 'unconfirmed' | 'skipped'
+  /** A factual handoff requires no active or unconfirmed photo session. */
+  photoPhase: 'pending' | 'resolving' | 'resolved' | 'preparing' | 'closed' | 'unconfirmed' | 'skipped'
   running: boolean
 }
 
@@ -196,11 +201,13 @@ export interface TurnRunner {
     firstTools?: string[]
     /** Maximum tool calls this turn may make (never above the deployment ceiling in the runner). */
     maxToolCalls?: number
-    /** Regeneration or factual handoff: the prior run's route. The runner answers on it, or throws. */
+    /** Regeneration: the prior reply route. Factual phases route independently. */
     replyTarget?: ReplyTarget
-    /** Shared by preparation and facts; model usage and calls remain per run. */
+    /** Shared by resolution, preparation and facts; model usage and calls remain per run. */
     sharedBudget?: TurnToolBudget
     phase?: PhotoRunPhase
+    /** Pure schema check of the actual resolver response (never a grounding check). */
+    validateResolutionText?: (text: string) => boolean
   }): Promise<RunResult>
 }
 
