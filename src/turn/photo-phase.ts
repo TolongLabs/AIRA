@@ -140,6 +140,10 @@ export function readBoundPhoto(db: Db, attempt: PhotoAttempt): BoundPhoto | null
 export interface PhotoPreparationArgs {
   query: string
   subject: string
+  /** Exact grounded components for merchandise discovery; subject remains the composed query label. */
+  primarySubject?: string
+  qualifier?: string
+  product?: boolean
   depiction: PhotoDepiction
   reuse?: BoundPhoto
 }
