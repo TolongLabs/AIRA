@@ -6,8 +6,8 @@ import { createLogger, type Logger } from '../records/logger.js'
 import { outcomePayload } from '../tools/outcomes.js'
 import type { ModelCallRecord, OfferedTool, PhotoRunPhase, ReplyTarget, RunResult, TurnRunner } from '../turn/types.js'
 import { retryDelayMs } from './retry-delay.js'
-import type { ReplyRoute } from './routed-client.js'
-import { reserveModelAttempt, ToolRunBudget } from './tool-server.js'
+import { type ReplyRoute, type RoutedModelClient, validResolutionText } from './routed-client.js'
+import { reserveModelAttempt, ToolRunBudget, waitForPreparation } from './tool-server.js'
 import {
   type ModelClient,
   ModelError,
@@ -32,8 +32,10 @@ export interface ApiRunnerOptions {
     /** A regeneration's route, the model that gave the first reply. Absent: the normal routing. */
     route: ReplyRoute | undefined,
     deadline: number,
-    beforeRetry?: () => void
-  ) => ModelClient
+    beforeRetry?: () => void,
+    phase?: PhotoRunPhase,
+    validateResolutionText?: (text: string) => boolean
+  ) => RoutedModelClient
   /** The model id asked of the client. A routed client replaces it per role. */
   model: string
   limits: { maxCallsPerTurn: number; timeBudgetMs: number }
@@ -54,6 +56,7 @@ interface LoopState {
   turnId: string
   budget: ToolRunBudget
   phase?: PhotoRunPhase
+  validateResolutionText?: (text: string) => boolean
   reserveModelAttempt?: () => void
   sharedIds: boolean
   /** Only calls in the current provider batch may be dispatched. */
@@ -150,13 +153,14 @@ class SeamLlm extends BaseLlm {
 
   private request(steps: ModelMessage[] = []): ModelRequest {
     const { state } = this
+    const params = state.phase === 'photo-resolve' ? { max_tokens: 300 } : (this.options.params ?? {})
     return {
       role: 'main',
       model: this.options.model,
       system: state.system,
       messages: [...state.messages, ...steps],
       tools: state.tools.filter((tool) => state.budget.allows(tool)).map((tool) => tool.schema),
-      params: this.options.params ?? {}
+      params
     }
   }
 
@@ -167,6 +171,13 @@ class SeamLlm extends BaseLlm {
     const tool = this.state.tools.find((tool) => tool.schema.name === call?.name)
     if (call && tool) await executeTool(tool, call.args, call.id, this.state, this.options)
     this.state.text = ''
+  }
+
+  async resolve(): Promise<void> {
+    const response = await this.generateStep(this.request())
+    if (response.toolCalls.length || !validResolutionText(response.text, this.state.validateResolutionText))
+      throw new ModelError('malformed', 'invalid photo resolution')
+    this.state.text = response.text
   }
 
   private async generateStep(request: ModelRequest) {
@@ -184,6 +195,7 @@ class SeamLlm extends BaseLlm {
         state.usage.cachedTokens += response.usage.cachedTokens
         state.costUsd += response.costUsd
         state.model = response.model
+        if (state.phase === 'photo-resolve') return response
         const toolCalls = response.toolCalls.filter((call) => next.tools.some((tool) => tool.name === call.name))
         if (state.phase === 'photo-prepare' || response.text.trim() || toolCalls.length)
           return { ...response, toolCalls }
@@ -191,6 +203,7 @@ class SeamLlm extends BaseLlm {
       } catch (error) {
         if (
           state.phase === 'photo-prepare' ||
+          state.phase === 'photo-resolve' ||
           !(error instanceof ModelError) ||
           error.kind !== 'malformed' ||
           signal.aborted ||
@@ -282,21 +295,24 @@ async function executeTool(
     }
   }
   const callId = `${state.turnId}:${state.sharedIds ? reservation.number : (id ?? reservation.number)}`
-  try {
-    const result = await tool.call(args, callId, state.signal)
-    state.budget.recordResult(callId, result)
-    return { content: result.content }
-  } catch (error) {
-    const log =
-      options.logger ??
-      createLogger({ level: 'warn', module: 'api_runner', ...(options.now ? { now: options.now } : {}) })
-    log.warn('api_tool_failed', { turnId: state.turnId, tool: tool.schema.name, error })
-    const content = outcomePayload({ kind: 'error', reason: 'tool threw' })
-    state.budget.recordResult(callId, { ok: false, content })
-    return { content }
-  } finally {
-    reservation.finish()
-  }
+  const work = (async () => {
+    try {
+      const result = await tool.call(args, callId, reservation.signal)
+      state.budget.recordResult(callId, result)
+      return { content: result.content }
+    } catch (error) {
+      const log =
+        options.logger ??
+        createLogger({ level: 'warn', module: 'api_runner', ...(options.now ? { now: options.now } : {}) })
+      log.warn('api_tool_failed', { turnId: state.turnId, tool: tool.schema.name, error })
+      const content = outcomePayload({ kind: 'error', reason: 'tool threw' })
+      state.budget.recordResult(callId, { ok: false, content })
+      return { content }
+    } finally {
+      reservation.finish()
+    }
+  })()
+  return state.phase === 'photo-prepare' ? waitForPreparation(work, reservation.signal) : work
 }
 
 /** The route a regeneration stays on: the configured role and model, as the routed client names them. */
@@ -322,8 +338,10 @@ export function createApiRunner(options: ApiRunnerOptions): TurnRunner {
       onSpendError,
       replyTarget,
       sharedBudget,
-      phase
+      phase,
+      validateResolutionText
     }): Promise<RunResult> {
+      if (phase === 'photo-resolve') replyTarget = undefined
       if (phase && replyTarget && replyTarget.transport !== 'api')
         throw new ModelError('transient', 'the reply route is not configured')
       const calls: ModelCallRecord[] = []
@@ -340,10 +358,12 @@ export function createApiRunner(options: ApiRunnerOptions): TurnRunner {
           onCall?.(record)
         },
         onSpendError,
-        Boolean(context.think),
+        phase !== 'photo-resolve' && Boolean(context.think),
         routeOf(replyTarget),
         context.deadline,
-        sharedBudget && phase ? () => reserveModelAttempt(sharedBudget, phase) : undefined
+        sharedBudget && phase ? () => reserveModelAttempt(sharedBudget, phase) : undefined,
+        phase,
+        phase === 'photo-resolve' ? validateResolutionText : undefined
       )
       const budget = new ToolRunBudget(
         { tools, firstTools, maxToolCalls, sharedBudget, phase, signal, deadline: context.deadline },
@@ -360,7 +380,11 @@ export function createApiRunner(options: ApiRunnerOptions): TurnRunner {
         turnId: context.turnId,
         budget,
         phase,
-        reserveModelAttempt: sharedBudget && phase ? () => reserveModelAttempt(sharedBudget, phase) : undefined,
+        validateResolutionText,
+        reserveModelAttempt:
+          sharedBudget && phase && !(phase === 'photo-resolve' && client.accountsResolverAttempts)
+            ? () => reserveModelAttempt(sharedBudget, phase)
+            : undefined,
         sharedIds: sharedBudget !== undefined,
         batch: new Map(),
         replays: new Map(),
@@ -370,7 +394,8 @@ export function createApiRunner(options: ApiRunnerOptions): TurnRunner {
       }
       try {
         const llm = new SeamLlm(state, options)
-        if (phase === 'photo-prepare') await llm.prepare()
+        if (phase === 'photo-resolve') await llm.resolve()
+        else if (phase === 'photo-prepare') await llm.prepare()
         else {
           const agent = new LlmAgent({
             name: 'turn',
@@ -398,12 +423,24 @@ export function createApiRunner(options: ApiRunnerOptions): TurnRunner {
           !signal.aborted
         await budget.close(true, retryable)
       }
+      if (budget.state.photoPhase === 'unconfirmed') throw new ModelError('transient', 'tool close not confirmed')
       if (state.error !== undefined) {
         if (state.error instanceof ModelError) throw state.error
         throw new ModelError('transient', 'the agent loop failed', { cause: state.error })
       }
       if (signal.aborted || (phase && now().getTime() >= context.deadline)) throw new ModelError('transient', 'aborted')
       if (state.text === undefined) throw new ModelError('malformed', 'the loop ended with no reply')
+      if (phase === 'photo-resolve' && calls.some((call) => call.usage)) {
+        state.usage = calls.reduce(
+          (usage, call) => ({
+            inputTokens: usage.inputTokens + (call.usage?.inputTokens ?? 0),
+            outputTokens: usage.outputTokens + (call.usage?.outputTokens ?? 0),
+            cachedTokens: usage.cachedTokens + (call.usage?.cachedTokens ?? 0)
+          }),
+          { inputTokens: 0, outputTokens: 0, cachedTokens: 0 }
+        )
+        state.costUsd = calls.reduce((total, call) => total + (call.costUsd ?? 0), 0)
+      }
       const last = calls[calls.length - 1]
       return {
         text: state.text,

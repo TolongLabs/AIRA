@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { classifyPhotoIntent, type PhotoIntentInput, photoFactualQuestion } from '../../src/turn/photo-intent.js'
+import {
+  classifyPhotoIntent,
+  hasPhotoIntentCue,
+  type PhotoIntentInput,
+  photoFactualQuestion
+} from '../../src/turn/photo-intent.js'
 
 function classify(text: string, overrides: Partial<PhotoIntentInput> = {}) {
   return classifyPhotoIntent({ text, admitted: true, provenance: 'authored', commands: [], ...overrides })
@@ -258,3 +263,87 @@ it.each([
 ])('does not infer public image consent for a private, existing-image or figurative appearance question: %s', (text) =>
   expect(classify(text).kind).toBe('facts-only')
 )
+
+describe('semantic candidate gate', () => {
+  it.each([
+    'Show me her.',
+    'Show me Kestrel.',
+    'Can you show me some examples?',
+    'Find Kestrel and show me.',
+    'Show me the variants.',
+    'Tunjukkan contoh plush.',
+    '给我看看风雀。',
+    'Show me the results.'
+  ])('admits a provisional candidate: %s', (text) => {
+    expect(classify(text).kind).toBe('ambiguous')
+  })
+  it.each([
+    'Show me what my dog looks like.',
+    'Show me how the weather looks.',
+    'How does London look compared to Paris, can you show me?'
+  ])('keeps private or figurative appearances factual: %s', (text) => {
+    expect(classify(text).kind).toBe('facts-only')
+  })
+  it('allows a quoted title without allowing a quoted command', () => {
+    expect(classify('Show me a picture of "The Kestrel".').kind).not.toBe('negative')
+    expect(classify('"Show me Kestrel."').kind).toBe('negative')
+  })
+})
+
+it.each(['Macam mana rupa Kestrel?', 'Tunjuk tiga contoh model kereta.', '看它是什么样子'])(
+  'admits bilingual semantic intent: %s',
+  (text) => {
+    expect(classify(text).kind).toBe('ambiguous')
+  }
+)
+
+it.each(['Show Kestrel.', 'Can you show her?', 'Show some product variants.'])(
+  'recognizes bare show without an indirect object: %s',
+  (text) => {
+    expect(classify(text).kind).toBe('ambiguous')
+  }
+)
+
+it('does not grant a fully quoted image request', () => {
+  expect(classify('"A picture of Kestrel please."').kind).toBe('negative')
+})
+
+describe('bounded product examples and safe multilingual cues', () => {
+  it.each([
+    'Some examples of Kestrel figurines, please.',
+    'A few examples of Kestrel plushies?',
+    'Any examples of Kestrel model cars?',
+    'Beberapa contoh model kereta Kestrel, tolong.',
+    '给我几个风雀毛绒玩具的例子。'
+  ])('admits concrete visual product examples: %s', (text) => {
+    expect(classify(text).kind).toBe('ambiguous')
+  })
+  it.each([
+    'Some examples of how to calculate scores, please.',
+    'Some examples of grammar, please.',
+    'Show me how the engine works.',
+    '给我看看比分。',
+    'Tunjuk keputusan perlumbaan.',
+    'Macam mana rupa awak?',
+    '给我看看你的照片。'
+  ])('does not grant current visual consent for %s', (text) => {
+    expect(hasPhotoIntentCue(text)).toBe(false)
+  })
+})
+
+describe('Malay recipient versus private subject', () => {
+  it('accepts a recipient saya before the requested public photo', () => {
+    const text = 'Boleh tunjuk saya gambar Gunung Fuji?'
+    expect(classify(text)).toMatchObject({ kind: 'positive', targetText: 'Gunung Fuji' })
+    expect(hasPhotoIntentCue(text)).toBe(true)
+  })
+  it.each([
+    'Boleh tunjuk gambar saya?',
+    'Boleh tunjuk saya gambar anjing saya?',
+    'Macam mana rupa saya?',
+    'Boleh tunjuk saya?'
+  ])('keeps a private subject factual: %s', (text) => {
+    expect(classify(text).kind).toBe('facts-only')
+    expect(hasPhotoIntentCue(text)).toBe(false)
+  })
+})

@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   rankPhotoCandidates,
   selectPhotoCandidate,
+  selectPhotoCandidateDetailed,
   signatureMatches,
   validatePhotoImage,
   validatePhotoSignature
@@ -366,5 +367,117 @@ describe('guarded selection', () => {
     })
     expect(await selected).toBeUndefined()
     expect(attempts).toBe(1)
+  })
+})
+
+describe('compositional evidence', () => {
+  it('requires both grounded components in asset evidence and rejects misleading titles and graphics', () => {
+    const options = { primarySubject: 'red panda', qualifier: 'mug', product: true }
+    const correct = candidate('mugs-showing-red-pandas.jpg', 'Ceramic mugs with red pandas')
+    const wrong = candidate('red-panda.jpg', 'Red panda mugs')
+    const misleading = candidate('red-panda-mug.jpg', 'Red panda in the forest')
+    const graphic = candidate('red-panda-mug-poster.jpg', 'Red panda mugs')
+    expect(rankPhotoCandidates('red panda mug', [wrong, misleading, graphic, correct], options)).toEqual([correct])
+  })
+  it('compares a grounded possessive qualifier by its physical noun', () => {
+    const options = { primarySubject: 'Kestrel', qualifier: "'s plush", product: true }
+    const correct = candidate('a7f192', 'Kestrel plush toy', { relation: 'image', assetLabel: 'Kestrel plush toy' })
+    expect(rankPhotoCandidates("Kestrel's plush", [correct], options)).toEqual([correct])
+  })
+  it('matches contiguous Han product labels without accepting a poster', () => {
+    const options = { primarySubject: '风雀', qualifier: '毛绒玩具', product: true }
+    const correct = candidate('a7f192', '风雀毛绒玩具实拍', { relation: 'image', assetLabel: '风雀毛绒玩具' })
+    const poster = candidate('b7f193', '风雀毛绒玩具海报', { relation: 'image', assetLabel: '风雀毛绒玩具海报' })
+    expect(rankPhotoCandidates('风雀毛绒玩具', [poster, correct], options)).toEqual([correct])
+  })
+  it('reports expired budget before attempting a download', async () => {
+    const result = await selectPhotoCandidateDetailed({
+      subject,
+      depiction: 'portrait',
+      candidates: [candidate('a1', subject)],
+      page: {
+        async download() {
+          throw new Error('must not download')
+        }
+      },
+      allowedMimes: portable,
+      signal: signal(),
+      deadline: Date.now() - 1
+    })
+    expect(result).toEqual({ reason: 'budget_exhausted' })
+  })
+  it('distinguishes download failure from invalid downloaded bytes', async () => {
+    const input = {
+      subject,
+      depiction: 'portrait' as const,
+      candidates: [candidate('a1', subject)],
+      allowedMimes: portable,
+      signal: signal(),
+      deadline: Date.now() + 5000
+    }
+    expect(
+      await selectPhotoCandidateDetailed({
+        ...input,
+        page: {
+          async download() {
+            throw new Error('fixture failure')
+          }
+        }
+      })
+    ).toEqual({ reason: 'all_downloads_failed' })
+    expect(
+      await selectPhotoCandidateDetailed({
+        ...input,
+        page: {
+          async download() {
+            return { data: Buffer.from('invalid'), contentType: 'image/png' }
+          }
+        }
+      })
+    ).toEqual({ reason: 'all_decodes_failed' })
+  })
+})
+
+describe('bounded preparation attempts', () => {
+  it('does not enter decode after the total deadline passes during download', async () => {
+    let now = 0
+    const download = vi.fn(async () => {
+      now = 1000
+      return { data: Buffer.from('fixture'), contentType: 'image/png' }
+    })
+    expect(
+      await selectPhotoCandidateDetailed({
+        subject,
+        depiction: 'portrait',
+        candidates: [candidate('a1', subject), candidate('a2', subject)],
+        allowedMimes: portable,
+        signal: signal(),
+        deadline: 1000,
+        now: () => now,
+        page: { download }
+      })
+    ).toEqual({ reason: 'budget_exhausted' })
+    expect(download).toHaveBeenCalledTimes(1)
+  })
+  it('counts at most three downloads even when every downloaded image is invalid', async () => {
+    const download = vi.fn(async () => ({ data: Buffer.from('fixture'), contentType: 'image/png' }))
+    const candidates = Array.from({ length: 5 }, (_, i) => candidate(`a${i}`, subject, { providerRank: i + 1 }))
+    expect(
+      await selectPhotoCandidateDetailed({
+        subject,
+        depiction: 'portrait',
+        candidates,
+        deadline: Date.now() + 5000,
+        allowedMimes: portable,
+        signal: signal(),
+        page: { download }
+      })
+    ).toEqual({ reason: 'all_decodes_failed' })
+    expect(download).toHaveBeenCalledTimes(3)
+  })
+  it('rejects a dedicated image with conflicting label or a poster filename', () => {
+    const wrong = candidate('opaque.jpg', 'Red panda', { relation: 'image', assetLabel: 'Fox' })
+    const poster = candidate('red-panda-poster.jpg', 'Red panda', { relation: 'image' })
+    expect(rankPhotoCandidates('red panda', [wrong, poster])).toEqual([])
   })
 })

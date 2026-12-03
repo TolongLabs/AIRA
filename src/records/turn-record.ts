@@ -1,5 +1,6 @@
 import { type Db, isoNow } from '../storage/database.js'
 import { insertFailure } from '../storage/failures.js'
+import type { PhotoPreparationFailure, PhotoProviderDiagnostics } from '../turn/photo-resolution-types.js'
 import { type FailureKind } from './kinds.js'
 import { type Redactor, shapeOf } from './redact.js'
 
@@ -177,6 +178,8 @@ export function recordToolCall(
     durationMs: number
     outcome: string
     receiptId?: string
+    photoFailureReason?: PhotoPreparationFailure
+    photoProviderDiagnostics?: PhotoProviderDiagnostics
     /** The call's arguments. Only their shape is stored. */
     args?: unknown
   }
@@ -184,8 +187,8 @@ export function recordToolCall(
   const argsShape = call.args === undefined ? null : JSON.stringify(shapeOf(call.args))
   const result = db
     .prepare(
-      `INSERT INTO tool_call (turn_id, tool, source, started_at, duration_ms, outcome, receipt_id, args_shape)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO tool_call (turn_id, tool, source, started_at, duration_ms, outcome, receipt_id, args_shape, photo_failure_reason, photo_provider_diagnostics)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       call.turnId,
@@ -195,7 +198,9 @@ export function recordToolCall(
       call.durationMs,
       call.outcome,
       call.receiptId ?? null,
-      argsShape
+      argsShape,
+      call.photoFailureReason ?? null,
+      call.photoProviderDiagnostics ? JSON.stringify(call.photoProviderDiagnostics) : null
     )
   return Number(result.lastInsertRowid)
 }

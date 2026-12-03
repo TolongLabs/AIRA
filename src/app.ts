@@ -51,7 +51,7 @@ import { createApiRunner } from './models/api-runner.js'
 import { type Breaker, createBreaker } from './models/breaker.js'
 import { localRouterClient } from './models/local-router-client.js'
 import { createOpenAiClient } from './models/openai-client.js'
-import { createRoutedClient } from './models/routed-client.js'
+import { createRoutedClient, photoResolverEffort } from './models/routed-client.js'
 import { addSpend, spendState } from './models/spend.js'
 import { createSubscriptionRunner, withSubscriptionFallback } from './models/subscription-runner.js'
 import { createToolServer } from './models/tool-server.js'
@@ -333,7 +333,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     const subscription = config.llm.transport === 'subscription'
     const wrapperFallback = config.llm.fallbackTransport === 'subscription'
     type Target = { client: ModelClient; model: string; effort: string }
-    type RoleTargets = { normal: Target; deep: Target }
+    type RoleTargets = { normal: Target; deep: Target; resolver: Target }
     const buildRole = (
       targetConfig: Config['llm']['main'],
       key: string | undefined,
@@ -354,7 +354,19 @@ export async function createApp(options: AppOptions): Promise<App> {
         override || deepEffort === targetConfig.effort
           ? normalClient
           : (modelClient(targetConfig, key, role, undefined, deepEffort, env.AIRA_OWNER_API_SOCKET) as ModelClient)
+      // Only opt in to an effort parameter on compatible endpoints already configured to accept it.
+      const resolverEffort = photoResolverEffort(targetConfig)
+      const resolverClient =
+        override || resolverEffort === targetConfig.effort
+          ? normalClient
+          : (modelClient(targetConfig, key, role, undefined, resolverEffort, env.AIRA_OWNER_API_SOCKET) as ModelClient)
+      if (
+        targetConfig.provider !== 'anthropic' &&
+        (targetConfig.provider !== 'openai-compatible' || targetConfig.effort === '')
+      )
+        logger.info('model.resolver_effort_unchanged', { role, provider: targetConfig.provider })
       return {
+        resolver: { client: resolverClient, model: targetConfig.model, effort: resolverEffort },
         normal: { client: normalClient, model: targetConfig.model, effort: targetConfig.effort },
         deep: { client: deepClient, model: targetConfig.model, effort: deepEffort }
       }
@@ -386,14 +398,23 @@ export async function createApp(options: AppOptions): Promise<App> {
     /** The API runner on one model, with an optional second model behind it. */
     const apiRunner = (first: RoleTargets, second: RoleTargets | undefined, roleBreaker: Breaker): TurnRunner =>
       createApiRunner({
-        clientFor: (onCall, onSpendError, think, route, deadline, beforeRetry) =>
+        clientFor: (onCall, onSpendError, think, route, deadline, beforeRetry, phase, validateResolutionText) =>
           createRoutedClient({
-            main: think ? first.deep : first.normal,
-            fallback: second ? (think ? second.deep : second.normal) : undefined,
+            main: phase === 'photo-resolve' ? first.resolver : think ? first.deep : first.normal,
+            fallback: second
+              ? phase === 'photo-resolve'
+                ? second.resolver
+                : think
+                  ? second.deep
+                  : second.normal
+              : undefined,
+            phase,
+            validateResolutionText,
+            maxRetries: phase === 'photo-resolve' ? 0 : undefined,
             ...(route ? { pin: route } : {}),
             deadline,
             beforeRetry,
-            retainFallback: beforeRetry !== undefined,
+            retainFallback: phase !== 'photo-resolve' && beforeRetry !== undefined,
             config,
             breaker: roleBreaker,
             storage,

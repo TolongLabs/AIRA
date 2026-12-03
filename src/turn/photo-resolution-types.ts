@@ -5,6 +5,30 @@ export type PhotoResolutionGate = 'fast_path' | 'candidate' | 'clarification_can
 export type PhotoResolutionState = 'pending' | 'facts_only' | 'clarify' | 'authorized'
 export type PhotoResolutionSource = 'policy' | 'model'
 
+export const photoPreparationFailureSchema = z.enum([
+  'provider_timeout',
+  'provider_http_error',
+  'provider_network_error',
+  'no_eligible_candidates',
+  'all_downloads_failed',
+  'all_decodes_failed',
+  'budget_exhausted'
+])
+export type PhotoPreparationFailure = z.infer<typeof photoPreparationFailureSchema>
+
+export const photoProviderDiagnosticsSchema = z
+  .array(
+    z.strictObject({
+      provider: z.enum(['dedicated', 'exa']),
+      elapsedMs: z.int().nonnegative().max(30_000),
+      candidateCount: z.int().nonnegative().max(100),
+      eligibleCount: z.int().nonnegative().max(3),
+      outcome: z.union([z.enum(['eligible', 'cancelled']), photoPreparationFailureSchema])
+    })
+  )
+  .max(2)
+export type PhotoProviderDiagnostics = z.infer<typeof photoProviderDiagnosticsSchema>
+
 export const photoContinuationSchema = z.strictObject({
   originMid: z.string().min(1).max(256),
   kind: z.enum(['clarification', 'unavailable'])

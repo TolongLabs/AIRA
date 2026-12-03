@@ -1,8 +1,11 @@
 import type { Logger } from '../records/logger.js'
 import type { ModelCallRecord, ReplyTarget, RunResult, TurnRunner } from '../turn/types.js'
 import type { Breaker } from './breaker.js'
+import { validResolutionText } from './routed-client.js'
 import { reserveModelAttempt, type ToolServer } from './tool-server.js'
 import { ModelError, type ModelFailureKind, type ModelMessage, type ModelUsage, type PromptBlock } from './types.js'
+
+const HOST_RESPONSE_RESERVE_MS = 250
 
 export interface SubscriptionRunnerOptions {
   /** `config.llm.subscription` */
@@ -106,8 +109,10 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
 
   return {
     async run(input): Promise<RunResult> {
-      const pinned = input.replyTarget
       const { phase, sharedBudget } = input
+      const pinned = phase === 'photo-resolve' ? undefined : input.replyTarget
+      if (phase === 'photo-resolve' && input.tools.length)
+        throw new ModelError('malformed', 'photo resolver cannot offer tools')
       const callsAtEntry = sharedBudget?.toolCalls ?? 0
       if (!phase && sharedBudget && sharedBudget.photoPhase !== 'pending')
         throw new ModelError('transient', 'photo phase is not available')
@@ -116,7 +121,12 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
         (!sharedBudget ||
           sharedBudget.running ||
           sharedBudget.photoPhase === 'unconfirmed' ||
-          (phase === 'photo-prepare' && sharedBudget.photoPhase !== 'pending'))
+          (phase === 'photo-resolve' && sharedBudget.photoPhase !== 'pending') ||
+          (phase === 'photo-prepare' &&
+            sharedBudget.photoPhase !== 'pending' &&
+            sharedBudget.photoPhase !== 'resolved') ||
+          (phase === 'photo-facts' &&
+            (sharedBudget.photoPhase === 'resolving' || sharedBudget.photoPhase === 'preparing')))
       ) {
         throw new ModelError('transient', 'photo phase is not available')
       }
@@ -162,11 +172,14 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
           !pinned &&
           error.kind !== 'refusal' &&
           (!phase || error.kind !== 'budget') &&
+          (phase !== 'photo-resolve' || (error.kind !== 'transient' && (sharedBudget?.resolverAttempts ?? 0) < 2)) &&
           options.fallback &&
           !input.signal.aborted &&
           (sharedBudget?.toolCalls ?? 0) === callsAtEntry &&
           sharedBudget?.photoPhase !== 'unconfirmed' &&
-          (phase !== 'photo-prepare' || sharedBudget?.photoPhase === 'pending')
+          (phase !== 'photo-prepare' ||
+            sharedBudget?.photoPhase === 'pending' ||
+            sharedBudget?.photoPhase === 'resolved')
         ) {
           return answerFromFallback(options.fallback, failedCall)
         }
@@ -212,16 +225,25 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
       let rawText = ''
       let lastResult: RunnerResultLine | undefined
       let confirmed = !phase
-      const rawEffort = input.context.think && options.deepEffort ? options.deepEffort : options.effort
+      const rawEffort =
+        phase === 'photo-resolve'
+          ? 'low'
+          : input.context.think && options.deepEffort
+            ? options.deepEffort
+            : options.effort
       const effort = rawEffort === '' ? 'medium' : rawEffort
 
       try {
-        const timeoutMs = Math.max(phase ? 1 : 1000, input.context.deadline - startedAt.getTime())
         const system = renderSystem(
           input.system,
           input.tools.map((tool) => tool.schema.name)
         )
         const prompt = renderPrompt(input.messages)
+        // The host gets a shorter wall-clock allowance so its close acknowledgement can reach core before abort.
+        const remainingMs = input.context.deadline - (phase ? now().getTime() : startedAt.getTime())
+        const timeoutMs = phase
+          ? Math.max(1, remainingMs - Math.min(HOST_RESPONSE_RESERVE_MS, Math.floor(remainingMs / 10)))
+          : Math.max(1000, remainingMs)
         const payload: Record<string, unknown> = {
           system,
           prompt,
@@ -272,6 +294,7 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
           if (signal.aborted) failure = new ModelError('transient', 'aborted')
           let runnerError: string | undefined
           let assistantError: string | undefined
+          let resolverToolCall = false
           const lines = rawText.trimEnd().split('\n')
           for (const [index, line] of lines.entries()) {
             const trimmed = line.trim()
@@ -284,7 +307,7 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
             }
             if (parsed === null || typeof parsed !== 'object') continue
             if (parsed['type'] === 'runner_closed' && index === lines.length - 1) {
-              confirmed = true
+              confirmed = !phase || (!signal.aborted && now().getTime() < input.context.deadline)
             } else if (parsed['type'] === 'runner_error') {
               runnerError = typeof parsed['kind'] === 'string' ? parsed['kind'] : 'unknown'
             } else if (
@@ -295,8 +318,15 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
               initModel = parsed['model']
             } else if (parsed['type'] === 'result') {
               lastResult = parsed as unknown as RunnerResultLine
-            } else if (parsed['type'] === 'assistant' && typeof parsed['error'] === 'string') {
-              assistantError = parsed['error']
+            } else if (parsed['type'] === 'assistant') {
+              if (typeof parsed['error'] === 'string') assistantError = parsed['error']
+              const message = parsed['message'] as { content?: { type?: string }[] } | undefined
+              if (
+                phase === 'photo-resolve' &&
+                Array.isArray(message?.content) &&
+                message.content.some((block) => block?.type === 'tool_use' || block?.type === 'server_tool_use')
+              )
+                resolverToolCall = true
             }
           }
 
@@ -312,6 +342,11 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
             failure = new ModelError('malformed', 'subscription runner returned no result')
           } else if (typeof lastResult.result !== 'string' || (phase !== 'photo-prepare' && lastResult.result === '')) {
             failure = new ModelError('malformed', 'subscription runner returned an empty result')
+          } else if (
+            phase === 'photo-resolve' &&
+            (resolverToolCall || !validResolutionText(lastResult.result, input.validateResolutionText))
+          ) {
+            failure = new ModelError('malformed', 'invalid photo resolution')
           }
         }
       } finally {
@@ -394,6 +429,9 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
 export function withSubscriptionFallback(api: TurnRunner, wrapper: TurnRunner): TurnRunner {
   return {
     async run(input) {
+      if (input.phase === 'photo-resolve' && input.tools.length)
+        throw new ModelError('malformed', 'photo resolver cannot offer tools')
+      if (input.phase === 'photo-resolve') input = { ...input, replyTarget: undefined }
       if (input.replyTarget?.transport === 'subscription') return wrapper.run(input)
       if (input.replyTarget) return api.run(input)
       const callsAtEntry = input.sharedBudget?.toolCalls ?? 0
@@ -420,7 +458,12 @@ export function withSubscriptionFallback(api: TurnRunner, wrapper: TurnRunner): 
           usedTool ||
           (input.sharedBudget?.toolCalls ?? 0) > callsAtEntry ||
           input.sharedBudget?.photoPhase === 'unconfirmed' ||
-          (input.phase === 'photo-prepare' && input.sharedBudget?.photoPhase !== 'pending') ||
+          (input.phase === 'photo-prepare' &&
+            input.sharedBudget?.photoPhase !== 'pending' &&
+            input.sharedBudget?.photoPhase !== 'resolved') ||
+          (input.phase === 'photo-resolve' &&
+            ((input.sharedBudget?.resolverAttempts ?? 0) >= 2 ||
+              (error instanceof ModelError && error.kind === 'transient'))) ||
           input.signal.aborted ||
           !(error instanceof ModelError) ||
           error.kind === 'refusal' ||
@@ -428,6 +471,14 @@ export function withSubscriptionFallback(api: TurnRunner, wrapper: TurnRunner): 
         )
           throw error
         const result = await wrapper.run(input)
+        if (input.phase === 'photo-resolve') {
+          for (const attempt of attempts) {
+            result.usage.inputTokens += attempt.usage?.inputTokens ?? 0
+            result.usage.outputTokens += attempt.usage?.outputTokens ?? 0
+            result.usage.cachedTokens += attempt.usage?.cachedTokens ?? 0
+            result.costUsd += attempt.costUsd ?? 0
+          }
+        }
         return { ...result, calls: [...attempts, ...result.calls] }
       }
     }

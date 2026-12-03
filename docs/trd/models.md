@@ -157,6 +157,11 @@ A provisional visual candidate uses a separate tool-less `photo-resolve` phase b
 preparation. Preserve response text for strict JSON parsing; offer no callable tools.
 Use provider-minimal effort (independent of /think), bounded output, no transient retries
 and at most two reserved resolver attempts with eligible immediate primary/fallback.
+Use no reasoning on Anthropic and verified DeepSeek V4.1 Flash compatible routes;
+other compatible routes keep a supported minimal effort. This phase has a 300-token output cap.
+When the primary breaker was already open and the sole fallback decision fails strict
+validation, use at most the otherwise unused second resolver attempt for a corrected
+JSON decision. Never retry a transient timeout or exceed the existing phase deadline.
 Resolver attempts must not consume the factual model reserve. Do not pin persona routing
 from the resolver. Unconfirmed subscription child closure prevents handoff.
 

@@ -1,5 +1,5 @@
 import type { Storage } from '../storage/database.js'
-import type { ModelCallRecord } from '../turn/types.js'
+import type { ModelCallRecord, PhotoRunPhase } from '../turn/types.js'
 import type { Breaker } from './breaker.js'
 import { retryDelayMs } from './retry-delay.js'
 import { addSpend, spendState } from './spend.js'
@@ -37,10 +37,34 @@ export interface RoutedClientOptions {
   now?: () => Date
   /** A regeneration's route. Only this role and model answer, and no other target does. */
   pin?: ReplyRoute
-  /** The caller accounts for the first request; every additional actual attempt uses this gate. */
+  /** Gates actual retries, or every actual request for a resolver (including the first). */
   beforeRetry?: () => void
   /** A bounded photo phase keeps a fallback that has already answered; never re-probe the failed primary. */
   retainFallback?: boolean
+  phase?: PhotoRunPhase
+  validateResolutionText?: (text: string) => boolean
+  maxRetries?: number
+}
+
+/** Minimal reasoning only for this small independent decision, never the persona route. */
+export function photoResolverEffort(target: { provider: string; model: string; effort: string }): string {
+  if (target.provider === 'anthropic') return '' // no adaptive thinking consumes the bounded output
+  if (target.provider !== 'openai-compatible' || !target.effort) return target.effort
+  // Verified with the configured DeepSeek V4.1 Flash compatibility route. Low reasoning can exhaust
+  // the 300-token cap before any JSON text; none returns the structured decision without reasoning.
+  if (/(?:^|\/)DeepSeek-V4\.1-Flash(?:-|$)/iu.test(target.model)) return 'none'
+  return ['none', 'minimal'].includes(target.effort) ? target.effort : 'low'
+}
+
+/** Resolution is strict JSON text, never a tool call or provider-specific response envelope. */
+export function validResolutionText(text: string, validate?: (text: string) => boolean): boolean {
+  try {
+    if (validate) return validate(text)
+    const value: unknown = JSON.parse(text)
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+  } catch {
+    return false
+  }
 }
 
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -66,7 +90,12 @@ function toModelError(err: unknown): ModelError {
   return new ModelError('transient', message, { cause: err })
 }
 
-export function createRoutedClient(options: RoutedClientOptions): ModelClient {
+/** Indicates the routed client counts actual resolver requests, after spend and breaker checks. */
+export interface RoutedModelClient extends ModelClient {
+  accountsResolverAttempts?: boolean
+}
+
+export function createRoutedClient(options: RoutedClientOptions): RoutedModelClient {
   const now = options.now ?? (() => new Date())
   const sleep = options.sleep ?? defaultSleep
   let fallbackRetained = false
@@ -86,6 +115,13 @@ export function createRoutedClient(options: RoutedClientOptions): ModelClient {
   ): Promise<{ ok: true; response: ModelResponse } | { ok: false; error: ModelError }> => {
     let transientRetries = 0
     let malformedRetried = false
+    let resolutionRepair = false
+    const canRepairResolution = () =>
+      options.phase === 'photo-resolve' &&
+      role === 'fallback' &&
+      attemptState.count === 1 &&
+      !signal?.aborted &&
+      (options.deadline ?? Infinity) - now().getTime() >= 1_500
 
     while (true) {
       if (signal?.aborted) {
@@ -103,15 +139,34 @@ export function createRoutedClient(options: RoutedClientOptions): ModelClient {
         return { ok: false, error: new ModelError('rate_limit', 'the reply route is rate limited') }
       }
 
-      if (attemptState.count > 0) options.beforeRetry?.()
+      if (attemptState.count > 0 || options.phase === 'photo-resolve') options.beforeRetry?.()
       attemptState.count += 1
       const attempt = attemptState.count
       const startedAt = now()
-      const request: ModelRequest = { ...baseRequest, role, model: target.model }
+      const request: ModelRequest = {
+        ...baseRequest,
+        role,
+        model: target.model,
+        ...(resolutionRepair
+          ? {
+              system: [
+                ...baseRequest.system,
+                {
+                  name: 'core',
+                  text: 'The first decision failed validation. Use the exact named antecedent from eligible typed passages, never an open phrase such as that bird or it. Include required evidence and return one valid JSON decision; if unresolved, clarify.'
+                }
+              ]
+            }
+          : {})
+      }
       const effort = target.effort && target.effort !== '' ? target.effort : undefined
 
       try {
         const response = await target.client.call(request, signal)
+        const malformed =
+          options.phase === 'photo-resolve' &&
+          (response.toolCalls.length > 0 || !validResolutionText(response.text, options.validateResolutionText))
+        const resolutionError = malformed ? new ModelError('malformed', 'invalid photo resolution') : undefined
         options.onCall?.({
           role,
           model: target.model,
@@ -121,7 +176,8 @@ export function createRoutedClient(options: RoutedClientOptions): ModelClient {
           startedAt,
           durationMs: Math.max(0, now().getTime() - startedAt.getTime()),
           usage: response.usage,
-          costUsd: response.costUsd
+          costUsd: response.costUsd,
+          ...(resolutionError ? { error: resolutionError, failureKind: resolutionError.kind } : {})
         })
         try {
           options.storage.tx((db) => {
@@ -139,6 +195,13 @@ export function createRoutedClient(options: RoutedClientOptions): ModelClient {
           })
         } catch (error) {
           options.onSpendError?.(error)
+        }
+        if (resolutionError) {
+          if (canRepairResolution()) {
+            resolutionRepair = true
+            continue
+          }
+          return { ok: false, error: resolutionError }
         }
         return { ok: true, response }
       } catch (rawErr) {
@@ -171,6 +234,14 @@ export function createRoutedClient(options: RoutedClientOptions): ModelClient {
           return { ok: false, error: err }
         }
 
+        if (options.phase === 'photo-resolve') {
+          if (err.kind === 'malformed' && canRepairResolution()) {
+            resolutionRepair = true
+            continue
+          }
+          return { ok: false, error: err }
+        }
+
         if (err.kind === 'malformed') {
           if (!malformedRetried) {
             malformedRetried = true
@@ -179,7 +250,7 @@ export function createRoutedClient(options: RoutedClientOptions): ModelClient {
           return { ok: false, error: err }
         }
 
-        const { maxRetries } = options.config.llm
+        const maxRetries = options.maxRetries ?? options.config.llm.maxRetries
         const canSwitch = role === 'main' && !options.pin && options.fallback && !options.breaker.isOpen('fallback')
         if (maxRetries === 0 || ((options.deadline === undefined || canSwitch) && transientRetries >= maxRetries)) {
           return { ok: false, error: err }
@@ -202,7 +273,10 @@ export function createRoutedClient(options: RoutedClientOptions): ModelClient {
   }
 
   return {
+    accountsResolverAttempts: options.phase === 'photo-resolve' && options.beforeRetry !== undefined,
     async call(request, signal) {
+      if (options.phase === 'photo-resolve' && request.tools.length)
+        throw new ModelError('malformed', 'photo resolver cannot offer tools')
       if (signal?.aborted) {
         throw new ModelError('transient', 'aborted')
       }
@@ -226,7 +300,11 @@ export function createRoutedClient(options: RoutedClientOptions): ModelClient {
         lastError = result.error
       }
 
-      if (options.fallback && !options.breaker.isOpen('fallback')) {
+      if (
+        options.fallback &&
+        !options.breaker.isOpen('fallback') &&
+        (options.phase !== 'photo-resolve' || lastError?.kind !== 'transient')
+      ) {
         const result = await callTarget('fallback', options.fallback, request, attemptState, signal)
         if (result.ok) {
           fallbackRetained ||= options.retainFallback === true

@@ -19,6 +19,7 @@ import {
 } from '../../src/models/types.js'
 import { ensureChat, setChatStatus } from '../../src/settings/chats.js'
 import { setSetting } from '../../src/settings/settings.js'
+import { readPhotoContinuation } from '../../src/storage/web-photo.js'
 import { createSerpApiPhotoSearch } from '../../src/tools/photo-discovery.js'
 import { CHAT, startApp } from '../support/app.js'
 import { testConfig } from '../support/core.js'
@@ -120,7 +121,8 @@ async function fixture({
   location = false,
   abstainPhoto = false,
   dedicated,
-  factFailure
+  factFailure,
+  slowDownload = false
 }: {
   candidates?: 'match' | 'unrelated' | 'failed'
   photosOff?: boolean
@@ -134,7 +136,8 @@ async function fixture({
   location?: boolean
   abstainPhoto?: boolean
   dedicated?: 'match' | 'empty' | 'failed'
-  factFailure?: 'refusal' | 'only-status'
+  factFailure?: 'refusal' | 'only-status' | 'fourthwall' | 'prompt-leak'
+  slowDownload?: boolean
 } = {}) {
   const root = tmpDir('photo-owned-app-')
   const stickerFile = join(root, 'characters', 'sticker-fixture', 'stickers', 'smile.webp')
@@ -206,31 +209,62 @@ async function fixture({
     async call(request) {
       modelRequests.push(structuredClone(request))
       const names = request.tools.map((t) => t.name)
-      if (names.length === 1 && names[0] === 'send_photo') {
-        if (abstainPhoto) return answer(request, { text: 'Which subject?' })
-        const input = JSON.parse(userText(request.messages)) as {
-          choices: { choiceId: string; verbatim: string }[]
-          passages: { sourceId: string; text: string }[]
+      // A resolver gets only typed dialogue, never persona tools. The test model emits strict JSON.
+      let resolver: { passages?: { sourceId: string; text: string; kind: string; role: string }[] } | undefined
+      if (names.length === 0) {
+        try {
+          resolver = JSON.parse(userText(request.messages))
+        } catch {
+          /* factual turn */
         }
-        // The scripted resolver considers both equally plausible drivers, rather than choosing the first.
-        if (input.passages.some((p) => p.text.includes('Driver Osprey')))
-          return answer(request, { text: 'Which driver?' })
-        const choice = input.choices[0]
-        const prior = input.passages.find((p) => p.text.includes('Driver Kestrel'))
-        if (!choice && !prior) return answer(request, { text: 'Which driver?' })
-        return answer(request, {
-          toolCalls: [
-            {
-              id: 'same-provider-id',
-              name: 'send_photo',
-              args: choice
-                ? { choiceId: choice.choiceId, depiction: location ? 'photo' : 'portrait' }
-                : { sourceId: prior!.sourceId, verbatim: 'Driver Kestrel', depiction: 'portrait' }
-            }
-          ]
+      }
+      if (resolver?.passages) {
+        const output = (decision: object) => answer(request, { text: JSON.stringify(decision) })
+        const current = resolver.passages.find((p) => p.kind === 'current')
+        const authored = current?.text ?? ''
+        if (/latest race results/i.test(authored)) return output({ decision: 'facts_only' })
+        if (abstainPhoto || /an image would be nice/i.test(authored))
+          return output({ decision: 'clarify', reason: 'uncertain_consent' })
+        if (resolver.passages.some((p) => p.text.includes('Driver Osprey')))
+          return output({ decision: 'clarify', reason: 'competing_referents' })
+        const source = resolver.passages.find((p) => p.text.includes(subject))
+        if (!source) return output({ decision: 'clarify', reason: 'missing_subject' })
+        if (/^try again/i.test(authored))
+          return output({
+            decision: 'photo',
+            intentVerbatim: null,
+            subject: { sourceId: source.sourceId, verbatim: subject },
+            depiction: 'photo',
+            requestedCount: 1,
+            replyMode: 'photo_only'
+          })
+        const cue = /(?:can you )?show me[^.!?]*|fetch me[^.!?]*|(?:can you )?send (?:me )?[^.!?]*/i.exec(authored)?.[0]
+        if (!cue) return output({ decision: 'clarify', reason: 'uncertain_consent' })
+        const mixed = /where|who|what does/i.test(authored)
+        const count = /(?:few|some|three) (?:pics|pictures|photos|examples)/i.exec(authored)?.[0]
+        return output({
+          decision: 'photo',
+          intentVerbatim: cue,
+          subject: { sourceId: source.sourceId, verbatim: subject },
+          ...(authored.includes('plushies')
+            ? { qualifier: { sourceId: current!.sourceId, verbatim: 'plushies' } }
+            : {}),
+          ...(authored.includes('toy car') ? { qualifier: { sourceId: current!.sourceId, verbatim: 'toy car' } } : {}),
+          depiction: /from above/i.test(authored)
+            ? 'aerial'
+            : location || authored.includes('plushies') || authored.includes('toy car')
+              ? 'photo'
+              : 'portrait',
+          requestedCount: count ? 3 : 1,
+          ...(count ? { countVerbatim: count } : {}),
+          replyMode: mixed ? 'mixed' : 'photo_only',
+          ...(mixed ? { stripRequestVerbatim: cue } : {})
         })
       }
       if (factFailure === 'refusal') throw new ModelError('refusal', 'fixture factual refusal')
+      if (factFailure === 'fourthwall') return answer(request, { text: 'The API hit its rate limit.' })
+      if (factFailure === 'prompt-leak')
+        return answer(request, { text: request.system.find((block) => block.name === 'core')!.text })
       if (factFailure === 'only-status')
         return answer(request, { text: 'Which subject should I show? Reply with its exact name or use /photo.' })
       const user = userText(request.messages)
@@ -299,6 +333,7 @@ async function fixture({
       c.llm.transport = 'api'
       c.memory.enabled = 'off'
       c.turn.batchMs = 1
+      if (slowDownload) c.tools.defaultTimeoutMs = 80
       c.gateway.selfIds = [SELF]
       c.links.baseUrl = ''
     },
@@ -339,7 +374,9 @@ async function fixture({
                 const title = corrected
                   ? 'Palace of Versailles'
                   : query.includes('aerial')
-                    ? 'Aerial view of London city'
+                    ? location
+                      ? 'Aerial view of Mount Fuji'
+                      : 'Aerial view of London city'
                     : query.replace(/ photo$/, '')
                 return new Response(
                   JSON.stringify({
@@ -350,6 +387,7 @@ async function fixture({
                         title,
                         original: location ? stockPhotoUrl : portraitUrl,
                         link: 'https://photos.example.test/source',
+                        ...(/iphone/i.test(query) ? { is_product: true } : {}),
                         original_width: 320,
                         original_height: 480
                       }
@@ -387,7 +425,12 @@ async function fixture({
                     url: location ? stockPhotoUrl : portraitUrl,
                     evidence: [
                       {
-                        parentTitle: location ? 'Mount Fuji · Free Stock Photo' : 'Driver Kestrel | Driver profiles',
+                        parentTitle: location
+                          ? 'Mount Fuji · Free Stock Photo'
+                          : query.includes('plushies')
+                            ? 'Plushies of the famous Driver Kestrel'
+                            : 'Driver Kestrel | Driver profiles',
+                        ...(query.includes('plushies') ? { assetLabel: 'Driver Kestrel plushies' } : {}),
                         parentUrl: location
                           ? 'https://www.pexels.com/photo/mount-fuji-101/'
                           : 'https://profiles.example.test/driver-kestrel',
@@ -439,7 +482,7 @@ async function fixture({
         },
         async download(url) {
           downloads.push(url)
-          await delay(5)
+          await delay(slowDownload ? 200 : 5)
           if (url === backupPortraitUrl) throw new Error('fixture download failed')
           return {
             data:
@@ -839,6 +882,162 @@ describe('native photo route through installed core seams', () => {
     ])
   }, 20000)
 
+  it('resolves a bare visual follow-up as a code-owned photo, without offering delivery to the model', async () => {
+    const f = await fixture({ kind: 'dm' })
+    await f.ordinary(authored('bare-prior', 'Driver Kestrel'))
+    const mid = 'bare-show'
+    const image = await prepare(f, authored(mid, 'Show me him.'))
+    await f.dispatch(mid, image)
+    await f.finalText(mid)
+    expect(f.images).toEqual(['Driver Kestrel photo'])
+    expect(f.native.filter((call) => call.method === 'send_image_file')).toHaveLength(1)
+    expect(f.modelRequests.every((r) => r.tools.every((t) => t.name !== 'send_photo'))).toBe(true)
+    expect(
+      f.app.storage.read((db) =>
+        db
+          .prepare(
+            'SELECT resolution_state, resolution_source, requested_count FROM web_photo_ingress WHERE inbound_mid=?'
+          )
+          .get(mid)
+      )
+    ).toEqual({ resolution_state: 'authorized', resolution_source: 'model', requested_count: 1 })
+    expect(
+      f.app.storage.read((db) => db.prepare("SELECT source FROM tool_call WHERE tool='send_photo'").pluck().all())
+    ).toEqual(['policy'])
+  }, 20000)
+
+  it('composes a merchandise photo from a prior name and current physical qualifier, with v3 count capped at one', async () => {
+    const f = await fixture({ kind: 'dm' })
+    await f.ordinary(authored('merch-prior', 'Driver Kestrel'))
+    const mid = 'merch-examples'
+    const image = await prepare(f, authored(mid, 'Show me some examples of his plushies.'))
+    await f.dispatch(mid, image)
+    await f.finalText(mid)
+    expect(f.images).toEqual(['Driver Kestrel plushies photo'])
+    expect(f.native.filter((call) => call.method === 'send_image_file')).toHaveLength(1)
+    expect(
+      f.app.storage.read((db) =>
+        db.prepare('SELECT requested_count FROM web_photo_ingress WHERE inbound_mid=?').pluck().get(mid)
+      )
+    ).toBe(3)
+  }, 20000)
+
+  it('preserves a facts-only show request without adding a photo notice', async () => {
+    const f = await fixture({ kind: 'dm', stickerPack: true, stickerRoute: true })
+    const mid = 'show-facts'
+    const event = authored(mid, 'Show me the latest race results for Driver Kestrel, please.')
+    const manifest = await f.ingress(event)
+    expect(manifest.disposition).toBe('owned')
+    const text = await f.finalText(mid)
+    expect(
+      f.app.storage.read((db) =>
+        db.prepare('SELECT resolution_state FROM web_photo_ingress WHERE inbound_mid=?').pluck().get(mid)
+      )
+    ).toBe('facts_only')
+    expect(text).toContain('Driver Kestrel')
+    expect(text).not.toMatch(/picture|which subject|would you like to see|\/photo/i)
+    expect(f.images).toEqual([])
+    expect(f.native.filter((call) => call.method === 'send_image_file')).toHaveLength(0)
+    expect(f.native.filter((call) => call.method === 'send_sticker')).toHaveLength(1)
+  }, 20000)
+
+  it('routes a direct trailing above-view request to the correct aerial subject', async () => {
+    const f = await fixture({ kind: 'dm', location: true, dedicated: 'match' })
+    const mid = 'direct-from-above'
+    const image = await prepare(f, authored(mid, 'Send me a photo of Mount Fuji from above.'))
+    await f.dispatch(mid, image)
+    await f.finalText(mid)
+    expect(f.dedicatedQueries).toEqual(['Mount Fuji aerial photo'])
+  }, 20000)
+
+  it('composes a direct possessive toy-car request instead of pinning the whole phrase', async () => {
+    const f = await fixture({ kind: 'dm', dedicated: 'match' })
+    const mid = 'direct-toy-car'
+    const image = await prepare(f, authored(mid, "Send me a photo of Driver Kestrel's toy car."))
+    await f.dispatch(mid, image)
+    await f.finalText(mid)
+    expect(f.dedicatedQueries).toEqual(['Driver Kestrel toy car photo'])
+  }, 20000)
+
+  it('a retry cannot choose a different earlier subject from the frozen unavailable request', async () => {
+    const f = await fixture({ kind: 'dm' })
+    await f.ordinary(authored('old-kestrel', 'Driver Kestrel'))
+    const origin = 'unavailable-fuji'
+    expect((await f.ingress(authored(origin, 'Show me a photo of Mount Fuji.'))).disposition).toBe('owned')
+    await f.finalText(origin)
+    expect(f.images).toEqual(['Mount Fuji photo'])
+    const mid = 'retry-different'
+    expect((await f.ingress(authored(mid, 'Try again.'))).disposition).toBe('owned')
+    await f.finalText(mid)
+    expect(f.images).toEqual(['Mount Fuji photo', 'Mount Fuji photo'])
+    expect(
+      f.app.storage.read((db) =>
+        db.prepare('SELECT resolution_state FROM web_photo_ingress WHERE inbound_mid=?').pluck().get(mid)
+      )
+    ).toBe('authorized')
+  }, 20000)
+
+  it('permits a retry of exactly the frozen unavailable subject once', async () => {
+    const f = await fixture({ kind: 'dm', candidates: 'unrelated' })
+    const origin = 'unavailable-same'
+    expect((await f.ingress(authored(origin, 'Show me a photo of Driver Kestrel.'))).disposition).toBe('owned')
+    await f.finalText(origin)
+    const mid = 'retry-same'
+    expect((await f.ingress(authored(mid, 'Try again.'))).disposition).toBe('owned')
+    await f.finalText(mid)
+    expect(f.images).toEqual(['Driver Kestrel photo', 'Driver Kestrel photo'])
+    expect(
+      f.app.storage.read((db) =>
+        db.prepare('SELECT resolution_state FROM web_photo_ingress WHERE inbound_mid=?').pluck().get(mid)
+      )
+    ).toBe('authorized')
+    expect(
+      f.app.storage.read((db) =>
+        db.prepare('SELECT continuation_consumed_by FROM web_photo_ingress WHERE inbound_mid=?').pluck().get(origin)
+      )
+    ).toBe(mid)
+  }, 20000)
+  it('records the registry deadline as a typed unavailable continuation', async () => {
+    const f = await fixture({ kind: 'dm', slowDownload: true })
+    const mid = 'registry-timeout'
+    expect((await f.ingress(authored(mid, 'Show me a photo of Driver Kestrel.'))).disposition).toBe('owned')
+    await f.finalText(mid)
+    expect(
+      f.app.storage.read((db) =>
+        db.prepare("SELECT outcome,photo_failure_reason FROM tool_call WHERE tool='send_photo'").get()
+      )
+    ).toEqual({ outcome: 'timeout', photo_failure_reason: 'budget_exhausted' })
+    const continuation = f.app.storage.read((db) => {
+      const senderId = db
+        .prepare('SELECT sender_id FROM web_photo_ingress WHERE inbound_mid=?')
+        .pluck()
+        .get(mid) as string
+      return readPhotoContinuation(
+        db,
+        { chatId: f.chatId, senderId, mid: 'next-fixture', routeId: ROUTE },
+        () => new Date()
+      )
+    })
+    expect(continuation).toEqual({ originMid: mid, kind: 'unavailable' })
+  }, 20000)
+
+  it('allows an explicitly grounded physical product from a product-marked dedicated result', async () => {
+    const f = await fixture({ kind: 'dm', dedicated: 'match' })
+    const mid = 'physical-product'
+    const image = await prepare(f, authored(mid, 'Show me a photo of an iPhone.'))
+    await f.dispatch(mid, image)
+    await f.finalText(mid)
+    expect(f.native.filter((call) => call.method === 'send_image_file')).toHaveLength(1)
+    expect(f.images).toEqual([])
+    const evidence = f.app.storage.read((db) =>
+      db.prepare("SELECT photo_failure_reason,photo_provider_diagnostics FROM tool_call WHERE tool='send_photo'").get()
+    ) as { photo_failure_reason: string | null; photo_provider_diagnostics: string }
+    expect(evidence.photo_failure_reason).toBeNull()
+    expect(JSON.parse(evidence.photo_provider_diagnostics)).toMatchObject([
+      { provider: 'dedicated', outcome: 'eligible', candidateCount: 1, eligibleCount: 1 }
+    ])
+  }, 20000)
+
   it('prepares a direct photo without asking the persona model about delivery or tool use', async () => {
     const f = await fixture({ kind: 'dm', location: true, abstainPhoto: true, stickerPack: true, stickerRoute: true })
     const mid = 'code-photo-only'
@@ -851,7 +1050,7 @@ describe('native photo route through installed core seams', () => {
     expect(f.native.filter((call) => call.method === 'send_sticker')).toHaveLength(1)
   }, 20000)
 
-  it.each(['refusal', 'only-status'] as const)(
+  it.each(['refusal', 'only-status', 'fourthwall', 'prompt-leak'] as const)(
     'still sends the prepared image after %s factual output',
     async (factFailure) => {
       const f = await fixture({ kind: 'dm', factFailure })
@@ -859,7 +1058,7 @@ describe('native photo route through installed core seams', () => {
       const image = await prepare(f, authored(mid, explicitMixed))
       await f.dispatch(mid, image)
       const text = await f.finalText(mid)
-      expect(text).not.toMatch(/which subject|\/photo|sample tray/i)
+      expect(text).not.toMatch(/which subject|\/photo|sample tray|rate limit|system prompt/i)
       expect(f.native.filter((call) => call.method === 'send_image_file')).toHaveLength(1)
       expect(f.native.filter((call) => call.method === 'send')).toHaveLength(1)
     },
@@ -867,7 +1066,7 @@ describe('native photo route through installed core seams', () => {
   )
 
   it('handles an omitted object and plural picture request from a named factual question', async () => {
-    const f = await fixture({ kind: 'dm', location: true, abstainPhoto: true })
+    const f = await fixture({ kind: 'dm', location: true })
     const mid = 'omitted-object'
     const image = await prepare(f, authored(mid, 'Where is Mount Fuji? Fetch me few pics.'))
     await f.dispatch(mid, image)
@@ -875,6 +1074,11 @@ describe('native photo route through installed core seams', () => {
     expect(f.images).toEqual(['Mount Fuji photo'])
     expect(f.native.filter((call) => call.method === 'send_image_file')).toHaveLength(1)
     expect(f.modelRequests.every((r) => r.tools.every((t) => t.name !== 'send_photo'))).toBe(true)
+    expect(
+      f.app.storage.read((db) =>
+        db.prepare('SELECT requested_count FROM web_photo_ingress WHERE inbound_mid=?').pluck().get(mid)
+      )
+    ).toBe(3)
   }, 20000)
 
   it('does not replay a historical clarification or refusal into a subsequent persona request', async () => {
@@ -928,8 +1132,11 @@ describe('native photo route through installed core seams', () => {
     assertFacts(f, text)
     assertNoPhoto(f, text)
     expect(text).toContain('Who or what would you like to see?')
-    expect(f.primaryRequests).toHaveLength(2)
-    expect(f.modelRequests).toHaveLength(3)
+    // Resolver gets one primary attempt and one fallback. Facts keep their independent retry policy.
+    expect(f.primaryRequests.filter((r) => r.params.max_tokens === 300)).toHaveLength(1)
+    expect(f.modelRequests.filter((r) => r.params.max_tokens === 300)).toHaveLength(1)
+    expect(f.primaryRequests).toHaveLength(3)
+    expect(f.modelRequests).toHaveLength(4)
   }, 20000)
 
   it('keeps the configured persona sticker on an owned clarification', async () => {
@@ -1168,7 +1375,7 @@ describe('native photo route through installed core seams', () => {
     assertFacts(f, text)
     expect(text).not.toContain('Here you go.')
     expect(text).not.toContain(unsupportedClaim)
-    assertPortrait(f, 'portrait')
+    assertPortrait(f)
     expect(await f.ingress(event)).toMatchObject({ disposition: 'owned', phase: 'final', deliveries: [] })
     expect(manifestSchema.parse((await f.post('resume', 'mixed')).body).deliveries).toEqual([])
     const duplicate = await f.gateway.send({
@@ -1231,7 +1438,7 @@ describe('native photo route through installed core seams', () => {
     expect(f.downloads).toEqual([])
     assertNoPhoto(f, text)
     expect(f.ledger('unknown-subject')).toEqual([{ chat: CHAT, kind: 'text', state: 'confirmed', nativeHash: null }])
-    f.counters('unknown-subject', ['web_search', 'read_page'], 3)
+    f.counters('unknown-subject', ['web_search', 'read_page'], 4)
   }, 20000)
 
   it.each([

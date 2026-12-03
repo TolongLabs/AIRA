@@ -94,7 +94,8 @@ Use one separate bounded tool-less semantic decision for unresolved candidates. 
 returns facts-only, clarification, or a grounded plan with current intent evidence, one exact
 primary subject and at most one compatible object qualifier, depiction, requested count and
 reply mode. Code locates verbatim spans in typed current/verified quote/prior passages and
-validates the live route, member, cutoff, history and forget fence. Previous delivered
+validates the live route, member, cutoff, history and forget fence. Assistant quotes without a
+durable exact message ID are not independently verified quote sources. Previous delivered
 assistant prose, including a search-assisted reply, can provide data-only subject evidence
 for a new unambiguous current visual request; never expose raw external results or let
 historical prose grant consent or count. No invented query/subject. Only a verified

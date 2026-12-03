@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
+const CLOSE_RESERVE_MS = 1000
 const LOOPBACK_URL_RE = /^http:\/\/(127\.0\.0\.1|localhost):\d+$/
 const HEX_TOKEN_RE = /^[0-9a-fA-F]{16,128}$/
 
@@ -90,19 +91,19 @@ function isValidRequest(body) {
   if (typeof body.tools.url !== 'string' || !LOOPBACK_URL_RE.test(body.tools.url)) return false
   if (typeof body.tools.token !== 'string' || !HEX_TOKEN_RE.test(body.tools.token)) return false
   if (typeof body.timeoutMs !== 'number' || !Number.isFinite(body.timeoutMs)) return false
-  if (body.phase !== undefined && body.phase !== 'photo-prepare' && body.phase !== 'photo-facts') return false
+  if (body.phase !== undefined && !['photo-resolve', 'photo-prepare', 'photo-facts'].includes(body.phase)) return false
   if (body.timeoutMs < (body.phase ? 1 : 1000) || body.timeoutMs > 600000) return false
   return true
 }
 
-function killChild(child) {
+function killChild(child, graceMs = 2000) {
   if (child.exitCode !== null || child.signalCode !== null) return
   child.kill('SIGTERM')
   const force = setTimeout(() => {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill('SIGKILL')
     }
-  }, 2000)
+  }, graceMs)
   force.unref()
 }
 
@@ -123,6 +124,11 @@ async function handleRun(req, res) {
   }
 
   const started = Date.now()
+  // Include private file setup in the phased allowance; leave room for kill, close and scratch cleanup.
+  const hardDeadline = started + body.timeoutMs
+  const closeReserve = body.phase ? Math.min(CLOSE_RESERVE_MS, Math.floor(body.timeoutMs / 4)) : 0
+  const executionDeadline = hardDeadline - closeReserve
+  const killGrace = body.phase ? Math.floor(closeReserve / 2) : 2000
   const scratchDir = await mkdtemp(path.join(os.tmpdir(), 'aira-runner-'))
   const cleanup = () => rm(scratchDir, { recursive: true, force: true }).catch(() => {})
   const systemFile = path.join(scratchDir, 'system.txt')
@@ -156,6 +162,17 @@ async function handleRun(req, res) {
     return
   }
 
+  if (body.phase && Date.now() >= executionDeadline) {
+    await cleanup()
+    if (!res.destroyed) {
+      res.writeHead(200, { 'content-type': 'application/x-ndjson' })
+      res.write(`${JSON.stringify({ type: 'runner_error', kind: 'timeout' })}\n`)
+      if (Date.now() < hardDeadline) res.write(`${JSON.stringify({ type: 'runner_closed' })}\n`)
+      res.end()
+    }
+    return
+  }
+
   const args = [
     ...leadingArgs,
     '-p',
@@ -174,12 +191,14 @@ async function handleRun(req, res) {
     '--mcp-config',
     mcpFile,
     '--allowedTools',
-    'mcp__aira'
+    body.phase === 'photo-resolve' ? '' : 'mcp__aira'
   ]
+  if (body.phase === 'photo-resolve') args.push('--max-turns', '1')
   if (body.model !== undefined && body.model !== '') {
     args.push('--model', body.model)
   }
-  if (body.effort !== undefined) args.push('--effort', body.effort)
+  if (body.phase === 'photo-resolve') args.push('--effort', 'low')
+  else if (body.effort !== undefined) args.push('--effort', body.effort)
 
   res.writeHead(200, { 'content-type': 'application/x-ndjson' })
 
@@ -187,7 +206,7 @@ async function handleRun(req, res) {
   const { RUNNER_TOKEN: _secret, ...childEnv } = process.env
   const child = spawn(program, args, {
     cwd: scratchDir,
-    env: childEnv,
+    env: body.phase === 'photo-resolve' ? { ...childEnv, CLAUDE_CODE_MAX_OUTPUT_TOKENS: '300' } : childEnv,
     stdio: ['pipe', 'pipe', 'ignore']
   })
   activeChildren.add(child)
@@ -197,19 +216,34 @@ async function handleRun(req, res) {
   let finished = false
   let buffer = ''
 
-  const timer = setTimeout(() => {
-    timedOut = true
-    if (!res.writableEnded) {
-      res.write(`${JSON.stringify({ type: 'runner_error', kind: 'timeout' })}\n`)
-    }
-    killChild(child)
-  }, body.timeoutMs)
+  const timer = setTimeout(
+    () => {
+      timedOut = true
+      if (!res.writableEnded) {
+        res.write(`${JSON.stringify({ type: 'runner_error', kind: 'timeout' })}\n`)
+      }
+      killChild(child, killGrace)
+    },
+    body.phase ? Math.max(0, executionDeadline - Date.now()) : body.timeoutMs
+  )
   timer.unref()
+
+  // A child or cleanup that has not closed by the hard deadline gets no acknowledgement.
+  const hardTimer = body.phase
+    ? setTimeout(
+        () => {
+          if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+          if (!res.writableEnded) res.end()
+        },
+        Math.max(0, hardDeadline - Date.now())
+      )
+    : undefined
+  hardTimer?.unref()
 
   res.on('close', () => {
     if (!finished) {
       clientClosed = true
-      killChild(child)
+      killChild(child, killGrace)
     }
   })
 
@@ -240,6 +274,7 @@ async function handleRun(req, res) {
     clearTimeout(timer)
     activeChildren.delete(child)
     await cleanup()
+    clearTimeout(hardTimer)
     if (!res.writableEnded) {
       res.write(`${JSON.stringify({ type: 'runner_error', kind: 'spawn_failed' })}\n`)
       res.end()
@@ -259,8 +294,9 @@ async function handleRun(req, res) {
       res.write(`${JSON.stringify({ type: 'runner_error', kind: 'exit', code: code ?? 1 })}\n`)
     }
     await cleanup()
+    clearTimeout(hardTimer)
     if (!res.writableEnded) {
-      if (body.phase) res.write(`${JSON.stringify({ type: 'runner_closed' })}\n`)
+      if (body.phase && Date.now() < hardDeadline) res.write(`${JSON.stringify({ type: 'runner_closed' })}\n`)
       res.end()
     }
     process.stdout.write(`run ended code=${code ?? 'null'} ms=${Date.now() - started}\n`)

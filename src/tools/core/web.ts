@@ -6,9 +6,11 @@ import { PLATFORM_NAME, readPolicyTarget, recognitionOnlyName, type SocialPostTa
 import type { Storage } from '../../storage/database.js'
 import { putFile, readOwnedFile } from '../../storage/files.js'
 import type { PhotoPreparationArgs } from '../../turn/photo-phase.js'
+import { photoProviderDiagnosticsSchema } from '../../turn/photo-resolution-types.js'
 import { SOURCE_ID, type SourceEntry } from '../../turn/sources.js'
 import type { TurnContext } from '../../turn/types.js'
-import { rankPhotoCandidates, selectPhotoCandidate, validatePhotoSignature } from '../photo-candidates.js'
+import { selectPhotoCandidateDetailed, validatePhotoSignature } from '../photo-candidates.js'
+import { discoverPhotoCandidates, type PhotoDiscoveryFailure } from '../photo-discovery.js'
 import { isForbiddenUrl, type ToolPorts } from '../ports.js'
 import { switchedOffPost } from '../read-policy.js'
 import { createSearchDepth, webSearchSchema } from '../search-depth.js'
@@ -226,7 +228,10 @@ export function readPostTool(ports: ToolPorts): ToolDefinition<z.infer<typeof re
 
 async function prepareOwnedPhoto(storage: Storage, ports: ToolPorts, args: PhotoPreparationArgs, context: ToolContext) {
   const control = context.photo!
-  context.signal.throwIfAborted()
+  const deadline = Math.min(context.callDeadline ?? context.deadline, context.deadline)
+  const now = () => context.now().getTime()
+  if (context.signal.aborted || now() >= deadline)
+    return { ok: false, kind: 'timeout', reason: 'budget_exhausted' } as const
   if (args.reuse) {
     const file = args.reuse
     const mime = Object.entries(IMAGE_EXTENSIONS).find(([, ext]) => file.path.endsWith(ext))?.[0]
@@ -234,6 +239,8 @@ async function prepareOwnedPhoto(storage: Storage, ports: ToolPorts, args: Photo
     if (!data || !mime || !validatePhotoSignature({ data, contentType: mime }, control.allowedMimes)) {
       return { ok: false, kind: 'unavailable', reason: 'bound photo is no longer available' } as const
     }
+    if (context.signal.aborted || now() >= deadline)
+      return { ok: false, kind: 'timeout', reason: 'budget_exhausted' } as const
     const committed = context.commit(() => ({
       data: { prepared: true },
       receipt: {
@@ -248,44 +255,43 @@ async function prepareOwnedPhoto(storage: Storage, ports: ToolPorts, args: Photo
   if ((!ports.photoSearch && !ports.search?.images) || !ports.page) {
     return { ok: false, kind: 'unavailable', reason: 'photo search is not set up' } as const
   }
-  let discovery: { candidates: import('../ports.js').ImageCandidate[]; comparisonSubject?: string } | undefined
-  if (ports.photoSearch) {
-    try {
-      const found = await ports.photoSearch.find({ subject: args.subject, query: args.query }, context.signal)
-      if (
-        rankPhotoCandidates(args.subject, found.candidates, {
-          comparisonSubject: found.comparisonSubject,
-          depiction: args.depiction
-        }).length
-      )
-        discovery = found
-    } catch {
-      context.signal.throwIfAborted()
-      // A failed optional dedicated provider does not prevent the configured page-image fallback.
-    }
-  }
-  if (!discovery && ports.search?.images)
-    discovery = { candidates: await ports.search.images(args.query, context.signal) }
-  if (
-    !discovery ||
-    !rankPhotoCandidates(args.subject, discovery.candidates, {
-      comparisonSubject: discovery.comparisonSubject,
-      depiction: args.depiction
-    }).length
-  )
-    return { ok: false, kind: 'unavailable', reason: 'no grounded photo evidence' } as const
-  const selected = await selectPhotoCandidate({
-    subject: args.subject,
-    depiction: args.depiction,
+  const remaining = deadline - now()
+  if (remaining <= 0) return { ok: false, kind: 'timeout', reason: 'budget_exhausted' } as const
+  const discovery = await discoverPhotoCandidates({
+    ...args,
+    photoSearch: ports.photoSearch,
+    search: ports.search,
+    signal: context.signal,
+    budgetMs: Math.min(args.photoOnly ? 10_000 : 8_000, remaining > 4000 ? remaining - 4000 : remaining / 2)
+  })
+  const diagnostics = photoProviderDiagnosticsSchema.safeParse(discovery.diagnostics)
+  if (diagnostics.success) control.discoveryDiagnostics = diagnostics.data
+  const failed = (reason: PhotoDiscoveryFailure | 'all_downloads_failed' | 'all_decodes_failed'): ToolFailure => ({
+    ok: false,
+    kind:
+      reason === 'provider_timeout' || reason === 'budget_exhausted'
+        ? 'timeout'
+        : reason === 'provider_http_error' || reason === 'provider_network_error'
+          ? 'error'
+          : 'unavailable',
+    reason,
+    cause: new Error(JSON.stringify({ reason, providers: discovery.diagnostics }))
+  })
+  if (context.signal.aborted || now() >= deadline) return failed('budget_exhausted')
+  if ('reason' in discovery) return failed(discovery.reason)
+  const selection = await selectPhotoCandidateDetailed({
+    ...args,
     candidates: discovery.candidates,
     comparisonSubject: discovery.comparisonSubject,
     page: ports.page,
     allowedMimes: control.allowedMimes,
-    signal: context.signal
+    signal: context.signal,
+    deadline,
+    now
   })
-  if (!selected)
-    return { ok: false, kind: 'unavailable', reason: 'no grounded photo could be downloaded and decoded' } as const
-  context.signal.throwIfAborted()
+  if ('reason' in selection) return failed(selection.reason)
+  if (context.signal.aborted || now() >= deadline) return failed('budget_exhausted')
+  const selected = selection.photo
   // The registry fences this transaction and binds its receipt to the isolated ingress row.
   const { data } = context.commit(() => {
     const stored = putFile(

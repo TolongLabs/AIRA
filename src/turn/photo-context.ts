@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto'
+import { forReplay } from '../format/footer.js'
+import { photoHistoryText } from '../format/photo-reply.js'
 import { forgetEpoch } from '../memory/store.js'
 import { FORGOTTEN_MESSAGE } from '../memory/types.js'
 import type { Db } from '../storage/database.js'
 import { authoredHash, type PhotoAttempt, type PhotoBinding, type StoredPhotoRequest } from '../storage/web-photo.js'
+import type { PhotoResolutionScope } from './photo-resolution-types.js'
 import { freezePhotoSubjectScope, type PhotoPassage, type PhotoSubjectScope } from './photo-subject.js'
 
 const REFERENT =
@@ -177,6 +180,139 @@ export function scopedPhotoDialogue(
   )
 }
 
+/** Semantic resolution gets a separate data-only snapshot; the pinned fast path is unchanged. */
+function resolutionText(text: string, role: 'user' | 'assistant'): string {
+  if (role === 'assistant') text = photoHistoryText(forReplay(text))
+  return sanitized(text)
+    .replace(/^\[Code wrote this reply[^\n]*$/gim, '')
+    .replace(/^\s*_\p{Extended_Pictographic}️? [^\n]*_\s*$/gmu, '')
+    .replace(/```[\s\S]*?```|`[^`\n]*`/gu, ' ')
+    .replace(/\*\*([^*\n]+)\*\*|\*([^*\n]+)\*|_([^_\n]+)_/gu, '$1$2$3')
+    .replace(
+      /\b(?:https?|ftp|file|data|mailto|tel):\S+|(?:www\.)?\b(?:[\p{L}\p{N}-]+\.)+[\p{L}\p{N}-]{2,}\b[^\s]*|\+?\d(?:[ -]?\d){6,}/giu,
+      ' '
+    )
+    .replace(/<[^>\n]*>|\[[^\]\n]*\]|\{[^}\n]*\}|[@<>[\]{}*`~\p{Cf}]/gu, ' ')
+    .trim()
+}
+
+interface ResolutionRow {
+  id: number
+  mid: string | null
+  role: 'user' | 'assistant'
+  content: string
+  quote: string | null
+  quote_mid: string | null
+  quote_of_aira: number
+  turn_id: string | null
+  verified_hash: string | null
+  action_hash: string | null
+}
+
+export function scopedPhotoResolutionDialogue(
+  db: Db,
+  attempt: PhotoAttempt,
+  actionText: string,
+  limits: PhotoHistoryLimits,
+  now: () => Date
+): PhotoResolutionScope {
+  const epoch = forgetEpoch(db, attempt.chatId)
+  const rowSelect = `SELECT s.id,s.mid,s.role,s.content,s.quote,s.quote_mid,s.quote_of_aira,s.turn_id,
+    p.authored_hash AS verified_hash,p.action_hash FROM session_message s
+    LEFT JOIN web_photo_ingress p ON p.chat_id=s.chat_id AND p.inbound_mid=s.mid
+      AND p.sender_id=s.sender_id AND p.forget_epoch=?`
+  const row = db
+    .prepare(`${rowSelect} WHERE s.chat_id=? AND s.mid=? AND s.role='user' AND s.sender_id=? AND p.route_id=?`)
+    .get(epoch, attempt.chatId, attempt.mid, attempt.senderId, attempt.routeId) as ResolutionRow | undefined
+  const fence = Object.freeze({
+    chatId: attempt.chatId,
+    requestId: attempt.mid,
+    cutoff: row?.id ?? 0,
+    forgetEpoch: epoch,
+    historyEnabled: limits.historyEnabled
+  })
+  const passages: PhotoPassage[] = []
+  const result = () => Object.freeze({ fence, passages: Object.freeze(passages) })
+  if (
+    !row ||
+    row.verified_hash !== authoredHash(row.content) ||
+    (row.action_hash ?? row.verified_hash) !== authoredHash(actionText) ||
+    !actionText.trim()
+  )
+    return result()
+
+  const currentText = resolutionText(actionText, 'user')
+  if (!currentText || currentText.length > 8192) return result()
+  const append = (
+    source: ResolutionRow,
+    kind: PhotoPassage['kind'],
+    text = resolutionText(source.content, source.role)
+  ) => {
+    if (!text || text.length > 8192) return
+    passages.push(
+      Object.freeze({
+        sourceId: opaque(attempt, source.id, kind),
+        chatId: attempt.chatId,
+        position: source.id,
+        forgetEpoch: epoch,
+        kind,
+        role: source.role,
+        provenance: 'dialogue',
+        text
+      })
+    )
+  }
+  if (limits.historyEnabled && limits.maxMessages > 0) {
+    const oldest = new Date(now().getTime() - limits.windowDays * 86_400_000).toISOString()
+    const rows = db
+      .prepare(
+        `${rowSelect} WHERE s.chat_id=? AND s.id<? AND s.created_at>=?
+      ORDER BY s.id DESC LIMIT ?`
+      )
+      .all(epoch, attempt.chatId, row.id, oldest, Math.floor(Math.min(limits.maxMessages, 100))) as ResolutionRow[]
+    const verifiedAssistant = db.prepare(`SELECT u.content,p.authored_hash AS verified_hash FROM turn t
+      JOIN inbound_message i ON i.chat_id=t.chat_id AND i.turn_id=t.turn_id AND i.state='answered'
+      JOIN session_message u ON u.chat_id=i.chat_id AND u.mid=i.mid AND u.sender_id=i.sender_id AND u.role='user'
+      JOIN web_photo_ingress p ON p.chat_id=i.chat_id AND p.inbound_mid=i.mid AND p.sender_id=i.sender_id
+      WHERE t.chat_id=? AND t.turn_id=? AND t.state='delivered' AND p.forget_epoch=?`)
+    const eligible = rows.reverse().filter((source) => {
+      if (source.role === 'user') return source.verified_hash === authoredHash(source.content)
+      if (!source.turn_id) return false
+      const authors = verifiedAssistant.all(attempt.chatId, source.turn_id, epoch) as {
+        content: string
+        verified_hash: string | null
+      }[]
+      return authors.some((author) => author.verified_hash === authoredHash(author.content))
+    })
+    let remaining = 12_000 - currentText.length
+    const quoted =
+      row.quote && row.quote_mid
+        ? eligible.find(
+            (source) =>
+              source.mid === row.quote_mid &&
+              source.content === row.quote &&
+              (source.role === 'assistant') === (row.quote_of_aira === 1)
+          )
+        : undefined
+    const quoteText = quoted ? resolutionText(quoted.content, quoted.role) : ''
+    const retainQuote = quoted && quoteText.length > 0 && quoteText.length <= Math.min(8192, remaining)
+    if (retainQuote) remaining -= quoteText.length
+
+    const prior: { source: ResolutionRow; text: string }[] = []
+    for (const source of eligible.reverse()) {
+      if (prior.length === 12) break
+      const text = resolutionText(source.content, source.role)
+      if (!text || text.length > Math.min(8192, remaining)) continue
+      remaining -= text.length
+      prior.push({ source, text })
+    }
+    for (const { source, text } of prior.reverse()) append(source, 'prior', text)
+    if (retainQuote) append(quoted, 'quote', quoteText)
+  }
+  append(row, 'current', currentText)
+  return result()
+}
+
 export function photoPreparationPrompt(text: string, scope: PhotoSubjectScope) {
   const choices = scope.choices.map(({ choiceId, verbatim }) => ({ choiceId, verbatim }))
   const passages = scope.passages.map(({ sourceId, text, role }) => ({ sourceId, text, role }))
@@ -284,7 +420,7 @@ export function cancelPendingPhoto(db: Db, binding: PhotoBinding, now: () => Dat
     binding.routeId
   )
   db.prepare(
-    `UPDATE web_photo_ingress SET cancelled_at=coalesce(cancelled_at,?)
+    `UPDATE web_photo_ingress SET cancelled_at=coalesce(cancelled_at,?), resolution_plan=NULL
      WHERE chat_id=? AND sender_id=? AND route_id=? AND disposition='owned' AND NOT EXISTS (
        SELECT 1 FROM standalone_delivery d WHERE d.chat_id=web_photo_ingress.chat_id AND d.inbound_mid=web_photo_ingress.inbound_mid
          AND d.web_photo_receipt_id IS NOT NULL AND d.state<>'pending')`
