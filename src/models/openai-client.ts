@@ -197,6 +197,7 @@ function providerError(kind: ModelFailureKind, message: string, body: string): M
 }
 
 const REFUSAL_BODY_PATTERN = /content_policy|content_filter|safety/i
+const CREDIT_BALANCE_DENIAL = /\bcredit balance is too low to access the Anthropic API\b/iu
 
 /** The ModelError for a failed HTTP response. Pure. */
 export function errorForStatus(status: number, bodyText: string): ModelError {
@@ -217,6 +218,15 @@ export function errorForStatus(status: number, bodyText: string): ModelError {
     const body: unknown = JSON.parse(bodyText)
     const error = isRecord(body) && isRecord(body.error) ? body.error : undefined
     code = error?.type ?? error?.code
+    // Account-credit rejection is persistent across prompts. Use the role breaker, not the local spend cap.
+    if (
+      kind === 'malformed' &&
+      status === 400 &&
+      code === 'invalid_request_error' &&
+      typeof error?.message === 'string' &&
+      CREDIT_BALANCE_DENIAL.test(error.message)
+    )
+      kind = 'rate_limit'
   } catch {
     // A non-JSON body carries no safe provider code.
   }

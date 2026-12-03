@@ -392,6 +392,7 @@ export async function createApp(options: AppOptions): Promise<App> {
             ...(route ? { pin: route } : {}),
             deadline,
             beforeRetry,
+            retainFallback: beforeRetry !== undefined,
             config,
             breaker: roleBreaker,
             storage,

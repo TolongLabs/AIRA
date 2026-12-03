@@ -154,7 +154,10 @@ retain the originating phase. If a mixed turn has one remaining call and facts n
 reserve the call for the facts. Skip preparation when the remaining time cannot support both phases.
 The model-attempt allowance counts API requests including provider retries and subscription child
 starts. Reserve the factual loop's baseline requests before preparation, including the final answer.
-The preparation's retries cannot consume that reserve.
+The preparation's retries cannot consume that reserve. The bounded API run keeps a successful fallback for its remaining
+steps rather than re-probing an already failed primary at every factual tool result. A provider
+credit-balance denial is account-wide, not a malformed prompt or AIRA’s own monthly spend cap;
+open the role breaker and use the available fallback, without retrying the rejected request.
 
 End the preparation phase before external intake. API rebuilds the factual prompt and next
 request, not replaying a completed call. Subscription closes the photo-only MCP session and awaits
@@ -229,14 +232,14 @@ The additional run uses the same model and an empty tool session.
 
 ## Failure Kinds
 
-| Kind         | Examples                        | Action                                              |
-| ------------ | ------------------------------- | --------------------------------------------------- |
-| `transient`  | Timeout, 5xx, connection reset  | Retry with backoff inside the deadline              |
-| `rate_limit` | 429, subscription limit reached | Switch to fallback, open the breaker                |
-| `auth`       | 401, 403, expired login         | Switch to fallback, alert the operator              |
-| `refusal`    | The model declines              | Send the pack's refusal line                        |
-| `malformed`  | Empty or unparseable reply      | Retry and switch route, then bounded reply recovery |
-| `budget`     | Monthly cap reached             | Send the pack's limit line                          |
+| Kind         | Examples                                                                 | Action                                              |
+| ------------ | ------------------------------------------------------------------------ | --------------------------------------------------- |
+| `transient`  | Timeout, 5xx, connection reset                                           | Retry with backoff inside the deadline              |
+| `rate_limit` | 429, subscription limit reached, explicit provider credit-balance denial | Switch to fallback, open the breaker                |
+| `auth`       | 401, 403, expired login                                                  | Switch to fallback, alert the operator              |
+| `refusal`    | The model declines                                                       | Send the pack's refusal line                        |
+| `malformed`  | Empty or unparseable reply                                               | Retry and switch route, then bounded reply recovery |
+| `budget`     | Monthly cap reached                                                      | Send the pack's limit line                          |
 
 ## Fallback
 

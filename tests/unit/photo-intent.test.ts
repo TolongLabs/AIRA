@@ -55,6 +55,9 @@ describe('whole utterance and provenance', () => {
     ['Can u look for a pic of a red panda?', 'a red panda', true],
     ['Send the red panda pic.', 'red panda', true],
     ['Where is Mount Fuji? Can u show me the Mount Fuji photo?', 'Mount Fuji', false],
+    ['Hey where is Mount Fuji? Can you show me a photo of it?', 'Mount Fuji', false],
+    ['Hi, where is Mount Fuji? Show me a photo of it.', 'Mount Fuji', false],
+    ['Hey can you show me a photo of Mount Fuji?', 'Mount Fuji', true],
     ['Where is the mountain and can u show me a pic of it?', 'it', false],
     ['Please, show me a photo of Driver Kestrel. Thanks!', 'Driver Kestrel', true],
     ['Show me a photo of the black and white car.', 'the black and white car', true],
@@ -117,6 +120,14 @@ describe('whole utterance and provenance', () => {
 
   it('keeps novel visual requests and competing direct requests ambiguous', () => {
     expect(classify('An image would be nice.').kind).toBe('ambiguous')
+    expect(classify('Hey where is Mount Fuji or Mount Everest? Can you show me a photo of it?').kind).toBe(
+      'ambiguous'
+    )
+    expect(classify('Where is the mountain? Show me a photo of it.')).toMatchObject({
+      kind: 'positive',
+      targetText: 'it'
+    })
+    expect(classify("Hey where is Mount Fuji? Don't show me a photo of it.").kind).toBe('negative')
     expect(classify('Send me a photo of Kestrel. Send me a photo of Sparrow.').kind).toBe('ambiguous')
     expect(classify('Show me a photo of Driver Kestrel\nMaybe tomorrow.').kind).toBe('ambiguous')
   })

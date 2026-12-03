@@ -312,6 +312,25 @@ describe('openai-client', () => {
     }
   })
 
+  it('distinguishes a provider credit-balance denial from a malformed prompt or the local cap', () => {
+    const credit = errorForStatus(
+      400,
+      JSON.stringify({
+        error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' }
+      })
+    )
+    expect(credit.kind).toBe('rate_limit')
+    expect(credit.message).toBe('HTTP 400: invalid_request_error')
+    expect(
+      errorForStatus(400, JSON.stringify({ error: { type: 'invalid_request_error', message: 'Invalid credit field.' } }))
+        .kind
+    ).toBe('malformed')
+    expect(
+      errorForStatus(400, JSON.stringify({ error: { type: 'invalid_request_error', message: 'Invalid tool schema.' } }))
+        .kind
+    ).toBe('malformed')
+  })
+
   it('maps HTTP statuses in errorForStatus and caps the body snippet at 200 chars', () => {
     expect(errorForStatus(401, 'bad key').kind).toBe('auth')
     expect(errorForStatus(403, 'forbidden').kind).toBe('auth')
@@ -648,6 +667,32 @@ describe('routed-client', () => {
     expect(res.text).toBe('from fallback')
     expect(main.requests).toHaveLength(2)
     expect(waits).toEqual([])
+  })
+
+  it('keeps a successful fallback within a bounded photo run without spending two primary retries per step', async () => {
+    const main = fakeModel(Array.from({ length: 7 }, () => new ModelError('malformed', 'bad request')))
+    const fallback = fakeModel([textResponse('search'), textResponse('read'), textResponse('answer')])
+    let attempts = 0
+    const reserve = () => {
+      if (++attempts > 7) throw new ModelError('budget', 'turn model attempt allowance reached')
+    }
+    const client = createRoutedClient({
+      main: { client: main, model: 'main-m' },
+      fallback: { client: fallback, model: 'fb-m' },
+      config: defaultConfig,
+      breaker: createBreaker({ breakerMs: 60_000 }),
+      storage: tmpStorage(),
+      transport: 'api',
+      retainFallback: true,
+      beforeRetry: reserve
+    })
+    for (const text of ['search', 'read', 'answer']) {
+      reserve()
+      expect((await client.call(baseRequest())).text).toBe(text)
+    }
+    expect(main.requests).toHaveLength(2)
+    expect(fallback.requests).toHaveLength(3)
+    expect(attempts).toBe(5)
   })
 
   it('rate_limit opens the breaker, falls back, and subsequent calls skip main', async () => {

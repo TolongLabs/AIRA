@@ -70,7 +70,10 @@ function clauses(text: string): string[] {
     .split(
       /[!?。！？;；\n,，]|\.(?=\s|$)|\band\s+(?=(?:(?:can|could|would)\s+(?:you|u)|send|show|find|get|give|look\s+for|tell me|describe|explain|where|when|who|what)\b)/iu
     )
-    .map((clause) => clause.trim().replace(/^(?:and|also|dan)\s+/iu, ''))
+    .map((clause, index) => {
+      const normalized = clause.trim().replace(/^(?:and|also|dan)\s+/iu, '')
+      return index === 0 ? normalized.replace(/^(?:hey|hi|hello|yo)\s+/iu, '') : normalized
+    })
     .filter(Boolean)
 }
 
@@ -80,6 +83,24 @@ function visualCue(text: string): boolean {
 
 function factOrCourtesy(clause: string): boolean {
   return COURTESY.test(clause) || FACTUAL_VISUAL.test(clause) || (FACTUAL.test(clause) && !visualCue(clause))
+}
+
+/** Only a single preceding standalone location question can pin an explicit same-utterance antecedent.
+ * A generic or open reference continues through the existing prior-dialogue resolver.
+ */
+function currentLocationTarget(text: string, parts: readonly string[], target: string | null): string | null | false {
+  if (target?.toLowerCase() !== 'it') return target
+  const meaningful = parts.filter((part) => !COURTESY.test(part))
+  if (meaningful.length !== 2) return target
+  const question = meaningful[0]!
+  const match = /^where\s+is\s+(.+)$/iu.exec(question)
+  const at = text.indexOf(question)
+  if (!match || at < 0 || !text.slice(at + question.length).trimStart().startsWith('?')) return target
+  const candidate = match[1]!.trim()
+  if (/\b(?:and|or|either|versus|vs|between|near|relative to|in relation to|next to)\b|[&/;:]/iu.test(candidate))
+    return false
+  // Keep common nouns and unresolved roles on the prior-reference path, rather than binding a generic label.
+  return /\p{Lu}\p{Ll}+/u.test(candidate.replace(/^(?:a|an|the)\s+/iu, '')) ? candidate : target
 }
 
 function commandIntent(text: string, commands: readonly CommandMatch[]): PhotoIntent | undefined {
@@ -149,8 +170,11 @@ export function classifyPhotoIntent(input: PhotoIntentInput): PhotoIntent {
     else if (!factOrCourtesy(clause)) otherClause = true
     else if (!COURTESY.test(clause)) photoOnly = false
   }
-  if (targets.length === 1 && !otherClause)
-    return { kind: 'positive', origin: 'natural', targetText: targets[0] ?? null, photoOnly }
+  if (targets.length === 1 && !otherClause) {
+    const target = currentLocationTarget(text, parts, targets[0] ?? null)
+    if (target === false) return { kind: 'ambiguous' }
+    return { kind: 'positive', origin: 'natural', targetText: target, photoOnly }
+  }
   if (targets.length > 0 || otherClause) return { kind: 'ambiguous' }
   return { kind: 'facts-only' }
 }
