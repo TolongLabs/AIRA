@@ -53,6 +53,12 @@ const FACTUAL =
   /^(?:where|when|who|which|what|why|how|did|does|do|is|was|were|are|has|have|describe|explain|tell me|siapa|apa|bila|di mana|berapa|kenapa|bagaimana)\b|(?:吗|嗎|呢|几|幾|什么|什麼|哪里|哪裡|多少)$/iu
 const FACTUAL_VISUAL =
   /^(?:describe\b|(?:what|how|does|do|did|is|are|was|were)\b.+\blooks?\s+like(?:\b.*)?$|who (?:took|shot|captured)\b|how many\b)/iu
+// An appearance question explicitly asks to see the subject; comparisons do not.
+const APPEARANCE = /^(?:what|how)\s+(?:does|do|did)\s+(.+?)\s+looks?\s+like(?:\s+(from\s+.+))?$/iu
+const AERIAL = /^(?:from\s+(?:a\s+)?(?:bird(?:['’]s)?[- ]eye(?:['’]s)?(?:[- ]view)?|above|the air)|aerial(?: view)?)$/iu
+const NON_PUBLIC_APPEARANCE =
+  /^(?:i|me|you|we|us|my|your|our)\b|^(?:(?:the|this|that)\s+)?(?:photos?|pictures?|pics?|images?|portraits?|weather|forecast|schedule|plan|future|outlook)$/iu
+const BARE_SHOW = /^(?:please\s+)?(?:(?:can|could|would)\s+(?:you|u)\s+)?show\s+(?:me|us)(?:\s+please)?$/iu
 const COURTESY = /^(?:hey|hi|hello|please|thanks|thank you|tolong|terima kasih|你好|谢谢|謝謝)$/iu
 
 // Match a bounded set of whole request clauses, not mentions of image-related words.
@@ -73,7 +79,10 @@ function clauses(text: string): string[] {
       /[!?。！？;；\n,，]|\.(?=\s|$)|\band\s+(?=(?:(?:can|could|would)\s+(?:you|u)|send|show|find|get|give|fetch|share|attach|look\s+for|tell me|describe|explain|where|when|who|what)\b)/iu
     )
     .map((clause, index) => {
-      const normalized = clause.trim().replace(/^(?:and|also|dan)\s+/iu, '')
+      const normalized = clause
+        .trim()
+        .replace(/^(?:and|also|dan)\s+/iu, '')
+        .replace(/^then\s+(?=what about\b)/iu, '')
       return index === 0 ? normalized.replace(/^(?:hey|hi|hello|yo)\s+/iu, '') : normalized
     })
     .filter(Boolean)
@@ -96,8 +105,8 @@ function currentQuestionTarget(text: string, parts: readonly string[], target: s
   const meaningful = parts.filter((part) => !COURTESY.test(part))
   if (meaningful.length !== 2) return target
   const question = meaningful[0]!
-  const match = /^(where|who|what)\s+is\s+(.+)$/iu.exec(question)
-  const at = text.indexOf(question)
+  const match = /^(where|who|what)\s+(?:is|about)\s+(.+)$/iu.exec(question)
+  const at = text.toLowerCase().indexOf(question.toLowerCase())
   if (
     !match ||
     at < 0 ||
@@ -112,13 +121,18 @@ function currentQuestionTarget(text: string, parts: readonly string[], target: s
     return false
   // A person question uses a human pronoun; a location/object question uses it. Omitted targets work for both.
   if (target && (match[1]!.toLowerCase() === 'who' ? /^it$/iu.test(target) : !/^it$/iu.test(target))) return false
-  return /\p{Lu}\p{Ll}+/u.test(candidate.replace(/^(?:a|an|the)\s+/iu, '')) ? candidate : target
+  if (/^what\s+about\s+/iu.test(question) && /^the\s+\p{Lu}/u.test(candidate)) return candidate.replace(/^the\s+/u, '')
+  return /\p{Lu}\p{Ll}+/u.test(candidate.replace(/^(?:a|an|the)\s+/iu, '')) || /^(?:a|an)\s+\p{L}+/iu.test(candidate)
+    ? candidate
+    : target
 }
 
 /** Persona-only projection; the authoritative utterance remains unchanged in storage/consent checks. */
 export function photoFactualQuestion(text: string): string {
   return clauses(text)
-    .filter((clause) => !COURTESY.test(clause) && (factOrCourtesy(clause) || !visualCue(clause)))
+    .filter(
+      (clause) => !COURTESY.test(clause) && !BARE_SHOW.test(clause) && (factOrCourtesy(clause) || !visualCue(clause))
+    )
     .join('\n')
 }
 
@@ -142,7 +156,22 @@ export function classifyPhotoIntent(input: PhotoIntentInput): PhotoIntent {
   let otherClause = false
   let depiction: PhotoDepiction | undefined
   let photoOnly = input.commands.length === 0
-  for (const clause of parts) {
+  const appearance = parts.map((clause) => APPEARANCE.exec(clause))
+  for (const [index, clause] of parts.entries()) {
+    const view = appearance[index]
+    if (
+      view &&
+      !NON_PUBLIC_APPEARANCE.test(view[1]!) &&
+      !/\b(?:compared|compare|versus|vs|and|or|but)\b/iu.test(view[1]!) &&
+      (!view[2] || AERIAL.test(view[2]))
+    ) {
+      targets.push(view[1]!.trim())
+      if (view[2]) depiction = 'aerial'
+      photoOnly = false
+      continue
+    }
+    // A bare show-me after one explicit appearance clause reiterates the same request.
+    if (BARE_SHOW.test(clause) && index > 0 && appearance[index - 1] && targets.length === 1) continue
     const request = REQUESTS.map((pattern) => pattern.exec(clause)).find(Boolean)
     if (request && !/\b(?:but|however|instead|rather than|and then)\b|但是|不过|不過/iu.test(request[1] ?? '')) {
       targets.push(request[1]?.trim() || null)

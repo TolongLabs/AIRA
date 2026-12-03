@@ -90,6 +90,7 @@ import { createSerpApiIdentify } from './tools/identify.js'
 import { registerLessonTools } from './tools/lessons/index.js'
 import { connectMcpServers } from './tools/mcp-client.js'
 import { registerOwnerTools } from './tools/owner/index.js'
+import { createSerpApiPhotoSearch } from './tools/photo-discovery.js'
 import { createFetchPagePort, type ToolPorts } from './tools/ports.js'
 import { createToolRegistry, type ToolRegistry } from './tools/registry.js'
 import { type Alerter, createAlerter } from './turn/alerts.js'
@@ -516,6 +517,12 @@ export async function createApp(options: AppOptions): Promise<App> {
     const registry = createToolRegistry({ storage, config, logger: logger.child({ module: 'tools' }), redactor, now })
     const exaKey = env['EXA_API_KEY']
     const serpKey = env['SERPAPI_API_KEY']
+    // An injected search port is a complete offline seam unless its own photo port is supplied.
+    const photoSearch =
+      options.ports?.photoSearch ??
+      (!options.ports?.search && typeof serpKey === 'string' && serpKey.trim()
+        ? createSerpApiPhotoSearch({ apiKey: serpKey })
+        : undefined)
     let search = options.ports?.search
     if (!search && config.search.provider === 'exa') {
       if (typeof exaKey === 'string' && exaKey.length > 0) {
@@ -670,6 +677,7 @@ export async function createApp(options: AppOptions): Promise<App> {
           options.ports?.page ?? createFetchPagePort({ preserveLines: true, maxChars: config.search.pageMaxChars }),
         schedule,
         ...(search ? { search } : {}),
+        ...(photoSearch ? { photoSearch } : {}),
         ...options.ports,
         filesDir: paths.files
       },

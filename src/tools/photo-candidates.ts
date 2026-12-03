@@ -18,6 +18,60 @@ function words(text: string): string {
     .trim()
 }
 
+export function photoComparisonSubject(subject: string): string {
+  return words(
+    subject
+      .trim()
+      .normalize('NFKC')
+      .replace(/^(?:a|an|the)\s+(?=\p{Ll})/u, '')
+  )
+}
+
+/** Keep the exact named city; permit only the corresponding "city of X" word order. */
+export function dedicatedPhotoSubjects(subject: string): string[] {
+  const target = photoComparisonSubject(subject)
+  const city = /^(.+) city$/u.exec(subject.trim())
+  return city && /\p{Lu}\p{Ll}+/u.test(city[1]!) ? [target, `city of ${photoComparisonSubject(city[1]!)}`] : [target]
+}
+
+function editDistance(left: string, right: string): number {
+  const a = Array.from(left),
+    b = Array.from(right)
+  const rows = Array.from({ length: a.length + 1 }, (_, i) =>
+    Array.from({ length: b.length + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0))
+  )
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++) {
+      rows[i]![j] = Math.min(
+        rows[i - 1]![j]! + 1,
+        rows[i]![j - 1]! + 1,
+        rows[i - 1]![j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1)
+      )
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1])
+        rows[i]![j] = Math.min(rows[i]![j]!, rows[i - 2]![j - 2]! + 1)
+    }
+  return rows[a.length]![b.length]!
+}
+
+/** Only a single, sufficiently long token can change. The frozen subject is never replaced. */
+export function photoSubjectCorrection(subject: string, alternative: string, maxEdits: 1 | 3): string | undefined {
+  const target = photoComparisonSubject(subject).split(' ')
+  const variant = words(alternative).split(' ')
+  if (target.length !== variant.length || alternative.length > 100) return
+  const changes = target.flatMap((word, i) => (word !== variant[i] ? [i] : []))
+  if (changes.length !== 1) return
+  const index = changes[0]!,
+    left = target[index]!,
+    right = variant[index]!
+  const min = Math.min(Array.from(left).length, Array.from(right).length)
+  if (min < 5) return
+  const distance = editDistance(left, right)
+  if (distance > maxEdits || min < 4 + distance) return
+  // A longer correction requires a lower-case multiword phrase; do not fuzzily rename proper names.
+  if (distance > 1 && (target.length < 2 || /\p{Lu}/u.test(subject))) return
+  return variant.join(' ')
+}
+
 function mentions(text: string, subject: string): boolean {
   return ` ${words(text)} `.includes(` ${subject} `)
 }
@@ -107,16 +161,23 @@ function assetScore(filename: string, observation: ImageEvidence, subject: strin
  * Rank only evidence for the already-grounded subject. No permission or identity is inferred
  * from provider text. URL-only legacy candidates intentionally cannot qualify for this path.
  */
-export function rankPhotoCandidates(subject: string, candidates: readonly ImageCandidate[]): ImageCandidate[] {
+const AERIAL_EVIDENCE = /\b(?:aerial|bird s? eye|from above|from the sky|overhead|drone)\b/iu
+const IMAGE_NON_PHOTO = /\b(?:posters?|wall art|vectors?|illustrations?|clipart|3d render)\b/iu
+const LOWER_QUALITY_IMAGE = /\bstock (?:photo|image)s?\b|(?:^|\.)(?:instagram\.com|facebook\.com|fbsbx\.com)$/iu
+
+export function rankPhotoCandidates(
+  subject: string,
+  candidates: readonly ImageCandidate[],
+  options: { comparisonSubject?: string; depiction?: PhotoDepiction } = {}
+): ImageCandidate[] {
   // A conversational determiner is not part of the depiction; keep the original grounded span
   // and query intact. Preserve capitalized names/initials and every other qualifier.
-  const target = words(
-    subject
-      .trim()
-      .normalize('NFKC')
-      .replace(/^(?:a|an|the)\s+(?=\p{Ll})/u, '')
-  )
+  const target = photoComparisonSubject(subject)
   if (!target || Array.from(subject).length > 100) return []
+  const dedicatedTargets = dedicatedPhotoSubjects(subject)
+  const corrected = options.comparisonSubject
+    ? photoSubjectCorrection(subject, options.comparisonSubject, 3)
+    : undefined
   const grouped = new Map<string, ImageEvidence[]>()
   if (candidates.length > MAX_CANDIDATES) return []
   for (const candidate of candidates) {
@@ -149,6 +210,35 @@ export function rankPhotoCandidates(subject: string, candidates: readonly ImageC
         observation.providerRank < 1
       )
         continue
+      if (
+        options.depiction === 'aerial' &&
+        !AERIAL_EVIDENCE.test(words(`${title} ${filename} ${observation.assetLabel ?? ''}`))
+      )
+        continue
+      if (observation.relation === 'image') {
+        const match =
+          dedicatedTargets.find((t) => mentions(title, t)) ??
+          (corrected && mentions(title, corrected) ? corrected : undefined)
+        if (
+          !match ||
+          negativeEvidence(title, match) ||
+          negativeEvidence(path, match) ||
+          negativeEvidence(decodedPath(parent) ?? '', match) ||
+          IMAGE_NON_PHOTO.test(words(title).replace(match, ''))
+        ) {
+          conflicted = true
+          break
+        }
+        const qualityPenalty =
+          LOWER_QUALITY_IMAGE.test(title) || LOWER_QUALITY_IMAGE.test(new URL(url).hostname) ? 2 : 0
+        const relevance = (match === corrected ? 5 : 6) - qualityPenalty
+        qualifyingParents.add(parent)
+        if (relevance > score) {
+          score = relevance
+          rank = observation.providerRank
+        } else if (relevance === score) rank = Math.min(rank, observation.providerRank)
+        continue
+      }
       const stockItem = sameStockPhotoItem(url, parent, title, target)
       const asset = assetScore(stockItem ? '' : filename, observation, target)
       if (asset < 0) {
@@ -193,7 +283,7 @@ const FORMATS = {
 
 export type PhotoMime = keyof typeof FORMATS
 /** Accepts all grounded subject depictions; object is an alias for a generic photo. */
-export type PhotoDepiction = 'photo' | 'portrait' | 'full-body' | 'object'
+export type PhotoDepiction = 'photo' | 'portrait' | 'full-body' | 'aerial' | 'object'
 export interface ValidatedPhoto {
   data: Buffer
   mime: PhotoMime
@@ -374,13 +464,17 @@ export async function selectPhotoCandidate(input: {
   subject: string
   depiction: PhotoDepiction
   candidates: readonly ImageCandidate[]
+  comparisonSubject?: string
   page: Pick<PagePort, 'download'>
   allowedMimes: readonly string[]
   signal: AbortSignal
 }): Promise<ValidatedPhoto | undefined> {
   if (!input.allowedMimes.some((mime) => photoMime(mime))) return
   const signal = AbortSignal.any([input.signal, AbortSignal.timeout(SELECTION_TIMEOUT_MS)])
-  for (const candidate of rankPhotoCandidates(input.subject, input.candidates)) {
+  for (const candidate of rankPhotoCandidates(input.subject, input.candidates, {
+    comparisonSubject: input.comparisonSubject,
+    depiction: input.depiction
+  })) {
     if (signal.aborted) return
     try {
       const file = await downloadCandidate(input.page, candidate.url, signal)

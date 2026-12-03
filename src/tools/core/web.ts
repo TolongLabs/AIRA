@@ -8,7 +8,7 @@ import { putFile, readOwnedFile } from '../../storage/files.js'
 import type { PhotoPreparationArgs } from '../../turn/photo-phase.js'
 import { SOURCE_ID, type SourceEntry } from '../../turn/sources.js'
 import type { TurnContext } from '../../turn/types.js'
-import { selectPhotoCandidate, validatePhotoSignature } from '../photo-candidates.js'
+import { rankPhotoCandidates, selectPhotoCandidate, validatePhotoSignature } from '../photo-candidates.js'
 import { isForbiddenUrl, type ToolPorts } from '../ports.js'
 import { switchedOffPost } from '../read-policy.js'
 import { createSearchDepth, webSearchSchema } from '../search-depth.js'
@@ -245,19 +245,46 @@ async function prepareOwnedPhoto(storage: Storage, ports: ToolPorts, args: Photo
     }))
     return { ok: true, data: committed.data } as const
   }
-  if (!ports.search?.images || !ports.page) {
+  if ((!ports.photoSearch && !ports.search?.images) || !ports.page) {
     return { ok: false, kind: 'unavailable', reason: 'photo search is not set up' } as const
   }
-  const candidates = await ports.search.images(args.query, context.signal)
+  let discovery: { candidates: import('../ports.js').ImageCandidate[]; comparisonSubject?: string } | undefined
+  if (ports.photoSearch) {
+    try {
+      const found = await ports.photoSearch.find({ subject: args.subject, query: args.query }, context.signal)
+      if (
+        rankPhotoCandidates(args.subject, found.candidates, {
+          comparisonSubject: found.comparisonSubject,
+          depiction: args.depiction
+        }).length
+      )
+        discovery = found
+    } catch {
+      context.signal.throwIfAborted()
+      // A failed optional dedicated provider does not prevent the configured page-image fallback.
+    }
+  }
+  if (!discovery && ports.search?.images)
+    discovery = { candidates: await ports.search.images(args.query, context.signal) }
+  if (
+    !discovery ||
+    !rankPhotoCandidates(args.subject, discovery.candidates, {
+      comparisonSubject: discovery.comparisonSubject,
+      depiction: args.depiction
+    }).length
+  )
+    return { ok: false, kind: 'unavailable', reason: 'no grounded photo evidence' } as const
   const selected = await selectPhotoCandidate({
     subject: args.subject,
     depiction: args.depiction,
-    candidates,
+    candidates: discovery.candidates,
+    comparisonSubject: discovery.comparisonSubject,
     page: ports.page,
     allowedMimes: control.allowedMimes,
     signal: context.signal
   })
-  if (!selected) return { ok: false, kind: 'unavailable', reason: 'no grounded photo found' } as const
+  if (!selected)
+    return { ok: false, kind: 'unavailable', reason: 'no grounded photo could be downloaded and decoded' } as const
   context.signal.throwIfAborted()
   // The registry fences this transaction and binds its receipt to the isolated ingress row.
   const { data } = context.commit(() => {

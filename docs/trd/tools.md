@@ -85,10 +85,11 @@ photo command or tool-catalog entry in member-facing help. Unnegotiated conversa
 issue a new untyped photo. The owner feature switch remains independent.
 
 Recognize supported multilingual and code-switched requests, common greeting/shorthand, direct
-imperatives and plural picture requests (at most one image). Resolve a direct exact subject or one
-uniquely compatible named antecedent in a preceding separate factual question, including an omitted
-object or pronoun. Distinguish describing an appearance from asking to see a picture. Competing
-referents, role mismatch, and uncertain consent clarify; no external fact read can supply authority.
+imperatives, continuation questions, and explicit requests to show an appearance (at most one image).
+Resolve a direct exact subject or one uniquely compatible named antecedent in a preceding separate
+factual question, including an omitted object or pronoun. A clear question about what a subject looks like implies a photo, even without a
+separate send/show request. Comparisons, private/self appearance, figurative questions and questions
+about existing photos remain factual. Competing referents, role mismatch, and uncertain consent clarify; no external fact read can supply authority.
 
 Freeze eligible sanitized current utterance and bounded visible dialogue before external reads.
 Server-issued choice IDs bind exact current subject ranges. Code can prepare a single unambiguous
@@ -105,10 +106,23 @@ and file hash. Existing command-origin tombstones and sealed delivery claims rem
 unprepared retired commands cannot gain new photo authority. The factual phase permanently withdraws
 photo preparation and observes remaining command order. See [Models](models.md#photo-phase-boundary).
 
-Discovery builds a subject-specific query from the frozen span and finite depiction type.
+Discovery builds a subject-specific query from the frozen span and finite depiction type, including
+an explicitly requested aerial view. Prefer the dedicated Google Images provider using the existing
+SerpApi credential when configured; use Exa page-image discovery when that provider is absent,
+unavailable or yields no eligible image evidence. Provider calls and at most three guarded download
+attempts remain inside the one preparation budget. Only the frozen subject and depiction leave the
+chat. A provider spelling correction can supply a comparison-only alternate for one single-token
+edit of a word with at least five characters. For a longer misspelling in a lowercase multiword phrase,
+three distinct source domains with the same leading image title phrase may support a unique one-token alternate
+(at most three character edits, at least seven characters for three edits). Reject conflicting
+alternates. This never replaces the authored subject or permission.
+Dedicated results bind the image-specific title to the original HTTPS asset and source page. Require
+matching title evidence (including a literal `X city` / `city of X` reordering), exclude products,
+posters and graphics, prefer non-stock/non-social sources, and retain the original guard, byte and decoder checks. For aerial requests require image-specific
+viewpoint evidence, not an arbitrary ground-level photo.
 For candidate comparison only, a leading lowercase English article (`a`, `an`, or `the`) before a
-lowercase term may be omitted. Keep the frozen subject and query unchanged; do not erase other
-qualifiers or a candidate's conflicting subject evidence.
+lowercase term may be omitted. Keep the frozen subject unchanged; the dedicated query may omit that
+conversational determiner. Do not erase other qualifiers or a candidate's conflicting subject evidence.
 Retain provider parent title and URL, main/extra relation and rank. An individual subject page can
 qualify its opaque main image; an extra needs asset-specific evidence. A directly identified stock-photo
 item can qualify its main image when the reviewed Pexels or Pixabay page and image URL share the exact
@@ -289,8 +303,8 @@ cleaning chain and the bubble splitter.
 - A failed schedule-file rewrite warns `reminder_schedule_sync_failed` and leaves the committed row. The next change
   or start-up reconciliation rewrites the file.
 - `send_photo` downloads at most 5 MB. It accepts only jpeg, png, webp and gif, and refuses a non-image as invalid.
-- `send_photo` finds candidates through the search provider's image search. With Exa it is one search call that asks
-  for each result's main image and up to 3 image links per result; candidates keep result order, the main image first,
+- `send_photo` finds candidates through the search provider's image search. With Exa it is one fallback search call that
+  asks for each result's main image and up to 3 image links per result; candidates keep result order, the main image first,
   and only `https` URLs with an image extension or an image content type are tried, at most 3, until one downloads
   within the limits. With no image search, `send_photo` answers `unavailable`.
 - `research_start` refuses a second concurrent job per chat. A topic that names a pdf or a report presets the PDF want.

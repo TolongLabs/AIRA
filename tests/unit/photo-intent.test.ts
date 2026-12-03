@@ -78,7 +78,6 @@ describe('whole utterance and provenance', () => {
   it.each([
     'Where did Driver Kestrel finish?',
     'Describe their appearance.',
-    'How does Driver Kestrel look like?',
     'What is a photo finish?',
     'Was it a photo finish?'
   ])('does not mistake a factual question for consent: %s', (text) => {
@@ -179,14 +178,12 @@ describe('conservative scope regressions', () => {
     ).not.toBe('positive')
   })
 
-  it.each([
-    'What does Kestrel look like?',
-    'Does Driver Kestrel look like Driver Osprey?',
-    'Who took that photo?',
-    'Describe the picture.'
-  ])('recognizes facts-only visual questions: %s', (text) => {
-    expect(classify(text).kind).toBe('facts-only')
-  })
+  it.each(['Does Driver Kestrel look like Driver Osprey?', 'Who took that photo?', 'Describe the picture.'])(
+    'recognizes facts-only visual questions: %s',
+    (text) => {
+      expect(classify(text).kind).toBe('facts-only')
+    }
+  )
 
   it.each([
     ['Can you show me what that driver looks like?', 'that driver', true],
@@ -221,3 +218,43 @@ it.each([
 ])('projects only the factual request in %s', (text, facts) => {
   expect(photoFactualQuestion(text)).toBe(facts)
 })
+
+describe('explicit continuation and viewpoint requests', () => {
+  it('grounds a continuation question and its explicit picture request', () => {
+    expect(classify('Then what about the Versailes? Can you show me a picture of it?')).toMatchObject({
+      kind: 'positive',
+      targetText: 'Versailes',
+      photoOnly: false
+    })
+  })
+  it('grounds a request to show a named aerial appearance', () => {
+    expect(classify("How does London city look like from bird eye's view, can you show me?")).toMatchObject({
+      kind: 'positive',
+      targetText: 'London city',
+      depiction: 'aerial',
+      photoOnly: false
+    })
+  })
+  it('does not authorize a bare show-me request without visual context', () => {
+    expect(classify('Show me what happened yesterday.').kind).not.toBe('positive')
+  })
+  it('does not authorize an appearance comparison with two subjects', () => {
+    expect(classify('How does London look compared to Paris, can you show me?').kind).not.toBe('positive')
+  })
+})
+
+it.each([
+  ['What does a red panda look like?', 'a red panda'],
+  ['What is a pirarae dog? How does it look like?', 'a pirarae dog']
+])('authorizes a clear appearance question without a separate send request: %s', (text, targetText) => {
+  expect(classify(text)).toMatchObject({ kind: 'positive', targetText, photoOnly: false })
+})
+
+it.each([
+  'What do you look like?',
+  'What does my dog look like?',
+  'What does the photo look like?',
+  'What does the weather look like?'
+])('does not infer public image consent for a private, existing-image or figurative appearance question: %s', (text) =>
+  expect(classify(text).kind).toBe('facts-only')
+)

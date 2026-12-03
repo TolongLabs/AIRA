@@ -548,6 +548,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       const depiction =
         storedPhoto.depiction === 'portrait' ||
         storedPhoto.depiction === 'full-body' ||
+        storedPhoto.depiction === 'aerial' ||
         storedPhoto.depiction === 'photo'
           ? storedPhoto.depiction
           : intent.kind === 'positive'
