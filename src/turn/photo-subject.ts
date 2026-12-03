@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 
-export const PHOTO_DEPICTIONS = ['photo', 'portrait', 'full-body'] as const
+export const PHOTO_DEPICTIONS = ['photo', 'portrait', 'full-body', 'aerial'] as const
 export type PhotoDepiction = (typeof PHOTO_DEPICTIONS)[number]
 
 export interface PhotoSubjectFence {

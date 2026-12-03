@@ -98,8 +98,9 @@ export function scopedPhotoDialogue(
       text: sanitized(text)
     }
   }
-  if (!current) return freezePhotoSubjectScope(fence, [], { kind: 'prior' }, ['photo', 'portrait', 'full-body'])
-  const allowed = ['photo', 'portrait', 'full-body'] as const
+  if (!current)
+    return freezePhotoSubjectScope(fence, [], { kind: 'prior' }, ['photo', 'portrait', 'full-body', 'aerial'])
+  const allowed = ['photo', 'portrait', 'full-body', 'aerial'] as const
   if (request.origin === 'clarification') {
     const evidence = request.subjectEvidence ? (JSON.parse(request.subjectEvidence) as { position?: unknown }) : {}
     const source =

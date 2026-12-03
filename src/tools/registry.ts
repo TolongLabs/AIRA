@@ -592,7 +592,9 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
             ? 'photo'
             : subject.depiction === 'portrait'
               ? 'portrait photo'
-              : 'full body photo'
+              : subject.depiction === 'aerial'
+                ? 'aerial photo'
+                : 'full body photo'
         return {
           query: `${subject.subject} ${modifier}`,
           subject: subject.subject,
@@ -663,6 +665,9 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     if (outcome.ok) noteSources(name, args, outcome.data, context, call.callId)
     const durationMs = Math.max(0, now().getTime() - startedAt.getTime())
     const outcomeLabel = outcome.ok ? 'ok' : outcome.kind
+    if (name === 'send_photo' && !outcome.ok && outcome.kind === 'unavailable')
+      deps.logger.info('photo.preparation_unavailable', { turnId: context.turnId, reason: outcome.reason })
+
     const receiptId = outcome.ok ? outcome.receipt?.receiptId : undefined
     try {
       const toolCallId = deps.storage.tx((db) => {

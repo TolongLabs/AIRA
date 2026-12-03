@@ -33,7 +33,7 @@ export interface MemoryPort {
 export interface ImageEvidence {
   parentTitle?: string
   parentUrl?: string
-  relation: 'main' | 'extra'
+  relation: 'main' | 'extra' | 'image'
   providerRank: number
   assetLabel?: string
 }
@@ -42,6 +42,17 @@ export interface ImageCandidate {
   url: string
   /** Optional for legacy providers. Preserve all bounded observations, even for duplicate asset URLs. */
   evidence?: ImageEvidence[]
+}
+
+export interface PhotoSearchPort {
+  find(
+    input: { subject: string; query: string },
+    signal: AbortSignal
+  ): Promise<{
+    candidates: ImageCandidate[]
+    /** Validated comparison-only spelling; never a new authored subject. */
+    comparisonSubject?: string
+  }>
 }
 
 export interface SearchPort {
@@ -89,6 +100,7 @@ export interface ToolPorts {
   reportFormat?: ReportFormat
   memory?: MemoryPort
   search?: SearchPort
+  photoSearch?: PhotoSearchPort
   lyrics?: LyricsPort
   page?: PagePort
   /** One guarded page operation for search depth, without switching to another provider. */

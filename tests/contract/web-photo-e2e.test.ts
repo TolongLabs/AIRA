@@ -19,6 +19,7 @@ import {
 } from '../../src/models/types.js'
 import { ensureChat, setChatStatus } from '../../src/settings/chats.js'
 import { setSetting } from '../../src/settings/settings.js'
+import { createSerpApiPhotoSearch } from '../../src/tools/photo-discovery.js'
 import { CHAT, startApp } from '../support/app.js'
 import { testConfig } from '../support/core.js'
 import { tmpDir } from '../support/tmp.js'
@@ -118,6 +119,7 @@ async function fixture({
   mainFailure,
   location = false,
   abstainPhoto = false,
+  dedicated,
   factFailure
 }: {
   candidates?: 'match' | 'unrelated' | 'failed'
@@ -131,6 +133,7 @@ async function fixture({
   mainFailure?: 'credit' | 'malformed'
   location?: boolean
   abstainPhoto?: boolean
+  dedicated?: 'match' | 'empty' | 'failed'
   factFailure?: 'refusal' | 'only-status'
 } = {}) {
   const root = tmpDir('photo-owned-app-')
@@ -190,6 +193,7 @@ async function fixture({
   const mapPng = makePng('testsrc2=size=320x480:rate=1')
   expect(sha256(mapPng)).not.toBe(sha256(png))
   const images: string[] = []
+  const dedicatedQueries: string[] = []
   const searches: string[] = []
   const downloads: string[] = []
   const reads: string[] = []
@@ -299,6 +303,63 @@ async function fixture({
       c.links.baseUrl = ''
     },
     ports: {
+      ...(dedicated
+        ? {
+            photoSearch: createSerpApiPhotoSearch({
+              apiKey: 'fixture-key',
+              fetch: async (input) => {
+                const query = new URL(String(input)).searchParams.get('q')!
+                dedicatedQueries.push(query)
+                if (dedicated === 'failed') return new Response('', { status: 503 })
+                if (dedicated === 'empty') return new Response(JSON.stringify({ images_results: [] }))
+                if (query.includes('pirarae'))
+                  return new Response(
+                    JSON.stringify({
+                      search_information: { spelling_fix: 'pirate dog photo' },
+                      images_results: [
+                        {
+                          title: 'Prairie dog - Wildlife',
+                          original: portraitUrl,
+                          link: 'https://one.example.org/photo'
+                        },
+                        {
+                          title: 'Prairie dog | Zoo',
+                          original: backupPortraitUrl,
+                          link: 'https://two.example.com/photo'
+                        },
+                        {
+                          title: 'Prairie dog | Encyclopedia',
+                          original: 'https://assets.example.test/other-prairie.jpg',
+                          link: 'https://three.example.net/photo'
+                        }
+                      ]
+                    })
+                  )
+                const corrected = query.includes('Versailes') ? 'Versailles photo' : undefined
+                const title = corrected
+                  ? 'Palace of Versailles'
+                  : query.includes('aerial')
+                    ? 'Aerial view of London city'
+                    : query.replace(/ photo$/, '')
+                return new Response(
+                  JSON.stringify({
+                    search_information: { spelling_fix: corrected },
+                    images_results: [
+                      {
+                        position: 1,
+                        title,
+                        original: location ? stockPhotoUrl : portraitUrl,
+                        link: 'https://photos.example.test/source',
+                        original_width: 320,
+                        original_height: 480
+                      }
+                    ]
+                  })
+                )
+              }
+            })
+          }
+        : {}),
       search: {
         async search(query) {
           searches.push(query)
@@ -640,6 +701,7 @@ async function fixture({
     stickerFile,
     png,
     images,
+    dedicatedQueries,
     searches,
     downloads,
     reads,
@@ -697,6 +759,56 @@ afterEach(() => {
 })
 
 describe('native photo route through installed core seams', () => {
+  it.each([
+    ['Then what about the Versailes? Can you show me a picture of it?', 'Versailes photo', 'photo'],
+    ["How does London city look like from bird eye's view, can you show me?", 'London city aerial photo', 'aerial'],
+    ['What does Driver Kestrel look like?', 'Driver Kestrel photo', 'photo'],
+    ['Where is Mount Tahan? Can you show me a photo of it?', 'Mount Tahan photo', 'photo'],
+    ['What is a pirarae dog? How does it look like?', 'pirarae dog photo', 'photo']
+  ])(
+    'delivers a dedicated image for natural request %s',
+    async (prompt, query, depiction) => {
+      const f = await fixture({
+        kind: 'dm',
+        dedicated: 'match',
+        candidates: 'unrelated',
+        stickerPack: true,
+        stickerRoute: true
+      })
+      const mid = 'dedicated-photo'
+      const image = await prepare(f, authored(mid, prompt))
+      await f.dispatch(mid, image)
+      const text = await f.finalText(mid)
+      expect(text).not.toMatch(/which subject|\/photo|sample tray/i)
+      expect(f.dedicatedQueries).toEqual([query])
+      expect(f.images).toEqual([])
+      expect(f.downloads).toEqual([portraitUrl])
+      expect(f.native.filter((c) => c.method === 'send_image_file')).toHaveLength(1)
+      expect(f.native.filter((c) => c.method === 'send_sticker')).toHaveLength(1)
+      expect(
+        f.app.storage.read((db) =>
+          db.prepare('SELECT depiction FROM web_photo_ingress WHERE preparation_receipt_id IS NOT NULL').pluck().get()
+        )
+      ).toBe(depiction)
+    },
+    20000
+  )
+
+  it.each(['empty', 'failed'] as const)(
+    'falls back to Exa when dedicated photo discovery is %s',
+    async (dedicated) => {
+      const f = await fixture({ kind: 'dm', location: true, dedicated })
+      const mid = 'dedicated-fallback'
+      const image = await prepare(f, authored(mid, 'Show me a photo of Mount Fuji.'))
+      await f.dispatch(mid, image)
+      expect(await f.finalText(mid)).toContain('Here you go.')
+      expect(f.dedicatedQueries).toEqual(['Mount Fuji photo'])
+      expect(f.images).toEqual(['Mount Fuji photo'])
+      expect(f.downloads).toEqual([stockPhotoUrl])
+    },
+    20000
+  )
+
   it('finishes a greeting plus local pronoun mixed DM despite a provider credit denial', async () => {
     const f = await fixture({ kind: 'dm', location: true, mainFailure: 'credit', abstainPhoto: true })
     const mid = 'local-location-credit'
