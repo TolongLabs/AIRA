@@ -120,9 +120,7 @@ describe('whole utterance and provenance', () => {
 
   it('keeps novel visual requests and competing direct requests ambiguous', () => {
     expect(classify('An image would be nice.').kind).toBe('ambiguous')
-    expect(classify('Hey where is Mount Fuji or Mount Everest? Can you show me a photo of it?').kind).toBe(
-      'ambiguous'
-    )
+    expect(classify('Hey where is Mount Fuji or Mount Everest? Can you show me a photo of it?').kind).toBe('ambiguous')
     expect(classify('Where is the mountain? Show me a photo of it.')).toMatchObject({
       kind: 'positive',
       targetText: 'it'

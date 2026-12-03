@@ -10,7 +10,13 @@ import { VERIFIED_STANDALONE_PHOTO_HELPERS } from '../../src/gateway/standalone-
 import type { NativePhotoIngress, PhotoAction } from '../../src/gateway/web-photo-gateway.js'
 import { forgetBarrier } from '../../src/memory/store.js'
 import { errorForStatus } from '../../src/models/openai-client.js'
-import { type ModelClient, ModelError, type ModelMessage, type ModelRequest, type ModelResponse } from '../../src/models/types.js'
+import {
+  type ModelClient,
+  ModelError,
+  type ModelMessage,
+  type ModelRequest,
+  type ModelResponse
+} from '../../src/models/types.js'
 import { ensureChat, setChatStatus } from '../../src/settings/chats.js'
 import { setSetting } from '../../src/settings/settings.js'
 import { CHAT, startApp } from '../support/app.js'
@@ -225,7 +231,11 @@ async function fixture({
       if (!tools.length && names.includes('web_search'))
         return answer(request, {
           toolCalls: [
-            { id: 'same-provider-id', name: 'web_search', args: { query: location ? 'Mount Fuji location' : 'Driver Kestrel latest race result' } }
+            {
+              id: 'same-provider-id',
+              name: 'web_search',
+              args: { query: location ? 'Mount Fuji location' : 'Driver Kestrel latest race result' }
+            }
           ]
         })
       if (tools.length === 1 && names.includes('read_page'))
@@ -255,9 +265,15 @@ async function fixture({
     async call(request) {
       primaryRequests.push(structuredClone(request))
       if (mainFailure === 'credit')
-        throw errorForStatus(400, JSON.stringify({
-          error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' }
-        }))
+        throw errorForStatus(
+          400,
+          JSON.stringify({
+            error: {
+              type: 'invalid_request_error',
+              message: 'Your credit balance is too low to access the Anthropic API.'
+            }
+          })
+        )
       throw new ModelError('malformed', 'fixture primary rejected the request')
     }
   }
@@ -287,7 +303,12 @@ async function fixture({
             {
               url: mapUrl,
               evidence: [
-                { parentTitle: location ? 'Mount Fuji trail map' : 'Driver Kestrel race results', parentUrl: resultUrl, relation: 'main', providerRank: 1 }
+                {
+                  parentTitle: location ? 'Mount Fuji trail map' : 'Driver Kestrel race results',
+                  parentUrl: resultUrl,
+                  relation: 'main',
+                  providerRank: 1
+                }
               ]
             },
             ...(candidates !== 'unrelated'
@@ -339,7 +360,10 @@ async function fixture({
         async read(url) {
           reads.push(url)
           await delay(5)
-          return { title: 'Result', text: `${location ? subject + ' is in Japan.' : 'Driver Kestrel placed fourth.'} ${pageInstruction}` }
+          return {
+            title: 'Result',
+            text: `${location ? subject + ' is in Japan.' : 'Driver Kestrel placed fourth.'} ${pageInstruction}`
+          }
         },
         async download(url) {
           downloads.push(url)
@@ -677,9 +701,9 @@ describe('native photo route through installed core seams', () => {
   it('finishes facts and a clarification on the successful fallback after a malformed primary', async () => {
     const f = await fixture({ kind: 'dm', mainFailure: 'malformed' })
     const mid = 'clarify-fallback-facts'
-    expect((await f.ingress(authored(mid, 'An image would be nice. Where did Driver Kestrel finish?'))).disposition).toBe(
-      'owned'
-    )
+    expect(
+      (await f.ingress(authored(mid, 'An image would be nice. Where did Driver Kestrel finish?'))).disposition
+    ).toBe('owned')
     const text = await f.finalText(mid)
     assertFacts(f, text)
     assertNoPhoto(f, text)
