@@ -152,26 +152,27 @@ elapsed tool time, call-ID sequence and outstanding command obligations. Initial
 limits before declarations or MCP listing. Dispatch rejects cached or stale calls and API batches
 retain the originating phase. If a mixed turn has one remaining call and facts need lookup,
 reserve the call for the facts. Skip preparation when the remaining time cannot support both phases.
-The model-attempt allowance counts API requests including provider retries and subscription child
-starts. Reserve the factual loop's baseline requests before preparation, including the final answer.
-The preparation's retries cannot consume that reserve. The bounded API run keeps a successful fallback for its remaining
-steps rather than re-probing an already failed primary at every factual tool result. A provider
-credit-balance denial is account-wide, not a malformed prompt or AIRA’s own monthly spend cap;
-open the role breaker and use the available fallback, without retrying the rejected request.
+The model-attempt allowance counts actual API requests and subscription child starts.
+A provisional visual candidate uses a separate tool-less `photo-resolve` phase before
+preparation. Preserve response text for strict JSON parsing; offer no callable tools.
+Use provider-minimal effort (independent of /think), bounded output, no transient retries
+and at most two reserved resolver attempts with eligible immediate primary/fallback.
+Resolver attempts must not consume the factual model reserve. Do not pin persona routing
+from the resolver. Unconfirmed subscription child closure prevents handoff.
 
-A single code-pinned subject uses the same run budget and registry without a preparation model
-request or subscription child. Open reference resolution may use a bounded preparation model phase.
-End preparation before external intake. If a subscription resolver ran, close its photo-only MCP
-session and await the host’s bounded child-close acknowledgement before a factual process on the
-same route and model.
-An unconfirmed child exit prevents factual handoff and photo claim. Run ordinary media/link intake
-and full prompt construction outside both tool timers and processes; charge media and model usage
-in their normal categories. The new session has a fresh token and factual-only startup catalog
-with outstanding eligible commands. It gets consumed budgets, not preparation status or payloads;
-no photo declaration or call can return. Only mixed factual work runs a persona model; photo-only
-turns use code-owned conversational outcome text. Before any factual tool in a code-prepared turn,
-factual fallback remains available; once that phase attempts a tool, never replay it on another
-transport. A model-resolved route stays pinned. Preserve host closure and cumulative deadlines.
+The shared state transitions pending -> resolving -> resolved -> preparing -> closed
+(or skip/terminal). Direct grounded current subjects skip resolution. The registry owns
+the single preparation slot after validated resolution. Keep cumulative tool-call count,
+call IDs, receipts and total wall time, but give preparation and factual tools separate
+time allowances so slow image search cannot starve facts. Use no coalescing delay for
+isolated photo events. Partition the actual remaining deadline: at least 14s mixed factual
+reserve and 12s v3 dispatch reserve when possible; cap resolve+prepare at 16s mixed/22s
+photo-only, with 5s API or 7s subscription resolver cap and a discovery/decode reserve.
+Each provider and decoder obeys the remaining deadline. Before preparation ends, keep
+external intake and untrusted data outside its authority. Preserve a prepared image
+if the factual model fails. A facts-only provisional decision is an ordinary factual run
+without photo instructions or notice. A photo-only response uses code-owned natural text.
+No forced retry of an already failed primary or a phase that has executed a tool.
 
 ## Host Runner Service
 

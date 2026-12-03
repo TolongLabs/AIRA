@@ -399,3 +399,13 @@ A durable SQLite reservation keyed by submission UUID prevents a second gateway 
 requests and restarts. Store the core chat reference, content fingerprint, timestamps and outcome. Exclude
 message text, gateway identifiers and credentials. Persist unknown before contacting the gateway, then update the
 same row after an authoritative acknowledgement. A failed final commit leaves the reservation intact for lookup.
+
+### Photo Resolution Decisions
+
+The v3 photo ingress stores the initial gate separately from an immutable validated resolution
+state and redacted-at-retention plan (exact bounded source references, desired count, depiction
+and reply projection). Commit the plan with the current attempt/fence before discovery;
+replay it instead of re-running a resolver. An authorized continuation atomically consumes its
+same-member, same-route live clarification or recent unavailable-photo reference. Forget and
+window pruning scrub the resolution plan and revoke pending authority. Existing ingress rows
+and single-image receipts remain valid; v3 effective count remains one.

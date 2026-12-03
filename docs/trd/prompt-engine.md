@@ -212,7 +212,10 @@ in-character error line. The cleaner records `fourth_wall`. The failure stores o
 For an owned photo turn, the persona writes factual content only. Do not include photo
 preparation payloads, status, tool instructions or historical delivery copy in its prompt projection.
 Keep immutable member-visible history in storage and strip delivery narration only for replay of
-photo replies. Photo-only turns do not call the persona model.
+photo replies. Photo-only turns do not call the persona model. A provisional facts-only decision uses the
+ordinary prompt and no photo notice. A mixed resolved plan removes only its verified pure
+delivery directive while retaining factual and appearance questions; resolver output and
+preparation diagnostics are never persona context.
 
 Code owns the localized outcome, not model prose. Suppress model claims, refusals, mechanical
 clarification and instructions about photo delivery, preserving legitimate facts about photographs.
