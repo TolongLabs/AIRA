@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import type { Pack } from '../character/loader.js'
 import { CODE_REPLY_NOTE, forReplay } from '../format/footer.js'
+import { photoHistoryText } from '../format/photo-reply.js'
 import type { ModelMessage, PromptBlock } from '../models/types.js'
 import { displayNames } from '../settings/chats.js'
 import type { Storage } from '../storage/database.js'
@@ -126,7 +127,8 @@ function formatMessages(input: TurnInput, names: Map<string, string> = new Map()
 
   for (const [index, message] of input.window.entries()) {
     if (message.role === 'assistant') {
-      const replayed = forReplay(message.content)
+      const replayed = message.photoReply ? photoHistoryText(forReplay(message.content)) : forReplay(message.content)
+      if (message.photoReply && !replayed) continue
       messages.push({ role: 'assistant', content: message.byCode ? `${CODE_REPLY_NOTE}\n${replayed}` : replayed })
       continue
     }

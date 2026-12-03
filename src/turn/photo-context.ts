@@ -225,7 +225,7 @@ export function savePhotoClarification(db: Db, attempt: PhotoAttempt, scope: Pho
     attempt.routeId,
     epoch,
     new Date(now().getTime() + 600_000).toISOString(),
-    'Which subject should I show? Reply with its exact name or use /photo.',
+    'Who or what would you like to see?',
     JSON.stringify(options)
   )
 }

@@ -116,7 +116,9 @@ async function fixture({
   stickerRoute = false,
   expressionsOff = false,
   mainFailure,
-  location = false
+  location = false,
+  abstainPhoto = false,
+  factFailure
 }: {
   candidates?: 'match' | 'unrelated' | 'failed'
   photosOff?: boolean
@@ -128,6 +130,8 @@ async function fixture({
   expressionsOff?: boolean
   mainFailure?: 'credit' | 'malformed'
   location?: boolean
+  abstainPhoto?: boolean
+  factFailure?: 'refusal' | 'only-status'
 } = {}) {
   const root = tmpDir('photo-owned-app-')
   const stickerFile = join(root, 'characters', 'sticker-fixture', 'stickers', 'smile.webp')
@@ -199,6 +203,7 @@ async function fixture({
       modelRequests.push(structuredClone(request))
       const names = request.tools.map((t) => t.name)
       if (names.length === 1 && names[0] === 'send_photo') {
+        if (abstainPhoto) return answer(request, { text: 'Which subject?' })
         const input = JSON.parse(userText(request.messages)) as {
           choices: { choiceId: string; verbatim: string }[]
           passages: { sourceId: string; text: string }[]
@@ -221,6 +226,9 @@ async function fixture({
           ]
         })
       }
+      if (factFailure === 'refusal') throw new ModelError('refusal', 'fixture factual refusal')
+      if (factFailure === 'only-status')
+        return answer(request, { text: 'Which subject should I show? Reply with its exact name or use /photo.' })
       const user = userText(request.messages)
       if (location ? !/where is mount fuji/iu.test(user) : !user.includes('finish'))
         return answer(request, {
@@ -248,7 +256,7 @@ async function fixture({
       // execute that cached call nor allow the unsupported delivery claim to reach the native chat.
       beforeFact?.()
       return answer(request, {
-        text: `${location ? 'Mount Fuji is in Japan.' : 'Driver Kestrel finished fourth.'} ${unsupportedClaim}`,
+        text: `${location ? 'Mount Fuji is in Japan.' : 'Driver Kestrel finished fourth.'} ${unsupportedClaim} Which subject should I show? Reply with its exact name or use /photo. Photo's not happening, friend — nothing in the sample tray for it. (´･＿･｀)`,
         toolCalls: page.content.includes(pageInstruction)
           ? [{ id: 'external-photo', name: 'send_photo', args: { query: 'circuit map' } }]
           : []
@@ -646,11 +654,11 @@ async function fixture({
 
 type Fixture = Awaited<ReturnType<typeof fixture>>
 const authored = (mid: string, text: string): Event => ({ mid, text, provenance: 'authored' })
-function assertPortrait(f: Fixture) {
+function assertPortrait(f: Fixture, depiction = 'photo') {
   expect(f.native.filter((call) => call.method === 'send_image_file')).toEqual([
     { method: 'send_image_file', chat: f.chat, mime: 'image/png', digest: sha256(f.png), bytes: f.png }
   ])
-  expect(f.images).toEqual(['Driver Kestrel portrait photo'])
+  expect(f.images).toEqual([depiction === 'portrait' ? 'Driver Kestrel portrait photo' : 'Driver Kestrel photo'])
   expect(f.downloads).toEqual([portraitUrl])
   expect(f.native.every((call) => call.chat === f.chat)).toBe(true)
   expect(f.native.some((call) => call.method === 'send')).toBe(true)
@@ -690,14 +698,26 @@ afterEach(() => {
 
 describe('native photo route through installed core seams', () => {
   it('finishes a greeting plus local pronoun mixed DM despite a provider credit denial', async () => {
-    const f = await fixture({ kind: 'dm', location: true, mainFailure: 'credit' })
+    const f = await fixture({ kind: 'dm', location: true, mainFailure: 'credit', abstainPhoto: true })
     const mid = 'local-location-credit'
     const image = await prepare(f, authored(mid, 'Hey where is Mount Fuji? Can you show me a photo of it?'))
     await f.dispatch(mid, image)
     const text = await f.finalText(mid)
     expect(text).toContain('Mount Fuji is in Japan.')
-    expect(text).toContain('The photo is attached.')
+    expect(text).not.toContain('Here you go.')
+    expect(text).not.toMatch(/sample tray|\/photo|which subject/i)
+    expect(
+      f.modelRequests.every(
+        (r) => !JSON.stringify(r.messages.filter((m) => m.role === 'user')).includes('show me a photo')
+      )
+    ).toBe(true)
     expect(f.primaryRequests).toHaveLength(1)
+    expect([...f.primaryRequests, ...f.modelRequests].some((r) => r.tools.some((t) => t.name === 'send_photo'))).toBe(
+      false
+    )
+    expect(
+      f.app.storage.read((db) => db.prepare("SELECT source FROM tool_call WHERE tool='send_photo'").pluck().all())
+    ).toEqual(['policy'])
     expect(f.images).toEqual(['Mount Fuji photo'])
     expect(f.downloads).toEqual([stockPhotoUrl])
     expect(f.searches).toEqual(['Mount Fuji location'])
@@ -705,6 +725,85 @@ describe('native photo route through installed core seams', () => {
     expect(f.native.filter((call) => call.method === 'send_image_file')).toEqual([
       { method: 'send_image_file', chat: f.chat, mime: 'image/png', digest: sha256(f.png), bytes: f.png }
     ])
+  }, 20000)
+
+  it('prepares a direct photo without asking the persona model about delivery or tool use', async () => {
+    const f = await fixture({ kind: 'dm', location: true, abstainPhoto: true, stickerPack: true, stickerRoute: true })
+    const mid = 'code-photo-only'
+    const image = await prepare(f, authored(mid, 'Show me a photo of Mount Fuji.'))
+    await f.dispatch(mid, image)
+    const text = await f.finalText(mid)
+    expect(text).not.toContain('/photo')
+    expect(f.modelRequests).toEqual([])
+    expect(f.native.filter((call) => call.method === 'send_image_file')).toHaveLength(1)
+    expect(f.native.filter((call) => call.method === 'send_sticker')).toHaveLength(1)
+  }, 20000)
+
+  it.each(['refusal', 'only-status'] as const)(
+    'still sends the prepared image after %s factual output',
+    async (factFailure) => {
+      const f = await fixture({ kind: 'dm', factFailure })
+      const mid = 'independent-photo'
+      const image = await prepare(f, authored(mid, explicitMixed))
+      await f.dispatch(mid, image)
+      const text = await f.finalText(mid)
+      expect(text).not.toMatch(/which subject|\/photo|sample tray/i)
+      expect(f.native.filter((call) => call.method === 'send_image_file')).toHaveLength(1)
+      expect(f.native.filter((call) => call.method === 'send')).toHaveLength(1)
+    },
+    20000
+  )
+
+  it('handles an omitted object and plural picture request from a named factual question', async () => {
+    const f = await fixture({ kind: 'dm', location: true, abstainPhoto: true })
+    const mid = 'omitted-object'
+    const image = await prepare(f, authored(mid, 'Where is Mount Fuji? Fetch me few pics.'))
+    await f.dispatch(mid, image)
+    expect(await f.finalText(mid)).toContain('Mount Fuji is in Japan.')
+    expect(f.images).toEqual(['Mount Fuji photo'])
+    expect(f.native.filter((call) => call.method === 'send_image_file')).toHaveLength(1)
+    expect(f.modelRequests.every((r) => r.tools.every((t) => t.name !== 'send_photo'))).toBe(true)
+  }, 20000)
+
+  it('does not replay a historical clarification or refusal into a subsequent persona request', async () => {
+    const f = await fixture({ kind: 'dm' })
+    const event = authored('old-photo', 'Can you show me a photo?')
+    expect((await f.ingress(event)).disposition).toBe('owned')
+    await f.finalText(event.mid)
+    const legacy =
+      "Which subject should I show? Reply with its exact name or use /photo. Photo's not happening, friend — nothing in the sample tray for it."
+    f.app.storage.tx((db) =>
+      db
+        .prepare(
+          `UPDATE session_message SET content=? WHERE role='assistant' AND turn_id=(
+      SELECT turn_id FROM inbound_message WHERE mid=?)`
+        )
+        .run(legacy, event.mid)
+    )
+    const reply = await f.ordinary(authored('new-fact', factQuestion))
+    expect(reply).toContain('finished fourth')
+    expect(
+      f.modelRequests.every((r) =>
+        r.messages
+          .filter((m) => m.role === 'assistant')
+          .every((m) => !/which subject|sample tray|\/photo/i.test(m.content))
+      )
+    ).toBe(true)
+    expect(
+      f.app.storage.read((db) =>
+        db.prepare("SELECT content FROM session_message WHERE role='assistant' ORDER BY id LIMIT 1").pluck().get()
+      )
+    ).toBe(legacy)
+  }, 20000)
+
+  it('honors an explicit portrait instead of defaulting to a generic photo', async () => {
+    const f = await fixture()
+    const mid = 'portrait'
+    const image = await prepare(f, authored(mid, 'Show me a portrait of Driver Kestrel.'))
+    await f.dispatch(mid, image)
+    expect(await f.finalText(mid)).toContain('Here you go.')
+    assertPortrait(f, 'portrait')
+    expect(f.modelRequests).toEqual([])
   }, 20000)
 
   it('finishes facts and a clarification on the successful fallback after a malformed primary', async () => {
@@ -716,7 +815,7 @@ describe('native photo route through installed core seams', () => {
     const text = await f.finalText(mid)
     assertFacts(f, text)
     assertNoPhoto(f, text)
-    expect(text).toContain('Which subject')
+    expect(text).toContain('Who or what would you like to see?')
     expect(f.primaryRequests).toHaveLength(2)
     expect(f.modelRequests).toHaveLength(3)
   }, 20000)
@@ -765,7 +864,7 @@ describe('native photo route through installed core seams', () => {
         expect((await f.post('ack', mid, { id: image.id, outcome: 'failed' })).status).toBe(200)
       }
       const text = await f.finalText(mid)
-      expect(text).toContain(outcome === 'confirmed' ? 'The photo is attached.' : "I couldn't send the photo.")
+      expect(text).toContain(outcome === 'confirmed' ? 'Here you go.' : "I couldn't send the picture.")
       expect(f.native[0]?.method).toBe('send_image_file')
       expect(f.native.at(-1)).toMatchObject({ method: 'send_sticker', bytes: readFileSync(f.stickerFile) })
       expect(f.native.filter((call) => call.method === 'send_sticker')).toHaveLength(1)
@@ -908,7 +1007,7 @@ describe('native photo route through installed core seams', () => {
     expect(f.ledger('retry-close')).toHaveLength(1)
   }, 20000)
   it.each([
-    { name: 'DM /photo command', kind: 'dm' as const, text: '/photo Driver Kestrel' },
+    { name: 'DM natural request', kind: 'dm' as const, text: 'Show me a photo of Driver Kestrel.' },
     {
       name: 'addressed group natural photo-only request',
       kind: 'group' as const,
@@ -925,7 +1024,7 @@ describe('native photo route through installed core seams', () => {
       const f = await fixture({ kind })
       const image = await prepare(f, authored('only', text))
       await f.dispatch('only', image)
-      expect(await f.finalText('only')).toContain('The photo is attached.')
+      expect(await f.finalText('only')).toContain('Here you go.')
       assertPortrait(f)
       expect(f.searches).toEqual([])
       expect(f.reads).toEqual([])
@@ -933,7 +1032,7 @@ describe('native photo route through installed core seams', () => {
         { chat: f.chat, kind: 'text', state: 'confirmed', nativeHash: null },
         { chat: f.chat, kind: 'image', state: 'confirmed', nativeHash: sha256(Buffer.from('native-fixture-message')) }
       ])
-      f.counters('only', ['send_photo'], 2)
+      f.counters('only', ['send_photo'], 0)
     },
     20000
   )
@@ -955,9 +1054,9 @@ describe('native photo route through installed core seams', () => {
     ).toMatchObject({ status: 200, body: { accepted: true } })
     const text = await f.finalText('mixed')
     assertFacts(f, text)
-    expect(text).toContain('The photo is attached.')
+    expect(text).not.toContain('Here you go.')
     expect(text).not.toContain(unsupportedClaim)
-    assertPortrait(f)
+    assertPortrait(f, 'portrait')
     expect(await f.ingress(event)).toMatchObject({ disposition: 'owned', phase: 'final', deliveries: [] })
     expect(manifestSchema.parse((await f.post('resume', 'mixed')).body).deliveries).toEqual([])
     const duplicate = await f.gateway.send({
@@ -985,13 +1084,13 @@ describe('native photo route through installed core seams', () => {
       expect((await f.ingress(authored('partial', explicitMixed))).disposition).toBe('owned')
       const text = await f.finalText('partial')
       assertFacts(f, text)
-      expect(text).toContain("I couldn't find a reliable photo.")
-      expect(f.images).toEqual(['Driver Kestrel portrait photo'])
+      expect(text).toContain("I couldn't find a picture to show you.")
+      expect(f.images).toEqual(['Driver Kestrel photo'])
       expect(f.downloads).toEqual(candidates === 'failed' ? [portraitUrl, backupPortraitUrl] : [])
       assertNoPhoto(f, text)
       expect(f.ledger('partial')).toEqual([{ chat: CHAT, kind: 'text', state: 'confirmed', nativeHash: null }])
       expect(f.modelRequests.at(-1)?.tools).toEqual([]) // Failed preparation still consumes a slot.
-      f.counters('partial', ['send_photo', 'web_search', 'read_page'], 4, true)
+      f.counters('partial', ['send_photo', 'web_search', 'read_page'], 3, true)
     },
     20000
   )
@@ -1002,7 +1101,7 @@ describe('native photo route through installed core seams', () => {
     expect((await f.ingress(authored('ambiguous', priorMixed))).disposition).toBe('owned')
     const text = await f.finalText('ambiguous')
     assertFacts(f, text)
-    expect(text.match(/Which subject should I show\?/g)).toHaveLength(1)
+    expect(text.match(/Who or what would you like to see\?/g)).toHaveLength(1)
     expect(f.images).toEqual([])
     expect(f.downloads).toEqual([])
     assertNoPhoto(f, text)
@@ -1015,7 +1114,7 @@ describe('native photo route through installed core seams', () => {
     expect((await f.ingress(authored('unknown-subject', priorMixed))).disposition).toBe('owned')
     const text = await f.finalText('unknown-subject')
     assertFacts(f, text)
-    expect(text).toContain('Which subject should I show?')
+    expect(text).toContain('Who or what would you like to see?')
     expect(f.images).toEqual([])
     expect(f.downloads).toEqual([])
     assertNoPhoto(f, text)
@@ -1024,6 +1123,7 @@ describe('native photo route through installed core seams', () => {
   }, 20000)
 
   it.each([
+    { name: 'retired slash command', text: `${factQuestion} /photo Driver Kestrel`, provenance: 'authored' },
     { name: 'negated', text: `${explicitMixed} No photo.`, provenance: 'authored' },
     { name: 'quoted command', text: `${factQuestion} Someone said "/photo Driver Kestrel".`, provenance: 'authored' },
     { name: 'quoted provenance', text: explicitMixed, provenance: 'quoted' },
@@ -1062,7 +1162,7 @@ describe('native photo route through installed core seams', () => {
     expect((await f.ingress(authored('disabled', explicitMixed))).disposition).toBe('owned')
     const text = await f.finalText('disabled')
     assertFacts(f, text)
-    expect(text).toContain('Web photos are turned off')
+    expect(text).toContain("I can't send a picture here")
     expect(f.images).toEqual([])
     expect(f.downloads).toEqual([])
     assertNoPhoto(f, text)
@@ -1074,14 +1174,14 @@ describe('native photo route through installed core seams', () => {
     const f = await fixture({ searchOff: true })
     const image = await prepare(f, authored('search-off', 'Can you show me a photo of Driver Kestrel?'))
     await f.dispatch('search-off', image)
-    expect(await f.finalText('search-off')).toContain('The photo is attached.')
+    expect(await f.finalText('search-off')).toContain('Here you go.')
     assertPortrait(f)
     expect(f.searches).toEqual([])
     expect(f.reads).toEqual([])
     expect(f.modelRequests.every((r) => r.tools.every((t) => t.name !== 'web_search' && t.name !== 'read_page'))).toBe(
       true
     )
-    f.counters('search-off', ['send_photo'], 2)
+    f.counters('search-off', ['send_photo'], 0)
   }, 20000)
 
   it('retains facts and never resends a native image if its acknowledgement is lost', async () => {
@@ -1097,8 +1197,8 @@ describe('native photo route through installed core seams', () => {
     vi.setSystemTime(Date.now() + 60_000)
     const text = await f.finalText(event.mid)
     assertFacts(f, text)
-    expect(text).toContain("I couldn't confirm whether the photo went through.")
-    expect(text).not.toContain('The photo is attached.')
+    expect(text).toContain("I'm not sure the picture went through.")
+    expect(text).not.toContain('Here you go.')
     expect(text).not.toContain(unsupportedClaim)
     expect(await f.ingress(event)).toMatchObject({ disposition: 'owned', phase: 'final', deliveries: [] })
     expect((await f.post('claim', event.mid, { id: image.id })).status).toBe(409)
@@ -1108,7 +1208,7 @@ describe('native photo route through installed core seams', () => {
       { chat: CHAT, kind: 'text', state: 'confirmed', nativeHash: null },
       { chat: CHAT, kind: 'image', state: 'claimed', nativeHash: null }
     ])
-    f.counters(event.mid, ['send_photo', 'web_search', 'read_page'], 4)
+    f.counters(event.mid, ['send_photo', 'web_search', 'read_page'], 3)
   }, 20000)
 
   it('preserves /think and strips a verified leading self mention before photo authorization', async () => {
@@ -1116,7 +1216,7 @@ describe('native photo route through installed core seams', () => {
     const text = 'Can you show me a photo of Driver Kestrel?'
     const image = await prepare(f, authored('think', `@0000000 /think ${text}`))
     await f.dispatch('think', image)
-    expect(await f.finalText('think')).toContain('The photo is attached.')
+    expect(await f.finalText('think')).toContain('Here you go.')
     assertPortrait(f)
     const stored = f.app.storage.read((db) =>
       db
@@ -1130,9 +1230,10 @@ describe('native photo route through installed core seams', () => {
     expect(stored).toMatchObject({ content: expect.stringContaining(text), think: 1, ingressThink: 1 })
     // Durable dialogue may retain the display label and /think; the action prompt must omit both.
     expect(JSON.stringify(stored)).not.toContain('0000000')
-    const phase = f.modelRequests.find((r) => r.tools.some((t) => t.name === 'send_photo'))
-    expect(phase).toBeDefined()
-    expect(z.object({ request: z.string() }).parse(JSON.parse(userText(phase!.messages))).request).toBe(text)
+    expect(f.modelRequests).toEqual([])
+    expect(
+      f.app.storage.read((db) => db.prepare("SELECT source FROM tool_call WHERE tool='send_photo'").pluck().all())
+    ).toEqual(['policy'])
     expect(JSON.stringify(f.modelRequests.map((r) => r.messages))).not.toContain('0000000')
   }, 20000)
 })

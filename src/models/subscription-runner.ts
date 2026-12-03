@@ -108,6 +108,7 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
     async run(input): Promise<RunResult> {
       const pinned = input.replyTarget
       const { phase, sharedBudget } = input
+      const callsAtEntry = sharedBudget?.toolCalls ?? 0
       if (!phase && sharedBudget && sharedBudget.photoPhase !== 'pending')
         throw new ModelError('transient', 'photo phase is not available')
       if (
@@ -163,7 +164,7 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
           (!phase || error.kind !== 'budget') &&
           options.fallback &&
           !input.signal.aborted &&
-          !sharedBudget?.toolCalls &&
+          (sharedBudget?.toolCalls ?? 0) === callsAtEntry &&
           sharedBudget?.photoPhase !== 'unconfirmed' &&
           (phase !== 'photo-prepare' || sharedBudget?.photoPhase === 'pending')
         ) {
@@ -383,7 +384,7 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
         failureKind: failure.kind
       }
       input.onCall?.(failedCall)
-      if (session.state.toolCalls > 0 || (phase && !confirmed) || signal.aborted) throw failure
+      if (session.state.toolCalls > callsAtEntry || (phase && !confirmed) || signal.aborted) throw failure
       return runFallback(failure, failedCall)
     }
   }
@@ -395,6 +396,7 @@ export function withSubscriptionFallback(api: TurnRunner, wrapper: TurnRunner): 
     async run(input) {
       if (input.replyTarget?.transport === 'subscription') return wrapper.run(input)
       if (input.replyTarget) return api.run(input)
+      const callsAtEntry = input.sharedBudget?.toolCalls ?? 0
       let usedTool = false
       const attempts: ModelCallRecord[] = []
       const tools = input.tools.map((tool) => ({
@@ -416,7 +418,7 @@ export function withSubscriptionFallback(api: TurnRunner, wrapper: TurnRunner): 
       } catch (error) {
         if (
           usedTool ||
-          input.sharedBudget?.toolCalls ||
+          (input.sharedBudget?.toolCalls ?? 0) > callsAtEntry ||
           input.sharedBudget?.photoPhase === 'unconfirmed' ||
           (input.phase === 'photo-prepare' && input.sharedBudget?.photoPhase !== 'pending') ||
           input.signal.aborted ||

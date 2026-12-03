@@ -267,14 +267,19 @@ generated bounded images, scripted API and subscription models, fake clock, sear
 temporary SQLite and a recording native bridge. Assert actual image method, address, digest,
 count, factual text and ledger outcome, not the presence of a media directive.
 
-Cover explicit command, natural photo-only and mixed requests (including second-person chat shorthand),
-unique and competing prior subjects,
+Cover retired slash syntax (zero new grants on both routes), natural photo-only and mixed requests,
+including greeting, shorthand, omitted objects and compatible local pronouns. An explicit pinned
+subject prepares with zero model attempts and an honest policy audit even when the fallback never
+nominates a tool. Cover unique and competing prior subjects,
 wrong-chat or forgotten spans, context-off, expired/wrong-member confirmation, multilingual positive
 and negative/quoted forms, forwarding/transcript, facts-only, and unaddressed events. Verify zero
 effects from external tool instructions, stale declarations, pending reads and factual intake.
 Compare sanitized mentions and leading think commands to ordinary ingress. Verify cumulative budgets,
 phase-one refusal, host child closure before intake/second spawn, old token retirement, deadline,
-fallback and mixed-command order on both transports.
+fallback and mixed-command order on both transports. A factual fallback after a completed code
+preparation must not repeat it. Preserve prior command-origin tombstones and social lookup rows across
+upgrade/rollback. Assert no internal photo status or slash advice in the persona prompt or final reply;
+contradictory historical speech cannot contaminate a confirmed photo.
 
 Use a circuit-map-first fixture with a correct opaque subject-page image, failed/unrelated candidates,
 network/type/size/decode/format failures, and conflicting file metadata. Check independent toggles and

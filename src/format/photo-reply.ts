@@ -7,6 +7,36 @@ export type PhotoReplyOutcome =
 
 const notices: Record<string, Record<PhotoReplyOutcome, string>> = {
   en: {
+    confirmed: 'Here you go.',
+    unsent: "I couldn't send the picture.",
+    uncertain: "I'm not sure the picture went through.",
+    clarify: 'Who or what would you like to see?',
+    disabled: "I can't send a picture here.",
+    limited: "I couldn't get a picture in time.",
+    unavailable: "I couldn't find a picture to show you."
+  },
+  ms: {
+    confirmed: 'Nah, ini dia.',
+    unsent: 'Saya tak dapat hantar gambar itu.',
+    uncertain: 'Saya tak pasti gambar itu telah sampai.',
+    clarify: 'Nak lihat gambar siapa atau apa?',
+    disabled: 'Saya tak boleh hantar gambar di sini.',
+    limited: 'Saya tak sempat mencari gambar.',
+    unavailable: 'Saya tak jumpa gambar untuk ditunjukkan.'
+  },
+  zh: {
+    confirmed: '给你。',
+    unsent: '图片没能发出去。',
+    uncertain: '不确定图片有没有发出去。',
+    clarify: '你想看谁或什么的照片？',
+    disabled: '这里发不了图片。',
+    limited: '没来得及找到图片。',
+    unavailable: '没找到可以给你看的照片。'
+  }
+}
+
+const legacyNotices: Record<string, Record<PhotoReplyOutcome, string>> = {
+  en: {
     confirmed: 'The photo is attached.',
     unsent: "I couldn't send the photo.",
     uncertain: "I couldn't confirm whether the photo went through.",
@@ -52,6 +82,10 @@ const CLAUSE_SEPARATOR =
 const SENTENCE_END = /^[.!?。！？\r\n]/u
 
 const DELIVERY_CLAUSES = [
+  /^(?:which subject (?:should|do) i (?:show|send)|reply with (?:its|the) exact name|no photo prepared|photo preparation result)\b.*$/iu,
+  /^(?:i|we)\s+(?:can(?:not|'t)|could(?: not|n't)|won't|wasn't able to|am unable to)\s+(?:find|send|show|attach|get|confirm)\b[^.!?]*\b(?:photo|picture|image|portrait)s?\b.*$/iu,
+  /^(?:there is |there's )?(?:nothing|no (?:photo|picture|image))\s+in (?:the )?sample tray\b.*$/iu,
+  /(?:^|\s)\/photo(?:\s|[.,!?;:]|$)/iu,
   /^(?:(?:here(?:['’]s| is)|there(?:['’]s| is))\s+(?:the|a|your)\s+(?:photo|picture|image|portrait)|(?:i(?:['’]ve| have| will| just)?|we(?:['’]ve| have)?)\s+(?:sent|attached|uploaded|included|send|attach)\s+(?:you\s+)?(?:the\s+|a\s+|your\s+)?(?:photo|picture|image|portrait)s?)\b.*$/iu,
   /^(?:我(?:已经|已|刚刚)?(?:发送|发给你|附上)(?:了)?(?:照片|图片)|(?:ini|berikut) gambar(?:nya)?|(?:saya|kami) (?:sudah |telah )?(?:hantar|menghantar|lampirkan) gambar).*$/iu
 ]
@@ -92,12 +126,28 @@ function stripDeliveryClauses(text: string): string {
 /** Remove only delivery directives/claims, not ordinary facts about a photo or its subject. */
 export function photoFactualText(text: string): string {
   const factual = text
+    .replace(/\bphoto['’]s not happening[^.!?。！？\n]*(?:[.!?。！？][ \t]*(?:\([^\n)]*\))?)?/giu, '')
     .replace(/!\[[^\]\n]*\]\([^\n)]*\)/gu, '')
     .replace(/^\s*MEDIA:.*$/gim, '')
     .replaceAll(BUBBLE_BREAK, '')
-  return stripDeliveryClauses(factual)
+  let withoutStatus = factual
+  for (const group of [...Object.values(legacyNotices), ...Object.values(notices)]) {
+    for (const [outcome, notice] of Object.entries(group)) {
+      // Generic acknowledgements can be legitimate factual speech, not a status unless in photo history.
+      if (outcome === 'confirmed' && !Object.values(legacyNotices).includes(group)) continue
+      const escaped = notice.replace(/[.*+?^$${}()|[\]\\]/g, '\\$&')
+      withoutStatus = withoutStatus.replace(new RegExp(escaped, 'giu'), '')
+    }
+  }
+  return stripDeliveryClauses(withoutStatus)
     .replace(/^[ \t,;:]+|[ \t]+$/gm, '')
     .trim()
+}
+
+/** The stored reply remains immutable; delivery-only wording does not become persona context. */
+export function photoHistoryText(text: string): string {
+  const factual = photoFactualText(text)
+  return Object.values(notices).some((group) => group.confirmed === factual) ? '' : factual
 }
 
 /** Reuse the one short-link expansion in other sealed variants only when their hard cap still permits it. */

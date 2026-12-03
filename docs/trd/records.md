@@ -56,14 +56,14 @@ A file counts as delivered only after the adapter reports success. Missing repor
 leave delivery unknown. Core stores ordered slot kinds and acknowledgements in `autofetch_delivery` and
 ignores duplicate reports.
 
-| Table            | One Row Per                   | Key Fields                                                                  |
-| ---------------- | ----------------------------- | --------------------------------------------------------------------------- |
-| `model_call`     | Request to any model role     | `turn_id`, role, model, attempt, duration, tokens, cost, failure kind       |
-| `tool_call`      | Tool or command call          | `turn_id`, tool, source (`model`, `command`), duration, outcome, receipt id |
-| `failure`        | Failure of any kind           | `turn_id` or job id, stage, kind, message, stack, handled-by                |
-| `memory_event`   | Memory job and each operation | Job id, chat, step, accepted or rejected, reason                            |
-| `job_run`        | Scheduled or background run   | Job kind, chat, started, ended, outcome                                     |
-| `setting_change` | Change to a setting or pack   | Who, when, level, key, old and new value                                    |
+| Table            | One Row Per                   | Key Fields                                                                            |
+| ---------------- | ----------------------------- | ------------------------------------------------------------------------------------- |
+| `model_call`     | Request to any model role     | `turn_id`, role, model, attempt, duration, tokens, cost, failure kind                 |
+| `tool_call`      | Tool or command call          | `turn_id`, tool, source (`model`, `command`, `policy`), duration, outcome, receipt id |
+| `failure`        | Failure of any kind           | `turn_id` or job id, stage, kind, message, stack, handled-by                          |
+| `memory_event`   | Memory job and each operation | Job id, chat, step, accepted or rejected, reason                                      |
+| `job_run`        | Scheduled or background run   | Job kind, chat, started, ended, outcome                                               |
+| `setting_change` | Change to a setting or pack   | Who, when, level, key, old and new value                                              |
 
 Every feedback poll writes one `job_run` row with kind `feedback_sync`, including a no-row success and a failed
 request. A rejected form row also writes one `failure` row without storing its answer text.

@@ -1342,6 +1342,11 @@ it('uses Claude as fallback after eligible API errors and never repeats tools, r
   const route = withSubscriptionFallback(offline, wrapper)
   await route.run(input)
   expect(wrapper.calls).toBe(1)
+  const prepared = createTurnToolBudget()
+  prepared.photoPhase = 'closed'
+  prepared.toolCalls = 1
+  await route.run({ ...input, phase: 'photo-facts', sharedBudget: prepared })
+  expect(wrapper.calls).toBe(2)
   await expect(
     route.run({ ...input, replyTarget: { transport: 'api', role: 'main', model: 'fixture' } })
   ).rejects.toThrow()
@@ -1370,7 +1375,7 @@ it('uses Claude as fallback after eligible API errors and never repeats tools, r
     wrapper
   )
   await expect(afterTool.run({ ...input, tools: [tool] })).rejects.toThrow()
-  expect(wrapper.calls).toBe(1)
-  await route.run({ ...input, replyTarget: { transport: 'subscription', role: 'fallback', model: 'fixture' } })
   expect(wrapper.calls).toBe(2)
+  await route.run({ ...input, replyTarget: { transport: 'subscription', role: 'fallback', model: 'fixture' } })
+  expect(wrapper.calls).toBe(3)
 })

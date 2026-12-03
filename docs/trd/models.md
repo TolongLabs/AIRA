@@ -159,15 +159,19 @@ steps rather than re-probing an already failed primary at every factual tool res
 credit-balance denial is account-wide, not a malformed prompt or AIRA’s own monthly spend cap;
 open the role breaker and use the available fallback, without retrying the rejected request.
 
-End the preparation phase before external intake. API rebuilds the factual prompt and next
-request, not replaying a completed call. Subscription closes the photo-only MCP session and awaits
-the host's bounded child-close acknowledgement before a second process on the same route and model.
+A single code-pinned subject uses the same run budget and registry without a preparation model
+request or subscription child. Open reference resolution may use a bounded preparation model phase.
+End preparation before external intake. If a subscription resolver ran, close its photo-only MCP
+session and await the host’s bounded child-close acknowledgement before a factual process on the
+same route and model.
 An unconfirmed child exit prevents factual handoff and photo claim. Run ordinary media/link intake
 and full prompt construction outside both tool timers and processes; charge media and model usage
 in their normal categories. The new session has a fresh token and factual-only startup catalog
-with outstanding eligible commands. It gets prior call outcomes and consumed budgets; no photo
-declaration or call can return. Only the factual phase writes reply prose. Preserve fallback
-restrictions after attempted tools and benchmark the extra subscription startup.
+with outstanding eligible commands. It gets consumed budgets, not preparation status or payloads;
+no photo declaration or call can return. Only mixed factual work runs a persona model; photo-only
+turns use code-owned conversational outcome text. Before any factual tool in a code-prepared turn,
+factual fallback remains available; once that phase attempts a tool, never replay it on another
+transport. A model-resolved route stays pinned. Preserve host closure and cumulative deadlines.
 
 ## Host Runner Service
 

@@ -87,7 +87,10 @@ A photo uses the historical file storage class with a non-null hash and no repor
 binding, logical kind image, and position 2. Text stays at position 0 and report at 1.
 A partial unique index admits one requested image per chat and inbound MID. Old generations
 must never enumerate these rows; their missing report receipt makes the file unclaimable.
-No table replacement, source enum rewrite, or separate send ledger is needed.
+The delivery ledger is unchanged. Code-owned preparation adds an honest `policy` tool call source.
+The forward migration preserves all tool call IDs, social lookup children and historical sources;
+the prior binary can still read the widened table and insert its original sources. No separate send
+ledger is needed.
 
 Private request, disposition, clarification and checkpoint records bind the request MID, sender,
 route, expiry, forget fence, exact validated subject and preparation call/receipt. Persist ownership,

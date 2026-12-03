@@ -474,7 +474,7 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
   const steps: string[] = []
   try {
     let current = options.photoOutcome ? photoFactualText(text) : text
-    const notice =
+    let notice =
       options.photoOutcome && options.photoOutcome !== 'pending'
         ? photoNotice(options.photoOutcome, options.photoLanguage)
         : undefined
@@ -503,13 +503,7 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
     }
 
     const allTools = options.toolsOk ?? []
-    const toolsForPhotoOutcome = (outcome: PhotoReplyOutcome | 'pending') =>
-      outcome !== 'confirmed'
-        ? allTools.filter((tool) => tool !== 'send_photo')
-        : allTools.includes('send_photo')
-          ? ['send_photo', ...allTools.filter((tool) => tool !== 'send_photo')]
-          : allTools
-    const toolsOk = options.photoOutcome ? toolsForPhotoOutcome(options.photoOutcome) : allTools
+    const toolsOk = options.photoOutcome ? allTools.filter((tool) => tool !== 'send_photo') : allTools
     const listCommand = options.commandTool !== undefined && LIST_COMMAND_TOOLS.has(options.commandTool)
     let maxChars = options.shape.maxChars
     if (listCommand) {
@@ -561,6 +555,7 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
       current = afterRender
     }
 
+    if (options.photoOutcome === 'confirmed' && current.trim()) notice = undefined
     if (current.trim().length === 0 && !notice) {
       return {
         content: '',
@@ -583,13 +578,11 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
     const reserveFor = (footer: string | undefined, notice: string | undefined) =>
       (footer === undefined ? 0 : footer.length + 2) + (notice === undefined ? 0 : notice.length + 2)
     // All sealed variants use the same factual bubble split, even when a custom
-    // success footer or a translated notice makes one variant longer than the others.
+    // translated notice makes one variant longer than the others.
     const reserveChars =
       options.photoOutcome === 'pending' || SEALED_PHOTO_OUTCOMES.some((outcome) => outcome === options.photoOutcome)
         ? Math.max(
-            ...SEALED_PHOTO_OUTCOMES.map((outcome) =>
-              reserveFor(footerFor(toolsForPhotoOutcome(outcome)), photoNotice(outcome, options.photoLanguage))
-            )
+            ...SEALED_PHOTO_OUTCOMES.map((outcome) => reserveFor(footer, photoNotice(outcome, options.photoLanguage)))
           )
         : reserveFor(footer, notice)
     const { bubbles, trimmed } = splitBubbles(current, {

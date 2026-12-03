@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { GATEWAY_CHUNK_LIMIT } from '../../src/format/bubbles.js'
 import { cleanReply } from '../../src/format/clean.js'
 import { forReplay } from '../../src/format/footer.js'
-import { photoFactualText } from '../../src/format/photo-reply.js'
+import { photoFactualText, photoHistoryText } from '../../src/format/photo-reply.js'
 import { BUBBLE_BREAK } from '../../src/gateway/response.js'
 
 describe('trusted photo notice before final footer', () => {
@@ -20,23 +20,23 @@ describe('trusted photo notice before final footer', () => {
     footer: { labels: { send_photo: 'verified image' } },
     sources: ['https://example.test/a']
   }
-  it('retains facts and the outcome within one hard-capped bubble with custom success footer', () => {
+  it('retains facts and the outcome within one hard-capped bubble without a photo footer', () => {
     const result = cleanReply('Driver Kestrel finished fourth. ' + 'Extra context. '.repeat(500), {
       ...opts,
       photoOutcome: 'confirmed'
     })
     expect(result.content.length).toBeLessThan(4096)
     expect(result.content).toContain('Driver Kestrel finished fourth.')
-    expect(result.content).toContain('The photo is attached.')
-    expect(result.content).toContain('verified image')
+    expect(result.content).not.toContain('Here you go.')
+    expect(result.content).not.toContain('verified image')
     expect(forReplay(result.content)).not.toContain('verified image')
   })
   it('removes success label if unconfirmed, including with footers off', () => {
     const result = cleanReply('Driver Kestrel finished fourth.', { ...opts, photoOutcome: 'uncertain' })
-    expect(result.content).toContain("I couldn't confirm whether the photo went through.")
+    expect(result.content).toContain("I'm not sure the picture went through.")
     expect(result.content).not.toContain('verified image')
     expect(cleanReply('', { ...opts, footerOff: true, photoOutcome: 'unsent' }).content).toBe(
-      "I couldn't send the photo."
+      "I couldn't send the picture."
     )
   })
 
@@ -46,9 +46,9 @@ describe('trusted photo notice before final footer', () => {
   ])('keeps an identical factual body with $maxBubbles bubbles and footerOff=$footerOff', (limits) => {
     const body = 'Driver Kestrel finished fourth. ' + 'Extra context. '.repeat(800)
     const variants = [
-      ['confirmed', 'The photo is attached.'],
-      ['unsent', "I couldn't send the photo."],
-      ['uncertain', "I couldn't confirm whether the photo went through."]
+      ['confirmed', ''],
+      ['unsent', "I couldn't send the picture."],
+      ['uncertain', "I'm not sure the picture went through."]
     ] as const
     const facts = variants.map(([photoOutcome, notice]) => {
       const result = cleanReply(body, { ...opts, ...limits, photoOutcome })
@@ -56,13 +56,26 @@ describe('trusted photo notice before final footer', () => {
       expect(result.bubbleCount).toBeLessThanOrEqual(limits.maxBubbles)
       expect(result.content.split(`\n${BUBBLE_BREAK}\n`).every((b) => b.length < GATEWAY_CHUNK_LIMIT)).toBe(true)
       expect(result.content).toContain('Driver Kestrel finished fourth.')
-      expect(result.content.includes('verified image')).toBe(photoOutcome === 'confirmed' && !limits.footerOff)
+      expect(result.content).not.toContain('verified image')
       const replay = forReplay(result.content)
       expect(replay.endsWith(notice)).toBe(true)
-      return replay.slice(0, -notice.length).trimEnd()
+      return notice ? replay.slice(0, -notice.length).trimEnd() : replay.trimEnd()
     })
     expect(facts[1]).toBe(facts[0])
     expect(facts[2]).toBe(facts[0])
+  })
+
+  it('does not echo past refusals or tool advice in persona speech or history', () => {
+    const facts = 'Mount Fuji is in Japan.'
+    const legacy =
+      "Photo's not happening, friend — nothing in the sample tray for it. (´･＿･｀) Which subject should I show? Reply with its exact name or use /photo."
+    expect(photoFactualText(`${facts} ${legacy}`)).toBe(facts)
+    expect(photoHistoryText(`${facts} ${legacy} The photo is attached.`)).toBe(facts)
+    expect(photoHistoryText('Here you go.')).toBe('')
+    expect(cleanReply('', { ...opts, footerOff: true, photoOutcome: 'confirmed' }).content).toBe('Here you go.')
+    expect(cleanReply('', { ...opts, footerOff: true, photoOutcome: 'clarify' }).content).toBe(
+      'Who or what would you like to see?'
+    )
   })
 
   it('drops model-authored native claims and image directives but preserves factual text', () => {
