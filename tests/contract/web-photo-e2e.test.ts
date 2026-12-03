@@ -29,6 +29,7 @@ const SELF = '0000000@lid' // Same deliberately synthetic identifier as tests/re
 const sender = 'test-member-alice'
 const DM = 'test-member-dm'
 const portraitUrl = 'https://assets.example.test/a7f192'
+const stockPhotoUrl = 'https://images.pexels.com/photos/101/pexels-photo-101.jpeg'
 const mapUrl = 'https://assets.example.test/circuit-map.png'
 const backupPortraitUrl = 'https://assets.example.test/c7f194'
 const resultUrl = 'https://results.example.test/kestrel'
@@ -314,11 +315,13 @@ async function fixture({
             ...(candidates !== 'unrelated'
               ? [
                   {
-                    url: portraitUrl,
+                    url: location ? stockPhotoUrl : portraitUrl,
                     evidence: [
                       {
-                        parentTitle: location ? 'Mount Fuji | Japan landmarks' : 'Driver Kestrel | Driver profiles',
-                        parentUrl: 'https://profiles.example.test/driver-kestrel',
+                        parentTitle: location ? 'Mount Fuji · Free Stock Photo' : 'Driver Kestrel | Driver profiles',
+                        parentUrl: location
+                          ? 'https://www.pexels.com/photo/mount-fuji-101/'
+                          : 'https://profiles.example.test/driver-kestrel',
                         relation: 'main' as const,
                         providerRank: 2
                       }
@@ -370,7 +373,12 @@ async function fixture({
           await delay(5)
           if (url === backupPortraitUrl) throw new Error('fixture download failed')
           return {
-            data: url === portraitUrl ? (candidates === 'failed' ? Buffer.from('not a PNG') : png) : mapPng,
+            data:
+              url === (location ? stockPhotoUrl : portraitUrl)
+                ? candidates === 'failed'
+                  ? Buffer.from('not a PNG')
+                  : png
+                : mapPng,
             contentType: 'image/png'
           }
         }
@@ -691,6 +699,7 @@ describe('native photo route through installed core seams', () => {
     expect(text).toContain('The photo is attached.')
     expect(f.primaryRequests).toHaveLength(1)
     expect(f.images).toEqual(['Mount Fuji photo'])
+    expect(f.downloads).toEqual([stockPhotoUrl])
     expect(f.searches).toEqual(['Mount Fuji location'])
     expect(f.reads).toEqual([resultUrl])
     expect(f.native.filter((call) => call.method === 'send_image_file')).toEqual([

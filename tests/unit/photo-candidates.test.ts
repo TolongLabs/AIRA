@@ -72,6 +72,56 @@ describe('subject-grounded photo ranking', () => {
     expect(rankPhotoCandidates(subject, [logo, other, results, placeholder, relevant])).toEqual([relevant])
   })
 
+  it('binds the main stock image to its exact subject-naming photo item, not a generic collection', () => {
+    const pexels: ImageCandidate = {
+      url: 'https://images.pexels.com/photos/101/pexels-photo-101.jpeg',
+      evidence: [
+        {
+          parentTitle: 'Mount Fuji · Free Stock Photo',
+          parentUrl: 'https://www.pexels.com/photo/mount-fuji-101/',
+          relation: 'main',
+          providerRank: 2
+        }
+      ]
+    }
+    const pixabay: ImageCandidate = {
+      url: 'https://cdn.pixabay.com/photo/2020/01/02/03/04/mountain-202_640.jpg',
+      evidence: [
+        {
+          parentTitle: 'Mount Fuji above the clouds, Photo - Pixabay',
+          parentUrl: 'https://pixabay.com/photos/mountain-volcano-202/',
+          relation: 'main',
+          providerRank: 1
+        }
+      ]
+    }
+    expect(rankPhotoCandidates('Mount Fuji', [pexels, pixabay])).toEqual([pixabay, pexels])
+    expect(
+      rankPhotoCandidates('Mount Fuji', [
+        {
+          ...pexels,
+          evidence: [...pexels.evidence!, { ...pexels.evidence![0]!, relation: 'extra' }]
+        }
+      ])
+    ).toHaveLength(1)
+    const item = pexels.evidence![0]!
+    const withEvidence = (fields: Partial<ImageEvidence>): ImageCandidate => ({
+      ...pexels,
+      evidence: [{ ...item, ...fields }]
+    })
+    for (const refused of [
+      withEvidence({ relation: 'extra' }),
+      withEvidence({ parentUrl: 'https://www.pexels.com/photo/mount-fuji-999/' }),
+      withEvidence({ parentUrl: 'https://www.pexels.com/search/mount-fuji/' }),
+      withEvidence({ parentUrl: 'https://impostor.example.test/photo/mount-fuji-101/' }),
+      withEvidence({ parentTitle: 'Mount Everest · Free Stock Photo' }),
+      withEvidence({ parentTitle: 'Mount Fuji map · Free Stock Photo' }),
+      withEvidence({ assetLabel: 'Mount Everest' }),
+      { ...pexels, url: 'https://impostor.example.test/photos/101/pexels-photo-101.jpeg' }
+    ])
+      expect(rankPhotoCandidates('Mount Fuji', [refused])).toEqual([])
+  })
+
   it('does not mistake a numeric-prefixed different name or graphic directory for an opaque asset', () => {
     expect(
       rankPhotoCandidates(subject, [candidate('2020-driver-falcon.jpg', subject), candidate('charts/a72f', subject)])
