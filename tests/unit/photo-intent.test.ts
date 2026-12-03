@@ -53,6 +53,8 @@ describe('whole utterance and provenance', () => {
     ['Could you show me a picture of the kestrel?', 'the kestrel', true],
     ['Can u show me a pic of a red panda?', 'a red panda', true],
     ['Can u look for a pic of a red panda?', 'a red panda', true],
+    ['Send the red panda pic.', 'red panda', true],
+    ['Where is Mount Fuji? Can u show me the Mount Fuji photo?', 'Mount Fuji', false],
     ['Where is the mountain and can u show me a pic of it?', 'it', false],
     ['Please, show me a photo of Driver Kestrel. Thanks!', 'Driver Kestrel', true],
     ['Show me a photo of the black and white car.', 'the black and white car', true],
@@ -183,6 +185,7 @@ describe('operative commands', () => {
 describe('conservative scope regressions', () => {
   it.each([
     'Send me a photo of Kestrel but text only.',
+    "Don't send the red panda pic.",
     'Send me a photo of Kestrel but no pictures.',
     'Send me a photo of Kestrel but I changed my mind.',
     'Send me a photo of Kestrel, actually cancel that.',

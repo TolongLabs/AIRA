@@ -57,6 +57,7 @@ const COMMAND_PREFIX = /^(?:(?:hey|hi)\s+)?(?:(?:can|could|would)\s+(?:you|u)\s+
 // Match a bounded set of whole request clauses, not mentions of image-related words.
 const REQUESTS = [
   /^(?:please\s+)?(?:(?:can|could|would)\s+(?:you|u)\s+)?(?:send|show|find|get|give|look\s+for)\s+(?:(?:me|us)\s+)?(?:a\s+|the\s+)?(?:photo|photograph|picture|pic|image|portrait)(?:\s+(?:of|showing)\s+(.+?))?(?:\s+please)?$/iu,
+  /^(?:please\s+)?(?:(?:can|could|would)\s+(?:you|u)\s+)?(?:send|show|find|get|give|look\s+for)\s+(?:(?:me|us)\s+)?(?:a|an|the)\s+(.+?)\s+(?:photo|photograph|picture|pic|image|portrait)(?:\s+please)?$/iu,
   /^(?:a\s+)?(?:photo|photograph|picture|pic|image|portrait)\s+of\s+(.+?)\s+please$/iu,
   /^(?:(?:can|could|would)\s+(?:you|u)\s+)?show\s+(?:me|us)\s+what\s+(?:they|he|she|it)\s+look[s]?\s+like(?:\s+please)?$/iu,
   /^(?:(?:can|could|would)\s+(?:you|u)\s+)?show\s+(?:me|us)\s+what\s+(.+?)\s+looks?\s+like(?:\s+please)?$/iu,
