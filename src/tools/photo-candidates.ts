@@ -55,6 +55,43 @@ function topicPage(title: string, parent: string, subject: string): boolean {
   )
 }
 
+/**
+ * A stock-photo item is evidence of its own main asset only, not of arbitrary recommendations.
+ * These two reviewed URL formats carry the same numeric item identity in the page and image path.
+ */
+function sameStockPhotoItem(url: string, parent: string, title: string, subject: string): boolean {
+  if (!mentions(title, subject) || negativeEvidence(title, subject)) return false
+  const asset = new URL(url)
+  const item = new URL(parent)
+  if (
+    asset.protocol !== 'https:' ||
+    item.protocol !== 'https:' ||
+    asset.port ||
+    item.port ||
+    asset.username ||
+    item.username ||
+    asset.password ||
+    item.password
+  )
+    return false
+  const parentPath = decodedPath(parent)
+  if (!parentPath || negativeEvidence(parentPath, subject)) return false
+
+  if (asset.hostname === 'images.pexels.com' && ['pexels.com', 'www.pexels.com'].includes(item.hostname)) {
+    const photoId = /^\/photos\/([0-9]+)\/pexels-photo-\1\.(?:jpe?g|png|webp)$/iu.exec(asset.pathname)?.[1]
+    const itemId = /^\/photo\/(?:[a-z0-9-]+-)?([0-9]+)\/?$/iu.exec(item.pathname)?.[1]
+    return !!photoId && photoId === itemId && /\s·\s*Free Stock Photo$/iu.test(title)
+  }
+  if (asset.hostname === 'cdn.pixabay.com' && ['pixabay.com', 'www.pixabay.com'].includes(item.hostname)) {
+    const photoId = /^\/photo\/[0-9]{4}(?:\/[0-9]{2}){4}\/[a-z0-9-]+-([0-9]+)_[0-9]+\.(?:jpe?g|png|webp)$/iu.exec(
+      asset.pathname
+    )?.[1]
+    const itemId = /^\/photos\/[a-z0-9-]+-([0-9]+)\/?$/iu.exec(item.pathname)?.[1]
+    return !!photoId && photoId === itemId && /\bPhoto\s*[-–—]\s*Pixabay$/iu.test(title)
+  }
+  return false
+}
+
 function assetScore(filename: string, observation: ImageEvidence, subject: string): number {
   const label = words(observation.assetLabel ?? '')
   // Explicit negative or conflicting asset evidence overrides even an exact parent page.
@@ -112,12 +149,13 @@ export function rankPhotoCandidates(subject: string, candidates: readonly ImageC
         observation.providerRank < 1
       )
         continue
-      const asset = assetScore(filename, observation, target)
+      const stockItem = sameStockPhotoItem(url, parent, title, target)
+      const asset = assetScore(stockItem ? '' : filename, observation, target)
       if (asset < 0) {
         conflicted = true
         break
       }
-      const focus = topicPage(title, parent, target)
+      const focus = stockItem || topicPage(title, parent, target)
       if (observation.relation === 'main' && title && !mentions(title, target)) otherMainParents.add(parent)
       const relevance =
         observation.relation === 'main' && focus ? 3 : asset ? (observation.relation === 'main' ? 2 : 1) : 0

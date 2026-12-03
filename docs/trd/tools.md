@@ -110,7 +110,10 @@ For candidate comparison only, a leading lowercase English article (`a`, `an`, o
 lowercase term may be omitted. Keep the frozen subject and query unchanged; do not erase other
 qualifiers or a candidate's conflicting subject evidence.
 Retain provider parent title and URL, main/extra relation and rank. An individual subject page can
-qualify its opaque main image; an extra needs asset-specific evidence. Unrelated maps, charts,
+qualify its opaque main image; an extra needs asset-specific evidence. A directly identified stock-photo
+item can qualify its main image when the reviewed Pexels or Pixabay page and image URL share the exact
+numeric item ID, the page title names the requested subject as a photo, and no negative or conflicting
+asset evidence exists. Do not promote gallery/search pages, mismatched IDs, other hosts or unlabeled extras. Unrelated maps, charts,
 logos, placeholders and conflicting subject evidence fail. Try at most three ranked candidates.
 Keep guarded network, redirect, size and timeout checks; validate bounded image decoding,
 dimensions, signature, MIME and the negotiated outbound format. Never identify by biometric matching.
