@@ -52,6 +52,29 @@ def _bounded_text(value, limit=MAX_TEXT):
     return isinstance(value, str) and bool(value) and len(value.encode("utf-16-le")) // 2 <= limit
 
 
+def _valid_text_receipts(value):
+    return (isinstance(value, list) and 1 <= len(value) <= 32
+            and all(isinstance(item, dict) and set(item) == {"nativeMid", "bubbleIndex", "textSha256"}
+                    and _matches(IDENTITY, item["nativeMid"]) and not item["nativeMid"].startswith("portable-reminder-")
+                    and type(item["bubbleIndex"]) is int and item["bubbleIndex"] == index
+                    and _matches(DIGEST, item["textSha256"]) for index, item in enumerate(value))
+            and len({item["nativeMid"] for item in value}) == len(value))
+
+
+def _exact_native_text(adapter, bubbles):
+    # Both pinned bridges formatOutgoingMessage before splitting. Bot mode
+    # leaves the body unchanged; a self-chat prefix or unproven profile/limit
+    # cannot authorize a hash of the submitted (rather than sent) text.
+    try:
+        from plugins.platforms.whatsapp.adapter import _wenv
+        limit = _wenv("WHATSAPP_MAX_MESSAGE_LENGTH", "4096")
+        return (_wenv("WHATSAPP_MODE", "self-chat") == "bot" and adapter._effective_reply_prefix() == ""
+                and isinstance(limit, str) and re.fullmatch(r"[1-9][0-9]{0,8}", limit) is not None
+                and all(len(bubble.encode("utf-16-le")) // 2 <= int(limit) for bubble in bubbles))
+    except Exception:
+        return False
+
+
 def _unique(pairs):
     result = {}
     for key, value in pairs:
@@ -385,9 +408,11 @@ class LegacyPhoto:
                         raise ValueError("invalid photo journal binding")
                     for item_id, attempt in record["attempts"].items():
                         if (not _matches(IDENTITY, item_id) or not isinstance(attempt, dict)
-                                or set(attempt) - {"kind", "outcome", "nativeId", "acked"} or attempt.get("kind") not in ("image", "text", "document")
+                                or set(attempt) - {"kind", "outcome", "nativeId", "textReceipts", "acked"} or attempt.get("kind") not in ("image", "text", "document")
                                 or attempt.get("outcome") not in ("failed", "unknown", "confirmed")
-                                or type(attempt.get("acked")) is not bool or ("nativeId" in attempt and (attempt["outcome"] != "confirmed" or not _matches(IDENTITY, attempt["nativeId"])))):
+                                or type(attempt.get("acked")) is not bool or ("nativeId" in attempt and (attempt["outcome"] != "confirmed" or not _matches(IDENTITY, attempt["nativeId"])))
+                                or ("textReceipts" in attempt and (attempt["kind"] != "text" or attempt["outcome"] != "confirmed"
+                                    or "nativeId" in attempt or not _valid_text_receipts(attempt["textReceipts"])))):
                             raise ValueError("invalid photo journal attempt")
             if sum("binding" in record for record in records.values()) > MAX_PENDING:
                 raise ValueError("too many pending photo events")
@@ -526,6 +551,8 @@ class LegacyPhoto:
         payload = {**binding, "id": item_id, "outcome": attempt["outcome"]}
         if "nativeId" in attempt:
             payload["nativeId"] = attempt["nativeId"]
+        if "textReceipts" in attempt:
+            payload["textReceipts"] = attempt["textReceipts"]
         response = await asyncio.to_thread(_post, config, "ack", payload)
         if (isinstance(response, dict) and set(response) == {"schemaVersion", "accepted"}
                 and type(response["schemaVersion"]) is int and response["schemaVersion"] == 3 and response["accepted"] is True):
@@ -536,14 +563,20 @@ class LegacyPhoto:
         chat = binding["chat"]
         if item["kind"] == "text":
             bubbles, sticker = payload
+            exact_text = _exact_native_text(self.adapter, bubbles)
+            receipts = []
             for index, bubble in enumerate(bubbles):
                 result = await self.adapter._aira_photo_send_bubble(chat, bubble)
                 if result is None:  # private adapter contract: definite pre-native refusal
                     return ("failed" if index == 0 else "unknown"), None
-                if getattr(result, "success", False) is not True or not _matches(IDENTITY, getattr(result, "message_id", None)):
+                native_id = getattr(result, "message_id", None)
+                if (getattr(result, "success", False) is not True or not _matches(IDENTITY, native_id)
+                        or native_id.startswith("portable-reminder-") or any(r["nativeMid"] == native_id for r in receipts)):
                     return "unknown", None
+                receipts.append({"nativeMid": native_id, "bubbleIndex": index,
+                                 "textSha256": hashlib.sha256(bubble.encode("utf-8")).hexdigest()})
             if sticker is None:
-                return "confirmed", None
+                return "confirmed", receipts if exact_text and _exact_native_text(self.adapter, bubbles) else None
             # The installed sticker-media-type patch recognizes this exact directory and extension.
             filename, data = "stickers/selected.webp", sticker
         else:
@@ -572,7 +605,11 @@ class LegacyPhoto:
         raw_response = getattr(result, "raw_response", None)
         if (getattr(result, "success", False) is True and _matches(IDENTITY, native_id)
                 and not (isinstance(raw_response, dict) and raw_response.get("success") is False)):
-            return "confirmed", native_id if item["kind"] == "image" else None
+            if item["kind"] == "image":
+                return "confirmed", native_id
+            if item["kind"] == "text" and exact_text and _exact_native_text(self.adapter, bubbles):
+                return "confirmed", receipts
+            return "confirmed", None
         return "unknown", None
 
     async def _deliver(self, config, record, item):
@@ -602,10 +639,10 @@ class LegacyPhoto:
             attempt["outcome"] = "failed"
         else:
             try:
-                outcome, native_id = await self._native(binding, item, payload)
+                outcome, evidence = await self._native(binding, item, payload)
                 attempt["outcome"] = outcome
-                if native_id is not None:
-                    attempt["nativeId"] = native_id
+                if evidence is not None:
+                    attempt["textReceipts" if item["kind"] == "text" else "nativeId"] = evidence
             except Exception:
                 attempt["outcome"] = "unknown"
         self._save()

@@ -111,6 +111,10 @@ can be renewed by an explicit current retry of that quote. Neither historical te
 retrieved result grants new authority. Resolve subject focus in precedence order: explicit
 current target, verified selected quote and bounded verified quote-chain, then recent dialogue.
 Unrelated recent topics cannot displace a selected quote.
+For a bare named display request ("show me X"), a model's exact name nomination
+alone is insufficient: the current request must name a depictable class/title,
+or eligible dialogue must independently establish that exact subject as
+depictable. Capitalized concepts and ungrounded display requests remain factual.
 
 When an authorized public descriptor has no named antecedent, a bounded factual
 identification step may supply a uniquely supported named subject. External evidence is
@@ -119,6 +123,13 @@ unsupported, ambiguous or private subjects. Preserve the original attempt fence 
 immutable decision on retry. The character reply does not narrate photo tooling or
 invent the delivery result; only code-owned final presentation reflects that result.
 Record finite redacted rejection categories, not raw resolver output or chat text.
+
+The resolver nominates only a grounded span, an optional physical qualifier, or a
+current factual descriptor and an exact exclusion. Code derives the current visual
+intent span, count, depiction and reply projection. A deterministic unique factual
+attribution can skip the optional second adjudication call; the same independent
+source and constraint checks apply. Record one redacted policy lookup operation
+for durable timing and call accounting.
 
 A grounded compositional plan composes its query in code from exact primary/qualifier
 spans. Count 1–3 is captured from authored plural/explicit number intent; current v3

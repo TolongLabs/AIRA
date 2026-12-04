@@ -66,6 +66,7 @@ async def test_admitted_photo_is_sent_once_and_ordinary_pass_keeps_v2(tmp_path, 
         '/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYwLjMxLjEwMgD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABNAAEBAAAAAAAAAAAAAAAAAAAABwEBAQEAAAAAAAAAAAAAAAAAAAUHEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgB4AFAAwEiAAIRAAMRAP/aAAwDAQACEQMRAD8AjgDf0sAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB/9k='
     )
     ids, claimed, outcomes, calls, native, temp_paths = {}, set(), {}, [], [], []
+    sent_text = {}
     def item(mid, kind):
         return {"id": ids.setdefault((mid, kind), str(uuid.uuid4())), "kind": kind}
     def manifest(mid):
@@ -106,6 +107,12 @@ async def test_admitted_photo_is_sent_once_and_ordinary_pass_keeps_v2(tmp_path, 
         outcomes[(mid,kind)] = body["outcome"]
         if kind == "image" and body["outcome"] == "confirmed":
             assert body["nativeId"] == "fixture-native-id"
+            assert "textReceipts" not in body
+        if kind == "text":
+            assert body["outcome"] == "confirmed" and "nativeId" not in body
+            assert body["textReceipts"] == [
+                {"nativeMid": native_id, "bubbleIndex": index, "textSha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
+                for index, (native_id, text) in enumerate(sent_text[body["chat"]])]
         return web.json_response({"schemaVersion":3,"accepted":True})
 
     async def bridge(request):
@@ -124,6 +131,9 @@ async def test_admitted_photo_is_sent_once_and_ordinary_pass_keeps_v2(tmp_path, 
                 return web.json_response({"success":True})
         else:
             native.append(("text", chat, body["message"]))
+            native_id = f"fixture-native-text-{len(native)}"
+            sent_text.setdefault(chat, []).append((native_id, body["message"]))
+            return web.json_response({"messageId":native_id, "messageIds":[native_id]})
         return web.json_response({"messageId":"fixture-native-id"})
 
     app = web.Application()

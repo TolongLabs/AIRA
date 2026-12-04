@@ -98,6 +98,7 @@ async def test_installed_poll_admission_and_native_image_effect(tmp_path, monkey
     # Actual adapter receives normalized bridge events; only loopback transports are fake.
     queue = list(events)
     wire, native, ordinary, acks, claims, files = [], [], [], [], set(), []
+    sent_text = {}
     prepared = {"photo", "group"}
     hook_events = []
     def hook(_name, *, event, **_kwargs):
@@ -150,7 +151,9 @@ async def test_installed_poll_admission_and_native_image_effect(tmp_path, monkey
             # Group records an actual call but loses native evidence.
             return web.json_response({"messageId": "fixture-native-id"} if body["chatId"] == events[0]["chatId"] else {})
         native.append(("text", body["chatId"], body["message"]))
-        return web.json_response({"messageId": "fixture-native-text"})
+        native_id = f"fixture-native-text-{len(native)}"
+        sent_text.setdefault(body["chatId"], []).append((native_id, body["message"]))
+        return web.json_response({"messageId": native_id, "messageIds": [native_id]})
 
     def descriptor(mid, kind):
         return {"id": mid + "-" + kind, "kind": kind}
@@ -292,6 +295,13 @@ async def test_installed_poll_admission_and_native_image_effect(tmp_path, monkey
     assert {item["mid"]: item["outcome"] for item in acks if item["id"].endswith("-text")} == {
         "photo": "confirmed", "group": "unknown" if with_sticker else "confirmed"}
     assert all("nativeId" not in item for item in acks if item["id"].endswith("-text"))
+    for item in acks:
+        if item["id"].endswith("-text") and item["outcome"] == "confirmed":
+            assert item["textReceipts"] == [
+                {"nativeMid": native_id, "bubbleIndex": index, "textSha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
+                for index, (native_id, text) in enumerate(sent_text[item["chat"]])]
+        else:
+            assert "textReceipts" not in item
     assert all(not path.exists() and not path.parent.exists() for path in files)
     assert {item["mid"]: item["outcome"] for item in acks if item["id"].endswith("-image")} == {"photo": "confirmed", "group": "unknown"}
     ingress = {body["mid"]: body for action, body in wire if action == "ingress"}

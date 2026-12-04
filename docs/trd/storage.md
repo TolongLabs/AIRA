@@ -418,6 +418,18 @@ subject evidence is bound to the same photo attempt and subject plan, and is scr
 with its authority on expiry or forget. Only finite redacted rejection categories survive
 as diagnostics.
 
+An owned ingress draft scrub also removes the bound assistant's native quote identity and
+claim source pointer. The migration enforces this on the existing forget and prune write,
+including older cores that preserve an expired assistant high-water row. The ingress cutoff
+can conservatively retire identity before the later assistant row's own cutoff. Terminal
+acknowledgement digests remain for transport idempotency; a later claim of a fully scrubbed
+ingress can settle transport without recovering quote authority.
+
+Authenticated authored photo ingress, including an explicit pass, binds normalized quote
+identity, role and full text with a separate digest. A later persisted user quote edge
+must reproduce that digest before traversal. Historic rows without a digest can be a
+directly selected authored subject but cannot establish an older quote-chain edge.
+
 For owned photo preparation, `tool_call.photo_failure_reason` is a nullable finite, redacted
 code. An authorized, completed origin with an actual unavailable call (or typed provider/
 selection timeout/error without a receipt) may supply the short correction window.

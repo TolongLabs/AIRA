@@ -286,8 +286,46 @@ route marker. With the selected gateway stopped and no owned dispatch in flight,
 with the fixture-verified revision, verify the existing native `sticker-media-type` hook, then add
 `stickerReplies: true` to the private route marker and restart the gateway. On rollback remove that
 field before restoring the older helper or core; retain the route identity and replay journal.
-The updated standalone CLI recognizes both exact reviewed public helper pairs without rewriting or
+The updated standalone CLI recognizes each exact reviewed public helper pair without rewriting or
 rotating an existing verified pair. It still negotiates no sticker capability for standalone routes.
+
+For assistant text quote receipts on an existing owner-legacy v3 route, deploy the compatible core
+first. The old helper's outcome-only text acknowledgements remain valid but establish no identity.
+Preserve the route ID, profile, token, cutoff, sticker setting and journal. Drain all owned events and
+acknowledgements into journal tombstones before stopping the selected gateway. Do not delete the
+journal or change the marker to permit ordinary fallback. With the gateway stopped, install only the
+fixture-verified `gateway/aira_legacy_photo.py` revision. Require the existing `legacy-photo` pinned
+patch check and, where enabled, `sticker-media-type` check before restart. Restart its selected native
+bridge with the verified bot-mode configuration. The owner core marker has no helper digest field;
+the helper pair digest registry applies only to separately selected standalone attachments.
+
+Rollback in reverse order: stop intake, drain all new-format text acknowledgements and settle claims,
+stop the selected gateway, restore the original verified helper, check its matching source patch,
+then restore the prior core if needed. Keep the additive database schema and all replay tombstones.
+An older core cannot parse the new receipt field; never start the upgraded helper against it.
+An older helper cannot read a pending new-format journal attempt, so a failed drain blocks rollback.
+If a claim remains ambiguous, keep the compatible pair and journal until it settles or safely retires.
+
+The preflight is the existing [owner source fixture](harness.md#web-photo-acceptance). Supply the
+public pinned checkout and the separate seven-file reviewed owner baseline, never a live profile:
+
+```sh
+python3 tests/install/run_hermes_legacy_photo_fixture.py "$PUBLIC_PIN" \
+  --python "$FIXTURE_PYTHON" --owner-baseline "$REVIEWED_OWNER_BASELINE"
+```
+
+Use the normal legacy image transaction (`bun scripts/deploy-host.ts --version "$CORE_TAG"
+--install "$INSTALL_DIR"`) to establish the compatible core before the helper change. On the stopped
+gateway, copy the candidate helper to `gateway/aira_legacy_photo.py` and run from that candidate's
+checkout:
+
+```sh
+python3 deploy/gateway/patches.py --hermes-agent "$OWNER_SOURCE" \
+  --only legacy-photo --check --python "$OWNER_PYTHON"
+```
+
+The check must accept the exact existing patch and helper bytes. If it refuses, restore the old
+helper before starting the gateway; do not apply an unfamiliar overlay or clear its journal.
 
 #### Standard Version-Pinned Attachment
 

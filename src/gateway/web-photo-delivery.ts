@@ -1,6 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { GATEWAY_CHUNK_LIMIT } from '../format/bubbles.js'
+import { photoReplyBubbles } from '../format/photo-bubbles.js'
 import { markStage, updateTurnRecord } from '../records/turn-record.js'
+import {
+  acceptAssistantTextEvidence,
+  captureAssistantTextClaim,
+  type NativeTextReceipt
+} from '../storage/assistant-quote.js'
 import { type Db, type Storage } from '../storage/database.js'
 import { readOwnedFile } from '../storage/files.js'
 import { closeTurn } from '../storage/turns.js'
@@ -11,7 +16,6 @@ import {
   photoReplyEpochCurrent
 } from '../storage/web-photo.js'
 import { MAX_PHOTO_BYTES, validatePhotoSignature } from '../tools/photo-candidates.js'
-import { BUBBLE_BREAK, NO_REPLY } from './response.js'
 import { claimDeliveryRow, type DeliveryOutcome, finishDeliveryRow } from './standalone-delivery.js'
 import { type ReportDocumentMetadata, readStandaloneReport } from './standalone-document.js'
 
@@ -62,22 +66,7 @@ interface DeliveryRow {
   report_receipt_id: string | null
 }
 
-export function photoReplyBubbles(content: string): string[] | null {
-  if (content.length > 32768 || content === NO_REPLY) return null
-  const bubbles = content.split(`\n${BUBBLE_BREAK}\n`)
-  if (
-    bubbles.length === 0 ||
-    bubbles.some(
-      (part) =>
-        !part.trim() ||
-        part.length >= GATEWAY_CHUNK_LIMIT ||
-        part.includes(BUBBLE_BREAK) ||
-        part.split(/\r?\n/).some((line) => line.trimStart().startsWith('MEDIA:'))
-    )
-  )
-    return null
-  return bubbles
-}
+export { photoReplyBubbles } from '../format/photo-bubbles.js'
 
 function owner(
   db: Db,
@@ -523,17 +512,31 @@ export function createPhotoDelivery(storage: Storage, options: PhotoDeliveryOpti
           payload = { id: input.id, kind: 'document', ...metadata, base64: data.toString('base64') }
         }
       }
-      return current(input) && claimDeliveryRow(db, input.id, at) ? payload : null
+      if (!current(input) || !claimDeliveryRow(db, input.id, at)) return null
+      if (payload.kind === 'text') captureAssistantTextClaim(db, input.id, payload.bubbles)
+      return payload
     })
     if (refusedTurn) settle(refusedTurn, input.routeId, true)
     return claimed
   }
-  function ack(input: PhotoClaim & { outcome: DeliveryOutcome; nativeId?: string }): boolean {
+  function ack(
+    input: PhotoClaim & { outcome: DeliveryOutcome; nativeId?: string; textReceipts?: readonly NativeTextReceipt[] }
+  ): boolean {
     if (!current(input)) return false
     let photoTurn: string | undefined
     const accepted = storage.tx((db) => {
       const row = rowFor(db, input)
       if (!row) return false
+      if (input.nativeId !== undefined && (!row.web_photo_receipt_id || input.outcome !== 'confirmed')) return false
+      if (
+        input.textReceipts !== undefined &&
+        (input.outcome !== 'confirmed' ||
+          row.kind !== 'text' ||
+          row.web_photo_receipt_id ||
+          input.nativeId !== undefined)
+      )
+        return false
+      if (row.kind === 'text' && !acceptAssistantTextEvidence(db, input.id, input.textReceipts)) return false
       let nativeHash: string | null = null
       if (row.web_photo_receipt_id) {
         photoTurn = row.turn_id

@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest'
 import {
   classifyPhotoIntent,
   hasPhotoIntentCue,
+  isContextualPhotoItemCue,
+  isEllipticalPhotoRequest,
+  isExplicitQuotedPhotoRetry,
+  isPhotoContinuationCue,
   type PhotoIntentInput,
   photoFactualQuestion
 } from '../../src/turn/photo-intent.js'
@@ -219,7 +223,20 @@ it.each([
   ['Hey where is Mount Fuji? Can you show me a photo of it?', 'where is Mount Fuji'],
   ['Who is Driver Kestrel? Fetch me few pics of her.', 'Who is Driver Kestrel'],
   ['Show me a photo of Mount Fuji.', ''],
-  ['What does Mount Fuji look like?', 'What does Mount Fuji look like']
+  ['What does Mount Fuji look like?', 'What does Mount Fuji look like'],
+  ['Who is Driver Kestrel again? show me him', 'Who is Driver Kestrel again'],
+  ['Show me him', ''],
+  ['Could you please show me her?', ''],
+  ['Show me him and tell me where he finished.', 'tell me where he finished'],
+  ['He finished second. Show me him.', 'He finished second'],
+  ['What does Driver Kestrel look like?', 'What does Driver Kestrel look like'],
+  ['Show me what Driver Kestrel looks like.', ''],
+  ['Show me his race results.', 'Show me his race results'],
+  ['Show me her standings.', 'Show me her standings'],
+  ['Show me what happened yesterday.', 'Show me what happened yesterday'],
+  ['What are the results? Show me them.', 'What are the results\nShow me them'],
+  ['What does "show me him" mean?', 'What does "show me him" mean'],
+  ['I remember him from last season.', 'I remember him from last season']
 ])('projects only the factual request in %s', (text, facts) => {
   expect(photoFactualQuestion(text)).toBe(facts)
 })
@@ -265,6 +282,21 @@ it.each([
 )
 
 describe('semantic candidate gate', () => {
+  it.each(['', ' ', '  \t'])('recognizes a visual clause after leading whitespace %j', (prefix) => {
+    expect(hasPhotoIntentCue(prefix + 'Show me some examples would u')).toBe(true)
+  })
+
+  it.each([
+    '  Show me the results.',
+    '  Show me what my dog looks like.',
+    '  "Show me some examples would u"',
+    '  Example: Show me some examples would u',
+    '  If needed, show me some examples.',
+    "  Don't show me some examples."
+  ])('preserves existing guards after leading whitespace: %s', (text) => {
+    expect(hasPhotoIntentCue(text)).toBe(false)
+  })
+
   it.each([
     'Show me her.',
     'Show me Kestrel.',
@@ -345,5 +377,201 @@ describe('Malay recipient versus private subject', () => {
   ])('keeps a private subject factual: %s', (text) => {
     expect(classify(text).kind).toBe('facts-only')
     expect(hasPhotoIntentCue(text)).toBe(false)
+  })
+})
+
+describe('affirmative elliptical photo requests', () => {
+  it.each([
+    'his pic ofc',
+    'Her photo, please.',
+    'Of course, their picture!',
+    'Its image please',
+    'gambar dia lah',
+    'Foto dia, tolong.',
+    '当然是他的照片',
+    '她的圖片啊！'
+  ])('recognizes current visual intent without resolving the possessive: %s', (text) => {
+    expect(isEllipticalPhotoRequest(text)).toBe(true)
+    expect(hasPhotoIntentCue(text)).toBe(true)
+    expect(classify(text)).toEqual({ kind: 'positive', origin: 'natural', targetText: null, photoOnly: true })
+    expect(photoFactualQuestion(text)).toBe('')
+  })
+
+  it.each([
+    'his pic',
+    'his photo was nice of course',
+    'the picture please',
+    'My pic ofc',
+    'Your photo please',
+    'gambar saya lah',
+    '当然是你的照片',
+    'No, his pic ofc',
+    'his pic ofc, cancel that',
+    "Don't send his pic",
+    'his pic ofc, text only',
+    'his pic ofc, not now',
+    '"his pic ofc"',
+    'Example: her photo please',
+    'What does his pic ofc mean?',
+    'If needed, his pic ofc',
+    'Remember his photo?',
+    'Yes please'
+  ])('does not treat a mention, private subject or non-operative phrase as affirmative: %s', (text) => {
+    expect(isEllipticalPhotoRequest(text)).toBe(false)
+    expect(hasPhotoIntentCue(text)).toBe(false)
+    expect(classify(text).kind).not.toBe('positive')
+  })
+
+  it('does not bypass admission or provenance for an elliptical request', () => {
+    expect(classify('his pic ofc', { admitted: false }).kind).toBe('negative')
+    expect(classify('his pic ofc', { provenance: 'quote' }).kind).toBe('negative')
+  })
+})
+
+describe('counted demonstrative image requests', () => {
+  it.each([
+    'Just one picture of that one please.',
+    'One picture of this one, please.',
+    'Please two pictures of that one.',
+    'Just three pictures of this one?',
+    'Some pictures of that one please.',
+    'Please, just one picture of this one.'
+  ])('recognizes current visual intent without resolving the demonstrative: %s', (text) => {
+    expect(isEllipticalPhotoRequest(text)).toBe(true)
+    expect(hasPhotoIntentCue(text)).toBe(true)
+    expect(classify(text)).toEqual({ kind: 'positive', origin: 'natural', targetText: null, photoOnly: true })
+    expect(photoFactualQuestion(text)).toBe('')
+  })
+
+  it.each([
+    'One picture of that one.',
+    'Some pictures of this one.',
+    'Just one picture of that one was enough.',
+    'Just pictures of that one please.',
+    'Please one picture of my dog.',
+    'Just one picture of that one please. Text only.',
+    "Don't send one picture of that one.",
+    'Example: Just one picture of that one please.',
+    '"Just one picture of that one please."',
+    'What does one picture of this one mean?',
+    'If needed, just one picture of that one please.'
+  ])('does not interpret a casual mention or non-operative phrase as an elliptical request: %s', (text) => {
+    expect(isEllipticalPhotoRequest(text)).toBe(false)
+    expect(hasPhotoIntentCue(text)).toBe(false)
+    expect(classify(text).kind).not.toBe('positive')
+  })
+
+  it('still requires admission and trusted provenance', () => {
+    const text = 'Just one picture of that one please.'
+    expect(classify(text, { admitted: false }).kind).toBe('negative')
+    expect(classify(text, { provenance: 'quote' }).kind).toBe('negative')
+  })
+})
+
+describe('explicit selected quote retry cues', () => {
+  it.each([
+    'Nvm then, can you retry this again?',
+    'Never mind, please retry that.',
+    'Retry this.',
+    'Please try that again.',
+    'Could you resend it?',
+    'Can u send this again?',
+    'Try this one again!',
+    'Could you try this request again now?',
+    'Please retry that request.',
+    'Could you retry this request?',
+    'Nvm then, can you retry this request now?'
+  ])('recognizes a current explicit retry without granting fresh image authority: %s', (text) => {
+    expect(isExplicitQuotedPhotoRetry(text)).toBe(true)
+    expect(hasPhotoIntentCue(text)).toBe(false)
+    expect(classify(text).kind).not.toBe('positive')
+  })
+
+  it.each([
+    'Never mind.',
+    'Nvm then.',
+    'Never mind, where did he finish?',
+    'Do you remember this?',
+    'What happened in that race again?',
+    'Explain this again.',
+    'Yes please',
+    'Try again.',
+    'Try this.',
+    'Could you try this request now?',
+    'Please retry my request.',
+    'Please retry that request later.',
+    'Please retry that request, not now.',
+    'Show this request again.',
+    'Could you retry this request? Text only.',
+    'What does "retry this request" mean?',
+    "Don't retry this again.",
+    'Never mind, do not retry this.',
+    'Retry this, but no photo.',
+    'Retry this again, cancel that.',
+    'If needed, retry this.',
+    'Example: retry this again.',
+    'She said "retry this again".',
+    '"Can you retry this again?"',
+    '> Retry this again.',
+    'What does retry this mean?'
+  ])('does not mistake cancellation, recall or non-operative text for retry: %s', (text) => {
+    expect(isExplicitQuotedPhotoRetry(text)).toBe(false)
+  })
+
+  it.each(['Yes please', 'The second one.', 'Try again.', 'Send it again.', 'Actually, Driver Sparrow.'])(
+    'preserves ordinary live continuation: %s',
+    (text) => {
+      expect(isPhotoContinuationCue(text)).toBe(true)
+    }
+  )
+
+  it('does not turn a quote-specific retry or cancellation into a live continuation', () => {
+    expect(isPhotoContinuationCue('Nvm then, can you retry this again?')).toBe(false)
+    expect(isPhotoContinuationCue('Never mind.')).toBe(false)
+  })
+})
+
+describe('contextual collectible image follow-ups', () => {
+  it.each([
+    'And a couple of her plush toys?',
+    'Also, two of his figurines?',
+    'And 3 of their model cars, please.',
+    'A few of her plushies please.',
+    'And one of her action figures?'
+  ])('recognizes a provisional counted collectible request without standalone visual authority: %s', (text) => {
+    expect(isContextualPhotoItemCue(text)).toBe(true)
+    expect(isEllipticalPhotoRequest(text)).toBe(false)
+    expect(hasPhotoIntentCue(text)).toBe(false)
+    expect(classify(text).kind).toBe('facts-only')
+    expect(photoFactualQuestion(text)).not.toBe('')
+  })
+
+  it.each([
+    'Her plush toys.',
+    'A couple of her plush toys.',
+    'A couple of her plush toys?',
+    'And her plush toys?',
+    'And a couple of her plush toys are cute.',
+    'And a couple of her stories?',
+    'And a couple of her pets?',
+    'And a couple of your plush toys?',
+    'And a couple of my plush toys?',
+    'No, not a couple of her plush toys.',
+    'And a couple of her plush toys? Text only.',
+    '"And a couple of her plush toys?"',
+    'Example: And a couple of her plush toys?',
+    'If needed, a couple of her plush toys please.',
+    'Where are a couple of her plush toys?'
+  ])('rejects casual, private, nonvisual or non-operative item mentions: %s', (text) => {
+    expect(isContextualPhotoItemCue(text)).toBe(false)
+    expect(hasPhotoIntentCue(text)).toBe(false)
+    expect(classify(text).kind).not.toBe('positive')
+  })
+
+  it('does not equate a collectible candidate with a live continuation or admitted authored intent', () => {
+    const text = 'And a couple of her plush toys?'
+    expect(isPhotoContinuationCue(text)).toBe(false)
+    expect(classify(text, { admitted: false }).kind).toBe('negative')
+    expect(classify(text, { provenance: 'quote' }).kind).toBe('negative')
   })
 })

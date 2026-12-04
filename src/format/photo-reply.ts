@@ -84,15 +84,28 @@ const SENTENCE_END = /^[.!?。！？\r\n]/u
 const DELIVERY_CLAUSES = [
   /^(?:which subject (?:should|do) i (?:show|send)|reply with (?:its|the) exact name|no photo prepared|photo preparation result)\b.*$/iu,
   /^(?:i|we)\s+(?:can(?:not|'t)|could(?: not|n't)|won't|wasn't able to|am unable to)\s+(?:find|send|show|attach|get|confirm)\b[^.!?]*\b(?:photo|picture|image|portrait)s?\b.*$/iu,
+  // Generic capability claims, including object-first wording, not ownership or archive facts.
+  /^(?:photos|pictures|images|portraits)\s+(?:aren['’]t|are not) something (?:i|we) can (?:just |directly )?(?:hand over|send|share|provide|attach|show)(?: directly)?(?: here| in this chat| to you)?$/iu,
+  /^(?:i|we)(?:\s+(?:can(?:not|['’]t)|could(?: not|n['’]t)|(?:am|are) (?:not able|unable) to|don['’]t have the ability to)|(?:['’]m|['’]re) (?:not able|unable) to)\s+(?:hand over|send|share|provide|attach|show)\s+(?:you )?(?:(?:a|the|actual|real) )?(?:photo|picture|image|portrait)s?(?: directly)?(?: here| in this chat| to you)?$/iu,
   /^(?:there is |there's )?(?:nothing|no (?:photo|picture|image))\s+in (?:the )?sample tray\b.*$/iu,
+  // An empty frame alone can describe real photography. Require a reply-local delivery cue.
+  /^(?:(?:(?:i(?:['’]ve| have) got|i (?:have|only have)|i(?:['’]m| am) left with)\s+)?(?:just |only )?(?:an )?empty frame|(?:the )?frame(?:['’]s| is) empty|nothing in (?:the )?frame)\s+(?:here|for you|on my (?:end|side)|this time|for (?:now|this one))$/iu,
+  // Directions to look up a picture instead of receiving one, not descriptions of image search.
+  /^(?:you (?:can|could|should) |you['’]ll have to |try |please |just )?(?:search(?:ing)?(?: for)?|look(?:ing)? (?:up|for))\s+(?:(?:google images|(?:an? )?(?:photo|picture|image|portrait)s?)(?:\s+(?:of|for)\s+.+)?|.+ (?:on|in) google images)(?: online)?(?: yourself)?(?: instead)?$/iu,
+  /^(?:try|you (?:can|could|should)) (?:an? image search for .+|google .+\b(?:photos|pictures|images|portraits)(?: instead)?)$/iu,
   /(?:^|\s)\/photo(?:\s|[.,!?;:]|$)/iu,
+  // Possessive objects can be delivery claims too. Keep statements with a real destination or historical context.
+  /^(?:here(?:['’]s| is)|(?:i|we)(?:['’]ve| have| will)?(?: just)?\s+(?:sent|attached|uploaded|included|send|attach)(?: you)?)\s+(?:his|her|their|its)\s+(?:photo|photograph|picture|image|portrait)s?(?:\s+(?:here|above|below|(?:just )?now|to you|for you))*$/iu,
+  // First-person narration of photo tooling is not factual character speech.
+  /^(?:i|we)(?:['’]ve| have)?(?: just)?\s+(?:used|ran|called|invoked|use|run|call|invoke)\s+(?:(?:the|an?) )?(?:(?:image|photo|picture)[ -]search tool|(?:image_search|send_photo)(?: tool)?)(?:\s+to\s+(?:find|locate|search for|look up|get|fetch|retrieve|show|send|attach)\s+.+)?$/iu,
+  /^(?:my|our)\s+(?:(?:image|photo|picture)[ -]search(?: tool)?|(?:image_search|send_photo)(?: tool)?)\s+(?:is|was|has|had|isn't|wasn't|aren't|doesn't|didn't|failed|stopped|cannot|can't)\b.*$/iu,
   /^(?:(?:here(?:['’]s| is)|there(?:['’]s| is))\s+(?:the|a|your)\s+(?:photo|picture|image|portrait)|(?:i(?:['’]ve| have| will| just)?|we(?:['’]ve| have)?)\s+(?:sent|attached|uploaded|included|send|attach)\s+(?:you\s+)?(?:the\s+|a\s+|your\s+)?(?:photo|picture|image|portrait)s?)\b.*$/iu,
   /^(?:我(?:已经|已|刚刚)?(?:发送|发给你|附上)(?:了)?(?:照片|图片)|(?:ini|berikut) gambar(?:nya)?|(?:saya|kami) (?:sudah |telah )?(?:hantar|menghantar|lampirkan) gambar).*$/iu
 ]
 // A passive statement with an agent, historical time or other destination is not
 // a bare claim about native delivery in this reply, even across a comma.
 const PASSIVE_CLAUSES = [
-  /^(?:(?:the|a|your|this)\s+)?(?:photo|picture|image|portrait)s?\s+(?:is|has been|was)\s+(?:attached|sent|uploaded)(?:\s+(?:successfully|here|(?:just )?now|above|below|to you|for you))*$/iu,
+  /^(?:(?:the|a|your|this|his|her|their|its)\s+)?(?:photo|picture|image|portrait)s?\s+(?:is|has been|was)\s+(?:attached|sent|uploaded)(?:\s+(?:successfully|here|(?:just )?now|above|below|to you|for you))*$/iu,
   /^(?:照片|图片)(?:已经|已)(?:发送|附上)$/u
 ]
 const QUALIFIER =

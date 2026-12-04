@@ -43,11 +43,59 @@ export function createTurnToolBudget(
   }
 }
 
+/** Reopen resolution once, only after the previous resolver has confirmed closure. */
+export function beginPhotoIdentification(budget: TurnToolBudget): boolean {
+  if (budget.photoPhase !== 'resolved' || budget.running || budget.photoIdentificationStarted) return false
+  budget.photoIdentificationStarted = true
+  budget.resolverAttemptLimit = budget.resolverAttempts + 2
+  if (budget.maxModelAttempts !== undefined) budget.maxModelAttempts += 2
+  budget.photoPhase = 'pending'
+  return true
+}
+
+/** A guarded direct lookup consumes one shared slot, leaving preparation and mixed facts room. */
+export function reservePhotoIdentificationLookup(
+  budget: TurnToolBudget,
+  maxToolCalls: number,
+  mixed: boolean
+): boolean {
+  if (
+    budget.photoPhase !== 'resolved' ||
+    budget.running ||
+    budget.photoIdentificationStarted ||
+    budget.photoIdentificationLookupReserved ||
+    budget.chainLimit
+  )
+    return false
+  const cap = Math.min(budget.maxToolCalls ?? Infinity, maxToolCalls)
+  if (!(cap - budget.toolCalls >= (mixed ? 3 : 2))) return false
+  budget.maxToolCalls = cap
+  budget.photoIdentificationLookupReserved = true
+  budget.toolCalls++
+  return true
+}
+
+/** Charge the direct lookup once, including a failed lookup, without spending factual tool time. */
+export function chargePhotoIdentificationLookup(budget: TurnToolBudget, durationMs: number): void {
+  if (
+    !budget.photoIdentificationLookupReserved ||
+    budget.photoIdentificationLookupMs !== undefined ||
+    !Number.isFinite(durationMs)
+  )
+    return
+  budget.photoIdentificationLookupMs = Math.max(0, durationMs)
+  budget.toolMs += budget.photoIdentificationLookupMs
+}
+
+export function hasPhotoResolverAttempt(budget: TurnToolBudget | undefined): boolean {
+  return (budget?.resolverAttempts ?? 0) < (budget?.resolverAttemptLimit ?? 2)
+}
+
 /** Each actual model request or subscription child consumes the same turn allowance. */
 export function reserveModelAttempt(budget: TurnToolBudget | undefined, phase: PhotoRunPhase | undefined): void {
   if (!budget || !phase) return
   const cap = (budget.maxModelAttempts ?? Infinity) - (phase !== 'photo-facts' ? (budget.factualModelReserve ?? 0) : 0)
-  if (budget.modelAttempts >= cap || (phase === 'photo-resolve' && budget.resolverAttempts >= 2))
+  if (budget.modelAttempts >= cap || (phase === 'photo-resolve' && !hasPhotoResolverAttempt(budget)))
     throw new ModelError('budget', 'turn model attempt allowance reached')
   budget.modelAttempts++
   if (phase === 'photo-resolve') budget.resolverAttempts++

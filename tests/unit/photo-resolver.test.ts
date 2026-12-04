@@ -5,11 +5,16 @@ import {
   photoContinuationIsCorrection,
   photoResolutionFacts,
   photoResolutionPrompt,
+  photoResolutionRejectionReason,
   photoResolutionSubject,
+  resolveExactFocusedPhoto,
   resolveExactPhotoCorrection,
+  resolveExactPhotoIdentificationRequest,
   resolveFrozenPhotoRetry,
+  resolveSelectedFrozenPhotoRetry,
   revalidatePhotoResolutionPlan,
-  validatePhotoResolution
+  validatePhotoResolution,
+  validatePhotoResolutionDecision
 } from '../../src/turn/photo-resolver.js'
 
 function scope(current: string, prior = 'Kestrel won the race.'): PhotoResolutionScope {
@@ -51,6 +56,395 @@ const raw = (overrides: Record<string, unknown> = {}) =>
     ...overrides
   })
 describe('semantic photo resolver', () => {
+  it('recognizes a named current antecedent without a trailing recall marker', () => {
+    const s = scope('Who is kestrel again? Show me her.')
+    expect(
+      validatePhotoResolution(
+        raw({ intentVerbatim: 'Show me her', subject: { sourceId: 'current', verbatim: 'kestrel' } }),
+        s
+      )
+    ).toMatchObject({ decision: 'photo', primary: { kind: 'current', verbatim: 'kestrel' }, replyMode: 'mixed' })
+    expect(
+      validatePhotoResolution(
+        raw({ intentVerbatim: 'Show me her', subject: { sourceId: 'current', verbatim: 'kestrel again' } }),
+        s
+      )
+    ).toBeUndefined()
+    expect(resolveExactFocusedPhoto(s)).toMatchObject({ decision: 'photo', primary: { verbatim: 'kestrel' } })
+  })
+
+  it('uses a verified selected quote before unrelated recent actors', () => {
+    const base = scope('Show me her.', 'Sparrow won the race.')
+    const s: PhotoResolutionScope = {
+      fence: { ...base.fence, cutoff: 3 },
+      passages: [
+        { ...base.passages[0]!, sourceId: 'quote', kind: 'quote', text: 'Kestrel was the champion.' },
+        { ...base.passages[0]!, position: 2 },
+        { ...base.passages[1]!, position: 3 }
+      ]
+    }
+    expect(validatePhotoResolution(raw({ subject: { sourceId: 'quote', verbatim: 'Kestrel' } }), s)).toMatchObject({
+      decision: 'photo',
+      primary: { kind: 'quote', verbatim: 'Kestrel' }
+    })
+    expect(validatePhotoResolution(raw({ subject: { sourceId: 'prior', verbatim: 'Sparrow' } }), s)).toBeUndefined()
+    expect(photoResolutionPrompt(s).messages[0]?.content).not.toContain('Sparrow won the race.')
+    expect(photoResolutionPrompt(s).messages[0]?.content).toContain('Kestrel was the champion.')
+    expect(resolveExactFocusedPhoto(s)).toMatchObject({
+      decision: 'photo',
+      primary: { kind: 'quote', verbatim: 'Kestrel' }
+    })
+  })
+
+  it('uses the exact definite common subject in a selected assistant reply', () => {
+    const base = scope(
+      'Ooh can u show me what this one looks like',
+      'The eastern newt has a distinctive red eft stage.'
+    )
+    const s: PhotoResolutionScope = {
+      ...base,
+      passages: [{ ...base.passages[0]!, kind: 'quote', sourceId: 'quote' }, base.passages[1]!]
+    }
+    expect(resolveExactFocusedPhoto(s)).toMatchObject({
+      decision: 'photo',
+      primary: { kind: 'quote', verbatim: 'eastern newt' }
+    })
+  })
+
+  it('renews exactly the selected authored picture request and its count on an explicit retry', () => {
+    const base = scope('Could you try this request again?', 'Show me three pictures of Kestrel.')
+    const s: PhotoResolutionScope = {
+      ...base,
+      quotedRetry: { position: 1 },
+      passages: [{ ...base.passages[0]!, sourceId: 'quote', kind: 'quote', role: 'user' }, base.passages[1]!]
+    }
+    const candidate = raw({
+      subject: { sourceId: 'quote', verbatim: 'Kestrel' },
+      intentVerbatim: 'Could you try this request again?',
+      requestedCount: 3,
+      countVerbatim: 'three'
+    })
+    const plan = validatePhotoResolution(candidate, s)
+    expect(plan).toMatchObject({ decision: 'photo', primary: { kind: 'quote' }, requestedCount: 3 })
+    expect(revalidatePhotoResolutionPlan(plan!, s)).toBe(true)
+    expect(revalidatePhotoResolutionPlan(plan!, { ...s, quotedRetry: undefined })).toBe(false)
+    expect(validatePhotoResolution(candidate, { ...s, quotedRetry: undefined })).toBeUndefined()
+    expect(validatePhotoResolution(raw({ ...JSON.parse(candidate), requestedCount: 2 }), s)).toBeUndefined()
+    expect(
+      validatePhotoResolutionDecision(
+        JSON.stringify({
+          decision: 'photo',
+          subject: { sourceId: 'quote', verbatim: 'Kestrel' }
+        }),
+        s
+      )
+    ).toMatchObject({ decision: 'photo', requestedCount: 3, primary: { kind: 'quote' } })
+  })
+
+  it('renews the selected pronoun request using its exact prior frozen subject', () => {
+    const original = scope('Show me a picture of her.', 'Kestrel won the race.')
+    const frozen = validatePhotoResolution(raw({ intentVerbatim: 'Show me a picture of her' }), original)
+    expect(frozen?.decision).toBe('photo')
+    if (frozen?.decision !== 'photo') throw new Error('expected frozen plan')
+    const later: PhotoResolutionScope = {
+      fence: { ...original.fence, cutoff: 4 },
+      quotedRetry: { position: 2 },
+      passages: [
+        original.passages[0]!,
+        { ...original.passages[1]!, sourceId: 'selected', kind: 'quote' },
+        { ...original.passages[0]!, sourceId: 'unrelated', position: 3, text: 'Sparrow won another race.' },
+        { ...original.passages[1]!, position: 4, text: 'Try that again.' }
+      ]
+    }
+    expect(resolveSelectedFrozenPhotoRetry(later, frozen)).toMatchObject({
+      decision: 'photo',
+      primary: { verbatim: 'Kestrel' },
+      retryQuote: { originPlanHash: expect.any(String) }
+    })
+    expect(resolveSelectedFrozenPhotoRetry({ ...later, passages: later.passages.slice(1) }, frozen)).toBeUndefined()
+  })
+
+  it('renews a selected mixed shopping request without losing the named merchandise', () => {
+    const base = scope(
+      'Can you retry this again?',
+      'Ok what about an Emberling figure? Looking to buy one. Show me some examples would u.'
+    )
+    const s: PhotoResolutionScope = {
+      ...base,
+      quotedRetry: { position: 1 },
+      passages: [{ ...base.passages[0]!, sourceId: 'quote', kind: 'quote', role: 'user' }, base.passages[1]!]
+    }
+    const plan = validatePhotoResolution(
+      raw({
+        intentVerbatim: 'Can you retry this again?',
+        subject: { sourceId: 'quote', verbatim: 'Emberling' },
+        qualifier: { sourceId: 'quote', verbatim: 'figure' },
+        requestedCount: 3,
+        countVerbatim: 'some examples'
+      }),
+      s
+    )
+    expect(plan).toMatchObject({
+      decision: 'photo',
+      primary: { verbatim: 'Emberling' },
+      qualifier: { verbatim: 'figure' },
+      requestedCount: 3
+    })
+  })
+
+  it('authorizes factual identification without authorizing a photo or inventing a name', () => {
+    const descriptor = 'Who won the first race at the Meridian Games'
+    const cue = 'Show me a picture of the winner'
+    const s = scope(descriptor + '? ' + cue + '.')
+    const proposal = JSON.stringify({
+      decision: 'identify',
+      descriptorVerbatim: descriptor,
+      intentVerbatim: cue,
+      depiction: 'photo',
+      requestedCount: 1
+    })
+    expect(validatePhotoResolutionDecision(proposal, s)).toMatchObject({
+      decision: 'identify',
+      descriptor: { verbatim: descriptor },
+      intent: { verbatim: cue }
+    })
+    expect(resolveExactPhotoIdentificationRequest(s)).toMatchObject({
+      decision: 'identify',
+      descriptor: { verbatim: descriptor }
+    })
+    expect(validatePhotoResolution(proposal, s)).toBeUndefined()
+    expect(validatePhotoResolutionDecision(proposal, scope(descriptor + '?'))).toBeUndefined()
+    expect(
+      validatePhotoResolutionDecision(proposal, scope(descriptor + '? Show me a picture of the stadium.'))
+    ).toBeUndefined()
+    expect(validatePhotoResolutionDecision(proposal, scope('Who is my colleague? ' + cue + '.'))).toBeUndefined()
+    expect(photoResolutionRejectionReason('malformed', s)).toBe('schema')
+    expect(photoResolutionRejectionReason(proposal, scope(descriptor + '?'))).toBe('cue')
+    const direct = 'What does the winner of the Meridian Games look like?'
+    const namedTarget = raw({
+      intentVerbatim: direct,
+      subject: { sourceId: 'current', verbatim: 'the winner of the Meridian Games' }
+    })
+    expect(validatePhotoResolution(namedTarget, scope(direct))).toBeUndefined()
+    expect(
+      validatePhotoResolutionDecision(
+        JSON.stringify({
+          decision: 'identify',
+          descriptorVerbatim: 'the winner of the Meridian Games',
+          intentVerbatim: direct,
+          depiction: 'photo',
+          requestedCount: 1
+        }),
+        scope(direct)
+      )
+    ).toMatchObject({ decision: 'identify' })
+  })
+
+  it('grounds an affirmative counted item only from a verified visual quote chain', () => {
+    const base = scope('And a couple of her plush toys?', 'Show me a picture of Kestrel.')
+    const s: PhotoResolutionScope = {
+      ...base,
+      contextualPhoto: { position: 1 },
+      fence: { ...base.fence, cutoff: 3 },
+      passages: [
+        {
+          ...base.passages[0]!,
+          sourceId: 'ack',
+          kind: 'quote',
+          position: 2,
+          text: 'Here is a picture of her in the storybook.'
+        },
+        { ...base.passages[0]!, sourceId: 'quote', kind: 'quote', role: 'user' },
+        { ...base.passages[1]!, position: 3 }
+      ]
+    }
+    const proposal = raw({
+      intentVerbatim: 'And a couple of her plush toys?',
+      subject: { sourceId: 'quote', verbatim: 'Kestrel' },
+      qualifier: { sourceId: 'current', verbatim: 'plush toys' },
+      requestedCount: 2,
+      countVerbatim: 'a couple'
+    })
+    expect(validatePhotoResolutionDecision(proposal, s)).toMatchObject({
+      decision: 'photo',
+      primary: { verbatim: 'Kestrel' },
+      qualifier: { verbatim: 'plush toys' },
+      requestedCount: 2
+    })
+    expect(validatePhotoResolutionDecision(proposal, { ...s, contextualPhoto: undefined })).toBeUndefined()
+    expect(
+      validatePhotoResolutionDecision(
+        JSON.stringify({
+          decision: 'photo',
+          subject: { sourceId: 'quote', verbatim: 'Kestrel' },
+          qualifier: { sourceId: 'current', verbatim: 'plush toys' }
+        }),
+        s
+      )
+    ).toMatchObject({ decision: 'photo', requestedCount: 2, replyMode: 'photo_only' })
+  })
+
+  it.each([
+    {
+      current: 'Could I see what it looks like?',
+      prior: 'Tell me about the shoebill.',
+      expected: 'shoebill',
+      sourceId: 'prior',
+      verbatim: 'shoebill'
+    },
+    {
+      current: 'Look up the Golden Gate Bridge and show me a picture of it',
+      prior: '',
+      expected: 'Golden Gate Bridge',
+      sourceId: 'current',
+      verbatim: 'Golden Gate Bridge'
+    },
+    {
+      current: 'Boleh tunjuk gambar bunga itu?',
+      prior: 'Cerita tentang bunga Rafflesia.',
+      expected: 'Rafflesia',
+      sourceId: 'prior',
+      verbatim: 'bunga Rafflesia'
+    },
+    { current: '水豚长什么样？给我看看。', prior: '', expected: '水豚', sourceId: 'current', verbatim: '水豚' }
+  ])('resolves compact multilingual and conversational subject evidence: $current', (c) => {
+    const base = scope(c.current, c.prior)
+    const s: PhotoResolutionScope = {
+      ...base,
+      passages: c.prior
+        ? base.passages.map((p) => (p.kind === 'prior' ? { ...p, role: 'user' } : p))
+        : [base.passages[1]!]
+    }
+    const result =
+      resolveExactFocusedPhoto(s) ??
+      validatePhotoResolutionDecision(
+        JSON.stringify({
+          decision: 'photo',
+          subject: { sourceId: c.sourceId, verbatim: c.verbatim }
+        }),
+        s
+      )
+    expect(result).toMatchObject({ decision: 'photo', primary: { verbatim: c.expected } })
+  })
+
+  it('normalizes only an exact item suffix from a compact counted merchandise nomination', () => {
+    const s = scope('Tolong tunjuk tiga contoh model kereta Mini Cooper')
+    const result = validatePhotoResolutionDecision(
+      JSON.stringify({
+        decision: 'photo',
+        subject: { sourceId: 'current', verbatim: 'Mini Cooper' },
+        qualifier: { sourceId: 'current', verbatim: 'contoh model kereta' }
+      }),
+      s
+    )
+    expect(result).toMatchObject({
+      decision: 'photo',
+      primary: { verbatim: 'Mini Cooper' },
+      qualifier: { verbatim: 'model kereta' },
+      requestedCount: 3
+    })
+  })
+
+  it('does not guess which of two compared public subjects a pronoun refers to', () => {
+    const s = scope('Show me a picture of it.', 'Compare a giant anteater with an aardvark.')
+    expect(
+      validatePhotoResolution(
+        raw({ subject: { sourceId: 'prior', verbatim: 'giant anteater' }, intentVerbatim: 'Show me a picture of it' }),
+        s
+      )
+    ).toBeUndefined()
+  })
+
+  it.each(['the standings', 'the GDP of France', 'Total Cost', 'Gross Domestic Product', 'Global Inflation'])(
+    'does not turn a broad factual show cue into photo authority: %s',
+    (target) => {
+      const s = scope('Show me ' + target + '.')
+      expect(
+        validatePhotoResolution(
+          raw({
+            intentVerbatim: 'Show me ' + target,
+            subject: { sourceId: 'current', verbatim: target }
+          }),
+          s
+        )
+      ).toBeUndefined()
+      expect(
+        validatePhotoResolutionDecision(
+          JSON.stringify({
+            decision: 'photo',
+            subject: { sourceId: 'current', verbatim: target }
+          }),
+          s
+        )
+      ).toBeUndefined()
+      expect(resolveExactFocusedPhoto(s)).toBeUndefined()
+      expect(validatePhotoResolutionDecision('{"decision":"facts_only"}', s)).toEqual({ decision: 'facts_only' })
+    }
+  )
+
+  it.each(['Who won', 'Which driver won'])(
+    'does not use an unrelated prior winner for a newly described event: %s',
+    (question) => {
+      const s = scope(question + ' the Meridian Cup? Show me him.', 'Kestrel won another race.')
+      expect(
+        validatePhotoResolutionDecision(
+          JSON.stringify({
+            decision: 'photo',
+            subject: { sourceId: 'prior', verbatim: 'Kestrel' }
+          }),
+          s
+        )
+      ).toBeUndefined()
+    }
+  )
+
+  it('does not choose one member of a coordinated selected quote list', () => {
+    const base = scope('Show me her.', 'Kestrel, Wren, and Osprey were the finalists.')
+    const s: PhotoResolutionScope = {
+      ...base,
+      passages: [{ ...base.passages[0]!, kind: 'quote', sourceId: 'quote' }, base.passages[1]!]
+    }
+    expect(resolveExactFocusedPhoto(s)).toBeUndefined()
+    expect(
+      validatePhotoResolutionDecision(
+        JSON.stringify({
+          decision: 'photo',
+          subject: { sourceId: 'quote', verbatim: 'Osprey' }
+        }),
+        s
+      )
+    ).toBeUndefined()
+  })
+
+  it('does not scan past a new unrelated exchange for a prior pronoun', () => {
+    const base = scope('Show me a picture of it.', 'Mount Fuji is a mountain.')
+    const s: PhotoResolutionScope = {
+      fence: { ...base.fence, cutoff: 4 },
+      passages: [
+        base.passages[0]!,
+        {
+          ...base.passages[0]!,
+          sourceId: 'new-question',
+          position: 2,
+          role: 'user',
+          text: 'How do thunderstorms form?'
+        },
+        { ...base.passages[0]!, sourceId: 'new-answer', position: 3, text: 'Thunderstorms form when warm air rises.' },
+        { ...base.passages[1]!, position: 4 }
+      ]
+    }
+    expect(resolveExactFocusedPhoto(s)).toBeUndefined()
+    expect(
+      validatePhotoResolutionDecision(
+        JSON.stringify({
+          decision: 'photo',
+          subject: { sourceId: 'prior', verbatim: 'Mount Fuji' }
+        }),
+        s
+      )
+    ).toBeUndefined()
+  })
+
   it('parses only strict decisions or a single JSON fence', () => {
     expect(parsePhotoResolverOutput('{"decision":"facts_only"}')).toEqual({ decision: 'facts_only' })
     expect(parsePhotoResolverOutput('```json\n{"decision":"facts_only"}\n```')).toEqual({ decision: 'facts_only' })
@@ -271,7 +665,7 @@ describe('semantic resolution hard forms', () => {
     const text = 'Show me her. Kestrel finished fourth.'
     const plan = validatePhotoResolution(raw({ stripRequestVerbatim: text }), scope(text))
     expect(plan).toMatchObject({ decision: 'photo', replyMode: 'mixed' })
-    if (plan?.decision === 'photo') expect(photoResolutionFacts(plan, text)).toBe(text)
+    if (plan?.decision === 'photo') expect(photoResolutionFacts(plan, text)).toBe('Kestrel finished fourth')
   })
 })
 
@@ -321,11 +715,38 @@ describe('current binding and requested presentation', () => {
     expect(validatePhotoResolution(raw({ intentVerbatim: cue }), scope(text))).toBeUndefined()
   })
   it('anchors the explicit current target even when other prior names exist', () => {
-    const s = scope('Show me Sparrow.', 'Kestrel and Falcon were mentioned.')
+    const s = scope('Show me Sparrow.', 'Kestrel and Falcon were mentioned. Sparrow is a driver.')
     expect(validatePhotoResolution(raw({ subject: { sourceId: 'current', verbatim: 'Sparrow' } }), s)).toMatchObject({
       decision: 'photo',
       primary: { verbatim: 'Sparrow', kind: 'current' }
     })
+  })
+  it('does not let a bare model nomination establish depictability', () => {
+    const nomination = raw({ subject: { sourceId: 'current', verbatim: 'Gross Domestic Product' } })
+    expect(
+      validatePhotoResolution(
+        nomination,
+        scope('Show me Gross Domestic Product.', 'Gross Domestic Product is an economic metric.')
+      )
+    ).toBeUndefined()
+    expect(
+      validatePhotoResolution(
+        raw({ subject: { sourceId: 'current', verbatim: 'Sparrow' } }),
+        scope('Show me Sparrow.', 'Kestrel and Falcon were mentioned.')
+      )
+    ).toBeUndefined()
+  })
+  it.each([
+    'Gross Domestic Product is not a person.',
+    'Gross Domestic Product is neither a driver nor a landmark.',
+    'Gross Domestic Product is a person?',
+    'Who is Gross Domestic Product?',
+    'Gross Domestic Product is a measure of person productivity.'
+  ])('does not use non-affirmative or abstract context as class evidence: %s', (prior) => {
+    const s = scope('Show me Gross Domestic Product.', prior)
+    expect(
+      validatePhotoResolution(raw({ subject: { sourceId: 'current', verbatim: 'Gross Domestic Product' } }), s)
+    ).toBeUndefined()
   })
   it('rejects competing unqualified prior referents and an explicit mismatch of role', () => {
     expect(validatePhotoResolution(raw(), scope('Show me her.', 'Kestrel and Sparrow are drivers.'))).toBeUndefined()

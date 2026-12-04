@@ -198,6 +198,20 @@ chat's native image method, and confirms only with a returned native message ID.
 pre-native refusal is failed; ambiguous invocation or lost evidence is unknown. Acknowledgement
 retries never repeat the native call. Final text is sent as trusted ordered bubbles once, with
 an independently recorded outcome. A partial native bubble send is unknown, not retried.
+The v3 `ack` accepts the existing binding, item `id`, `outcome`, and optional image `nativeId`.
+`nativeId` is valid only for a confirmed image item, including on repeated acknowledgements.
+For a confirmed final text item it also accepts optional `textReceipts`: one to 32 ordered
+objects with `nativeMid`, zero-based `bubbleIndex` and lowercase SHA-256 `textSha256` of the
+exact UTF-8 bubble sent. IDs are distinct and use the bounded native identifier format.
+The array must cover the complete claimed text in order; no receipt identifies an image,
+document or sticker. A failed or unknown send supplies no text receipts. Older helpers may
+confirm without receipts: delivery settles but no assistant quote identity is established.
+The reviewed WhatsApp bridge adds a prefix in self-chat mode and may split at its configured
+message limit. Only emit receipts for the selected bot-mode profile with a known unchanged
+text projection and one native message per claimed bubble. Otherwise confirm without identity.
+The core binds the evidence to the claimed text and same-chat assistant window row atomically
+with acknowledgement, refuses conflicting repeats, and never restores identity after forget
+or window expiry. A native text receipt is not a new send or claim authority.
 An owner-legacy route may explicitly negotiate `stickerReplies: true` after the compatible helper
 is installed. Its final text claim may carry one separate, validated persona WebP sticker (digest
 and bounded bytes), selected once by the core, sent after the text and before any report. It is

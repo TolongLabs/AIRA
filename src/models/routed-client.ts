@@ -153,7 +153,7 @@ export function createRoutedClient(options: RoutedClientOptions): RoutedModelCli
                 ...baseRequest.system,
                 {
                   name: 'core',
-                  text: 'The first decision failed validation. Use the exact named antecedent from eligible typed passages, never an open phrase such as that bird or it. Include required evidence and return one valid JSON decision; if unresolved, clarify.'
+                  text: 'The first decision failed validation. Follow the required JSON decision schema. Copy exact evidence from the eligible typed passages or records, never an invented name or open pronoun. If unresolved, return the specified uncertainty decision.'
                 }
               ]
             }

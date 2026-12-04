@@ -29,8 +29,25 @@ const ingressBody = bindingBody.extend({
 })
 const claimBody = bindingBody.extend({ id: identifier })
 const ackBody = claimBody
-  .extend({ outcome: z.enum(['confirmed', 'failed', 'unknown']), nativeId: identifier.optional() })
-  .refine((input) => input.nativeId === undefined || input.outcome === 'confirmed')
+  .extend({
+    outcome: z.enum(['confirmed', 'failed', 'unknown']),
+    nativeId: identifier.optional(),
+    textReceipts: z
+      .array(
+        z.strictObject({
+          nativeMid: identifier.refine((mid) => !mid.startsWith(PORTABLE_REMINDER_PREFIX)),
+          bubbleIndex: z.number().int().min(0).max(31),
+          textSha256: z.string().regex(/^[0-9a-f]{64}$/)
+        })
+      )
+      .min(1)
+      .max(32)
+      .optional()
+  })
+  .refine(
+    (input) => (input.nativeId === undefined && input.textReceipts === undefined) || input.outcome === 'confirmed'
+  )
+  .refine((input) => input.nativeId === undefined || input.textReceipts === undefined)
 
 export type NativePhotoIngress = z.infer<typeof ingressBody>
 
@@ -164,7 +181,8 @@ export function createPhotoGateway(options: PhotoGatewayOptions) {
     const accepted = options.delivery.ack({
       ...claim,
       outcome: parsed.input.outcome,
-      nativeId: parsed.input.nativeId
+      nativeId: parsed.input.nativeId,
+      textReceipts: parsed.input.textReceipts
     })
     return accepted ? { status: 200, body: { schemaVersion: 3, accepted: true } } : refusal(409, 'delivery_unavailable')
   }

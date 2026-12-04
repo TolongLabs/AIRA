@@ -10,6 +10,7 @@ import { createPhotoGateway, type NativePhotoIngress } from '../../src/gateway/w
 import { createLogger } from '../../src/records/logger.js'
 import { createRedactor } from '../../src/records/redact.js'
 import { ensureChat, ensureSubject, setChatStatus } from '../../src/settings/chats.js'
+import { readVerifiedAssistantQuote } from '../../src/storage/assistant-quote.js'
 import { putFile } from '../../src/storage/files.js'
 import { closeTurn, openTurn } from '../../src/storage/turns.js'
 import {
@@ -190,7 +191,26 @@ describe('authenticated v3 photo gateway', () => {
       ['claim', binding],
       ['claim', { ...binding, id: 'fixture-item', outcome: 'confirmed' }],
       ['ack', { ...binding, id: 'fixture-item', outcome: 'sent' }],
-      ['ack', { ...binding, id: 'fixture-item', outcome: 'failed', nativeId: 'fixture-native' }]
+      ['ack', { ...binding, id: 'fixture-item', outcome: 'failed', nativeId: 'fixture-native' }],
+      ['ack', { ...binding, id: 'fixture-item', outcome: 'confirmed', textReceipts: [] }],
+      [
+        'ack',
+        {
+          ...binding,
+          id: 'fixture-item',
+          outcome: 'confirmed',
+          textReceipts: [{ nativeMid: 'native-text', bubbleIndex: 0, textSha256: 'short' }]
+        }
+      ],
+      [
+        'ack',
+        {
+          ...binding,
+          id: 'fixture-item',
+          outcome: 'unknown',
+          textReceipts: [{ nativeMid: 'native-text', bubbleIndex: 0, textSha256: 'a'.repeat(64) }]
+        }
+      ]
     ]
     for (const [action, body] of invalid) {
       expect((await f.post(action, body)).status, action).toBe(400)
@@ -333,7 +353,17 @@ describe('authenticated v3 photo gateway', () => {
     expect(f.resumeOwned).not.toHaveBeenCalled()
     const { id } = z.object({ deliveries: z.tuple([z.object({ id: z.string() })]) }).parse(manifest.body).deliveries[0]
     const claim = { ...binding, id }
-    const ack = { ...claim, outcome: 'confirmed' }
+    const ack = {
+      ...claim,
+      outcome: 'confirmed',
+      textReceipts: [
+        {
+          nativeMid: 'fixture-native-text',
+          bubbleIndex: 0,
+          textSha256: createHash('sha256').update('Fixture answer.').digest('hex')
+        }
+      ]
+    }
     const otherSender = { sender: 'fixture-other-member' }
     ensureSubject(f.storage, otherSender.sender)
     for (const mismatch of [otherSender, { mid: 'wrong-event' }, { chat: 'wrong-chat' }, { profile: 'other' }]) {
@@ -353,7 +383,11 @@ describe('authenticated v3 photo gateway', () => {
     const accepted = { status: 200, body: { schemaVersion: 3, accepted: true } }
     expect(await f.post('ack', ack)).toEqual(accepted)
     expect(await f.post('ack', ack)).toEqual(accepted)
-    expect((await f.post('ack', { ...ack, outcome: 'unknown' })).status).toBe(409)
+    expect(
+      f.storage.read((db) => readVerifiedAssistantQuote(db, f.chatId, 'fixture-native-text', 'Fixture answer.', 0))
+    ).toMatchObject({ turnId: attempt.turnId, text: 'Fixture answer.' })
+    expect((await f.post('ack', { ...claim, outcome: 'confirmed' })).status).toBe(409)
+    expect((await f.post('ack', { ...claim, outcome: 'unknown' })).status).toBe(409)
     f.revoke()
     expect((await f.post('resume', binding)).status).toBe(409)
     expect((await f.post('ack', ack)).status).toBe(409)

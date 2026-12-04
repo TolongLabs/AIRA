@@ -503,7 +503,9 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
     }
 
     const allTools = options.toolsOk ?? []
-    const toolsOk = options.photoOutcome ? allTools.filter((tool) => tool !== 'send_photo') : allTools
+    const toolsOk = options.photoOutcome
+      ? allTools.filter((tool) => tool !== 'send_photo' && tool !== 'photo_identification_lookup')
+      : allTools.filter((tool) => tool !== 'photo_identification_lookup')
     const listCommand = options.commandTool !== undefined && LIST_COMMAND_TOOLS.has(options.commandTool)
     let maxChars = options.shape.maxChars
     if (listCommand) {
