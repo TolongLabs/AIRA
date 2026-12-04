@@ -165,8 +165,22 @@ JSON decision. Never retry a transient timeout or exceed the existing phase dead
 Resolver attempts must not consume the factual model reserve. Do not pin persona routing
 from the resolver. Unconfirmed subscription child closure prevents handoff.
 
+For an explicitly authorized unresolved public descriptor, the coordinator may reserve one
+direct guarded factual identification lookup after the first resolver has confirmed closure.
+Count it in the shared tool allowance, leaving one preparation slot and, for mixed turns,
+one factual slot. Charge lookup duration to total tool time, not the independent preparation
+or factual tool allowance. The coordinator owns the lookup guard and deadline.
+After confirmed resolution, the coordinator may reopen `photo-resolve` once for identification.
+This requires no active run and no previous identification start. The second tool-less
+substage allows at most two additional actual resolver attempts, increasing the finite
+model-attempt ceiling by two without resetting counts or reducing the factual reserve.
+The same routing, correction, closure and failure rules apply; the coordinator must retain
+the original absolute turn deadline, including the lookup, identification and preparation.
+No new tool is offered to either resolver.
+
 The shared state transitions pending -> resolving -> resolved -> preparing -> closed
-(or skip/terminal). Direct grounded current subjects skip resolution. The registry owns
+(or skip/terminal), with one explicit resolved -> pending identification transition.
+Direct grounded current subjects skip resolution. The registry owns
 the single preparation slot after validated resolution. Keep cumulative tool-call count,
 call IDs, receipts and total wall time, but give preparation and factual tools separate
 time allowances so slow image search cannot starve facts. Use no coalescing delay for

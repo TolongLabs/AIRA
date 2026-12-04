@@ -293,6 +293,10 @@ no repeat after lost acknowledgement, and no change to the image ledger. Cover d
 missing or malformed sticker files, and old legacy/standalone marker compatibility.
 Release requires zero unauthorized or duplicate native attempts, zero wrong fixture subjects, honest
 partial facts, and the installed adapter's verified source and native image MIME evidence.
+For verified assistant identity, assert each native text MID, ordered bubble index and SHA-256 of the
+actual submitted text, no image or sticker IDs in text receipts, exact quote lookup, refusal of conflicting
+acknowledgements, and no rebuild of identity on forget or expiry. The old acknowledgement shape must
+still close a text claim. Require a drained journal for a helper downgrade; never replay a native send.
 
 The CI image job runs `tests/install/run_hermes_legacy_photo_fixture.py` against the exact owner
 legacy source pin and `tests/install/run_hermes_standalone_photo_fixture.py` against the supported

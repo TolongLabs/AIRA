@@ -3,13 +3,28 @@ import { forReplay } from '../format/footer.js'
 import { photoHistoryText } from '../format/photo-reply.js'
 import { forgetEpoch } from '../memory/store.js'
 import { FORGOTTEN_MESSAGE } from '../memory/types.js'
+import { readVerifiedAssistantQuote } from '../storage/assistant-quote.js'
 import type { Db } from '../storage/database.js'
-import { authoredHash, type PhotoAttempt, type PhotoBinding, type StoredPhotoRequest } from '../storage/web-photo.js'
-import type { PhotoResolutionScope } from './photo-resolution-types.js'
+import {
+  authoredHash,
+  type PhotoAttempt,
+  type PhotoBinding,
+  photoQuoteHash,
+  readPhotoRequest,
+  type StoredPhotoRequest
+} from '../storage/web-photo.js'
+import {
+  hasAuthoritativeVisualCue,
+  hasPhotoIntentCue,
+  isContextualPhotoItemCue,
+  isExplicitQuotedPhotoRetry
+} from './photo-intent.js'
+import type { PhotoResolutionScope, ResolvedPhotoSpan } from './photo-resolution-types.js'
 import { freezePhotoSubjectScope, type PhotoPassage, type PhotoSubjectScope } from './photo-subject.js'
 
 const REFERENT =
   /^(?:that|this|their|his|its)\b|^(?:it|them|they|he|she|him|her)$|^the (?:driver|person|one|winner|thing)(?:$| we | you )|\b(?:itu|tersebut)\b|^(?:那|这|這|他|她|它|该|該)/iu
+const PHOTO_QUOTE_HOPS = 3
 const OPEN_TARGET = /^(?:the )?(?:winner|driver|person|one|victor|champion|race winner|pemenang|冠军|冠軍)$/iu
 
 function sanitized(text: string): string {
@@ -39,8 +54,6 @@ interface WindowRow {
   id: number
   role: 'user' | 'assistant'
   content: string
-  quote: string | null
-  quote_mid: string | null
   verified_hash: string | null
   action_hash: string | null
   assistant_dialogue: number
@@ -76,11 +89,8 @@ export function scopedPhotoDialogue(
 ): PhotoSubjectScope {
   const epoch = forgetEpoch(db, attempt.chatId)
   const current = db
-    .prepare(
-      "SELECT id,content,quote,quote_mid FROM session_message WHERE chat_id=? AND mid=? AND role='user' AND sender_id=?"
-    )
-    .get(attempt.chatId, attempt.mid, attempt.senderId) as
-    Pick<WindowRow, 'id' | 'content' | 'quote' | 'quote_mid'> | undefined
+    .prepare(`${resolutionRowSelect} WHERE s.chat_id=? AND s.mid=? AND s.role='user' AND s.sender_id=?`)
+    .get(epoch, attempt.chatId, attempt.mid, attempt.senderId) as ResolutionRow | undefined
   const cutoff = current?.id ?? 0
   const fence = {
     chatId: attempt.chatId,
@@ -133,7 +143,7 @@ export function scopedPhotoDialogue(
   const rows = limits.historyEnabled
     ? (db
         .prepare(
-          `SELECT s.id,s.role,s.content,s.quote,s.quote_mid, p.authored_hash AS verified_hash,p.action_hash,
+          `SELECT s.id,s.role,s.content, p.authored_hash AS verified_hash,p.action_hash,
        CASE WHEN s.role='assistant' AND EXISTS (
          SELECT 1 FROM inbound_message i JOIN web_photo_ingress v ON v.chat_id=i.chat_id AND v.inbound_mid=i.mid
            AND v.authored_hash IS NOT NULL AND v.forget_epoch=?
@@ -161,10 +171,20 @@ export function scopedPhotoDialogue(
         ? row.verified_hash === authoredHash(row.content) || row.action_hash === authoredHash(row.content)
         : row.assistant_dialogue === 1
     )
-  const quote = current.quote?.trim()
-  if (quote && safePhrase(quote) && eligible.some((row) => row.content.trim() === quote)) {
-    const prior = eligible.find((row) => row.content.trim() === quote)!
-    const p = passage(quote, prior.id, 'quote', prior.role)
+  const quote = current.route_id === attempt.routeId ? rowQuote(current) : undefined
+  const selected =
+    quote && safePhrase(quote.text.trim())
+      ? selectedQuote(
+          db,
+          attempt.chatId,
+          epoch,
+          retainedResolutionRows(db, attempt.chatId, epoch, cutoff, limits, now),
+          quote,
+          cutoff
+        )
+      : undefined
+  if (selected && eligible.some((row) => row.id === selected.source.id)) {
+    const p = passage(selected.text.trim(), selected.source.id, 'quote', selected.source.role)
     return freezePhotoSubjectScope(
       fence,
       [p],
@@ -207,6 +227,281 @@ interface ResolutionRow {
   turn_id: string | null
   verified_hash: string | null
   action_hash: string | null
+  quote_hash: string | null
+  sender_id: string | null
+  route_id: string | null
+  cancelled_at: string | null
+  resolution_state: string | null
+}
+
+const resolutionRowSelect = `SELECT s.id,s.mid,s.role,s.content,s.quote,s.quote_mid,s.quote_of_aira,s.turn_id,s.sender_id,
+    p.authored_hash AS verified_hash,p.action_hash,p.quote_hash,p.route_id,p.cancelled_at,p.resolution_state FROM session_message s
+    LEFT JOIN web_photo_ingress p ON p.chat_id=s.chat_id AND p.inbound_mid=s.mid
+      AND p.sender_id=s.sender_id AND p.forget_epoch=?`
+
+function retainedResolutionRows(
+  db: Db,
+  chatId: string,
+  epoch: number,
+  cutoff: number,
+  limits: PhotoHistoryLimits,
+  now: () => Date
+): ResolutionRow[] {
+  const maxMessages = Math.floor(Math.min(limits.maxMessages, 100))
+  if (
+    !limits.historyEnabled ||
+    !Number.isFinite(maxMessages) ||
+    maxMessages <= 0 ||
+    !Number.isFinite(limits.windowDays) ||
+    limits.windowDays < 0
+  )
+    return []
+  const at = now()
+  const oldest = new Date(at.getTime() - limits.windowDays * 86_400_000)
+  if (!Number.isFinite(oldest.getTime())) return []
+  return db
+    .prepare(
+      `${resolutionRowSelect} WHERE s.chat_id=? AND s.id<? AND s.created_at>=? AND s.created_at<=?
+      ORDER BY s.id DESC LIMIT ?`
+    )
+    .all(epoch, chatId, cutoff, oldest.toISOString(), at.toISOString(), maxMessages) as ResolutionRow[]
+}
+
+type SelectedQuote = { id?: string; text: string; ofAira: boolean }
+type QuoteLink = { source: ResolutionRow; text: string }
+
+function verifiedUser(row: ResolutionRow): boolean {
+  return row.role === 'user' && row.content !== FORGOTTEN_MESSAGE && row.verified_hash === authoredHash(row.content)
+}
+
+/** A persisted edge needs its own admission evidence; a matching authored body is not enough. */
+function rowQuote(row: ResolutionRow): SelectedQuote | undefined {
+  if (!verifiedUser(row) || !row.quote || !row.quote_mid || !row.quote_hash) return undefined
+  const quote = { id: row.quote_mid, text: row.quote, ofAira: row.quote_of_aira === 1 }
+  return row.quote_hash === photoQuoteHash(quote) ? quote : undefined
+}
+
+/** Both the identifier and exact normalized content must match the retained authored row. */
+function selectedUserQuote(rows: ResolutionRow[], quote: SelectedQuote, cutoff: number): ResolutionRow | undefined {
+  if (quote.ofAira || !quote.id || !quote.text.trim()) return undefined
+  return rows.find(
+    (source) => source.id < cutoff && source.mid === quote.id && source.content === quote.text && verifiedUser(source)
+  )
+}
+
+/** A confirmed assistant identity may lead to the one inbound message its turn actually answered. */
+function assistantInbound(
+  db: Db,
+  chatId: string,
+  source: ResolutionRow,
+  rows: ResolutionRow[]
+): ResolutionRow | undefined {
+  const inbound = db
+    .prepare(`SELECT mid,sender_id,state FROM inbound_message WHERE chat_id=? AND turn_id=? LIMIT 2`)
+    .all(chatId, source.turn_id) as { mid: string; sender_id: string; state: string }[]
+  if (inbound.length !== 1 || inbound[0]!.state !== 'answered') return undefined
+  const link = inbound[0]!
+  return rows.find(
+    (candidate) =>
+      candidate.id < source.id &&
+      candidate.mid === link.mid &&
+      candidate.sender_id === link.sender_id &&
+      candidate.turn_id === source.turn_id &&
+      verifiedUser(candidate)
+  )
+}
+
+function selectedQuote(
+  db: Db,
+  chatId: string,
+  epoch: number,
+  rows: ResolutionRow[],
+  quote: SelectedQuote,
+  cutoff: number
+): QuoteLink | undefined {
+  if (!quote.ofAira) {
+    const source = selectedUserQuote(rows, quote, cutoff)
+    return source ? { source, text: source.content } : undefined
+  }
+  if (!quote.id || !quote.text.trim()) return undefined
+  const verified = readVerifiedAssistantQuote(db, chatId, quote.id, quote.text, epoch)
+  if (!verified) return undefined
+  const source = rows.find(
+    (candidate) =>
+      candidate.id === verified.position &&
+      candidate.id < cutoff &&
+      candidate.role === 'assistant' &&
+      candidate.turn_id === verified.turnId
+  )
+  return source ? { source, text: verified.text } : undefined
+}
+
+/** Walk only verified, strictly earlier links, including a unique native reply's authored inbound. */
+function verifiedQuoteChain(
+  db: Db,
+  chatId: string,
+  epoch: number,
+  rows: ResolutionRow[],
+  quote: SelectedQuote | undefined,
+  cutoff: number
+): QuoteLink[] {
+  const chain: QuoteLink[] = []
+  let link = quote && rows.length ? selectedQuote(db, chatId, epoch, rows, quote, cutoff) : undefined
+  for (let hop = 0; hop < PHOTO_QUOTE_HOPS && link; hop++) {
+    chain.push(link)
+    if (hop + 1 === PHOTO_QUOTE_HOPS) break
+    const { source } = link
+    if (source.role === 'assistant') {
+      const inbound = assistantInbound(db, chatId, source, rows)
+      link = inbound ? { source: inbound, text: inbound.content } : undefined
+    } else {
+      const next = rowQuote(source)
+      link = next ? selectedQuote(db, chatId, epoch, rows, next, source.id) : undefined
+    }
+  }
+  return chain
+}
+
+function authoredVisualSource(
+  source: ResolutionRow | undefined,
+  binding: PhotoBinding
+): { position: number } | undefined {
+  if (
+    !source ||
+    !verifiedUser(source) ||
+    source.mid === binding.mid ||
+    source.sender_id !== binding.senderId ||
+    source.route_id !== binding.routeId ||
+    source.cancelled_at !== null ||
+    !(
+      hasAuthoritativeVisualCue(source.content) ||
+      (source.resolution_state === 'authorized' && hasPhotoIntentCue(source.content))
+    )
+  )
+    return undefined
+  const text = resolutionText(source.content, 'user')
+  return text && text.length <= 8192 ? { position: source.id } : undefined
+}
+
+function contextualVisualSource(chain: QuoteLink[], binding: PhotoBinding): { position: number } | undefined {
+  for (const { source } of chain) {
+    const verified = authoredVisualSource(source, binding)
+    if (verified) return verified
+  }
+  return undefined
+}
+
+function ingressQuoteChain(
+  db: Db,
+  binding: PhotoBinding,
+  quote: SelectedQuote | undefined,
+  limits: PhotoHistoryLimits,
+  now: () => Date
+): QuoteLink[] {
+  if (!quote?.id) return []
+  const cutoff = db
+    .prepare('SELECT id FROM session_message WHERE chat_id=? AND mid=?')
+    .pluck()
+    .get(binding.chatId, binding.mid) as number | undefined
+  const before = cutoff ?? Number.MAX_SAFE_INTEGER
+  const epoch = forgetEpoch(db, binding.chatId)
+  const rows = retainedResolutionRows(db, binding.chatId, epoch, before, limits, now)
+  return verifiedQuoteChain(db, binding.chatId, epoch, rows, quote, before)
+}
+
+/** Verify only the selected authored request. The caller separately checks the current retry cue. */
+export function verifySelectedPhotoRetry(
+  db: Db,
+  binding: PhotoBinding,
+  quote: SelectedQuote | undefined,
+  limits: PhotoHistoryLimits,
+  now: () => Date
+): { position: number } | undefined {
+  if (!quote || quote.ofAira || !quote.id) return undefined
+  return authoredVisualSource(ingressQuoteChain(db, binding, quote, limits, now)[0]?.source, binding)
+}
+
+/** A contextual item cue needs a same-member authored visual source in the verified selected chain. */
+export function verifySelectedPhotoContext(
+  db: Db,
+  binding: PhotoBinding,
+  quote: SelectedQuote | undefined,
+  limits: PhotoHistoryLimits,
+  now: () => Date
+): { position: number } | undefined {
+  return contextualVisualSource(ingressQuoteChain(db, binding, quote, limits, now), binding)
+}
+
+function matchesFrozenSpan(text: string, span: ResolvedPhotoSpan): boolean {
+  const points = [...text]
+  return (
+    authoredHash(text) === span.passageHash &&
+    span.range.end > span.range.start &&
+    span.range.end <= points.length &&
+    points.slice(span.range.start, span.range.end).join('') === span.verbatim
+  )
+}
+
+/** Reserve exact frozen evidence as prior data, without increasing the current quote-chain focus. */
+function frozenRetryPriorSources(
+  db: Db,
+  binding: PhotoBinding,
+  epoch: number,
+  origin: ResolutionRow,
+  rows: ResolutionRow[],
+  eligible: ResolutionRow[]
+): { sources: QuoteLink[]; quotePositions: Set<number> } {
+  const sources: QuoteLink[] = []
+  const quotePositions = new Set<number>()
+  const result = { sources, quotePositions }
+  if (!origin.mid) return result
+  const request = readPhotoRequest(db, { ...binding, mid: origin.mid })
+  const plan = request?.resolutionPlan
+  if (request?.forgetEpoch !== epoch || request.resolutionState !== 'authorized' || plan?.decision !== 'photo')
+    return result
+  const spans = [
+    plan.primary,
+    plan.qualifier,
+    plan.intent,
+    plan.countEvidence,
+    plan.stripRequest,
+    plan.identified?.originIntent,
+    plan.identified?.exclusion
+  ]
+  for (const span of spans) {
+    if (span?.kind === 'quote') quotePositions.add(span.position)
+  }
+  if (
+    plan.continuation ||
+    plan.retryQuote ||
+    !plan.intent ||
+    plan.intent.position !== origin.id ||
+    plan.intent.kind !== 'current' ||
+    plan.intent.role !== 'user' ||
+    !matchesFrozenSpan(resolutionText(origin.content, 'user'), plan.intent)
+  )
+    return result
+  // An original quote span must still have its own verified edge. This is a replay of
+  // the selected origin's bounded chain, not an extension of the new request's quote focus.
+  const originalQuotes = spans.some((span) => span?.kind === 'quote')
+    ? verifiedQuoteChain(db, binding.chatId, epoch, rows, rowQuote(origin), origin.id)
+    : []
+  for (const span of spans) {
+    if (
+      !span ||
+      span.kind === 'current' ||
+      span.position >= origin.id ||
+      (span.kind !== 'quote' && quotePositions.has(span.position))
+    )
+      continue
+    const matches = (row: ResolutionRow) => row.id === span.position && row.role === span.role
+    const link = span.kind === 'quote' ? originalQuotes.find(({ source }) => matches(source)) : undefined
+    const source = span.kind === 'quote' ? link?.source : eligible.find(matches)
+    if (!source) continue
+    const text = resolutionText(link?.text ?? source.content, source.role)
+    if (matchesFrozenSpan(text, span)) sources.push({ source, text })
+  }
+  return result
 }
 
 export function scopedPhotoResolutionDialogue(
@@ -217,12 +512,10 @@ export function scopedPhotoResolutionDialogue(
   now: () => Date
 ): PhotoResolutionScope {
   const epoch = forgetEpoch(db, attempt.chatId)
-  const rowSelect = `SELECT s.id,s.mid,s.role,s.content,s.quote,s.quote_mid,s.quote_of_aira,s.turn_id,
-    p.authored_hash AS verified_hash,p.action_hash FROM session_message s
-    LEFT JOIN web_photo_ingress p ON p.chat_id=s.chat_id AND p.inbound_mid=s.mid
-      AND p.sender_id=s.sender_id AND p.forget_epoch=?`
   const row = db
-    .prepare(`${rowSelect} WHERE s.chat_id=? AND s.mid=? AND s.role='user' AND s.sender_id=? AND p.route_id=?`)
+    .prepare(
+      `${resolutionRowSelect} WHERE s.chat_id=? AND s.mid=? AND s.role='user' AND s.sender_id=? AND p.route_id=?`
+    )
     .get(epoch, attempt.chatId, attempt.mid, attempt.senderId, attempt.routeId) as ResolutionRow | undefined
   const fence = Object.freeze({
     chatId: attempt.chatId,
@@ -232,10 +525,18 @@ export function scopedPhotoResolutionDialogue(
     historyEnabled: limits.historyEnabled
   })
   const passages: PhotoPassage[] = []
-  const result = () => Object.freeze({ fence, passages: Object.freeze(passages) })
+  let quotedRetry: PhotoResolutionScope['quotedRetry']
+  let contextualPhoto: PhotoResolutionScope['contextualPhoto']
+  const result = () =>
+    Object.freeze({
+      fence,
+      passages: Object.freeze(passages),
+      ...(quotedRetry ? { quotedRetry: Object.freeze(quotedRetry) } : {}),
+      ...(contextualPhoto ? { contextualPhoto: Object.freeze(contextualPhoto) } : {})
+    })
   if (
     !row ||
-    row.verified_hash !== authoredHash(row.content) ||
+    !verifiedUser(row) ||
     (row.action_hash ?? row.verified_hash) !== authoredHash(actionText) ||
     !actionText.trim()
   )
@@ -263,20 +564,14 @@ export function scopedPhotoResolutionDialogue(
     )
   }
   if (limits.historyEnabled && limits.maxMessages > 0) {
-    const oldest = new Date(now().getTime() - limits.windowDays * 86_400_000).toISOString()
-    const rows = db
-      .prepare(
-        `${rowSelect} WHERE s.chat_id=? AND s.id<? AND s.created_at>=?
-      ORDER BY s.id DESC LIMIT ?`
-      )
-      .all(epoch, attempt.chatId, row.id, oldest, Math.floor(Math.min(limits.maxMessages, 100))) as ResolutionRow[]
+    const rows = retainedResolutionRows(db, attempt.chatId, epoch, row.id, limits, now)
     const verifiedAssistant = db.prepare(`SELECT u.content,p.authored_hash AS verified_hash FROM turn t
       JOIN inbound_message i ON i.chat_id=t.chat_id AND i.turn_id=t.turn_id AND i.state='answered'
       JOIN session_message u ON u.chat_id=i.chat_id AND u.mid=i.mid AND u.sender_id=i.sender_id AND u.role='user'
       JOIN web_photo_ingress p ON p.chat_id=i.chat_id AND p.inbound_mid=i.mid AND p.sender_id=i.sender_id
       WHERE t.chat_id=? AND t.turn_id=? AND t.state='delivered' AND p.forget_epoch=?`)
     const eligible = rows.reverse().filter((source) => {
-      if (source.role === 'user') return source.verified_hash === authoredHash(source.content)
+      if (source.role === 'user') return verifiedUser(source)
       if (!source.turn_id) return false
       const authors = verifiedAssistant.all(attempt.chatId, source.turn_id, epoch) as {
         content: string
@@ -285,29 +580,49 @@ export function scopedPhotoResolutionDialogue(
       return authors.some((author) => author.verified_hash === authoredHash(author.content))
     })
     let remaining = 12_000 - currentText.length
-    const quoted =
-      row.quote && row.quote_mid
-        ? eligible.find(
-            (source) =>
-              source.mid === row.quote_mid &&
-              source.content === row.quote &&
-              (source.role === 'assistant') === (row.quote_of_aira === 1)
-          )
-        : undefined
-    const quoteText = quoted ? resolutionText(quoted.content, quoted.role) : ''
-    const retainQuote = quoted && quoteText.length > 0 && quoteText.length <= Math.min(8192, remaining)
-    if (retainQuote) remaining -= quoteText.length
+    const quoted: QuoteLink[] = []
+    const quote = rowQuote(row)
+    const chain = verifiedQuoteChain(db, attempt.chatId, epoch, rows, quote, row.id)
+    const quotedIds = new Set(chain.map(({ source }) => source.id))
+    for (const { source, text: exactText } of chain) {
+      const text = resolutionText(exactText, source.role)
+      if (text && text.length <= Math.min(8192, remaining)) {
+        remaining -= text.length
+        quoted.push({ source, text })
+      }
+    }
 
-    const prior: { source: ResolutionRow; text: string }[] = []
-    for (const source of eligible.reverse()) {
-      if (prior.length === 12) break
-      const text = resolutionText(source.content, source.role)
-      if (!text || text.length > Math.min(8192, remaining)) continue
+    if (isExplicitQuotedPhotoRetry(actionText) && quote && !quote.ofAira) {
+      const selected = authoredVisualSource(chain[0]?.source, attempt)
+      if (quoted.some(({ source }) => source.id === selected?.position)) quotedRetry = selected
+    }
+    if (isContextualPhotoItemCue(actionText)) {
+      const selected = contextualVisualSource(chain, attempt)
+      if (quoted.some(({ source }) => source.id === selected?.position)) contextualPhoto = selected
+    }
+
+    const prior: QuoteLink[] = []
+    const used = new Set(quotedIds)
+    const reservePrior = (source: ResolutionRow, text: string) => {
+      if (prior.length === 12 || used.has(source.id) || !text || text.length > Math.min(8192, remaining)) return
       remaining -= text.length
+      used.add(source.id)
       prior.push({ source, text })
     }
-    for (const { source, text } of prior.reverse()) append(source, 'prior', text)
-    if (retainQuote) append(quoted, 'quote', quoteText)
+    const origin = chain[0]?.source
+    if (quotedRetry && origin?.id === quotedRetry.position) {
+      const frozen = frozenRetryPriorSources(db, attempt, epoch, origin, rows, eligible)
+      for (const { source, text } of frozen.sources) reservePrior(source, text)
+      // A frozen quote coordinate is eligible only through its verified original edge,
+      // never through ordinary prior fallback after revocation or a budget rejection.
+      for (const position of frozen.quotePositions) used.add(position)
+    }
+    for (const source of eligible.reverse()) {
+      if (prior.length === 12) break
+      reservePrior(source, resolutionText(source.content, source.role))
+    }
+    for (const { source, text } of prior.sort((a, b) => a.source.id - b.source.id)) append(source, 'prior', text)
+    for (const { source, text } of quoted) append(source, 'quote', text)
   }
   append(row, 'current', currentText)
   return result()

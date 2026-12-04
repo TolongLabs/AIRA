@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { PHOTO_DEPICTIONS, type PhotoPassage, type PhotoSubjectFence } from './photo-subject.js'
+import { factualPhotoEvidenceSchema } from './photo-identification.js'
+import { PHOTO_DEPICTIONS, type PhotoDepiction, type PhotoPassage, type PhotoSubjectFence } from './photo-subject.js'
 
 export type PhotoResolutionGate = 'fast_path' | 'candidate' | 'clarification_candidate'
 export type PhotoResolutionState = 'pending' | 'facts_only' | 'clarify' | 'authorized'
@@ -62,13 +63,48 @@ export const photoResolutionPlanSchema = z.discriminatedUnion('decision', [
     countEvidence: resolvedPhotoSpanSchema.optional(),
     replyMode: z.enum(['photo_only', 'mixed']),
     stripRequest: resolvedPhotoSpanSchema.optional(),
-    continuation: photoContinuationSchema.optional()
+    continuation: photoContinuationSchema.optional(),
+    retryQuote: z
+      .strictObject({
+        position: z.int().positive(),
+        passageHash: z.string().regex(/^[a-f0-9]{64}$/u),
+        originPlanHash: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/u)
+          .optional()
+      })
+      .optional(),
+    identified: z
+      .strictObject({
+        evidence: factualPhotoEvidenceSchema,
+        originIntent: resolvedPhotoSpanSchema,
+        exclusion: resolvedPhotoSpanSchema.optional()
+      })
+      .optional()
   })
 ])
 export type PhotoResolutionPlan = z.infer<typeof photoResolutionPlanSchema>
 export type AuthorizedPhotoPlan = Extract<PhotoResolutionPlan, { decision: 'photo' }>
 
+/** Not delivery authority. A validated current descriptor permits only bounded factual lookup. */
+export interface PhotoIdentificationRequest {
+  decision: 'identify'
+  descriptor: ResolvedPhotoSpan
+  intent: ResolvedPhotoSpan
+  exclusion?: ResolvedPhotoSpan
+  depiction: PhotoDepiction
+  requestedCount: 1 | 2 | 3
+  countEvidence?: ResolvedPhotoSpan
+  replyMode: 'photo_only' | 'mixed'
+}
+
+export type PhotoResolutionDecision = PhotoResolutionPlan | PhotoIdentificationRequest
+
 export interface PhotoResolutionScope {
   readonly fence: PhotoSubjectFence
   readonly passages: readonly PhotoPassage[]
+  /** Code-verified selected authored request, renewed by the current explicit retry. */
+  readonly quotedRetry?: { readonly position: number }
+  /** Verified same-member visual request grounding the current affirmative item follow-up. */
+  readonly contextualPhoto?: { readonly position: number }
 }

@@ -21,8 +21,15 @@ export interface PhotoBinding {
 }
 export type PhotoIngress = PhotoBinding & { evidenceHash: string }
 export type PhotoOrigin = 'command' | 'natural' | 'clarification'
+export type PhotoQuote = { text: string; id?: string; ofAira: boolean }
+/** Bind exactly the normalized native quote edge, independently of authored message text. */
+export function photoQuoteHash(quote: PhotoQuote): string {
+  return createHash('sha256')
+    .update(JSON.stringify([quote.id ?? null, quote.ofAira, quote.text]))
+    .digest('hex')
+}
 export type PhotoDecision =
-  | { kind: 'pass'; authoredText?: string; actionText?: string }
+  | { kind: 'pass'; authoredText?: string; actionText?: string; quote?: PhotoQuote }
   | {
       kind: 'owned'
       origin: PhotoOrigin
@@ -32,8 +39,9 @@ export type PhotoDecision =
       think?: boolean
       intent?: 'positive' | 'ambiguous'
       gateKind?: PhotoResolutionGate
+      selectedQuoteRetry?: boolean
       confirmation?: { originMid: string; subject: FrozenPhotoSubject }
-      quote?: { text: string; id?: string; ofAira: boolean }
+      quote?: PhotoQuote
     }
 export type PhotoDisposition = { kind: 'pass' | 'owned'; fresh: boolean } | { kind: 'conflict' }
 
@@ -73,8 +81,8 @@ export function admitPhotoIngress(
     if (owned && decision.deadline <= at) return { kind: 'conflict' }
     db.prepare(
       `INSERT INTO web_photo_ingress
-       (chat_id, inbound_mid, sender_id, route_id, evidence_hash, disposition, origin, created_at, deadline, forget_epoch, authored_hash, action_hash, think, intent_kind, gate_kind, resolution_state)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (chat_id, inbound_mid, sender_id, route_id, evidence_hash, disposition, origin, created_at, deadline, forget_epoch, authored_hash, action_hash, think, intent_kind, gate_kind, resolution_state, quote_hash, selected_quote_retry)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       input.chatId,
       input.mid,
@@ -95,7 +103,9 @@ export function admitPhotoIngress(
       Number(owned && !!decision.think),
       owned ? (decision.intent ?? 'positive') : null,
       owned ? (decision.gateKind ?? (decision.intent === 'ambiguous' ? 'candidate' : 'fast_path')) : null,
-      owned ? 'pending' : null
+      owned ? 'pending' : null,
+      decision.quote?.id && (owned || decision.authoredText !== undefined) ? photoQuoteHash(decision.quote) : null,
+      Number(owned && !!decision.selectedQuoteRetry)
     )
     if (owned) {
       if (decision.confirmation) {
@@ -305,6 +315,7 @@ export interface StoredPhotoRequest {
   depiction: string | null
   subjectEvidence: string | null
   gateKind?: PhotoResolutionGate | null
+  selectedQuoteRetry?: boolean
   resolutionState?: PhotoResolutionState | null
   resolutionPlan?: PhotoResolutionPlan | null
   resolutionSource?: PhotoResolutionSource | null
@@ -314,7 +325,7 @@ export function readPhotoRequest(db: Db, input: PhotoBinding): StoredPhotoReques
   const row = db
     .prepare(
       `SELECT origin,intent_kind,deadline,think,forget_epoch,action_hash,subject,depiction,subject_evidence,
-       gate_kind,resolution_state,resolution_plan,resolution_source,requested_count,cancelled_at FROM web_photo_ingress
+       gate_kind,resolution_state,resolution_plan,resolution_source,requested_count,cancelled_at,selected_quote_retry FROM web_photo_ingress
      WHERE chat_id=? AND inbound_mid=? AND sender_id=? AND route_id=? AND disposition='owned'`
     )
     .get(input.chatId, input.mid, input.senderId, input.routeId) as
@@ -334,6 +345,7 @@ export function readPhotoRequest(db: Db, input: PhotoBinding): StoredPhotoReques
         resolution_source: PhotoResolutionSource | null
         requested_count: number | null
         cancelled_at: string | null
+        selected_quote_retry: number
       }
     | undefined
   if (!row) return undefined
@@ -378,6 +390,7 @@ export function readPhotoRequest(db: Db, input: PhotoBinding): StoredPhotoReques
     depiction: row.depiction,
     subjectEvidence: row.subject_evidence,
     gateKind: row.gate_kind,
+    ...(row.selected_quote_retry === 1 ? { selectedQuoteRetry: true } : {}),
     resolutionState: row.resolution_state,
     resolutionPlan: plan,
     resolutionSource: row.resolution_source,

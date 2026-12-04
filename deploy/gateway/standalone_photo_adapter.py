@@ -85,7 +85,9 @@ class NativeAdapter:
         response = getattr(result, "raw_response", None)
         if isinstance(response, dict):
             ids = response.get("messageIds")
-            if response.get("success") is False or (ids is not None and ids != [getattr(result, "message_id", None)]):
+            native_id = getattr(result, "message_id", None)
+            if (response.get("success") is False or (ids is not None and ids != [native_id])
+                    or ("messageId" in response and response["messageId"] != native_id)):
                 return SendResult(success=False)
         return result
 

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import type { Db } from '../storage/database.js'
 import { hasPhotoAuthority, type PhotoAttempt, readPhotoRequest } from '../storage/web-photo.js'
@@ -103,8 +104,7 @@ export function currentPhotoGrant(db: Db, context: TurnContext, control: PhotoTu
       control.mayPrepare() &&
       hasPhotoAuthority(db, attempt, attempt.turnId, attempt.fence, now) &&
       (control.resolvedPlan
-        ? request.resolutionState === 'authorized' &&
-          JSON.stringify(request.resolutionPlan) === JSON.stringify(control.resolvedPlan)
+        ? request.resolutionState === 'authorized' && isDeepStrictEqual(request.resolutionPlan, control.resolvedPlan)
         : request.intent === 'positive' &&
           (request.resolutionState == null ||
             request.resolutionState === 'pending' ||

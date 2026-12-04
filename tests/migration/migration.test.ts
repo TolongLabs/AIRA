@@ -146,7 +146,7 @@ describe('policy tool call audit migration', () => {
 describe('photo resolution migration', () => {
   it('adds nullable decisions without changing old ingress writes, reads or foreign keys', () => {
     const storage = tmpStorage({ migrate: false })
-    const migrations = readMigrations()
+    const migrations = readMigrations().filter((m) => m.version <= 23)
     const previous = migrations.filter((m) => m.version <= 22)
     applyMigrations(storage, previous)
     const insert = (mid: string) =>
@@ -196,7 +196,7 @@ describe('photo resolution migration', () => {
 
   it('scrubs new resolution plans when an older release forgets, prunes or cancels', () => {
     const storage = tmpStorage({ migrate: false })
-    const migrations = readMigrations()
+    const migrations = readMigrations().filter((m) => m.version <= 23)
     const previous = migrations.filter((m) => m.version <= 22)
     applyMigrations(storage, previous)
     expect(applyMigrations(storage, migrations)).toEqual([23])
@@ -256,7 +256,7 @@ describe('photo resolution migration', () => {
 
   it('preserves old tool audit writes and restricts typed photo failure reasons to the shared enum', () => {
     const storage = tmpStorage({ migrate: false })
-    const migrations = readMigrations()
+    const migrations = readMigrations().filter((m) => m.version <= 23)
     const previous = migrations.filter((m) => m.version <= 22)
     applyMigrations(storage, previous)
     storage.tx((db) =>
@@ -302,6 +302,41 @@ describe('photo resolution migration', () => {
     expect(() =>
       storage.tx((db) => db.prepare('UPDATE tool_call SET photo_provider_diagnostics=? WHERE id=1').run('not JSON'))
     ).toThrow(/CHECK/)
+    storage.check()
+  })
+})
+
+describe('assistant quote migration', () => {
+  it('defaults historical and legacy-written ingress to no selected quote retry without backfilling quote identity', () => {
+    const storage = tmpStorage({ migrate: false })
+    const migrations = readMigrations().filter((m) => m.version <= 24)
+    const prior = migrations.filter((m) => m.version <= 23)
+    applyMigrations(storage, prior)
+    const legacyInsert = (mid: string) =>
+      storage.tx((db) =>
+        db
+          .prepare(
+            `INSERT INTO web_photo_ingress
+      (chat_id,inbound_mid,sender_id,route_id,evidence_hash,disposition,created_at,deadline,forget_epoch)
+      VALUES ('fixture-chat',?,'fixture-member','fixture-route',?,'pass','2026-01-01','2026-01-02',0)`
+          )
+          .run(mid, 'a'.repeat(64))
+      )
+    legacyInsert('before')
+    expect(applyMigrations(storage, migrations)).toEqual([24])
+    expect(applyMigrations(storage, prior)).toEqual([])
+    legacyInsert('after')
+    expect(
+      storage.read((db) =>
+        db.prepare('SELECT quote_hash,selected_quote_retry FROM web_photo_ingress ORDER BY inbound_mid').all()
+      )
+    ).toEqual([
+      { quote_hash: null, selected_quote_retry: 0 },
+      { quote_hash: null, selected_quote_retry: 0 }
+    ])
+    expect(() => storage.tx((db) => db.prepare('UPDATE web_photo_ingress SET selected_quote_retry=2').run())).toThrow(
+      /CHECK/
+    )
     storage.check()
   })
 })

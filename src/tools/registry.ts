@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import { recordSocialLookup } from '../records/autofetch.js'
 import type { Logger } from '../records/logger.js'
@@ -17,7 +17,7 @@ import {
   readBoundPhoto
 } from '../turn/photo-phase.js'
 import { photoPreparationFailureSchema, photoProviderDiagnosticsSchema } from '../turn/photo-resolution-types.js'
-import { photoResolutionSubject } from '../turn/photo-resolver.js'
+import { photoResolutionPrimary, photoResolutionSubject } from '../turn/photo-resolver.js'
 import { groundPhotoSubject } from '../turn/photo-subject.js'
 import { type SourceLookup, searchLookup } from '../turn/sources.js'
 import type { OfferedTool, TurnContext } from '../turn/types.js'
@@ -569,7 +569,17 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
           subject = {
             subject: photoResolutionSubject(plan),
             depiction: plan.depiction,
-            evidence: { primary: plan.primary, ...(plan.qualifier ? { qualifier: plan.qualifier } : {}) }
+            evidence: {
+              primary: plan.primary,
+              ...(plan.qualifier ? { qualifier: plan.qualifier } : {}),
+              ...(plan.identified
+                ? {
+                    identificationDigest: createHash('sha256')
+                      .update(JSON.stringify(plan.identified.evidence))
+                      .digest('hex')
+                  }
+                : {})
+            }
           }
         } else {
           const parsed = photoNominationSchema(control.scope, request.depiction).safeParse(args)
@@ -614,7 +624,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
           ...(control.photoOnly ? { photoOnly: true } : {}),
           ...(plan
             ? {
-                primarySubject: plan.primary.verbatim,
+                primarySubject: photoResolutionPrimary(plan),
                 ...(plan.qualifier ? { qualifier: plan.qualifier.verbatim } : {})
               }
             : {}),

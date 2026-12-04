@@ -826,6 +826,7 @@ export async function createApp(options: AppOptions): Promise<App> {
         nativeOnly: () => !!(legacyPhoto?.selected() || standaloneGateway?.photoSelected()),
         mayPrepare: mayPreparePhoto,
         mimes: photoMimes,
+        ...(search ? { identifySearch: search } : {}),
         cleaner: textCleaner,
         selectSticker: (routeId, context, built) =>
           legacyStickerReplies(routeId)

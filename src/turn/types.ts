@@ -159,7 +159,7 @@ export interface ReplyTarget {
 
 export type PhotoRunPhase = 'photo-resolve' | 'photo-prepare' | 'photo-facts'
 
-/** Turn-owned accounting, shared by the photo phases. Only runners mutate it. */
+/** Turn-owned accounting, shared by the photo phases. Mutated by budget operations. */
 export interface TurnToolBudget {
   toolCalls: number
   toolMs: number
@@ -167,6 +167,12 @@ export interface TurnToolBudget {
   factualToolMs: number
   modelAttempts: number
   resolverAttempts: number
+  /** Cumulative resolver attempt ceiling; the initial phase defaults to two. */
+  resolverAttemptLimit?: number
+  photoIdentificationStarted?: boolean
+  photoIdentificationLookupReserved?: boolean
+  /** Charged once to total tool time, independent of preparation and factual time. */
+  photoIdentificationLookupMs?: number
   maxModelAttempts?: number
   factualModelReserve?: number
   receipts: string[]

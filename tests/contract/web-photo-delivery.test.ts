@@ -1,8 +1,13 @@
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { BUBBLE_BREAK } from '../../src/gateway/response.js'
 import { createStandaloneDeliveryLedger } from '../../src/gateway/standalone-delivery.js'
 import { createPhotoDelivery, recoverPhotoCheckpoints } from '../../src/gateway/web-photo-delivery.js'
+import { forgetBarrier } from '../../src/memory/store.js'
+import { pruneRecords } from '../../src/records/retention.js'
 import { ensureChat, setChatStatus } from '../../src/settings/chats.js'
+import { readVerifiedAssistantQuote } from '../../src/storage/assistant-quote.js'
 import { putFile } from '../../src/storage/files.js'
 import { openTurn } from '../../src/storage/turns.js'
 import {
@@ -11,6 +16,8 @@ import {
   claimPhotoAttempt,
   freezePhotoSubject
 } from '../../src/storage/web-photo.js'
+import { storeUserMessage } from '../../src/turn/window.js'
+import { pruneRecords as prunePriorRecords } from '../fixtures/retention/cf09ec6/retention.js'
 import { tmpDir, tmpStorage } from '../support/tmp.js'
 
 const cleanup: (() => void)[] = []
@@ -105,7 +112,8 @@ function fixture() {
     },
     now
   )
-  const seal = () => delivery.publish(attempt, { ...reply, dispatchDeadline: new Date(start + 12_000).toISOString() })
+  const seal = (replies = reply) =>
+    delivery.publish(attempt, { ...replies, dispatchDeadline: new Date(start + 12_000).toISOString() })
   const content = () =>
     storage.read((db) => db.prepare("SELECT content FROM session_message WHERE role='assistant'").pluck().get())
   return {
@@ -133,6 +141,272 @@ function fixture() {
   }
 }
 describe('one native photo attempt and immutable reply', () => {
+  function claimedText(f: ReturnType<typeof fixture>) {
+    const image = f.seal()!
+    expect(f.delivery.claim({ ...f.attempt, id: image.id })).not.toBeNull()
+    expect(f.delivery.ack({ ...f.attempt, id: image.id, outcome: 'confirmed', nativeId: 'native-image' })).toBe(true)
+    const claim = { ...f.attempt, id: f.delivery.resume(f.attempt)!.deliveries[0]!.id }
+    expect(f.delivery.claim(claim)).toMatchObject({ kind: 'text', bubbles: [reply.confirmed] })
+    const textReceipts = [
+      {
+        nativeMid: 'native-text',
+        bubbleIndex: 0,
+        textSha256: createHash('sha256').update(reply.confirmed).digest('hex')
+      }
+    ]
+    return { ...claim, outcome: 'confirmed' as const, textReceipts }
+  }
+
+  it('forgets verified assistant identity and every retained quote copy without restoring it on repeated ack', () => {
+    const f = fixture()
+    const ack = claimedText(f)
+    expect(f.delivery.ack(ack)).toBe(true)
+    expect(
+      f.storage.read((db) => db.prepare("SELECT mid FROM session_message WHERE role='assistant'").pluck().get())
+    ).toBe('native-text')
+    f.storage.tx((db) => {
+      expect(
+        storeUserMessage(
+          db,
+          {
+            chatId: f.attempt.chatId,
+            senderId: f.attempt.senderId,
+            mid: 'quoting',
+            content: 'Who?',
+            quote: { id: 'native-text', ofAira: true, text: reply.confirmed }
+          },
+          f.now
+        )
+      ).toBe(true)
+      forgetBarrier(db, f.attempt.chatId, f.now)
+    })
+    expect(f.delivery.ack(ack)).toBe(true)
+    expect(
+      f.storage.read((db) => readVerifiedAssistantQuote(db, f.attempt.chatId, 'native-text', reply.confirmed, 1))
+    ).toBeUndefined()
+    expect(
+      f.storage.read((db) => db.prepare("SELECT mid FROM session_message WHERE role='assistant'").pluck().get())
+    ).toBeNull()
+    expect(
+      f.storage.read((db) => db.prepare("SELECT quote FROM session_message WHERE mid='quoting'").pluck().get())
+    ).toBeNull()
+  })
+
+  it('a late confirmed ack does not restore a window-expired high-water assistant row', () => {
+    const f = fixture()
+    const ack = claimedText(f)
+    f.advance(2 * 86400000)
+    pruneRecords(f.storage, { retentionDays: 90, diagnosticsHours: 72, windowDays: 1 }, { now: f.now })
+    expect(f.content()).toBe(reply.confirmed) // high-water row survives physical pruning
+    expect(f.delivery.ack(ack)).toBe(true)
+    expect(
+      f.storage.read((db) => readVerifiedAssistantQuote(db, f.attempt.chatId, 'native-text', reply.confirmed, 0))
+    ).toBeUndefined()
+  })
+
+  it('expires confirmed identity even when its assistant row is the preserved high-water row', () => {
+    const f = fixture()
+    const ack = claimedText(f)
+    expect(f.delivery.ack(ack)).toBe(true)
+    f.advance(2 * 86400000)
+    pruneRecords(f.storage, { retentionDays: 90, diagnosticsHours: 72, windowDays: 1 }, { now: f.now })
+    expect(f.content()).toBe(reply.confirmed)
+    expect(f.delivery.ack(ack)).toBe(true)
+    expect(
+      f.storage.read((db) => readVerifiedAssistantQuote(db, f.attempt.chatId, 'native-text', reply.confirmed, 0))
+    ).toBeUndefined()
+    expect(
+      f.storage.read((db) => db.prepare("SELECT mid FROM session_message WHERE role='assistant'").pluck().get())
+    ).toBeNull()
+  })
+
+  it.each([true, false])(
+    'scrubs the high-water identity on cf09ec6 rollback (confirmed before pruning: %s)',
+    (confirmed) => {
+      const f = fixture()
+      const ack = claimedText(f)
+      if (confirmed) expect(f.delivery.ack(ack)).toBe(true)
+      // An already-cancelled origin must still be scrubbed by the old pruner's coalesce write.
+      f.storage.tx((db) =>
+        db
+          .prepare('UPDATE web_photo_ingress SET cancelled_at=?, selected_quote_retry=1 WHERE chat_id=?')
+          .run(f.now().toISOString(), f.attempt.chatId)
+      )
+      if (confirmed)
+        expect(
+          f.storage.read((db) => readVerifiedAssistantQuote(db, f.attempt.chatId, 'native-text', reply.confirmed, 0))
+        ).toBeDefined()
+      f.advance(2 * 86400000)
+      prunePriorRecords(f.storage, { retentionDays: 90, diagnosticsHours: 72, windowDays: 1 }, { now: f.now })
+      expect(f.content()).toBe(reply.confirmed)
+      expect(f.storage.read((db) => db.prepare('SELECT count(*) FROM assistant_native_quote').pluck().get())).toBe(0)
+      expect(
+        f.storage.read((db) =>
+          db.prepare('SELECT text_quote_source_id FROM standalone_delivery WHERE delivery_id=?').pluck().get(ack.id)
+        )
+      ).toBeNull()
+      expect(
+        f.storage.read((db) =>
+          db.prepare('SELECT selected_quote_retry FROM web_photo_ingress WHERE chat_id=?').pluck().get(f.attempt.chatId)
+        )
+      ).toBe(1)
+      expect(f.delivery.ack(ack)).toBe(true)
+      expect(f.delivery.ack(ack)).toBe(true)
+      expect(
+        f.storage.read((db) => readVerifiedAssistantQuote(db, f.attempt.chatId, 'native-text', reply.confirmed, 0))
+      ).toBeUndefined()
+      expect(
+        f.storage.read((db) => db.prepare("SELECT mid FROM session_message WHERE role='assistant'").pluck().get())
+      ).toBeNull()
+      f.storage.check()
+    }
+  )
+
+  it('cannot capture new quote identity from an ingress already scrubbed by the prior pruner', () => {
+    const f = fixture()
+    const image = f.seal()!
+    expect(f.delivery.claim({ ...f.attempt, id: image.id })).not.toBeNull()
+    expect(f.delivery.ack({ ...f.attempt, id: image.id, outcome: 'confirmed', nativeId: 'native-image' })).toBe(true)
+    const claim = { ...f.attempt, id: f.delivery.resume(f.attempt)!.deliveries[0]!.id }
+    // Ingress lies just before the cutoff; the assistant row and pending delivery lie after it.
+    f.storage.tx((db) =>
+      db
+        .prepare('UPDATE web_photo_ingress SET created_at=? WHERE chat_id=?')
+        .run(new Date(start - 86400001).toISOString(), f.attempt.chatId)
+    )
+    prunePriorRecords(f.storage, { retentionDays: 90, diagnosticsHours: 72, windowDays: 1 }, { now: f.now })
+    expect(f.delivery.claim(claim)).toMatchObject({ kind: 'text', bubbles: [reply.confirmed] })
+    const ack = {
+      ...claim,
+      outcome: 'confirmed' as const,
+      textReceipts: [
+        {
+          nativeMid: 'native-text',
+          bubbleIndex: 0,
+          textSha256: createHash('sha256').update(reply.confirmed).digest('hex')
+        }
+      ]
+    }
+    expect(f.delivery.ack(ack)).toBe(true)
+    expect(
+      f.storage.read((db) => readVerifiedAssistantQuote(db, f.attempt.chatId, 'native-text', reply.confirmed, 0))
+    ).toBeUndefined()
+  })
+
+  it('rejects incomplete, wrong or colliding text receipts without consuming the claimed send', () => {
+    const f = fixture()
+    const ack = claimedText(f)
+    const [receipt] = ack.textReceipts
+    for (const textReceipts of [
+      [],
+      [{ ...receipt!, bubbleIndex: 1 }],
+      [{ ...receipt!, textSha256: '0'.repeat(64) }],
+      [{ ...receipt!, nativeMid: f.attempt.mid }],
+      [{ ...receipt!, nativeMid: 'native-image' }]
+    ]) {
+      expect(f.delivery.ack({ ...ack, textReceipts })).toBe(false)
+    }
+    expect(f.delivery.ack({ ...ack, outcome: 'unknown' })).toBe(false)
+    expect(f.delivery.ack({ ...ack, senderId: 'other' })).toBe(false)
+    expect(f.delivery.ack(ack)).toBe(true)
+    expect(f.delivery.ack({ ...ack, textReceipts: undefined })).toBe(false)
+  })
+
+  it('settles a legacy helper ack without identity and never upgrades terminal evidence', () => {
+    const f = fixture()
+    const { textReceipts: _receipts, ...ack } = claimedText(f)
+    expect(f.delivery.ack(ack)).toBe(true)
+    expect(f.delivery.ack({ ...ack, nativeId: 'native-image' })).toBe(false)
+    expect(f.delivery.ack(ack)).toBe(true)
+    expect(f.delivery.ack({ ...ack, textReceipts: _receipts })).toBe(false)
+    expect(
+      f.storage.read((db) => readVerifiedAssistantQuote(db, f.attempt.chatId, 'native-text', reply.confirmed, 0))
+    ).toBeUndefined()
+  })
+
+  it('rejects image-only nativeId on a pending text acknowledgement without consuming the claim', () => {
+    const f = fixture()
+    const { textReceipts: _receipts, ...ack } = claimedText(f)
+    expect(f.delivery.ack({ ...ack, nativeId: 'native-image' })).toBe(false)
+    expect(f.delivery.ack(ack)).toBe(true)
+  })
+
+  it('allows late transport settlement after forget but records no identity', () => {
+    const f = fixture()
+    const ack = claimedText(f)
+    f.storage.tx((db) => forgetBarrier(db, f.attempt.chatId, f.now))
+    expect(f.delivery.ack(ack)).toBe(true)
+    expect(f.delivery.ack(ack)).toBe(true)
+    expect(
+      f.storage.read((db) => readVerifiedAssistantQuote(db, f.attempt.chatId, 'native-text', reply.confirmed, 1))
+    ).toBeUndefined()
+    expect(
+      f.storage.read((db) => db.prepare("SELECT mid FROM session_message WHERE role='assistant'").pluck().get())
+    ).toBeNull()
+  })
+
+  it('clears native identity when an older core writes the same forget epoch barrier', () => {
+    const f = fixture()
+    expect(f.delivery.ack(claimedText(f))).toBe(true)
+    f.storage.tx((db) =>
+      db
+        .prepare(
+          `INSERT INTO memory_cursor (chat_id,through_message_id,forget_epoch,updated_at)
+      VALUES (?,2,1,?)`
+        )
+        .run(f.attempt.chatId, f.now().toISOString())
+    )
+    expect(
+      f.storage.read((db) => db.prepare("SELECT mid FROM session_message WHERE role='assistant'").pluck().get())
+    ).toBeNull()
+    expect(
+      f.storage.read((db) => readVerifiedAssistantQuote(db, f.attempt.chatId, 'native-text', reply.confirmed, 1))
+    ).toBeUndefined()
+  })
+
+  it('binds each confirmed native text bubble to the sole assistant reply by exact identity', () => {
+    const f = fixture()
+    const bubbles = ['Driver Kestrel finished fourth. 🏁', 'The second bubble.\nMore details.']
+    const image = f.seal({ ...reply, confirmed: bubbles.join(`\n${BUBBLE_BREAK}\n`) })!
+    expect(f.delivery.claim({ ...f.attempt, id: image.id })).not.toBeNull()
+    expect(f.delivery.ack({ ...f.attempt, id: image.id, outcome: 'confirmed', nativeId: 'native-image' })).toBe(true)
+    const item = f.delivery.resume(f.attempt)!.deliveries[0]!
+    const claim = { ...f.attempt, id: item.id }
+    expect(f.delivery.claim(claim)).toEqual({ ...item, bubbles })
+    const textReceipts = bubbles.map((text, bubbleIndex) => ({
+      nativeMid: `native-text-${bubbleIndex}`,
+      bubbleIndex,
+      textSha256: createHash('sha256').update(text).digest('hex')
+    }))
+    const read = (mid: string, text: string, chat = f.attempt.chatId) =>
+      f.storage.read((db) => readVerifiedAssistantQuote(db, chat, mid, text, 0))
+    expect(read('native-text-0', bubbles[0]!)).toBeUndefined()
+    expect(f.delivery.ack({ ...claim, outcome: 'confirmed', textReceipts: textReceipts.slice(0, 1) })).toBe(false)
+    expect(
+      f.delivery.ack({
+        ...claim,
+        outcome: 'confirmed',
+        textReceipts: textReceipts.map((receipt) => ({ ...receipt, nativeMid: 'duplicate' }))
+      })
+    ).toBe(false)
+    expect(f.delivery.ack({ ...claim, outcome: 'confirmed', textReceipts })).toBe(true)
+    const position = f.storage.read((db) =>
+      db.prepare("SELECT id FROM session_message WHERE role='assistant'").pluck().get()
+    )
+    expect(read('native-text-0', bubbles[0]!)).toEqual({ position, turnId: f.attempt.turnId, text: bubbles[0] })
+    expect(read('native-text-1', bubbles[1]!)).toEqual({ position, turnId: f.attempt.turnId, text: bubbles[1] })
+    expect(read('native-text-0', bubbles[1]!)).toBeUndefined()
+    expect(read('native-text-0', bubbles[0]! + ' ')).toBeUndefined()
+    expect(
+      f.storage.read((db) => db.prepare("SELECT mid FROM session_message WHERE role='assistant'").pluck().get())
+    ).toBeNull()
+    expect(read('native-text-0', bubbles[0]!, 'foreign-chat')).toBeUndefined()
+    expect(read('native-image', bubbles[0]!)).toBeUndefined()
+    expect(f.delivery.ack({ ...claim, outcome: 'confirmed', textReceipts })).toBe(true)
+    expect(f.delivery.ack({ ...claim, outcome: 'confirmed', textReceipts: [...textReceipts].reverse() })).toBe(false)
+    f.storage.check()
+  })
+
   it('exposes the prepared image only once and closes on positive native evidence', () => {
     const f = fixture()
     expect(f.content()).toBeUndefined()

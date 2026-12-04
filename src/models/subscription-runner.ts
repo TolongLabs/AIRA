@@ -2,7 +2,7 @@ import type { Logger } from '../records/logger.js'
 import type { ModelCallRecord, ReplyTarget, RunResult, TurnRunner } from '../turn/types.js'
 import type { Breaker } from './breaker.js'
 import { validResolutionText } from './routed-client.js'
-import { reserveModelAttempt, type ToolServer } from './tool-server.js'
+import { hasPhotoResolverAttempt, reserveModelAttempt, type ToolServer } from './tool-server.js'
 import { ModelError, type ModelFailureKind, type ModelMessage, type ModelUsage, type PromptBlock } from './types.js'
 
 const HOST_RESPONSE_RESERVE_MS = 250
@@ -172,7 +172,7 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
           !pinned &&
           error.kind !== 'refusal' &&
           (!phase || error.kind !== 'budget') &&
-          (phase !== 'photo-resolve' || (error.kind !== 'transient' && (sharedBudget?.resolverAttempts ?? 0) < 2)) &&
+          (phase !== 'photo-resolve' || (error.kind !== 'transient' && hasPhotoResolverAttempt(sharedBudget))) &&
           options.fallback &&
           !input.signal.aborted &&
           (sharedBudget?.toolCalls ?? 0) === callsAtEntry &&
@@ -462,7 +462,7 @@ export function withSubscriptionFallback(api: TurnRunner, wrapper: TurnRunner): 
             input.sharedBudget?.photoPhase !== 'pending' &&
             input.sharedBudget?.photoPhase !== 'resolved') ||
           (input.phase === 'photo-resolve' &&
-            ((input.sharedBudget?.resolverAttempts ?? 0) >= 2 ||
+            (!hasPhotoResolverAttempt(input.sharedBudget) ||
               (error instanceof ModelError && error.kind === 'transient'))) ||
           input.signal.aborted ||
           !(error instanceof ModelError) ||

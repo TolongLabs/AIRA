@@ -98,7 +98,7 @@ class Native:
 
     async def _aira_photo_send_bubble(self, chat, text):
         self.calls.append(("text", chat, text))
-        return self.result
+        return SimpleNamespace(success=True, message_id=f"fixture-text-{len(self.calls)}")
 
     def _outgoing_chunk_limit(self):
         return 4095
@@ -152,6 +152,9 @@ class LegacyPhotoTests(unittest.IsolatedAsyncioTestCase):
                                      "AIRA_PHOTO_TOKEN_FILE": str(token)}, clear=True)
         env.start()
         self.addCleanup(env.stop)
+        exact = patch.object(legacy_photo, "_exact_native_text", return_value=True, create=True)
+        exact.start()
+        self.addCleanup(exact.stop)
         self.adapter = legacy_photo.LegacyPhoto(self.native, self.home)
 
     async def test_claim_before_native_effect_and_ack_then_resume_final(self):
@@ -175,6 +178,9 @@ class LegacyPhotoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls[0][1]["provenance"], "authored")
         self.assertEqual(self.calls[2][1]["outcome"], "confirmed")
         self.assertEqual(self.calls[2][1]["nativeId"], "fixture-native-id")
+        self.assertEqual(self.calls[5][1]["textReceipts"], [
+            {"nativeMid": "fixture-text-2", "bubbleIndex": 0, "textSha256": hashlib.sha256(b"fourth").hexdigest()},
+            {"nativeMid": "fixture-text-3", "bubbleIndex": 1, "textSha256": hashlib.sha256(b"Photo sent.").hexdigest()}])
         self.assertTrue(await self.adapter.handle(event()))
         await self.adapter.advance()
         self.assertEqual(len(self.native.calls), 3)
@@ -194,7 +200,11 @@ class LegacyPhotoTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("nativeId", self.calls[-1][1])
         journal = json.loads(self.adapter.path.read_text())
         record = next(iter(journal.values()))
-        self.assertEqual(record["attempts"], {"fixture-text": {"kind": "text", "outcome": "confirmed", "acked": False}})
+        receipts = [{"nativeMid": "fixture-text-1", "bubbleIndex": 0, "textSha256": hashlib.sha256(b"first").hexdigest()},
+                    {"nativeMid": "fixture-text-2", "bubbleIndex": 1, "textSha256": hashlib.sha256(b"second").hexdigest()}]
+        self.assertEqual(self.calls[-1][1]["textReceipts"], receipts)
+        self.assertEqual(record["attempts"], {"fixture-text": {"kind": "text", "outcome": "confirmed", "acked": False,
+                                                                "textReceipts": receipts}})
         self.assertNotIn(sticker()["base64"], self.adapter.path.read_text())
         self.adapter = legacy_photo.LegacyPhoto(self.native, self.home)
         self.responses = [{"schemaVersion": 3, "accepted": True}, final]
@@ -202,6 +212,8 @@ class LegacyPhotoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([action for action, _ in self.calls], ["ingress", "claim", "ack", "ack", "resume"])
         self.assertEqual(self.calls[2], self.calls[3])
         self.assertEqual(len(self.native.calls), 3)
+        # A drained journal uses the historical tombstone shape, readable by the prior helper.
+        self.assertEqual(set(next(iter(json.loads(self.adapter.path.read_text()).values()))), {"created"})
 
     async def test_malformed_sticker_claim_fails_before_any_native_effect(self):
         valid = sticker()
@@ -227,6 +239,25 @@ class LegacyPhotoTests(unittest.IsolatedAsyncioTestCase):
             await self.adapter.advance()
             self.assertEqual(self.calls[-1][1]["outcome"], "failed" if extension else "confirmed")
         self.assertEqual(self.native.calls, [("text", "fixture-chat@lid", "fixture")])
+
+    async def test_unproven_native_text_projection_confirms_without_quote_receipts(self):
+        item = {"id": "fixture-text", "kind": "text"}
+        final = manifest("final", [item])
+        self.responses = [final,
+                          {"schemaVersion": 3, "delivery": {**item, "bubbles": ["exact text"]}},
+                          {"schemaVersion": 3, "accepted": False}]
+        with patch.object(legacy_photo, "_exact_native_text", return_value=False):
+            self.assertTrue(await self.adapter.handle(event()))
+            await self.adapter.advance()
+        self.assertEqual(self.calls[-1][1]["outcome"], "confirmed")
+        self.assertNotIn("textReceipts", self.calls[-1][1])
+        # The upgraded helper still recovers a historical outcome-only pending journal record.
+        old_ack = self.calls[-1]
+        self.adapter = legacy_photo.LegacyPhoto(self.native, self.home)
+        self.responses = [{"schemaVersion": 3, "accepted": True}, final]
+        await self.adapter.advance()
+        self.assertEqual(self.calls[-2], old_ack)
+        self.assertEqual(len(self.native.calls), 1)
 
     async def test_sticker_uncertainty_does_not_resend_or_change_image_evidence(self):
         for index, result in enumerate((None, SimpleNamespace(success=True, message_id=None),
@@ -259,6 +290,7 @@ class LegacyPhotoTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((image_ack["outcome"], image_ack["nativeId"]), ("confirmed", "fixture-native-id"))
                 self.assertEqual(text_ack["outcome"], "unknown")
                 self.assertNotIn("nativeId", text_ack)
+                self.assertNotIn("textReceipts", text_ack)
                 self.adapter = legacy_photo.LegacyPhoto(self.native, self.home)
                 self.responses = [{"schemaVersion": 3, "accepted": True}, final]
                 await self.adapter.advance()
@@ -522,6 +554,7 @@ class LegacyPhotoTests(unittest.IsolatedAsyncioTestCase):
                                             ("text", "fixture-chat@lid", "Result"),
                                             ("document", "fixture-chat@lid", document, "report.md")])
         self.assertEqual([body["outcome"] for action, body in self.calls if action == "ack"], ["unknown", "confirmed"])
+        self.assertTrue(all("textReceipts" not in body for action, body in self.calls if action == "ack"))
 
     async def test_definite_text_preflight_refusal_is_failed_only_before_first_bubble(self):
         original = self.native._aira_photo_send_bubble
