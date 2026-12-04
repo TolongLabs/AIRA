@@ -269,7 +269,7 @@ async function fixture({
         const output = (decision: object) => answer(request, { text: JSON.stringify(decision) })
         const current = resolver.passages.find((p) => p.kind === 'current')
         const authored = current?.text ?? ''
-        if (identification && authored.includes(descriptorQuestion)) {
+        if (identification && authored.includes(descriptorQuestion) && !abstainPhoto) {
           identificationTrace.push('proposal')
           await afterProposal?.()
           return output({
@@ -1025,6 +1025,88 @@ describe('native photo route through installed core seams', () => {
     expect(
       f.app.storage.read((db) => db.prepare("SELECT source FROM tool_call WHERE tool='send_photo'").pluck().all())
     ).toEqual(['policy'])
+  }, 20000)
+
+  it('uses the preceding authored animal topic after an ordinary assistant answer and unverifiable quote', async () => {
+    const factDraft = {
+      question: 'Tell me about tree kangaroos',
+      reply: "Arboreal marsupials that climbed back up. They spend much of their time in trees. Numbers I won't fake."
+    }
+    const f = await fixture({
+      kind: 'dm',
+      dedicated: 'match',
+      factDraft,
+      abstainPhoto: true
+    })
+    const reply = await f.ordinary(authored('animal-topic', factDraft.question + '.'))
+    expect(reply).toContain(factDraft.reply)
+    const mid = 'animal-follow-up'
+    const image = await prepare(f, {
+      ...authored(mid, 'What do they look like?'),
+      quote: { text: factDraft.reply, id: 'unverified-ordinary-assistant-bubble', ofAira: true }
+    })
+    await f.dispatch(mid, image)
+    await f.finalText(mid)
+    expect(f.dedicatedQueries).toEqual(['tree kangaroos photo'])
+    expect(f.native.filter((call) => call.method === 'send_image_file')).toHaveLength(1)
+    expect(
+      f.app.storage.read((db) =>
+        db.prepare('SELECT subject,resolution_source FROM web_photo_ingress WHERE inbound_mid=?').get(mid)
+      )
+    ).toEqual({
+      subject: 'tree kangaroos',
+      resolution_source: 'policy'
+    })
+  }, 20000)
+
+  it('prepares a directly named numeric-model product even when the semantic resolver would abstain', async () => {
+    const f = await fixture({
+      kind: 'dm',
+      dedicated: 'match',
+      abstainPhoto: true,
+      stickerRoute: true,
+      stickerPack: true
+    })
+    const mid = 'numeric-model-product'
+    const image = await prepare(f, authored(mid, 'Show me some examples of Veloce 911 model cars'))
+    await f.dispatch(mid, image)
+    await f.finalText(mid)
+    expect(f.dedicatedQueries).toEqual(['Veloce 911 model cars photo'])
+    expect(f.native.filter((call) => call.method === 'send_image_file')).toHaveLength(1)
+    expect(f.native.filter((call) => call.method === 'send_sticker')).toHaveLength(1)
+    expect(
+      f.app.storage.read((db) =>
+        db.prepare('SELECT resolution_source,requested_count FROM web_photo_ingress WHERE inbound_mid=?').get(mid)
+      )
+    ).toEqual({
+      resolution_source: 'policy',
+      requested_count: 3
+    })
+  }, 20000)
+
+  it('survives a semantic abstention and removes a conversational lead-in from public attribution lookup', async () => {
+    const f = await fixture({ kind: 'dm', identification: 'match', abstainPhoto: true })
+    const mid = 'prefaced-public-descriptor'
+    const image = await prepare(f, authored(mid, 'Ok what about ' + descriptorRequest))
+    await f.dispatch(mid, image)
+    await f.finalText(mid)
+    expect(f.searches).toEqual([descriptorQuestion])
+    expect(f.images).toEqual(['Driver Kestrel photo'])
+    expect(f.native.filter((call) => call.method === 'send_image_file')).toHaveLength(1)
+  }, 20000)
+
+  it('uses only the code-owned notice for unresolved corrective visual requests', async () => {
+    const f = await fixture({ kind: 'dm', abstainPhoto: true, stickerRoute: true, stickerPack: true })
+    for (const [mid, text] of [
+      ['corrective-visual-first', 'No I want to see how they are'],
+      ['corrective-visual-second', 'No u definitely can show me their pictures']
+    ]) {
+      expect((await f.ingress(authored(mid!, text!))).disposition).toBe('owned')
+      expect(await f.finalText(mid!)).toBe('Who or what would you like to see?')
+    }
+    expect(f.native.filter((call) => call.method === 'send_sticker')).toHaveLength(2)
+    expect(f.images).toEqual([])
+    expect(f.modelRequests.every((request) => request.tools.length === 0)).toBe(true)
   }, 20000)
 
   it('composes a merchandise photo from a prior name and current physical qualifier, with v3 count capped at one', async () => {

@@ -306,6 +306,12 @@ An older core cannot parse the new receipt field; never start the upgraded helpe
 An older helper cannot read a pending new-format journal attempt, so a failed drain blocks rollback.
 If a claim remains ambiguous, keep the compatible pair and journal until it settles or safely retires.
 
+A core-only v3 resolver grammar change does not require a gateway-helper upgrade. Quiesce and
+drain owned work before an intentional rollback. An older core may decline a frozen plan for
+newly recognized wording, rather than reinterpret it as fresh authority; retain its ledger and
+replay tombstones. Do not rewrite or clear the frozen plan to force a retry. Durable public
+identification citations must remain valid under the previously deployed evidence parser.
+
 The preflight is the existing [owner source fixture](harness.md#web-photo-acceptance). Supply the
 public pinned checkout and the separate seven-file reviewed owner baseline, never a live profile:
 

@@ -241,6 +241,20 @@ it.each([
   expect(photoFactualQuestion(text)).toBe(facts)
 })
 
+it.each([
+  ['No I want to see how they are', ''],
+  ['No u definitely can show me their pictures', ''],
+  ['No, I want to see how they are', ''],
+  ['No I want to see how they are. Where do they live?', 'Where do they live'],
+  ['No I want to see how they are and why do they live there?', 'why do they live there'],
+  ['No I want to see their pictures and why do they live there?', 'why do they live there'],
+  ['No I want to see the results', 'No I want to see the results'],
+  ['No I want to see how they are doing', 'No I want to see how they are doing'],
+  ['Show me the latest scores', 'Show me the latest scores']
+])('projects owned visual clarification separately from facts in %s', (text, facts) => {
+  expect(photoFactualQuestion(text, true)).toBe(facts)
+})
+
 describe('explicit continuation and viewpoint requests', () => {
   it('grounds a continuation question and its explicit picture request', () => {
     expect(classify('Then what about the Versailes? Can you show me a picture of it?')).toMatchObject({

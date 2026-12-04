@@ -56,6 +56,129 @@ const raw = (overrides: Record<string, unknown> = {}) =>
     ...overrides
   })
 describe('semantic photo resolver', () => {
+  it('grounds an immediate appearance follow-up in the preceding authored topic, not incidental assistant prose', () => {
+    const base = scope(
+      'What do they look like?',
+      "Arboreal marsupials that climbed back up. A long cylindrical tail for balance rather than a tripod. They spend much of their time in trees. Numbers I won't fake."
+    )
+    const s: PhotoResolutionScope = {
+      fence: { ...base.fence, cutoff: 3 },
+      pairedTopic: { topicPosition: 1, answerPosition: 2 },
+      passages: [
+        { ...base.passages[0]!, role: 'user', sourceId: 'topic', text: 'Tell me about tree kangaroos.' },
+        { ...base.passages[0]!, position: 2 },
+        { ...base.passages[1]!, position: 3 }
+      ]
+    }
+    expect(resolveExactFocusedPhoto(s)).toMatchObject({
+      decision: 'photo',
+      primary: { role: 'user', verbatim: 'tree kangaroos' }
+    })
+    expect(
+      validatePhotoResolutionDecision(
+        JSON.stringify({
+          decision: 'photo',
+          subject: { sourceId: 'prior', verbatim: 'Numbers I' }
+        }),
+        s
+      )
+    ).toBeUndefined()
+    expect(resolveExactFocusedPhoto({ ...s, pairedTopic: undefined })).toBeUndefined()
+    const conflict = {
+      ...s,
+      passages: s.passages.map((p) => (p.sourceId === 'prior' ? { ...p, text: 'The red panda has a long tail.' } : p))
+    }
+    expect(resolveExactFocusedPhoto(conflict)).toBeUndefined()
+    expect(
+      validatePhotoResolutionDecision(
+        JSON.stringify({
+          decision: 'photo',
+          subject: { sourceId: 'prior', verbatim: 'red panda' }
+        }),
+        conflict
+      )
+    ).toBeUndefined()
+    for (const answer of [
+      'They are either red pandas or snow leopards.',
+      'Actually, they are red pandas.',
+      'They are not tree kangaroos but red pandas.',
+      'The red panda and snow leopard are the two animals I meant.',
+      'I meant red pandas, not tree kangaroos.',
+      'They are red pandas rather than tree kangaroos.',
+      'To clarify, the animals are red pandas.',
+      'Sorry, red pandas are the animals I was referring to.',
+      'They are red pandas. They live in forests.',
+      "They're red pandas. They live in forests.",
+      'They refer to red pandas. They live in forests.',
+      'A distinct topic without a referring pronoun.'
+    ]) {
+      const conflicting = {
+        ...s,
+        passages: s.passages.map((p) => (p.sourceId === 'prior' ? { ...p, text: answer } : p))
+      }
+      expect(resolveExactFocusedPhoto(conflicting)).toBeUndefined()
+      expect(
+        validatePhotoResolutionDecision(
+          JSON.stringify({
+            decision: 'photo',
+            subject: { sourceId: 'topic', verbatim: 'tree kangaroos' }
+          }),
+          conflicting
+        )
+      ).toBeUndefined()
+    }
+    const descriptive = {
+      ...s,
+      passages: s.passages.map((p) => (p.sourceId === 'prior' ? { ...p, text: 'They also have long tails.' } : p))
+    }
+    expect(resolveExactFocusedPhoto(descriptive)).toMatchObject({
+      decision: 'photo',
+      primary: { verbatim: 'tree kangaroos' }
+    })
+  })
+
+  it('extracts the exact nested descriptive question rather than its conversational lead-in', () => {
+    const descriptor = 'who won the 2023 Meridian Literature Prize'
+    const s = scope('Ok what about ' + descriptor + '? Show me the winner.')
+    expect(resolveExactPhotoIdentificationRequest(s)).toMatchObject({
+      decision: 'identify',
+      descriptor: { verbatim: descriptor }
+    })
+  })
+
+  it('resolves an exact current merchandise name with a numeric model and plural qualifier without model nomination', () => {
+    const s = scope('Show me some examples of Veloce 911 model cars')
+    expect(resolveExactFocusedPhoto(s)).toMatchObject({
+      decision: 'photo',
+      primary: { kind: 'current', verbatim: 'Veloce 911' },
+      qualifier: { kind: 'current', verbatim: 'model cars' },
+      requestedCount: 3,
+      replyMode: 'photo_only'
+    })
+    const spaced = scope('Show me some examples of Veloce  911 model cars')
+    const expected = { decision: 'photo', primary: { verbatim: 'Veloce  911' }, qualifier: { verbatim: 'model cars' } }
+    expect(resolveExactFocusedPhoto(spaced)).toMatchObject(expected)
+    expect(
+      validatePhotoResolutionDecision(
+        JSON.stringify({
+          decision: 'photo',
+          subject: { sourceId: 'current', verbatim: 'Veloce  911 model cars' }
+        }),
+        spaced
+      )
+    ).toMatchObject(expected)
+  })
+
+  it.each([
+    'Show me two model cars',
+    'Show me some model cars',
+    'Show me the other model cars',
+    'Show me examples of the same model cars',
+    "Show me examples of an unknown person's figures"
+  ])('does not treat an unresolved product reference as an exact name: %s', (text) => {
+    expect(resolveExactFocusedPhoto(scope(text))).toBeUndefined()
+  })
+
   it('recognizes a named current antecedent without a trailing recall marker', () => {
     const s = scope('Who is kestrel again? Show me her.')
     expect(
