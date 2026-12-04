@@ -50,10 +50,12 @@ export function pruneRecords(
   const beforeDelete = options?.beforeDelete
 
   return storage.tx((db) => {
+    const ordinaryReceiptCount = db.prepare('SELECT count(*) FROM ordinary_text_receipt').pluck()
     const counts = {
       failure_diagnostics: 0,
       feedback_answers: pruneFeedbackAnswers(db, feedbackCutoff),
       session_message: 0,
+      ordinary_text_receipt: ordinaryReceiptCount.get() as number,
       inbound_message: 0,
       model_call: 0,
       tool_call: 0,
@@ -130,6 +132,9 @@ export function pruneRecords(
     )
 
     prunePhotoEvidence(db, nowIso, windowCutoff, retentionCutoff)
+    // Include receipt rows removed by source cascades as well as the explicit expiry sweep.
+    // The key also attests that this pruner understood the new receipt lifetime.
+    counts.ordinary_text_receipt -= ordinaryReceiptCount.get() as number
 
     const inserted = db
       .prepare(

@@ -212,6 +212,23 @@ text projection and one native message per claimed bubble. Otherwise confirm wit
 The core binds the evidence to the claimed text and same-chat assistant window row atomically
 with acknowledgement, refuses conflicting repeats, and never restores identity after forget
 or window expiry. A native text receipt is not a new send or claim authority.
+
+Ordinary owner-legacy pass-through replies retain their existing delivery path. A separate
+authenticated `POST /v3/aira/photo/ordinary-text-receipt` records a successful single-bubble
+native text send for an explicitly passed, unmodified, unmerged inbound. It carries the v3 event
+binding, `bubbleIndex`, `nativeMid`, `sourceSha256` (the pre-transport-format source bubble),
+`textSha256` (the exact native text), and `previewSha256` (the trimmed first 500 Unicode code
+points of that native text). The helper emits receipts only for a proven native single-message
+success in the selected bot-mode profile. Receipt processing is independent of ordinary send
+success and never retries the send. The core verifies the single answered inbound, its delivered
+assistant row, unchanged source hash, route and forget epoch; it stores the native identity and
+digests in a separate receipt table, rejects collisions and conflicting repeats, and prunes it
+with the same history barriers as owned quotes. No historical messages are mapped by text guess.
+The ingress evidence binds an assistant quote's native MID and bot authorship independently of
+the displayed body, because the ordinary marker carries at most 500 characters. A receipt-linked
+quote must match its full native body or supported preview digest. Subject evidence is recovered
+from the retained source, never from the untrusted quoted body. Ordinary pass receipt identity
+has no photo, claim, or dispatch authority. Older helpers may pass and send unchanged without it.
 An owner-legacy route may explicitly negotiate `stickerReplies: true` after the compatible helper
 is installed. Its final text claim may carry one separate, validated persona WebP sticker (digest
 and bounded bytes), selected once by the core, sent after the text and before any report. It is

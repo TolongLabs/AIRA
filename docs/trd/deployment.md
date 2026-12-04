@@ -306,6 +306,19 @@ An older core cannot parse the new receipt field; never start the upgraded helpe
 An older helper cannot read a pending new-format journal attempt, so a failed drain blocks rollback.
 If a claim remains ambiguous, keep the compatible pair and journal until it settles or safely retires.
 
+For ordinary native text receipts, upgrade the compatible core and additive schema first.
+The exact owner fixture must exercise the ordinary final-reply and bridge send paths as well as
+the owned route. Drain outstanding owned claims, stop the selected gateway, and back up the
+reviewed live helper plus every source file touched by the legacy-photo patch. Install the new
+helper, then apply the exact pinned `legacy-photo` revision; it can reverse the previously reviewed
+patch in memory before applying the new one. No other owner patch is rewritten. Check the complete
+pin and the existing sticker patch before restart. The route marker and photo journal stay intact.
+On rollback stop the gateway and restore those exact backed-up files and helper together; the older
+core can keep the additive receipt schema but will not use ordinary receipt identity. Its next successful
+retention job conservatively discards ordinary native quote receipts, because the older pruner cannot
+evaluate their window after a configuration change. New receipts are established after re-upgrade. A best-effort
+ordinary receipt is never delivery authority, and losing it does not justify retrying a native send.
+
 A core-only v3 resolver grammar change does not require a gateway-helper upgrade. Quiesce and
 drain owned work before an intentional rollback. An older core may decline a frozen plan for
 newly recognized wording, rather than reinterpret it as fresh authority; retain its ledger and

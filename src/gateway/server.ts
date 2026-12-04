@@ -83,7 +83,8 @@ const PHOTO_ENDPOINTS = new Map<string, PhotoAction>([
   ['/v3/aira/photo/ingress', 'ingress'],
   ['/v3/aira/photo/resume', 'resume'],
   ['/v3/aira/photo/claim', 'claim'],
-  ['/v3/aira/photo/ack', 'ack']
+  ['/v3/aira/photo/ack', 'ack'],
+  ['/v3/aira/photo/ordinary-text-receipt', 'ordinary-text-receipt']
 ])
 
 function readBody(request: IncomingMessage, limit: number): Promise<string> {

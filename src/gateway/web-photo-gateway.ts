@@ -1,12 +1,13 @@
 import type { IncomingMessage } from 'node:http'
 import { z } from 'zod'
 import { getChatByWaId } from '../settings/chats.js'
+import { recordOrdinaryTextReceipt } from '../storage/assistant-quote.js'
 import type { Storage } from '../storage/database.js'
 import type { PhotoBinding } from '../storage/web-photo.js'
 import { PORTABLE_REMINDER_PREFIX } from './reminder-scope.js'
 import type { createPhotoDelivery } from './web-photo-delivery.js'
 
-export type PhotoAction = 'ingress' | 'resume' | 'claim' | 'ack'
+export type PhotoAction = 'ingress' | 'resume' | 'claim' | 'ack' | 'ordinary-text-receipt'
 
 const identifier = z.string().regex(/^[A-Za-z0-9@._:+-]{1,256}$/)
 const bindingBody = z.strictObject({
@@ -27,6 +28,14 @@ const ingressBody = bindingBody.extend({
     .strictObject({ text: z.string().min(1).max(32_768), id: identifier.optional(), ofAira: z.boolean() })
     .optional()
 })
+const sha256 = z.string().regex(/^[0-9a-f]{64}$/)
+const ordinaryReceiptBody = bindingBody.extend({
+  bubbleIndex: z.number().int().min(0).max(31),
+  nativeMid: identifier.refine((mid) => !mid.startsWith(PORTABLE_REMINDER_PREFIX)),
+  sourceSha256: sha256,
+  textSha256: sha256,
+  previewSha256: sha256
+})
 const claimBody = bindingBody.extend({ id: identifier })
 const ackBody = claimBody
   .extend({
@@ -37,7 +46,7 @@ const ackBody = claimBody
         z.strictObject({
           nativeMid: identifier.refine((mid) => !mid.startsWith(PORTABLE_REMINDER_PREFIX)),
           bubbleIndex: z.number().int().min(0).max(31),
-          textSha256: z.string().regex(/^[0-9a-f]{64}$/)
+          textSha256: sha256
         })
       )
       .min(1)
@@ -64,6 +73,8 @@ export interface PhotoGatewayOptions {
   resumeOwned(binding: PhotoBinding): void
   delivery: ReturnType<typeof createPhotoDelivery>
   storage: Storage
+  /** Only the owner-legacy adapter reports ordinary native sends. */
+  ordinaryReceipt?: { windowDays: number; now: () => Date }
 }
 
 const refusal = (status: number, code: string) => ({ status, body: { error: { code } } })
@@ -106,6 +117,8 @@ function parseRequest(action: PhotoAction, input: unknown) {
       return { action, input: bindingBody.parse(input) }
     case 'claim':
       return { action, input: claimBody.parse(input) }
+    case 'ordinary-text-receipt':
+      return { action, input: ordinaryReceiptBody.parse(input) }
     case 'ack':
       return { action, input: ackBody.parse(input) }
   }
@@ -171,6 +184,17 @@ export function createPhotoGateway(options: PhotoGatewayOptions) {
       // exactly one image in a prepared manifest, so expose a wait without kicking model work.
       const phase = manifest.phase === 'prepared' && manifest.deliveries.length === 0 ? 'pending' : manifest.phase
       return { status: 200, body: { schemaVersion: 3, disposition: 'owned', ...manifest, phase } }
+    }
+    if (parsed.action === 'ordinary-text-receipt') {
+      const history = options.ordinaryReceipt
+      if (!history) return refusal(409, 'photo_route_unavailable')
+      if (event.disposition !== 'pass') return refusal(409, 'photo_binding_unavailable')
+      const accepted = options.storage.tx((db) =>
+        recordOrdinaryTextReceipt(db, event.binding, parsed.input, history.windowDays, history.now())
+      )
+      return accepted
+        ? { status: 200, body: { schemaVersion: 3, accepted: true } }
+        : refusal(409, 'receipt_unavailable')
     }
     if (event.disposition !== 'owned') return refusal(409, 'photo_binding_unavailable')
     const claim = { ...event.binding, id: parsed.input.id }

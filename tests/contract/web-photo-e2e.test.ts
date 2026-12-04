@@ -23,6 +23,7 @@ import { readPhotoContinuation } from '../../src/storage/web-photo.js'
 import { createSerpApiPhotoSearch } from '../../src/tools/photo-discovery.js'
 import { CHAT, startApp } from '../support/app.js'
 import { testConfig } from '../support/core.js'
+import { gatewayMarkdown } from '../support/gateway-markdown.js'
 import { tmpDir } from '../support/tmp.js'
 
 const ROUTE = '00000000-0000-4000-8000-000000000361'
@@ -72,7 +73,7 @@ const threeSourceIdentificationHits = [
     snippet: winnerFact.replace('Driver Kestrel', 'Kite Kestrel')
   }
 ]
-const sha256 = (data: Buffer) => createHash('sha256').update(data).digest('hex')
+const sha256 = (data: Buffer | string) => createHash('sha256').update(data).digest('hex')
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 const manifestSchema = z.object({
@@ -716,11 +717,14 @@ async function fixture({
       }
     }
     if (acknowledge) {
+      const imageOrdinal = native.filter((call) => call.method === 'send_image_file').length
       expect(
         await post('ack', mid, {
           id: delivery.id,
           outcome: 'confirmed',
-          ...(delivery.kind === 'image' ? { nativeId: 'native-fixture-message' } : {})
+          ...(delivery.kind === 'image'
+            ? { nativeId: imageOrdinal === 1 ? 'native-fixture-message' : `native-fixture-message-${imageOrdinal}` }
+            : {})
         })
       ).toMatchObject({ status: 200, body: { schemaVersion: 3, accepted: true } })
     }
@@ -1029,8 +1033,9 @@ describe('native photo route through installed core seams', () => {
 
   it('uses the preceding authored animal topic after an ordinary assistant answer and unverifiable quote', async () => {
     const factDraft = {
-      question: 'Tell me about tree kangaroos',
-      reply: "Arboreal marsupials that climbed back up. They spend much of their time in trees. Numbers I won't fake."
+      question: 'Tell me about tree kangaroos again',
+      reply:
+        'Genus Dendrolagus. A reliable species count or a shoulder-height figure is not available. They are arboreal marsupials. The photographed examples include several named subspecies. They have strong forelimbs and long tails.'
     }
     const f = await fixture({
       kind: 'dm',
@@ -1042,7 +1047,7 @@ describe('native photo route through installed core seams', () => {
     expect(reply).toContain(factDraft.reply)
     const mid = 'animal-follow-up'
     const image = await prepare(f, {
-      ...authored(mid, 'What do they look like?'),
+      ...authored(mid, 'Ok what do they look like?'),
       quote: { text: factDraft.reply, id: 'unverified-ordinary-assistant-bubble', ofAira: true }
     })
     await f.dispatch(mid, image)
@@ -1057,6 +1062,106 @@ describe('native photo route through installed core seams', () => {
       subject: 'tree kangaroos',
       resolution_source: 'policy'
     })
+  }, 20000)
+
+  it('resolves an older ordinary assistant quote with a bounded preview instead of the latest topic', async () => {
+    const factDraft = {
+      question: 'Tell me about tree kangaroos',
+      reply:
+        'Genus Dendrolagus. They are arboreal marsupials. ' +
+        'Their strong forelimbs help them climb, and their long tails help them balance. '.repeat(8)
+    }
+    const f = await fixture({ kind: 'dm', dedicated: 'match', factDraft, abstainPhoto: true })
+    setSetting(f.app.storage, { level: 'chat', scope: f.chatId, key: 'replyLength', value: 'long', actor: 'test' })
+    const source = await f.ordinary(authored('older-animal', factDraft.question))
+    const nativeText = gatewayMarkdown(source)
+    const preview = [...nativeText].slice(0, 500).join('').trim()
+    expect(preview.length).toBeLessThan(nativeText.length)
+    expect(
+      await f.post('ordinary-text-receipt', 'older-animal', {
+        bubbleIndex: 0,
+        nativeMid: 'verified-animal-bubble',
+        sourceSha256: sha256(source),
+        textSha256: sha256(nativeText),
+        previewSha256: sha256(preview)
+      })
+    ).toMatchObject({ status: 200, body: { accepted: true } })
+    await f.ordinary(authored('newer-topic', 'Tell me about red pandas'))
+    const mid = 'older-animal-appearance'
+    const image = await prepare(f, {
+      ...authored(mid, 'What do they look like?'),
+      quote: { id: 'verified-animal-bubble', text: preview, ofAira: true }
+    })
+    await f.dispatch(mid, image)
+    await f.finalText(mid)
+    expect(f.dedicatedQueries).toEqual(['tree kangaroos photo'])
+    expect(f.native.filter((call) => call.method === 'send_image_file')).toHaveLength(1)
+  }, 20000)
+
+  it('uses bare This once for a live clarification selecting the same verified ordinary exchange', async () => {
+    const factDraft = {
+      question: 'Tell me about tree kangaroos',
+      reply: 'They are arboreal marsupials with strong forelimbs and long tails.'
+    }
+    const f = await fixture({ kind: 'dm', dedicated: 'match', factDraft, abstainPhoto: true })
+    const source = await f.ordinary(authored('deictic-animal', factDraft.question))
+    const nativeText = gatewayMarkdown(source)
+    const quote = { id: 'deictic-animal-bubble', text: nativeText, ofAira: true }
+    // The native receipt may arrive late. The newer genuinely competing topic must not substitute a subject.
+    await f.ordinary(authored('ambiguous-topic', 'Tell me about foxes and wolves.'))
+    const origin = 'appearance-needs-clarification'
+    expect((await f.ingress({ ...authored(origin, 'What do they look like?'), quote })).disposition).toBe('owned')
+    expect(await f.finalText(origin)).toContain('Who or what would you like to see?')
+    expect(f.dedicatedQueries).toEqual([])
+    expect(
+      await f.post('ordinary-text-receipt', 'deictic-animal', {
+        bubbleIndex: 0,
+        nativeMid: quote.id,
+        sourceSha256: sha256(source),
+        textSha256: sha256(nativeText),
+        previewSha256: sha256([...nativeText].slice(0, 500).join('').trim())
+      })
+    ).toMatchObject({ status: 200, body: { accepted: true } })
+    const mid = 'deictic-selection'
+    const event = { ...authored(mid, 'This'), quote }
+    const image = await prepare(f, event)
+    await f.dispatch(mid, image)
+    await f.finalText(mid)
+    expect(f.dedicatedQueries).toEqual(['tree kangaroos photo'])
+    expect(f.native.filter((call) => call.method === 'send_image_file')).toHaveLength(1)
+    expect((await f.ingress(event)).deliveries).toEqual([])
+    expect((await f.ingress({ ...authored('no-live-grant', 'This'), quote })).disposition).toBe('pass')
+  }, 20000)
+
+  it('does not renew a clarification grant when a deictic selection still has competing authored subjects', async () => {
+    const factDraft = { question: 'Tell me about otters and seals', reply: 'Both live near water.' }
+    const f = await fixture({ kind: 'dm', dedicated: 'match', factDraft, abstainPhoto: true })
+    const source = await f.ordinary(authored('competing-animals', factDraft.question))
+    const nativeText = gatewayMarkdown(source)
+    const quote = { id: 'competing-animals-bubble', text: nativeText, ofAira: true }
+    expect(
+      await f.post('ordinary-text-receipt', 'competing-animals', {
+        bubbleIndex: 0,
+        nativeMid: quote.id,
+        sourceSha256: sha256(source),
+        textSha256: sha256(nativeText),
+        previewSha256: sha256(nativeText)
+      })
+    ).toMatchObject({ status: 200, body: { accepted: true } })
+    const origin = 'competing-clarification'
+    expect((await f.ingress({ ...authored(origin, 'What do they look like?'), quote })).disposition).toBe('owned')
+    expect(await f.finalText(origin)).toContain('Who or what would you like to see?')
+    const grant = () =>
+      f.app.storage.read((db) =>
+        db.prepare('SELECT origin_mid,expires_at FROM web_photo_clarification WHERE chat_id=?').get(f.chatId)
+      )
+    const original = grant()
+    expect(original).toMatchObject({ origin_mid: origin })
+    const selection = 'unresolved-selection'
+    expect((await f.ingress({ ...authored(selection, 'This'), quote })).disposition).toBe('owned')
+    expect(await f.finalText(selection)).toContain('Who or what would you like to see?')
+    expect(grant()).toEqual(original)
+    expect(f.dedicatedQueries).toEqual([])
   }, 20000)
 
   it('prepares a directly named numeric-model product even when the semantic resolver would abstain', async () => {

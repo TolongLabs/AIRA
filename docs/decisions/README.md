@@ -224,6 +224,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 | ADR-0204 | 2026-12-04 | [Use Dedicated Image Search For Photo Delivery][ADR-0204]                               | Accepted                                                      |
 | ADR-0205 | 2026-12-04 | [Resolve Photo Requests With Grounded Semantics][ADR-0205]                              | Accepted                                                      |
 | ADR-0206 | 2026-12-04 | [Separate Photo Authority From Identification][ADR-0206]                                | Accepted                                                      |
+| ADR-0207 | 2026-12-04 | [Anchor Photo Focus In Authored Exchanges][ADR-0207]                                    | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -242,6 +243,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 [ADR-0204]: 0204-use-dedicated-image-search-for-photo-delivery.md
 [ADR-0205]: 0205-resolve-photo-requests-with-grounded-semantics.md
 [ADR-0206]: 0206-separate-photo-authority-from-identification.md
+[ADR-0207]: 0207-anchor-photo-focus-in-authored-exchanges.md
 [ADR-0181]: 0181-recover-malformed-api-replies.md
 [ADR-0180]: 0180-fetch-only-verified-youtube-shorts.md
 [ADR-0001]: 0001-build-the-core-as-a-typescript-service-on-node-24.md

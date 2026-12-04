@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextvars
+from contextlib import contextmanager
 import hashlib
 import hmac
 import http.client
@@ -17,6 +18,7 @@ import re
 import stat
 import tempfile
 import time
+import weakref
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -73,6 +75,115 @@ def _exact_native_text(adapter, bubbles):
                 and all(len(bubble.encode("utf-16-le")) // 2 <= int(limit) for bubble in bubbles))
     except Exception:
         return False
+
+
+# Scoped to the ordinary final send on the same task and adapter. Background
+# tasks inherit context variables, so also require the originating task.
+_ordinary = contextvars.ContextVar("aira_ordinary_receipt", default=None)
+# ECMAScript WhiteSpace and LineTerminator for the core's String.trim().
+_QUOTE_SPACE = "\t\n\v\f\r \u00a0\u1680" + "".join(chr(n) for n in range(0x2000, 0x200b)) + "\u2028\u2029\u202f\u205f\u3000\ufeff"
+
+
+def _ordinary_route(config):
+    return _evidence(config, [config["routeId"], config["profile"], config["port"]])
+
+
+class OrdinaryPass:
+    def __init__(self, helper, event, binding, config):
+        self.helper = helper
+        self.binding = dict(binding)
+        self.route_key = _ordinary_route(config)
+        self.event = weakref.ref(event)
+        self.event_text = event.text
+
+    @contextmanager
+    def final_send(self, event, adapter, content):
+        state = None
+        try:
+            binding = _binding(event, self.binding["profile"])
+            bubbles = content.split("\n\u2063\n")
+            if (self.event() is event and adapter is self.helper.adapter and event.text == self.event_text
+                    and binding is not None
+                    and self.helper._profile(event) == self.binding["profile"]
+                    and {**binding, "routeId": self.binding["routeId"]} == self.binding
+                    and 1 <= len(bubbles) <= 32 and all(b.strip() and "\u2063" not in b for b in bubbles)):
+                state = OrdinarySend(self, adapter, content, bubbles)
+        except Exception:
+            pass
+        token = _ordinary.set(state)
+        try:
+            yield
+        finally:
+            _ordinary.reset(token)
+
+
+class OrdinarySend:
+    def __init__(self, passed, adapter, content, bubbles):
+        self.passed = passed
+        self.adapter = adapter
+        self.content = content
+        self.bubbles = bubbles
+        self.formatted = [adapter.format_message(bubble) for bubble in bubbles]
+        self.task = asyncio.current_task()
+        self.index = 0
+        self.pending = False
+        self.native_ids = set()
+
+    def enter(self, content, chunks, idx, payload):
+        index = self.index
+        if (self.pending or index >= len(self.bubbles)
+                or payload.get("chatId") != self.passed.binding["chat"]
+                or payload.get("message") != self.formatted[index]
+                # The quote adapter strips before clipping. Leading whitespace
+                # could otherwise shift the native preview's 500th code point.
+                or self.formatted[index] != self.formatted[index].lstrip().lstrip(_QUOTE_SPACE)
+                or not _exact_native_text(self.adapter, [payload["message"]])):
+            return False
+        # The stock pin sends one formatted vector. Some owner paths send an
+        # individual bubble. In either case reject extra splits or replacements.
+        return ((content == self.content and idx == index and list(chunks) == self.formatted)
+                or (content == self.bubbles[index] and idx == 0 and list(chunks) == [self.formatted[index]]))
+
+
+def ordinary_attempt(adapter, content, chunks, idx, payload):
+    """Reserve the observed ordinal before native entry. An uncertain entry fences retries."""
+    state = _ordinary.get()
+    if state is None or state.task is not asyncio.current_task() or state.adapter is not adapter:
+        return None
+    try:
+        if state.enter(content, chunks, idx, payload):
+            state.pending = True
+            return state
+    except Exception:
+        pass
+    state.pending = True
+    return None
+
+
+def ordinary_success(state, data):
+    """The bridge proves that its sole successful native call used the submitted text."""
+    if state is None:
+        return
+    try:
+        mid = data.get("messageId")
+        if (data.get("airaExactBotText") is not True or data.get("success") is not True
+                or data.get("messageIds") != [mid] or not _matches(IDENTITY, mid)
+                or mid.startswith("portable-reminder-") or mid in state.native_ids):
+            return
+        index = state.index
+        native = state.formatted[index]
+        def sha(value):
+            return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+        receipt = {**state.passed.binding, "bubbleIndex": index, "nativeMid": mid,
+                   "sourceSha256": sha(state.bubbles[index]), "textSha256": sha(native),
+                   "previewSha256": sha(native[:500].strip(_QUOTE_SPACE))}
+        state.native_ids.add(mid)
+        state.index += 1
+        state.pending = False
+        state.passed.helper.queue_ordinary_receipt(state.passed.route_key, receipt)
+    except Exception:
+        pass
 
 
 def _unique(pairs):
@@ -366,6 +477,9 @@ def _claimed(value, item, chunk_limit, allow_sticker=False):
 class LegacyPhoto:
     """One selected adapter. Journal contains only opaque event bindings and effect evidence."""
 
+    ordinary_attempt = staticmethod(ordinary_attempt)
+    ordinary_success = staticmethod(ordinary_success)
+
     def __init__(self, adapter, home, compatible=lambda: True, *, configuration=_config, active=configured, ingress=_ingress,
                  preflight=None):
         self.adapter = adapter
@@ -381,6 +495,29 @@ class LegacyPhoto:
         self.preflight = preflight
         self.task = None
         self.records = None
+        self.receipt_tasks = set()
+
+    def queue_ordinary_receipt(self, route_key, receipt):
+        if len(self.receipt_tasks) >= MAX_PENDING:
+            return
+
+        def post():
+            config = self.configuration()
+            if hmac.compare_digest(route_key, _ordinary_route(config)):
+                return _post(config, "ordinary-text-receipt", receipt)
+
+        async def report():
+            try:
+                for _ in range(2):
+                    response = await asyncio.to_thread(post)
+                    if response is not None:
+                        break
+            except Exception:
+                pass
+
+        task = asyncio.create_task(report())
+        self.receipt_tasks.add(task)
+        task.add_done_callback(self.receipt_tasks.discard)
 
     def _load(self):
         if self.records is None:
@@ -533,6 +670,12 @@ class LegacyPhoto:
                     del records[key]
                     self.ingress.pop(key, None)
                     self._save()
+                    if (self.configuration is _config and payload["provenance"] == "authored"
+                            and getattr(event, "_aira_ordinary_unmodified", False)):
+                        try:
+                            event._aira_ordinary_pass = OrdinaryPass(self, event, binding, config)
+                        except Exception:
+                            pass  # receipt bookkeeping cannot consume an explicit pass
                     return False
                 if response is not None:
                     records[key]["owned"] = True
@@ -720,6 +863,8 @@ class LegacyPhoto:
             except asyncio.CancelledError:
                 pass
             self.task = None
+        if self.receipt_tasks:
+            await asyncio.gather(*tuple(self.receipt_tasks), return_exceptions=True)
 
 
 def _owner_runner(adapter):

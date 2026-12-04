@@ -18,7 +18,8 @@ const VERBATIM_TABLES = new Set([
   'feedback_report',
   'web_photo_ingress',
   'web_photo_clarification',
-  'web_photo_checkpoint'
+  'web_photo_checkpoint',
+  'ordinary_text_receipt'
 ])
 const TABLE_PATTERN = /^[a-z_]+$/
 const MONTH_PATTERN = /^\d{4}-\d{2}$/

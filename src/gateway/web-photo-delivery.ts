@@ -4,6 +4,7 @@ import { markStage, updateTurnRecord } from '../records/turn-record.js'
 import {
   acceptAssistantTextEvidence,
   captureAssistantTextClaim,
+  hasNativeIdCollision,
   type NativeTextReceipt
 } from '../storage/assistant-quote.js'
 import { type Db, type Storage } from '../storage/database.js'
@@ -542,6 +543,8 @@ export function createPhotoDelivery(storage: Storage, options: PhotoDeliveryOpti
         photoTurn = row.turn_id
         if (input.outcome === 'confirmed') {
           if (!input.nativeId?.trim() || input.nativeId.length > 256) return false
+          // Only a fresh confirmation reserves identity. Terminal repeats compare their own hash below.
+          if (row.state === 'claimed' && hasNativeIdCollision(db, input.chatId, input.nativeId)) return false
           nativeHash = createHash('sha256').update(input.nativeId).digest('hex')
         }
       }

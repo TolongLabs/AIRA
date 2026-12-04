@@ -109,4 +109,8 @@ export interface PhotoResolutionScope {
   readonly contextualPhoto?: { readonly position: number }
   /** Immediately preceding retained user/assistant rows from one verified answered inbound turn. */
   readonly pairedTopic?: { readonly topicPosition: number; readonly answerPosition: number }
+  /** The unique answered authored topic of the independently verified selected assistant bubble. */
+  readonly selectedTopic?: { readonly topicPosition: number; readonly answerPosition: number }
+  /** The still-retained original visual request bound to this selected exchange and one-use clarification. */
+  readonly selectedClarification?: { readonly originMid: string; readonly originPosition: number }
 }
