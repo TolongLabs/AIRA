@@ -250,7 +250,11 @@ function requestClauses(text: string): string[] {
     .split(
       /[!?。！？;；\n,，]|\.(?=\s|$)|\band\s+(?=(?:(?:can|could|would)\s+(?:you|u)\s+)?(?:show|send|give|fetch|share|attach|get|find|tell|describe|explain)\b)/iu
     )
-    .map((part) => part.trim().replace(/^(?:hey|hi|hello|yo|ok|okay|then|also|and)\s+/iu, ''))
+    .map((part) => {
+      const clause = part.trim().replace(/^(?:hey|hi|hello|yo|ok|okay|then|also|and)\s+/iu, '')
+      const question = /^what about\s+(.+)$/iu.exec(clause)?.[1]
+      return question && isDescriptivePhotoReference(question) ? question : clause
+    })
     .filter(Boolean)
 }
 
@@ -323,6 +327,25 @@ function referencedQualifier(target: string): string | undefined {
 function physicalTail(text: string): boolean {
   const words = normalizedSubject(text).split(/\s+/u)
   return words.some((_, start) => QUALIFIER.test(words.slice(start).join(' ')))
+}
+
+/** Conservatively split one exact named merchandise construction; retain authored whitespace and offsets. */
+function namedProductParts(target: string): { primary: string; qualifier: string } | undefined {
+  const value = target.replace(/^(?:a|an|the)\s+/iu, '')
+  for (const separator of value.matchAll(/\s+/gu)) {
+    const primary = value.slice(0, separator.index).replace(/['’]s$/u, '')
+    const qualifier = value.slice(separator.index + separator[0].length)
+    if (
+      QUALIFIER.test(qualifier) &&
+      /^\p{Lu}[\p{L}\p{M}\p{N}'’-]*(?:\s+[\p{Lu}\p{N}][\p{L}\p{M}\p{N}'’-]*)*$/u.test(primary) &&
+      !/^(?:one|two|three|four|five|six|seven|eight|nine|ten|some|few|several|any|same|other|another|unknown|unnamed|unidentified|unspecified|random|someone|somebody|person)\b/iu.test(
+        primary
+      ) &&
+      !isOpenTarget(primary) &&
+      !competing(primary)
+    )
+      return { primary, qualifier }
+  }
 }
 
 function cleanTarget(text: string): string {
@@ -399,7 +422,7 @@ function matchesTarget(target: string, plan: AuthorizedPhotoPlan, primaryOnly = 
 function namedActors(text: string): string[] {
   const names = requestClauses(text).flatMap((clause) => {
     const match =
-      /^(?:[^\p{L}\p{N}]*)(\p{Lu}[\p{L}'’-]*(?:\s+\p{Lu}[\p{L}'’-]*)*)\s+(?:won|lost|finished|placed|came|was|were|is|are|has|had|raced|scored|drove|plays|played|appeared|sang)\b/u.exec(
+      /^(?:[^\p{L}\p{N}]*)(\p{Lu}[\p{L}'’-]*(?:\s+\p{Lu}[\p{L}'’-]*)*)\s+(?:won|lost|finished|placed|came|was|were|is|are|has|had|raced|scored|drove|plays|played|appeared|sang)\b(?!['’]\p{L})/u.exec(
         clause
       )
     const name = match?.[1]
@@ -411,7 +434,7 @@ function namedActors(text: string): string[] {
   return [...new Set(names)]
 }
 
-function focusCandidates(source: PhotoPassage): string[] {
+function focusCandidates(source: PhotoPassage, includeCompeting = false): string[] {
   const parts = requestClauses(source.text)
   const values =
     source.role === 'assistant'
@@ -434,7 +457,7 @@ function focusCandidates(source: PhotoPassage): string[] {
           !referencedQualifier(value) &&
           !isDescriptivePhotoReference(value) &&
           !physicalTail(value) &&
-          !competing(value)
+          (includeCompeting || !competing(value))
       )
     )
   ]
@@ -453,6 +476,59 @@ function ambiguousQuote(source: PhotoPassage): boolean {
       )
     ].some((match) => normalizedSubject(match[1]!) !== normalizedSubject(match[2]!))
   )
+}
+
+/** A directly preceding authored topic may survive its delivered factual answer. */
+function pairedAuthoredFocus(scope: PhotoResolutionScope) {
+  if (!scope.pairedTopic) return
+  const [answer, topic] = scope.passages
+    .filter((source) => source.kind === 'prior' && eligible(source, scope))
+    .sort((a, b) => b.position - a.position)
+  if (
+    answer?.role !== 'assistant' ||
+    topic?.role !== 'user' ||
+    answer.position !== scope.pairedTopic.answerPosition ||
+    topic.position !== scope.pairedTopic.topicPosition
+  )
+    return
+  const names = focusCandidates(topic, true)
+  if (!names.length && !ambiguousQuote(topic)) return
+  const name = names[0] ?? ''
+  const answerClauses = requestClauses(answer.text)
+  // A bare common-name subject can be just as explicit as a titled name.
+  // Keep this stricter evidence local to the same-turn exchange: an unrelated
+  // classification in older prose must not become a deterministic anchor.
+  const bareSubjects = answerClauses.flatMap((clause) => {
+    const candidate =
+      /^([\p{L}-]+(?:\s+[\p{Ll}-]+){1,4})\s+(?:is|are|was|were|has|have|lives?|grows?|appears?)\b/u.exec(clause)?.[1]
+    return candidate &&
+      !/^(?:the|a|an|they|he|she|it|we|you|i|these|those)\b/iu.test(candidate) &&
+      !isOpenTarget(candidate)
+      ? [candidate]
+      : []
+  })
+  const answerSubjects = [...focusCandidates(answer, true), ...bareSubjects]
+  const sameNamedTopic = answerSubjects.some((candidate) => normalizedSubject(candidate) === normalizedSubject(name))
+  const identityClause =
+    /^(?:(?:they|he|she|it|these|those)(?:['’](?:re|s)\b|\s+(?:is|are|was|were|means?|refer(?:s)?\s+to|(?:seems?|appears?)\s+(?:to be|like))\b)|(?:the\s+)?(?:animals?|species|subjects?|people|person|objects?)\s+(?:is|are|was|were)\b)/iu
+  const descriptivePronoun = answerClauses.some(
+    (clause) => !identityClause.test(clause) && /^(?:they|he|she|it)\s+[\p{L}]+(?:['’][\p{L}]+)?\s+\S/iu.test(clause)
+  )
+  const unanchoredIdentity = !sameNamedTopic && answerClauses.some((clause) => identityClause.test(clause))
+  const conflict =
+    names.length !== 1 ||
+    competing(name) ||
+    ambiguousQuote(topic) ||
+    ambiguousQuote(answer) ||
+    (!sameNamedTopic && (!descriptivePronoun || unanchoredIdentity)) ||
+    /(?:^|[.!?;\n])\s*(?:actually|rather|correction|to clarify|to be clear|for clarity|more precisely)\b|\b(?:i|we)\s+(?:meant|mean)\b|\bnot\b[^.!?]*\bbut\b/iu.test(
+      answer.text
+    ) ||
+    answerSubjects.some(
+      (candidate) => competing(candidate) || normalizedSubject(candidate) !== normalizedSubject(name)
+    ) ||
+    /\b(?:new topic|different topic|unrelated|change the subject)\b/iu.test(answer.text)
+  return { source: topic, name, conflict }
 }
 
 function priorCompatible(plan: AuthorizedPhotoPlan, p: PhotoPassage, scope: PhotoResolutionScope): boolean {
@@ -478,6 +554,11 @@ function priorCompatible(plan: AuthorizedPhotoPlan, p: PhotoPassage, scope: Phot
     scope.passages.some((other) => other.kind === 'quote' && eligible(other, scope))
   )
     return false
+  if (source.kind === 'prior' && !plan.continuation) {
+    const focus = pairedAuthoredFocus(scope)
+    if (focus && (focus.conflict || normalizedSubject(focus.name) !== normalizedSubject(plan.primary.verbatim)))
+      return false
+  }
   // A lower-case list of alternatives is just as unresolved as a list of proper names.
   if (
     plan.primary.kind !== 'current' &&
@@ -713,7 +794,35 @@ export function validIdentificationRequest(request: PhotoIdentificationRequest, 
 /** Resolve only an exact, unique grammatical anchor in the authoritative focus tier. */
 export function resolveExactFocusedPhoto(scope: PhotoResolutionScope): AuthorizedPhotoPlan | undefined {
   const p = current(scope)
-  if (!p || scope.quotedRetry || !hasAuthoritativeVisualCue(p.text) || requestedCount(p.text)?.count !== 1) return
+  if (!p || scope.quotedRetry || !hasAuthoritativeVisualCue(p.text)) return
+  // An exact current product construction is already a grounded subject and
+  // qualifier. The semantic resolver is unnecessary, even when plural intent
+  // carries a requested count greater than the negotiated v3 delivery cap.
+  const targets = [
+    ...new Set(
+      visualClauses(p.text)
+        .map(explicitTarget)
+        .filter((target): target is string => !!target)
+    )
+  ]
+  if (targets.length === 1) {
+    const target = targets[0]!
+    if (!isOpenTarget(target) && !isDescriptivePhotoReference(target) && !competing(target)) {
+      const parts = namedProductParts(target)
+      if (parts) {
+        const plan = validatePhotoResolutionDecision(
+          JSON.stringify({
+            decision: 'photo',
+            subject: { sourceId: p.sourceId, verbatim: parts.primary },
+            qualifier: { sourceId: p.sourceId, verbatim: parts.qualifier }
+          }),
+          scope
+        )
+        if (plan?.decision === 'photo') return plan
+      }
+    }
+  }
+  if (requestedCount(p.text)?.count !== 1) return
   const depiction = requestedDepiction(p.text)
   const intent = visualClauses(p.text)
     .map((clause) => locate(p, clause))
@@ -733,6 +842,11 @@ export function resolveExactFocusedPhoto(scope: PhotoResolutionScope): Authorize
         break
       }
     }
+  if (!first && !scope.passages.some((source) => source.kind === 'quote' && eligible(source, scope))) {
+    const focus = pairedAuthoredFocus(scope)
+    if (focus?.conflict) return
+    if (focus) first = { source: focus.source, names: [focus.name] }
+  }
   if (!first && !scope.passages.some((source) => source.kind === 'quote' && eligible(source, scope))) {
     // Immediate, unambiguous dialogue may carry a named referent across short
     // pronoun follow-ups. Do not scan through a competing or distant topic.
@@ -874,25 +988,14 @@ function expandCompactResolution(
         return JSON.stringify({ ...compact, ...authority, qualifier: { sourceId: q.sourceId, verbatim: item } })
     }
     if (!compact.qualifier && source) {
-      // A clearly named physical product can be decomposed into two exact
-      // spans instead of relying on the model to repeat the item qualifier.
-      const words = compact.subject.verbatim.split(/\s+/u)
-      for (let index = 1; index < words.length; index++) {
-        const primary = words.slice(0, index).join(' ')
-        const item = words.slice(index).join(' ')
-        if (
-          QUALIFIER.test(item) &&
-          /^[\p{Lu}][\p{L}\p{M}'’-]*(?:\s+[\p{Lu}][\p{L}\p{M}'’-]*)*$/u.test(primary) &&
-          locate(source, primary) &&
-          locate(source, item)
-        ) {
-          return JSON.stringify({
-            ...compact,
-            ...authority,
-            subject: { sourceId: source.sourceId, verbatim: primary },
-            qualifier: { sourceId: source.sourceId, verbatim: item }
-          })
-        }
+      const parts = namedProductParts(compact.subject.verbatim)
+      if (parts && locate(source, parts.primary) && locate(source, parts.qualifier)) {
+        return JSON.stringify({
+          ...compact,
+          ...authority,
+          subject: { sourceId: source.sourceId, verbatim: parts.primary },
+          qualifier: { sourceId: source.sourceId, verbatim: parts.qualifier }
+        })
       }
     }
     return JSON.stringify({ ...compact, ...authority })

@@ -111,6 +111,14 @@ can be renewed by an explicit current retry of that quote. Neither historical te
 retrieved result grants new authority. Resolve subject focus in precedence order: explicit
 current target, verified selected quote and bounded verified quote-chain, then recent dialogue.
 Unrelated recent topics cannot displace a selected quote.
+An immediate unresolved pronoun may inherit the exact named subject of the
+preceding single-authored-inbound topic across its verified same-turn delivered
+answer only when the answer positively continues that topic (an exact subject
+mention or a descriptive referring-pronoun clause). Incidental assistant
+phrases are not competing names. A different named grammatical subject,
+an unanchored identity statement, or an explicit correction requires
+clarification rather than substitution. This fallback cannot skip a new
+authored topic or displace verified quote focus.
 For a bare named display request ("show me X"), a model's exact name nomination
 alone is insufficient: the current request must name a depictable class/title,
 or eligible dialogue must independently establish that exact subject as
@@ -122,6 +130,9 @@ typed data only and never supplies consent, count, depiction or instructions. Re
 unsupported, ambiguous or private subjects. Preserve the original attempt fence and
 immutable decision on retry. The character reply does not narrate photo tooling or
 invent the delivery result; only code-owned final presentation reflects that result.
+Pure corrective visual requests that resolve to clarification require only the
+code-owned clarification notice, not a persona explanation of media capabilities.
+Retain any distinct factual clauses.
 Record finite redacted rejection categories, not raw resolver output or chat text.
 
 The resolver nominates only a grounded span, an optional physical qualifier, or a
@@ -130,6 +141,17 @@ intent span, count, depiction and reply projection. A deterministic unique factu
 attribution can skip the optional second adjudication call; the same independent
 source and constraint checks apply. Record one redacted policy lookup operation
 for durable timing and call accounting.
+An exact nested factual question excludes conversational lead-ins from the lookup.
+Award attribution may parse a bounded dateline, explicit professional role,
+explicitly attributed personal award motivation and supplemental announcement
+weekday. The complete source span remains evidence; every relevant competing
+claim still blocks unique identification. Supplemental wire formatting may
+corroborate the result, but durable citations must also pass the previously
+deployed attribution grammar so that the frozen evidence remains compatible
+with its reader on rollback.
+An unambiguous directly authored product name and contiguous physical qualifier
+can use the same code-owned fast path as a single exact subject, preserving
+numeric model names and current count evidence without a semantic nomination.
 
 A grounded compositional plan composes its query in code from exact primary/qualifier
 spans. Count 1–3 is captured from authored plural/explicit number intent; current v3

@@ -113,6 +113,8 @@ describe('trusted photo notice before final footer', () => {
     ['Pictures are not something I can just hand over in this chat. The dome is copper.', 'The dome is copper.'],
     ["The archivist can't hand over original photographs.", "The archivist can't hand over original photographs."],
     ['I can’t hand over images owned by the museum.', 'I can’t hand over images owned by the museum.'],
+    ["The fur is dense. Pictures aren't mine to hand over; I can't put pixels in your chat.", 'The fur is dense.'],
+    ["The fur is dense. The actual picture isn't something I can put in front of you.", 'The fur is dense.'],
     ['Photos aren’t something I can sell without permission.', 'Photos aren’t something I can sell without permission.']
   ])('removes first-person delivery capability claims without removing photography facts in %s', (input, expected) => {
     expect(photoFactualText(input)).toBe(expected)

@@ -527,12 +527,14 @@ export function scopedPhotoResolutionDialogue(
   const passages: PhotoPassage[] = []
   let quotedRetry: PhotoResolutionScope['quotedRetry']
   let contextualPhoto: PhotoResolutionScope['contextualPhoto']
+  let pairedTopic: PhotoResolutionScope['pairedTopic']
   const result = () =>
     Object.freeze({
       fence,
       passages: Object.freeze(passages),
       ...(quotedRetry ? { quotedRetry: Object.freeze(quotedRetry) } : {}),
-      ...(contextualPhoto ? { contextualPhoto: Object.freeze(contextualPhoto) } : {})
+      ...(contextualPhoto ? { contextualPhoto: Object.freeze(contextualPhoto) } : {}),
+      ...(pairedTopic ? { pairedTopic: Object.freeze(pairedTopic) } : {})
     })
   if (
     !row ||
@@ -620,6 +622,21 @@ export function scopedPhotoResolutionDialogue(
     for (const source of eligible.reverse()) {
       if (prior.length === 12) break
       reservePrior(source, resolutionText(source.content, source.role))
+    }
+    // Do not infer an exchange from adjacency in a truncated/filtered prompt.
+    // Both rows must be the actual newest retained dialogue, same delivered
+    // turn, and its sole answered inbound must be the exact authored topic.
+    const [answer, topic] = [...rows].sort((a, b) => b.id - a.id)
+    if (
+      answer?.role === 'assistant' &&
+      topic?.role === 'user' &&
+      answer.turn_id &&
+      answer.turn_id === topic.turn_id &&
+      prior.some(({ source }) => source.id === answer.id) &&
+      prior.some(({ source }) => source.id === topic.id)
+    ) {
+      if (assistantInbound(db, attempt.chatId, answer, rows)?.id === topic.id)
+        pairedTopic = { topicPosition: topic.id, answerPosition: answer.id }
     }
     for (const { source, text } of prior.sort((a, b) => a.source.id - b.source.id)) append(source, 'prior', text)
     for (const { source, text } of quoted) append(source, 'quote', text)

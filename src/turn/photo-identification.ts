@@ -288,10 +288,21 @@ function sportingAttribution(claim: string, spec: Descriptor): Attribution | und
   if (!repeatedDomain && !sameTerms([...audienceTerms, ...distinctionTerms], spec.constraints)) return
   return namedCredit(name, fans.test(audience))
 }
-function attribution(text: string, spec: Descriptor): Attribution | undefined {
+function attribution(text: string, spec: Descriptor, supplementalWire = true): Attribution | undefined {
   if (uncertain.test(text) || /[?!;:]/u.test(text)) return
-  const claim = plainText(text).replace(/\.$/u, '')
+  let claim = plainText(text).replace(/\.$/u, '')
   if (spec.greatest) return sportingAttribution(claim, spec)
+  const award =
+    supplementalWire &&
+    spec.relation === relations[0] &&
+    spec.constraints.some((term) => /^(?:award|prize)$/u.test(term))
+  if (award) {
+    // A wire-style dateline is not the credited person; the exact source span is still retained.
+    claim = claim.replace(
+      /^[\p{Lu}][\p{Lu} .'-]{1,45},\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\([\p{L}\p{N} .&'-]{1,32}\)\s+[-–—]\s+/u,
+      ''
+    )
+  }
   const active = spec.relation?.active.exec(claim)
   const passive = spec.relation?.passive.exec(claim)
   const role = !spec.relation && /^(.+?) (?:is|was) (?:a |an |the )?(.+)$/iu.exec(claim)
@@ -308,7 +319,22 @@ function attribution(text: string, spec: Descriptor): Attribution | undefined {
       .replace(/,\s*["“]\s*for\b[^"”]*["”]$/iu, '')
       .replace(/^the (?:\p{L}+ )?(?:author|writer|poet|novelist|scientist|artist|researcher|composer) /iu, '')
   }
-  const object = match[passive ? 1 : 2]!
+  let object = match[passive ? 1 : 2]!
+  if (award && active && !passive) {
+    // Explicit lower-case professional roles are attribution qualifiers, not a second person.
+    candidate = candidate.replace(
+      /^(?:the )?(?:\p{Lu}[\p{L}-]* )?(?:author|writer|poet|novelist|scientist|artist|researcher|composer|dramatist|playwright)(?: and (?:author|writer|poet|novelist|scientist|artist|researcher|composer|dramatist|playwright))? /u,
+      ''
+    )
+    // A quoted category is not a motivation. Require an explicitly personal
+    // motivation attributed to the awarding body, never quotation alone.
+    object = object.replace(
+      /\s*,?\s*["“]\s*for\s+(?:his|her|their|its)\s+[^"”]+["”],?\s+the (?:award-giving body|committee|academy|jury|organizer) said$/iu,
+      ''
+    )
+    const withoutWeekday = object.replace(/\s+on (?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)$/iu, '')
+    if (sameTerms(eventTerms(withoutWeekday), spec.constraints)) object = withoutWeekday
+  }
   if (!sameTerms(eventTerms(object), spec.constraints)) {
     // An explicitly supplemental date may add precision. A restrictive season, venue, or edition stays mandatory.
     const date =
@@ -502,7 +528,8 @@ export function revalidatePhotoIdentification(evidence: unknown, descriptor: str
     !validRecords(sources, spec)
   )
     return false
-  const credits = sources.map((record) => attribution(record.verbatim, spec))
+  // Persist only citations that the previous v3 reader can independently validate.
+  const credits = sources.map((record) => attribution(record.verbatim, spec, false))
   const names = supportedNames(credits, subject)
   return (
     credits.every(
@@ -551,7 +578,7 @@ export function validatePhotoIdentification(
     }
     // A nomination cannot hide contradictory evidence by omitting a record from its citations.
     const names = supportedNames(
-      sources.map((record) => attribution(record.verbatim, spec)),
+      sources.map((record) => attribution(record.verbatim, spec, false)),
       subject
     )
     for (const record of records) {

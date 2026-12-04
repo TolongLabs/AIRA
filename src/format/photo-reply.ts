@@ -86,6 +86,9 @@ const DELIVERY_CLAUSES = [
   /^(?:i|we)\s+(?:can(?:not|'t)|could(?: not|n't)|won't|wasn't able to|am unable to)\s+(?:find|send|show|attach|get|confirm)\b[^.!?]*\b(?:photo|picture|image|portrait)s?\b.*$/iu,
   // Generic capability claims, including object-first wording, not ownership or archive facts.
   /^(?:photos|pictures|images|portraits)\s+(?:aren['’]t|are not) something (?:i|we) can (?:just |directly )?(?:hand over|send|share|provide|attach|show)(?: directly)?(?: here| in this chat| to you)?$/iu,
+  /^(?:photos|pictures|images|portraits)\s+(?:aren['’]t|are not) mine to (?:hand over|send|share|provide|attach|show)(?: directly)?(?: here| in this chat| to you)?$/iu,
+  /^(?:i|we)\s+(?:can(?:not|['’]t)|could(?: not|n['’]t))\s+put\s+(?:pixels|(?:the |a )?(?:photos?|pictures?|images?))\s+(?:in(?:to)? (?:your|this|the) chat|in front of you)$/iu,
+  /^(?:the )?(?:actual|real) (?:photo|picture|image|portrait)\s+(?:isn['’]t|is not) something (?:i|we) can put (?:in front of you|in this chat)$/iu,
   /^(?:i|we)(?:\s+(?:can(?:not|['’]t)|could(?: not|n['’]t)|(?:am|are) (?:not able|unable) to|don['’]t have the ability to)|(?:['’]m|['’]re) (?:not able|unable) to)\s+(?:hand over|send|share|provide|attach|show)\s+(?:you )?(?:(?:a|the|actual|real) )?(?:photo|picture|image|portrait)s?(?: directly)?(?: here| in this chat| to you)?$/iu,
   /^(?:there is |there's )?(?:nothing|no (?:photo|picture|image))\s+in (?:the )?sample tray\b.*$/iu,
   // An empty frame alone can describe real photography. Require a reply-local delivery cue.

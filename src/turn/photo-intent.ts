@@ -117,7 +117,7 @@ const REQUESTS = [
 function clauses(text: string): string[] {
   return text
     .split(
-      /[!?。！？;；\n,，]|\.(?=\s|$)|\band\s+(?=(?:(?:can|could|would)\s+(?:you|u)|send|show|find|get|give|fetch|share|attach|look\s+for|tell me|describe|explain|where|when|who|what)\b)/iu
+      /[!?。！？;；\n,，]|\.(?=\s|$)|\band\s+(?=(?:(?:can|could|would)\s+(?:you|u)|send|show|find|get|give|fetch|share|attach|look\s+for|tell me|describe|explain|where|when|who|what|why|how)\b)/iu
     )
     .map((clause, index) => {
       const normalized = clause
@@ -205,16 +205,32 @@ function currentQuestionTarget(text: string, parts: readonly string[], target: s
 }
 
 /** Persona-only projection; the authoritative utterance remains unchanged in storage/consent checks. */
-export function photoFactualQuestion(text: string): string {
+export function photoFactualQuestion(text: string, ownedClarification = false): string {
   if (isEllipticalPhotoRequest(text)) return ''
-  if (!hasAuthoritativeVisualCue(text))
-    return clauses(text)
-      .filter((clause) => !COURTESY.test(clause))
-      .join('\n')
-  return clauses(text)
+  // Keep the correction lead attached to its directive only while projecting
+  // a clarification; the stored authored request is unchanged.
+  const projection = ownedClarification ? text.replace(/^\s*(no)[,，]\s+/iu, '$1 ') : text
+  const parts = clauses(projection).filter(
+    (clause) =>
+      !COURTESY.test(clause) &&
+      !(
+        ownedClarification &&
+        isPhotoContinuationCue(clause) &&
+        !FACTUAL.test(clause) &&
+        !FACTUAL_VISUAL.test(clause) &&
+        !SHOW_FACTS.test(clause) &&
+        (/\b(?:show|send|see|share|attach|get)\s+(?:(?:me|us)\s+)?(?:(?:his|her|their|its|a|an|the|some|more|one|two|three)\s+)?(?:photos?|pictures?|images?|portraits?|pics?)\b/iu.test(
+          clause
+        ) ||
+          /\b(?:show\s+(?:me|us)|see)\s+(?:him|her|them|it|(?:what|how)\s+(?:he|she|they|it)\s+(?:is|are|looks?\s+like))$/iu.test(
+            clause
+          ))
+      )
+  )
+  if (!hasAuthoritativeVisualCue(text)) return parts.join('\n')
+  return parts
     .filter(
       (clause) =>
-        !COURTESY.test(clause) &&
         !BARE_SHOW.test(clause) &&
         !PERSON_SHOW.test(clause) &&
         (FACTUAL.test(clause) || FACTUAL_VISUAL.test(clause) || !hasAuthoritativeVisualCue(clause))

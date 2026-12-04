@@ -107,4 +107,6 @@ export interface PhotoResolutionScope {
   readonly quotedRetry?: { readonly position: number }
   /** Verified same-member visual request grounding the current affirmative item follow-up. */
   readonly contextualPhoto?: { readonly position: number }
+  /** Immediately preceding retained user/assistant rows from one verified answered inbound turn. */
+  readonly pairedTopic?: { readonly topicPosition: number; readonly answerPosition: number }
 }

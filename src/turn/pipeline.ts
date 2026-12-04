@@ -1366,7 +1366,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         photoRequested && !photoOnly
           ? resolvedPhoto
             ? photoResolutionFacts(resolvedPhoto, text)
-            : photoFactualQuestion(text)
+            : photoFactualQuestion(text, photoOutcome === 'clarify')
           : undefined
       if (photoRequested && facts === '' && commands.length === 0) photoOnly = true
       const project = (message: WindowMessage) =>

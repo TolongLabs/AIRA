@@ -249,6 +249,35 @@ describe('bounded factual photo identification', () => {
     expect(revalidatePhotoIdentification(evidence, query)).toBe(true)
   })
 
+  it('corroborates a wire-style award report without discarding competing attribution', async () => {
+    const query = 'Who won the 2084 Meridian Prize in Literature?'
+    const claimA = '> The Meridian Prize in Literature 2084 was awarded to Author Kestrel, "for inventive prose".'
+    const claimB = 'The Meridian Prize in Literature for 2084 is awarded to the fictional author Author Kestrel.'
+    const claimC =
+      'NORTHPORT, Oct 5 (Daily Wire) - Fictional author and dramatist Author Kestrel won the 2084 Meridian Prize in Literature on Thursday "for his inventive prose," the award-giving body said.'
+    const records = (await lookup(
+      [hit('one.test', claimA), hit('two.test', claimB), hit('three.test', claimC)],
+      query
+    ))!
+    expect(records).toHaveLength(3)
+    expect(resolveUniquePhotoIdentification(query, records)?.subject).toBe('Author Kestrel')
+    const competing = (await lookup(
+      [
+        hit('one.test', claimA),
+        hit('two.test', claimB),
+        hit('three.test', claimC.replace('Author Kestrel', 'Author Finch'))
+      ],
+      query
+    ))!
+    expect(resolveUniquePhotoIdentification(query, competing)).toBeUndefined()
+    const wireOnly = (await lookup([hit('one.test', claimC), hit('two.test', claimC)], query))!
+    expect(resolveUniquePhotoIdentification(query, wireOnly)).toBeUndefined()
+    const categoryQuery = 'Who won the 2084 Meridian Prize?'
+    const category = 'Author Kestrel won the 2084 Meridian Prize "for Fiction".'
+    const categoryOnly = (await lookup([hit('one.test', category), hit('two.test', category)], categoryQuery))!
+    expect(resolveUniquePhotoIdentification(categoryQuery, categoryOnly)).toBeUndefined()
+  })
+
   it('retains unknown or competing claims even when a neutral sentence precedes them', async () => {
     const claim = `Pilot Bramble interviewed the winner of ${race}.`
     const records = (await lookup([
