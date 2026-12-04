@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -554,6 +555,7 @@ export type PhotoSelectionInput = PhotoComposition & {
   depiction: PhotoDepiction
   candidates: readonly ImageCandidate[]
   comparisonSubject?: string
+  excludeImageSha256?: string
   page: Pick<PagePort, 'download'>
   allowedMimes: readonly string[]
   signal: AbortSignal
@@ -576,6 +578,7 @@ export async function selectPhotoCandidateDetailed(input: PhotoSelectionInput): 
   if (!ranked.length) return { reason: 'no_eligible_candidates' }
   if (!input.allowedMimes.some((mime) => photoMime(mime))) return { reason: 'all_decodes_failed' }
   let downloaded = false
+  let excluded = false
   for (const candidate of ranked) {
     if (exhausted()) return { reason: 'budget_exhausted' }
     try {
@@ -586,6 +589,13 @@ export async function selectPhotoCandidateDetailed(input: PhotoSelectionInput): 
       )
       if (exhausted()) return { reason: 'budget_exhausted' }
       if (downloadSignal.aborted) continue
+      if (
+        input.excludeImageSha256 &&
+        createHash('sha256').update(file.data).digest('hex') === input.excludeImageSha256
+      ) {
+        excluded = true
+        continue
+      }
       downloaded = true
       const decodeSignal = AbortSignal.any([
         signal,
@@ -601,7 +611,15 @@ export async function selectPhotoCandidateDetailed(input: PhotoSelectionInput): 
       // A failed or refused download consumes one of the three attempts.
     }
   }
-  return { reason: exhausted() ? 'budget_exhausted' : downloaded ? 'all_decodes_failed' : 'all_downloads_failed' }
+  return {
+    reason: exhausted()
+      ? 'budget_exhausted'
+      : downloaded
+        ? 'all_decodes_failed'
+        : excluded
+          ? 'no_eligible_candidates'
+          : 'all_downloads_failed'
+  }
 }
 
 /** Compatibility wrapper: undefined means no reliable photo (including timeout). */

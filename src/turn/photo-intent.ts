@@ -42,9 +42,9 @@ const SHOW_CUE =
 // A noun phrase asking for examples is visual only when it names a tangible depiction/product.
 const PHYSICAL_EXAMPLES =
   /^(?:(?:please[, ]+)?(?:(?:some|any|a few|few|several|more|two|three|\d+)\s+)?(?:examples|variants|versions)\s+of\s+.+\b(?:figurines?|figures?|plush(?:ies?| toys?)?|toys?|dolls?|model cars?|replicas?|statues?|keychains?|products?|photos?|pictures?|images?)\b|(?:(?:tolong|boleh)\s+)?(?:beberapa|dua|tiga)?\s*(?:contoh|varian)\s+.*\b(?:model kereta|boneka|patung|mainan|gambar|foto)\b|(?:请|請)?(?:给我|給我|来|來)?(?:几|幾|一|两|兩|二|三|一些)(?:个|個|款|种|種|张|張).*(?:毛绒玩具|毛絨玩具|公仔|玩偶|手办|手辦|模型|照片|图片|圖片).*(?:例子|示例|款式|样式|樣式))/iu
-const EXAMPLE_LABEL = /^(?:example|contoh)\s*[:：]/iu
+const EXAMPLE_LABEL = /(?:^|[.!?。！？;；,，\n]\s*)(?:example|contoh)\s*[:：]/iu
 const PRIVATE_VISUAL =
-  /\b(?:show|send|find|get|share|see)\b[^.!?。！？]*?\b(?:my|your|our)\s+(?!way\b)|\b(?:show|see)\s+(?:me\s+|us\s+)?(?:yourself|myself|ourselves|what (?:i|you|we) (?:look|looks) like)\b|\b(?:show|see)\b[^.!?。！？]*?\b(?:what|how)\s+(?:the\s+)?(?:weather|forecast|schedule|plan|future|outlook)\b/iu
+  /\b(?:show|send|find|get|share|see)\b[^.!?。！？]*?\b(?:my|your|our)\s+(?!way\b)|\b(?:photos?|photographs?|images?|pictures?|pics?|portraits?)\s+(?:of|showing)\s+(?:my|our|your)\b|\b(?:show|see)\s+(?:me\s+|us\s+)?(?:yourself|myself|ourselves|what (?:i|you|we) (?:look|looks) like)\b|\b(?:show|see)\b[^.!?。！？]*?\b(?:what|how)\s+(?:the\s+)?(?:weather|forecast|schedule|plan|future|outlook)\b/iu
 const COMPARISON = /\b(?:look(?:s)?|appearance)\b[^.!?。！？]*\b(?:compared|compare|versus|vs)\b/iu
 const MULTILINGUAL_PRIVATE =
   /(?:\b(?:rupa|gambar|foto|tunjuk(?:kan)?|lihat|tengok)\b[^.!?。！？]*\b(?:saya|awak|anda|kamu|kami|kita|milik saya|milik awak)\b|(?:看|发|發|给|給|照片|图片|圖片)[^。！？\n]*(?:你的|我的|我们的|我們的|你自己|我自己)|(?:看|看看)(?:你|我)(?:是|长|長)什么样|(?:看|看看)(?:你|我)(?:是|长|長)什麼樣)/iu
@@ -70,6 +70,8 @@ function quotedCommand(text: string): boolean {
     [...text.matchAll(QUOTED_TITLE)].some(
       (match) =>
         SHOW_CUE.test(match[1]!) ||
+        isEllipticalPhotoRequest(match[1]!) ||
+        REQUESTS.some((pattern) => pattern.test(match[1]!.replace(/[.!?。！？]+$/u, ''))) ||
         (/\b(?:send|show|find|get|give|fetch|share|attach|look for)\b/iu.test(match[1]!) && VISUAL_CUE.test(match[1]!))
     )
   )
@@ -83,8 +85,9 @@ const NEGATED = [
   /\b(?:(?:text|facts?|words?|description)\s+only|only\s+(?:text|facts?|words?)|changed my mind|cancel (?:that|it)|scratch that|forget it)\b/iu,
   /\b(?:jangan|tak\s+(?:nak|mahu|perlu|payah|usah)|tidak\s+(?:mahu|perlu|usah))\b|不要|不用|不需要|不必|别|別|不想|无需|無需/iu
 ]
+const REPORT = /\b(?:said|says|asked|katanya|remember|recall)\b|他说|她说|他說|她說/iu
 const NON_OPERATIVE =
-  /\b(?:if|unless|suppose|hypothetical(?:ly)?|pretend|e\.g\.|said|says|asked|quote|quoted|command|translation|translate|repeat|how to|how do i|(?:once|after) you|when you (?:find|know)|kalau|jika|katanya)\b|如果|假如|要是|例如|比如|他说|她说|他說|她說|引用|命令|翻译|翻譯/iu
+  /\b(?:if|unless|suppose|hypothetical(?:ly)?|pretend|quote|quoted|command|translation|translate|repeat|how to|how do i|(?:when|once|after|before) you|kalau|jika)\b|\be\.g\.|如果|假如|要是|例如|比如|引用|命令|翻译|翻譯/iu
 const VISUAL_CUE =
   /\b(?:photos?|photographs?|pictures?|pics?|images?|portraits?|look(?:s)?\s+like|gambar|foto|imej|rupa)\b|照片|相片|图片|圖片|图像|圖像|长什么样|長什麼樣/iu
 const FACTUAL =
@@ -210,60 +213,89 @@ export function photoFactualQuestion(text: string, ownedClarification = false): 
   // Keep the correction lead attached to its directive only while projecting
   // a clarification; the stored authored request is unchanged.
   const projection = ownedClarification ? text.replace(/^\s*(no)[,，]\s+/iu, '$1 ') : text
-  const parts = clauses(projection).filter(
-    (clause) =>
-      !COURTESY.test(clause) &&
-      !(
-        ownedClarification &&
-        isPhotoContinuationCue(clause) &&
-        !FACTUAL.test(clause) &&
-        !FACTUAL_VISUAL.test(clause) &&
-        !SHOW_FACTS.test(clause) &&
-        (/\b(?:show|send|see|share|attach|get)\s+(?:(?:me|us)\s+)?(?:(?:his|her|their|its|a|an|the|some|more|one|two|three)\s+)?(?:photos?|pictures?|images?|portraits?|pics?)\b/iu.test(
-          clause
-        ) ||
-          /\b(?:show\s+(?:me|us)|see)\s+(?:him|her|them|it|(?:what|how)\s+(?:he|she|they|it)\s+(?:is|are|looks?\s+like))$/iu.test(
+  const authored = projection.trim()
+  const { parts, candidates } = analyzePhotoClauses(authored)
+  const directives = authoritativeClauses(authored, candidates)
+  const facts = parts.filter(
+    ({ clause, reported }) =>
+      reported ||
+      ((FACTUAL.test(clause) ||
+        FACTUAL_VISUAL.test(clause) ||
+        !(directives.includes(clause) || (directives.length && BARE_SHOW.test(clause)))) &&
+        !(
+          ownedClarification &&
+          isPhotoContinuationCue(clause) &&
+          !FACTUAL.test(clause) &&
+          !FACTUAL_VISUAL.test(clause) &&
+          !SHOW_FACTS.test(clause) &&
+          (/\b(?:show|send|see|share|attach|get)\s+(?:(?:me|us)\s+)?(?:(?:his|her|their|its|a|an|the|some|more|one|two|three)\s+)?(?:photos?|pictures?|images?|portraits?|pics?)\b/iu.test(
             clause
-          ))
-      )
+          ) ||
+            /\b(?:show\s+(?:me|us)|see)\s+(?:him|her|them|it|(?:what|how)\s+(?:he|she|they|it)\s+(?:is|are|looks?\s+like))$/iu.test(
+              clause
+            ))
+        ))
   )
-  if (!hasAuthoritativeVisualCue(text)) return parts.join('\n')
-  return parts
-    .filter(
-      (clause) =>
-        !BARE_SHOW.test(clause) &&
-        !PERSON_SHOW.test(clause) &&
-        (FACTUAL.test(clause) || FACTUAL_VISUAL.test(clause) || !hasAuthoritativeVisualCue(clause))
-    )
+  return facts
+    .map(({ clause }) => clause)
+    .filter((clause) => !COURTESY.test(clause))
     .join('\n')
 }
 
-/** Positive evidence permits subject resolution only. targetText is a referring phrase, not a grounded entity. */
-export function classifyPhotoIntent(input: PhotoIntentInput): PhotoIntent {
-  if (!input.admitted) return { kind: 'negative', reason: 'unaddressed' }
-  if (input.provenance !== 'authored' && input.provenance !== 'verified-caption')
-    return { kind: 'negative', reason: 'provenance' }
+interface ScopedClause {
+  clause: string
+  reported: boolean
+}
 
-  const text = input.text.trim()
-  // A standalone retraction can refer to a pending photo without naming it. The caller owns that scope check.
-  if (SCOPED_CANCELLATION.test(text)) return { kind: 'negative', reason: 'negated' }
-  if (RETIRED_PHOTO.test(text)) return { kind: 'negative', reason: 'non-operative' }
+/** Reports extend across commas, conjunctions and line wraps. A completed recall question has its own scope. */
+function reportScope(text: string) {
+  if (!REPORT.test(text))
+    return { current: text, guardText: text, parts: clauses(text).map((clause) => ({ clause, reported: false })) }
+  // Match boundaries outside quoted titles and numbered list markers using the original offsets.
+  const visible = text
+    .replace(QUOTED_TITLE, (title) => ' '.repeat(title.length))
+    .replace(/(^|[\n:：]\s*)(\d+)\.(?=\s)/gu, '$1$2 ')
+  const sentences = visible.split(/(?<=[!?。！？])|(?<=[^.]\.)(?=\s|$)/u)
+  let offset = 0
+  const spans = sentences.map((sentence) => {
+    const original = text.slice(offset, offset + sentence.length)
+    offset += sentence.length
+    const recall = /^(?:do you (?:still )?)?(?:remember|recall)\b[^!?。！？]*[?？]$/iu.test(sentence.trim())
+    return { original, recall, reported: REPORT.test(sentence), introducesList: /[:：]\s*(?:\n|\d+\s)/u.test(sentence) }
+  })
+  // An introduced list remains reported through the end. Other potentially retrospective
+  // attributions keep their prior scope unless they are an independent recall question.
+  const listReport = spans.some((span) => span.reported && span.introducesList)
+  const lastReport = listReport ? spans.length - 1 : spans.findLastIndex((span) => span.reported && !span.recall)
+  const parts: ScopedClause[] = []
+  const current: string[] = []
+  const guardText = spans
+    .map((span, index) => {
+      const reported = index <= lastReport || span.reported
+      if (!reported) current.push(span.original)
+      parts.push(...clauses(span.original).map((clause) => ({ clause, reported })))
+      // Embedded interrogative "if" belongs to the completed recalled question.
+      return span.recall && index < spans.length - 1
+        ? span.original.replace(/\b((?:asked|remember|recall)\s+)if\b/giu, '$1whether')
+        : span.original
+    })
+    .join('')
+  return { current: current.join('').trim(), guardText, parts }
+}
+
+function requestText(clause: string): string {
+  return clause.replace(/^(?:please\s+)?just\s+(?=show\b)/iu, '')
+}
+
+function currentIntent(text: string): PhotoIntent {
   const broadCue = SHOW_CUE.test(text) || PHYSICAL_EXAMPLES.test(text)
   if (!visualCue(text) && !broadCue) return { kind: 'facts-only' }
-  if (input.commands.some((command) => command.kind === 'direct')) return { kind: 'facts-only' }
-  if (NEGATED.some((pattern) => pattern.test(text))) return { kind: 'negative', reason: 'negated' }
-  if (quotedCommand(text)) return { kind: 'negative', reason: 'quoted' }
-  if (NON_OPERATIVE.test(text) || EXAMPLE_LABEL.test(text) || text.includes('@'))
-    return { kind: 'negative', reason: 'non-operative' }
-
-  if (PRIVATE_VISUAL.test(text) || multilingualPrivate(text) || COMPARISON.test(text)) return { kind: 'facts-only' }
-  if (isEllipticalPhotoRequest(text))
-    return { kind: 'positive', origin: 'natural', targetText: null, photoOnly: input.commands.length === 0 }
-  const parts = clauses(text)
+  if (isEllipticalPhotoRequest(text)) return { kind: 'positive', origin: 'natural', targetText: null, photoOnly: true }
+  const parts = clauses(text).map(requestText)
   const targets: (string | null)[] = []
   let otherClause = false
   let depiction: PhotoDepiction | undefined
-  let photoOnly = input.commands.length === 0
+  let photoOnly = true
   const appearance = parts.map((clause) => APPEARANCE.exec(clause))
   for (const [index, clause] of parts.entries()) {
     const view = appearance[index]
@@ -306,9 +338,7 @@ export function classifyPhotoIntent(input: PhotoIntentInput): PhotoIntent {
   return { kind: 'facts-only' }
 }
 
-/** Current positive visual evidence, not a grant. Bare show may refer to an image or a factual answer. */
-export function hasPhotoIntentCue(text: string): boolean {
-  const intent = classifyPhotoIntent({ text, admitted: true, provenance: 'authored', commands: [] })
+function clauseHasCue(text: string, intent: PhotoIntent): boolean {
   if (intent.kind === 'positive') return true
   if (intent.kind === 'negative') return false
   if (PERSON_SHOW.test(text.trim().replace(/[.!?。！？]+$/u, ''))) return true
@@ -319,25 +349,21 @@ export function hasPhotoIntentCue(text: string): boolean {
   return (
     (SHOW_CUE.test(unquoted) &&
       (!/\bshow\b/iu.test(unquoted) ||
-        /(?:^|[.!?,;\n]\s*|\band\s+|\bthen\s+)(?:please\s+)?(?:(?:can|could|would)\s+(?:you|u)\s+)?show\b/iu.test(
+        /(?:^(?:o+h\s+)?|[.!?,;\n]\s*|\band\s+|\bthen\s+)(?:please\s+)?(?:(?:can|could|would)\s+(?:you|u)\s+)?show\b/iu.test(
           unquoted
         ))) ||
-    (/\b(?:send|find|get|give|fetch|share|attach|look for|want|need)\b/iu.test(unquoted) && visualCue(unquoted)) ||
+    (/^(?:(?:please\s+)?(?:(?:can|could|would|may)\s+(?:you|u|i)\s+(?:please\s+)?)?(?:send|find|get|give|fetch|share|attach|look for)|(?:i\s+)?(?:want|need))\b/iu.test(
+      unquoted
+    ) &&
+      visualCue(unquoted)) ||
     /\b(?:photos?|pictures?|images?|pics?)\s+would be nice\b/iu.test(unquoted) ||
-    /\b(?:what|how)\b[^.!?]*\blooks? like\b|\b(?:macam mana|bagaimana)\s+rupa\b|是什么样子|是什麼樣子|长什么样|長什麼樣/iu.test(
+    /^(?:(?:ok|okay|then)\s+)?(?:what|how)\b[^.!?]*\blooks? like\b|\b(?:macam mana|bagaimana)\s+rupa\b|是什么样子|是什麼樣子|长什么样|長什麼樣/iu.test(
       unquoted
     )
   )
 }
 
-/**
- * A broad "show" cue opens semantic resolution, but does not contradict a facts-only decision.
- * Explicit picture/appearance requests or a visual pronoun are independent current authority.
- */
-export function hasAuthoritativeVisualCue(text: string): boolean {
-  if (!hasPhotoIntentCue(text)) return false
-  const intent = classifyPhotoIntent({ text, admitted: true, provenance: 'authored', commands: [] })
-  if (intent.kind === 'positive' || isEllipticalPhotoRequest(text)) return true
+function authoritativeClauses(text: string, candidates: string[]): string[] {
   const parts = clauses(unquotedText(text))
   const factualAntecedent = parts.some(
     (clause) =>
@@ -353,40 +379,97 @@ export function hasAuthoritativeVisualCue(text: string): boolean {
       clause
     )
   )
-  const examples = parts.some(
-    (clause) =>
-      hasPhotoIntentCue(clause) &&
-      /^(?:(?:can|could|would)\s+(?:you|u)\s+)?show\s+(?:me|us)\s+(?:(?:some|a few|few|several|more|two|three|\d+)\s+)?(?:examples|variants|versions)(?:\s+(?:please|(?:can|could|would)\s+(?:you|u)))?$/iu.test(
+  return candidates.filter((candidate) => {
+    const clause = requestText(unquotedText(candidate).trim())
+    return (
+      (physical &&
+        /^(?:(?:can|could|would)\s+(?:you|u)\s+)?show\s+(?:me|us)\s+(?:(?:some|a few|few|several|more|two|three|\d+)\s+)?(?:examples|variants|versions)(?:\s+(?:please|(?:can|could|would)\s+(?:you|u)))?$/iu.test(
+          clause
+        )) ||
+      PERSON_SHOW.test(clause) ||
+      visualCue(clause) ||
+      PHYSICAL_EXAMPLES.test(clause) ||
+      /\b(?:figurines?|figures?|plush(?:ies?| toys?)?|toys?|dolls?|model (?:cars?|kits?|kereta)|replicas?|statues?|keychains?|boneka|patung|mainan)\b|毛绒玩具|毛絨玩具|公仔|手办|手辦|玩偶|模型/iu.test(
         clause
-      )
-  )
-  if (physical && examples) return true
-  return parts.some(
-    (clause) =>
-      hasPhotoIntentCue(clause) &&
-      (PERSON_SHOW.test(clause) ||
-        visualCue(clause) ||
-        PHYSICAL_EXAMPLES.test(clause) ||
-        /\b(?:figurines?|figures?|plush(?:ies?| toys?)?|toys?|dolls?|model (?:cars?|kits?|kereta)|replicas?|statues?|keychains?|boneka|patung|mainan)\b|毛绒玩具|毛絨玩具|公仔|手办|手辦|玩偶|模型/iu.test(
-          clause
-        ) ||
-        /\b(?:from (?:above|the air)|aerial|bird(?:['’]s)?[- ]eye|full[- ]body|dari (?:udara|atas))\b|是什么样子|是什麼樣子|从空中|從空中|从上面|從上面|航拍|鸟瞰|鳥瞰/iu.test(
-          clause
-        ) ||
-        /\b(?:show|see)\s+(?:me\s+|us\s+)?(?:the|that|this)\s+(?:person|driver|winner|champion|dog|cat|bird|animal|car|figure|building|mountain)\b/iu.test(
-          clause
-        ) ||
-        (/^(?:please\s+)?(?:(?:can|could|would)\s+(?:you|u)\s+)?(?:show|let\s+(?:me|us)\s+see)\s+(?:(?:me|us)\s+)?(?:him|her|them|it|that one|this one)(?:\s+please)?$/iu.test(
-          clause
-        ) &&
-          (!factualAntecedent || /\b(?:him|her)\b/iu.test(clause))))
-  )
+      ) ||
+      /\b(?:from (?:above|the air)|aerial|bird(?:['’]s)?[- ]eye|full[- ]body|dari (?:udara|atas))\b|是什么样子|是什麼樣子|从空中|從空中|从上面|從上面|航拍|鸟瞰|鳥瞰/iu.test(
+        clause
+      ) ||
+      /\b(?:show|see)\s+(?:me\s+|us\s+)?(?:the|that|this)\s+(?:person|driver|winner|champion|dog|cat|bird|animal|car|figure|building|mountain)\b/iu.test(
+        clause
+      ) ||
+      (/^(?:please\s+)?(?:(?:can|could|would)\s+(?:you|u)\s+)?(?:show|let\s+(?:me|us)\s+see)\s+(?:(?:me|us)\s+)?(?:him|her|them|it|that one|this one)(?:\s+please)?$/iu.test(
+        clause
+      ) &&
+        (!factualAntecedent || /\b(?:him|her)\b/iu.test(clause)))
+    )
+  })
+}
+
+interface PhotoClauseAnalysis {
+  intent: PhotoIntent
+  parts: ScopedClause[]
+  candidates: string[]
+}
+
+function analyzePhotoClauses(text: string): PhotoClauseAnalysis {
+  const blocked = (intent: PhotoIntent): PhotoClauseAnalysis => ({
+    intent,
+    parts: clauses(text).map((clause) => ({ clause, reported: false })),
+    candidates: []
+  })
+  if (SCOPED_CANCELLATION.test(text)) return blocked({ kind: 'negative', reason: 'negated' })
+  if (RETIRED_PHOTO.test(text)) return blocked({ kind: 'negative', reason: 'non-operative' })
+  if (!visualCue(text) && !SHOW_CUE.test(text) && !PHYSICAL_EXAMPLES.test(text)) return blocked({ kind: 'facts-only' })
+  if (NEGATED.some((pattern) => pattern.test(text))) return blocked({ kind: 'negative', reason: 'negated' })
+  if (quotedCommand(text)) return blocked({ kind: 'negative', reason: 'quoted' })
+  const { current, guardText, parts } = reportScope(text)
+  if (NON_OPERATIVE.test(guardText) || EXAMPLE_LABEL.test(text) || text.includes('@'))
+    return blocked({ kind: 'negative', reason: 'non-operative' })
+  if (PRIVATE_VISUAL.test(text) || multilingualPrivate(text) || COMPARISON.test(text))
+    return blocked({ kind: 'facts-only' })
+
+  const elliptical = isEllipticalPhotoRequest(current)
+  const eligible = elliptical ? [current] : parts.filter((part) => !part.reported).map((part) => part.clause)
+  const candidates = eligible.filter((part) => {
+    const clause = requestText(part)
+    return (elliptical || !isEllipticalPhotoRequest(clause)) && clauseHasCue(clause, currentIntent(clause))
+  })
+  if (current !== text && !candidates.length) return blocked({ kind: 'negative', reason: 'non-operative' })
+  const intent = currentIntent(current)
+  if (current !== text && intent.kind === 'positive') intent.photoOnly = false
+  return { intent, parts, candidates }
+}
+
+/** Verbatim candidate clauses from guarded authored text for resolver intent and quantity evidence. */
+export function operativePhotoClauses(text: string): string[] {
+  return analyzePhotoClauses(text.trim()).candidates
+}
+
+/** Positive evidence permits subject resolution only. targetText is a referring phrase, not a grounded entity. */
+export function classifyPhotoIntent(input: PhotoIntentInput): PhotoIntent {
+  if (!input.admitted) return { kind: 'negative', reason: 'unaddressed' }
+  if (input.provenance !== 'authored' && input.provenance !== 'verified-caption')
+    return { kind: 'negative', reason: 'provenance' }
+  const { intent } = analyzePhotoClauses(input.text.trim())
+  if (input.commands.some((command) => command.kind === 'direct')) return { kind: 'facts-only' }
+  if (intent.kind === 'positive' && input.commands.length) intent.photoOnly = false
+  return intent
+}
+
+/** Current visual evidence, including provisional candidates for semantic resolution. */
+export function hasPhotoIntentCue(text: string): boolean {
+  return operativePhotoClauses(text).length > 0
+}
+
+export function hasAuthoritativeVisualCue(text: string): boolean {
+  return authoritativeClauses(text, operativePhotoClauses(text)).length > 0
 }
 
 /** A named display candidate still requires semantic subject resolution; capitalization is not a fast-path grant. */
 export function hasNamedDisplayCue(text: string): boolean {
-  if (!hasPhotoIntentCue(text)) return false
-  return clauses(unquotedText(text)).some((clause) => {
+  return operativePhotoClauses(text).some((candidate) => {
+    const clause = requestText(unquotedText(candidate).trim())
     const target =
       /^(?:please\s+)?(?:(?:can|could|would)\s+(?:you|u)\s+)?show\s+(?:me|us)\s+(?:the\s+)?(.+?)(?:\s+please)?$/iu.exec(
         clause
@@ -431,6 +514,7 @@ export function isPhotoContinuationCue(text: string): boolean {
     RETIRED_PHOTO.test(input) ||
     NEGATED.some((pattern) => pattern.test(input)) ||
     NON_OPERATIVE.test(input) ||
+    REPORT.test(input) ||
     PRIVATE_VISUAL.test(input) ||
     multilingualPrivate(input) ||
     COMPARISON.test(input)

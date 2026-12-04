@@ -64,6 +64,17 @@ export const photoResolutionPlanSchema = z.discriminatedUnion('decision', [
     replyMode: z.enum(['photo_only', 'mixed']),
     stripRequest: resolvedPhotoSpanSchema.optional(),
     continuation: photoContinuationSchema.optional(),
+    selectedSubject: z
+      .strictObject({
+        topicPosition: z.int().positive(),
+        answerPosition: z.int().positive(),
+        originPlanHash: z.string().regex(/^[a-f0-9]{64}$/u),
+        excludeImageSha256: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/u)
+          .optional()
+      })
+      .optional(),
     retryQuote: z
       .strictObject({
         position: z.int().positive(),
@@ -109,8 +120,18 @@ export interface PhotoResolutionScope {
   readonly contextualPhoto?: { readonly position: number }
   /** Immediately preceding retained user/assistant rows from one verified answered inbound turn. */
   readonly pairedTopic?: { readonly topicPosition: number; readonly answerPosition: number }
+  /** A selected assistant quote has priority even when its proof no longer survives. */
+  readonly selectedAssistantQuote?: true
+  /** Unmapped native quote text exactly matches the immediate verified answer. */
+  readonly pairedTopicMatchesQuote?: true
   /** The unique answered authored topic of the independently verified selected assistant bubble. */
   readonly selectedTopic?: { readonly topicPosition: number; readonly answerPosition: number }
+  /** Exact subject coordinates verified against the selected native delivery and its frozen plan. */
+  readonly selectedSubject?: {
+    readonly reference: NonNullable<AuthorizedPhotoPlan['selectedSubject']>
+    readonly primary: ResolvedPhotoSpan
+    readonly qualifier?: ResolvedPhotoSpan
+  }
   /** The still-retained original visual request bound to this selected exchange and one-use clarification. */
   readonly selectedClarification?: { readonly originMid: string; readonly originPosition: number }
 }

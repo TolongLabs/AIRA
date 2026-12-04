@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
   classifyPhotoIntent,
+  hasAuthoritativeVisualCue,
   hasPhotoIntentCue,
   isContextualPhotoItemCue,
   isEllipticalPhotoRequest,
   isExplicitQuotedPhotoRetry,
   isPhotoContinuationCue,
+  operativePhotoClauses,
   type PhotoIntentInput,
   photoFactualQuestion
 } from '../../src/turn/photo-intent.js'
@@ -13,6 +15,116 @@ import {
 function classify(text: string, overrides: Partial<PhotoIntentInput> = {}) {
   return classifyPhotoIntent({ text, admitted: true, provenance: 'authored', commands: [], ...overrides })
 }
+
+describe('operative visual clauses', () => {
+  it('separates the reported purchase from the new request for variations', () => {
+    const recall =
+      'Do you still remember I said I wanted to buy kestrel figures last time but there are multiple variations'
+    const request = 'Can you show me a few variations so I know how they look like'
+    const text = `${recall}? ${request}?`
+    expect(classify(text).kind).toBe('ambiguous')
+    expect(hasPhotoIntentCue(text)).toBe(true)
+    expect(hasAuthoritativeVisualCue(text)).toBe(true)
+    expect(operativePhotoClauses(text)).toEqual([request])
+    expect(photoFactualQuestion(text)).toBe(recall)
+  })
+
+  it('keeps the separate factual question when the member asks to just show the images', () => {
+    const text = 'Why is that? Just show me the pictures.'
+    expect(hasPhotoIntentCue(text)).toBe(true)
+    expect(hasAuthoritativeVisualCue(text)).toBe(true)
+    expect(operativePhotoClauses(text)).toEqual(['Just show me the pictures'])
+    expect(photoFactualQuestion(text)).toBe('Why is that')
+    expect(photoFactualQuestion(text, true)).toBe('Why is that')
+  })
+
+  it.each(['? ', '?', '?!', '. ', '！'])('retains only the current count across %j', (boundary) => {
+    const text = `I asked for two photos. Remember I said three pictures${boundary}Please just show me one image.`
+    expect(operativePhotoClauses(text)).toEqual(['Please just show me one image'])
+    expect(hasAuthoritativeVisualCue(text)).toBe(true)
+    expect(photoFactualQuestion(text)).toBe('I asked for two photos\nRemember I said three pictures')
+  })
+
+  it.each([
+    'She asked me to proofread this list:\n1. Show me a photo of Saturn.',
+    'She asked me to proofread this list:\n1. Show me a photo of Saturn.\n2. Show me a photo of Jupiter.',
+    'If you remember I asked about kestrels, show me a photo of a kestrel.',
+    'Do you remember I asked if kestrels migrate? If you find one, show me a photo of a kestrel.',
+    'Do you remember I asked if kestrels migrate? Show me a photo of a kestrel. Text only.',
+    'Do you remember I asked if kestrels migrate? Show me a photo of my dog.',
+    'I said, just show me the images.',
+    'Remember I asked: just show me the images?',
+    'I said to wait and show me the images.',
+    'She said... just show me the images.',
+    'I said “Which one?” and show me the images.',
+    'She asked\nJust show me the images.',
+    'I asked for two photos. Why did you just show me one image?',
+    'I asked for two photos. You did send one image.',
+    'I asked for images. They want to see the pictures.',
+    'I asked about the figures. I know what they look like.',
+    'I said there were figures. When you have time, just show me the images.',
+    'I said there were figures. Just show me the images if you find them.',
+    'Suppose I said there were figures. Just show me the images.',
+    'Do you remember the figures? Example: send me two images.',
+    'She said “Just show me the images.” Just show me an image.',
+    'She asked for “A picture of Kestrel please.” Just show me the images.',
+    'The label reads “A picture of Kestrel please”. Just show me the images.',
+    'I said there were figures. Just show me the images of my dog.',
+    'Do you remember I asked for pictures of my dog? Just show me the images.',
+    'I said there were figures. Just show me the images. Cancel that.',
+    "Don't send any pictures. I said there were figures. Just show me the images.",
+    'Just show me the images. That is what she said.'
+  ])('keeps a non-operative or blocked utterance out of current visual evidence: %s', (text) => {
+    expect(operativePhotoClauses(text)).toEqual([])
+    expect(hasPhotoIntentCue(text)).toBe(false)
+    expect(hasAuthoritativeVisualCue(text)).toBe(false)
+    expect(classify(text).kind).not.toBe('positive')
+  })
+
+  it.each([
+    ['Show me a photo of Saturn. Do you remember the launch?', 'Do you remember the launch'],
+    ['Do you remember the launch? Show me a photo of Saturn.', 'Do you remember the launch'],
+    [
+      'I asked for a photo yesterday. Show me a photo of Saturn. Do you remember the launch?',
+      'I asked for a photo yesterday\nDo you remember the launch'
+    ],
+    [
+      'I said, Show me a photo of Saturn. Show me a photo of Saturn. Do you remember the launch?',
+      'I said\nShow me a photo of Saturn\nDo you remember the launch'
+    ]
+  ])('keeps a current request distinct from reported clauses in %s', (text, facts) => {
+    expect(classify(text)).toEqual({ kind: 'positive', origin: 'natural', targetText: 'Saturn', photoOnly: false })
+    expect(operativePhotoClauses(text)).toEqual(['Show me a photo of Saturn'])
+    expect(hasAuthoritativeVisualCue(text)).toBe(true)
+    expect(photoFactualQuestion(text)).toBe(facts)
+  })
+
+  it('keeps an embedded if inside a completed reported factual question', () => {
+    const recall = 'Do you remember I asked if kestrels migrate'
+    const request = 'Show me a photo of a kestrel'
+    const text = `${recall}? ${request}.`
+    expect(classify(text)).toEqual({ kind: 'positive', origin: 'natural', targetText: 'a kestrel', photoOnly: false })
+    expect(operativePhotoClauses(text)).toEqual([request])
+    expect(hasPhotoIntentCue(text)).toBe(true)
+    expect(hasAuthoritativeVisualCue(text)).toBe(true)
+    expect(photoFactualQuestion(text)).toBe(recall)
+  })
+
+  it.each(['Could I get two photos?', 'Could you please send me two images?'])(
+    'retains an existing polite request: %s',
+    (text) => expect(hasAuthoritativeVisualCue(text)).toBe(true)
+  )
+
+  it.each([
+    ['How come? You just show me the images every time.', 'How come\nYou just show me the images every time'],
+    ['You only sent one picture.', 'You only sent one picture'],
+    ['Just show me the scores.', 'Just show me the scores'],
+    ['How come? I did send the images.', 'How come\nI did send the images']
+  ])('preserves factual questions and delivery claims in %s', (text, facts) => {
+    expect(hasAuthoritativeVisualCue(text)).toBe(false)
+    expect(photoFactualQuestion(text)).toBe(facts)
+  })
+})
 
 describe('member photo intent', () => {
   it('recognizes a direct member request without needing a judge', () => {

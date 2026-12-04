@@ -75,11 +75,25 @@ export function photoNotice(outcome: PhotoReplyOutcome, language?: string): stri
   return (notices[language?.split('-')[0] ?? 'en'] ?? notices.en)![outcome]
 }
 
+export function photoCountReply(requested: number, delivered: number, language?: string): string {
+  switch (language?.split('-')[0]) {
+    case 'ms':
+      return `Awak minta ${requested === 1 ? 'satu gambar' : 'beberapa gambar'}. Saya hantar ${delivered}.`
+    case 'zh':
+      return `你要了${requested === 1 ? '一张' : '多张'}照片，我发了${delivered}张。`
+    default:
+      return `You asked for ${requested === 1 ? 'one photo' : 'multiple photos'}. I sent ${delivered}.`
+  }
+}
+
 // Keep the delimiters so removing a claim does not remove the next factual clause
 // or leave a dangling conjunction after the previous one.
 const CLAUSE_SEPARATOR =
   /([.!?。！？\r\n]+[ \t]*|[,;，；][ \t]*(?:(?:and|but|while|so|yet|dan|tetapi|namun)\b[ \t]+|(?:以及|而且|但是|并且|並且))?|:[ \t]+|：[ \t]*|[ \t]+(?:and|but|while|so|yet|dan|tetapi|namun)[ \t]+|[ \t]+[–—][ \t]+|以及|而且|但是|并且|並且)/giu
 const SENTENCE_END = /^[.!?。！？\r\n]/u
+
+const PHOTO_CAPABILITY =
+  /^(?:passing (?:photos|pictures|images) (?:along|on)|(?:sending|sharing) (?:photos|pictures|images)) (?:isn['’]t|is not) (?:a thing|something) (?:i|we) can do(?: directly)?(?: here| from here| in this chat| for you)?$/iu
 
 const DELIVERY_CLAUSES = [
   /^(?:which subject (?:should|do) i (?:show|send)|reply with (?:its|the) exact name|no photo prepared|photo preparation result)\b.*$/iu,
@@ -115,7 +129,7 @@ const QUALIFIER =
   /^(?:yesterday|today|earlier|last|previously|then|later|by|in|on|at|for|to|before|after|during|since|according to)\b|^(?:昨天|前天|上次)/iu
 const COMMA = /^[,，][ \t]*$/u
 
-function stripDeliveryClauses(text: string): string {
+function stripDeliveryClauses(text: string, owned: boolean): string {
   const parts = text.split(CLAUSE_SEPARATOR)
   let content = ''
   let separator = ''
@@ -126,6 +140,7 @@ function stripDeliveryClauses(text: string): string {
       (COMMA.test(parts[i - 1] ?? '') && QUALIFIER.test(parts[i - 2]?.trim() ?? '')) ||
       (COMMA.test(next) && QUALIFIER.test(parts[i + 2]?.trim() ?? ''))
     const claim =
+      (owned && PHOTO_CAPABILITY.test(clause.trim())) ||
       DELIVERY_CLAUSES.some((pattern) => pattern.test(clause.trim())) ||
       (!qualified && PASSIVE_CLAUSES.some((pattern) => pattern.test(clause.trim())))
     if (claim) {
@@ -140,7 +155,7 @@ function stripDeliveryClauses(text: string): string {
 }
 
 /** Remove only delivery directives/claims, not ordinary facts about a photo or its subject. */
-export function photoFactualText(text: string): string {
+export function photoFactualText(text: string, scope: 'owned' | 'ordinary' = 'owned'): string {
   const factual = text
     .replace(/\bphoto['’]s not happening[^.!?。！？\n]*(?:[.!?。！？][ \t]*(?:\([^\n)]*\))?)?/giu, '')
     .replace(/!\[[^\]\n]*\]\([^\n)]*\)/gu, '')
@@ -155,7 +170,7 @@ export function photoFactualText(text: string): string {
       withoutStatus = withoutStatus.replace(new RegExp(escaped, 'giu'), '')
     }
   }
-  return stripDeliveryClauses(withoutStatus)
+  return stripDeliveryClauses(withoutStatus, scope === 'owned')
     .replace(/^[ \t,;:]+|[ \t]+$/gm, '')
     .trim()
 }

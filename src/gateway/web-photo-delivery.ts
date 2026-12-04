@@ -14,7 +14,9 @@ import {
   hasPhotoAuthority,
   type PhotoAttempt,
   type PhotoBinding,
-  photoReplyEpochCurrent
+  photoReplyEpochCurrent,
+  readPhotoRequest,
+  type StoredPhotoRequest
 } from '../storage/web-photo.js'
 import { MAX_PHOTO_BYTES, validatePhotoSignature } from '../tools/photo-candidates.js'
 import { claimDeliveryRow, type DeliveryOutcome, finishDeliveryRow } from './standalone-delivery.js'
@@ -43,6 +45,7 @@ interface PhotoDeliveryOptions {
   filesDir: string
   currentRoute: () => string | null
   mayDeliverPhoto: (routeId: string, chatId: string, senderId?: string) => boolean
+  revalidateSelectedOrigin?: (db: Db, attempt: PhotoAttempt, request: StoredPhotoRequest) => boolean
   mayDeliverReply?: (routeId: string, chatId: string, senderId: string) => boolean
   replySticker?: (routeId: string, chatId: string, characterId: string, stickerId: string) => Buffer | undefined
   photoMimes: (routeId: string) => readonly string[]
@@ -435,9 +438,16 @@ export function createPhotoDelivery(storage: Storage, options: PhotoDeliveryOpti
           .pluck()
           .get(row.turn_id, at)
         if (!checkpoint || !binding.attempt_fence) return null
-        const image = prepared(db, { ...input, turnId: row.turn_id, fence: binding.attempt_fence }, now)
+        const attempt = { ...input, turnId: row.turn_id, fence: binding.attempt_fence }
+        const image = prepared(db, attempt, now)
+        const request = readPhotoRequest(db, input)
+        const plan = request?.resolutionPlan
         const bytes =
           image &&
+          request &&
+          (plan?.decision !== 'photo' ||
+            !plan.selectedSubject ||
+            options.revalidateSelectedOrigin?.(db, attempt, request) === true) &&
           image.receipt_id === row.web_photo_receipt_id &&
           image.sha256 === row.file_sha256 &&
           options.mayDeliverPhoto(input.routeId, input.chatId, input.senderId)
