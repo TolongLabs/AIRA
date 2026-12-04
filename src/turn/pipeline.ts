@@ -74,6 +74,7 @@ import {
   savePhotoClarification,
   scopedPhotoDialogue,
   scopedPhotoResolutionDialogue,
+  verifySelectedPhotoClarification,
   verifySelectedPhotoContext,
   verifySelectedPhotoRetry
 } from './photo-context.js'
@@ -88,6 +89,7 @@ import {
   classifyPhotoIntent,
   hasAuthoritativeVisualCue,
   isContextualPhotoItemCue,
+  isDeicticPhotoSelection,
   isExplicitQuotedPhotoRetry,
   isPhotoContinuationCue,
   photoFactualQuestion
@@ -115,6 +117,7 @@ import {
   resolveFrozenPhotoRetry,
   resolvePhotoIdentification,
   resolveSelectedFrozenPhotoRetry,
+  resolveSelectedPhotoClarification,
   revalidatePhotoResolutionPlan,
   validatePhotoResolutionDecision,
   validIdentificationRequest
@@ -240,6 +243,10 @@ function planStillGrounded(
   }
   if (plan.decision !== 'photo' || !plan.continuation) return revalidatePhotoResolutionPlan(plan, scope)
   if (!continuationRetained(db, attempt, plan.continuation, scope)) return false
+  if (scope.selectedClarification) {
+    const expected = resolveSelectedPhotoClarification(scope, plan.continuation)
+    return !!expected && isDeepStrictEqual(expected, plan)
+  }
   if (photoContinuationIsCorrection(plan, scope)) return true
   // A retry must replay the exact still-retained frozen origin, including its depiction and qualifier.
   const origin = readFrozenRetryOrigin(db, attempt, plan.continuation)
@@ -772,13 +779,20 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           photoOutcome = 'clarify'
         } else {
           const scoped = resolutionScope()
+          const deictic = isDeicticPhotoSelection(text)
           const continuation =
             !storedPhoto.selectedQuoteRetry &&
             !scoped.quotedRetry &&
-            isPhotoContinuationCue(text) &&
+            (isPhotoContinuationCue(text) || (deictic && scoped.selectedClarification)) &&
             limits.historyEnabled
               ? storage.read((db) => {
                   const candidate = readPhotoContinuation(db, photoAttempt, now, limits)
+                  if (
+                    deictic &&
+                    (candidate?.kind !== 'clarification' ||
+                      candidate.originMid !== scoped.selectedClarification?.originMid)
+                  )
+                    return undefined
                   return candidate && continuationRetained(db, photoAttempt, candidate, scoped) ? candidate : undefined
                 })
               : undefined
@@ -788,7 +802,12 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           const retrySubject = retryOrigin
             ? { subject: retryOrigin.subject, depiction: retryOrigin.depiction }
             : undefined
-          if (continuation)
+          if (deictic) {
+            plan = (continuation && resolveSelectedPhotoClarification(scoped, continuation)) || {
+              decision: 'clarify',
+              reason: 'missing_subject'
+            }
+          } else if (continuation)
             plan =
               resolveExactPhotoCorrection(scoped, continuation) ??
               (retryOrigin ? resolveFrozenPhotoRetry(scoped, continuation, retryOrigin) : undefined)
@@ -1172,7 +1191,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       control.phase = 'facts'
       delete context.commandTool
       commands = commands.filter((command) => command.tool !== 'send_photo')
-      if (photoOutcome === 'clarify')
+      // A selection that resolves no subject cannot start a new consent window.
+      if (photoOutcome === 'clarify' && !isDeicticPhotoSelection(text))
         storage.tx((db) => {
           if (hasPhotoAuthority(db, photoAttempt, photoAttempt.turnId, photoAttempt.fence, now))
             savePhotoClarification(db, photoAttempt, scope, now)
@@ -2317,6 +2337,13 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       ? { ...request.quote, text: normalizedText(request.quote.text, pack?.card.displayName).text }
       : undefined
     const explicitQuoteRetry = !!normalizedQuote && isExplicitQuotedPhotoRetry(normalized.actionText)
+    const deictic = isDeicticPhotoSelection(normalized.actionText)
+    const selectedClarification =
+      authenticatedAuthored && commands.length === 0 && deictic
+        ? storage.read((db) =>
+            verifySelectedPhotoClarification(db, binding, normalizedQuote, photoHistoryLimits(settings), now)
+          )
+        : undefined
     const quoteRetry =
       authenticatedAuthored && commands.length === 0 && explicitQuoteRetry
         ? storage.read((db) =>
@@ -2333,7 +2360,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           )
         : undefined
     const confirmation =
-      authenticatedAuthored && commands.length === 0 && intent.kind === 'facts-only' && !explicitQuoteRetry
+      authenticatedAuthored && commands.length === 0 && intent.kind === 'facts-only' && !explicitQuoteRetry && !deictic
         ? storage.read((db) =>
             confirmedPhotoSubject(db, binding, normalized.actionText, now, photoHistoryLimits(settings))
           )
@@ -2351,6 +2378,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       (!explicitQuoteRetry && (intent.kind === 'positive' || intent.kind === 'ambiguous')) ||
       confirmation ||
       continuation ||
+      selectedClarification ||
       quoteRetry ||
       contextualPhoto
         ? {
@@ -2372,7 +2400,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
                       intent.targetText &&
                       !needsSemanticPhoto(normalized.actionText, intent.targetText))
                   ? ('fast_path' as const)
-                  : continuation
+                  : continuation || selectedClarification
                     ? ('clarification_candidate' as const)
                     : ('candidate' as const),
             deadline: new Date(deadline).toISOString(),
@@ -2381,6 +2409,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
             think: normalized.think && settings['features.think']?.value !== false,
             ...(normalizedQuote ? { quote: normalizedQuote } : {}),
             ...(quoteRetry ? { selectedQuoteRetry: true } : {}),
+            ...(selectedClarification ? { selectedClarificationOriginMid: selectedClarification.originMid } : {}),
             ...(confirmation ? { confirmation } : {})
           }
         : {

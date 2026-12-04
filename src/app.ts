@@ -1108,6 +1108,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     }
     const photoGateway = createPhotoGateway({
       storage,
+      ...(legacyPhoto ? { ordinaryReceipt: { windowDays: config.records.windowDays, now } } : {}),
       delivery: photoDelivery,
       authenticated: (authorization) =>
         legacyPhoto?.authenticated(authorization) ?? standaloneGateway?.authorized(authorization) ?? false,

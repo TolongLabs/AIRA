@@ -427,8 +427,20 @@ ingress can settle transport without recovering quote authority.
 
 Authenticated authored photo ingress, including an explicit pass, binds normalized quote
 identity, role and full text with a separate digest. A later persisted user quote edge
-must reproduce that digest before traversal. Historic rows without a digest can be a
-directly selected authored subject but cannot establish an older quote-chain edge.
+must reproduce that digest before traversal. Verified ordinary assistant bubbles also bind the
+native ID and bot authorship separately, so a supported 500-code-point marker preview can be
+verified against its receipt instead of matching the full ingress digest. Store receipt identities
+and digests in the separate `ordinary_text_receipt` table, never in the archive. Both the authored
+inbound and delivered source must remain retained. The exact route and expiry apply; old-core
+forget and pruning barriers must remove receipt identity and copied quote text. Native IDs must
+not collide with another text, image or inbound identity within the chat. Historic rows without
+receipt evidence cannot establish an ordinary assistant native quote by text alone.
+A deictic clarification candidate retains the selected origin MID digest at admission. A
+replacement grant cannot authorize it; the persisted plan must bind the same origin.
+Rollback to a pruner without ordinary-receipt counts retires all ordinary receipt identity at its
+next successful retention job. This fails closed even if the owner shortens history while rolled back.
+Before that job, a conflicting acknowledgement from an older writer cannot create a new native alias.
+Retain the conflicted receipt only as a non-authoritative collision fence until normal pruning.
 
 For owned photo preparation, `tool_call.photo_failure_reason` is a nullable finite, redacted
 code. An authorized, completed origin with an actual unavailable call (or typed provider/

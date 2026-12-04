@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { forgetBarrier } from '../../src/memory/store.js'
 import { ensureChat, setChatStatus } from '../../src/settings/chats.js'
@@ -20,6 +21,7 @@ import {
   type PhotoResolutionPlan,
   photoPreparationFailureSchema
 } from '../../src/turn/photo-resolution-types.js'
+import { pruneRecords as prune8496700 } from '../fixtures/retention/8496700/retention.js'
 import { tmpStorage } from '../support/tmp.js'
 
 const start = Date.parse('2026-01-01T00:00:00.000Z')
@@ -54,7 +56,8 @@ function fixture() {
     at = 0,
     gateKind: PhotoResolutionGate = 'candidate',
     senderId = binding.senderId,
-    routeId = binding.routeId
+    routeId = binding.routeId,
+    selectedClarificationOriginMid?: string
   ) {
     const input = { ...binding, mid, senderId, routeId, evidenceHash: 'b'.repeat(64) }
     const result = { ...input, turnId: 'turn-' + mid, fence: 'fence-' + mid }
@@ -66,7 +69,8 @@ function fixture() {
           kind: 'owned',
           origin: 'natural',
           deadline: clock(at + 45_000)().toISOString(),
-          text: 'fixture request',
+          text: selectedClarificationOriginMid ? 'This' : 'fixture request',
+          selectedClarificationOriginMid,
           intent: gateKind === 'fast_path' ? 'positive' : 'ambiguous',
           gateKind
         },
@@ -252,6 +256,70 @@ describe('durable photo resolution', () => {
 })
 
 describe('bounded photo continuation', () => {
+  it('binds a deictic selection at admission and refuses a replacement live clarification', () => {
+    const f = fixture()
+    const origin = f.clarify('original', 1)
+    const selection = f.attempt('select', 2, 'clarification_candidate', undefined, undefined, origin.mid)
+    const expected = createHash('sha256').update(origin.mid).digest('hex')
+    expect(f.read(selection)?.selectedClarificationOriginHash).toBe(expected)
+    expect(f.persist(selection, photo, 2)).toBe(false)
+    expect(
+      admitPhotoIngress(
+        f.storage,
+        selection,
+        {
+          kind: 'owned',
+          origin: 'natural',
+          text: 'This',
+          intent: 'ambiguous',
+          gateKind: 'clarification_candidate',
+          deadline: clock(45_000)().toISOString(),
+          selectedClarificationOriginMid: 'different'
+        },
+        clock(2)
+      )
+    ).toEqual({ kind: 'owned', fresh: false })
+    expect(f.read(selection)?.selectedClarificationOriginHash).toBe(expected)
+    f.storage.tx((db) => db.prepare('DELETE FROM web_photo_clarification WHERE chat_id=?').run(selection.chatId))
+    const replacement = f.clarify('replacement', 3)
+    expect(f.continuation(4)).toEqual({ originMid: replacement.mid, kind: 'clarification' })
+    expect(
+      f.persist(selection, { ...photo, continuation: { originMid: replacement.mid, kind: 'clarification' } }, 4)
+    ).toBe(false)
+    expect(f.read(selection)?.resolutionState).toBe('pending')
+    expect(f.persist(selection, { decision: 'clarify', reason: 'missing_subject' }, 4)).toBe(true)
+    expect(f.continuation(4)).toEqual({ originMid: replacement.mid, kind: 'clarification' })
+  })
+
+  it('consumes the exact clarification selected at admission', () => {
+    const f = fixture()
+    const origin = f.clarify('clarification', 1)
+    const selection = f.attempt('select', 2, 'clarification_candidate', undefined, undefined, origin.mid)
+    const plan = { ...photo, continuation: { originMid: origin.mid, kind: 'clarification' } } as const
+    expect(f.persist(selection, plan, 2)).toBe(true)
+    expect(f.read(selection)?.resolutionPlan).toEqual(plan)
+    expect(f.continuation(3)).toBeUndefined()
+  })
+
+  it.each(['forget', 'prune'])('scrubs the selected clarification hash through the old-core %s barrier', (mode) => {
+    const f = fixture()
+    const origin = f.clarify('clarification', 1)
+    const selection = f.attempt('select', 2, 'clarification_candidate', undefined, undefined, origin.mid)
+    expect(f.read(selection)?.selectedClarificationOriginHash).toBe(
+      createHash('sha256').update(origin.mid).digest('hex')
+    )
+    if (mode === 'forget') {
+      f.storage.tx((db) =>
+        db
+          .prepare('INSERT INTO memory_cursor (chat_id,through_message_id,forget_epoch,updated_at) VALUES (?,0,1,?)')
+          .run(selection.chatId, clock(3)().toISOString())
+      )
+    } else {
+      prune8496700(f.storage, { retentionDays: 90, diagnosticsHours: 72, windowDays: 1 }, { now: clock(2 * 86400_000) })
+    }
+    expect(f.read(selection)?.selectedClarificationOriginHash).toBeNull()
+  })
+
   it('prefers a live clarification, consumes exact origin once and excludes the current MID', () => {
     const f = fixture()
     f.unavailable('unavailable')

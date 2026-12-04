@@ -111,14 +111,26 @@ can be renewed by an explicit current retry of that quote. Neither historical te
 retrieved result grants new authority. Resolve subject focus in precedence order: explicit
 current target, verified selected quote and bounded verified quote-chain, then recent dialogue.
 Unrelated recent topics cannot displace a selected quote.
-An immediate unresolved pronoun may inherit the exact named subject of the
-preceding single-authored-inbound topic across its verified same-turn delivered
-answer only when the answer positively continues that topic (an exact subject
-mention or a descriptive referring-pronoun clause). Incidental assistant
-phrases are not competing names. A different named grammatical subject,
-an unanchored identity statement, or an explicit correction requires
-clarification rather than substitution. This fallback cannot skip a new
-authored topic or displace verified quote focus.
+An unresolved visual reference may inherit a single exact authored subject
+from a verified answered exchange: either the immediately preceding retained
+user/assistant pair, or the unique authored inbound of a verified selected
+assistant bubble. The authored topic is the focus, not arbitrary names in the
+assistant's prose. Descriptive attributes, examples, taxonomic subtypes and
+other incidental details do not create competing top-level photo subjects.
+Genuinely competing authored subjects or an explicit replacement of the topic
+require clarification; assistant prose cannot silently replace the authored
+subject. The immediate fallback cannot skip a newer authored exchange or
+displace independently verified selected quote focus.
+A bare deictic selection of the original verified assistant answer (for example `This`)
+may complete a live same-member clarification once, only when it selects the same answered
+exchange that the originating current visual request selected. Recover the exact authored
+topic from that exchange; do not infer a new subject from the preview. The origin, selected
+exchange, sender, route, history, forget epoch and expiry must all be valid. A deictic selection
+without that specific grant remains ordinary chat. Revalidation of a frozen selection requires
+the same retained origin and exchange; it cannot renew the grant or switch subjects on replay.
+An unresolved deictic selection cannot create a new clarification or extend the original expiry.
+Bind the selected origin's digest at ingress; a queued newer grant cannot substitute for it.
+Replay binds the exact origin MID in the frozen plan, not an arbitrary older consumed request.
 For a bare named display request ("show me X"), a model's exact name nomination
 alone is insufficient: the current request must name a depictable class/title,
 or eligible dialogue must independently establish that exact subject as

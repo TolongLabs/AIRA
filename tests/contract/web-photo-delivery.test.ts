@@ -7,16 +7,16 @@ import { createPhotoDelivery, recoverPhotoCheckpoints } from '../../src/gateway/
 import { forgetBarrier } from '../../src/memory/store.js'
 import { pruneRecords } from '../../src/records/retention.js'
 import { ensureChat, setChatStatus } from '../../src/settings/chats.js'
-import { readVerifiedAssistantQuote } from '../../src/storage/assistant-quote.js'
+import { readVerifiedAssistantQuote, recordOrdinaryTextReceipt } from '../../src/storage/assistant-quote.js'
 import { putFile } from '../../src/storage/files.js'
-import { openTurn } from '../../src/storage/turns.js'
+import { closeTurn, openTurn, receiveInbound } from '../../src/storage/turns.js'
 import {
   admitPhotoIngress,
   bindPreparedPhoto,
   claimPhotoAttempt,
   freezePhotoSubject
 } from '../../src/storage/web-photo.js'
-import { storeUserMessage } from '../../src/turn/window.js'
+import { claimPending, storeUserMessage } from '../../src/turn/window.js'
 import { pruneRecords as prunePriorRecords } from '../fixtures/retention/cf09ec6/retention.js'
 import { tmpDir, tmpStorage } from '../support/tmp.js'
 
@@ -156,6 +156,84 @@ describe('one native photo attempt and immutable reply', () => {
     ]
     return { ...claim, outcome: 'confirmed' as const, textReceipts }
   }
+
+  it.each(['ordinary', 'image'])('preserves the first native identity when %s confirms first', (first) => {
+    const f = fixture()
+    const binding = { ...f.attempt, mid: 'ordinary-inbound' }
+    const question = 'Tell me about the fixture.'
+    const answer = 'Ordinary fixture answer.'
+    const sha = (text: string) => createHash('sha256').update(text).digest('hex')
+    admitPhotoIngress(
+      f.storage,
+      { ...binding, evidenceHash: sha(question) },
+      { kind: 'pass', authoredText: question },
+      f.now
+    )
+    receiveInbound(
+      f.storage,
+      {
+        ...binding,
+        onNew: (db) => storeUserMessage(db, { ...binding, content: question }, f.now)
+      },
+      f.now
+    )
+    openTurn(
+      f.storage,
+      {
+        ...binding,
+        kind: 'reply',
+        turnId: 'ordinary-turn',
+        mids: [binding.mid],
+        also: (db) => claimPending(db, binding.chatId, 'ordinary-turn')
+      },
+      f.now
+    )
+    closeTurn(f.storage, { turnId: 'ordinary-turn', state: 'delivered', reply: answer }, f.now)
+    const nativeMid = 'native-collision'
+    const record = () =>
+      f.storage.tx((db) =>
+        recordOrdinaryTextReceipt(
+          db,
+          binding,
+          {
+            nativeMid,
+            bubbleIndex: 0,
+            sourceSha256: sha(answer),
+            textSha256: sha(answer),
+            previewSha256: sha(answer)
+          },
+          2,
+          f.now()
+        )
+      )
+    const read = () =>
+      f.storage.read((db) =>
+        readVerifiedAssistantQuote(db, binding.chatId, nativeMid, answer, 0, binding.routeId, f.now())
+      )
+    const image = f.seal()!
+    const claim = { ...f.attempt, id: image.id }
+    expect(f.delivery.claim(claim)).toMatchObject({ kind: 'image' })
+    const confirm = (nativeId: string) => f.delivery.ack({ ...claim, outcome: 'confirmed', nativeId })
+    if (first === 'ordinary') {
+      expect(record()).toBe(true)
+      expect(confirm(nativeMid)).toBe(false)
+      expect(record()).toBe(true)
+      expect(read()?.text).toBe(answer)
+      // A rejected collision cannot settle the image or invalidate the text.
+      expect(f.delivery.resume(f.attempt)).toMatchObject({ phase: 'prepared', deliveries: [] })
+      expect(confirm('different-image')).toBe(true)
+      expect(confirm('different-image')).toBe(true)
+      expect(confirm(nativeMid)).toBe(false)
+      expect(read()?.text).toBe(answer)
+    } else {
+      expect(confirm(nativeMid)).toBe(true)
+      expect(record()).toBe(false)
+      expect(confirm(nativeMid)).toBe(true)
+      expect(confirm('different-image')).toBe(false)
+      expect(read()).toBeUndefined()
+    }
+    f.storage.check()
+  })
 
   it('forgets verified assistant identity and every retained quote copy without restoring it on repeated ack', () => {
     const f = fixture()

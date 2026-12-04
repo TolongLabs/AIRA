@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { forgetEpoch } from '../memory/store.js'
 import { FORGOTTEN_MESSAGE } from '../memory/types.js'
+import { isDeicticPhotoSelection } from '../turn/photo-intent.js'
 import {
   type PhotoContinuation,
   type PhotoResolutionGate,
@@ -28,6 +29,12 @@ export function photoQuoteHash(quote: PhotoQuote): string {
     .update(JSON.stringify([quote.id ?? null, quote.ofAira, quote.text]))
     .digest('hex')
 }
+/** Bind native ID and authorship even when the ordinary marker projects only the quoted preview. */
+export function photoQuoteIdentityHash(quote: PhotoQuote): string {
+  return createHash('sha256')
+    .update(JSON.stringify([quote.id ?? null, quote.ofAira]))
+    .digest('hex')
+}
 export type PhotoDecision =
   | { kind: 'pass'; authoredText?: string; actionText?: string; quote?: PhotoQuote }
   | {
@@ -40,6 +47,7 @@ export type PhotoDecision =
       intent?: 'positive' | 'ambiguous'
       gateKind?: PhotoResolutionGate
       selectedQuoteRetry?: boolean
+      selectedClarificationOriginMid?: string
       confirmation?: { originMid: string; subject: FrozenPhotoSubject }
       quote?: PhotoQuote
     }
@@ -79,10 +87,23 @@ export function admitPhotoIngress(
     const at = isoNow(now)
     const owned = decision.kind === 'owned'
     if (owned && decision.deadline <= at) return { kind: 'conflict' }
+    const selectedOrigin = owned ? decision.selectedClarificationOriginMid : undefined
+    if (
+      selectedOrigin !== undefined &&
+      (!owned ||
+        decision.gateKind !== 'clarification_candidate' ||
+        decision.confirmation !== undefined ||
+        !isDeicticPhotoSelection(decision.actionText ?? decision.text) ||
+        selectedOrigin.length === 0 ||
+        selectedOrigin.length > 256 ||
+        selectedOrigin === input.mid)
+    )
+      return { kind: 'conflict' }
+    const quote = (owned || decision.authoredText !== undefined) && decision.quote?.id ? decision.quote : undefined
     db.prepare(
       `INSERT INTO web_photo_ingress
-       (chat_id, inbound_mid, sender_id, route_id, evidence_hash, disposition, origin, created_at, deadline, forget_epoch, authored_hash, action_hash, think, intent_kind, gate_kind, resolution_state, quote_hash, selected_quote_retry)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (chat_id, inbound_mid, sender_id, route_id, evidence_hash, disposition, origin, created_at, deadline, forget_epoch, authored_hash, action_hash, think, intent_kind, gate_kind, resolution_state, quote_hash, quote_identity_hash, selected_quote_retry, ordinary_receipt_eligible, selected_clarification_origin_hash)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       input.chatId,
       input.mid,
@@ -104,8 +125,11 @@ export function admitPhotoIngress(
       owned ? (decision.intent ?? 'positive') : null,
       owned ? (decision.gateKind ?? (decision.intent === 'ambiguous' ? 'candidate' : 'fast_path')) : null,
       owned ? 'pending' : null,
-      decision.quote?.id && (owned || decision.authoredText !== undefined) ? photoQuoteHash(decision.quote) : null,
-      Number(owned && !!decision.selectedQuoteRetry)
+      quote ? photoQuoteHash(quote) : null,
+      quote?.ofAira ? photoQuoteIdentityHash(quote) : null,
+      Number(owned && !!decision.selectedQuoteRetry),
+      Number(!owned && decision.authoredText !== undefined && inbound === undefined),
+      selectedOrigin === undefined ? null : authoredHash(selectedOrigin)
     )
     if (owned) {
       if (decision.confirmation) {
@@ -316,6 +340,7 @@ export interface StoredPhotoRequest {
   subjectEvidence: string | null
   gateKind?: PhotoResolutionGate | null
   selectedQuoteRetry?: boolean
+  selectedClarificationOriginHash: string | null
   resolutionState?: PhotoResolutionState | null
   resolutionPlan?: PhotoResolutionPlan | null
   resolutionSource?: PhotoResolutionSource | null
@@ -325,7 +350,7 @@ export function readPhotoRequest(db: Db, input: PhotoBinding): StoredPhotoReques
   const row = db
     .prepare(
       `SELECT origin,intent_kind,deadline,think,forget_epoch,action_hash,subject,depiction,subject_evidence,
-       gate_kind,resolution_state,resolution_plan,resolution_source,requested_count,cancelled_at,selected_quote_retry FROM web_photo_ingress
+       gate_kind,resolution_state,resolution_plan,resolution_source,requested_count,cancelled_at,selected_quote_retry,selected_clarification_origin_hash FROM web_photo_ingress
      WHERE chat_id=? AND inbound_mid=? AND sender_id=? AND route_id=? AND disposition='owned'`
     )
     .get(input.chatId, input.mid, input.senderId, input.routeId) as
@@ -346,6 +371,7 @@ export function readPhotoRequest(db: Db, input: PhotoBinding): StoredPhotoReques
         requested_count: number | null
         cancelled_at: string | null
         selected_quote_retry: number
+        selected_clarification_origin_hash: string | null
       }
     | undefined
   if (!row) return undefined
@@ -359,6 +385,7 @@ export function readPhotoRequest(db: Db, input: PhotoBinding): StoredPhotoReques
       return undefined
     }
     if (
+      !matchesSelectedClarification(plan, row.selected_clarification_origin_hash) ||
       row.resolution_state !== resolutionState(plan) ||
       (row.resolution_source !== 'policy' && row.resolution_source !== 'model') ||
       (row.subject !== null && (plan.decision !== 'photo' || row.depiction !== plan.depiction)) ||
@@ -391,11 +418,21 @@ export function readPhotoRequest(db: Db, input: PhotoBinding): StoredPhotoReques
     subjectEvidence: row.subject_evidence,
     gateKind: row.gate_kind,
     ...(row.selected_quote_retry === 1 ? { selectedQuoteRetry: true } : {}),
+    selectedClarificationOriginHash: row.selected_clarification_origin_hash,
     resolutionState: row.resolution_state,
     resolutionPlan: plan,
     resolutionSource: row.resolution_source,
     requestedCount: row.requested_count
   }
+}
+
+/** A selected grant may expire or be replaced, but cannot authorize a different photo. */
+function matchesSelectedClarification(plan: PhotoResolutionPlan, hash: string | null): boolean {
+  return (
+    hash === null ||
+    plan.decision !== 'photo' ||
+    (plan.continuation?.kind === 'clarification' && authoredHash(plan.continuation.originMid) === hash)
+  )
 }
 
 function resolutionState(plan: PhotoResolutionPlan): PhotoResolutionState {
@@ -423,6 +460,7 @@ export function persistPhotoResolution(
   )
     return false
   const decision = parsed.data
+  if (!matchesSelectedClarification(decision, request.selectedClarificationOriginHash)) return false
   const continuation = decision.decision === 'photo' ? decision.continuation : undefined
   if (
     continuation &&

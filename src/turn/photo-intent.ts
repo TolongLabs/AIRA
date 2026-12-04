@@ -206,7 +206,7 @@ function currentQuestionTarget(text: string, parts: readonly string[], target: s
 
 /** Persona-only projection; the authoritative utterance remains unchanged in storage/consent checks. */
 export function photoFactualQuestion(text: string, ownedClarification = false): string {
-  if (isEllipticalPhotoRequest(text)) return ''
+  if (isEllipticalPhotoRequest(text) || (ownedClarification && isDeicticPhotoSelection(text))) return ''
   // Keep the correction lead attached to its directive only while projecting
   // a clarification; the stored authored request is unchanged.
   const projection = ownedClarification ? text.replace(/^\s*(no)[,，]\s+/iu, '$1 ') : text
@@ -413,6 +413,11 @@ export function isExplicitQuotedPhotoRetry(text: string): boolean {
   const verb = match[1]!.toLowerCase()
   if (match[2]?.toLowerCase() === 'request' && verb !== 'try' && verb !== 'retry') return false
   return verb === 'retry' || verb === 'resend' || !!match[3]
+}
+
+/** Bare selection is not intent. Only a verified selected exchange can bind a pending clarification. */
+export function isDeicticPhotoSelection(text: string): boolean {
+  return /^(?:this|that)[.!?。！？]?$/iu.test(text.trim())
 }
 
 /** A bounded follow-up can be considered only with a separate, live continuation grant. */

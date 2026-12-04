@@ -522,11 +522,74 @@ assert asyncio.run(scope[fn.name](adapter, data)) == data
 '''
 
 
+ORDINARY_FINAL = '''                    result = await delivery_adapter._send_with_retry(
+                        chat_id=event.source.chat_id,
+                        content=text_content,
+                        reply_to=_reply_anchor,
+                        metadata=_final_thread_metadata,
+                    )
+'''
+ORDINARY_POST = '''                async with self._http_session.post(
+                    f"http://127.0.0.1:{self._bridge_port}/send",
+                    json=payload,
+'''
+ORDINARY_RESPONSE = '''                        last_message_id = data.get("messageId")
+                        if last_message_id:
+'''
+ORDINARY_BRIDGE = '''      messageId: messageIds[messageIds.length - 1],
+      messageIds,
+'''
+
+
+def _ordinary_revision(photo):
+    """Keep the previous reversible patch definition for an exact in-place upgrade."""
+    previous = photo.copy()
+    edits = []
+    for before, after in previous["edits"]:
+        if before == PHOTO_RUNNER_HANDLE_FIND:
+            after = after.replace("        event.text = handled.text\n",
+                "        event._aira_ordinary_unmodified = handled is event and handled.text == original_text\n"
+                "        event.text = handled.text\n")
+        elif before in (PHOTO_BASE_MERGE_FIND, PHOTO_ADAPTER_MERGE_FIND):
+            indent = "        " if before == PHOTO_BASE_MERGE_FIND else "            "
+            anchor = indent + "existing._aira_photo_hooks_checked ="
+            after = after.replace(anchor, indent + "existing._aira_ordinary_pass = None\n"
+                + indent + "event._aira_ordinary_pass = None\n" + anchor)
+        edits.append((before, after))
+    edits.extend([
+        (ORDINARY_FINAL, '''                    from contextlib import nullcontext
+                    _passed = getattr(event, "_aira_ordinary_pass", None)
+                    with (_passed.final_send(event, delivery_adapter, text_content)
+                          if _passed is not None and not is_ephemeral_response and delivery_adapter is self
+                          else nullcontext()):
+''' + "".join("    " + line for line in ORDINARY_FINAL.splitlines(keepends=True))),
+        (ORDINARY_POST, '''                _observer = getattr(self, "_aira_photo_helper", None)
+                _start = getattr(_observer, "ordinary_attempt", None)
+                _attempt = _start(self, content, chunks, idx, payload) if _start else None
+''' + ORDINARY_POST.replace("                    json=payload,", "                    # Hash only the submitted native body.\n                    json=payload,")),
+        (ORDINARY_RESPONSE, '''                        last_message_id = data.get("messageId")
+                        if _attempt is not None:
+                            _observer.ordinary_success(_attempt, data)
+                        if last_message_id:
+'''),
+        (ORDINARY_BRIDGE, '''      messageId: messageIds[messageIds.length - 1],
+      // [aira] legacy-photo: attest to the exact text of one successful bot-mode native send.
+      airaExactBotText: WHATSAPP_MODE === 'bot' && chunks.length === 1
+        && chunks[0] === message && messageIds.length === 1,
+      messageIds,
+'''),
+    ])
+    bridge = BRIDGE + "/bridge.js"
+    photo.update(previous=previous, edits=tuple(edits),
+                 targets=[*previous["targets"], PHOTO_BASE, ADAPTER, ADAPTER, bridge],
+                 syntax_by_target={**previous["syntax_by_target"], bridge: ["node", "--check", "{target}"]})
+
+
 def patches() -> list[dict]:
     """Every patch, in the order it is applied. Paths are relative to the gateway tree."""
     py = ["{python}", "-m", "py_compile", "{target}"]
     node = ["node", "--check", "{target}"]
-    return [
+    registry = [
         {
             "name": "sticker-media-type",
             "target": ADAPTER,
@@ -1119,6 +1182,8 @@ async def test_reply_prefix_still_injected_when_text_in_history():
             "why": "one admitted native event owns its photo claim before Hermes can merge or answer it",
         },
     ]
+    _ordinary_revision(registry[-1])
+    return registry
 
 
 def _argv(cmd: list[str], tree: Path, target: Path, python: str) -> list[str]:
@@ -1181,6 +1246,12 @@ def apply_patch(patch: dict, tree: Path, *, check_only: bool, python: str) -> bo
     except (OSError, UnicodeError):
         print(f"  {name}: UNSUPPORTED (unreadable source)")
         return False
+    previous = patch.get("previous")
+    if previous:
+        old = {rel: texts[rel] for rel in previous["targets"]}
+        if all(is_applied(previous, body) for body in old.values()) and _photo_source_supported(previous, tree, old):
+            for rel, (before, after) in reversed(list(zip(previous["targets"], previous["edits"]))):
+                texts[rel] = texts[rel].replace(after, before, 1)
     if patch.get("photo_pin") and not _photo_source_supported(patch, tree, texts):
         print(f"  {name}: UNSUPPORTED (source pin, reviewed files or helper differs)")
         return False

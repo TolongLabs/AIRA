@@ -24,6 +24,12 @@ export function forgetPhotoEvidence(db: Db, chatId: string, at: string): void {
 /** Private verbatim data follows the window lifetime; dedup bindings follow the inbound lifetime. */
 export function prunePhotoEvidence(db: Db, at: string, windowCutoff: string, retentionCutoff: string): void {
   pruneAssistantQuotes(db, windowCutoff)
+  // Source rows cascade on deletion. A delayed ordinary turn can have older ingress than either source row.
+  db.prepare(
+    `DELETE FROM ordinary_text_receipt WHERE expires_at<? OR EXISTS (
+    SELECT 1 FROM web_photo_ingress p WHERE p.chat_id=ordinary_text_receipt.chat_id
+      AND p.inbound_mid=ordinary_text_receipt.inbound_mid AND p.created_at<?)`
+  ).run(at, windowCutoff)
   db.prepare('UPDATE web_photo_ingress SET quote_hash=NULL WHERE created_at<? AND quote_hash IS NOT NULL').run(
     windowCutoff
   )

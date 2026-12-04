@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import type { ModelMessage, PromptBlock } from '../models/types.js'
 import { type FactualPhotoEvidence, revalidatePhotoIdentification } from './photo-identification.js'
@@ -8,6 +9,7 @@ import {
   hasNamedDisplayCue,
   hasPhotoIntentCue,
   isContextualPhotoItemCue,
+  isDeicticPhotoSelection,
   isEllipticalPhotoRequest,
   isExplicitQuotedPhotoRetry,
   isPhotoContinuationCue,
@@ -245,13 +247,17 @@ function outsideQuotes(p: PhotoPassage, span: ResolvedPhotoSpan): boolean {
   return (before.match(/["“”「」『』«»]/gu)?.length ?? 0) % 2 === 0
 }
 
+function stripRequestLeadIn(text: string): string {
+  return text.trim().replace(/^(?:hey|hi|hello|yo|ok|okay|then|also|and)(?:\s*[,，]\s*|\s+)/iu, '')
+}
+
 function requestClauses(text: string): string[] {
   return text
     .split(
       /[!?。！？;；\n,，]|\.(?=\s|$)|\band\s+(?=(?:(?:can|could|would)\s+(?:you|u)\s+)?(?:show|send|give|fetch|share|attach|get|find|tell|describe|explain)\b)/iu
     )
     .map((part) => {
-      const clause = part.trim().replace(/^(?:hey|hi|hello|yo|ok|okay|then|also|and)\s+/iu, '')
+      const clause = stripRequestLeadIn(part)
       const question = /^what about\s+(.+)$/iu.exec(clause)?.[1]
       return question && isDescriptivePhotoReference(question) ? question : clause
     })
@@ -383,10 +389,11 @@ function explicitTarget(clause: string): string | undefined {
 }
 
 function antecedent(clause: string): string | undefined {
+  const request = clause.replace(/^(?:please\s+)?(?:(?:can|could|would)\s+(?:you|u)\s+)?(?:(?:also|please)\s+)*/iu, '')
   const match =
     /^(?:(?:where|who|what)\s+(?:is|are|was|were|about)|(?:search|look)\s+for|look up|find|tell me about|what about)\s+(.+)$/iu.exec(
-      clause
-    ) ?? /^(?:who|what|where)['’]s\s+(.+)$/iu.exec(clause)
+      request
+    ) ?? /^(?:who|what|where)['’]s\s+(.+)$/iu.exec(request)
   return match && !hasPhotoIntentCue(clause) ? cleanTarget(match[1]!.replace(/\s+again$/iu, '')) : undefined
 }
 
@@ -478,64 +485,78 @@ function ambiguousQuote(source: PhotoPassage): boolean {
   )
 }
 
-/** A directly preceding authored topic may survive its delivered factual answer. */
-function pairedAuthoredFocus(scope: PhotoResolutionScope) {
-  if (!scope.pairedTopic) return
-  const [answer, topic] = scope.passages
-    .filter((source) => source.kind === 'prior' && eligible(source, scope))
-    .sort((a, b) => b.position - a.position)
+function exactFocusSpan(source: PhotoPassage, names: string[]): ResolvedPhotoSpan | undefined {
+  if (names.length !== 1) return
+  const name = names[0]!
+  return locate(source, name.replace(/^(?:a|an|the)\s+/iu, '')) ?? locate(source, name)
+}
+
+/** Only an explicit displacement of the authored referent can invalidate that exchange. */
+function disclaimsTopic(answer: string, topic: string): boolean {
+  const prose = answer.replace(/"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』|«[^»]*»/gu, ' ')
+  return prose.split(/[.!?。！？;；\n]/u).some((sentence) => {
+    const redirect = /^\s*(?:(?:switching|changing) the (?:topic|subject) to\s+|new (?:topic|subject):\s*)(.+)$/iu.exec(
+      sentence
+    )?.[1]
+    if (redirect) return normalizedSubject(redirect) !== normalizedSubject(topic)
+    // Compare the rejected operand of a referent correction. A contrast inside a description
+    // (for example what a guide illustrates) says nothing about the member's selected subject.
+    const statement = sentence.replace(/\b(are|is|were|was|did|do)n['’]t\b/giu, '$1 not')
+    const deniedMeaning = /(?:^|[:,])\s*(?:i|we)\s+(?:did|do)\s+not\s+mean\s+(.+)$/iu.exec(statement)?.[1]
+    if (deniedMeaning && normalizedSubject(deniedMeaning) === normalizedSubject(topic)) return true
+    const claim =
+      /(?:^|[:,])\s*(?:(?:i|we)\s+(?:meant|mean)|(?:they|these|those|it|the (?:subject|topic))(?:['’](?:re|s)|\s+(?:are|were|is|was)))\s+(.+)$/iu.exec(
+        statement
+      )?.[1] ?? /^\s*(not\s+.+)$/iu.exec(statement)?.[1]
+    if (!claim) return false
+    const displaced =
+      /^not\s+([^,—]+?)(?=\s+but\b|[,—]|$)/iu.exec(claim)?.[1] ??
+      /^[^,—]+?(?:,\s*not|\s+(?:rather than|instead of))\s+([^,—]+)$/iu.exec(claim)?.[1]
+    return !!displaced && normalizedSubject(displaced) === normalizedSubject(topic)
+  })
+}
+
+/** A concrete span pins policy and nominations alike. An unresolved exchange forbids a lower-tier guess. */
+function authoredExchangeFocus(scope: PhotoResolutionScope): ResolvedPhotoSpan | 'unresolved' | undefined {
+  const selected = scope.passages.filter((p) => p.kind === 'quote' && eligible(p, scope))
+  const pair = scope.selectedTopic ?? (selected.length ? undefined : scope.pairedTopic)
+  if (!pair) return
+  const [answer, topic] = scope.selectedTopic
+    ? selected
+    : scope.passages.filter((p) => p.kind === 'prior' && eligible(p, scope)).sort((a, b) => b.position - a.position)
   if (
     answer?.role !== 'assistant' ||
     topic?.role !== 'user' ||
-    answer.position !== scope.pairedTopic.answerPosition ||
-    topic.position !== scope.pairedTopic.topicPosition
+    answer.position !== pair.answerPosition ||
+    topic.position !== pair.topicPosition ||
+    topic.position >= answer.position
   )
-    return
+    return 'unresolved'
   const names = focusCandidates(topic, true)
-  if (!names.length && !ambiguousQuote(topic)) return
-  const name = names[0] ?? ''
-  const answerClauses = requestClauses(answer.text)
-  // A bare common-name subject can be just as explicit as a titled name.
-  // Keep this stricter evidence local to the same-turn exchange: an unrelated
-  // classification in older prose must not become a deterministic anchor.
-  const bareSubjects = answerClauses.flatMap((clause) => {
-    const candidate =
-      /^([\p{L}-]+(?:\s+[\p{Ll}-]+){1,4})\s+(?:is|are|was|were|has|have|lives?|grows?|appears?)\b/u.exec(clause)?.[1]
-    return candidate &&
-      !/^(?:the|a|an|they|he|she|it|we|you|i|these|those)\b/iu.test(candidate) &&
-      !isOpenTarget(candidate)
-      ? [candidate]
-      : []
-  })
-  const answerSubjects = [...focusCandidates(answer, true), ...bareSubjects]
-  const sameNamedTopic = answerSubjects.some((candidate) => normalizedSubject(candidate) === normalizedSubject(name))
-  const identityClause =
-    /^(?:(?:they|he|she|it|these|those)(?:['’](?:re|s)\b|\s+(?:is|are|was|were|means?|refer(?:s)?\s+to|(?:seems?|appears?)\s+(?:to be|like))\b)|(?:the\s+)?(?:animals?|species|subjects?|people|person|objects?)\s+(?:is|are|was|were)\b)/iu
-  const descriptivePronoun = answerClauses.some(
-    (clause) => !identityClause.test(clause) && /^(?:they|he|she|it)\s+[\p{L}]+(?:['’][\p{L}]+)?\s+\S/iu.test(clause)
-  )
-  const unanchoredIdentity = !sameNamedTopic && answerClauses.some((clause) => identityClause.test(clause))
-  const conflict =
-    names.length !== 1 ||
-    competing(name) ||
+  // requestClauses splits at commas. Check the full authored object before taking a name from a list.
+  if (
     ambiguousQuote(topic) ||
-    ambiguousQuote(answer) ||
-    (!sameNamedTopic && (!descriptivePronoun || unanchoredIdentity)) ||
-    /(?:^|[.!?;\n])\s*(?:actually|rather|correction|to clarify|to be clear|for clarity|more precisely)\b|\b(?:i|we)\s+(?:meant|mean)\b|\bnot\b[^.!?]*\bbut\b/iu.test(
-      answer.text
-    ) ||
-    answerSubjects.some(
-      (candidate) => competing(candidate) || normalizedSubject(candidate) !== normalizedSubject(name)
-    ) ||
-    /\b(?:new topic|different topic|unrelated|change the subject)\b/iu.test(answer.text)
-  return { source: topic, name, conflict }
+    topic.text.split(/[.!?。！？;；\n]/u).some((sentence) => {
+      const clause = stripRequestLeadIn(sentence)
+      const object = antecedent(clause) ?? explicitTarget(clause)
+      return !!object && competing(object)
+    })
+  )
+    return 'unresolved'
+  // A question without a named topic can still have a named answer in the ordinary quote resolver.
+  if (!names.length) return
+  const primary = exactFocusSpan(topic, names)
+  if (!primary || !safeSubject(primary, scope) || disclaimsTopic(answer.text, primary.verbatim)) return 'unresolved'
+  return primary
 }
 
 function priorCompatible(plan: AuthorizedPhotoPlan, p: PhotoPassage, scope: PhotoResolutionScope): boolean {
   const source = passageFor(plan.primary, scope)
   if (!source) return false
+  const focus = !plan.continuation ? authoredExchangeFocus(scope) : undefined
+  if (focus === 'unresolved' || (focus && !isDeepStrictEqual(focus, plan.primary))) return false
   if (source.kind !== 'current' && ambiguousQuote(source)) return false
-  if (source.kind === 'quote') {
+  if (!focus && source.kind === 'quote') {
     const quotes = scope.passages.filter((other) => other.kind === 'quote' && eligible(other, scope))
     const earlier = quotes.slice(0, quotes.indexOf(source))
     if (
@@ -554,11 +575,6 @@ function priorCompatible(plan: AuthorizedPhotoPlan, p: PhotoPassage, scope: Phot
     scope.passages.some((other) => other.kind === 'quote' && eligible(other, scope))
   )
     return false
-  if (source.kind === 'prior' && !plan.continuation) {
-    const focus = pairedAuthoredFocus(scope)
-    if (focus && (focus.conflict || normalizedSubject(focus.name) !== normalizedSubject(plan.primary.verbatim)))
-      return false
-  }
   // A lower-case list of alternatives is just as unresolved as a list of proper names.
   if (
     plan.primary.kind !== 'current' &&
@@ -591,7 +607,7 @@ function priorCompatible(plan: AuthorizedPhotoPlan, p: PhotoPassage, scope: Phot
     )
   )
     return false
-  if (source.kind === 'prior') {
+  if (!focus && source.kind === 'prior') {
     const later = scope.passages.filter(
       (other) => other.kind === 'prior' && other.position > source.position && eligible(other, scope)
     )
@@ -791,6 +807,44 @@ export function validIdentificationRequest(request: PhotoIdentificationRequest, 
   )
 }
 
+/** Resolve the highest eligible focus tier for an ordinary current visual request. */
+function focusedPrimary(p: PhotoPassage, scope: PhotoResolutionScope): ResolvedPhotoSpan | undefined {
+  if (requestClauses(p.text).some(isDescriptivePhotoReference)) return
+  const currentNames = focusCandidates(p, true)
+  if (currentNames.length) return exactFocusSpan(p, currentNames)
+  const focus = authoredExchangeFocus(scope)
+  if (focus !== undefined) return focus === 'unresolved' ? undefined : focus
+  const quotes = scope.passages.filter((source) => source.kind === 'quote' && eligible(source, scope))
+  if (quotes.length) {
+    for (const source of quotes) {
+      if (ambiguousQuote(source)) return
+      const names = focusCandidates(source)
+      if (names.length) return exactFocusSpan(source, names)
+    }
+    return
+  }
+  // Immediate, unambiguous dialogue may carry a named referent across short
+  // pronoun follow-ups. Do not scan through a competing or distant topic.
+  const recent = scope.passages
+    .filter((source) => source.kind === 'prior' && eligible(source, scope))
+    .sort((a, b) => b.position - a.position)
+    .slice(0, 4)
+  for (const source of recent) {
+    if (ambiguousQuote(source) || /\b(?:new topic|different topic|unrelated|change the subject)\b/iu.test(source.text))
+      return
+    const names = focusCandidates(source)
+    if (names.length) return exactFocusSpan(source, names)
+    // An unresolved substantive exchange can start a new topic. Only
+    // explicit short pronoun continuity or an acknowledgement permits a hop.
+    if (
+      !/^(?:(?:yes|yeah|no|indeed|right|okay|ok)[, .!]*\s*)?(?:(?:do|does|did|can|could|would|is|are|was|were)\s+)?(?:it|they|he|she|them|him|her|that|this|there)\b|^(?:yes|yeah|no|okay|ok|thanks|thank you)[.!]?$/iu.test(
+        source.text.trim()
+      )
+    )
+      return
+  }
+}
+
 /** Resolve only an exact, unique grammatical anchor in the authoritative focus tier. */
 export function resolveExactFocusedPhoto(scope: PhotoResolutionScope): AuthorizedPhotoPlan | undefined {
   const p = current(scope)
@@ -828,56 +882,7 @@ export function resolveExactFocusedPhoto(scope: PhotoResolutionScope): Authorize
     .map((clause) => locate(p, clause))
     .find(Boolean)
   if (!depiction || !intent) return
-  const currentNames = focusCandidates(p)
-  // A descriptive factual question must be identified, not displaced by a selected old name.
-  if (requestClauses(p.text).some(isDescriptivePhotoReference)) return
-  let first: { source: PhotoPassage; names: string[] } | undefined
-  if (currentNames.length) first = { source: p, names: currentNames }
-  else
-    for (const source of scope.passages.filter((source) => source.kind === 'quote' && eligible(source, scope))) {
-      if (ambiguousQuote(source)) return
-      const names = focusCandidates(source)
-      if (names.length) {
-        first = { source, names }
-        break
-      }
-    }
-  if (!first && !scope.passages.some((source) => source.kind === 'quote' && eligible(source, scope))) {
-    const focus = pairedAuthoredFocus(scope)
-    if (focus?.conflict) return
-    if (focus) first = { source: focus.source, names: [focus.name] }
-  }
-  if (!first && !scope.passages.some((source) => source.kind === 'quote' && eligible(source, scope))) {
-    // Immediate, unambiguous dialogue may carry a named referent across short
-    // pronoun follow-ups. Do not scan through a competing or distant topic.
-    const recent = scope.passages
-      .filter((source) => source.kind === 'prior' && eligible(source, scope))
-      .sort((a, b) => b.position - a.position)
-      .slice(0, 4)
-    for (const source of recent) {
-      if (
-        ambiguousQuote(source) ||
-        /\b(?:new topic|different topic|unrelated|change the subject)\b/iu.test(source.text)
-      )
-        return
-      const names = focusCandidates(source)
-      if (names.length) {
-        first = { source, names }
-        break
-      }
-      // An unresolved substantive exchange can start a new topic. Only
-      // explicit short pronoun continuity or an acknowledgement permits a hop.
-      if (
-        !/^(?:(?:yes|yeah|no|indeed|right|okay|ok)[, .!]*\s*)?(?:(?:do|does|did|can|could|would|is|are|was|were)\s+)?(?:it|they|he|she|them|him|her|that|this|there)\b|^(?:yes|yeah|no|okay|ok|thanks|thank you)[.!]?$/iu.test(
-          source.text.trim()
-        )
-      )
-        return
-    }
-  }
-  if (first?.names.length !== 1) return
-  const name = first.names[0]!
-  const primary = locate(first.source, name.replace(/^(?:a|an|the)\s+/u, '')) ?? locate(first.source, name)
+  const primary = focusedPrimary(p, scope)
   if (!primary) return
   const plan: AuthorizedPhotoPlan = {
     decision: 'photo',
@@ -890,30 +895,14 @@ export function resolveExactFocusedPhoto(scope: PhotoResolutionScope): Authorize
   return revalidatePhotoResolutionPlan(plan, scope) ? plan : undefined
 }
 
-/** Current authority is independent of a model's subject nomination. */
-function compactAuthority(scope: PhotoResolutionScope, continuation?: PhotoContinuation) {
-  const p = current(scope)
-  if (!p) return
-  const retry = scope.quotedRetry ? quotedRetryProjection(scope) : undefined
-  if (scope.quotedRetry && !retry) return
-  const contextual = contextualVisual(p, scope)
-  const currentCue =
-    contextual || retry
-      ? locate(p, p.text.trim())
-      : visualClauses(p.text)
-          .map((clause) => locate(p, clause))
-          .find(Boolean)
-  const liveContinuation = continuation && isPhotoContinuationCue(p.text)
-  if (!currentCue && !liveContinuation) return
-  const authority = retry?.quote ?? p
+function requestQuantity(authority: PhotoPassage, contextual = false) {
   const desired = requestedCount(authority.text, contextual)
-  const depiction = requestedDepiction(authority.text)
-  if (!desired || !depiction) return
+  if (!desired) return
   let countEvidence: ResolvedPhotoSpan | undefined
   if (desired.count > 1) {
     // Locate an exact count phrase in a visual clause. Count and its scope are
     // computed once by code; the subject model cannot alter either.
-    const clauses = contextual ? [p.text.trim()] : visualClauses(authority.text)
+    const clauses = contextual ? [authority.text.trim()] : visualClauses(authority.text)
     for (const clause of clauses) {
       const terms = clause.matchAll(
         /\b(?:a couple|a few|one|two|three|four|five|six|seven|eight|nine|ten|\d+|several|multiple|some|few|couple|examples|variants|versions|options|photos|photographs|pictures|pics|images|portraits|plushies|figurines|figures|toys|dolls|model cars|model kits|dua|tiga|beberapa|contoh|varian)\b|[两兩二三四五六七八九十几幾][张張个個款种種]|一些|多个|多個/giu
@@ -937,11 +926,33 @@ function compactAuthority(scope: PhotoResolutionScope, continuation?: PhotoConti
     }
     if (!countEvidence) return
   }
+  return { requestedCount: desired.count, ...(countEvidence ? { countEvidence } : {}) }
+}
+
+/** Current authority is independent of a model's subject nomination. */
+function compactAuthority(scope: PhotoResolutionScope, continuation?: PhotoContinuation) {
+  const p = current(scope)
+  if (!p) return
+  const retry = scope.quotedRetry ? quotedRetryProjection(scope) : undefined
+  if (scope.quotedRetry && !retry) return
+  const contextual = contextualVisual(p, scope)
+  const currentCue =
+    contextual || retry
+      ? locate(p, p.text.trim())
+      : visualClauses(p.text)
+          .map((clause) => locate(p, clause))
+          .find(Boolean)
+  const liveContinuation = continuation && isPhotoContinuationCue(p.text)
+  if (!currentCue && !liveContinuation) return
+  const authority = retry?.quote ?? p
+  const quantity = requestQuantity(authority, contextual)
+  const depiction = requestedDepiction(authority.text)
+  if (!quantity || !depiction) return
   return {
     intentVerbatim: currentCue?.verbatim ?? null,
     depiction,
-    requestedCount: desired.count,
-    ...(countEvidence ? { countVerbatim: countEvidence.verbatim } : {}),
+    requestedCount: quantity.requestedCount,
+    ...(quantity.countEvidence ? { countVerbatim: quantity.countEvidence.verbatim } : {}),
     replyMode:
       retry || contextual || liveContinuation || pureDirective(p.text) ? ('photo_only' as const) : ('mixed' as const)
   }
@@ -1188,7 +1199,11 @@ function subjectAuthorizes(plan: AuthorizedPhotoPlan, p: PhotoPassage, scope: Ph
       currentQualifiers.some((item) => item !== normalizedSubject(plan.qualifier!.verbatim).replace(/^['’]s\s+/u, '')))
   )
     return false
-  if (explicit.length) return explicit.every((target) => matchesTarget(target, plan))
+  if (explicit.length)
+    return (
+      (p.kind !== 'current' || plan.primary.kind === 'current') &&
+      explicit.every((target) => matchesTarget(target, plan))
+    )
   if (!plan.qualifier && /\b(?:him|her)\b|(?:他|她)(?:是|$)/iu.test(p.text) && physicalTail(plan.primary.verbatim))
     return false
   const anchors = [
@@ -1197,7 +1212,10 @@ function subjectAuthorizes(plan: AuthorizedPhotoPlan, p: PhotoPassage, scope: Ph
   ]
   if (anchors.some(isDescriptivePhotoReference)) return false
   if (anchors.length)
-    return anchors.every((target) => matchesTarget(target, plan, !plan.qualifier || currentQualifiers.length > 0))
+    return (
+      (p.kind !== 'current' || plan.primary.kind === 'current') &&
+      anchors.every((target) => matchesTarget(target, plan, !plan.qualifier || currentQualifiers.length > 0))
+    )
   if (parts.some((part) => !hasPhotoIntentCue(part) && isDescriptivePhotoReference(part))) return false
   if (plan.qualifier && !currentQualifiers.length) return false
   if (plan.primary.kind === 'current' && (targets.some(isOpenTarget) || isEllipticalPhotoRequest(p.text))) {
@@ -1677,11 +1695,14 @@ function revalidateIdentifiedPlan(plan: AuthorizedPhotoPlan, scope: PhotoResolut
 export function revalidatePhotoResolutionPlan(plan: PhotoResolutionPlan, scope: PhotoResolutionScope): boolean {
   if (!photoResolutionPlanSchema.safeParse(plan).success) return false
   if (plan.decision !== 'photo') return true
+  const p = current(scope)
+  if (!p) return false
+  if (scope.selectedClarification || isDeicticPhotoSelection(p.text)) {
+    return isDeepStrictEqual(plan, resolveSelectedPhotoClarification(scope, plan.continuation))
+  }
   if (plan.retryQuote) return revalidateQuotedRetry(plan, scope)
   if (plan.identified) return revalidateIdentifiedPlan(plan, scope)
-  const p = current(scope)
   if (
-    !p ||
     !safeSubject(plan.primary, scope) ||
     [...photoResolutionSubject(plan)].length > 100 ||
     (plan.qualifier &&
@@ -1712,6 +1733,52 @@ export function revalidatePhotoResolutionPlan(plan: PhotoResolutionPlan, scope: 
     contextual ||
     (!!plan.continuation && isPhotoContinuationCue(p.text))
   )
+}
+
+/** A bare selection completes only the specific retained clarification bound to this selected exchange. */
+export function resolveSelectedPhotoClarification(
+  scope: PhotoResolutionScope,
+  continuation?: PhotoContinuation
+): AuthorizedPhotoPlan | undefined {
+  const selection = scope.selectedClarification
+  const p = current(scope)
+  if (
+    !p ||
+    !isDeicticPhotoSelection(p.text) ||
+    !selection ||
+    !scope.selectedTopic ||
+    continuation?.kind !== 'clarification' ||
+    continuation.originMid !== selection.originMid ||
+    !photoContinuationSchema.safeParse(continuation).success
+  )
+    return
+  const origin = scope.passages.find(
+    (source) =>
+      source.kind === 'prior' &&
+      source.role === 'user' &&
+      source.position === selection.originPosition &&
+      eligible(source, scope)
+  )
+  if (!origin || origin.position <= scope.selectedTopic.answerPosition || !hasAuthoritativeVisualCue(origin.text))
+    return
+  const primary = authoredExchangeFocus(scope)
+  if (!primary || primary === 'unresolved') return
+  const quantity = requestQuantity(origin)
+  const depiction = requestedDepiction(origin.text)
+  const intent = visualClauses(origin.text)
+    .map((clause) => locate(origin, clause))
+    .find(Boolean)
+  if (!quantity || !depiction || !intent || !outsideQuotes(origin, intent)) return
+  const original: AuthorizedPhotoPlan = {
+    decision: 'photo',
+    primary,
+    intent,
+    depiction,
+    ...quantity,
+    replyMode: 'photo_only'
+  }
+  if (!subjectAuthorizes(original, origin, scope)) return
+  return { ...original, intent: null, continuation }
 }
 
 /** Exact current corrections are distinct from retries whose subject is bound by the caller to the origin. */
@@ -1875,6 +1942,7 @@ export function validatePhotoResolution(
   scope: PhotoResolutionScope,
   continuation?: PhotoContinuation
 ): PhotoResolutionPlan | undefined {
+  if (isDeicticPhotoSelection(current(scope)?.text ?? '')) return
   const parsed = parsePhotoResolverOutput(raw)
   if (parsed?.decision !== 'photo') return parsed
   if (scope.quotedRetry) {

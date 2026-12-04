@@ -12,6 +12,7 @@ import {
   resolveExactPhotoIdentificationRequest,
   resolveFrozenPhotoRetry,
   resolveSelectedFrozenPhotoRetry,
+  resolveSelectedPhotoClarification,
   revalidatePhotoResolutionPlan,
   validatePhotoResolution,
   validatePhotoResolutionDecision
@@ -55,7 +56,58 @@ const raw = (overrides: Record<string, unknown> = {}) =>
     replyMode: 'photo_only',
     ...overrides
   })
+function selectedExchange(text: string, topic = 'Tell me about tree kangaroos again.'): PhotoResolutionScope {
+  const base = scope(text)
+  const [assistant, user] = [base.passages[0]!, base.passages[1]!]
+  return {
+    fence: { ...base.fence, cutoff: 5 },
+    selectedTopic: { topicPosition: 1, answerPosition: 2 },
+    pairedTopic: { topicPosition: 3, answerPosition: 4 },
+    passages: [
+      { ...user, kind: 'prior', position: 3, sourceId: 'recent-topic', text: 'Tell me about silver foxes.' },
+      { ...assistant, position: 4, sourceId: 'recent-answer', text: 'Silver foxes have thick fur.' },
+      {
+        ...assistant,
+        kind: 'quote',
+        position: 2,
+        sourceId: 'selected-answer',
+        text: 'Kestrel was a guide. They wrote about tree kangaroos and two different subspecies.'
+      },
+      { ...user, kind: 'quote', position: 1, sourceId: 'selected-topic', text: topic },
+      { ...user, position: 5 }
+    ]
+  }
+}
+
 describe('semantic photo resolver', () => {
+  it.each([
+    'The reliable facts are these; I cannot give a species count or a shoulder-height figure. They have long tails.',
+    'Genus Dendrolagus. The ones often photographed are the black and white varieties, or the golden-red varieties. They climb with strong forelimbs.',
+    'I can describe their coat or show how they use their claws. Examples include two named subspecies. Long tails help them balance.',
+    'They are arboreal marsupials. Some species live in New Guinea and others in Australia.'
+  ])('keeps the authored general topic across varying descriptive answers: %s', (answer) => {
+    const base = scope('Ok what do they look like?', answer)
+    const s: PhotoResolutionScope = {
+      fence: { ...base.fence, cutoff: 3 },
+      pairedTopic: { topicPosition: 1, answerPosition: 2 },
+      passages: [
+        { ...base.passages[0]!, role: 'user', sourceId: 'topic', text: 'Tell me about tree kangaroos again.' },
+        { ...base.passages[0]!, position: 2 },
+        { ...base.passages[1]!, position: 3 }
+      ]
+    }
+    const plan = resolveExactFocusedPhoto(s)
+    expect(plan?.primary).toMatchObject({ kind: 'prior', role: 'user', position: 1, verbatim: 'tree kangaroos' })
+    if (!plan) throw new Error('expected authored topic')
+    expect(
+      validatePhotoResolutionDecision(
+        JSON.stringify({ decision: 'photo', subject: { sourceId: 'topic', verbatim: 'tree kangaroos' } }),
+        s
+      )
+    ).toEqual(plan)
+    expect(revalidatePhotoResolutionPlan(plan, s)).toBe(true)
+  })
+
   it('grounds an immediate appearance follow-up in the preceding authored topic, not incidental assistant prose', () => {
     const base = scope(
       'What do they look like?',
@@ -84,48 +136,65 @@ describe('semantic photo resolver', () => {
       )
     ).toBeUndefined()
     expect(resolveExactFocusedPhoto({ ...s, pairedTopic: undefined })).toBeUndefined()
-    const conflict = {
-      ...s,
-      passages: s.passages.map((p) => (p.sourceId === 'prior' ? { ...p, text: 'The red panda has a long tail.' } : p))
-    }
-    expect(resolveExactFocusedPhoto(conflict)).toBeUndefined()
-    expect(
-      validatePhotoResolutionDecision(
-        JSON.stringify({
-          decision: 'photo',
-          subject: { sourceId: 'prior', verbatim: 'red panda' }
-        }),
-        conflict
-      )
-    ).toBeUndefined()
     for (const answer of [
+      'The red panda has a long tail.',
       'They are either red pandas or snow leopards.',
       'Actually, they are red pandas.',
-      'They are not tree kangaroos but red pandas.',
-      'The red panda and snow leopard are the two animals I meant.',
-      'I meant red pandas, not tree kangaroos.',
-      'They are red pandas rather than tree kangaroos.',
       'To clarify, the animals are red pandas.',
-      'Sorry, red pandas are the animals I was referring to.',
       'They are red pandas. They live in forests.',
       "They're red pandas. They live in forests.",
-      'They refer to red pandas. They live in forests.',
-      'A distinct topic without a referring pronoun.'
+      'A distinct topic without a referring pronoun.',
+      'Some guides say tree kangaroos. I meant tail length, not shoulder height.',
+      "These aren't tree kangaroos from a single subspecies. Their coats differ.",
+      'The brochure shows red pandas instead of tree kangaroos.',
+      'They are arboreal, and the brochure shows red pandas instead of tree kangaroos.',
+      'The field guide says "They are not tree kangaroos but red pandas."',
+      'Grey and gold are the colours I meant.',
+      'The red panda and snow leopard are the two animals I meant.',
+      'Sorry, red pandas are the animals I was referring to.',
+      'They refer to red pandas. They live in forests.'
     ]) {
-      const conflicting = {
+      const described = {
         ...s,
         passages: s.passages.map((p) => (p.sourceId === 'prior' ? { ...p, text: answer } : p))
       }
-      expect(resolveExactFocusedPhoto(conflicting)).toBeUndefined()
+      const photo = resolveExactFocusedPhoto(described)
+      expect(photo?.primary).toMatchObject({ role: 'user', position: 1, verbatim: 'tree kangaroos' })
+      const nounInAnswer = /red pandas?/iu.exec(answer)?.[0] ?? 'tree kangaroos'
       expect(
         validatePhotoResolutionDecision(
-          JSON.stringify({
-            decision: 'photo',
-            subject: { sourceId: 'topic', verbatim: 'tree kangaroos' }
-          }),
-          conflicting
+          raw({ subject: { sourceId: 'prior', verbatim: nounInAnswer }, intentVerbatim: 'What do they look like' }),
+          described
         )
       ).toBeUndefined()
+    }
+    for (const answer of [
+      'They are not tree kangaroos but red pandas.',
+      'I meant red pandas, not tree kangaroos.',
+      'They are red pandas rather than tree kangaroos.',
+      'Not tree kangaroos — red pandas.',
+      'Correction: I meant red pandas, not tree kangaroos.',
+      'Switching the topic to red pandas.',
+      'New topic: red pandas.'
+    ]) {
+      const conflicting = {
+        ...s,
+        passages: s.passages.map((p) =>
+          p.sourceId === 'prior' ? { ...p, text: answer + ' They live in forests.' } : p
+        )
+      }
+      expect(resolveExactFocusedPhoto(conflicting)).toBeUndefined()
+      for (const [sourceId, verbatim] of [
+        ['topic', 'tree kangaroos'],
+        ['prior', 'red pandas']
+      ]) {
+        expect(
+          validatePhotoResolutionDecision(
+            JSON.stringify({ decision: 'photo', subject: { sourceId, verbatim } }),
+            conflicting
+          )
+        ).toBeUndefined()
+      }
     }
     const descriptive = {
       ...s,
@@ -135,6 +204,231 @@ describe('semantic photo resolver', () => {
       decision: 'photo',
       primary: { verbatim: 'tree kangaroos' }
     })
+  })
+
+  it.each([
+    'Tell me about otters, seals and penguins',
+    'OK, tell me about otters, seals and penguins',
+    'Can you tell me about otters, seals and penguins?'
+  ])('keeps competing authored topics unresolved in %s', (topic) => {
+    const base = scope('What do they look like?', 'They all have distinct features.')
+    const s: PhotoResolutionScope = {
+      fence: { ...base.fence, cutoff: 3 },
+      pairedTopic: { topicPosition: 1, answerPosition: 2 },
+      passages: [
+        { ...base.passages[0]!, role: 'user', sourceId: 'topic', text: topic },
+        { ...base.passages[0]!, position: 2 },
+        { ...base.passages[1]!, position: 3 }
+      ]
+    }
+    expect.soft(resolveExactFocusedPhoto(s)).toBeUndefined()
+    expect
+      .soft(
+        validatePhotoResolutionDecision(
+          JSON.stringify({ decision: 'photo', subject: { sourceId: 'topic', verbatim: 'otters' } }),
+          s
+        )
+      )
+      .toBeUndefined()
+  })
+
+  it.each([
+    "These aren't tree kangaroos. They're red pandas.",
+    'These aren’t tree kangaroos. They’re red pandas.',
+    "They aren't tree kangaroos; they're red pandas.",
+    "Correction: I didn't mean tree kangaroos. I meant red pandas.",
+    'We do not mean tree kangaroos. We mean red pandas.'
+  ])('clarifies an explicit contracted rejection of the authored topic: %s', (answer) => {
+    const base = scope('What do they look like?', 'They have long tails.')
+    const original: PhotoResolutionScope = {
+      fence: { ...base.fence, cutoff: 3 },
+      pairedTopic: { topicPosition: 1, answerPosition: 2 },
+      passages: [
+        { ...base.passages[0]!, role: 'user', sourceId: 'topic', text: 'Tell me about tree kangaroos.' },
+        { ...base.passages[0]!, position: 2 },
+        { ...base.passages[1]!, position: 3 }
+      ]
+    }
+    const plan = resolveExactFocusedPhoto(original)
+    if (!plan) throw new Error('expected authored topic')
+    const s = {
+      ...original,
+      passages: original.passages.map((p) => (p.sourceId === 'prior' ? { ...p, text: answer } : p))
+    }
+    expect.soft(resolveExactFocusedPhoto(s)).toBeUndefined()
+    for (const [sourceId, verbatim] of [
+      ['topic', 'tree kangaroos'],
+      ['prior', 'red pandas']
+    ]) {
+      expect
+        .soft(
+          validatePhotoResolutionDecision(JSON.stringify({ decision: 'photo', subject: { sourceId, verbatim } }), s)
+        )
+        .toBeUndefined()
+    }
+    expect.soft(revalidatePhotoResolutionPlan(plan, s)).toBe(false)
+  })
+
+  it('binds a selected exchange to the authored coordinate ahead of recent dialogue', () => {
+    const s = selectedExchange('What do they look like?')
+    const photo = resolveExactFocusedPhoto(s)
+    expect(photo?.primary).toMatchObject({ kind: 'quote', role: 'user', position: 1, verbatim: 'tree kangaroos' })
+    expect(
+      validatePhotoResolutionDecision(
+        JSON.stringify({ decision: 'photo', subject: { sourceId: 'selected-topic', verbatim: 'tree kangaroos' } }),
+        s
+      )
+    ).toEqual(photo)
+    for (const [sourceId, verbatim] of [
+      ['selected-answer', 'tree kangaroos'],
+      ['selected-answer', 'Kestrel'],
+      ['recent-topic', 'silver foxes']
+    ]) {
+      expect(
+        validatePhotoResolutionDecision(JSON.stringify({ decision: 'photo', subject: { sourceId, verbatim } }), s)
+      ).toBeUndefined()
+    }
+    const explicit = selectedExchange('What do silver foxes look like?')
+    expect(resolveExactFocusedPhoto(explicit)?.primary).toMatchObject({ kind: 'current', verbatim: 'silver foxes' })
+    if (!photo) throw new Error('expected selected photo')
+    expect(revalidatePhotoResolutionPlan(photo, s)).toBe(true)
+    expect(revalidatePhotoResolutionPlan(photo, explicit)).toBe(false)
+    const sameName = selectedExchange('What do tree kangaroos look like?')
+    const currentPhoto = resolveExactFocusedPhoto(sameName)
+    if (!currentPhoto) throw new Error('expected current photo')
+    expect(revalidatePhotoResolutionPlan({ ...currentPhoto, primary: photo.primary }, sameName)).toBe(false)
+  })
+
+  it('keeps the authored subject of a polite request ahead of its selected answer subtype', () => {
+    const base = selectedExchange('What do they look like?', 'Can you tell me about tree kangaroos?')
+    const s = {
+      ...base,
+      passages: base.passages.map((p) =>
+        p.sourceId === 'selected-answer' ? { ...p, text: 'The grizzled tree kangaroo has a grey coat.' } : p
+      )
+    }
+    const photo = resolveExactFocusedPhoto(s)
+    expect.soft(photo?.primary).toMatchObject({ kind: 'quote', role: 'user', position: 1, verbatim: 'tree kangaroos' })
+    expect
+      .soft(
+        validatePhotoResolutionDecision(
+          JSON.stringify({ decision: 'photo', subject: { sourceId: 'selected-topic', verbatim: 'tree kangaroos' } }),
+          s
+        )
+      )
+      .toEqual(photo)
+    expect
+      .soft(
+        validatePhotoResolutionDecision(
+          JSON.stringify({
+            decision: 'photo',
+            subject: { sourceId: 'selected-answer', verbatim: 'grizzled tree kangaroo' }
+          }),
+          s
+        )
+      )
+      .toBeUndefined()
+    if (photo) expect(revalidatePhotoResolutionPlan(photo, s)).toBe(true)
+  })
+
+  it('prefers a polite current antecedent over a verified selected exchange', () => {
+    const s = selectedExchange('Could you please tell me about silver foxes? What do they look like?')
+    const photo = resolveExactFocusedPhoto(s)
+    expect.soft(photo?.primary).toMatchObject({ kind: 'current', verbatim: 'silver foxes' })
+    expect
+      .soft(
+        validatePhotoResolutionDecision(
+          JSON.stringify({ decision: 'photo', subject: { sourceId: 'selected-topic', verbatim: 'tree kangaroos' } }),
+          s
+        )
+      )
+      .toBeUndefined()
+  })
+
+  it.each([
+    'Tell me about tree kangaroos or silver foxes.',
+    'Tell me about tree kangaroos, silver foxes and red pandas.',
+    'Tell me about tree kangaroos. What about silver foxes?',
+    'Tell me about tree kangaroos. Could you also tell me about red pandas?'
+  ])('stops at competing authored alternatives in the selected exchange: %s', (topic) => {
+    const s = selectedExchange('What do they look like?', topic)
+    expect.soft(resolveExactFocusedPhoto(s)).toBeUndefined()
+    for (const [sourceId, verbatim] of [
+      ['selected-topic', 'tree kangaroos'],
+      ['selected-topic', 'red pandas'],
+      ['selected-answer', 'Kestrel'],
+      ['recent-topic', 'silver foxes']
+    ]) {
+      expect
+        .soft(
+          validatePhotoResolutionDecision(JSON.stringify({ decision: 'photo', subject: { sourceId, verbatim } }), s)
+        )
+        .toBeUndefined()
+    }
+  })
+
+  it.each([
+    ['This', 'What do they look like?', 1, 'photo'],
+    ['That', 'Show me two photos of them from above.', 2, 'aerial'],
+    ['This', 'Show me some pictures of them.', 3, 'photo']
+  ] as const)('completes %s from its selected clarification origin %s', (deictic, request, count, depiction) => {
+    const base = selectedExchange(deictic)
+    const origin = { ...base.passages[0]!, position: 5, sourceId: 'origin', text: request }
+    const current = { ...base.passages.at(-1)!, position: 6 }
+    const s: PhotoResolutionScope = {
+      ...base,
+      fence: { ...base.fence, cutoff: 6 },
+      selectedClarification: { originMid: 'original-request', originPosition: 5 },
+      passages: [...base.passages.slice(0, -1), origin, current]
+    }
+    const grant = { originMid: 'original-request', kind: 'clarification' } as const
+    const plan = resolveSelectedPhotoClarification(s, grant)
+    expect(plan).toMatchObject({
+      decision: 'photo',
+      intent: null,
+      primary: { kind: 'quote', role: 'user', position: 1, verbatim: 'tree kangaroos' },
+      requestedCount: count,
+      depiction,
+      replyMode: 'photo_only',
+      continuation: grant
+    })
+    if (!plan) throw new Error('expected clarification selection')
+    if (count > 1)
+      expect(plan.countEvidence).toMatchObject({
+        position: 5,
+        role: 'user',
+        kind: 'prior',
+        verbatim: count === 2 ? 'two photos' : 'some pictures'
+      })
+    else expect(plan.countEvidence).toBeUndefined()
+    expect(revalidatePhotoResolutionPlan(plan, s)).toBe(true)
+    expect(resolveExactFocusedPhoto(s)).toBeUndefined()
+    const subject = { sourceId: 'selected-topic', verbatim: 'tree kangaroos' }
+    expect(validatePhotoResolutionDecision(JSON.stringify({ decision: 'photo', subject }), s, grant)).toBeUndefined()
+    expect(validatePhotoResolution(raw({ intentVerbatim: null, subject }), s, grant)).toBeUndefined()
+    expect(revalidatePhotoResolutionPlan({ ...plan, replyMode: 'mixed' }, s)).toBe(false)
+    expect(revalidatePhotoResolutionPlan({ ...plan, requestedCount: count === 2 ? 1 : 2 }, s)).toBe(false)
+    for (const changed of [
+      { ...s, selectedClarification: undefined },
+      { ...s, selectedTopic: undefined },
+      { ...s, selectedClarification: { originPosition: 5, originMid: 'different-request' } },
+      { ...s, fence: { ...s.fence, historyEnabled: false } },
+      { ...s, passages: s.passages.filter((p) => p !== origin) },
+      { ...s, passages: s.passages.map((p) => (p === origin ? { ...p, text: 'Tell me about them.' } : p)) },
+      { ...s, passages: s.passages.map((p) => (p === origin ? { ...p, text: 'Show me photos of silver foxes.' } : p)) },
+      { ...s, passages: s.passages.map((p) => (p === current ? { ...p, text: 'This one, please.' } : p)) },
+      {
+        ...s,
+        passages: s.passages.map((p) =>
+          p.position === 1 ? { ...p, text: 'Tell me about a kestrel or an osprey.' } : p
+        )
+      }
+    ]) {
+      expect(resolveSelectedPhotoClarification(changed, grant)).toBeUndefined()
+      expect(revalidatePhotoResolutionPlan(plan, changed)).toBe(false)
+    }
+    expect(resolveSelectedPhotoClarification(s, { ...grant, kind: 'unavailable' })).toBeUndefined()
+    expect(resolveSelectedPhotoClarification(s, { ...grant, originMid: 'different-request' })).toBeUndefined()
   })
 
   it('extracts the exact nested descriptive question rather than its conversational lead-in', () => {

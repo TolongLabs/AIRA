@@ -10,11 +10,12 @@ import {
   savePhotoClarification,
   scopedPhotoDialogue,
   scopedPhotoResolutionDialogue,
+  verifySelectedPhotoClarification,
   verifySelectedPhotoContext,
   verifySelectedPhotoRetry
 } from '../../src/turn/photo-context.js'
 import type { AuthorizedPhotoPlan } from '../../src/turn/photo-resolution-types.js'
-import { resolveSelectedFrozenPhotoRetry } from '../../src/turn/photo-resolver.js'
+import { resolveSelectedFrozenPhotoRetry, resolveSelectedPhotoClarification } from '../../src/turn/photo-resolver.js'
 import { storeUserMessage } from '../../src/turn/window.js'
 import { tmpStorage } from '../support/tmp.js'
 
@@ -56,7 +57,7 @@ function fixture() {
         now
       )
     )
-  const select = (quote: Quote | undefined, text = 'Show me her.') => {
+  const select = (quote: Quote | undefined, text = 'Show me her.', selectedClarificationOriginMid?: string) => {
     const selected = { ...attempt, mid: 'selected' }
     admitPhotoIngress(
       storage,
@@ -67,6 +68,13 @@ function fixture() {
         text,
         actionText: text,
         deadline: '2026-01-01T00:00:45.000Z',
+        ...(selectedClarificationOriginMid
+          ? {
+              selectedClarificationOriginMid,
+              gateKind: 'clarification_candidate' as const,
+              intent: 'ambiguous' as const
+            }
+          : {}),
         ...(quote ? { quote } : {})
       },
       now
@@ -308,6 +316,9 @@ describe('semantic resolver scope', () => {
       ['user', request],
       ['user', 'Driver Kestrel']
     ])
+    const selected = read()
+    const [answer, topic] = selected.passages.filter((p) => p.kind === 'quote')
+    expect(selected.selectedTopic).toEqual({ answerPosition: answer!.position, topicPosition: topic!.position })
     expect(
       read()
         .passages.filter((p) => p.kind === 'prior')
@@ -319,7 +330,106 @@ describe('semantic resolver scope', () => {
         .map((p) => p.text)
     ).toEqual([quote.text])
     expect(read({ ...history, historyEnabled: false }).passages.map((p) => p.kind)).toEqual(['current'])
+    expect(read({ ...history, maxMessages: 1 }).selectedTopic).toBeUndefined()
     expect(read(history, () => new Date('2026-02-01T00:00:00Z')).passages.map((p) => p.kind)).toEqual(['current'])
+  })
+
+  it('binds a bare selection to one live clarification and exactly the same verified exchange', () => {
+    const f = fixture()
+    const { quote } = ownedReply(
+      f,
+      false,
+      true,
+      'They climb trees and have long tails.',
+      'Tell me about tree kangaroos.'
+    )
+    const origin = { ...f.attempt, mid: 'appearance-clarification' }
+    const older = { ...origin, mid: 'older-clarification' }
+    const text = 'What do they look like?'
+    admitPhotoIngress(
+      f.storage,
+      { ...older, evidenceHash: 'e'.repeat(64) },
+      {
+        kind: 'owned',
+        origin: 'natural',
+        text,
+        actionText: text,
+        quote,
+        deadline: '2026-01-01T00:00:45.000Z'
+      },
+      f.now
+    )
+    admitPhotoIngress(
+      f.storage,
+      { ...origin, evidenceHash: 'f'.repeat(64) },
+      {
+        kind: 'owned',
+        origin: 'natural',
+        text,
+        actionText: text,
+        quote,
+        deadline: '2026-01-01T00:00:45.000Z'
+      },
+      f.now
+    )
+    const scope = f.scope(null)
+    f.storage.tx((db) => {
+      db.prepare("UPDATE web_photo_ingress SET resolution_state='clarify' WHERE chat_id=? AND inbound_mid=?").run(
+        older.chatId,
+        older.mid
+      )
+      db.prepare("UPDATE web_photo_ingress SET resolution_state='clarify' WHERE chat_id=? AND inbound_mid=?").run(
+        origin.chatId,
+        origin.mid
+      )
+      savePhotoClarification(db, origin, scope, f.now)
+    })
+    const selected = { ...f.attempt, mid: 'selected' }
+    const verify = (binding = selected, selectedQuote = quote, limits = history, clock = f.now) =>
+      f.storage.read((db) => verifySelectedPhotoClarification(db, binding, selectedQuote, limits, clock))
+    const grant = verify()
+    expect(grant).toMatchObject({ originMid: origin.mid, originPosition: expect.any(Number) })
+    expect(verify({ ...selected, senderId: 'member-b' })).toBeUndefined()
+    expect(verify({ ...selected, routeId: 'route-b' })).toBeUndefined()
+    expect(verify(selected, { ...quote, id: 'different-native-bubble' })).toBeUndefined()
+    expect(verify(selected, { ...quote, text: 'Different text' })).toBeUndefined()
+    expect(verify(selected, { ...quote, ofAira: false })).toBeUndefined()
+    expect(verify(selected, quote, { ...history, historyEnabled: false })).toBeUndefined()
+    expect(verify(selected, quote, history, () => new Date('2026-01-01T00:11:00Z'))).toBeUndefined()
+    const read = f.select(quote, 'This', origin.mid)
+    expect(read().selectedClarification).toEqual(grant)
+    // An earlier queued turn can publish a replacement while the selection waits.
+    f.storage.tx((db) => savePhotoClarification(db, older, scope, f.now))
+    expect(read().selectedClarification).toBeUndefined()
+    f.storage.tx((db) => savePhotoClarification(db, origin, scope, f.now))
+    expect(read().selectedClarification).toEqual(grant)
+    const plan = resolveSelectedPhotoClarification(read(), { kind: 'clarification', originMid: origin.mid })
+    expect(plan).toMatchObject({ decision: 'photo', continuation: { originMid: origin.mid } })
+    // The frozen plan's same-current replay may read the consumed grant. A new request cannot.
+    f.storage.tx((db) => {
+      db.prepare(
+        "UPDATE web_photo_ingress SET resolution_state='authorized',resolution_source='policy',requested_count=1,resolution_plan=? WHERE chat_id=? AND inbound_mid=?"
+      ).run(JSON.stringify(plan), selected.chatId, selected.mid)
+      // The successful turn also clears all older outstanding origins. Both get the same consumer.
+      db.prepare('UPDATE web_photo_ingress SET continuation_consumed_by=? WHERE chat_id=? AND inbound_mid=?').run(
+        selected.mid,
+        older.chatId,
+        older.mid
+      )
+      db.prepare('UPDATE web_photo_ingress SET continuation_consumed_by=? WHERE chat_id=? AND inbound_mid=?').run(
+        selected.mid,
+        origin.chatId,
+        origin.mid
+      )
+      db.prepare('DELETE FROM web_photo_clarification WHERE chat_id=? AND sender_id=?').run(
+        origin.chatId,
+        origin.senderId
+      )
+    })
+    expect(read().selectedClarification).toEqual(grant)
+    expect(verify({ ...selected, mid: 'different-selection' })).toBeUndefined()
+    f.storage.tx((db) => forgetBarrier(db, selected.chatId, f.now))
+    expect(read().selectedClarification).toBeUndefined()
   })
 
   it('follows the verified inbound even when the selected assistant bubble contains only delivery narration', () => {

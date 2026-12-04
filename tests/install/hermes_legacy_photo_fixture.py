@@ -1,9 +1,12 @@
 """Installed legacy Hermes native photo boundary; no live account or model."""
 import asyncio
 import base64
+import copy
 import hashlib
 import json
+import os
 import subprocess
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -381,3 +384,165 @@ async def test_installed_poll_cancellation_also_stops_recovery_worker(tmp_path, 
                 await helper.stop()  # even a failing fixture must not leak a task
     finally:
         await runner.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["confirmed", "base-merge", "adapter-merge", "rewrite", "wire-ambiguous",
+                                  "no-native-id", "bridge-split", "wrong-mode", "late-edit", "no-pass",
+                                  "sticker", "two-bubbles", "copied-event"])
+async def test_ordinary_reply_and_receipt_are_independent(tmp_path, monkeypatch, case):
+    from gateway.config import PlatformConfig
+    from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
+
+    source_text = "**Fixture** " + "🌱" * 685
+    native_text = "*Fixture* " + "🌱" * 685
+    answer = source_text
+    native, receipts, stickers = [], [], []
+    wire_native = []
+    sticker_dir = tempfile.TemporaryDirectory(prefix="aira-sticker-")
+    if case == "sticker":
+        root = Path(sticker_dir.name) / "stickers"
+        root.mkdir()
+        filler = 760 - len(source_text + "\nMEDIA:" + str(root) + "/.webp")
+        sticker = root / ("x" * filler + ".webp")
+        sticker.write_bytes(STICKER)
+        answer += "\nMEDIA:" + str(sticker)
+        assert len(answer) == 760 and len(native_text) == 695
+    split_bubbles = False
+    if case == "two-bubbles":
+        source_text, native_text = "**First** bubble.", "*First* bubble."
+        answer = source_text + "\n\u2063\nSecond bubble."
+
+    async def core(request):
+        assert request.headers["Authorization"] == "Bearer " + TOKEN
+        body = await request.json()
+        if request.match_info["action"] == "ingress":
+            assert body["provenance"] == "authored"
+            return web.json_response({"schemaVersion": 3, "disposition": "pass", "phase": "final", "deliveries": []})
+        assert request.match_info["action"] == "ordinary-text-receipt"
+        receipts.append(body)
+        return web.Response(status=503)
+
+    async def send(request):
+        body = await request.json()
+        native.append(body)
+        mid = "fixture-bubble" if len(native) == 1 else "fixture-second-bubble"
+        mode = os.environ["WHATSAPP_MODE"]
+        wire = json.loads(subprocess.check_output(["node", os.environ["AIRA_FIXTURE_BRIDGE"], "--wire"],
+            input=json.dumps({"mode": mode, "body": body, "ids": [] if case == "no-native-id" else [mid]}), text=True))
+        wire_native.extend(wire["calls"])
+        evidence = wire["response"]
+        if case == "wire-ambiguous":
+            evidence.pop("airaExactBotText", None)
+        if case == "bridge-split":
+            evidence["messageIds"] = ["other", mid]
+        return web.json_response(evidence)
+
+    async def media(request):
+        body = await request.json()
+        assert case == "sticker" and body["mediaType"] == "sticker" and Path(body["filePath"]).read_bytes() == STICKER
+        stickers.append(body)
+        return web.json_response({"success": True, "messageId": "fixture-sticker"})
+
+    app = web.Application()
+    app.router.add_post("/send", send)
+    app.router.add_post("/send-media", media)
+    app.router.add_post("/v3/aira/photo/{action}", core)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = runner.addresses[0][1]
+    token = tmp_path / "credential"
+    token.write_text(TOKEN)
+    token.chmod(0o600)
+    monkeypatch.setenv("AIRA_CORE_URL", f"http://127.0.0.1:{port}")
+    monkeypatch.setenv("AIRA_PHOTO_ROUTE_ID", ROUTE)
+    monkeypatch.setenv("AIRA_PHOTO_PROFILE", "default")
+    monkeypatch.setenv("AIRA_PHOTO_TOKEN_FILE", str(token))
+    monkeypatch.setenv("WHATSAPP_MODE", "self-chat" if case == "wrong-mode" else "bot")
+    monkeypatch.setenv("WHATSAPP_ALLOW_ALL_USERS", "true")
+    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: tmp_path)
+    # Even a rewrite to the same bytes must not be mistaken for a clean admission.
+    def hooks(_name, *, event, **_kwargs):
+        return [{"action": "rewrite", "text": event.text}] if case == "rewrite" else []
+    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", hooks)
+    adapter = WhatsAppAdapter(PlatformConfig(enabled=True, extra={"dm_policy": "open", "bridge_port": port}))
+    adapter._running = True
+    adapter._check_managed_bridge_exit = AsyncMock(return_value=None)
+    adapter.set_authorization_check(lambda *_args: True)
+
+    class FixtureRunner(GatewayRunner):
+        async def answer(self, event):
+            return answer
+
+    owner = object.__new__(FixtureRunner)
+    owner.config = SimpleNamespace(multiplex_profiles=False)
+    owner._is_user_authorized = lambda source: True
+    owner._session_key_for_source = lambda source: "fixture-session"
+    owner._peek_session_state = lambda key: None
+    owner._scale_to_zero_note_real_inbound = lambda: None
+    adapter.set_message_handler(owner.answer)
+    try:
+        async with aiohttp.ClientSession() as session:
+            adapter._http_session = session
+            raw = native_events()[0]
+            raw["body"] = raw["airaPhotoOrigin"]["text"] = "Tell me about seedlings."
+            event = await adapter._build_message_event(raw)
+            assert event is not None
+            if case != "no-pass":
+                assert not await aira_legacy_photo.consume(adapter, event)
+            if case in ("base-merge", "adapter-merge"):
+                second = await adapter._build_message_event({**raw, "messageId": "fixture-second"})
+                if case == "base-merge":
+                    pending = {"fixture-session": event}
+                    merge_pending_message_event(pending, "fixture-session", second, merge_text=True)
+                    event = pending["fixture-session"]
+                else:
+                    adapter._enqueue_text_event(event)
+                    adapter._enqueue_text_event(second)
+                    key = adapter._text_batch_key(event)
+                    event = adapter._pending_text_batches.pop(key)
+                    adapter._pending_text_batch_tasks.pop(key).cancel()
+            if case == "late-edit":
+                event.text += " rewritten"
+            if case == "copied-event":
+                event = copy.copy(event)
+            await adapter._process_message_background(event, "fixture-session")
+            if case != "two-bubbles":
+                assert [call["message"] for call in native] == [native_text]
+            if case == "sticker":
+                assert wire_native == [native_text] and len(stickers) == 1
+            if case == "two-bubbles":
+                baseline = Path(os.environ["AIRA_FIXTURE_ORDINARY_BASELINE"])
+                if os.getenv("AIRA_FIXTURE_CAPTURE_BASELINE") == "1":
+                    assert wire_native == [native_text, "Second bubble."] or (
+                        len(wire_native) == 1 and wire_native[0].replace("\u2063", "").split()
+                        == ["*First*", "bubble.", "Second", "bubble."])
+                    baseline.write_text(json.dumps(wire_native))
+                    return
+                assert wire_native == json.loads(baseline.read_text())
+                split_bubbles = len(wire_native) == 2
+            if hasattr(adapter, "_aira_photo_helper"):
+                await adapter._aira_photo_helper.stop()
+            if case not in ("confirmed", "sticker") and not split_bubbles:
+                assert not receipts
+                return
+            sha = lambda s: hashlib.sha256(s.encode()).hexdigest()
+            expected = {"schemaVersion": 3, "routeId": ROUTE, "profile": "default", "platform": "whatsapp",
+                "kind": "dm", "chat": raw["chatId"], "sender": raw["senderId"], "mid": raw["messageId"],
+                "bubbleIndex": 0, "nativeMid": "fixture-bubble", "sourceSha256": sha(source_text),
+                "textSha256": sha(native_text), "previewSha256": sha(native_text[:500].strip())}
+            # A refused callback may be retried, but only with the original evidence.
+            wanted = [expected]
+            if split_bubbles:
+                second = sha("Second bubble.")
+                wanted.append({**expected, "bubbleIndex": 1, "nativeMid": "fixture-second-bubble",
+                               "sourceSha256": second, "textSha256": second, "previewSha256": second})
+            assert all(item in receipts for item in wanted) and all(item in wanted for item in receipts)
+            assert len(native) == len(wanted)
+    finally:
+        if hasattr(adapter, "_aira_photo_helper"):
+            await adapter._aira_photo_helper.stop()
+        await runner.cleanup()
+        sticker_dir.cleanup()
