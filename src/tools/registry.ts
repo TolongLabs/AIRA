@@ -622,6 +622,9 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
           subject: subject.subject,
           depiction: subject.depiction,
           ...(control.photoOnly ? { photoOnly: true } : {}),
+          ...(plan?.selectedSubject?.excludeImageSha256
+            ? { excludeImageSha256: plan.selectedSubject.excludeImageSha256 }
+            : {}),
           ...(plan
             ? {
                 primarySubject: photoResolutionPrimary(plan),

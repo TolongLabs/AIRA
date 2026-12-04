@@ -155,6 +155,7 @@ async function fixture({
   namedSubject,
   abstainPhoto = false,
   dedicated,
+  distinctCandidate = false,
   factFailure,
   factDraft,
   identification,
@@ -173,6 +174,7 @@ async function fixture({
   namedSubject?: string
   abstainPhoto?: boolean
   dedicated?: 'match' | 'empty' | 'failed'
+  distinctCandidate?: boolean
   factFailure?: 'refusal' | 'only-status' | 'fourthwall' | 'prompt-leak'
   factDraft?: { question: string; reply: string }
   identification?: 'match' | 'three-source' | 'unsupported' | 'ambiguous'
@@ -485,7 +487,19 @@ async function fixture({
                         ...(/iphone/i.test(query) ? { is_product: true } : {}),
                         original_width: 320,
                         original_height: 480
-                      }
+                      },
+                      ...(distinctCandidate
+                        ? [
+                            {
+                              position: 2,
+                              title,
+                              original: 'https://assets.example.test/alternate.png',
+                              link: 'https://different.example.test/photo',
+                              original_width: 320,
+                              original_height: 480
+                            }
+                          ]
+                        : [])
                     ]
                   })
                 )
@@ -701,7 +715,12 @@ async function fixture({
     expect(delivery.id).toBe(id)
     return delivery
   }
-  async function dispatch(mid: string, descriptor: Manifest['deliveries'][number], acknowledge = true) {
+  async function dispatch(
+    mid: string,
+    descriptor: Manifest['deliveries'][number],
+    acknowledge = true,
+    textNativeMid?: string
+  ) {
     const delivery = await claim(mid, descriptor.id)
     expect(delivery.kind).toBe(descriptor.kind)
     if (delivery.kind === 'image') {
@@ -724,17 +743,25 @@ async function fixture({
           outcome: 'confirmed',
           ...(delivery.kind === 'image'
             ? { nativeId: imageOrdinal === 1 ? 'native-fixture-message' : `native-fixture-message-${imageOrdinal}` }
-            : {})
+            : textNativeMid
+              ? {
+                  textReceipts: delivery.bubbles.map((bubble, bubbleIndex) => ({
+                    nativeMid: bubbleIndex === 0 ? textNativeMid : `${textNativeMid}-${bubbleIndex}`,
+                    bubbleIndex,
+                    textSha256: sha256(bubble)
+                  }))
+                }
+              : {})
         })
       ).toMatchObject({ status: 200, body: { schemaVersion: 3, accepted: true } })
     }
     return delivery
   }
-  async function finalText(mid: string) {
+  async function finalText(mid: string, textNativeMid?: string) {
     const final = await waitFor(mid, 'final')
     expect(final.phase).toBe('final')
     expect(final.deliveries.map((d) => d.kind)).toEqual(['text'])
-    const delivery = await dispatch(mid, final.deliveries[0]!)
+    const delivery = await dispatch(mid, final.deliveries[0]!, true, textNativeMid)
     if (delivery.kind !== 'text') throw new Error('Expected native text delivery')
     return delivery.bubbles.join('\n')
   }
@@ -1188,6 +1215,107 @@ describe('native photo route through installed core seams', () => {
       requested_count: 3
     })
   }, 20000)
+
+  it('owns a new request for physical variants after a separate reported recall question', async () => {
+    const recall = 'Do you recall I said I wanted to buy kestrel figures but there are many variants?'
+    const request = 'Could you show me a few variants so I can see what they look like?'
+    const factDraft = { question: recall, reply: 'The figure range includes several variations.' }
+    const f = await fixture({ kind: 'dm', dedicated: 'match', factDraft, abstainPhoto: true })
+    const mid = 'recall-physical-variants'
+    const image = await prepare(f, authored(mid, `${recall} ${request}`))
+    await f.dispatch(mid, image)
+    await f.finalText(mid)
+    expect(f.dedicatedQueries).toEqual(['kestrel figures photo'])
+    expect(f.native.filter((call) => call.method === 'send_image_file')).toHaveLength(1)
+    expect(
+      f.app.storage.read((db) =>
+        db.prepare('SELECT requested_count,subject FROM web_photo_ingress WHERE inbound_mid=?').get(mid)
+      )
+    ).toMatchObject({ requested_count: 3, subject: 'kestrel figures' })
+  }, 20000)
+
+  it('recovers physical merchandise from a verified older ordinary answer when asked just for the images', async () => {
+    const factDraft = {
+      question: 'Do you recall I said I wanted to buy kestrel figures but there are many variants?',
+      reply: 'The figure range includes several variations at different prices.'
+    }
+    const f = await fixture({ kind: 'dm', dedicated: 'match', factDraft, abstainPhoto: true })
+    const source = await f.ordinary(authored('prior-product-recall', factDraft.question))
+    const nativeText = gatewayMarkdown(source)
+    const quote = { id: 'verified-product-answer', text: nativeText, ofAira: true }
+    expect(
+      await f.post('ordinary-text-receipt', 'prior-product-recall', {
+        bubbleIndex: 0,
+        nativeMid: quote.id,
+        sourceSha256: sha256(source),
+        textSha256: sha256(nativeText),
+        previewSha256: sha256(nativeText)
+      })
+    ).toMatchObject({ status: 200, body: { accepted: true } })
+    await f.ordinary(authored('unrelated-later-topic', 'Tell me about red pandas.'))
+    const mid = 'images-not-prices'
+    const image = await prepare(f, { ...authored(mid, 'Why is that? Just show me the pictures.'), quote })
+    await f.dispatch(mid, image)
+    await f.finalText(mid)
+    expect(f.dedicatedQueries).toEqual(['kestrel figures photo'])
+    expect(f.native.filter((call) => call.method === 'send_image_file')).toHaveLength(1)
+  }, 20000)
+
+  it.each([false, true])(
+    'rechecks selected photo history at claim (revoked: %s)',
+    async (revokeHistory) => {
+      const factDraft = {
+        question: 'Tell me about mountain tapirs',
+        reply: 'They live in forests and have thick coats.'
+      }
+      const f = await fixture({
+        kind: 'dm',
+        dedicated: 'match',
+        distinctCandidate: true,
+        factDraft,
+        abstainPhoto: true
+      })
+      const answer = await f.ordinary(authored('same-animal-topic', factDraft.question))
+      const first = 'same-animal-first-photo'
+      const original = await prepare(f, {
+        ...authored(first, 'What do they look like? I mean mountain tapirs.'),
+        quote: { id: 'unmapped-animal-original', text: answer, ofAira: true }
+      })
+      await f.dispatch(first, original)
+      const quotedAnswer = await f.finalText(first, 'same-animal-confirmed-answer')
+      await f.ordinary(authored('newer-unrelated-creature', 'Tell me about red pandas.'))
+      const mid = 'same-animal-more-photos'
+      const image = await prepare(f, {
+        ...authored(mid, 'Could you show me different images of that same animal again?'),
+        quote: { id: 'same-animal-confirmed-answer', text: quotedAnswer, ofAira: true }
+      })
+      if (revokeHistory) {
+        setSetting(f.app.storage, {
+          level: 'chat',
+          scope: f.chatId,
+          key: 'features.context',
+          value: false,
+          actor: 'fixture'
+        })
+        expect(await f.post('claim', mid, { id: image.id })).toMatchObject({ status: 409 })
+        expect(await f.finalText(mid)).toContain("I couldn't send the picture.")
+        expect(f.native.filter((call) => call.method === 'send_image_file')).toHaveLength(1)
+        return
+      }
+      await f.dispatch(mid, image)
+      await f.finalText(mid)
+      expect(f.dedicatedQueries).toEqual(['mountain tapirs photo', 'mountain tapirs photo'])
+      const sent = f.native.filter((call) => call.method === 'send_image_file')
+      expect(sent).toHaveLength(2)
+      expect(sent[0]!.digest).not.toBe(sent[1]!.digest)
+      expect(
+        f.app.storage.read((db) =>
+          db.prepare('SELECT requested_count,subject FROM web_photo_ingress WHERE inbound_mid=?').get(mid)
+        )
+      ).toMatchObject({ requested_count: 3, subject: 'mountain tapirs' })
+    },
+    20000
+  )
 
   it('survives a semantic abstention and removes a conversational lead-in from public attribution lookup', async () => {
     const f = await fixture({ kind: 'dm', identification: 'match', abstainPhoto: true })

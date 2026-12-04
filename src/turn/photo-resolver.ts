@@ -13,6 +13,7 @@ import {
   isEllipticalPhotoRequest,
   isExplicitQuotedPhotoRetry,
   isPhotoContinuationCue,
+  operativePhotoClauses,
   photoFactualQuestion
 } from './photo-intent.js'
 import {
@@ -104,11 +105,11 @@ const PRIVATE = /\b(?:private (?:person|individual|photo)|(?:my|your|our)\s+|pho
 const QUALIFIER =
   /^(?:['’]s\s+)?(?:(?:stuffed|soft|plush|action|collectible|toy|miniature|scale|model|vinyl)\s+)*(?:plush(?:ie|ies)?|toy(?:s)?|figure(?:s)?|figurine(?:s)?|doll(?:s)?|statue(?:s)?|model(?:s)?|replica(?:s)?|keychain(?:s)?|merch(?:andise)?|stuffed animal(?:s)?|plush toy(?:s)?|action figure(?:s)?|patung|boneka|model kereta|model cars?|model kits?|toy cars?|公仔|玩偶|手办|手辦|毛绒玩具|毛絨玩具|毛绒公仔|毛絨公仔|模型)$/iu
 const COUNT =
-  /\b(?:two|three|four|five|six|seven|eight|nine|ten|several|multiple|some|few|couple|examples|variants|versions|options|photos|photographs|pictures|pics|images|portraits|plushies|figurines|figures|toys|dolls|model cars|model kits|dua|tiga|beberapa|contoh|varian|[2-9]|[1-9]\d+)\b|[两兩二三四五六七八九十几幾][张張个個款种種]|一些|多个|多個/iu
+  /\b(?:two|three|four|five|six|seven|eight|nine|ten|several|multiple|some|few|couple|examples|variants|variations|versions|options|photos|photographs|pictures|pics|images|portraits|plushies|figurines|figures|toys|dolls|model cars|model kits|dua|tiga|beberapa|contoh|varian|[2-9]|[1-9]\d+)\b|[两兩二三四五六七八九十几幾][张張个個款种種]|一些|多个|多個/iu
 const EXAMPLE_CUE =
   /^(?:(?:some|any|a few|few|several|more|two|three|\d+)\s+)?(?:examples|variants|versions)(?:\s+of)?$|^(?:beberapa|dua|tiga)?\s*(?:contoh|varian)$/iu
 const IMAGE_NOUN =
-  /^(?:(?:a|an|the|one|some|any|several|few|a few|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)?(?:(?:full[- ]body|aerial)\s+)?(?:photos?|photographs?|pictures?|pics?|images?|portraits?|examples|variants|versions|options)(?:\s+(?:of|showing)\s+|\s+|$)/iu
+  /^(?:(?:a|an|the|one|some|any|several|few|a few|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)?(?:(?:full[- ]body|aerial)\s+)?(?:photos?|photographs?|pictures?|pics?|images?|portraits?|examples|variants|variations|versions|options)(?:\s+(?:of|showing)\s+|\s+|$)/iu
 const EN_REQUEST =
   /^(?:please\s+)?(?:(?:can|could|would)\s+(?:you|u)\s+)?(?:show|send|give|fetch|share|attach|get|find|look for|(?:can|could|may)\s+i\s+see|let me see|i (?:want|would like) to see)(?:\s+(?:me|us))?(?:\s+|$)/iu
 const MS_REQUEST =
@@ -265,7 +266,7 @@ function requestClauses(text: string): string[] {
 }
 
 function visualClauses(text: string): string[] {
-  return requestClauses(text).filter(hasPhotoIntentCue)
+  return operativePhotoClauses(text).map(stripRequestLeadIn)
 }
 
 function normalizedSubject(text: string): string {
@@ -336,14 +337,19 @@ function physicalTail(text: string): boolean {
 }
 
 /** Conservatively split one exact named merchandise construction; retain authored whitespace and offsets. */
-function namedProductParts(target: string): { primary: string; qualifier: string } | undefined {
+function namedProductParts(target: string, recalled = false): { primary: string; qualifier: string } | undefined {
   const value = target.replace(/^(?:a|an|the)\s+/iu, '')
   for (const separator of value.matchAll(/\s+/gu)) {
     const primary = value.slice(0, separator.index).replace(/['’]s$/u, '')
     const qualifier = value.slice(separator.index + separator[0].length)
     if (
       QUALIFIER.test(qualifier) &&
-      /^\p{Lu}[\p{L}\p{M}\p{N}'’-]*(?:\s+[\p{Lu}\p{N}][\p{L}\p{M}\p{N}'’-]*)*$/u.test(primary) &&
+      (/^\p{Lu}[\p{L}\p{M}\p{N}'’-]*(?:\s+[\p{Lu}\p{N}][\p{L}\p{M}\p{N}'’-]*)*$/u.test(primary) ||
+        (recalled &&
+          /^\p{Ll}[\p{L}\p{M}\p{N}'’-]*$/u.test(primary) &&
+          !/^(?:action|anime|collectible|collectable|vinyl|plastic|toy|model|miniature|large|small|new|old|different|more|many|red|blue|green|black|white|these|those|their|our|my|your)$/iu.test(
+            primary
+          ))) &&
       !/^(?:one|two|three|four|five|six|seven|eight|nine|ten|some|few|several|any|same|other|another|unknown|unnamed|unidentified|unspecified|random|someone|somebody|person)\b/iu.test(
         primary
       ) &&
@@ -370,6 +376,20 @@ function cleanTarget(text: string): string {
     .trim()
 }
 
+// Consume the entire delivery object. An explicit new name or an alternative is never a same-subject cue.
+const SAME_PHOTO_OBJECT =
+  /^(?:(?:a|an|one|two|three|four|five|six|seven|eight|nine|ten|some|a few|several|\d+)\s+)?(?:(different|more|another|new|other|additional)\s+)?(?:(?:full[- ]body|aerial)\s+)?(?:photos?|photographs?|pics?|pictures?|images?|portraits?)\s+of\s+(?:the |that )?same (?:creature|animal|species|subject|one|item|collectible|character|thing)(?: again)?(?: please)?$/iu
+
+export function samePhotoSubjectRequest(text: string): { excludePrevious: boolean } | undefined {
+  const clauses = visualClauses(text)
+  if (clauses.length !== 1 || !hasAuthoritativeVisualCue(text)) return
+  if (requestClauses(text).some((clause) => antecedent(clause) || /^(?:i mean|i meant)\b/iu.test(clause))) return
+  const clause = clauses[0]!.replace(/^just\s+/iu, '')
+  const lead = EN_REQUEST.exec(clause)
+  const match = lead && SAME_PHOTO_OBJECT.exec(clause.slice(lead[0].length))
+  if (match) return { excludePrevious: !!match[1] }
+}
+
 function explicitTarget(clause: string): string | undefined {
   const appearance =
     /^(?:what|how)\s+(?:does|do|did)\s+(.+?)\s+looks?\s+like(?:\s+.*)?$/iu.exec(clause)?.[1] ??
@@ -384,6 +404,7 @@ function explicitTarget(clause: string): string | undefined {
         clause
       )?.[1] ?? /^(?:beberapa|dua|tiga)?\s*(?:contoh|varian)\s+(.+)$/iu.exec(clause)?.[1])
   if (target === undefined) return undefined
+  if (SAME_PHOTO_OBJECT.test(target)) return 'it'
   const directAppearance = /^(?:what|how)\s+(.+?)\s+looks?\s+like(?:\s+.*)?$/iu.exec(target)?.[1]
   return cleanTarget(directAppearance ?? target)
 }
@@ -391,7 +412,7 @@ function explicitTarget(clause: string): string | undefined {
 function antecedent(clause: string): string | undefined {
   const request = clause.replace(/^(?:please\s+)?(?:(?:can|could|would)\s+(?:you|u)\s+)?(?:(?:also|please)\s+)*/iu, '')
   const match =
-    /^(?:(?:where|who|what)\s+(?:is|are|was|were|about)|(?:search|look)\s+for|look up|find|tell me about|what about)\s+(.+)$/iu.exec(
+    /^(?:(?:where|who|what)\s+(?:is|are|was|were|about)|(?:search|look)\s+for|look up|find|tell me about|what about|i mean(?:t)?)\s+(.+)$/iu.exec(
       request
     ) ?? /^(?:who|what|where)['’]s\s+(.+)$/iu.exec(request)
   return match && !hasPhotoIntentCue(clause) ? cleanTarget(match[1]!.replace(/\s+again$/iu, '')) : undefined
@@ -519,8 +540,10 @@ function disclaimsTopic(answer: string, topic: string): boolean {
 /** A concrete span pins policy and nominations alike. An unresolved exchange forbids a lower-tier guess. */
 function authoredExchangeFocus(scope: PhotoResolutionScope): ResolvedPhotoSpan | 'unresolved' | undefined {
   const selected = scope.passages.filter((p) => p.kind === 'quote' && eligible(p, scope))
+  const unresolvedSelection = scope.selectedAssistantQuote && selected.length === 0
+  if (unresolvedSelection && !scope.pairedTopicMatchesQuote) return 'unresolved'
   const pair = scope.selectedTopic ?? (selected.length ? undefined : scope.pairedTopic)
-  if (!pair) return
+  if (!pair) return unresolvedSelection ? 'unresolved' : undefined
   const [answer, topic] = scope.selectedTopic
     ? selected
     : scope.passages.filter((p) => p.kind === 'prior' && eligible(p, scope)).sort((a, b) => b.position - a.position)
@@ -544,7 +567,7 @@ function authoredExchangeFocus(scope: PhotoResolutionScope): ResolvedPhotoSpan |
   )
     return 'unresolved'
   // A question without a named topic can still have a named answer in the ordinary quote resolver.
-  if (!names.length) return
+  if (!names.length) return unresolvedSelection ? 'unresolved' : undefined
   const primary = exactFocusSpan(topic, names)
   if (!primary || !safeSubject(primary, scope) || disclaimsTopic(answer.text, primary.verbatim)) return 'unresolved'
   return primary
@@ -697,6 +720,36 @@ function descriptorMatchesRequest(text: string, descriptor: string): boolean {
   return targets.every((target) => isOpenTarget(target) || normalizedSubject(target) === normalizedSubject(descriptor))
 }
 
+function inOperativeClause(p: PhotoPassage, span: ResolvedPhotoSpan): boolean {
+  const end = span.range.start + [...span.verbatim.replace(/[.!?。！？]+$/u, '')].length
+  return operativePhotoClauses(p.text).some((clause) => {
+    const cue = locate(p, clause)
+    return cue && span.range.start >= cue.range.start && end <= cue.range.end
+  })
+}
+
+/** A repeated count or cue in reported speech must bind only to its operative occurrence. */
+function locateAuthority(p: PhotoPassage, verbatim: string): ResolvedPhotoSpan | undefined {
+  const unique = locate(p, verbatim)
+  if (unique) return unique
+  const spans: ResolvedPhotoSpan[] = []
+  for (const clause of operativePhotoClauses(p.text)) {
+    if (!clause.includes(verbatim)) continue
+    const cue = locate(p, clause)
+    const within = locate({ ...p, text: clause }, verbatim)
+    if (!cue || !within) return
+    spans.push({
+      ...cue,
+      verbatim,
+      range: {
+        start: cue.range.start + within.range.start,
+        end: cue.range.start + within.range.end
+      }
+    })
+  }
+  return spans.length === 1 ? spans[0] : undefined
+}
+
 function validIntent(span: ResolvedPhotoSpan, p: PhotoPassage, scope: PhotoResolutionScope): boolean {
   if (contextualVisual(p, scope)) return passageFor(span, scope) === p && span.verbatim === p.text.trim()
   return (
@@ -705,6 +758,7 @@ function validIntent(span: ResolvedPhotoSpan, p: PhotoPassage, scope: PhotoResol
     passageFor(span, scope) === p &&
     (hasAuthoritativeVisualCue(p.text) || hasNamedDisplayCue(p.text)) &&
     outsideQuotes(p, span) &&
+    inOperativeClause(p, span) &&
     (hasPhotoIntentCue(span.verbatim) ||
       ((EXAMPLE_CUE.test(span.verbatim) ||
         /^(?:see|show|send|find|get|give|fetch|share|attach|look(?:s)? like)\b/iu.test(span.verbatim)) &&
@@ -845,10 +899,116 @@ function focusedPrimary(p: PhotoPassage, scope: PhotoResolutionScope): ResolvedP
   }
 }
 
+type PhotoSubjectSpans = Pick<AuthorizedPhotoPlan, 'primary' | 'qualifier'>
+
+const PURCHASE_RECALL =
+  /^(?:do you (?:still )?(?:remember|recall)\s+)(?:that\s+)?(?:i (?:said|mentioned)\s+)?i (?:want(?:ed)?|was looking) to buy\s+/iu
+const REFERRING_IMAGES =
+  /^(?:(?:the|some|a few|one|two|three|several|more|\d+)\s+)?(?:images?|photos?|pictures?|examples?|variants?|variations?|versions?)(?: so i (?:can see|know) (?:how|what) they look like)?$/iu
+
+/** The reported purchase is subject data. Only the separate current display clause supplies intent. */
+function recalledCollectible(
+  p: PhotoPassage,
+  scope: PhotoResolutionScope
+): PhotoSubjectSpans | 'unresolved' | undefined {
+  const clauses = visualClauses(p.text)
+  const directive = clauses[0]?.replace(/^just\s+/iu, '')
+  if (
+    clauses.length !== 1 ||
+    !directive ||
+    !EN_REQUEST.test(directive) ||
+    !REFERRING_IMAGES.test(directive.replace(EN_REQUEST, ''))
+  )
+    return
+  const sentences = (text: string) =>
+    text
+      .split(/[.!?。！？;；\n]/u)
+      .map((part) => part.trim())
+      .filter(Boolean)
+  const currentSentences = sentences(p.text)
+  const currentRecall = currentSentences.some((part) => PURCHASE_RECALL.test(part))
+  if (currentSentences.some((part) => antecedent(part))) return
+  const topic = scope.selectedTopic
+  const source = currentRecall
+    ? p
+    : scope.passages.find(
+        (source) =>
+          source.kind === 'quote' &&
+          source.role === 'user' &&
+          source.position === topic?.topicPosition &&
+          eligible(source, scope)
+      )
+  if (!source) return scope.selectedAssistantQuote ? 'unresolved' : undefined
+  const parts = sentences(source.text)
+  const recalls = parts.filter((part) => PURCHASE_RECALL.test(part))
+  if (!recalls.length) return
+  if (
+    recalls.length !== 1 ||
+    parts.some(
+      (part) =>
+        !PURCHASE_RECALL.test(part) && !REFERRING_IMAGES.test(part.replace(/^just\s+/iu, '').replace(EN_REQUEST, ''))
+    )
+  )
+    return 'unresolved'
+  const object = recalls[0]!
+    .replace(PURCHASE_RECALL, '')
+    .replace(
+      /(?:\s+last time)?(?:\s+but there (?:are|were) (?:multiple|several|many|different) (?:variations|variants|versions))?$/iu,
+      ''
+    )
+  const item = namedProductParts(object, true)
+  if (!item || competing(object) || PRIVATE.test(object)) return 'unresolved'
+  const primary = locate(source, item.primary)
+  const qualifier = locate(source, item.qualifier)
+  if (
+    !primary ||
+    !qualifier ||
+    !safeSubject(primary, scope) ||
+    !safeSubject(qualifier, scope, true) ||
+    !outsideQuotes(source, primary)
+  )
+    return 'unresolved'
+  const answer =
+    source !== p &&
+    scope.passages.find(
+      (source) =>
+        source.kind === 'quote' &&
+        source.role === 'assistant' &&
+        source.position === topic?.answerPosition &&
+        eligible(source, scope)
+    )
+  if (source !== p && (!answer || disclaimsTopic(answer.text, object))) return 'unresolved'
+  return { primary, qualifier }
+}
+
+function freshPhotoPlan(
+  p: PhotoPassage,
+  scope: PhotoResolutionScope,
+  subject: PhotoSubjectSpans
+): AuthorizedPhotoPlan | undefined {
+  const clause = visualClauses(p.text)[0]
+  const intent = clause && locate(p, clause)
+  const depiction = requestedDepiction(p.text)
+  const quantity = requestQuantity(p)
+  if (!intent || !validIntent(intent, p, scope) || !depiction || !quantity) return
+  const plan: AuthorizedPhotoPlan = {
+    decision: 'photo',
+    ...subject,
+    intent,
+    depiction,
+    ...quantity,
+    replyMode: pureDirective(p.text) ? 'photo_only' : 'mixed'
+  }
+  return [...photoResolutionSubject(plan)].length <= 100 ? plan : undefined
+}
+
 /** Resolve only an exact, unique grammatical anchor in the authoritative focus tier. */
 export function resolveExactFocusedPhoto(scope: PhotoResolutionScope): AuthorizedPhotoPlan | undefined {
   const p = current(scope)
   if (!p || scope.quotedRetry || !hasAuthoritativeVisualCue(p.text)) return
+  if (samePhotoSubjectRequest(p.text)) return confirmedSubjectPlan(p, scope)
+  const collectible = recalledCollectible(p, scope)
+  if (collectible) return collectible === 'unresolved' ? undefined : freshPhotoPlan(p, scope, collectible)
   // An exact current product construction is already a grounded subject and
   // qualifier. The semantic resolver is unnecessary, even when plural intent
   // carries a requested count greater than the negotiated v3 delivery cap.
@@ -905,16 +1065,16 @@ function requestQuantity(authority: PhotoPassage, contextual = false) {
     const clauses = contextual ? [authority.text.trim()] : visualClauses(authority.text)
     for (const clause of clauses) {
       const terms = clause.matchAll(
-        /\b(?:a couple|a few|one|two|three|four|five|six|seven|eight|nine|ten|\d+|several|multiple|some|few|couple|examples|variants|versions|options|photos|photographs|pictures|pics|images|portraits|plushies|figurines|figures|toys|dolls|model cars|model kits|dua|tiga|beberapa|contoh|varian)\b|[两兩二三四五六七八九十几幾][张張个個款种種]|一些|多个|多個/giu
+        /\b(?:a couple|a few|one|two|three|four|five|six|seven|eight|nine|ten|\d+|several|multiple|some|few|couple|examples|variants|variations|versions|options|photos|photographs|pictures|pics|images|portraits|plushies|figurines|figures|toys|dolls|model cars|model kits|dua|tiga|beberapa|contoh|varian)\b|[两兩二三四五六七八九十几幾][张張个個款种種]|一些|多个|多個/giu
       )
       for (const term of terms) {
         const tail = clause.slice(term.index + term[0].length)
         const next =
-          /^\s+(?:photos?|photographs?|pictures?|pics?|images?|portraits?|examples?|variants?|versions?|options?|plushies|figurines|figures|toys|dolls|model cars|model kits|contoh|varian)\b/iu.exec(
+          /^\s+(?:photos?|photographs?|pictures?|pics?|images?|portraits?|examples?|variants?|variations?|versions?|options?|plushies|figurines|figures|toys|dolls|model cars|model kits|contoh|varian)\b/iu.exec(
             tail
           )?.[0]
         for (const phrase of [term[0] + (next ?? ''), term[0]]) {
-          const span = locate(authority, phrase)
+          const span = locateAuthority(authority, phrase)
           if (span && countMatches(span, desired.count, authority, desired.explicit, contextual)) {
             countEvidence = span
             break
@@ -1048,9 +1208,9 @@ export function validatePhotoResolutionDecision(
     return
   }
   const descriptor = locate(p, parsed.descriptorVerbatim)
-  const intent = locate(p, parsed.intentVerbatim)
+  const intent = locateAuthority(p, parsed.intentVerbatim)
   const exclusion = parsed.exclusion && nominated(scope, parsed.exclusion)
-  const countEvidence = parsed.countVerbatim && locate(p, parsed.countVerbatim)
+  const countEvidence = parsed.countVerbatim && locateAuthority(p, parsed.countVerbatim)
   if (!descriptor || !intent || (parsed.exclusion && !exclusion) || (parsed.countVerbatim && !countEvidence)) return
   const request: PhotoIdentificationRequest = {
     decision: 'identify',
@@ -1112,7 +1272,7 @@ export function photoResolutionRejectionReason(
       const json = /^\x60\x60\x60json\s*\n([\s\S]+)\n\x60\x60\x60$/u.exec(raw.trim())?.[1] ?? raw.trim()
       const identified = rawIdentificationSchema.safeParse(JSON.parse(json))
       if (!identified.success) return 'schema'
-      const intent = locate(p, identified.data.intentVerbatim)
+      const intent = locateAuthority(p, identified.data.intentVerbatim)
       if (!intent || !validIntent(intent, p, scope)) return 'cue'
       if (requestedCount(p.text)?.count !== identified.data.requestedCount) return 'count'
       if (identified.data.exclusion && !nominated(scope, identified.data.exclusion)) return 'focus'
@@ -1130,7 +1290,7 @@ export function photoResolutionRejectionReason(
     if (primary.kind !== 'quote' || primary.position !== projection.quote.position) return 'focus'
     if (requestedCount(projection.quote.text)?.count !== parsed.requestedCount) return 'count'
   } else {
-    const intent = parsed.intentVerbatim && locate(p, parsed.intentVerbatim)
+    const intent = parsed.intentVerbatim && locateAuthority(p, parsed.intentVerbatim)
     if (!continuation && (!intent || !validIntent(intent, p, scope))) return 'cue'
     if (primary.kind === 'prior' && scope.passages.some((source) => source.kind === 'quote' && eligible(source, scope)))
       return 'focus'
@@ -1251,7 +1411,7 @@ function requestedDepiction(text: string): AuthorizedPhotoPlan['depiction'] | un
 }
 
 const COUNT_NOUN =
-  /(?:photos?|photographs?|pictures?|pics?|images?|portraits?|examples?|variants?|versions?|options?|plushies|figurines|figures|toys|dolls|model cars|model kits|contoh|varian|gambar|foto)/iu
+  /(?:photos?|photographs?|pictures?|pics?|images?|portraits?|examples?|variants?|variations?|versions?|options?|plushies|figurines|figures|toys|dolls|model cars|model kits|contoh|varian|gambar|foto)/iu
 const EN_NUMBER =
   /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+|single|couple|dua|tiga|satu|empat|lima)\b/iu
 
@@ -1299,7 +1459,7 @@ function requestedCount(text: string, contextual = false): { count: 1 | 2 | 3; e
     if (explicit) counts.add(explicit)
     else if (/^(?:a|an|one|single)\s+(?:photo|photograph|picture|pic|image|portrait)\b/iu.test(target)) counts.add(1)
     if (
-      /\b(?:several|multiple|some|few|examples|variants|versions|options|photos|photographs|pictures|pics|images|portraits|plushies|figurines|figures|toys|dolls|model cars|beberapa|contoh|varian)\b|[几幾][张張个個款种種]|一些|多个|多個/u.test(
+      /\b(?:several|multiple|some|few|examples|variants|variations|versions|options|photos|photographs|pictures|pics|images|portraits|plushies|figurines|figures|toys|dolls|model cars|beberapa|contoh|varian)\b|[几幾][张張个個款种種]|一些|多个|多個/u.test(
         target
       )
     )
@@ -1326,15 +1486,15 @@ function countMatches(
       /\b(?:a couple|a few|one|two|three|[1-3])\s+of\b/iu.test(authoredClause(p, span))
     )
   }
-  if (!outsideQuotes(p, span) || !hasPhotoIntentCue(authoredClause(p, span))) return false
+  if (!outsideQuotes(p, span) || !inOperativeClause(p, span)) return false
   const points = [...p.text]
   const before = points.slice(0, span.range.start).join('')
   const following = points.slice(span.range.end).join('')
   const countNoun =
-    /\b(?:examples|variants|versions|options|photos|photographs|pictures|pics|images|portraits|plushies|figurines|figures|toys|dolls|model cars|model kits|contoh|varian)\b|[张張个個款种種]/iu
+    /\b(?:examples|variants|variations|versions|options|photos|photographs|pictures|pics|images|portraits|plushies|figurines|figures|toys|dolls|model cars|model kits|contoh|varian)\b|[张張个個款种種]/iu
   if (
     !countNoun.test(text) &&
-    !/^(?:\s+|^)(?:examples|variants|versions|options|photos|photographs|pictures|pics|images|portraits|plushies|figurines|figures|toys|dolls|model cars|model kits|contoh|varian)\b|^[张張个個款种種]/iu.test(
+    !/^(?:\s+|^)(?:examples|variants|variations|versions|options|photos|photographs|pictures|pics|images|portraits|plushies|figurines|figures|toys|dolls|model cars|model kits|contoh|varian)\b|^[张張个個款种種]/iu.test(
       following
     ) &&
     !/(?:\b(?:show|send|give|fetch|share|attach|get|find|tunjuk(?:kan)?)(?:\s+(?:me|us|saya))?\s+|(?:给我|給我|看看|发我|發我)\s*)$/iu.test(
@@ -1594,6 +1754,28 @@ function rebaseRetainedSpan(span: ResolvedPhotoSpan, scope: PhotoResolutionScope
   return source ? { ...span, kind: source.kind } : undefined
 }
 
+function confirmedSubjectPlan(p: PhotoPassage, scope: PhotoResolutionScope): AuthorizedPhotoPlan | undefined {
+  const selected = scope.selectedSubject
+  const pair = scope.selectedTopic
+  if (
+    !selected ||
+    !pair ||
+    pair.topicPosition !== selected.reference.topicPosition ||
+    pair.answerPosition !== selected.reference.answerPosition
+  )
+    return
+  const primary = rebaseRetainedSpan(selected.primary, scope)
+  const qualifier = selected.qualifier && rebaseRetainedSpan(selected.qualifier, scope)
+  if (
+    !primary ||
+    !safeSubject(primary, scope) ||
+    (selected.qualifier && (!qualifier || !safeSubject(qualifier, scope, true)))
+  )
+    return
+  const plan = freshPhotoPlan(p, scope, { primary, ...(qualifier ? { qualifier } : {}) })
+  return plan && { ...plan, selectedSubject: selected.reference }
+}
+
 /** Renew the exact already-authorized request, never nominate another subject for it. */
 export function resolveSelectedFrozenPhotoRetry(
   scope: PhotoResolutionScope,
@@ -1603,6 +1785,7 @@ export function resolveSelectedFrozenPhotoRetry(
   if (
     !projected ||
     origin.continuation ||
+    origin.selectedSubject ||
     origin.retryQuote ||
     !origin.intent ||
     origin.intent.position !== projected.quote.position ||
@@ -1697,6 +1880,10 @@ export function revalidatePhotoResolutionPlan(plan: PhotoResolutionPlan, scope: 
   if (plan.decision !== 'photo') return true
   const p = current(scope)
   if (!p) return false
+  if (samePhotoSubjectRequest(p.text)) return isDeepStrictEqual(plan, confirmedSubjectPlan(p, scope))
+  if (plan.selectedSubject) return false
+  const collectible = recalledCollectible(p, scope)
+  if (collectible) return collectible !== 'unresolved' && isDeepStrictEqual(plan, freshPhotoPlan(p, scope, collectible))
   if (scope.selectedClarification || isDeicticPhotoSelection(p.text)) {
     return isDeepStrictEqual(plan, resolveSelectedPhotoClarification(scope, plan.continuation))
   }
@@ -1859,6 +2046,7 @@ export function resolveFrozenPhotoRetry(
   const p = current(scope)
   if (
     !p ||
+    origin.plan?.selectedSubject ||
     continuation.kind !== 'unavailable' ||
     !scope.fence.historyEnabled ||
     !isPhotoContinuationCue(p.text) ||
@@ -1986,9 +2174,9 @@ export function validatePhotoResolution(
       ? exactCurrent
       : nominatedPrimary
   const qualifier = parsed.qualifier && nominated(scope, parsed.qualifier)
-  const nominatedIntent = parsed.intentVerbatim === null ? null : locate(p, parsed.intentVerbatim)
-  const countEvidence = parsed.countVerbatim && locate(p, parsed.countVerbatim)
-  const strip = parsed.stripRequestVerbatim && locate(p, parsed.stripRequestVerbatim)
+  const nominatedIntent = parsed.intentVerbatim === null ? null : locateAuthority(p, parsed.intentVerbatim)
+  const countEvidence = parsed.countVerbatim && locateAuthority(p, parsed.countVerbatim)
+  const strip = parsed.stripRequestVerbatim && locateAuthority(p, parsed.stripRequestVerbatim)
   const validContinuation =
     continuation &&
     photoContinuationSchema.safeParse(continuation).success &&
@@ -2027,7 +2215,10 @@ export function validatePhotoResolution(
     ...(countEvidence ? { countEvidence } : {}),
     replyMode: pureDirective(p.text) || validContinuation || contextualVisual(p, scope) ? 'photo_only' : 'mixed',
     ...(strip && directiveAt(strip, scope) ? { stripRequest: strip } : {}),
-    ...(validContinuation ? { continuation: validContinuation } : {})
+    ...(validContinuation ? { continuation: validContinuation } : {}),
+    ...(scope.selectedSubject && samePhotoSubjectRequest(p.text)
+      ? { selectedSubject: scope.selectedSubject.reference }
+      : {})
   }
   return revalidatePhotoResolutionPlan(plan, scope) ? plan : undefined
 }

@@ -6,18 +6,23 @@ import { createStandaloneDeliveryLedger } from '../../src/gateway/standalone-del
 import { createPhotoDelivery, recoverPhotoCheckpoints } from '../../src/gateway/web-photo-delivery.js'
 import { forgetBarrier } from '../../src/memory/store.js'
 import { pruneRecords } from '../../src/records/retention.js'
-import { ensureChat, setChatStatus } from '../../src/settings/chats.js'
+import { ensureChat, ensureSubject, setChatStatus } from '../../src/settings/chats.js'
+import { setSetting } from '../../src/settings/settings.js'
 import { readVerifiedAssistantQuote, recordOrdinaryTextReceipt } from '../../src/storage/assistant-quote.js'
 import { putFile } from '../../src/storage/files.js'
 import { closeTurn, openTurn, receiveInbound } from '../../src/storage/turns.js'
 import {
   admitPhotoIngress,
+  authoredHash,
   bindPreparedPhoto,
   claimPhotoAttempt,
-  freezePhotoSubject
+  freezePhotoSubject,
+  persistPhotoResolution
 } from '../../src/storage/web-photo.js'
+import { plainCleaner } from '../../src/turn/defaults.js'
 import { claimPending, storeUserMessage } from '../../src/turn/window.js'
 import { pruneRecords as prunePriorRecords } from '../fixtures/retention/cf09ec6/retention.js'
+import { scriptedRunner, startTestCore } from '../support/core.js'
 import { tmpDir, tmpStorage } from '../support/tmp.js'
 
 const cleanup: (() => void)[] = []
@@ -31,8 +36,8 @@ const reply = {
   unsent: 'Driver Kestrel finished fourth. No photo sent.',
   uncertain: 'Driver Kestrel finished fourth. Photo delivery could not be confirmed.'
 }
-function fixture() {
-  const storage = tmpStorage()
+function fixture(storage = tmpStorage(), authoredCount?: 2 | 3 | 5) {
+  const requestedCount = authoredCount === 5 ? 3 : authoredCount
   const filesDir = tmpDir()
   const data = execFileSync('ffmpeg', [
     '-v',
@@ -57,7 +62,7 @@ function fixture() {
   const attempt = {
     chatId,
     mid: 'inbound-a',
-    senderId: 'member-a',
+    senderId: ensureSubject(storage, 'member-a'),
     routeId: 'route-a',
     turnId: 'turn-a',
     fence: 'fence-a'
@@ -76,6 +81,9 @@ function fixture() {
     photoMimes: () => ['image/jpeg', 'image/png']
   })
   cleanup.push(delivery.closeTimers)
+  const text = requestedCount
+    ? `Send me ${authoredCount} photos of Driver Kestrel.`
+    : 'Which place? Send a photo of Driver Kestrel.'
   admitPhotoIngress(
     storage,
     { ...attempt, evidenceHash: 'a'.repeat(64) },
@@ -83,7 +91,7 @@ function fixture() {
       kind: 'owned',
       origin: 'natural',
       deadline,
-      text: 'Which place? Send a photo of Driver Kestrel.'
+      text
     },
     now
   )
@@ -96,6 +104,33 @@ function fixture() {
       photoRouteId: attempt.routeId,
       also(db) {
         expect(claimPhotoAttempt(db, attempt, attempt.turnId, attempt.fence, now)).toBe(true)
+        if (requestedCount) {
+          const span = (verbatim: string) => ({
+            kind: 'current' as const,
+            role: 'user' as const,
+            position: 1,
+            verbatim,
+            passageHash: authoredHash(text),
+            range: { start: text.indexOf(verbatim), end: text.indexOf(verbatim) + verbatim.length }
+          })
+          expect(
+            persistPhotoResolution(
+              db,
+              attempt,
+              {
+                decision: 'photo',
+                primary: span('Driver Kestrel'),
+                intent: span(text),
+                depiction: 'portrait',
+                requestedCount,
+                countEvidence: span(String(authoredCount)),
+                replyMode: 'photo_only'
+              },
+              'policy',
+              now
+            )
+          ).toBe(true)
+        }
         expect(
           freezePhotoSubject(db, attempt, { text: 'Driver Kestrel', depiction: 'portrait', evidence: {} }, now)
         ).toBe(true)
@@ -141,6 +176,114 @@ function fixture() {
   }
 }
 describe('one native photo attempt and immutable reply', () => {
+  const complaint = 'I requested several, but you only sent one'
+  const ordinary = "Passing pictures along isn't a thing I can do in this chat."
+  async function countFixture(count: 2 | 3 | 5, confirmed = true, draft = "I didn't send you anything.") {
+    const runner = scriptedRunner(() => draft)
+    let route = 'route-a'
+    let f: ReturnType<typeof fixture>
+    const core = await startTestCore({
+      runner,
+      deps: {
+        now: () => f.now(),
+        nativePhotos: {
+          currentRoute: () => route,
+          mayPrepare: () => true,
+          mimes: () => ['image/png'],
+          cleaner: plainCleaner,
+          get delivery() {
+            return f.delivery
+          }
+        }
+      }
+    })
+    f = fixture(core.storage, count)
+    const claim = { ...f.attempt, id: f.seal()!.id }
+    expect(f.delivery.claim(claim)?.kind).toBe('image')
+    expect(
+      f.delivery.ack(
+        confirmed ? { ...claim, outcome: 'confirmed', nativeId: 'native-image' } : { ...claim, outcome: 'unknown' }
+      )
+    ).toBe(true)
+    const send = async (text = complaint, sender = 'member-a', chat = 'fixture@lid', mid = 'count-complaint') => {
+      const event = { mid, text, kind: 'dm' as const, chat, sender }
+      expect(
+        await core.turns.handlePhotoIngress!({
+          ...event,
+          schemaVersion: 3,
+          routeId: route,
+          profile: 'test',
+          platform: 'whatsapp',
+          provenance: 'authored'
+        })
+      ).toBe('pass')
+      return (await core.gateway.send({ ...event, chat: { waId: chat, kind: event.kind } })).content
+    }
+    return {
+      ...f,
+      core,
+      runner,
+      send,
+      changeRoute: () => {
+        route = 'route-b'
+      }
+    }
+  }
+
+  it.each([5, 3, 2] as const)(
+    'corrects the ordinary count complaint from %i requested and one native confirmation',
+    async (count) => {
+      const f = await countFixture(count)
+      expect(await f.send(count === 2 ? 'You just sent one photo.' : complaint)).toBe(
+        'You asked for multiple photos. I sent 1.'
+      )
+      expect(f.runner.inputs).toEqual([])
+      expect(
+        f.storage.read((db) =>
+          db.prepare('SELECT count(*) FROM standalone_delivery WHERE web_photo_receipt_id IS NOT NULL').pluck().get()
+        )
+      ).toBe(1)
+    }
+  )
+
+  it.each([
+    'unknown delivery',
+    'other chat',
+    'other member',
+    'other route',
+    'forget',
+    'time',
+    'history off',
+    'short window',
+    'intervening turn',
+    'separate factual clause'
+  ] as const)('keeps the ordinary reply for a count complaint with %s', async (reason) => {
+    const f = await countFixture(3, reason !== 'unknown delivery', ordinary)
+    if (reason === 'forget') f.storage.tx((db) => forgetBarrier(db, f.attempt.chatId, f.now))
+    if (reason === 'time') f.advance(120_001)
+    if (reason === 'other route') f.changeRoute()
+    if (reason === 'other chat') f.core.activate('fixture-other', 'dm')
+    if (reason === 'history off' || reason === 'short window')
+      setSetting(f.storage, {
+        level: 'chat',
+        scope: f.attempt.chatId,
+        actor: 'test',
+        ...(reason === 'history off'
+          ? { key: 'features.context', value: false }
+          : { key: 'context.maxMessages', value: 2 })
+      })
+    if (reason === 'intervening turn')
+      await f.send('Explain the archive policy.', 'member-a', 'fixture@lid', 'other-turn')
+    const text = reason === 'separate factual clause' ? complaint + '. Who drew the map?' : complaint
+    const result = await f.send(
+      text,
+      reason === 'other member' ? 'member-b' : 'member-a',
+      reason === 'other chat' ? 'fixture-other' : 'fixture@lid'
+    )
+    expect(result).toBe(ordinary)
+    expect(f.runner.inputs.at(-1)?.messages.at(-1)?.content).toContain(text)
+  })
+
   function claimedText(f: ReturnType<typeof fixture>) {
     const image = f.seal()!
     expect(f.delivery.claim({ ...f.attempt, id: image.id })).not.toBeNull()

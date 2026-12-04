@@ -473,6 +473,137 @@ describe('semantic photo resolver', () => {
     expect(resolveExactFocusedPhoto(scope(text))).toBeUndefined()
   })
 
+  it('grounds lower-case merchandise in recall while deriving quantity from the visual clause', () => {
+    const recall = 'Do you recall I said I wanted to buy kestrel figures last time but there are several variations'
+    const request = 'Could you show me a few variations so I can see how they look like'
+    const s = scope(recall + '? ' + request + '?')
+    const plan = resolveExactFocusedPhoto(s)
+    expect(plan).toMatchObject({
+      primary: { kind: 'current', verbatim: 'kestrel' },
+      qualifier: { kind: 'current', verbatim: 'figures' },
+      intent: { verbatim: request },
+      requestedCount: 3,
+      countEvidence: { verbatim: 'a few variations' },
+      replyMode: 'mixed'
+    })
+    expect(revalidatePhotoResolutionPlan(plan!, s)).toBe(true)
+    expect(photoResolutionFacts(plan!, s.passages[1]!.text)).toContain(recall)
+    expect(
+      validatePhotoResolutionDecision(
+        JSON.stringify({
+          decision: 'photo',
+          subject: { sourceId: 'current', verbatim: 'kestrel' },
+          qualifier: { sourceId: 'current', verbatim: 'figures' }
+        }),
+        s
+      )
+    ).toEqual(plan)
+    expect(revalidatePhotoResolutionPlan({ ...plan!, qualifier: undefined }, s)).toBe(false)
+  })
+
+  it('locates repeated count words in the operative request after a recalled quantity', () => {
+    const text = 'Do you recall I asked for two photos? Show me two photos of Kestrel.'
+    const s = scope(text)
+    const plan = validatePhotoResolutionDecision(
+      JSON.stringify({
+        decision: 'photo',
+        subject: { sourceId: 'current', verbatim: 'Kestrel' }
+      }),
+      s
+    )
+    expect(plan).toMatchObject({
+      requestedCount: 2,
+      countEvidence: {
+        verbatim: 'two photos',
+        range: { start: text.lastIndexOf('two photos'), end: text.lastIndexOf('two photos') + 10 }
+      }
+    })
+    if (plan?.decision !== 'photo') throw new Error('expected plan')
+    expect(revalidatePhotoResolutionPlan(plan, s)).toBe(true)
+    expect(
+      revalidatePhotoResolutionPlan(
+        {
+          ...plan,
+          countEvidence: {
+            ...plan.countEvidence!,
+            range: { start: text.indexOf('two photos'), end: text.indexOf('two photos') + 10 }
+          }
+        },
+        s
+      )
+    ).toBe(false)
+  })
+
+  it('does not substitute a newer verified exchange when a selected assistant quote is stale', () => {
+    const base = selectedExchange('Show me a photo of it.')
+    const s: PhotoResolutionScope = {
+      ...base,
+      selectedTopic: undefined,
+      selectedAssistantQuote: true,
+      passages: base.passages.filter((p) => p.kind !== 'quote')
+    }
+    expect(resolveExactFocusedPhoto(s)).toBeUndefined()
+    expect(
+      validatePhotoResolutionDecision(
+        JSON.stringify({
+          decision: 'photo',
+          subject: { sourceId: 'recent-topic', verbatim: 'silver foxes' }
+        }),
+        s
+      )
+    ).toBeUndefined()
+    const explicit = {
+      ...s,
+      passages: s.passages.map((p) => (p.kind === 'current' ? { ...p, text: 'Show me a photo of red pandas.' } : p))
+    }
+    expect(resolveExactFocusedPhoto(explicit)).toMatchObject({ primary: { kind: 'current', verbatim: 'red pandas' } })
+  })
+
+  it('rejects intent and count evidence inside a historical report of a photo directive', () => {
+    const s = scope('Do you remember I said send me two images? Show me two photos of Kestrel.')
+    const nomination = { subject: { sourceId: 'current', verbatim: 'Kestrel' }, requestedCount: 2 }
+    expect(
+      validatePhotoResolution(raw({ ...nomination, intentVerbatim: 'Show me', countVerbatim: 'two photos' }), s)
+    ).toBeDefined()
+    expect(
+      validatePhotoResolution(
+        raw({ ...nomination, intentVerbatim: 'send me two images', countVerbatim: 'two photos' }),
+        s
+      )
+    ).toBeUndefined()
+    expect(
+      validatePhotoResolution(raw({ ...nomination, intentVerbatim: 'Show me', countVerbatim: 'two images' }), s)
+    ).toBeUndefined()
+  })
+
+  it.each(['emberling figures or Kestrel figures', 'my friend’s figures', 'some figures', 'action figures'])(
+    'does not infer a collectible name from %s',
+    (object) => {
+      const s = scope('Do you remember I wanted to buy ' + object + ' last time? Show me a few variations.')
+      expect(resolveExactFocusedPhoto(s)).toBeUndefined()
+      expect(
+        validatePhotoResolutionDecision(
+          JSON.stringify({ decision: 'photo', subject: { sourceId: 'prior', verbatim: 'Kestrel' } }),
+          s
+        )
+      ).toBeUndefined()
+    }
+  )
+
+  it('prefers the explicit current animal to a selected same-creature reference', () => {
+    const s = selectedExchange(
+      'Please send me a picture of the same species. I mean red pandas.',
+      'Tell me about mountain tapirs.'
+    )
+    expect(resolveExactFocusedPhoto(s)).toMatchObject({ primary: { kind: 'current', verbatim: 'red pandas' } })
+    expect(
+      validatePhotoResolutionDecision(
+        JSON.stringify({ decision: 'photo', subject: { sourceId: 'selected-topic', verbatim: 'mountain tapirs' } }),
+        s
+      )
+    ).toBeUndefined()
+  })
+
   it('recognizes a named current antecedent without a trailing recall marker', () => {
     const s = scope('Who is kestrel again? Show me her.')
     expect(

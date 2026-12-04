@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import {
   rankPhotoCandidates,
@@ -439,6 +440,33 @@ describe('compositional evidence', () => {
 })
 
 describe('bounded preparation attempts', () => {
+  it('skips an exactly repeated image and selects the next grounded candidate', async () => {
+    const previous = image('png')
+    const distinct = image('mjpeg')
+    const candidates = [candidate('a1', subject), candidate('a2', subject, { providerRank: 2 })]
+    const download = vi.fn(async (url: string) =>
+      url === candidates[0]!.url
+        ? { data: previous, contentType: 'image/png' }
+        : { data: distinct, contentType: 'image/jpeg' }
+    )
+    const input = {
+      subject,
+      depiction: 'portrait' as const,
+      candidates,
+      allowedMimes: portable,
+      signal: signal(),
+      page: { download }
+    }
+    const excluded = createHash('sha256').update(previous).digest('hex')
+    expect(await selectPhotoCandidateDetailed({ ...input, excludeImageSha256: excluded })).toMatchObject({
+      photo: { data: distinct }
+    })
+    expect(download).toHaveBeenCalledTimes(2)
+    expect(await selectPhotoCandidateDetailed(input)).toMatchObject({ photo: { data: previous } })
+    expect(
+      await selectPhotoCandidateDetailed({ ...input, candidates: [candidates[0]!], excludeImageSha256: excluded })
+    ).toEqual({ reason: 'no_eligible_candidates' })
+  })
   it('does not enter decode after the total deadline passes during download', async () => {
     let now = 0
     const download = vi.fn(async () => {

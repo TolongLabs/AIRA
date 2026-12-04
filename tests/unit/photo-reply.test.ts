@@ -86,6 +86,21 @@ describe('trusted photo notice before final footer', () => {
     ).toBe('Driver Kestrel finished fourth.')
   })
 
+  it('keeps the factual answer to a mixed picture request beside its clarification', () => {
+    const facts = 'The markings vary with age.'
+    const draft = `${facts} Passing pictures along isn’t a thing I can do in this chat.`
+    expect(cleanReply(draft, { ...opts, footerOff: true, photoOutcome: 'clarify' }).content).toBe(
+      `${facts}\n\nWho or what would you like to see?`
+    )
+    expect(photoHistoryText(draft)).toBe(facts)
+  })
+
+  it('keeps a factual description of limits on sharing pictures', () => {
+    const facts = "Passing pictures along isn't a thing I can do without the owner's permission."
+    expect(photoFactualText(facts)).toBe(facts)
+    expect(cleanReply(facts, { ...opts, footerOff: true }).content).toBe(facts)
+  })
+
   it.each([
     ['The observatory opened in 1984. Empty frame on my end.', 'The observatory opened in 1984.'],
     ['The frame’s empty here, but the observatory opened in 1984.', 'the observatory opened in 1984.'],

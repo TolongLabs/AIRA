@@ -164,5 +164,6 @@ export interface PhotoPreparationArgs {
   product?: boolean
   photoOnly?: boolean
   depiction: PhotoDepiction
+  excludeImageSha256?: string
   reuse?: BoundPhoto
 }

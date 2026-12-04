@@ -234,6 +234,9 @@ async function prepareOwnedPhoto(storage: Storage, ports: ToolPorts, args: Photo
     return { ok: false, kind: 'timeout', reason: 'budget_exhausted' } as const
   if (args.reuse) {
     const file = args.reuse
+    if (file.sha256 === args.excludeImageSha256) {
+      return { ok: false, kind: 'unavailable', reason: 'no_eligible_candidates' } as const
+    }
     const mime = Object.entries(IMAGE_EXTENSIONS).find(([, ext]) => file.path.endsWith(ext))?.[0]
     const data = readOwnedFile(ports.filesDir, file, MAX_PHOTO_BYTES)
     if (!data || !mime || !validatePhotoSignature({ data, contentType: mime }, control.allowedMimes)) {

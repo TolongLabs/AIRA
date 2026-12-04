@@ -106,11 +106,29 @@ decision produces the ordinary factual reply with no photo status or photo promp
 
 Visual authority and subject identification are distinct decisions. A currently authored
 affirmative visual request can grant a bounded search for a public subject without naming it.
+Derive operative visual clauses independently of separately reported recall or factual clauses.
+A reporting verb in an earlier completed question is not a veto of a new affirmative request;
+quoted, hypothetical, conditional, cancelled and negated directives themselves grant nothing.
+Use the same operative spans for admission, resolution, quantity and factual projection.
 An affirmative elliptical follow-up is eligible; a selected, verified authored photo request
 can be renewed by an explicit current retry of that quote. Neither historical text nor a
 retrieved result grants new authority. Resolve subject focus in precedence order: explicit
 current target, verified selected quote and bounded verified quote-chain, then recent dialogue.
 Unrelated recent topics cannot displace a selected quote.
+A fresh affirmative same-subject image request can reference a verified selected assistant
+bubble from a prior authorized, natively confirmed photo turn. Recover the exact frozen public
+subject and qualifier as data from that turn's validated plan and still-retained source spans.
+The current request independently supplies intent, requested count and depiction; the old photo
+receipt is not fresh consent and must never be replayed as a new native delivery. Freeze the
+selected origin plan digest and revalidate the same route, member, history and forget fences,
+including immediately before the native image claim releases bytes.
+If the origin or exact evidence is missing, clarify rather than substitute a newer topic.
+When the current request explicitly asks for different or additional pictures, exclude the
+confirmed origin file digest from bounded candidate selection. Do not knowingly send that exact
+file again; this is not a perceptual dedup guarantee or a relaxation of the v3 delivery cap.
+A separate recall clause may name the exact physical collectible referred to by an operative
+variants/examples/image clause. Its words supply subject data, not authority; retain both the
+named entity and physical qualifier and require an unambiguous current referring request.
 An unresolved visual reference may inherit a single exact authored subject
 from a verified answered exchange: either the immediately preceding retained
 user/assistant pair, or the unique authored inbound of a verified selected
@@ -145,6 +163,11 @@ invent the delivery result; only code-owned final presentation reflects that res
 Pure corrective visual requests that resolve to clarification require only the
 code-owned clarification notice, not a persona explanation of media capabilities.
 Retain any distinct factual clauses.
+For a factual follow-up about an immediately preceding confirmed photo delivery, code may
+provide the actual delivered count and whether multiple photos were requested as bounded,
+verified chat-event data. The capped requested count alone is not proof of the exact authored quantity.
+Never let a persona deny a confirmed native delivery or imply that a v3 capped request sent
+its entire requested count. This fact is not a new visual grant and exposes no tool machinery.
 Record finite redacted rejection categories, not raw resolver output or chat text.
 
 The resolver nominates only a grounded span, an optional physical qualifier, or a

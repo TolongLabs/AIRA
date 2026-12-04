@@ -4,7 +4,13 @@ import type { PackSet } from '../character/loader.js'
 import type { LineKind } from '../character/schema.js'
 import type { Config } from '../config/schema.js'
 import { identityClaim } from '../format/fourth-wall.js'
-import { type PhotoReplyOutcome, photoFactualText, sharePhotoFooterLinks } from '../format/photo-reply.js'
+import {
+  type PhotoReplyOutcome,
+  photoCountReply,
+  photoFactualText,
+  photoNoticeLanguage,
+  sharePhotoFooterLinks
+} from '../format/photo-reply.js'
 import { portableReminderMid, type ReminderOccurrence, type ReminderScope } from '../gateway/reminder-scope.js'
 import type { GatewayRequest, TurnAttachment } from '../gateway/request.js'
 import { compactDue } from '../gateway/schedule.js'
@@ -14,6 +20,7 @@ import { modelRecordContext } from '../judge/systemone.js'
 import { linkPhotos } from '../media/link-intake.js'
 import { mediaPromptText, mediaToRead, type TurnMedia, type TurnMediaResult } from '../media/turn-media.js'
 import { forgetEpoch } from '../memory/store.js'
+import { FORGOTTEN_MESSAGE } from '../memory/types.js'
 import {
   beginPhotoIdentification,
   chargePhotoIdentificationLookup,
@@ -63,7 +70,8 @@ import {
   persistPhotoResolution,
   photoReplyEpochCurrent,
   readPhotoContinuation,
-  readPhotoRequest
+  readPhotoRequest,
+  type StoredPhotoRequest
 } from '../storage/web-photo.js'
 import type { SearchPort } from '../tools/ports.js'
 import type { Alerter } from './alerts.js'
@@ -119,6 +127,7 @@ import {
   resolveSelectedFrozenPhotoRetry,
   resolveSelectedPhotoClarification,
   revalidatePhotoResolutionPlan,
+  samePhotoSubjectRequest,
   validatePhotoResolutionDecision,
   validIdentificationRequest
 } from './photo-resolver.js'
@@ -157,6 +166,7 @@ import {
 
 /** A deterministic pin is only a single uncomplicated depiction, never a batch or merchandise request. */
 function needsSemanticPhoto(text: string, target?: string | null): boolean {
+  if (samePhotoSubjectRequest(text)) return true
   if (target && isDescriptivePhotoReference(target)) return true
   if (target && /\bfrom (?:above|the air|(?:a )?bird['’]s-eye view)\b|\baerial view\b/iu.test(target)) return true
   if (
@@ -170,6 +180,66 @@ function needsSemanticPhoto(text: string, target?: string | null): boolean {
 
 function photoResolverUnavailable(budget: TurnToolBudget): boolean {
   return budget.running || budget.photoPhase === 'unconfirmed' || budget.photoPhase === 'resolving'
+}
+
+// A whole-message complaint is a question about the previous send. Never consume a second clause or a new request.
+function isPhotoCountComplaint(text: string): boolean {
+  return (
+    /^i (?:said|asked for|requested) (?:a )?(?:few|several|multiple|two|three|[2-3])(?: (?:photos?|pictures?|pics?|images?))?,? but you (?:only |just )?sent (?:me )?(?:only |just )?(?:one|1)(?: (?:photo|picture|pic|image))?[.!?]*$/iu.test(
+      text
+    ) || /^you (?:only|just) sent (?:me )?(?:one|1) (?:photo|picture|pic|image)[.!?]*$/iu.test(text)
+  )
+}
+
+/** Only the immediately preceding retained exchange and a native document confirmation establish this fact. */
+function confirmedPhotoCounts(
+  db: Db,
+  binding: PhotoBinding,
+  currentText: string,
+  turnId: string,
+  limits: { historyEnabled: boolean; maxMessages: number; windowDays: number },
+  at: Date
+) {
+  if (!limits.historyEnabled || limits.maxMessages < 3) return
+  const row = db
+    .prepare(
+      `
+    WITH previous AS (
+      SELECT id,role,turn_id,mid,sender_id,content,created_at FROM session_message WHERE chat_id=@chatId
+      AND id < (SELECT id FROM session_message WHERE chat_id=@chatId AND mid=@mid AND sender_id=@senderId
+        AND turn_id=@turnId AND role='user' AND content=@currentText AND quote IS NULL)
+      ORDER BY id DESC LIMIT 2
+    )
+    SELECT p.requested_count AS requested,count(d.delivery_id) AS delivered,u.content,p.authored_hash AS originHash
+    FROM previous u JOIN previous a ON a.turn_id=u.turn_id AND a.role='assistant' AND a.id>u.id
+    JOIN web_photo_ingress p ON p.chat_id=@chatId AND p.inbound_mid=u.mid AND p.attempt_turn_id=u.turn_id
+    JOIN turn t ON t.turn_id=u.turn_id AND t.chat_id=p.chat_id AND t.sender_id=p.sender_id AND t.state='delivered'
+    JOIN web_photo_ingress c ON c.chat_id=p.chat_id AND c.sender_id=p.sender_id AND c.route_id=p.route_id
+      AND c.forget_epoch=p.forget_epoch AND c.inbound_mid=@mid AND c.disposition='pass' AND c.authored_hash=@currentHash
+    JOIN standalone_delivery d ON d.chat_id=p.chat_id AND d.route_id=p.route_id AND d.turn_id=p.attempt_turn_id
+      AND d.inbound_mid=p.inbound_mid AND d.web_photo_receipt_id=p.preparation_receipt_id AND d.kind='document'
+      AND d.file_sha256=p.file_sha256 AND d.state='confirmed' AND d.web_photo_native_id_hash IS NOT NULL
+      AND d.finished_at BETWEEN @recent AND c.created_at
+    WHERE u.role='user' AND u.sender_id=@senderId AND p.sender_id=u.sender_id AND p.route_id=@routeId
+      AND p.disposition='owned' AND p.resolution_state='authorized' AND p.requested_count IS NOT NULL
+      AND p.forget_epoch=@epoch AND p.cancelled_at IS NULL AND a.content<>@forgotten
+      AND min(u.created_at,a.created_at,p.created_at,d.finished_at)>=@oldest AND max(u.created_at,a.created_at,c.created_at)<=@at
+    GROUP BY p.inbound_mid`
+    )
+    .get({
+      ...binding,
+      turnId,
+      currentText,
+      currentHash: authoredHash(currentText),
+      epoch: forgetEpoch(db, binding.chatId),
+      at: at.toISOString(),
+      oldest: new Date(at.getTime() - limits.windowDays * 86_400_000).toISOString(),
+      recent: new Date(at.getTime() - 120_000).toISOString(),
+      forgotten: FORGOTTEN_MESSAGE
+    }) as { requested: number; delivered: number; content: string; originHash: string } | undefined
+  return row && row.originHash === authoredHash(row.content)
+    ? { requested: row.requested, delivered: row.delivered }
+    : undefined
 }
 
 /** An unexpired grant is not enough: the exact originating authored message must still be in scope. */
@@ -361,6 +431,60 @@ const COMMAND_TEXT = /(?:^|[ \t\r\n])\/[a-z][a-z0-9]*(?=$|\s|[.,!?;:](?=\s|$))/i
 /** Leading `/think` prefix (docs/trd/models.md#deeper-thinking). First word only, any case. */
 const THINK_PREFIX = /^\s*\/think(?:\s+|$)/i
 
+/** Only the already-verified raw self mention may be stripped from the normalized stored text. */
+function admittedActionText(text: string, packName: string, hash: string): string | null {
+  if (authoredHash(text.trim()) === hash) return text.trim()
+  const label = '@' + packName
+  if (!text.trimStart().startsWith(label)) return null
+  const tail = text.trimStart().slice(label.length)
+  if (!/^[\s,:]/u.test(tail)) return null
+  const addressed = tail
+    .replace(/^[\s,:]+/u, '')
+    .replace(THINK_PREFIX, '')
+    .trim()
+  return authoredHash(addressed) === hash ? addressed : null
+}
+
+function currentPhotoHistoryLimits(
+  settings: ReturnType<typeof resolveSettings>,
+  windowDays: number,
+  override?: number
+) {
+  const value = settings['context.maxMessages']?.value
+  const limit =
+    override ?? (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 100 ? value : 40)
+  return {
+    historyEnabled: settings['features.context']?.value !== false && limit > 0,
+    maxMessages: limit,
+    windowDays
+  }
+}
+
+/** Rebuild a selected subject's exact live scope using the original admitted action and current history settings. */
+export function revalidateSelectedPhotoClaim(
+  db: Db,
+  attempt: PhotoAttempt,
+  request: StoredPhotoRequest,
+  packName: string,
+  settings: ReturnType<typeof resolveSettings>,
+  windowDays: number,
+  now: () => Date
+): boolean {
+  const plan = request.resolutionPlan
+  if (plan?.decision !== 'photo' || !plan.selectedSubject || !request.actionHash) return false
+  const text = db
+    .prepare(
+      "SELECT content FROM session_message WHERE chat_id=? AND mid=? AND sender_id=? AND turn_id=? AND role='user'"
+    )
+    .pluck()
+    .get(attempt.chatId, attempt.mid, attempt.senderId, attempt.turnId)
+  if (typeof text !== 'string') return false
+  const action = admittedActionText(text, packName, request.actionHash)
+  if (action === null) return false
+  const scope = scopedPhotoResolutionDialogue(db, attempt, action, currentPhotoHistoryLimits(settings, windowDays), now)
+  return planStillGrounded(db, attempt, plan, scope)
+}
+
 interface Waiter {
   mid: string
   senderId: string
@@ -395,6 +519,7 @@ interface Outcome {
   stamps: [TurnStage, Date][]
   context?: TurnContext
   photoSeal?: Omit<SealedPhotoReply, 'dispatchDeadline'>
+  countReplyCurrent?: (db: Db) => boolean
   diagnostics?: { request: string; reply?: string }
   researchDelivery?: { jobId: string; fileId?: string; openOffer: boolean }
 }
@@ -1448,7 +1573,36 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       const factCallsAtEntry = outcome.calls.length
       let activeFactRun: Promise<RunResult> | undefined
       try {
-        if (photoRequested && photoOnly && commands.length === 0) {
+        const countRoute =
+          !photoAttempt &&
+          !newest.scheduled &&
+          !newest.attachments?.length &&
+          commands.length === 0 &&
+          batch.length === 1 &&
+          pending.length === 1 &&
+          !pending[0]?.quote &&
+          input.window.at(-2)?.photoReply &&
+          isPhotoCountComplaint(text.trim())
+            ? deps.nativePhotos?.currentRoute()
+            : undefined
+        const readCounts = (db: Db) =>
+          countRoute && deps.nativePhotos?.currentRoute() === countRoute
+            ? confirmedPhotoCounts(
+                db,
+                { chatId: chat.chatId, senderId: newest.senderId, mid: newest.mid, routeId: countRoute },
+                text,
+                turnId,
+                photoHistoryLimits(resolveSettings(storage, chat)),
+                now()
+              )
+            : undefined
+        const counts = countRoute && storage.read(readCounts)
+        if (counts) {
+          outcome.countReplyCurrent = (db) => isDeepStrictEqual(counts, readCounts(db))
+          run = codeRun(
+            photoCountReply(counts.requested, counts.delivered, photoNoticeLanguage(settings['language']?.value, text))
+          )
+        } else if (photoRequested && photoOnly && commands.length === 0) {
           run = codeRun('', [...(photoBudget?.receipts ?? [])])
         } else if (researchRow?.findings && deps.hooks?.spendAllows?.() === false) {
           const findings = reportDocumentSchema.parse(JSON.parse(researchRow.findings))
@@ -1583,7 +1737,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
             ...(photoRequested ? { photoOutcome: status ?? 'pending' } : {})
           })
         return deps.cleaner.clean({
-          text: context.nativePhotoMode ? photoFactualText(reply.text) : reply.text,
+          text: context.nativePhotoMode ? photoFactualText(reply.text, 'ordinary') : reply.text,
           context,
           built,
           run: reply
@@ -1726,7 +1880,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       outcome.content = pack.lines.error
       return outcome
     }
-    if (cleaned.content.trim() === '' && !photoOnly && !preparedForSeal()) {
+    if (cleaned.content.trim() === '' && !photoOnly && !preparedForSeal() && photoOutcome !== 'clarify') {
       const error = new Error('the reply was empty after cleaning')
       if (!photoRequested) return line('fallback', 'malformed', error)
       fail('clean', 'malformed', error, 'photo_factual_fallback')
@@ -2040,7 +2194,10 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       const closed = sealedClosed
         ? true
         : storage.tx((db) => {
-            if (newest.photoAttempt && !photoReplyEpochCurrent(db, newest.photoAttempt)) {
+            if (
+              (newest.photoAttempt && !photoReplyEpochCurrent(db, newest.photoAttempt)) ||
+              (currentOutcome.countReplyCurrent && !currentOutcome.countReplyCurrent(db))
+            ) {
               // A forget that landed during model work precludes re-storing that draft.
               content = undefined
               currentOutcome.content = undefined
@@ -2231,20 +2388,6 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     }
   }
 
-  /** Only the already-verified raw self mention may be stripped from the normalized stored text. */
-  function admittedActionText(text: string, packName: string, hash: string): string | null {
-    if (authoredHash(text.trim()) === hash) return text.trim()
-    const label = '@' + packName
-    if (!text.trimStart().startsWith(label)) return null
-    const tail = text.trimStart().slice(label.length)
-    if (!/^[\s,:]/u.test(tail)) return null
-    const addressed = tail
-      .replace(/^[\s,:]+/u, '')
-      .replace(THINK_PREFIX, '')
-      .trim()
-    return authoredHash(addressed) === hash ? addressed : null
-  }
-
   function resumeOwnedPhoto(binding: PhotoBinding): void {
     const native = deps.nativePhotos
     if (!native || native.currentRoute() !== binding.routeId || draining) return
@@ -2282,15 +2425,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
   }
 
   function photoHistoryLimits(settings: ReturnType<typeof resolveSettings>) {
-    const value = settings['context.maxMessages']?.value
-    const limit =
-      deps.maxWindowMessages ??
-      (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 100 ? value : 40)
-    return {
-      historyEnabled: settings['features.context']?.value !== false && limit > 0,
-      maxMessages: limit,
-      windowDays: config.records.windowDays
-    }
+    return currentPhotoHistoryLimits(settings, config.records.windowDays, deps.maxWindowMessages)
   }
 
   async function handlePhotoIngress(request: NativePhotoIngress): Promise<'pass' | 'owned' | 'conflict'> {
@@ -2329,9 +2464,11 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           }) ?? [])
         : []
     const provenance = request.provenance === 'quoted' ? 'quote' : request.provenance
-    const intent = commands.some((command) => command.kind === 'direct')
-      ? { kind: 'facts-only' as const }
-      : classifyPhotoIntent({ text: normalized.actionText, admitted, provenance, commands })
+    const countComplaint = isPhotoCountComplaint(normalized.actionText)
+    const intent =
+      commands.some((command) => command.kind === 'direct') || countComplaint
+        ? { kind: 'facts-only' as const }
+        : classifyPhotoIntent({ text: normalized.actionText, admitted, provenance, commands })
     const authenticatedAuthored = admitted && provenance === 'authored'
     const normalizedQuote = request.quote
       ? { ...request.quote, text: normalizedText(request.quote.text, pack?.card.displayName).text }
@@ -2375,12 +2512,13 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         ? storage.read((db) => readPhotoContinuation(db, binding, now, photoHistoryLimits(settings)))
         : undefined
     const decision =
-      (!explicitQuoteRetry && (intent.kind === 'positive' || intent.kind === 'ambiguous')) ||
-      confirmation ||
-      continuation ||
-      selectedClarification ||
-      quoteRetry ||
-      contextualPhoto
+      !countComplaint &&
+      ((!explicitQuoteRetry && (intent.kind === 'positive' || intent.kind === 'ambiguous')) ||
+        confirmation ||
+        continuation ||
+        selectedClarification ||
+        quoteRetry ||
+        contextualPhoto)
         ? {
             kind: 'owned' as const,
             origin: confirmation

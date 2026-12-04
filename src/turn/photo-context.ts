@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { forReplay } from '../format/footer.js'
+import { photoReplyBubbles } from '../format/photo-bubbles.js'
 import { photoHistoryText } from '../format/photo-reply.js'
 import { forgetEpoch } from '../memory/store.js'
 import { FORGOTTEN_MESSAGE } from '../memory/types.js'
@@ -22,7 +23,8 @@ import {
   isDeicticPhotoSelection,
   isExplicitQuotedPhotoRetry
 } from './photo-intent.js'
-import type { PhotoResolutionScope, ResolvedPhotoSpan } from './photo-resolution-types.js'
+import type { AuthorizedPhotoPlan, PhotoResolutionScope, ResolvedPhotoSpan } from './photo-resolution-types.js'
+import { photoResolutionSubject, samePhotoSubjectRequest } from './photo-resolver.js'
 import { freezePhotoSubjectScope, type PhotoPassage, type PhotoSubjectScope } from './photo-subject.js'
 
 const REFERENT =
@@ -533,38 +535,49 @@ function matchesFrozenSpan(text: string, span: ResolvedPhotoSpan): boolean {
 }
 
 /** Reserve exact frozen evidence as prior data, without increasing the current quote-chain focus. */
-function frozenRetryPriorSources(
+function frozenOriginSources(
   db: Db,
   binding: PhotoBinding,
   epoch: number,
   origin: ResolutionRow,
   rows: ResolutionRow[],
   eligible: ResolutionRow[],
-  at: Date
-): { sources: QuoteLink[]; quotePositions: Set<number> } {
-  const sources: QuoteLink[] = []
+  at: Date,
+  subjectOnly = false
+): { sources: Map<ResolvedPhotoSpan, QuoteLink>; quotePositions: Set<number>; plan?: AuthorizedPhotoPlan } {
+  const sources = new Map<ResolvedPhotoSpan, QuoteLink>()
   const quotePositions = new Set<number>()
   const result = { sources, quotePositions }
-  if (!origin.mid) return result
+  if (
+    !origin.mid ||
+    origin.sender_id !== binding.senderId ||
+    origin.route_id !== binding.routeId ||
+    origin.cancelled_at !== null
+  )
+    return result
   const request = readPhotoRequest(db, { ...binding, mid: origin.mid })
   const plan = request?.resolutionPlan
   if (request?.forgetEpoch !== epoch || request.resolutionState !== 'authorized' || plan?.decision !== 'photo')
     return result
-  const spans = [
-    plan.primary,
-    plan.qualifier,
-    plan.intent,
-    plan.countEvidence,
-    plan.stripRequest,
-    plan.identified?.originIntent,
-    plan.identified?.exclusion
-  ]
+  const spans = subjectOnly
+    ? [plan.primary, plan.qualifier]
+    : [
+        plan.primary,
+        plan.qualifier,
+        plan.intent,
+        plan.countEvidence,
+        plan.stripRequest,
+        plan.identified?.originIntent,
+        plan.identified?.exclusion
+      ]
   for (const span of spans) {
     if (span?.kind === 'quote') quotePositions.add(span.position)
   }
   if (
     plan.continuation ||
     plan.retryQuote ||
+    (!subjectOnly && plan.selectedSubject) ||
+    (subjectOnly && (plan.identified || request.subject !== photoResolutionSubject(plan))) ||
     !plan.intent ||
     plan.intent.position !== origin.id ||
     plan.intent.kind !== 'current' ||
@@ -578,6 +591,10 @@ function frozenRetryPriorSources(
     ? verifiedQuoteChain(db, binding.chatId, epoch, rows, rowQuote(origin), origin.id, binding.routeId, at)
     : []
   for (const span of spans) {
+    if (subjectOnly && span?.kind === 'current' && span.role === 'user' && span.position === origin.id) {
+      const text = resolutionText(origin.content, 'user')
+      if (matchesFrozenSpan(text, span)) sources.set(span, { source: origin, text })
+    }
     if (
       !span ||
       span.kind === 'current' ||
@@ -589,10 +606,37 @@ function frozenRetryPriorSources(
     const link = span.kind === 'quote' ? originalQuotes.find(({ source }) => matches(source)) : undefined
     const source = span.kind === 'quote' ? link?.source : eligible.find(matches)
     if (!source) continue
+    if (subjectOnly) {
+      const author = source.role === 'user' ? source : assistantInbound(db, binding.chatId, source, rows)
+      if (
+        !author ||
+        !verifiedUser(author) ||
+        author.sender_id !== binding.senderId ||
+        author.route_id !== binding.routeId ||
+        author.cancelled_at !== null
+      )
+        continue
+    }
     const text = resolutionText(link?.text ?? source.content, source.role)
-    if (matchesFrozenSpan(text, span)) sources.push({ source, text })
+    if (matchesFrozenSpan(text, span)) sources.set(span, { source, text })
   }
-  return result
+  return { ...result, plan }
+}
+
+/** The confirmed file must be the one prepared for this origin and sent on its route. */
+function confirmedOriginFile(db: Db, binding: PhotoBinding, origin: ResolutionRow): string | undefined {
+  const sha = db
+    .prepare(
+      `SELECT d.file_sha256 FROM standalone_delivery d JOIN web_photo_ingress p
+    ON p.chat_id=d.chat_id AND p.inbound_mid=d.inbound_mid AND p.route_id=d.route_id
+    AND p.attempt_turn_id=d.turn_id AND p.preparation_turn_id=d.turn_id
+    AND p.preparation_receipt_id=d.web_photo_receipt_id AND p.file_sha256=d.file_sha256
+    WHERE d.chat_id=? AND d.route_id=? AND d.turn_id=? AND d.inbound_mid=? AND d.kind='document'
+    AND d.state='confirmed' AND length(d.web_photo_native_id_hash)=64`
+    )
+    .pluck()
+    .get(binding.chatId, binding.routeId, origin.turn_id, origin.mid)
+  return typeof sha === 'string' && /^[a-f0-9]{64}$/u.test(sha) ? sha : undefined
 }
 
 export function scopedPhotoResolutionDialogue(
@@ -619,7 +663,9 @@ export function scopedPhotoResolutionDialogue(
   let quotedRetry: PhotoResolutionScope['quotedRetry']
   let contextualPhoto: PhotoResolutionScope['contextualPhoto']
   let pairedTopic: PhotoResolutionScope['pairedTopic']
+  let pairedTopicMatchesQuote = false
   let selectedTopic: PhotoResolutionScope['selectedTopic']
+  let selectedSubject: PhotoResolutionScope['selectedSubject']
   let selectedClarification: PhotoResolutionScope['selectedClarification']
   const result = () =>
     Object.freeze({
@@ -628,6 +674,9 @@ export function scopedPhotoResolutionDialogue(
       ...(quotedRetry ? { quotedRetry: Object.freeze(quotedRetry) } : {}),
       ...(contextualPhoto ? { contextualPhoto: Object.freeze(contextualPhoto) } : {}),
       ...(pairedTopic ? { pairedTopic: Object.freeze(pairedTopic) } : {}),
+      ...(pairedTopicMatchesQuote ? { pairedTopicMatchesQuote: true as const } : {}),
+      ...(row?.quote_of_aira || row?.quote_identity_hash ? { selectedAssistantQuote: true as const } : {}),
+      ...(selectedSubject ? { selectedSubject: Object.freeze(selectedSubject) } : {}),
       ...(selectedTopic ? { selectedTopic: Object.freeze(selectedTopic) } : {}),
       ...(selectedClarification ? { selectedClarification: Object.freeze(selectedClarification) } : {})
     })
@@ -691,6 +740,9 @@ export function scopedPhotoResolutionDialogue(
     const exchange = selectedExchange(chain)
     if (
       exchange &&
+      chain[1]?.source.sender_id === attempt.senderId &&
+      chain[1].source.route_id === attempt.routeId &&
+      chain[1].source.cancelled_at === null &&
       quoted.some(({ source }) => source.id === exchange.answerPosition) &&
       quoted.some(({ source }) => source.id === exchange.topicPosition)
     )
@@ -738,12 +790,41 @@ export function scopedPhotoResolutionDialogue(
         if (prior.some(({ source: candidate }) => candidate.id === source.id)) selectedClarification = selection
       }
     }
-    if (quotedRetry && origin?.id === quotedRetry.position) {
-      const frozen = frozenRetryPriorSources(db, attempt, epoch, origin, rows, eligible, now())
-      for (const { source, text } of frozen.sources) reservePrior(source, text)
+    const sameSubject = selectedTopic && samePhotoSubjectRequest(currentText)
+    const frozenOrigin = sameSubject
+      ? chain[1]?.source
+      : quotedRetry && origin?.id === quotedRetry.position
+        ? origin
+        : undefined
+    if (frozenOrigin) {
+      const frozen = frozenOriginSources(db, attempt, epoch, frozenOrigin, rows, eligible, now(), !!sameSubject)
+      for (const { source, text } of frozen.sources.values()) reservePrior(source, text)
       // A frozen quote coordinate is eligible only through its verified original edge,
       // never through ordinary prior fallback after revocation or a budget rejection.
       for (const position of frozen.quotePositions) used.add(position)
+      if (sameSubject && selectedTopic && frozen.plan) {
+        const plan = frozen.plan
+        // Validate each original edge as well as the exact text that fits the new prompt budget.
+        const survives = (span: ResolvedPhotoSpan) => {
+          const exact = frozen.sources.get(span)
+          return (
+            exact &&
+            [...quoted, ...prior].some((link) => link.source.id === exact.source.id && link.text === exact.text)
+          )
+        }
+        const file = confirmedOriginFile(db, attempt, frozenOrigin)
+        if (file && survives(plan.primary) && (!plan.qualifier || survives(plan.qualifier))) {
+          selectedSubject = {
+            reference: {
+              ...selectedTopic,
+              originPlanHash: authoredHash(JSON.stringify(plan)),
+              ...(sameSubject.excludePrevious ? { excludeImageSha256: file } : {})
+            },
+            primary: plan.primary,
+            ...(plan.qualifier ? { qualifier: plan.qualifier } : {})
+          }
+        }
+      }
     }
     for (const source of eligible.reverse()) {
       if (prior.length === 12) break
@@ -761,8 +842,26 @@ export function scopedPhotoResolutionDialogue(
       prior.some(({ source }) => source.id === answer.id) &&
       prior.some(({ source }) => source.id === topic.id)
     ) {
-      if (assistantInbound(db, attempt.chatId, answer, rows)?.id === topic.id)
+      if (assistantInbound(db, attempt.chatId, answer, rows)?.id === topic.id) {
         pairedTopic = { topicPosition: topic.id, answerPosition: answer.id }
+        // Body equality only permits the immediate authored pair. An existing
+        // native identity with failed verification cannot be replaced by a text match.
+        pairedTopicMatchesQuote = !!(
+          !chain.length &&
+          quote?.ofAira &&
+          row.quote_hash === photoQuoteHash(quote) &&
+          topic.sender_id === attempt.senderId &&
+          topic.route_id === attempt.routeId &&
+          topic.cancelled_at === null &&
+          photoReplyBubbles(answer.content)?.includes(quote.text) &&
+          !db
+            .prepare(
+              `SELECT 1 FROM assistant_native_quote WHERE chat_id=? AND native_mid=?
+            UNION ALL SELECT 1 FROM ordinary_text_receipt WHERE chat_id=? AND native_mid=? LIMIT 1`
+            )
+            .get(attempt.chatId, quote.id, attempt.chatId, quote.id)
+        )
+      }
     }
     for (const { source, text } of prior.sort((a, b) => a.source.id - b.source.id)) append(source, 'prior', text)
     for (const { source, text } of quoted) append(source, 'quote', text)

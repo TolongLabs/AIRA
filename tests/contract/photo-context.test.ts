@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { BUBBLE_BREAK } from '../../src/gateway/response.js'
 import { forgetBarrier } from '../../src/memory/store.js'
 import { ensureChat, setChatStatus } from '../../src/settings/chats.js'
-import { acceptAssistantTextEvidence, captureAssistantTextClaim } from '../../src/storage/assistant-quote.js'
+import {
+  acceptAssistantTextEvidence,
+  captureAssistantTextClaim,
+  recordOrdinaryTextReceipt
+} from '../../src/storage/assistant-quote.js'
+import { closeTurn, openTurn, receiveInbound } from '../../src/storage/turns.js'
 import { admitPhotoIngress, authoredHash, readPhotoRequest } from '../../src/storage/web-photo.js'
 import {
   cancelPendingPhoto,
@@ -15,7 +20,13 @@ import {
   verifySelectedPhotoRetry
 } from '../../src/turn/photo-context.js'
 import type { AuthorizedPhotoPlan } from '../../src/turn/photo-resolution-types.js'
-import { resolveSelectedFrozenPhotoRetry, resolveSelectedPhotoClarification } from '../../src/turn/photo-resolver.js'
+import {
+  resolveExactFocusedPhoto,
+  resolveSelectedFrozenPhotoRetry,
+  resolveSelectedPhotoClarification,
+  revalidatePhotoResolutionPlan,
+  validatePhotoResolutionDecision
+} from '../../src/turn/photo-resolver.js'
 import { storeUserMessage } from '../../src/turn/window.js'
 import { tmpStorage } from '../support/tmp.js'
 
@@ -90,7 +101,8 @@ function ownedReply(
   confirm = true,
   firstBubble = 'She appears in the storybook.',
   request = 'Show me a picture of that driver.',
-  owner: Partial<Pick<ReturnType<typeof fixture>['attempt'], 'chatId' | 'routeId' | 'senderId'>> = {}
+  owner: Partial<Pick<ReturnType<typeof fixture>['attempt'], 'chatId' | 'routeId' | 'senderId'>> = {},
+  originQuote: Quote = { id: 'prior', text: 'Driver Kestrel', ofAira: false }
 ) {
   const binding = { ...f.attempt, ...owner, mid: 'origin', turnId: 'origin-turn' }
   const bubbles = [firstBubble, 'Unselected bubble.']
@@ -102,7 +114,7 @@ function ownedReply(
       origin: 'natural',
       text: request,
       deadline: '2026-01-01T00:00:45.000Z',
-      quote: { id: 'prior', text: 'Driver Kestrel', ofAira: false }
+      quote: originQuote
     },
     f.now
   )
@@ -563,6 +575,362 @@ function frozenRetryOrigin(f: ReturnType<typeof fixture>, origin = f.attempt, di
   for (let index = 0; index < distractorCount; index++) f.add('distractor-' + index, 'Unrelated topic ' + index, true)
   return { quote: { id: origin.mid, text, ofAira: false }, position: source.position, plan }
 }
+
+const sameCreature = 'Could you show me different photos of that same animal again?'
+const nativeFile = 'f'.repeat(64)
+
+function deliveredOrigin(
+  f: ReturnType<typeof fixture>,
+  {
+    request = 'Okay, how do they look like? I mean mountain tapirs.',
+    primary = 'mountain tapirs',
+    qualifier,
+    sourceMid = 'origin',
+    sourceRole = 'user',
+    kind = 'current',
+    owner = {},
+    originQuote
+  }: {
+    request?: string
+    primary?: string
+    qualifier?: string
+    sourceMid?: string
+    sourceRole?: 'user' | 'assistant'
+    kind?: 'current' | 'prior' | 'quote'
+    owner?: { senderId?: string; routeId?: string }
+    originQuote?: Quote
+  } = {}
+) {
+  const { quote } = ownedReply(f, false, true, 'Their appearance varies by species.', request, owner, originQuote)
+  const plan = f.storage.tx((db) => {
+    const span = (
+      mid: string,
+      kind: 'current' | 'quote' | 'prior',
+      verbatim: string,
+      role: 'user' | 'assistant' = 'user'
+    ) => {
+      const { id, content } = db
+        .prepare(
+          role === 'user'
+            ? 'SELECT id,content FROM session_message WHERE chat_id=? AND mid=?'
+            : `SELECT id,content FROM session_message WHERE chat_id=? AND role='assistant' AND turn_id=(
+          SELECT turn_id FROM session_message WHERE chat_id=? AND mid=?)`
+        )
+        .get(...(role === 'user' ? [f.attempt.chatId, mid] : [f.attempt.chatId, f.attempt.chatId, mid])) as {
+        id: number
+        content: string
+      }
+      const start = content.indexOf(verbatim)
+      expect(start).toBeGreaterThanOrEqual(0)
+      return {
+        position: id,
+        kind,
+        role,
+        verbatim,
+        passageHash: authoredHash(content),
+        range: { start, end: start + verbatim.length }
+      }
+    }
+    const plan: AuthorizedPhotoPlan = {
+      decision: 'photo',
+      primary: span(sourceMid, kind, primary, sourceRole),
+      ...(qualifier ? { qualifier: span(sourceMid, kind, qualifier, sourceRole) } : {}),
+      intent: span('origin', 'current', request.split('?')[0]!),
+      requestedCount: 1,
+      depiction: 'photo',
+      replyMode: 'mixed'
+    }
+    db.prepare(
+      `UPDATE web_photo_ingress SET resolution_state='authorized',resolution_source='model',resolution_plan=?,
+      requested_count=1,subject=?,depiction='photo',file_sha256=?,preparation_receipt_id='origin-receipt',
+      preparation_call_id='origin-call',preparation_turn_id='origin-turn' WHERE chat_id=? AND inbound_mid='origin'`
+    ).run(JSON.stringify(plan), [primary, qualifier].filter(Boolean).join(' '), nativeFile, f.attempt.chatId)
+    const at = f.now().toISOString()
+    db.prepare(
+      `INSERT INTO standalone_delivery(delivery_id,route_id,chat_id,inbound_mid,turn_id,position,kind,
+      state,file_sha256,web_photo_receipt_id,web_photo_native_id_hash,created_at,expires_at,claimed_at,finished_at)
+      VALUES ('origin-photo',?,?,'origin','origin-turn',2,'document','confirmed',?,'origin-receipt',?,?,?,?,?)`
+    ).run(
+      owner.routeId ?? f.attempt.routeId,
+      f.attempt.chatId,
+      nativeFile,
+      authoredHash('native-photo'),
+      at,
+      at,
+      at,
+      at
+    )
+    return plan
+  })
+  return { quote, plan }
+}
+
+it.each([true, false])(
+  'permits an unverified selected quote only when its text is the latest verified answer (%s)',
+  (matches) => {
+    const f = fixture()
+    const topic = 'Tell me about mountain tapirs.'
+    const answer = 'Mountain tapirs have a thick coat.'
+    ownedReply(f, false, false, answer, topic)
+    const read = f.select(
+      { id: 'unverified-bubble', text: matches ? answer : 'Red pandas have thick fur.', ofAira: true },
+      'Show me a photo of them.'
+    )
+    const scoped = read()
+    expect(scoped.pairedTopic).toBeDefined()
+    expect(scoped.passages.filter((p) => p.kind === 'quote')).toEqual([])
+    const plan = resolveExactFocusedPhoto(scoped)
+    if (matches) expect(plan).toMatchObject({ primary: { verbatim: 'mountain tapirs' } })
+    else expect(plan).toBeUndefined()
+  }
+)
+
+it('does not replace a revoked native quote with an exact text match to the latest answer', () => {
+  const f = fixture()
+  const quote = ordinaryReply(f, 'Tell me about mountain tapirs.', 'Mountain tapirs have a thick coat.')
+  const read = f.select(quote, 'Show me a photo of them.')
+  const plan = resolveExactFocusedPhoto(read())!
+  expect(plan).toMatchObject({ primary: { kind: 'quote', verbatim: 'mountain tapirs' } })
+  f.storage.tx((db) => db.prepare('UPDATE ordinary_text_receipt SET conflicted=1 WHERE native_mid=?').run(quote.id))
+  expect(read().pairedTopic).toBeDefined()
+  expect(resolveExactFocusedPhoto(read())).toBeUndefined()
+  expect(revalidatePhotoResolutionPlan(plan, read())).toBe(false)
+})
+
+describe('selected confirmed photo subject', () => {
+  it('uses the authored animal and the confirmed file hash with fresh plural authority', () => {
+    const f = fixture()
+    const { quote, plan: origin } = deliveredOrigin(f)
+    f.add('different-topic', 'Tell me about silver foxes.', true)
+    const read = f.select(quote, sameCreature)
+    const plan = resolveExactFocusedPhoto(read())
+    expect(plan).toMatchObject({
+      primary: { ...origin.primary, kind: 'quote' },
+      intent: { kind: 'current' },
+      countEvidence: { kind: 'current', verbatim: 'photos' },
+      requestedCount: 3,
+      selectedSubject: { originPlanHash: expect.stringMatching(/^[a-f0-9]{64}$/u), excludeImageSha256: nativeFile }
+    })
+    expect(plan).not.toHaveProperty('retryQuote')
+    expect(plan).not.toHaveProperty('continuation')
+    expect(revalidatePhotoResolutionPlan(plan!, read())).toBe(true)
+    f.storage.tx((db) =>
+      db
+        .prepare("UPDATE web_photo_ingress SET resolution_plan=? WHERE inbound_mid='origin'")
+        .run(JSON.stringify({ ...origin, replyMode: 'photo_only' }))
+    )
+    expect(revalidatePhotoResolutionPlan(plan!, read())).toBe(false)
+  })
+  it.each(['Just show me different photos of the same animal.', 'Show me additional pictures of the same subject.'])(
+    'binds a fresh image exclusion for %s',
+    (text) => {
+      const f = fixture()
+      const { quote } = deliveredOrigin(f)
+      expect(resolveExactFocusedPhoto(f.select(quote, text)())).toMatchObject({
+        primary: { verbatim: 'mountain tapirs' },
+        requestedCount: 3,
+        selectedSubject: { excludeImageSha256: nativeFile }
+      })
+    }
+  )
+
+  it.each(['prior', 'quote'] as const)(
+    'checks each frozen %s subject source against live member, route and cancellation fences',
+    (kind) => {
+      const f = fixture()
+      f.add('object', 'Emberling figures', true)
+      const { quote } = deliveredOrigin(f, {
+        request: 'What do they look like?',
+        primary: 'Emberling',
+        qualifier: 'figures',
+        sourceMid: 'object',
+        kind,
+        originQuote: kind === 'quote' ? { id: 'object', text: 'Emberling figures', ofAira: false } : undefined
+      })
+      const read = f.select(quote, sameCreature)
+      const plan = resolveExactFocusedPhoto(read())!
+      expect(plan).toBeDefined()
+      const mutate = (sql: string) => f.storage.tx((db) => db.prepare(sql).run())
+      mutate("UPDATE web_photo_ingress SET route_id='other-route' WHERE inbound_mid='object'")
+      expect(revalidatePhotoResolutionPlan(plan, read())).toBe(false)
+      mutate("UPDATE web_photo_ingress SET route_id='route-a',cancelled_at='2025-12-31' WHERE inbound_mid='object'")
+      expect(revalidatePhotoResolutionPlan(plan, read())).toBe(false)
+      mutate("UPDATE web_photo_ingress SET cancelled_at=NULL,sender_id='member-b' WHERE inbound_mid='object'")
+      mutate("UPDATE session_message SET sender_id='member-b' WHERE mid='object'")
+      expect(revalidatePhotoResolutionPlan(plan, read())).toBe(false)
+    }
+  )
+
+  it.each(['prior', 'quote'] as const)('checks the verified inbound binding for a frozen assistant %s span', (kind) => {
+    const f = fixture()
+    const originalQuote = ordinaryReply(f, 'Tell me about alpine birds.', 'A mountain finch has a distinctive bill.')
+    const { quote } = deliveredOrigin(f, {
+      request: 'What do they look like?',
+      primary: 'mountain finch',
+      sourceMid: 'old-bypass',
+      sourceRole: 'assistant',
+      kind,
+      originQuote: kind === 'quote' ? originalQuote : undefined
+    })
+    const read = f.select(quote, sameCreature)
+    const plan = resolveExactFocusedPhoto(read())!
+    expect(plan).toMatchObject({ primary: { role: 'assistant', verbatim: 'mountain finch' } })
+    f.storage.tx((db) =>
+      db.prepare("UPDATE web_photo_ingress SET cancelled_at='2025-12-31' WHERE inbound_mid='old-bypass'").run()
+    )
+    expect(revalidatePhotoResolutionPlan(plan, read())).toBe(false)
+    f.storage.tx((db) =>
+      db
+        .prepare("UPDATE web_photo_ingress SET cancelled_at=NULL,route_id='other-route' WHERE inbound_mid='old-bypass'")
+        .run()
+    )
+    expect(revalidatePhotoResolutionPlan(plan, read())).toBe(false)
+  })
+
+  it.each(['prior', 'quote'] as const)('reserves both original %s coordinates beyond recent dialogue', (kind) => {
+    const f = fixture()
+    const object = 'Emberling figures'
+    f.add('object', object, true)
+    f.add('edge', 'First link', true, { id: 'object', text: object, ofAira: false })
+    const { quote } = deliveredOrigin(f, {
+      request: 'What do they look like?',
+      primary: 'Emberling',
+      qualifier: 'figures',
+      sourceMid: 'object',
+      kind,
+      originQuote: kind === 'quote' ? { id: 'edge', text: 'First link', ofAira: false } : undefined
+    })
+    for (let i = 0; i < 14; i++) f.add('later-' + i, 'Different topic ' + i, true)
+    const read = f.select(quote, 'Show me two portraits of the same subject.')
+    const plan = resolveExactFocusedPhoto(read())
+    expect(plan).toMatchObject({
+      primary: { verbatim: 'Emberling', kind: 'prior' },
+      qualifier: { verbatim: 'figures', kind: 'prior' },
+      depiction: 'portrait',
+      requestedCount: 2,
+      countEvidence: { kind: 'current' },
+      intent: { kind: 'current' }
+    })
+    expect(plan!.selectedSubject).not.toHaveProperty('excludeImageSha256')
+    expect(revalidatePhotoResolutionPlan({ ...plan!, qualifier: undefined }, read())).toBe(false)
+    expect(revalidatePhotoResolutionPlan(plan!, read({ ...history, maxMessages: 16 }))).toBe(false)
+    f.storage.tx((db) =>
+      db
+        .prepare(
+          kind === 'quote'
+            ? "UPDATE web_photo_ingress SET quote_hash=NULL WHERE inbound_mid='edge'"
+            : "UPDATE session_message SET content='Emberling toys' WHERE mid='object'"
+        )
+        .run()
+    )
+    expect(resolveExactFocusedPhoto(read())).toBeUndefined()
+    expect(revalidatePhotoResolutionPlan(plan!, read())).toBe(false)
+  })
+
+  it.each([
+    "UPDATE standalone_delivery SET web_photo_native_id_hash=NULL WHERE delivery_id='origin-photo'",
+    "UPDATE standalone_delivery SET file_sha256='invalid' WHERE delivery_id='origin-photo'",
+    "UPDATE web_photo_ingress SET preparation_receipt_id='different' WHERE inbound_mid='origin'",
+    "UPDATE web_photo_ingress SET resolution_plan=NULL WHERE inbound_mid='origin'",
+    "UPDATE web_photo_ingress SET sender_id='other' WHERE inbound_mid='origin'",
+    "UPDATE web_photo_ingress SET route_id='other' WHERE inbound_mid='origin'",
+    "UPDATE web_photo_ingress SET forget_epoch=7 WHERE inbound_mid='origin'"
+  ])('rejects a missing selected origin and a newer model nomination after %s', (sql) => {
+    const f = fixture()
+    const { quote } = deliveredOrigin(f)
+    f.add('later', 'Tell me about red pandas.', true)
+    const read = f.select(quote, sameCreature)
+    const original = resolveExactFocusedPhoto(read())!
+    expect(original.selectedSubject?.excludeImageSha256).toBe(nativeFile)
+    f.storage.tx((db) => db.prepare(sql).run())
+    const scope = read()
+    expect(resolveExactFocusedPhoto(scope)).toBeUndefined()
+    expect(revalidatePhotoResolutionPlan(original, scope)).toBe(false)
+    const recent = scope.passages.find((source) => source.text.includes('red pandas'))!
+    expect(
+      validatePhotoResolutionDecision(
+        JSON.stringify({
+          decision: 'photo',
+          subject: {
+            sourceId: recent.sourceId,
+            verbatim: 'red pandas'
+          }
+        }),
+        scope
+      )
+    ).toBeUndefined()
+  })
+})
+
+function ordinaryReply(f: ReturnType<typeof fixture>, question: string, answer: string) {
+  const binding = { ...f.attempt, mid: 'old-bypass', turnId: 'ordinary-turn' }
+  admitPhotoIngress(
+    f.storage,
+    { ...binding, evidenceHash: authoredHash(question) },
+    { kind: 'pass', authoredText: question },
+    f.now
+  )
+  receiveInbound(
+    f.storage,
+    { ...binding, onNew: (db) => storeUserMessage(db, { ...binding, content: question }, f.now) },
+    f.now
+  )
+  openTurn(
+    f.storage,
+    {
+      ...binding,
+      kind: 'reply',
+      mids: [binding.mid],
+      also: (db) =>
+        db
+          .prepare('UPDATE session_message SET turn_id=? WHERE chat_id=? AND mid=?')
+          .run(binding.turnId, binding.chatId, binding.mid)
+    },
+    f.now
+  )
+  closeTurn(f.storage, { turnId: binding.turnId, state: 'delivered', reply: answer }, f.now)
+  const quote = { id: 'ordinary-bubble', text: answer, ofAira: true }
+  const sha = authoredHash(answer)
+  expect(
+    f.storage.tx((db) =>
+      recordOrdinaryTextReceipt(
+        db,
+        binding,
+        {
+          nativeMid: quote.id,
+          bubbleIndex: 0,
+          textSha256: sha,
+          sourceSha256: sha,
+          previewSha256: sha
+        },
+        30,
+        f.now()
+      )
+    )
+  ).toBe(true)
+  return quote
+}
+
+it('recovers the exact collectible from the authored inbound of a selected ordinary factual reply', () => {
+  const f = fixture()
+  const question =
+    'Do you recall I said I wanted to buy kestrel figures last time but there are several variations? Could you show me a few variations so I can see how they look like?'
+  const answer = 'There are several releases. Compare the finishes before buying.'
+  const quote = ordinaryReply(f, question, answer)
+  f.add('later', 'Tell me about toy airplanes.', true)
+  const read = f.select(quote, 'Why is that? Just show me the pictures.')
+  const plan = resolveExactFocusedPhoto(read())
+  expect(plan).toMatchObject({
+    primary: { verbatim: 'kestrel', kind: 'quote' },
+    qualifier: { verbatim: 'figures', kind: 'quote' },
+    intent: { kind: 'current' },
+    countEvidence: { kind: 'current', verbatim: 'pictures' },
+    requestedCount: 3
+  })
+  expect(revalidatePhotoResolutionPlan(plan!, read())).toBe(true)
+  f.storage.tx((db) => db.prepare('UPDATE ordinary_text_receipt SET conflicted=1 WHERE native_mid=?').run(quote.id))
+  expect(revalidatePhotoResolutionPlan(plan!, read())).toBe(false)
+})
 
 describe('selected photo retry', () => {
   const positive = 'Show me three pictures of a puffin.'
