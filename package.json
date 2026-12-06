@@ -42,23 +42,23 @@
     "*.{md,json,yml,yaml}": "prettier --write"
   },
   "devDependencies": {
-    "@axe-core/playwright": "^4.14.0",
-    "@biomejs/biome": "2.6.8",
-    "@commitlint/cli": "^21.2.4",
-    "@commitlint/config-conventional": "^21.2.4",
+    "@axe-core/playwright": "^4.14.1",
+    "@biomejs/biome": "2.6.10",
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
     "@types/better-sqlite3": "^9.6.0",
-    "@types/node": "^24.0.0",
+    "@types/node": "^24.19.4",
     "husky": "^9.1.7",
-    "lint-staged": "^17.6.1",
-    "playwright": "^1.65.1",
-    "prettier": "^3.9.10",
+    "lint-staged": "^17.6.3",
+    "playwright": "^1.65.2",
+    "prettier": "^3.10.2",
     "tsx": "^4.23.15",
     "typescript": "7.0.2",
     "typescript-api": "npm:typescript@6.0.3",
-    "vitest": "5.1.1"
+    "vitest": "5.1.2"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.10.0",
+    "@anthropic-ai/sdk": "^1.16.0",
     "@duckdb/node-api": "^2.0.0-r.1",
     "@google/adk": "^2.5.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
