@@ -5,7 +5,7 @@ import {
   claimAutofetchDelivery,
   completeAutofetchDelivery,
   invalidateAutofetchDelivery,
-  type MediaSkipReason, 
+  type MediaSkipReason,
   recordAutofetchHandoff,
   recordSocialLookup
 } from '../records/autofetch.js'
