@@ -109,7 +109,9 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
 
   return {
     async run(input): Promise<RunResult> {
-      const { phase, sharedBudget } = input
+      const { phase, sharedBudget, forcedTool } = input
+      if (forcedTool && phase !== 'photo-resolve')
+        throw new ModelError('malformed', 'forced tool needs the photo-resolve phase')
       const pinned = phase === 'photo-resolve' ? undefined : input.replyTarget
       if (phase === 'photo-resolve' && input.tools.length)
         throw new ModelError('malformed', 'photo resolver cannot offer tools')
@@ -234,8 +236,15 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
       const effort = rawEffort === '' ? 'medium' : rawEffort
 
       try {
+        const systemBlocks = [...input.system]
+        if (forcedTool) {
+          systemBlocks.push({
+            name: 'core',
+            text: `Reply with only one JSON object, the arguments of ${forcedTool.name}, matching this JSON Schema: ${JSON.stringify(forcedTool.parameters)}. No other text.`
+          })
+        }
         const system = renderSystem(
-          input.system,
+          systemBlocks,
           input.tools.map((tool) => tool.schema.name)
         )
         const prompt = renderPrompt(input.messages)
@@ -429,6 +438,8 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
 export function withSubscriptionFallback(api: TurnRunner, wrapper: TurnRunner): TurnRunner {
   return {
     async run(input) {
+      if (input.forcedTool && input.phase !== 'photo-resolve')
+        throw new ModelError('malformed', 'forced tool needs the photo-resolve phase')
       if (input.phase === 'photo-resolve' && input.tools.length)
         throw new ModelError('malformed', 'photo resolver cannot offer tools')
       if (input.phase === 'photo-resolve') input = { ...input, replyTarget: undefined }

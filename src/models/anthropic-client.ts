@@ -126,7 +126,9 @@ export function toMessagesBody(request: ModelRequest, effort = ''): Params {
   }
 
   const outputConfig: NonNullable<Params['output_config']> = {}
-  if (effort !== '') {
+  if (request.toolChoice) {
+    body.tool_choice = { type: 'tool', name: request.toolChoice.name }
+  } else if (effort !== '') {
     body.thinking = { type: 'adaptive' }
     outputConfig.effort = effort as Effort
   }

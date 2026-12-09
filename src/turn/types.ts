@@ -212,6 +212,8 @@ export interface TurnRunner {
     /** Shared by resolution, preparation and facts; model usage and calls remain per run. */
     sharedBudget?: TurnToolBudget
     phase?: PhotoRunPhase
+    /** Photo resolution schema whose arguments supply the decision. */
+    forcedTool?: ToolSchema
     /** Pure schema check of the actual resolver response (never a grounding check). */
     validateResolutionText?: (text: string) => boolean
   }): Promise<RunResult>

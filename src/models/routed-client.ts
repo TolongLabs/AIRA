@@ -3,7 +3,7 @@ import type { ModelCallRecord, PhotoRunPhase } from '../turn/types.js'
 import type { Breaker } from './breaker.js'
 import { retryDelayMs } from './retry-delay.js'
 import { addSpend, spendState } from './spend.js'
-import { type ModelClient, ModelError, type ModelRequest, type ModelResponse } from './types.js'
+import { type ModelClient, ModelError, type ModelRequest, type ModelResponse, type ToolSchema } from './types.js'
 
 export interface RoutedTarget {
   client: ModelClient
@@ -43,6 +43,7 @@ export interface RoutedClientOptions {
   retainFallback?: boolean
   phase?: PhotoRunPhase
   validateResolutionText?: (text: string) => boolean
+  forcedTool?: ToolSchema
   maxRetries?: number
 }
 
@@ -56,7 +57,7 @@ export function photoResolverEffort(target: { provider: string; model: string; e
   return ['none', 'minimal'].includes(target.effort) ? target.effort : 'low'
 }
 
-/** Resolution is strict JSON text, never a tool call or provider-specific response envelope. */
+/** Validates the JSON text of a resolution decision. */
 export function validResolutionText(text: string, validate?: (text: string) => boolean): boolean {
   try {
     if (validate) return validate(text)
@@ -65,6 +66,20 @@ export function validResolutionText(text: string, validate?: (text: string) => b
   } catch {
     return false
   }
+}
+
+export function resolutionText(
+  response: ModelResponse,
+  forcedTool?: ToolSchema,
+  validate?: (text: string) => boolean
+): string | undefined {
+  if (forcedTool) {
+    const [call] = response.toolCalls
+    if (response.toolCalls.length !== 1 || call?.name !== forcedTool.name) return undefined
+    const text = JSON.stringify(call.args)
+    return !validate || validResolutionText(text, validate) ? text : undefined
+  }
+  if (response.toolCalls.length === 0 && validResolutionText(response.text, validate)) return response.text
 }
 
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -165,7 +180,7 @@ export function createRoutedClient(options: RoutedClientOptions): RoutedModelCli
         const response = await target.client.call(request, signal)
         const malformed =
           options.phase === 'photo-resolve' &&
-          (response.toolCalls.length > 0 || !validResolutionText(response.text, options.validateResolutionText))
+          resolutionText(response, options.forcedTool, options.validateResolutionText) === undefined
         const resolutionError = malformed ? new ModelError('malformed', 'invalid photo resolution') : undefined
         options.onCall?.({
           role,
@@ -275,8 +290,11 @@ export function createRoutedClient(options: RoutedClientOptions): RoutedModelCli
   return {
     accountsResolverAttempts: options.phase === 'photo-resolve' && options.beforeRetry !== undefined,
     async call(request, signal) {
-      if (options.phase === 'photo-resolve' && request.tools.length)
-        throw new ModelError('malformed', 'photo resolver cannot offer tools')
+      if (options.phase === 'photo-resolve' && request.tools.length) {
+        const [tool] = request.tools
+        if (request.tools.length !== 1 || tool?.name !== options.forcedTool?.name)
+          throw new ModelError('malformed', 'photo resolver cannot offer tools')
+      }
       if (signal?.aborted) {
         throw new ModelError('transient', 'aborted')
       }

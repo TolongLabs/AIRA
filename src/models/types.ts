@@ -49,6 +49,8 @@ export interface ModelRequest {
   system: PromptBlock[]
   messages: ModelMessage[]
   tools: ToolSchema[]
+  /** Forces the model to call the named tool. */
+  toolChoice?: { name: string }
   /** Sampling and output parameters, such as temperature or a response schema. */
   params: Record<string, unknown>
 }

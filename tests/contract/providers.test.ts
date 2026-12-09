@@ -79,6 +79,14 @@ describe('the anthropic provider', () => {
     expect(body).not.toHaveProperty('output_config')
   })
 
+  it('forces a named tool and omits thinking and effort even when configured', () => {
+    const tool = { name: 'lookup', description: 'Looks up.', parameters: { type: 'object' } }
+    const body = toMessagesBody(request({ tools: [tool], toolChoice: { name: tool.name } }), 'high')
+    expect(body.tool_choice).toEqual({ type: 'tool', name: tool.name })
+    expect(body).not.toHaveProperty('thinking')
+    expect(body.output_config).toBeUndefined()
+  })
+
   it('caches after the last stable prompt block and the last tool', () => {
     const tool = { name: 'lookup', description: 'Looks up.', parameters: { type: 'object', properties: {} } }
     const body = toMessagesBody(request({ tools: [tool, { ...tool, name: 'note' }] }))
@@ -339,6 +347,20 @@ describe('the anthropic provider', () => {
 })
 
 describe('the openai-compatible provider', () => {
+  it('forces a named function over params and omits reasoning effort', () => {
+    const tool = { name: 'lookup', description: 'Looks up.', parameters: { type: 'object' } }
+    const body = toChatCompletionsBody(
+      request({
+        tools: [tool],
+        toolChoice: { name: tool.name },
+        params: { tool_choice: 'none', reasoning_effort: 'low' }
+      }),
+      'high'
+    )
+    expect(body['tool_choice']).toEqual({ type: 'function', function: { name: tool.name } })
+    expect(body).not.toHaveProperty('reasoning_effort')
+  })
+
   it('sends effort as reasoning_effort, keeps reasoning text, and sends only its own back', () => {
     expect(toChatCompletionsBody(request(), 'high')['reasoning_effort']).toBe('high')
     expect(toChatCompletionsBody(request())).not.toHaveProperty('reasoning_effort')
