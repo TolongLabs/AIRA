@@ -18,6 +18,7 @@ import {
   persistPhotoResolution
 } from '../../src/storage/web-photo.js'
 import { plainCleaner } from '../../src/turn/defaults.js'
+import { scopedPhotoWindow } from '../../src/turn/photo-window.js'
 import { claimPending, storeUserMessage } from '../../src/turn/window.js'
 import { pruneRecords as prunePriorRecords } from '../fixtures/retention/cf09ec6/retention.js'
 import { scriptedRunner, startTestCore } from '../support/core.js'
@@ -76,7 +77,8 @@ function fixture(storage = tmpStorage(), authoredCount?: 2 | 3 | 5) {
     currentRoute: () => route,
     mayDeliverPhoto: () => enabled && senderAllowed,
     mayDeliverReply: () => senderAllowed,
-    photoMimes: () => ['image/jpeg', 'image/png']
+    photoMimes: () => ['image/jpeg', 'image/png'],
+    photoHistoryEnabled: () => true
   })
   cleanup.push(delivery.closeTimers)
   const text = requestedCount
@@ -102,12 +104,20 @@ function fixture(storage = tmpStorage(), authoredCount?: 2 | 3 | 5) {
       photoRouteId: attempt.routeId,
       also(db) {
         expect(claimPhotoAttempt(db, attempt, attempt.turnId, attempt.fence, now)).toBe(true)
+        const { fence } = scopedPhotoWindow(
+          db,
+          attempt,
+          text,
+          { historyEnabled: true, maxMessages: 40, windowDays: 1 },
+          now()
+        )
         expect(
           persistPhotoResolution(
             db,
             attempt,
             { decision: 'photo', subject: 'Driver Kestrel', count: requestedCount ?? 1, source: 'forced' },
-            now
+            now,
+            fence
           )
         ).toBe(true)
         db.prepare(
@@ -664,6 +674,19 @@ describe('one native photo attempt and immutable reply', () => {
     expect(f.content()).toBe(reply.unsent)
     const text = f.delivery.resume(f.attempt)!.deliveries[0]!
     expect(f.delivery.claim({ ...f.attempt, id: text.id })).toMatchObject({ kind: 'text' })
+  })
+
+  it.each(['publish', 'claim'])('refuses to %s an image whose stored plan lost its fence', (stage) => {
+    const f = fixture()
+    const image = stage === 'claim' ? f.seal() : null
+    f.storage.tx((db) => {
+      db.prepare('UPDATE web_photo_ingress SET subject_evidence=NULL WHERE inbound_mid=?').run(f.attempt.mid)
+    })
+    if (stage === 'publish') expect(f.seal()).toBeNull()
+    else {
+      expect(image).not.toBeNull()
+      expect(f.delivery.claim({ ...f.attempt, id: image!.id })).toBeNull()
+    }
   })
 
   it('does not dispatch final text when the member loses reply permission', () => {

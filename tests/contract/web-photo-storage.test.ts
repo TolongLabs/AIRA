@@ -10,6 +10,7 @@ import {
   hasPhotoAuthority,
   persistPhotoResolution
 } from '../../src/storage/web-photo.js'
+import { scopedPhotoWindow } from '../../src/turn/photo-window.js'
 import { claimPending, storeUserMessage } from '../../src/turn/window.js'
 import { tmpStorage } from '../support/tmp.js'
 
@@ -202,12 +203,20 @@ describe('exact preparation binding', () => {
     const path = `dd/${sha256}.png`
     const prepared = { callId: 'call-a', receiptId: 'receipt-a', sha256 }
     storage.tx((db) => {
+      const { fence } = scopedPhotoWindow(
+        db,
+        attempt,
+        'show fixture',
+        { historyEnabled: true, maxMessages: 40, windowDays: 1 },
+        clock()
+      )
       expect(
         persistPhotoResolution(
           db,
           attempt,
           { decision: 'photo', subject: 'Fixture subject', count: 1, source: 'forced' },
-          clock
+          clock,
+          fence
         )
       ).toBe(true)
       expect(
@@ -215,7 +224,8 @@ describe('exact preparation binding', () => {
           db,
           attempt,
           { decision: 'photo', subject: 'Other subject', count: 1, source: 'forced' },
-          clock
+          clock,
+          fence
         )
       ).toBe(false)
       db.prepare("INSERT INTO file (sha256,path,bytes,kind,created_at) VALUES (?, ?, 100, 'photo', ?)").run(

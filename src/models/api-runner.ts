@@ -432,7 +432,8 @@ export function createApiRunner(options: ApiRunnerOptions): TurnRunner {
       } finally {
         const retryable =
           state.error instanceof ModelError &&
-          (phase === 'photo-resolve' || (state.error.kind !== 'refusal' && state.error.kind !== 'budget')) &&
+          state.error.kind !== 'budget' &&
+          (phase === 'photo-resolve' || state.error.kind !== 'refusal') &&
           !signal.aborted
         await budget.close(true, retryable)
       }

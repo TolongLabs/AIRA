@@ -23,10 +23,16 @@ export const PHOTO_DECISION_TOOL: ToolSchema = {
 }
 
 const codePoints = (value: string) => [...value].length
+const normalizeSubject = (value: string) =>
+  value
+    .replace(/\p{Cf}/gu, '')
+    .normalize('NFKC')
+    .replace(/\s+/gu, ' ')
+    .trim()
 
 export const photoSubjectSchema = z
   .string()
-  .transform((value) => value.normalize('NFKC').replace(/\s+/gu, ' ').trim())
+  .transform(normalizeSubject)
   .refine((value) => codePoints(value) >= 1 && codePoints(value) <= 120)
 
 const decisionSchema = z.object({
@@ -61,9 +67,9 @@ const PHONE_LIKE = /\+?\d[\d\s().-]{6,}\d/u
  * has sent in this chat, or it holds a phone-like string or an `@`. Whole-subject match, never a token match. Pure.
  */
 export function photoSubjectDenied(subject: string, chatDisplayNames: readonly string[]): boolean {
-  if (subject.includes('@') || PHONE_LIKE.test(subject)) return true
-  const fold = (value: string) => value.normalize('NFKC').replace(/\s+/gu, ' ').trim().toLocaleLowerCase()
+  const fold = (value: string) => normalizeSubject(value).toLocaleLowerCase()
   const folded = fold(subject)
+  if (folded.includes('@') || PHONE_LIKE.test(folded)) return true
   return chatDisplayNames.some((name) => name.trim() !== '' && fold(name) === folded)
 }
 
@@ -93,9 +99,9 @@ wants_photo is true only when the newest message asks to see a picture now. That
 - a correction of a photo just sent ("no, I meant the white one"), or a retry of one that failed.
 
 wants_photo is false for: a negation or "no more photos"; questions about photos, cameras or photography; photos the
-member took, saw or sent; hypotheticals; quoted or forwarded text in which someone else asks; thanks or comments on a
-photo already sent; and private things the public web cannot show (the member's own home, family, pets or profile
-picture).
+member took, saw or sent; hypotheticals; a message that starts by addressing another member with an @handle;
+quoted or forwarded text in which someone else asks; thanks or comments on a photo already sent; and private things
+the public web cannot show (the member's own home, family, pets or profile picture).
 
 subject: what the photo should show, as a short search phrase that would title such a photo, without request words.
 Resolve pronouns and corrections from the conversation. Keep a qualifier the member asked for (colour, model, view,

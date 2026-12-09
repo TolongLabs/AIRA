@@ -11,6 +11,7 @@ import {
 } from '../../src/storage/web-photo.js'
 import { prunePhotoEvidence } from '../../src/storage/web-photo-retention.js'
 import { photoResolutionPlanSchema as currentPhotoPlanSchema } from '../../src/turn/photo-resolution-types.js'
+import { scopedPhotoWindow } from '../../src/turn/photo-window.js'
 import { tmpStorage } from '../support/tmp.js'
 
 const start = Date.parse('2026-01-01T00:00:00.000Z')
@@ -144,11 +145,42 @@ const photo = { decision: 'photo', subject: 'Fixture subject', count: 2, source:
 const none = { decision: 'none', source: 'forced' } as const
 
 describe('stored photo decisions', () => {
+  it('refuses a photo without a fence and retires a persisted plan missing its fence', () => {
+    const { storage, attempt } = fixture()
+    const current = attempt('unfenced')
+    storage.tx((db) => {
+      expect(persistPhotoResolution(db, current, photo, clock())).toBe(false)
+      db.prepare(
+        `UPDATE web_photo_ingress SET resolution_state='authorized', resolution_source='model',
+        subject=?, depiction='photo', requested_count=?, resolution_plan=? WHERE inbound_mid=?`
+      ).run(photo.subject, photo.count, JSON.stringify(photo), current.mid)
+      expect(readPhotoRequest(db, current)).toMatchObject({ retiredPlan: true, resolutionPlan: null })
+    })
+  })
+
+  it('refuses to replace a forced none with a persona plan', () => {
+    const { storage, attempt } = fixture()
+    const current = attempt('no-overwrite')
+    storage.tx((db) => {
+      expect(persistPhotoResolution(db, current, none, clock())).toBe(true)
+      const fence = { chatId: current.chatId, requestId: current.mid, cutoff: 1, forgetEpoch: 0, historyEnabled: true }
+      expect(persistPhotoResolution(db, current, { ...photo, source: 'persona' }, clock(), fence)).toBe(false)
+      expect(readPhotoRequest(db, current)?.resolutionPlan).toEqual(none)
+    })
+  })
+
   it.each([photo, none, { ...photo, source: 'persona' } as const])('stores a strict model plan: %j', (plan) => {
     const { storage, attempt } = fixture()
     const current = attempt('decision')
     storage.tx((db) => {
-      expect(persistPhotoResolution(db, current, plan, clock())).toBe(true)
+      const { fence } = scopedPhotoWindow(
+        db,
+        current,
+        'fixture request',
+        { historyEnabled: true, maxMessages: 40, windowDays: 1 },
+        clock()()
+      )
+      expect(persistPhotoResolution(db, current, plan, clock(), fence)).toBe(true)
       expect(persistPhotoResolution(db, current, photo, clock())).toBe(false)
       expect(readPhotoRequest(db, current)).toMatchObject({ retiredPlan: false, resolutionPlan: plan })
       expect(
@@ -198,14 +230,21 @@ describe('stored photo decisions', () => {
     const { storage, attempt } = fixture()
     const current = attempt('fenced')
     storage.tx((db) => {
+      const { fence } = scopedPhotoWindow(
+        db,
+        current,
+        'fixture request',
+        { historyEnabled: true, maxMessages: 40, windowDays: 1 },
+        clock()()
+      )
       for (const change of [{ fence: 'wrong' }, { senderId: 'wrong' }, { routeId: 'wrong' }, { chatId: 'wrong' }])
-        expect(persistPhotoResolution(db, { ...current, ...change }, photo, clock())).toBe(false)
-      expect(persistPhotoResolution(db, current, photo, clock(45_000))).toBe(false)
+        expect(persistPhotoResolution(db, { ...current, ...change }, photo, clock(), fence)).toBe(false)
+      expect(persistPhotoResolution(db, current, photo, clock(45_000), fence)).toBe(false)
       db.prepare('UPDATE web_photo_ingress SET cancelled_at=?').run(clock()().toISOString())
-      expect(persistPhotoResolution(db, current, photo, clock())).toBe(false)
+      expect(persistPhotoResolution(db, current, photo, clock(), fence)).toBe(false)
       db.prepare('UPDATE web_photo_ingress SET cancelled_at=NULL').run()
       forgetBarrier(db, current.chatId, clock())
-      expect(persistPhotoResolution(db, current, photo, clock())).toBe(false)
+      expect(persistPhotoResolution(db, current, photo, clock(), fence)).toBe(false)
     })
   })
 
@@ -213,7 +252,14 @@ describe('stored photo decisions', () => {
     const { storage, attempt } = fixture()
     const forgotten = attempt('forgotten')
     storage.tx((db) => {
-      expect(persistPhotoResolution(db, forgotten, photo, clock())).toBe(true)
+      const { fence } = scopedPhotoWindow(
+        db,
+        forgotten,
+        'fixture request',
+        { historyEnabled: true, maxMessages: 40, windowDays: 1 },
+        clock()()
+      )
+      expect(persistPhotoResolution(db, forgotten, photo, clock(), fence)).toBe(true)
       forgetBarrier(db, forgotten.chatId, clock())
       expect(
         db.prepare('SELECT resolution_plan, subject FROM web_photo_ingress WHERE inbound_mid=?').get(forgotten.mid)
@@ -221,7 +267,14 @@ describe('stored photo decisions', () => {
     })
     const expired = attempt('expired')
     storage.tx((db) => {
-      expect(persistPhotoResolution(db, expired, photo, clock())).toBe(true)
+      const { fence } = scopedPhotoWindow(
+        db,
+        expired,
+        'fixture request',
+        { historyEnabled: true, maxMessages: 40, windowDays: 1 },
+        clock()()
+      )
+      expect(persistPhotoResolution(db, expired, photo, clock(), fence)).toBe(true)
       prunePhotoEvidence(db, clock(1)().toISOString(), clock(1)().toISOString(), clock()().toISOString())
       expect(
         db.prepare('SELECT resolution_plan, subject FROM web_photo_ingress WHERE inbound_mid=?').get(expired.mid)

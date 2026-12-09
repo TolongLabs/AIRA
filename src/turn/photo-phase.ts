@@ -52,7 +52,7 @@ export function photoNominationAllowed(
     .prepare(
       `SELECT count(*) AS chat, count(CASE WHEN sender_id=? AND created_at>=? THEN 1 END) AS sender
      FROM web_photo_ingress WHERE chat_id=? AND inbound_mid<>? AND created_at BETWEEN ? AND ?
-       AND json_extract(resolution_plan, '$.decision')='photo'`
+       AND resolution_state='authorized'`
     )
     .get(attempt.senderId, tenMinutes, attempt.chatId, attempt.mid, hour, now.toISOString()) as {
     chat: number

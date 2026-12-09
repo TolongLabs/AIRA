@@ -2,6 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { parsePhotoDecision, photoDecisionPrompt, photoSubjectDenied } from '../../src/turn/photo-decision.js'
 
 describe('photo decision', () => {
+  it('strips invisible format characters before comparing subjects and display names', () => {
+    const subject = 'Al\u200bex Tan'
+    expect(photoSubjectDenied(subject, ['Alex Tan'])).toBe(true)
+    expect(photoSubjectDenied('Alex Tan', [subject])).toBe(true)
+    expect(parsePhotoDecision(JSON.stringify({ wants_photo: true, subject }))).toMatchObject({
+      subject: 'Alex Tan'
+    })
+  })
+
   it('parses a positive decision and clamps the count', () => {
     expect(parsePhotoDecision('{"wants_photo":true,"subject":"  Mount  Fuji ","count":7}')).toEqual({
       wantsPhoto: true,

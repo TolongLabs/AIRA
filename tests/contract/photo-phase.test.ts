@@ -69,14 +69,15 @@ function fixture(options: { standalone?: boolean; command?: boolean } = {}) {
   )
   const plan = { decision: 'photo', subject, count: 1, source: 'forced' } as const
   const fence = storage.tx((db) => {
-    expect(persistPhotoResolution(db, attempt, plan, now)).toBe(true)
-    return scopedPhotoWindow(
+    const { fence } = scopedPhotoWindow(
       db,
       attempt,
       `show ${subject}`,
       { historyEnabled: true, maxMessages: 40, windowDays: 1 },
       now()
-    ).fence
+    )
+    expect(persistPhotoResolution(db, attempt, plan, now, fence)).toBe(true)
+    return fence
   })
   const mayPrepare = vi.fn(() => true)
   const photo: PhotoTurnControl = {
@@ -410,6 +411,9 @@ describe('isolated photo preparation', () => {
     permission.mockReturnValue(false)
     expect(offer.available?.()).toBe(false)
     expect(registry.commands(context)).not.toContainEqual(expect.objectContaining({ name: 'photo' }))
+    expect(await offer.call(nomination, 'cached-model-offer', new AbortController().signal)).toMatchObject({
+      ok: false
+    })
     expect(await offer.policyCall!(nomination, 'cached-offer', new AbortController().signal)).toMatchObject({
       ok: false
     })
@@ -456,7 +460,8 @@ describe('isolated photo preparation', () => {
           db,
           photo.attempt,
           { ...nomination, decision: 'photo', source: 'forced', count: 1, subject: 'Driver Falcon' },
-          now
+          now,
+          photo.fence
         )
       ).toBe(false)
     })
