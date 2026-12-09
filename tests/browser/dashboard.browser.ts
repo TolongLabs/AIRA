@@ -100,8 +100,15 @@ for (const engine of [chromium, firefox, webkit]) {
         await page.emulateMedia({ reducedMotion: 'no-preference' })
         await collapse.locator('.dashboard-mark').hover()
         expect((await collapseIcon.boundingBox())?.height).toBe(22)
+        // WebKit can drop the hover state mid-fade on a busy runner, so each poll hovers again.
         await expect
-          .poll(() => collapseIcon.evaluate((icon) => icon.ownerDocument.defaultView?.getComputedStyle(icon).opacity))
+          .poll(
+            async () => {
+              await collapse.locator('.dashboard-mark').hover()
+              return collapseIcon.evaluate((icon) => icon.ownerDocument.defaultView?.getComputedStyle(icon).opacity)
+            },
+            { timeout: 5_000 }
+          )
           .toBe('1')
         expect(
           await collapseIcon.evaluate(
