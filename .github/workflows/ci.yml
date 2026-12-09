@@ -101,7 +101,7 @@ jobs:
       - name: Scan repository history
         run: '"$RUNNER_TEMP/gitleaks" git --redact --no-banner .'
 
-  # A pull request that changes only documents and the committed graph skips the native QA inside `image-platform`.
+  # A pull request that changes only documents and the committed graph skips the native `qa-*` jobs.
   # The build and every required check still run, so the ruleset stays satisfied. A push to `main` always runs the
   # full gate, because `deploy` needs the image this job publishes.
   image-scope:
@@ -131,7 +131,7 @@ jobs:
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
           echo "Document-only pull request: $docs_only"
 
-  image-platform:
+  image-build:
     needs: [image-scope]
     strategy:
       fail-fast: false
@@ -159,6 +159,14 @@ jobs:
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v4
 
+      - name: Log in to GHCR for the build cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Build and load the native candidate
         id: native-build
         uses: docker/build-push-action@v7
@@ -171,8 +179,8 @@ jobs:
           load: true
           tags: aira-onboarding-candidate:${{ env.SHORT_SHA }}
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
-          cache-from: type=gha,scope=image-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=image-${{ matrix.arch }}
+          cache-from: type=registry,ref=ghcr.io/tolonglabs/aira:buildcache-${{ matrix.arch }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=registry,ref=ghcr.io/tolonglabs/aira:buildcache-{0},mode=max', matrix.arch) || '' }}
 
       - name: Verify native architecture and pinned binaries
         env:
@@ -208,8 +216,44 @@ jobs:
           verify_refusal env -u DOCKER_CONTEXT DOCKER_HOST=unix:///var/run/docker.sock \
             DOCKER_DEFAULT_PLATFORM="linux/$foreign"
 
+      - name: Save the verified native candidate
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/candidate"
+          docker save "aira-onboarding-candidate:${SHORT_SHA}" | zstd -T0 -3 > "$RUNNER_TEMP/candidate/candidate.tar.zst"
+          printf 'TESTED_IMAGE_ID=%s\nTESTED_CONFIG_DIGEST=%s\n' "$TESTED_IMAGE_ID" "$TESTED_CONFIG_DIGEST" \
+            > "$RUNNER_TEMP/candidate/candidate.env"
+
+      - name: Upload the verified native candidate
+        uses: actions/upload-artifact@v7
+        with:
+          name: candidate-${{ matrix.arch }}
+          path: ${{ runner.temp }}/candidate
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  qa-hermes:
+    needs: [image-scope]
+    if: needs.image-scope.outputs.docs_only != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - name: Check out the supported Hermes version for synthetic QA
-        if: needs.image-scope.outputs.docs_only != 'true'
         uses: actions/checkout@v7
         with:
           repository: NousResearch/hermes-agent
@@ -218,7 +262,6 @@ jobs:
           persist-credentials: false
 
       - name: Check out Hermes v0.23.3 candidate for synthetic QA
-        if: needs.image-scope.outputs.docs_only != 'true'
         uses: actions/checkout@v7
         with:
           repository: NousResearch/hermes-agent
@@ -227,7 +270,6 @@ jobs:
           persist-credentials: false
 
       - name: Check out Hermes v0.23.2 candidate for synthetic QA
-        if: needs.image-scope.outputs.docs_only != 'true'
         uses: actions/checkout@v7
         with:
           repository: NousResearch/hermes-agent
@@ -235,26 +277,8 @@ jobs:
           path: hermes-fixture-0232
           persist-credentials: false
 
-      - name: Check out the baseline for previous-core rollback QA
-        if: matrix.arch == 'amd64' && needs.image-scope.outputs.docs_only != 'true'
-        uses: actions/checkout@v7
-        with:
-          repository: NousResearch/hermes-agent
-          ref: 8fc0374447313e276f6b9a2764bfc750190c966a
-          path: hermes-fixture-legacy
-          persist-credentials: false
-
-      - name: Check out the baseline for text-only typed core rollback QA
-        if: matrix.arch == 'amd64' && needs.image-scope.outputs.docs_only != 'true'
-        uses: actions/checkout@v7
-        with:
-          repository: NousResearch/hermes-agent
-          ref: 8fc0374447313e276f6b9a2764bfc750190c966a
-          path: hermes-fixture-typed-baseline
-          persist-credentials: false
-
       - name: Check out the exact legacy owner photo fixture
-        if: matrix.arch == 'amd64' && needs.image-scope.outputs.docs_only != 'true'
+        if: matrix.arch == 'amd64'
         uses: actions/checkout@v7
         with:
           repository: NousResearch/hermes-agent
@@ -263,91 +287,12 @@ jobs:
           persist-credentials: false
 
       - name: Install the pinned public fixture dependencies
-        if: needs.image-scope.outputs.docs_only != 'true'
         run: |
-          python3 -m venv "$RUNNER_TEMP/aira-uv"
-          "$RUNNER_TEMP/aira-uv/bin/pip" install uv==0.11.26
           suffixes=('' -0233 -0232)
-          if [ "$ARCH" = amd64 ]; then suffixes+=(-legacy -typed-baseline); fi
-          for suffix in "${suffixes[@]}"; do
-            profile="$RUNNER_TEMP/aira-hermes-profile${suffix}"
-            mkdir -m 700 "$profile"
-            printf 'gateway:\n  multiplex_profiles: false\n' > "$profile/config.yaml"
-            fixture="$GITHUB_WORKSPACE/hermes-fixture${suffix}"
-            if [ -z "$suffix" ] || [ "$suffix" = -legacy ] || [ "$suffix" = -typed-baseline ]; then
-              mv "$fixture" "$profile/hermes-agent"
-              fixture="$profile/hermes-agent"
-              git -C "$fixture" fetch --depth=1 origin ae2a81ccc00e9b7c06301523e5bb09608397149c
-            fi
-            (cd "$fixture" && "$RUNNER_TEMP/aira-uv/bin/uv" sync --locked --python 3.14 --group dev --extra messaging)
-          done
-          if [ "$ARCH" = amd64 ]; then
-            (cd "$GITHUB_WORKSPACE/hermes-fixture-owner-photo" && "$RUNNER_TEMP/aira-uv/bin/uv" sync --locked --python 3.13 --extra dev --extra messaging)
-          fi
-
-      - name: Exercise exact image install, update, rollback and restore
-        if: needs.image-scope.outputs.docs_only != 'true'
-        run: |
-          CANDIDATE="aira-onboarding-candidate:${SHORT_SHA}"
-          NEXT="aira-onboarding-next:${SHORT_SHA}"
-          BAD="aira-onboarding-bad:${SHORT_SHA}"
-          fixture="$(docker create "$CANDIDATE")"
-          docker commit --change 'LABEL io.tolonglabs.aira.fixture=next' "$fixture" "$NEXT"
-          docker rm -v "$fixture"
-          fixture="$(docker create "$NEXT")"
-          printf 'process.exit(1)\n' > "$RUNNER_TEMP/aira-probe-failure.js"
-          docker cp "$RUNNER_TEMP/aira-probe-failure.js" "$fixture:/app/dist/scripts/deploy-turn-probe.js"
-          docker commit "$fixture" "$BAD"
-          docker rm -v "$fixture"
-          previous_args=()
-          if [ "$ARCH" = amd64 ]; then
-            previous="ghcr.io/tolonglabs/aira@sha256:bf8f61ee7916f91d8c109354c96591f5db157f52c5153a7f94793ed3ab20d5bc"
-            docker pull "$previous"
-            docker tag "$previous" aira-onboarding-previous:fixture
-            previous_args=(--previous-image aira-onboarding-previous:fixture)
-          fi
-          profile="$RUNNER_TEMP/aira-hermes-profile"
-          python3 tests/install/smoke.py --image "$CANDIDATE" --home "$RUNNER_TEMP/aira-install" \
-            --hermes-dir "$profile/hermes-agent" --hermes-home "$profile" \
-            --migration-ref ae2a81ccc00e9b7c06301523e5bb09608397149c --migration-version hermes-v0.23.2 \
-            --uv-bin "$RUNNER_TEMP/aira-uv/bin/uv" \
-            --update-image "$NEXT" --bad-image "$BAD" --keep-container "${previous_args[@]}"
-
-      - name: Exercise additional exact stock attachments
-        if: needs.image-scope.outputs.docs_only != 'true'
-        run: |
-          for minor in 3 2; do
-            suffix="-023${minor}"
-            python3 tests/install/smoke.py --image "aira-onboarding-candidate:${SHORT_SHA}" \
-              --home "$RUNNER_TEMP/aira-install${suffix}" \
-              --hermes-dir "$GITHUB_WORKSPACE/hermes-fixture${suffix}" \
-              --hermes-home "$RUNNER_TEMP/aira-hermes-profile${suffix}" \
-              --adapter-version "hermes-v0.23.${minor}"
-          done
-
-      - name: Verify exact rollback against the previous released core
-        if: matrix.arch == 'amd64' && needs.image-scope.outputs.docs_only != 'true'
-        run: |
-          profile="$RUNNER_TEMP/aira-hermes-profile-legacy"
-          python3 tests/install/smoke.py --image aira-onboarding-previous:fixture \
-            --home "$RUNNER_TEMP/aira-install-legacy" --hermes-dir "$profile/hermes-agent" --hermes-home "$profile" \
-            --migration-ref ae2a81ccc00e9b7c06301523e5bb09608397149c --migration-version hermes-v0.23.2 \
-            --uv-bin "$RUNNER_TEMP/aira-uv/bin/uv" --expect-migration-rejection
-
-      - name: Verify document refusal against the exact text-only typed core
-        if: matrix.arch == 'amd64' && needs.image-scope.outputs.docs_only != 'true'
-        run: |
-          previous="ghcr.io/tolonglabs/aira@sha256:dde24a711dba94e12f18ba2905d99df5a70592cfa5c2452d974e8d08a38db303"
-          docker pull "$previous"
-          docker tag "$previous" aira-onboarding-typed-previous:fixture
-          profile="$RUNNER_TEMP/aira-hermes-profile-typed-baseline"
-          python3 tests/install/smoke.py --image aira-onboarding-typed-previous:fixture \
-            --home "$RUNNER_TEMP/aira-install-typed-baseline" --hermes-dir "$profile/hermes-agent" --hermes-home "$profile" \
-            --migration-ref ae2a81ccc00e9b7c06301523e5bb09608397149c --migration-version hermes-v0.23.2 \
-            --uv-bin "$RUNNER_TEMP/aira-uv/bin/uv" --expect-document-rejection
+          if [ "$ARCH" = amd64 ]; then suffixes+=(-owner-photo); fi
+          bash scripts/ci/hermes-fixtures.sh "${suffixes[@]}"
 
       - name: Verify the actual pinned Hermes admission and delivery pipelines
-        if: needs.image-scope.outputs.docs_only != 'true'
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
@@ -374,16 +319,251 @@ jobs:
             python3 tests/install/run_hermes_legacy_photo_fixture.py "$fixture" --python "$fixture/.venv/bin/python"
           fi
 
+  qa-install:
+    needs: [image-scope, image-build]
+    if: needs.image-scope.outputs.docs_only != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set short SHA
+        run: echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Download the native candidate
+        uses: actions/download-artifact@v8
+        with:
+          name: candidate-${{ matrix.arch }}
+          path: ${{ runner.temp }}/candidate
+
+      - name: Load and verify the native candidate
+        shell: bash
+        run: |
+          candidate="$RUNNER_TEMP/candidate"
+          zstd -dc "$candidate/candidate.tar.zst" | docker load
+          cat "$candidate/candidate.env" >> "$GITHUB_ENV"
+          expected_id="$(sed -n 's/^TESTED_IMAGE_ID=//p' "$candidate/candidate.env")"
+          test "$(docker image inspect --format '{{.Id}}' "aira-onboarding-candidate:${SHORT_SHA}")" = "$expected_id"
+
+      - name: Check out the supported Hermes version for synthetic QA
+        uses: actions/checkout@v7
+        with:
+          repository: NousResearch/hermes-agent
+          ref: 8fc0374447313e276f6b9a2764bfc750190c966a
+          path: hermes-fixture
+          persist-credentials: false
+
+      - name: Install the pinned public fixture dependencies
+        run: bash scripts/ci/hermes-fixtures.sh ''
+
+      - name: Exercise exact image install, update, rollback and restore
+        run: |
+          CANDIDATE="aira-onboarding-candidate:${SHORT_SHA}"
+          NEXT="aira-onboarding-next:${SHORT_SHA}"
+          BAD="aira-onboarding-bad:${SHORT_SHA}"
+          fixture="$(docker create "$CANDIDATE")"
+          docker commit --change 'LABEL io.tolonglabs.aira.fixture=next' "$fixture" "$NEXT"
+          docker rm -v "$fixture"
+          fixture="$(docker create "$NEXT")"
+          printf 'process.exit(1)\n' > "$RUNNER_TEMP/aira-probe-failure.js"
+          docker cp "$RUNNER_TEMP/aira-probe-failure.js" "$fixture:/app/dist/scripts/deploy-turn-probe.js"
+          docker commit "$fixture" "$BAD"
+          docker rm -v "$fixture"
+          previous_args=()
+          if [ "$ARCH" = amd64 ]; then
+            previous="ghcr.io/tolonglabs/aira@sha256:bf8f61ee7916f91d8c109354c96591f5db157f52c5153a7f94793ed3ab20d5bc"
+            docker pull "$previous"
+            docker tag "$previous" aira-onboarding-previous:fixture
+            previous_args=(--previous-image aira-onboarding-previous:fixture)
+          fi
+          profile="$RUNNER_TEMP/aira-hermes-profile"
+          python3 tests/install/smoke.py --image "$CANDIDATE" --home "$RUNNER_TEMP/aira-install" \
+            --hermes-dir "$profile/hermes-agent" --hermes-home "$profile" \
+            --migration-ref ae2a81ccc00e9b7c06301523e5bb09608397149c --migration-version hermes-v0.23.2 \
+            --uv-bin "$RUNNER_TEMP/aira-uv/bin/uv" \
+            --update-image "$NEXT" --bad-image "$BAD" --keep-container "${previous_args[@]}"
+
       - name: Verify the installed separate photo attachment and paired rollback
-        if: needs.image-scope.outputs.docs_only != 'true'
         run: |
           python3 tests/install/run_standalone_photo_attachment.py \
             --home "$RUNNER_TEMP/aira-install" \
             --profile-home "$RUNNER_TEMP/aira-hermes-profile" \
             --bad-image "aira-onboarding-bad:${SHORT_SHA}"
 
+  qa-attachments:
+    needs: [image-scope, image-build]
+    if: needs.image-scope.outputs.docs_only != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set short SHA
+        run: echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Download the native candidate
+        uses: actions/download-artifact@v8
+        with:
+          name: candidate-${{ matrix.arch }}
+          path: ${{ runner.temp }}/candidate
+
+      - name: Load and verify the native candidate
+        shell: bash
+        run: |
+          candidate="$RUNNER_TEMP/candidate"
+          zstd -dc "$candidate/candidate.tar.zst" | docker load
+          cat "$candidate/candidate.env" >> "$GITHUB_ENV"
+          expected_id="$(sed -n 's/^TESTED_IMAGE_ID=//p' "$candidate/candidate.env")"
+          test "$(docker image inspect --format '{{.Id}}' "aira-onboarding-candidate:${SHORT_SHA}")" = "$expected_id"
+
+      - name: Check out Hermes v0.23.3 candidate for synthetic QA
+        uses: actions/checkout@v7
+        with:
+          repository: NousResearch/hermes-agent
+          ref: caafe5389ae585ef77387a962aee05b1bcf17029
+          path: hermes-fixture-0233
+          persist-credentials: false
+
+      - name: Check out Hermes v0.23.2 candidate for synthetic QA
+        uses: actions/checkout@v7
+        with:
+          repository: NousResearch/hermes-agent
+          ref: ae2a81ccc00e9b7c06301523e5bb09608397149c
+          path: hermes-fixture-0232
+          persist-credentials: false
+
+      - name: Install the pinned public fixture dependencies
+        run: bash scripts/ci/hermes-fixtures.sh -0233 -0232
+
+      - name: Exercise additional exact stock attachments
+        run: |
+          for minor in 3 2; do
+            suffix="-023${minor}"
+            python3 tests/install/smoke.py --image "aira-onboarding-candidate:${SHORT_SHA}" \
+              --home "$RUNNER_TEMP/aira-install${suffix}" \
+              --hermes-dir "$GITHUB_WORKSPACE/hermes-fixture${suffix}" \
+              --hermes-home "$RUNNER_TEMP/aira-hermes-profile${suffix}" \
+              --adapter-version "hermes-v0.23.${minor}"
+          done
+
+  qa-rollback:
+    needs: [image-scope]
+    if: needs.image-scope.outputs.docs_only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check out the baseline for previous-core rollback QA
+        uses: actions/checkout@v7
+        with:
+          repository: NousResearch/hermes-agent
+          ref: 8fc0374447313e276f6b9a2764bfc750190c966a
+          path: hermes-fixture-legacy
+          persist-credentials: false
+
+      - name: Check out the baseline for text-only typed core rollback QA
+        uses: actions/checkout@v7
+        with:
+          repository: NousResearch/hermes-agent
+          ref: 8fc0374447313e276f6b9a2764bfc750190c966a
+          path: hermes-fixture-typed-baseline
+          persist-credentials: false
+
+      - name: Install the pinned public fixture dependencies
+        run: bash scripts/ci/hermes-fixtures.sh -legacy -typed-baseline
+
+      - name: Pull the previous released core
+        run: |
+          previous="ghcr.io/tolonglabs/aira@sha256:bf8f61ee7916f91d8c109354c96591f5db157f52c5153a7f94793ed3ab20d5bc"
+          docker pull "$previous"
+          docker tag "$previous" aira-onboarding-previous:fixture
+
+      - name: Verify exact rollback against the previous released core
+        run: |
+          profile="$RUNNER_TEMP/aira-hermes-profile-legacy"
+          python3 tests/install/smoke.py --image aira-onboarding-previous:fixture \
+            --home "$RUNNER_TEMP/aira-install-legacy" --hermes-dir "$profile/hermes-agent" --hermes-home "$profile" \
+            --migration-ref ae2a81ccc00e9b7c06301523e5bb09608397149c --migration-version hermes-v0.23.2 \
+            --uv-bin "$RUNNER_TEMP/aira-uv/bin/uv" --expect-migration-rejection
+
+      - name: Verify document refusal against the exact text-only typed core
+        run: |
+          previous="ghcr.io/tolonglabs/aira@sha256:dde24a711dba94e12f18ba2905d99df5a70592cfa5c2452d974e8d08a38db303"
+          docker pull "$previous"
+          docker tag "$previous" aira-onboarding-typed-previous:fixture
+          profile="$RUNNER_TEMP/aira-hermes-profile-typed-baseline"
+          python3 tests/install/smoke.py --image aira-onboarding-typed-previous:fixture \
+            --home "$RUNNER_TEMP/aira-install-typed-baseline" --hermes-dir "$profile/hermes-agent" --hermes-home "$profile" \
+            --migration-ref ae2a81ccc00e9b7c06301523e5bb09608397149c --migration-version hermes-v0.23.2 \
+            --uv-bin "$RUNNER_TEMP/aira-uv/bin/uv" --expect-document-rejection
+
+  image-publish:
+    needs: [image-build, qa-hermes, qa-install, qa-attachments, qa-rollback]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      ARCH: ${{ matrix.arch }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set short SHA
+        run: echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Download the native candidate
+        uses: actions/download-artifact@v8
+        with:
+          name: candidate-${{ matrix.arch }}
+          path: ${{ runner.temp }}/candidate
+
+      - name: Load and verify the native candidate
+        shell: bash
+        run: |
+          candidate="$RUNNER_TEMP/candidate"
+          zstd -dc "$candidate/candidate.tar.zst" | docker load
+          cat "$candidate/candidate.env" >> "$GITHUB_ENV"
+          expected_id="$(sed -n 's/^TESTED_IMAGE_ID=//p' "$candidate/candidate.env")"
+          test "$(docker image inspect --format '{{.Id}}' "aira-onboarding-candidate:${SHORT_SHA}")" = "$expected_id"
+
       - name: Log in to GHCR after the native tests pass
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -391,7 +571,6 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Publish and prove the tested native child
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           image='ghcr.io/tolonglabs/aira'
           candidate="aira-onboarding-candidate:${SHORT_SHA}"
@@ -424,7 +603,6 @@ jobs:
             > "$RUNNER_TEMP/image-proof.json"
 
       - name: Upload exact tested native proof
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v7
         with:
           name: image-proof-${{ matrix.arch }}
@@ -433,7 +611,7 @@ jobs:
           retention-days: 7
 
   image:
-    needs: [image-platform]
+    needs: [image-scope, image-build, qa-hermes, qa-install, qa-attachments, qa-rollback, image-publish]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -443,9 +621,32 @@ jobs:
     steps:
       - name: Require every native image job
         env:
-          RESULT: ${{ needs.image-platform.result }}
+          DOCS_ONLY: ${{ needs.image-scope.outputs.docs_only }}
+          IMAGE_BUILD_RESULT: ${{ needs.image-build.result }}
+          QA_HERMES_RESULT: ${{ needs.qa-hermes.result }}
+          QA_INSTALL_RESULT: ${{ needs.qa-install.result }}
+          QA_ATTACHMENTS_RESULT: ${{ needs.qa-attachments.result }}
+          QA_ROLLBACK_RESULT: ${{ needs.qa-rollback.result }}
+          IMAGE_PUBLISH_RESULT: ${{ needs.image-publish.result }}
+          EXPECTED_PUBLISH_RESULT: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'success' || 'skipped' }}
         run: |
-          [ "$RESULT" = success ] || { echo "::error::Native image matrix finished as $RESULT"; exit 1; }
+          require_result() {
+            local job="$1" result="$2" expected="$3"
+            if [ "$result" != "$expected" ]; then
+              echo "::error::$job finished as $result, expected $expected"
+              exit 1
+            fi
+          }
+          require_qa() {
+            if [ "$DOCS_ONLY" = true ] && [ "$2" = skipped ]; then return 0; fi
+            require_result "$1" "$2" success
+          }
+          require_result image-build "$IMAGE_BUILD_RESULT" success
+          require_qa qa-hermes "$QA_HERMES_RESULT"
+          require_qa qa-install "$QA_INSTALL_RESULT"
+          require_qa qa-attachments "$QA_ATTACHMENTS_RESULT"
+          require_qa qa-rollback "$QA_ROLLBACK_RESULT"
+          require_result image-publish "$IMAGE_PUBLISH_RESULT" "$EXPECTED_PUBLISH_RESULT"
 
       - uses: actions/checkout@v7
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
