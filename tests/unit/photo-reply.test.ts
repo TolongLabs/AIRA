@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { GATEWAY_CHUNK_LIMIT } from '../../src/format/bubbles.js'
 import { cleanReply } from '../../src/format/clean.js'
 import { forReplay } from '../../src/format/footer.js'
-import { photoFactualText, photoHistoryText } from '../../src/format/photo-reply.js'
+import { photoFactualText, photoHistoryText, withPhotoNotSentLine } from '../../src/format/photo-reply.js'
 import { BUBBLE_BREAK } from '../../src/gateway/response.js'
 
-describe('trusted photo notice before final footer', () => {
+describe('photo reply cleaning and replay', () => {
   const opts = {
     toolNames: ['send_photo', 'read_page'],
     speakerNames: [],
@@ -31,13 +31,11 @@ describe('trusted photo notice before final footer', () => {
     expect(result.content).not.toContain('verified image')
     expect(forReplay(result.content)).not.toContain('verified image')
   })
-  it('removes success label if unconfirmed, including with footers off', () => {
+  it('removes the photo footer without adding a delivery notice', () => {
     const result = cleanReply('Driver Kestrel finished fourth.', { ...opts, photoOutcome: 'uncertain' })
-    expect(result.content).toContain("I'm not sure the picture went through.")
+    expect(forReplay(result.content)).toBe('Driver Kestrel finished fourth.')
     expect(result.content).not.toContain('verified image')
-    expect(cleanReply('', { ...opts, footerOff: true, photoOutcome: 'unsent' }).content).toBe(
-      "I couldn't send the picture."
-    )
+    expect(cleanReply('', { ...opts, footerOff: true, photoOutcome: 'unsent' }).content).toBe('')
   })
 
   it.each([
@@ -45,24 +43,20 @@ describe('trusted photo notice before final footer', () => {
     { maxBubbles: 2, footerOff: true }
   ])('keeps an identical factual body with $maxBubbles bubbles and footerOff=$footerOff', (limits) => {
     const body = 'Driver Kestrel finished fourth. ' + 'Extra context. '.repeat(800)
-    const variants = [
-      ['confirmed', ''],
-      ['unsent', "I couldn't send the picture."],
-      ['uncertain', "I'm not sure the picture went through."]
-    ] as const
-    const facts = variants.map(([photoOutcome, notice]) => {
-      const result = cleanReply(body, { ...opts, ...limits, photoOutcome })
-      expect(result.error).toBeUndefined()
-      expect(result.bubbleCount).toBeLessThanOrEqual(limits.maxBubbles)
-      expect(result.content.split(`\n${BUBBLE_BREAK}\n`).every((b) => b.length < GATEWAY_CHUNK_LIMIT)).toBe(true)
-      expect(result.content).toContain('Driver Kestrel finished fourth.')
-      expect(result.content).not.toContain('verified image')
-      const replay = forReplay(result.content)
-      expect(replay.endsWith(notice)).toBe(true)
-      return notice ? replay.slice(0, -notice.length).trimEnd() : replay.trimEnd()
-    })
-    expect(facts[1]).toBe(facts[0])
-    expect(facts[2]).toBe(facts[0])
+    const result = cleanReply(body, { ...opts, ...limits, photoOutcome: 'pending' })
+    expect(result.error).toBeUndefined()
+    const line = 'It seems the photo missed you. Shall I try again?'
+    const { confirmed, unsent } = withPhotoNotSentLine(result.content, line)
+    for (const content of [confirmed, unsent]) {
+      const bubbles = content.split(`\n${BUBBLE_BREAK}\n`)
+      expect(bubbles.length).toBeLessThanOrEqual(limits.maxBubbles)
+      expect(bubbles.every((bubble) => bubble.length < GATEWAY_CHUNK_LIMIT)).toBe(true)
+      expect(content).toContain('Driver Kestrel finished fourth.')
+      expect(content).not.toContain('verified image')
+    }
+    const replayed = forReplay(unsent)
+    expect(replayed.endsWith(line)).toBe(true)
+    expect(replayed.slice(0, -line.length).trimEnd()).toBe(forReplay(confirmed))
   })
 
   it('does not echo past refusals or tool advice in persona speech or history', () => {
@@ -72,10 +66,16 @@ describe('trusted photo notice before final footer', () => {
     expect(photoFactualText(`${facts} ${legacy}`)).toBe(facts)
     expect(photoHistoryText(`${facts} ${legacy} The photo is attached.`)).toBe(facts)
     expect(photoHistoryText('Here you go.')).toBe('')
-    expect(cleanReply('', { ...opts, footerOff: true, photoOutcome: 'confirmed' }).content).toBe('Here you go.')
-    expect(cleanReply('', { ...opts, footerOff: true, photoOutcome: 'clarify' }).content).toBe(
-      'Who or what would you like to see?'
-    )
+  })
+
+  it('keeps a custom footer and expanded source links after the alternate line', () => {
+    const footer = '_👩‍🔬 read a page_\n🔗 example.test https://example.test/source'
+    const confirmed = `The dome is copper.\n\n${footer}`
+    const line = 'I think the photo missed you.'
+    expect(withPhotoNotSentLine(confirmed, line, '👩‍🔬')).toEqual({
+      confirmed,
+      unsent: `The dome is copper.\n\n${line}\n\n${footer}`
+    })
   })
 
   it('drops model-authored native claims and image directives but preserves factual text', () => {
@@ -86,13 +86,14 @@ describe('trusted photo notice before final footer', () => {
     ).toBe('Driver Kestrel finished fourth.')
   })
 
-  it('keeps the factual answer to a mixed picture request beside its clarification', () => {
+  it('keeps the factual answer and the persona’s clarification', () => {
     const facts = 'The markings vary with age.'
-    const draft = `${facts} Passing pictures along isn’t a thing I can do in this chat.`
+    const clarification = 'Which variety are you curious about?'
+    const draft = `${facts} Passing pictures along isn’t a thing I can do in this chat. ${clarification}`
     expect(cleanReply(draft, { ...opts, footerOff: true, photoOutcome: 'clarify' }).content).toBe(
-      `${facts}\n\nWho or what would you like to see?`
+      `${facts} ${clarification}`
     )
-    expect(photoHistoryText(draft)).toBe(facts)
+    expect(photoHistoryText(draft)).toBe(`${facts} ${clarification}`)
   })
 
   it('keeps a factual description of limits on sharing pictures', () => {
@@ -160,7 +161,6 @@ describe('trusted photo notice before final footer', () => {
   })
 
   it.each([
-    ['pending', ''],
     ['confirmed', 'Here you go.'],
     ['unsent', "I couldn't send the picture."],
     ['uncertain', "I'm not sure the picture went through."],
@@ -168,12 +168,12 @@ describe('trusted photo notice before final footer', () => {
     ['disabled', "I can't send a picture here."],
     ['limited', "I couldn't get a picture in time."],
     ['unavailable', "I couldn't find a picture to show you."]
-  ] as const)('renders only the code-owned %s outcome when the draft contains no facts', (photoOutcome, expected) => {
+  ] as const)('strips the old %s notice on replay and never writes it for a new reply', (photoOutcome, notice) => {
     const draft =
       'Just an empty frame for now. Pictures aren’t something I can just hand over in this chat, so try an image search for the observatory instead. Use /photo.'
     const result = cleanReply(draft, { ...opts, footerOff: true, photoOutcome })
-    expect(result.content).toBe(expected)
-    expect(photoHistoryText(forReplay(result.content))).toBe('')
+    expect(result.content).toBe('')
+    expect(photoHistoryText(notice)).toBe('')
   })
 
   it.each([
@@ -228,12 +228,12 @@ describe('trusted photo notice before final footer', () => {
     expect(photoFactualText(expected)).toBe(expected)
   })
 
-  it('retains actual facts alongside the unavailable notice without model-authored tool or delivery claims', () => {
+  it('keeps the persona’s search miss without retaining tool or delivery claims', () => {
     const facts = 'Driver Kestrel finished fourth.'
-    const draft = `${facts} I attached his picture. I used the image search tool to find his portrait. My image search tool is unavailable.`
-    const result = cleanReply(draft, { ...opts, footerOff: true, photoOutcome: 'unavailable' })
-    expect(forReplay(result.content)).toBe(`${facts}\n\nI couldn't find a picture to show you.`)
-    expect(photoHistoryText(forReplay(result.content))).toBe(facts)
+    const miss = "I couldn't find a good photo this time."
+    const draft = `${facts} I attached his picture. I used the image search tool to find his portrait. My image search tool is unavailable. ${miss}`
+    expect(photoFactualText(draft, 'not_found')).toBe(`${facts} ${miss}`)
+    expect(photoHistoryText(draft)).toBe(facts)
   })
 })
 

@@ -332,7 +332,7 @@ export function sendPhotoTool(
 ): ToolDefinition<z.infer<typeof querySchema> | PhotoPreparationArgs> {
   return {
     name: 'send_photo',
-    description: 'Finds one real photo and attaches it to the reply.',
+    description: 'Show the member one real photo of something they asked to see.',
     schema: querySchema,
     mode: 'implicit',
     mutates: true,

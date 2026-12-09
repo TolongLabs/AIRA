@@ -357,7 +357,7 @@ describe('isolated photo preparation', () => {
     context.sources = createTurnSources()
     expect(await invoke('send_photo', { subject }, 'persona')).toMatchObject({
       ok: true,
-      data: 'A photo of Driver Kestrel will be attached by code after your reply. Do not describe it.'
+      data: 'You will show a photo of Driver Kestrel with your reply. Do not describe it.'
     })
     expect(photo.persona).toMatchObject({ subject, count: 1, callId: 'persona' })
     expect(await invoke('send_photo', { subject }, 'duplicate')).toMatchObject({ ok: false })

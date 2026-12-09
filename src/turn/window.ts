@@ -99,6 +99,7 @@ interface Row {
   turn_id: string | null
   by_code: number
   photo_reply: number
+  photo_subject: string | null
 }
 
 /**
@@ -122,6 +123,15 @@ export function readWindow(
              CASE WHEN role = 'assistant' AND EXISTS (
                SELECT 1 FROM web_photo_ingress p WHERE p.chat_id=message.chat_id
                  AND p.attempt_turn_id=message.turn_id AND p.disposition='owned') THEN 1 ELSE 0 END AS photo_reply,
+             CASE WHEN role = 'assistant' THEN (
+               SELECT p.subject FROM web_photo_ingress p JOIN standalone_delivery d
+                 ON d.chat_id=p.chat_id AND d.inbound_mid=p.inbound_mid AND d.route_id=p.route_id
+                 AND d.turn_id=p.attempt_turn_id AND d.web_photo_receipt_id=p.preparation_receipt_id
+                 AND d.file_sha256=p.file_sha256
+               WHERE p.chat_id=message.chat_id AND p.attempt_turn_id=message.turn_id AND p.disposition='owned'
+                 AND p.file_sha256 IS NOT NULL AND d.kind='document' AND d.state='confirmed'
+                 AND d.web_photo_native_id_hash IS NOT NULL LIMIT 1
+             ) END AS photo_subject,
              CASE WHEN role = 'assistant' THEN coalesce(
                (SELECT max(asked.id) FROM session_message AS asked
                 WHERE asked.chat_id = message.chat_id AND asked.turn_id = message.turn_id AND asked.role = 'user'),
@@ -148,6 +158,7 @@ export function readWindow(
     ...(row.turn_id === null ? {} : { turnId: row.turn_id }),
     ...(row.by_code === 1 ? { byCode: true } : {}),
     ...(row.photo_reply === 1 ? { photoReply: true } : {}),
+    ...(row.photo_subject ? { photoSubject: row.photo_subject } : {}),
     content: row.content,
     ...(row.quote === null ? {} : { quote: { text: row.quote, ofAira: row.quote_of_aira === 1 } }),
     at: row.created_at
