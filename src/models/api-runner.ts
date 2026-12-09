@@ -6,7 +6,7 @@ import { createLogger, type Logger } from '../records/logger.js'
 import { outcomePayload } from '../tools/outcomes.js'
 import type { ModelCallRecord, OfferedTool, PhotoRunPhase, ReplyTarget, RunResult, TurnRunner } from '../turn/types.js'
 import { retryDelayMs } from './retry-delay.js'
-import { type ReplyRoute, type RoutedModelClient, validResolutionText } from './routed-client.js'
+import { type ReplyRoute, type RoutedModelClient, resolutionText } from './routed-client.js'
 import { reserveModelAttempt, ToolRunBudget, waitForPreparation } from './tool-server.js'
 import {
   type ModelClient,
@@ -16,6 +16,7 @@ import {
   type ModelUsage,
   type PromptBlock,
   type ToolCallRequest,
+  type ToolSchema,
   type TurnState
 } from './types.js'
 
@@ -34,7 +35,8 @@ export interface ApiRunnerOptions {
     deadline: number,
     beforeRetry?: () => void,
     phase?: PhotoRunPhase,
-    validateResolutionText?: (text: string) => boolean
+    validateResolutionText?: (text: string) => boolean,
+    forcedTool?: ToolSchema
   ) => RoutedModelClient
   /** The model id asked of the client. A routed client replaces it per role. */
   model: string
@@ -57,6 +59,7 @@ interface LoopState {
   budget: ToolRunBudget
   phase?: PhotoRunPhase
   validateResolutionText?: (text: string) => boolean
+  forcedTool?: ToolSchema
   reserveModelAttempt?: () => void
   sharedIds: boolean
   /** Only calls in the current provider batch may be dispatched. */
@@ -174,10 +177,16 @@ class SeamLlm extends BaseLlm {
   }
 
   async resolve(): Promise<void> {
-    const response = await this.generateStep(this.request())
-    if (response.toolCalls.length || !validResolutionText(response.text, this.state.validateResolutionText))
-      throw new ModelError('malformed', 'invalid photo resolution')
-    this.state.text = response.text
+    const { forcedTool, validateResolutionText } = this.state
+    const request = this.request()
+    if (forcedTool) {
+      request.tools = [forcedTool]
+      request.toolChoice = { name: forcedTool.name }
+    }
+    const response = await this.generateStep(request)
+    const text = resolutionText(response, forcedTool, validateResolutionText)
+    if (text === undefined) throw new ModelError('malformed', 'invalid photo resolution')
+    this.state.text = text
   }
 
   private async generateStep(request: ModelRequest) {
@@ -339,8 +348,11 @@ export function createApiRunner(options: ApiRunnerOptions): TurnRunner {
       replyTarget,
       sharedBudget,
       phase,
-      validateResolutionText
+      validateResolutionText,
+      forcedTool
     }): Promise<RunResult> {
+      if (forcedTool && phase !== 'photo-resolve')
+        throw new ModelError('malformed', 'forced tool needs the photo-resolve phase')
       if (phase === 'photo-resolve') replyTarget = undefined
       if (phase && replyTarget && replyTarget.transport !== 'api')
         throw new ModelError('transient', 'the reply route is not configured')
@@ -363,7 +375,8 @@ export function createApiRunner(options: ApiRunnerOptions): TurnRunner {
         context.deadline,
         sharedBudget && phase ? () => reserveModelAttempt(sharedBudget, phase) : undefined,
         phase,
-        phase === 'photo-resolve' ? validateResolutionText : undefined
+        phase === 'photo-resolve' ? validateResolutionText : undefined,
+        forcedTool
       )
       const budget = new ToolRunBudget(
         { tools, firstTools, maxToolCalls, sharedBudget, phase, signal, deadline: context.deadline },
@@ -381,6 +394,7 @@ export function createApiRunner(options: ApiRunnerOptions): TurnRunner {
         budget,
         phase,
         validateResolutionText,
+        forcedTool,
         reserveModelAttempt:
           sharedBudget && phase && !(phase === 'photo-resolve' && client.accountsResolverAttempts)
             ? () => reserveModelAttempt(sharedBudget, phase)

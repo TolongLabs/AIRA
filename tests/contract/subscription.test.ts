@@ -145,6 +145,57 @@ function makeFallback(text = 'fallback reply'): TurnRunner & { calls: number; in
   return runner
 }
 
+it('appends the forced tool schema to the resolver system prompt only when supplied', async () => {
+  const logger = createLogger({ level: 'error', module: 'sub-test' })
+  const toolServer = createToolServer({ limits: { maxCallsPerTurn: 4, timeBudgetMs: 10_000 }, logger })
+  const forcedTool = makeTool('resolve_photo', []).schema
+  const prompts: string[] = []
+  const text = '{"q":"fixture"}'
+  const runner = createSubscriptionRunner({
+    subscription: { runnerUrl: 'http://127.0.0.1:1', toolServerUrl: 'http://127.0.0.1:2' },
+    model: 'fixture',
+    effort: '',
+    runnerToken: RUNNER_TOKEN,
+    toolServer,
+    logger,
+    breaker: createBreaker({ breakerMs: 60_000 }),
+    fetch: async (_input, init) => {
+      prompts.push(JSON.parse(String(init?.body)).system)
+      return new Response(
+        [
+          JSON.stringify({ type: 'result', subtype: 'success', result: text }),
+          JSON.stringify({ type: 'runner_closed' })
+        ].join('\n')
+      )
+    }
+  })
+  const input: RunInput = {
+    system: [
+      { name: 'core', text: 'Core block.' },
+      { name: 'shape', text: 'Shape block.' }
+    ],
+    messages: [],
+    tools: [],
+    context: makeContext(),
+    signal: new AbortController().signal,
+    phase: 'photo-resolve',
+    validateResolutionText: (result) => result === text
+  }
+  await expect(runner.run({ ...input, forcedTool, sharedBudget: createTurnToolBudget() })).resolves.toMatchObject({
+    text,
+    receipts: []
+  })
+  await runner.run({ ...input, sharedBudget: createTurnToolBudget() })
+  expect(prompts).toEqual([
+    `Core block.\n\nShape block.\n\nReply with only one JSON object, the arguments of ${forcedTool.name}, matching this JSON Schema: ${JSON.stringify(forcedTool.parameters)}. No other text.`,
+    'Core block.\n\nShape block.'
+  ])
+  await expect(runner.run({ ...input, phase: 'photo-facts', forcedTool })).rejects.toMatchObject({
+    kind: 'malformed',
+    message: 'forced tool needs the photo-resolve phase'
+  })
+})
+
 describe('the subscription transport', () => {
   let runnerPort = 0
   let runnerUrl = ''

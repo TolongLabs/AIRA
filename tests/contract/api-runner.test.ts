@@ -146,6 +146,87 @@ describe('the API runner', () => {
     expect(model.requests).toHaveLength(1)
   })
 
+  describe('forced photo resolution', () => {
+    const forcedTool = lookupTool().schema
+    const forcedCall = call('resolution', forcedTool.name, { q: 'fixture' })
+    const resolutionInput = () => ({
+      system,
+      messages: window,
+      tools: [],
+      context: { ...context, deadline: Date.now() + 5000 },
+      signal: new AbortController().signal,
+      sharedBudget: createTurnToolBudget(),
+      phase: 'photo-resolve' as const,
+      forcedTool,
+      validateResolutionText: (text: string) => JSON.parse(text).q === 'fixture'
+    })
+
+    it('returns the forced call arguments without executing any tool', async () => {
+      const model = queueModel([{ text: 'ignored text', toolCalls: [forcedCall] }])
+      const runner = createApiRunner({
+        clientFor: () => model,
+        model: 'main',
+        limits: { maxCallsPerTurn: 3, timeBudgetMs: 100 }
+      })
+      const input = resolutionInput()
+      const result = await runner.run(input)
+      expect(result.text).toBe(JSON.stringify(forcedCall.args))
+      expect(model.requests).toHaveLength(1)
+      expect(model.requests[0]?.tools).toEqual([forcedTool])
+      expect(model.requests[0]?.toolChoice).toEqual({ name: forcedTool.name })
+      expect(input.sharedBudget.toolCalls).toBe(0)
+      expect(result.receipts).toEqual([])
+    })
+
+    it.each([
+      { scenario: 'no call', toolCalls: [] },
+      { scenario: 'a different name', toolCalls: [call('other', 'other', forcedCall.args)] },
+      { scenario: 'two calls', toolCalls: [forcedCall, { ...forcedCall, id: 'second' }] },
+      { scenario: 'rejected arguments', toolCalls: [call('invalid', forcedTool.name)] }
+    ])('records a malformed resolution with $scenario', async ({ toolCalls }) => {
+      const model = queueModel([{ text: JSON.stringify(forcedCall.args), toolCalls }])
+      const storage = tmpStorage()
+      const records: string[] = []
+      const runner = createApiRunner({
+        clientFor: (onCall, _error, _think, _route, deadline, beforeRetry, phase, validateResolutionText, forcedTool) =>
+          createRoutedClient({
+            main: { client: model, model: 'main' },
+            config: { llm: { maxRetries: 0, monthlyBudgetUsd: 50 } },
+            storage,
+            transport: 'api',
+            breaker: createBreaker({ breakerMs: 1000 }),
+            deadline,
+            beforeRetry,
+            phase,
+            validateResolutionText,
+            forcedTool,
+            onCall
+          }),
+        model: 'main',
+        limits: { maxCallsPerTurn: 3, timeBudgetMs: 100 }
+      })
+      await expect(
+        runner.run({ ...resolutionInput(), onCall: (record) => records.push(record.failureKind ?? 'ok') })
+      ).rejects.toMatchObject({ kind: 'malformed', message: 'invalid photo resolution' })
+      expect(records).toEqual(['malformed'])
+      expect(model.requests).toHaveLength(1)
+    })
+
+    it('rejects a forced tool outside the resolver phase', async () => {
+      const model = queueModel([{ text: 'reply' }])
+      const runner = createApiRunner({
+        clientFor: () => model,
+        model: 'main',
+        limits: { maxCallsPerTurn: 3, timeBudgetMs: 100 }
+      })
+      await expect(runner.run({ ...resolutionInput(), phase: 'photo-facts' })).rejects.toMatchObject({
+        kind: 'malformed',
+        message: 'forced tool needs the photo-resolve phase'
+      })
+      expect(model.requests).toHaveLength(0)
+    })
+  })
+
   it.each([0, 50])('falls back on invalid resolver schema only when credit permits (%s)', async (monthlyBudgetUsd) => {
     const main = queueModel([{ text: '{"wrong":true}' }, { text: 'Factual reply.' }])
     const fallback = queueModel([{ text: '{"selected":"fixture"}' }])

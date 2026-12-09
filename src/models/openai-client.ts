@@ -89,6 +89,10 @@ export function toChatCompletionsBody(request: ModelRequest, effort = ''): Recor
   for (const [key, value] of Object.entries(request.params)) {
     body[key] = value
   }
+  if (request.toolChoice) {
+    body.tool_choice = { type: 'function', function: { name: request.toolChoice.name } }
+    delete body.reasoning_effort
+  }
   body.stream = false
   return body
 }
