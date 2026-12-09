@@ -226,6 +226,14 @@ describe('bounded image validation', () => {
     })
     expect(validatePhotoSignature({ data: jpeg, contentType: 'image/png' }, portable)).toBeUndefined()
     expect(validatePhotoSignature({ data: jpeg, contentType: 'image/jpeg' }, ['image/png'])).toBeUndefined()
+    // A generic binary type is named by the file's own signature, still only within the allowed formats.
+    expect(validatePhotoSignature({ data: jpeg, contentType: 'application/octet-stream' }, portable)).toEqual(
+      validatePhotoSignature({ data: jpeg, contentType: 'image/jpeg' }, portable)
+    )
+    expect(validatePhotoSignature({ data: jpeg, contentType: 'binary/octet-stream' }, ['image/png'])).toBeUndefined()
+    expect(
+      validatePhotoSignature({ data: Buffer.from('<html>'), contentType: 'application/octet-stream' }, portable)
+    ).toBeUndefined()
     expect(
       validatePhotoSignature({ data: jpeg.subarray(0, jpeg.length - 2), contentType: 'image/jpeg' }, portable)
     ).toBeUndefined()
