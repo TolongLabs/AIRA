@@ -5,29 +5,35 @@ one night.
 
 ## CI
 
-| Job              | Runs                                                                                              | Trigger                     |
-| ---------------- | ------------------------------------------------------------------------------------------------- | --------------------------- |
-| `check`          | Typecheck, lint, format, unit, contract and replay tests                                          | Every push and pull request |
-| `scan`           | Secret scan of the repository history with gitleaks                                               | Every push and pull request |
-| `site`           | Site typecheck and build                                                                          | Every push and pull request |
-| `image-scope`    | Decides whether a pull request changes only documents and the committed graph                     | Every push and pull request |
-| `image-platform` | Builds and verifies each native Linux image and publishes its proved child on main                | Every push and pull request |
-| `image`          | Requires both native jobs; on main assembles their exact proved manifests as `sha-<7>` and `edge` | After `image-platform`      |
-| `images-ok`      | Re-reports the image result, so a skipped or failed build still fails the gate                    | After `image`, always       |
-| `deploy`         | Deploys the pushed image on the host, through the self-hosted runner                              | Push to `main` only         |
-| `release`        | Version and changelog pull request from commit messages                                           | Push to `main`              |
-| `promote`        | Tags the image the host runs `vX.Y.Z`, `vX.Y` and `stable`, after the exact commit's CI passes    | Published release or retry  |
+| Job             | Runs                                                                                              | Trigger                     |
+| --------------- | ------------------------------------------------------------------------------------------------- | --------------------------- |
+| `check`         | Typecheck, lint, format, unit, contract and replay tests                                          | Every push and pull request |
+| `scan`          | Secret scan of the repository history with gitleaks                                               | Every push and pull request |
+| `site`          | Site typecheck and build                                                                          | Every push and pull request |
+| `image-scope`   | Decides whether a pull request changes only documents and the committed graph                     | Every push and pull request |
+| `image-build`   | Builds each native Linux image once, checks it, and saves it as a workflow artifact               | Every push and pull request |
+| `qa-*`          | Native QA shards in parallel: `qa-hermes`, `qa-install`, `qa-attachments`, `qa-rollback`          | Every push and pull request |
+| `image-publish` | Loads the saved artifact, checks its image ID, and publishes and proves the child                 | Push to `main` only         |
+| `image`         | Requires every native job; on main assembles their exact proved manifests as `sha-<7>` and `edge` | After the native jobs       |
+| `images-ok`     | Re-reports the image result, so a skipped or failed build still fails the gate                    | After `image`, always       |
+| `deploy`        | Deploys the pushed image on the host, through the self-hosted runner                              | Push to `main` only         |
+| `release`       | Version and changelog pull request from commit messages                                           | Push to `main`              |
+| `promote`       | Tags the image the host runs `vX.Y.Z`, `vX.Y` and `stable`, after the exact commit's CI passes    | Published release or retry  |
 
-The hosted install gate builds and loads the candidate locally on native Linux amd64 and arm64,
-then runs `tests/install/smoke.py` on a non-root, non-1000 UID Ubuntu runner for each architecture.
+The hosted install gate builds the candidate once per native Linux architecture (amd64 and arm64) in
+`image-build`, records its local image ID and config digest, and saves the exact image with `docker save` as a
+workflow artifact. Each `qa-*` shard that needs the candidate loads that artifact and checks the image ID before it
+runs; shards that need no candidate (`qa-hermes`, `qa-rollback`) start without waiting for the build. The build cache
+is a GHCR registry cache per architecture (`ghcr.io/tolonglabs/aira:buildcache-<arch>`), read by every run and
+written only by pushes to `main`; it does not use the Actions cache. The shards run `tests/install/smoke.py` on a non-root, non-1000 UID Ubuntu runner for each architecture.
 It exercises the real CLI, protected service, occupied ports, model save/restart, selected stock Hermes profile
 dry-run/apply, deterministic synthetic transport, update/rollback and private backup/restore. It never sends a WhatsApp
 message or contacts a real model. The pinned Hermes upstream admission/group and platform delivery fixtures
 run under an isolated profile root. The historical v1.6.1 refusal fixture runs on amd64 only, since that
 released image has no arm64 manifest. An absent native image or failed smoke fails `image` and therefore `images-ok`;
 the production runner cannot start before this gate. A pull request whose files all match `docs/`, `graphify-out/` or
-a `.md` suffix still builds and verifies the candidate image, but skips the synthetic QA steps that follow it, which
-are the slowest part of the gate. A push to `main` always runs the full gate, because `deploy` consumes the image that
+a `.md` suffix still builds and verifies the candidate image, but skips the `qa-*` shards, which are the slowest part
+of the gate; `image` accepts a skipped shard only then. A push to `main` always runs the full gate, because `deploy` consumes the image that
 job publishes. Release promotion waits for the exact main commit's
 successful CI run (including deployment) and re-tags the already-built manifest, not a newer `edge`.
 The target is the published version tag resolved to its commit, not the release workflow's triggering push SHA:
@@ -38,8 +44,9 @@ the latest release and its commit before writing; a superseded target is skipped
 
 ## Release Image
 
-- Every push to `main` builds native Linux amd64 and arm64 images. Only after each exact loaded image passes
-  its smoke test may that job publish its architecture-specific child to `ghcr.io/tolonglabs/aira`.
+- Every push to `main` builds native Linux amd64 and arm64 images. Only after every QA shard of an architecture
+  passes may `image-publish` load that exact saved image and publish its architecture-specific child to
+  `ghcr.io/tolonglabs/aira`.
   Record the tested local image ID before smoke and check it has not changed before publishing that exact ID.
   Verify the published manifest's config digest against the build metadata and its platform with an anonymous
   digest pull. Each native job records the full source commit, platform, local image ID, config digest and child

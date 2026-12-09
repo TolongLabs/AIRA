@@ -25,11 +25,13 @@ Contents:
 4. **Open a pull request.** `gh pr create --fill-first`, then check the title. Not `--fill`: on a branch with more than
    one commit that takes the title from the branch name, which the title check rejects. `--fill-first` takes it from the
    first commit, which may not describe the whole branch, so pass `--title` when it does not. The body follows
-   `.github/pull_request_template.md`, and `scripts/pr-header.ts` checks it.
+   `.github/pull_request_template.md`, and `scripts/pr-header.ts` checks it. Then set it to merge itself: `gh pr merge --auto --rebase --delete-branch`.
+   GitHub merges it when every required check passes and every conversation is resolved, so nobody waits on CI.
 5. **Review.** No approval is required (see the ruleset below). Review still looks at the diff and at the commit
    history, because the history is what lands.
 6. **Resolve.** Every review conversation must be marked resolved before merging.
-7. **Merge and delete.** Rebase merge, then the branch deletes itself.
+7. **Merge and delete.** Auto-merge rebase-merges, then the branch deletes itself. To hold a pull request back,
+   run `gh pr merge --disable-auto`.
 
 ## Issues
 
