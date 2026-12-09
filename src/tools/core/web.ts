@@ -300,7 +300,9 @@ async function prepareOwnedPhoto(storage: Storage, ports: ToolPorts, args: Photo
     deadline,
     now
   })
-  if ('reason' in selection) return failed(selection.reason)
+  // A download cut short by the call deadline is a deadline failure, whichever abort was seen first.
+  if ('reason' in selection)
+    return failed(context.signal.aborted || now() >= deadline ? 'budget_exhausted' : selection.reason)
   if (context.signal.aborted || now() >= deadline) return failed('budget_exhausted')
   const selected = selection.photo
   // The registry fences this transaction and binds its receipt to the isolated ingress row.
