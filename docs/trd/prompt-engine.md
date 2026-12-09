@@ -231,7 +231,8 @@ variant, falling back to the pack's `error` line when it is missing. When a defe
 one short extra persona call writes the "found none this time" line. Code never writes an outcome sentence.
 
 Keep immutable member-visible history in storage. On replay, an assistant message from a turn that delivered a photo
-carries a note that the character showed a photo of X with it; `photoHistoryText` strips old delivery notices and
+carries a note that the character showed a photo of X with it. The cleaning chain removes that note wherever a new
+reply repeats it, and replay removes it from stored text. `photoHistoryText` strips old delivery notices and
 photo denials. `photoFactualText` removes delivery claims and denials from new replies, preserving facts about
 photographs. Seal the confirmed, unsent and uncertain variants before the image is issued; select one from native
 evidence. A settled factual failure or empty cleaned prose must not discard a prepared image. Do not include a photo
