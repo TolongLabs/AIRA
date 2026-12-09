@@ -13,7 +13,8 @@
 
 A model-free cue owns a photo turn at ingress. Every owned turn starts with one forced
 `photo_decision` call on the routed model; a positive decision calls `send_photo` with the model's
-subject and count. Otherwise the persona step runs with `send_photo` offered. Code no longer derives,
+subject and count. When the step fails or its output is invalid, the persona step runs with `send_photo`
+offered; after a valid "no" it is not offered. Code no longer derives,
 grounds or rejects the subject by span rules. Native claim, receipts, fences, guards and code-owned
 outcome text stay.
 
@@ -27,6 +28,9 @@ correct subjects and 10 of 10 must-not-send cases held. With old denial replies 
 model sent a stale subject on 8 of 10 must-not-send cases; the forced step held all 10.
 See [issue 361](https://github.com/TolongLabs/AIRA/issues/361),
 [Tools](../trd/tools.md#requested-web-photos) and [Models](../trd/models.md#photo-phase-boundary).
+
+An evaluation of 82 invented cases on the fallback route (9 Dec) found every must-not-send failure in the
+persona path after a valid "no"; the only persona rescue followed a failed forced step.
 
 ## Consequences
 

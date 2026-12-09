@@ -133,6 +133,7 @@ export function createRoutedClient(options: RoutedClientOptions): RoutedModelCli
     let resolutionRepair = false
     const canRepairResolution = () =>
       options.phase === 'photo-resolve' &&
+      !options.forcedTool &&
       role === 'fallback' &&
       attemptState.count === 1 &&
       !signal?.aborted &&
@@ -168,7 +169,7 @@ export function createRoutedClient(options: RoutedClientOptions): RoutedModelCli
                 ...baseRequest.system,
                 {
                   name: 'core',
-                  text: 'The first decision failed validation. Follow the required JSON decision schema. Copy exact evidence from the eligible typed passages or records, never an invented name or open pronoun. If unresolved, return the specified uncertainty decision.'
+                  text: 'The first answer failed validation. Call the required tool once with valid arguments.'
                 }
               ]
             }
@@ -237,7 +238,7 @@ export function createRoutedClient(options: RoutedClientOptions): RoutedModelCli
           throw new ModelError('transient', 'aborted', { cause: err })
         }
 
-        if (err.kind === 'refusal' || err.kind === 'budget') {
+        if (options.phase !== 'photo-resolve' && (err.kind === 'refusal' || err.kind === 'budget')) {
           throw err
         }
 
@@ -321,7 +322,7 @@ export function createRoutedClient(options: RoutedClientOptions): RoutedModelCli
       if (
         options.fallback &&
         !options.breaker.isOpen('fallback') &&
-        (options.phase !== 'photo-resolve' || lastError?.kind !== 'transient')
+        (options.phase !== 'photo-resolve' || options.forcedTool || lastError?.kind !== 'transient')
       ) {
         const result = await callTarget('fallback', options.fallback, request, attemptState, signal)
         if (result.ok) {

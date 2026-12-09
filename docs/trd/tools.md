@@ -95,12 +95,12 @@ selects: the router prompt, the labelled scoped window, the quoted message if an
 last delivered photo in this chat if any, and one tool `photo_decision { wants_photo, subject, count }`
 with tool choice forced ([Models](models.md#photo-phase-boundary)). When `wants_photo` is true and the
 subject is valid, code calls the `send_photo` registry tool with source `forced` and preparation starts.
-Otherwise the persona step runs with `send_photo` offered. A failed, invalid or timed-out decision never
-blocks the reply; it is recorded and the persona step runs.
+A valid `wants_photo: false` runs the persona step without `send_photo`. A failed, invalid or timed-out
+decision never blocks the reply: it is recorded, and the persona step runs with `send_photo` offered.
 
 **Tool contract.** `send_photo` takes `subject` (1 to 120 code points) and `count` (integer 1 to 3,
-default 1). It is offered to the persona model only on owned turns, after the forced step, while no
-photo has been prepared in the turn. One successful call per turn. A page or post read earlier in the
+default 1). It is offered to the persona model only on owned turns whose forced step gave no valid
+decision, while no photo has been prepared in the turn. One successful call per turn. A page or post read earlier in the
 turn refuses a persona call. The tool result is a fixed outcome sentence from code. `count` is stored;
 the v3 route delivers one image, and the reply never claims more than was sent.
 
@@ -115,9 +115,12 @@ tool-call limit stay. The handler also refuses:
 A newer same-member negation retires an unclaimed request. Cancellation patterns cancel; they never
 grant. Window scoping, the forget epoch and history checks bound what the forced step reads.
 
-**Records.** The forced call is a `model_call` with role `photo_decide`. Each `send_photo` is a
-`tool_call`. `web_photo_ingress.resolution_plan` holds `{ decision, subject, count, source }` with source
-`forced` or `persona`. Record finite redacted categories, not raw chat text.
+**Records.** Forced decision `model_call` rows keep the runner role `main` or `fallback`. A failed
+decision records a turn failure handled by `photo_decide`. The `send_photo` tool call source is
+`policy` for a forced decision and `model` for a persona decision. The strict plan JSON stores
+`{ decision: 'photo', subject, count, source }` or `{ decision: 'none', source }` with source
+`forced` or `persona`. Both paths write `model` in the existing `resolution_source` column.
+Record only finite redacted categories.
 
 A successful v3 preparation binds the exact `photo.found` receipt and file hash. Grant, live scope,
 settings, read guard, budget and fence are checked again before cache lookup, freeze, discovery and

@@ -43,52 +43,8 @@ export function createTurnToolBudget(
   }
 }
 
-/** Reopen resolution once, only after the previous resolver has confirmed closure. */
-export function beginPhotoIdentification(budget: TurnToolBudget): boolean {
-  if (budget.photoPhase !== 'resolved' || budget.running || budget.photoIdentificationStarted) return false
-  budget.photoIdentificationStarted = true
-  budget.resolverAttemptLimit = budget.resolverAttempts + 2
-  if (budget.maxModelAttempts !== undefined) budget.maxModelAttempts += 2
-  budget.photoPhase = 'pending'
-  return true
-}
-
-/** A guarded direct lookup consumes one shared slot, leaving preparation and mixed facts room. */
-export function reservePhotoIdentificationLookup(
-  budget: TurnToolBudget,
-  maxToolCalls: number,
-  mixed: boolean
-): boolean {
-  if (
-    budget.photoPhase !== 'resolved' ||
-    budget.running ||
-    budget.photoIdentificationStarted ||
-    budget.photoIdentificationLookupReserved ||
-    budget.chainLimit
-  )
-    return false
-  const cap = Math.min(budget.maxToolCalls ?? Infinity, maxToolCalls)
-  if (!(cap - budget.toolCalls >= (mixed ? 3 : 2))) return false
-  budget.maxToolCalls = cap
-  budget.photoIdentificationLookupReserved = true
-  budget.toolCalls++
-  return true
-}
-
-/** Charge the direct lookup once, including a failed lookup, without spending factual tool time. */
-export function chargePhotoIdentificationLookup(budget: TurnToolBudget, durationMs: number): void {
-  if (
-    !budget.photoIdentificationLookupReserved ||
-    budget.photoIdentificationLookupMs !== undefined ||
-    !Number.isFinite(durationMs)
-  )
-    return
-  budget.photoIdentificationLookupMs = Math.max(0, durationMs)
-  budget.toolMs += budget.photoIdentificationLookupMs
-}
-
 export function hasPhotoResolverAttempt(budget: TurnToolBudget | undefined): boolean {
-  return (budget?.resolverAttempts ?? 0) < (budget?.resolverAttemptLimit ?? 2)
+  return (budget?.resolverAttempts ?? 0) < 2
 }
 
 /** Each actual model request or subscription child consumes the same turn allowance. */
@@ -137,6 +93,7 @@ export class ToolRunBudget {
       phase?: PhotoRunPhase
       signal: AbortSignal
       deadline?: number
+      deferredPhotoCall?: number
     },
     limits: ToolLimits,
     private readonly now: () => Date
@@ -149,7 +106,10 @@ export class ToolRunBudget {
       state.running ||
       (!input.phase && state.photoPhase !== 'pending') ||
       (input.phase === 'photo-resolve' && state.photoPhase !== 'pending') ||
-      (input.phase === 'photo-prepare' && state.photoPhase !== 'pending' && state.photoPhase !== 'resolved') ||
+      (input.phase === 'photo-prepare' &&
+        state.photoPhase !== 'pending' &&
+        state.photoPhase !== 'resolved' &&
+        input.deferredPhotoCall === undefined) ||
       (input.phase === 'photo-facts' &&
         (state.photoPhase === 'resolving' || state.photoPhase === 'preparing' || state.photoPhase === 'unconfirmed'))
     ) {
@@ -174,10 +134,12 @@ export class ToolRunBudget {
     else {
       if (input.phase === 'photo-facts' && (state.photoPhase === 'pending' || state.photoPhase === 'resolved'))
         state.photoPhase = 'skipped'
-      const names = new Set(input.tools.map((tool) => tool.schema.name))
-      state.firstTools = state.firstTools.filter(
-        (name) => names.has(name) && (input.phase !== 'photo-facts' || name !== PHOTO_TOOL)
+      const names = new Set(
+        input.tools
+          .filter((tool) => input.phase !== 'photo-facts' || tool.schema.name !== PHOTO_TOOL || tool.deferredPhoto)
+          .map((tool) => tool.schema.name)
       )
+      state.firstTools = state.firstTools.filter((name) => names.has(name))
     }
     state.running = true
     this.refreshLimit()
@@ -207,7 +169,7 @@ export class ToolRunBudget {
     if (
       !this.active ||
       this.input.signal.aborted ||
-      this.state.chainLimit ||
+      (this.state.chainLimit && this.input.deferredPhotoCall === undefined) ||
       (this.input.phase && this.input.deadline !== undefined && this.now().getTime() >= this.input.deadline)
     )
       return false
@@ -218,7 +180,7 @@ export class ToolRunBudget {
       if (name !== PHOTO_TOOL || this.slotUsed || (this.firstTools.length && this.firstTools[0] !== PHOTO_TOOL))
         return false
     } else {
-      if (this.input.phase === 'photo-facts' && name === PHOTO_TOOL) return false
+      if (this.input.phase === 'photo-facts' && name === PHOTO_TOOL && !tool.deferredPhoto) return false
       if (
         !catalog &&
         this.firstTools.length &&
@@ -234,7 +196,7 @@ export class ToolRunBudget {
   reserve(tool: OfferedTool): { number: number; signal: AbortSignal; finish: () => void } | undefined {
     if (!this.allows(tool, false, true)) return undefined
     if (this.input.phase === 'photo-prepare') this.slotUsed = true
-    const number = ++this.state.toolCalls
+    const number = this.input.deferredPhotoCall ?? ++this.state.toolCalls
     const firstIndex = this.firstTools.indexOf(tool.schema.name)
     if (firstIndex !== -1) this.firstTools.splice(firstIndex, 1)
     const started = this.now().getTime()

@@ -15,6 +15,7 @@ import {
 import { createToolServer, createTurnToolBudget, type ToolServer } from '../../src/models/tool-server.js'
 import { ModelError } from '../../src/models/types.js'
 import { createLogger } from '../../src/records/logger.js'
+import { PHOTO_DECISION_TOOL, parsePhotoDecision } from '../../src/turn/photo-decision.js'
 import type { OfferedTool, ReplyTarget, RunResult, TurnContext, TurnRunner } from '../../src/turn/types.js'
 
 const RUNNER_PATH = path.resolve('deploy/host-runner/runner.mjs')
@@ -148,9 +149,9 @@ function makeFallback(text = 'fallback reply'): TurnRunner & { calls: number; in
 it('appends the forced tool schema to the resolver system prompt only when supplied', async () => {
   const logger = createLogger({ level: 'error', module: 'sub-test' })
   const toolServer = createToolServer({ limits: { maxCallsPerTurn: 4, timeBudgetMs: 10_000 }, logger })
-  const forcedTool = makeTool('resolve_photo', []).schema
+  const forcedTool = PHOTO_DECISION_TOOL
   const prompts: string[] = []
-  const text = '{"q":"fixture"}'
+  const text = '{"wants_photo":true,"subject":"Shoebill","count":1}'
   const runner = createSubscriptionRunner({
     subscription: { runnerUrl: 'http://127.0.0.1:1', toolServerUrl: 'http://127.0.0.1:2' },
     model: 'fixture',
@@ -179,7 +180,7 @@ it('appends the forced tool schema to the resolver system prompt only when suppl
     context: makeContext(),
     signal: new AbortController().signal,
     phase: 'photo-resolve',
-    validateResolutionText: (result) => result === text
+    validateResolutionText: (result) => parsePhotoDecision(result) !== undefined
   }
   await expect(runner.run({ ...input, forcedTool, sharedBudget: createTurnToolBudget() })).resolves.toMatchObject({
     text,

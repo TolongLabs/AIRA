@@ -84,12 +84,9 @@ function comparisonSubject(subject: string, query: string, raw: unknown, hits: H
   if (typeof info?.spelling_fix === 'string') {
     const suffix = tokenWords(query.slice(subject.length))
     const spelling = tokenWords(info.spelling_fix)
-    if (suffix && spelling.endsWith(' ' + suffix)) {
-      const corrected = photoSubjectCorrection(
-        subject,
-        spelling.slice(0, -suffix.length - 1).replace(/^(?:a|an|the) /, ''),
-        1
-      )
+    if (!suffix || spelling.endsWith(' ' + suffix)) {
+      const namedSubject = suffix ? spelling.slice(0, -suffix.length - 1) : spelling
+      const corrected = photoSubjectCorrection(subject, namedSubject.replace(/^(?:a|an|the) /, ''), 1)
       if (corrected && hits.some((hit) => mentionsPhotoSubject(hit.title, corrected))) supported.add(corrected)
     }
   }

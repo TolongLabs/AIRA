@@ -10,12 +10,12 @@ import { ensureChat, setChatStatus } from '../../src/settings/chats.js'
 import { resolveSettings } from '../../src/settings/settings.js'
 import { interruptRunningTurns } from '../../src/storage/recovery.js'
 import { openTurn } from '../../src/storage/turns.js'
-import { admitPhotoIngress, claimPhotoAttempt, freezePhotoSubject } from '../../src/storage/web-photo.js'
+import { admitPhotoIngress, claimPhotoAttempt, persistPhotoResolution } from '../../src/storage/web-photo.js'
 import { registerCoreTools } from '../../src/tools/core/index.js'
 import type { ImageCandidate, ToolPorts } from '../../src/tools/ports.js'
 import { createToolRegistry } from '../../src/tools/registry.js'
 import type { PhotoTurnControl } from '../../src/turn/photo-phase.js'
-import { freezePhotoSubjectScope } from '../../src/turn/photo-subject.js'
+import { scopedPhotoWindow } from '../../src/turn/photo-window.js'
 import { createTurnSources } from '../../src/turn/sources.js'
 import type { TurnContext } from '../../src/turn/types.js'
 import { tmpDir, tmpStorage } from '../support/tmp.js'
@@ -37,7 +37,7 @@ const candidates: ImageCandidate[] = [
   }
 ]
 
-function fixture(options: { standalone?: boolean; prior?: boolean; command?: boolean } = {}) {
+function fixture(options: { standalone?: boolean; command?: boolean } = {}) {
   const storage = tmpStorage()
   const chat = ensureChat(storage, { waId: 'fixture-chat', type: 'dm' }, now)
   setChatStatus(storage, { chatId: chat.chatId, status: 'active', actor: 'fixture' }, now)
@@ -67,36 +67,29 @@ function fixture(options: { standalone?: boolean; prior?: boolean; command?: boo
     },
     now
   )
-  const fence = { chatId: chat.chatId, requestId: binding.mid, cutoff: 2, forgetEpoch: 0, historyEnabled: true }
-  const scope = freezePhotoSubjectScope(
-    fence,
-    [
-      {
-        ...fence,
-        sourceId: 'fixture-passage',
-        position: options.prior ? 1 : 2,
-        kind: options.prior ? 'prior' : 'current',
-        role: 'user',
-        provenance: 'dialogue',
-        text: subject
-      }
-    ],
-    options.prior
-      ? { kind: 'prior' }
-      : { kind: 'explicit', choices: [{ sourceId: 'fixture-passage', range: { start: 0, end: subject.length } }] },
-    ['portrait']
-  )
+  const plan = { decision: 'photo', subject, count: 1, source: 'forced' } as const
+  const fence = storage.tx((db) => {
+    expect(persistPhotoResolution(db, attempt, plan, now)).toBe(true)
+    return scopedPhotoWindow(
+      db,
+      attempt,
+      `show ${subject}`,
+      { historyEnabled: true, maxMessages: 40, windowDays: 1 },
+      now()
+    ).fence
+  })
   const mayPrepare = vi.fn(() => true)
-  const liveFence = vi.fn(() => fence)
   const photo: PhotoTurnControl = {
     attempt,
-    scope,
+    fence,
+    plan,
     phase: 'prepare',
     slot: 'unused',
     outcome: 'unresolved',
     allowedMimes: ['image/png'],
+    offerPersona: false,
     mayPrepare,
-    liveFence
+    mayNominate: () => true
   }
   const context: TurnContext = {
     turnId: attempt.turnId,
@@ -138,11 +131,11 @@ function fixture(options: { standalone?: boolean; prior?: boolean; command?: boo
     name: string,
     args: unknown,
     callId = 'fixture-call',
-    source: 'model' | 'command' | 'policy' = 'model'
+    source: 'model' | 'command' | 'policy' = name === 'send_photo' && context.photo?.phase === 'prepare'
+      ? 'policy'
+      : 'model'
   ) => registry.call(name, args, context, { callId, source })
-  const nomination = options.prior
-    ? { sourceId: 'fixture-passage', verbatim: subject, depiction: 'portrait' }
-    : { choiceId: scope.choices[0]!.choiceId, depiction: 'portrait' }
+  const nomination = { subject, count: 1, source: 'forced' }
   function retry() {
     expect(interruptRunningTurns(storage, now)).toContain(context.turnId)
     const next = { ...attempt, turnId: 'retry-turn', fence: 'retry-fence' }
@@ -169,7 +162,6 @@ function fixture(options: { standalone?: boolean; prior?: boolean; command?: boo
     context,
     photo,
     mayPrepare,
-    liveFence,
     search,
     images,
     download,
@@ -207,7 +199,7 @@ function png() {
 }
 
 describe('isolated photo preparation', () => {
-  it('advertises only the pinned photo schema and refuses factual calls, including cached ones', async () => {
+  it('advertises only the preparation photo schema and refuses factual calls, including cached ones', async () => {
     const { registry, context, photo, invoke, search, nomination } = fixture()
     context.photo = undefined
     expect((await invoke('web_search', { query: 'fixture' }, 'fact')).ok).toBe(true)
@@ -217,8 +209,8 @@ describe('isolated photo preparation', () => {
     expect(offered.map((tool) => tool.schema.name)).toEqual(['send_photo'])
     expect(offered[0]!.schema.parameters).toMatchObject({
       additionalProperties: false,
-      properties: { choiceId: {}, depiction: {} },
-      required: ['choiceId', 'depiction']
+      properties: { subject: { minLength: 1, maxLength: 120 }, count: { minimum: 1, maximum: 3 } },
+      required: ['subject']
     })
     expect(offered[0]!.schema.parameters.properties).not.toHaveProperty('query')
     expect(await invoke('web_search', { query: 'fixture' }, 'fact')).toMatchObject({ ok: false, kind: 'refused' })
@@ -236,7 +228,7 @@ describe('isolated photo preparation', () => {
     images.mockImplementationOnce(async () => {
       expect(storage.read((db) => db.prepare('SELECT subject, depiction FROM web_photo_ingress').get())).toEqual({
         subject,
-        depiction: 'portrait'
+        depiction: 'photo'
       })
       expect(photo.slot).toBe('used')
       expect(registry.offered(context)).toEqual([])
@@ -247,7 +239,7 @@ describe('isolated photo preparation', () => {
     const result = await invoke('send_photo', nomination)
     expect(result).toMatchObject({ ok: true, data: { prepared: true }, receipt: { kind: 'photo.found' } })
     expect(result.ok && result.data).not.toHaveProperty('attached')
-    expect(images).toHaveBeenCalledExactlyOnceWith('Driver Kestrel portrait photo', expect.any(AbortSignal))
+    expect(images).toHaveBeenCalledExactlyOnceWith(subject, expect.any(AbortSignal))
     expect(download).toHaveBeenCalledExactlyOnceWith(candidates[1]!.url, expect.any(AbortSignal), 5_000_000)
     expect(photo.outcome).toBe('prepared')
     expect(
@@ -307,14 +299,14 @@ describe('isolated photo preparation', () => {
     expect(storage.read((db) => db.prepare('SELECT count(*) FROM file').pluck().get())).toBe(0)
   })
 
-  it('does not borrow a cached result or freeze a subject under a reused call id', async () => {
+  it('does not borrow a cached result or start discovery under a reused call id', async () => {
     const { storage, context, photo, invoke, nomination, images } = fixture()
     context.photo = undefined
     expect((await invoke('set_mute', { muted: false }, 'used-id')).ok).toBe(true)
     context.photo = photo
     expect(await invoke('send_photo', nomination, 'used-id')).toMatchObject({ ok: false, kind: 'refused' })
     expect(images).not.toHaveBeenCalled()
-    expect(storage.read((db) => db.prepare('SELECT subject FROM web_photo_ingress').pluck().get())).toBeNull()
+    expect(storage.read((db) => db.prepare('SELECT subject FROM web_photo_ingress').pluck().get())).toBe(subject)
   })
 
   it('denies native unowned calls and removes the photo command from the catalog', async () => {
@@ -343,28 +335,36 @@ describe('isolated photo preparation', () => {
 
   it.each([
     { query: 'other subject' },
-    { sourceId: 'fixture-passage', verbatim: 'Driver Falcon', depiction: 'portrait' },
-    { sourceId: 'fixture-passage', verbatim: subject, depiction: 'portrait', recipient: 'other' },
-    { sourceId: 'fixture-passage', verbatim: subject, depiction: 'photo' },
-    { sourceId: 'fixture-passage', verbatim: subject, depiction: 'portrait', range: { start: 0 } }
-  ])('rejects an invalid prior nomination without searching: %j', async (args) => {
-    const { storage, registry, context, invoke, images, photo, nomination } = fixture({ prior: true })
-    expect(registry.offered(context)[0]!.schema.parameters.properties).toMatchObject({
-      sourceId: {},
-      verbatim: {},
-      depiction: {},
-      range: {}
-    })
+    { subject: 'Driver Falcon', count: 1, source: 'forced' },
+    { subject, count: 1, source: 'forced', recipient: 'other' },
+    { subject, count: 2, source: 'forced' },
+    { subject, count: 1, source: 'persona' }
+  ])('rejects a mismatched preparation nomination without searching: %j', async (args) => {
+    const { invoke, images, photo, nomination } = fixture()
     expect(await invoke('send_photo', args)).toMatchObject({ ok: false })
-    expect(photo.outcome).toBe('clarify')
+    expect(photo.outcome).toBe('disabled')
     expect(await invoke('send_photo', nomination, 'second-call')).toMatchObject({ ok: false, kind: 'refused' })
     expect(images).not.toHaveBeenCalled()
-    expect(storage.read((db) => db.prepare('SELECT subject FROM web_photo_ingress').pluck().get())).toBeNull()
+  })
+
+  it('defers one accepted persona call and refuses a call after a page read', async () => {
+    const { context, photo, invoke, images } = fixture()
+    photo.phase = 'facts'
+    photo.offerPersona = true
+    context.sources.markRead()
+    expect(await invoke('send_photo', { subject }, 'tainted')).toMatchObject({ ok: false, code: 'after_read' })
+    context.sources = createTurnSources()
+    expect(await invoke('send_photo', { subject }, 'persona')).toMatchObject({
+      ok: true,
+      data: 'A photo of Driver Kestrel will be attached by code after your reply. Do not describe it.'
+    })
+    expect(photo.persona).toMatchObject({ subject, count: 1, callId: 'persona' })
+    expect(await invoke('send_photo', { subject }, 'duplicate')).toMatchObject({ ok: false })
+    expect(images).not.toHaveBeenCalled()
   })
 
   it('waits for a pending page read and refuses a state change for a policy-owned photo', async () => {
     const { context, photo, invoke, images, nomination } = fixture()
-    Object.assign(photo, { policyNomination: nomination })
     let finishRead!: () => void
     context.sources.track(
       new Promise<void>((resolve) => {
@@ -410,14 +410,15 @@ describe('isolated photo preparation', () => {
     permission.mockReturnValue(false)
     expect(offer.available?.()).toBe(false)
     expect(registry.commands(context)).not.toContainEqual(expect.objectContaining({ name: 'photo' }))
-    expect(await offer.call(nomination, 'cached-offer', new AbortController().signal)).toMatchObject({ ok: false })
+    expect(await offer.policyCall!(nomination, 'cached-offer', new AbortController().signal)).toMatchObject({
+      ok: false
+    })
     expect(photo.outcome).toBe('disabled')
     expect(images).not.toHaveBeenCalled()
   })
 
   it('records actual policy preparation and refuses retired command authority', async () => {
     const actual = fixture()
-    Object.assign(actual.photo, { policyNomination: actual.nomination })
     actual.download.mockResolvedValueOnce({ data: png(), contentType: 'image/png' })
     expect(
       (
@@ -436,31 +437,32 @@ describe('isolated photo preparation', () => {
     })
     expect(retired.images).not.toHaveBeenCalled()
     const mismatched = fixture()
-    Object.assign(mismatched.photo, { policyNomination: mismatched.nomination })
     expect(
-      await mismatched.invoke('send_photo', { ...mismatched.nomination, depiction: 'photo' }, 'wrong-policy', 'policy')
+      await mismatched.invoke(
+        'send_photo',
+        { ...mismatched.nomination, subject: 'Driver Falcon' },
+        'wrong-policy',
+        'policy'
+      )
     ).toMatchObject({ ok: false })
     expect(mismatched.images).not.toHaveBeenCalled()
   })
 
-  it('does not replace a frozen subject with another grounded nomination', async () => {
+  it('does not replace a persisted subject with another nomination', async () => {
     const { storage, photo, invoke, images, nomination } = fixture()
-    storage.tx((db) =>
+    storage.tx((db) => {
       expect(
-        freezePhotoSubject(
+        persistPhotoResolution(
           db,
           photo.attempt,
-          { text: 'Driver Falcon', depiction: 'portrait', evidence: { sourceId: 'fixture-other' } },
+          { ...nomination, decision: 'photo', source: 'forced', count: 1, subject: 'Driver Falcon' },
           now
         )
-      ).toBe(true)
-    )
-    expect(await invoke('send_photo', nomination)).toMatchObject({ ok: false })
-    expect(photo.outcome).toBe('clarify')
+      ).toBe(false)
+    })
+    expect(await invoke('send_photo', { ...nomination, subject: 'Driver Falcon' })).toMatchObject({ ok: false })
     expect(images).not.toHaveBeenCalled()
-    expect(storage.read((db) => db.prepare('SELECT subject FROM web_photo_ingress').pluck().get())).toBe(
-      'Driver Falcon'
-    )
+    expect(storage.read((db) => db.prepare('SELECT subject FROM web_photo_ingress').pluck().get())).toBe(subject)
   })
 
   it('refuses a cached external tool during preparation and restores factual access afterward', async () => {

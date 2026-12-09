@@ -15,10 +15,10 @@ import {
   type PhotoAttempt,
   type PhotoBinding,
   photoReplyEpochCurrent,
-  readPhotoRequest,
-  type StoredPhotoRequest
+  readPhotoRequest
 } from '../storage/web-photo.js'
 import { MAX_PHOTO_BYTES, validatePhotoSignature } from '../tools/photo-candidates.js'
+import { photoFenceValid } from '../turn/photo-window.js'
 import { claimDeliveryRow, type DeliveryOutcome, finishDeliveryRow } from './standalone-delivery.js'
 import { type ReportDocumentMetadata, readStandaloneReport } from './standalone-document.js'
 
@@ -45,7 +45,7 @@ interface PhotoDeliveryOptions {
   filesDir: string
   currentRoute: () => string | null
   mayDeliverPhoto: (routeId: string, chatId: string, senderId?: string) => boolean
-  revalidateSelectedOrigin?: (db: Db, attempt: PhotoAttempt, request: StoredPhotoRequest) => boolean
+  photoHistoryEnabled?: (chatId: string) => boolean
   mayDeliverReply?: (routeId: string, chatId: string, senderId: string) => boolean
   replySticker?: (routeId: string, chatId: string, characterId: string, stickerId: string) => Buffer | undefined
   photoMimes: (routeId: string) => readonly string[]
@@ -441,13 +441,13 @@ export function createPhotoDelivery(storage: Storage, options: PhotoDeliveryOpti
         const attempt = { ...input, turnId: row.turn_id, fence: binding.attempt_fence }
         const image = prepared(db, attempt, now)
         const request = readPhotoRequest(db, input)
-        const plan = request?.resolutionPlan
         const bytes =
           image &&
           request &&
-          (plan?.decision !== 'photo' ||
-            !plan.selectedSubject ||
-            options.revalidateSelectedOrigin?.(db, attempt, request) === true) &&
+          !request.retiredPlan &&
+          (!request.photoFence ||
+            (photoFenceValid(db, attempt, request.photoFence) &&
+              options.photoHistoryEnabled?.(attempt.chatId) === request.photoFence.historyEnabled)) &&
           image.receipt_id === row.web_photo_receipt_id &&
           image.sha256 === row.file_sha256 &&
           options.mayDeliverPhoto(input.routeId, input.chatId, input.senderId)

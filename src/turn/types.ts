@@ -99,6 +99,8 @@ export interface PromptBuilder {
 }
 
 export interface OfferedTool {
+  /** This photo offer records a persona nomination for preparation after the model run. */
+  deferredPhoto?: true
   schema: ToolSchema
   /** False while withdrawn from later model steps. A call the model still makes is refused by the registry. */
   available?(): boolean
@@ -167,12 +169,6 @@ export interface TurnToolBudget {
   factualToolMs: number
   modelAttempts: number
   resolverAttempts: number
-  /** Cumulative resolver attempt ceiling; the initial phase defaults to two. */
-  resolverAttemptLimit?: number
-  photoIdentificationStarted?: boolean
-  photoIdentificationLookupReserved?: boolean
-  /** Charged once to total tool time, independent of preparation and factual time. */
-  photoIdentificationLookupMs?: number
   maxModelAttempts?: number
   factualModelReserve?: number
   receipts: string[]
