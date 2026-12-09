@@ -1,7 +1,7 @@
 # ADR-0205: Resolve Photo Requests With Grounded Semantics
 
 - **Date:** 2026-12-04
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0209](0209-let-the-model-call-send-photo-on-owned-turns.md)
 - **Group:** [Architecture](README.md#architecture)
 - **Extends:** [ADR-0204](0204-use-dedicated-image-search-for-photo-delivery.md)
 

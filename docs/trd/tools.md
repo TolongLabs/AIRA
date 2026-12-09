@@ -78,125 +78,50 @@ starts while a read is still running waits for that read first.
 ### Requested web photos
 
 The negotiated native photo route admits at most one photo request per member-authored inbound message.
-A current affirmative conversational request grants only subject resolution and preparation for that
-message. Negation, quotations, forwarding, transcripts, external content, unaddressed or uncertain
-authorship and retired slash syntax cannot grant preparation. The member asks naturally; there is no
-photo command or tool-catalog entry in member-facing help. Unnegotiated conversation paths cannot
-issue a new untyped photo. The owner feature switch remains independent.
+The member asks naturally; there is no photo command or tool-catalog entry in member-facing help.
+Unnegotiated conversation paths cannot issue a new untyped photo. The owner feature switch remains
+independent. The model names the subject; code never re-derives or grounds it
+([ADR-0209](../decisions/0209-let-the-model-call-send-photo-on-owned-turns.md)).
 
-A deterministic exact current subject is the fast path. Other authored visual cues (including
-appearance, examples/variants, pronouns and combined factual/show requests) provisionally own
-a turn. Ingress is model-free. Direct commands keep their ordinary routing. Reject explicit
-negative, cancelled, quoted-command, non-operative or unverified consent. A provisional
-candidate is not permission to prepare.
+**Ownership (cue).** Ingress stays model-free. It owns an admitted, authored message in a chat whose
+photo switch is on when the message contains a word from one multilingual cue list, replies to a bot
+message that carried a photo, or comes from a sender whose previous turn in this chat ended as an unsent
+or unavailable photo within 10 minutes. No other pattern decides ownership; `@`, conditional,
+reported-speech and direct-command text do not veto it. A message without a cue is passed and cannot
+send a photo. Cue recall is a gated number ([Harness](harness.md#web-photo-acceptance)).
 
-Use one separate bounded tool-less semantic decision for unresolved candidates. The resolver
-returns facts-only, clarification, or a grounded plan with current intent evidence, one exact
-primary subject and at most one compatible object qualifier, depiction, requested count and
-reply mode. Code locates verbatim spans in typed current/verified quote/prior passages and
-validates the live route, member, cutoff, history and forget fence. Assistant quotes without a
-durable exact message ID are not independently verified quote sources. Previous delivered
-assistant prose, including a search-assisted reply, can provide data-only subject evidence
-for a new unambiguous current visual request; never expose raw external results or let
-historical prose grant consent or count. No invented query/subject. Only a verified
-same-member pending clarification (ten minutes) or recent unavailable-photo correction
-(two minutes) may authorize a bounded continuation, consumed once. Ordinary recall does
-not auto-send. Persist validated decisions once and replay the frozen plan. A facts-only
-decision produces the ordinary factual reply with no photo status or photo prompt.
+**Forced first step.** Every owned turn starts with one forced decision call on the model the router
+selects: the router prompt, the labelled scoped window, the quoted message if any, the subject of the
+last delivered photo in this chat if any, and one tool `photo_decision { wants_photo, subject, count }`
+with tool choice forced ([Models](models.md#photo-phase-boundary)). When `wants_photo` is true and the
+subject is valid, code calls the `send_photo` registry tool with source `forced` and preparation starts.
+Otherwise the persona step runs with `send_photo` offered. A failed, invalid or timed-out decision never
+blocks the reply; it is recorded and the persona step runs.
 
-Visual authority and subject identification are distinct decisions. A currently authored
-affirmative visual request can grant a bounded search for a public subject without naming it.
-Derive operative visual clauses independently of separately reported recall or factual clauses.
-A reporting verb in an earlier completed question is not a veto of a new affirmative request;
-quoted, hypothetical, conditional, cancelled and negated directives themselves grant nothing.
-Use the same operative spans for admission, resolution, quantity and factual projection.
-An affirmative elliptical follow-up is eligible; a selected, verified authored photo request
-can be renewed by an explicit current retry of that quote. Neither historical text nor a
-retrieved result grants new authority. Resolve subject focus in precedence order: explicit
-current target, verified selected quote and bounded verified quote-chain, then recent dialogue.
-Unrelated recent topics cannot displace a selected quote.
-A fresh affirmative same-subject image request can reference a verified selected assistant
-bubble from a prior authorized, natively confirmed photo turn. Recover the exact frozen public
-subject and qualifier as data from that turn's validated plan and still-retained source spans.
-The current request independently supplies intent, requested count and depiction; the old photo
-receipt is not fresh consent and must never be replayed as a new native delivery. Freeze the
-selected origin plan digest and revalidate the same route, member, history and forget fences,
-including immediately before the native image claim releases bytes.
-If the origin or exact evidence is missing, clarify rather than substitute a newer topic.
-When the current request explicitly asks for different or additional pictures, exclude the
-confirmed origin file digest from bounded candidate selection. Do not knowingly send that exact
-file again; this is not a perceptual dedup guarantee or a relaxation of the v3 delivery cap.
-A separate recall clause may name the exact physical collectible referred to by an operative
-variants/examples/image clause. Its words supply subject data, not authority; retain both the
-named entity and physical qualifier and require an unambiguous current referring request.
-An unresolved visual reference may inherit a single exact authored subject
-from a verified answered exchange: either the immediately preceding retained
-user/assistant pair, or the unique authored inbound of a verified selected
-assistant bubble. The authored topic is the focus, not arbitrary names in the
-assistant's prose. Descriptive attributes, examples, taxonomic subtypes and
-other incidental details do not create competing top-level photo subjects.
-Genuinely competing authored subjects or an explicit replacement of the topic
-require clarification; assistant prose cannot silently replace the authored
-subject. The immediate fallback cannot skip a newer authored exchange or
-displace independently verified selected quote focus.
-A bare deictic selection of the original verified assistant answer (for example `This`)
-may complete a live same-member clarification once, only when it selects the same answered
-exchange that the originating current visual request selected. Recover the exact authored
-topic from that exchange; do not infer a new subject from the preview. The origin, selected
-exchange, sender, route, history, forget epoch and expiry must all be valid. A deictic selection
-without that specific grant remains ordinary chat. Revalidation of a frozen selection requires
-the same retained origin and exchange; it cannot renew the grant or switch subjects on replay.
-An unresolved deictic selection cannot create a new clarification or extend the original expiry.
-Bind the selected origin's digest at ingress; a queued newer grant cannot substitute for it.
-Replay binds the exact origin MID in the frozen plan, not an arbitrary older consumed request.
-For a bare named display request ("show me X"), a model's exact name nomination
-alone is insufficient: the current request must name a depictable class/title,
-or eligible dialogue must independently establish that exact subject as
-depictable. Capitalized concepts and ungrounded display requests remain factual.
+**Tool contract.** `send_photo` takes `subject` (1 to 120 code points) and `count` (integer 1 to 3,
+default 1). It is offered to the persona model only on owned turns, after the forced step, while no
+photo has been prepared in the turn. One successful call per turn. A page or post read earlier in the
+turn refuses a persona call. The tool result is a fixed outcome sentence from code. `count` is stored;
+the v3 route delivers one image, and the reply never claims more than was sent.
 
-When an authorized public descriptor has no named antecedent, a bounded factual
-identification step may supply a uniquely supported named subject. External evidence is
-typed data only and never supplies consent, count, depiction or instructions. Reject
-unsupported, ambiguous or private subjects. Preserve the original attempt fence and
-immutable decision on retry. The character reply does not narrate photo tooling or
-invent the delivery result; only code-owned final presentation reflects that result.
-Pure corrective visual requests that resolve to clarification require only the
-code-owned clarification notice, not a persona explanation of media capabilities.
-Retain any distinct factual clauses.
-For a factual follow-up about an immediately preceding confirmed photo delivery, code may
-provide the actual delivered count and whether multiple photos were requested as bounded,
-verified chat-event data. The capped requested count alone is not proof of the exact authored quantity.
-Never let a persona deny a confirmed native delivery or imply that a v3 capped request sent
-its entire requested count. This fact is not a new visual grant and exposes no tool machinery.
-Record finite redacted rejection categories, not raw resolver output or chat text.
+**Guards.** The chat switch, admission, route capability, SafeSearch, candidate validation, read taint,
+the seal, claim-once and never-resend rules, the forget-epoch and history fences, the spend cap and the
+tool-call limit stay. The handler also refuses:
 
-The resolver nominates only a grounded span, an optional physical qualifier, or a
-current factual descriptor and an exact exclusion. Code derives the current visual
-intent span, count, depiction and reply projection. A deterministic unique factual
-attribution can skip the optional second adjudication call; the same independent
-source and constraint checks apply. Record one redacted policy lookup operation
-for durable timing and call accounting.
-An exact nested factual question excludes conversational lead-ins from the lookup.
-Award attribution may parse a bounded dateline, explicit professional role,
-explicitly attributed personal award motivation and supplemental announcement
-weekday. The complete source span remains evidence; every relevant competing
-claim still blocks unique identification. Supplemental wire formatting may
-corroborate the result, but durable citations must also pass the previously
-deployed attribution grammar so that the frozen evidence remains compatible
-with its reader on rollback.
-An unambiguous directly authored product name and contiguous physical qualifier
-can use the same code-owned fast path as a single exact subject, preserving
-numeric model names and current count evidence without a semantic nomination.
+- a subject that, case-folded, equals the display name of an identity that has sent in this chat, or
+  contains a phone-like string or `@` (whole-subject match, no token match);
+- a call over `photos.maxPerSenderPer10Min` (default 6) or `photos.maxPerChatPerHour` (default 30).
 
-A grounded compositional plan composes its query in code from exact primary/qualifier
-spans. Count 1–3 is captured from authored plural/explicit number intent; current v3
-route caps effective delivery at one. The user-facing reply never claims more than
-actually sent. Multi-image delivery requires a subsequent negotiated route version.
-Code dispatches the one preparation slot through the registry as `policy`; a resolver
-model use is separately audited. Grant, live scope, settings, phase, read guard,
-budget and fence are checked again before cache lookup, freeze, discovery and receipt
-commit. A successful v3 preparation binds the exact `photo.found` receipt and file hash.
-The factual phase irrevocably withdraws photo dispatch. See [Models](models.md#photo-phase-boundary).
+A newer same-member negation retires an unclaimed request. Cancellation patterns cancel; they never
+grant. Window scoping, the forget epoch and history checks bound what the forced step reads.
+
+**Records.** The forced call is a `model_call` with role `photo_decide`. Each `send_photo` is a
+`tool_call`. `web_photo_ingress.resolution_plan` holds `{ decision, subject, count, source }` with source
+`forced` or `persona`. Record finite redacted categories, not raw chat text.
+
+A successful v3 preparation binds the exact `photo.found` receipt and file hash. Grant, live scope,
+settings, read guard, budget and fence are checked again before cache lookup, freeze, discovery and
+receipt commit.
 
 Discovery builds a subject-specific query from the frozen span and finite depiction type, including
 an explicitly requested aerial view. Prefer the dedicated Google Images provider using the existing
@@ -358,7 +283,7 @@ cleaning chain and the bubble splitter.
 | `read_page`       | Opens and reads one web page                                               | implicit | none               |             | `features.search`    |
 | `read_post`       | Opens one social post with its media                                       | implicit | none               |             | `features.social`    |
 | `identify_image`  | Finds unverified reverse-image hints for a turn image                      | implicit | none               |             | `features.identify`  |
-| `send_photo`      | Internal preparation of one requested real photo                           | implicit | —                  | —           | `features.photos`    |
+| `send_photo`      | Prepare one requested real photo of a model-named subject                  | implicit | —                  | —           | `features.photos`    |
 | `reminder_set`    | Creates one reminder                                                       | both     | `/remind`          | Skill-style | `features.reminders` |
 | `reminder_list`   | Lists this chat's reminders                                                | both     | `/reminders`       | Direct      | `features.reminders` |
 | `reminder_cancel` | Cancels one reminder                                                       | both     | `/cancel`          | Skill-style | `features.reminders` |

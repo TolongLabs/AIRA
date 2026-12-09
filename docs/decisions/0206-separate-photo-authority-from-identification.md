@@ -1,7 +1,7 @@
 # ADR-0206: Separate Photo Authority From Identification
 
 - **Date:** 2026-12-04
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0209](0209-let-the-model-call-send-photo-on-owned-turns.md)
 - **Group:** [Architecture](README.md#architecture)
 - **Extends:** [ADR-0205](0205-resolve-photo-requests-with-grounded-semantics.md)
 

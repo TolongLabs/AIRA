@@ -1,7 +1,7 @@
 # ADR-0208: Separate Photo Authority From Referenced Subject Data
 
 - **Date:** 2026-12-05
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0209](0209-let-the-model-call-send-photo-on-owned-turns.md)
 - **Group:** [Architecture](README.md#architecture)
 - **Extends:** [ADR-0207](0207-anchor-photo-focus-in-authored-exchanges.md)
 

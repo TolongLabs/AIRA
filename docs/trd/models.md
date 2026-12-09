@@ -147,50 +147,21 @@ already called in that turn.
 
 ### Photo phase boundary
 
-A granted turn shares one deadline, route/role, model attempt and spend allowance, tool count,
-elapsed tool time, call-ID sequence and outstanding command obligations. Initialize the count/time
-limits before declarations or MCP listing. Dispatch rejects cached or stale calls and API batches
-retain the originating phase. If a mixed turn has one remaining call and facts need lookup,
-reserve the call for the facts. Skip preparation when the remaining time cannot support both phases.
-The model-attempt allowance counts actual API requests and subscription child starts.
-A provisional visual candidate uses a separate tool-less `photo-resolve` phase before
-preparation. Preserve response text for strict JSON parsing; offer no callable tools.
-Use provider-minimal effort (independent of /think), bounded output, no transient retries
-and at most two reserved resolver attempts with eligible immediate primary/fallback.
-Use no reasoning on Anthropic and verified DeepSeek V4.1 Flash compatible routes;
-other compatible routes keep a supported minimal effort. This phase has a 300-token output cap.
-When the primary breaker was already open and the sole fallback decision fails strict
-validation, use at most the otherwise unused second resolver attempt for a corrected
-JSON decision. Never retry a transient timeout or exceed the existing phase deadline.
-Resolver attempts must not consume the factual model reserve. Do not pin persona routing
-from the resolver. Unconfirmed subscription child closure prevents handoff.
+`ModelRequest.toolChoice?: { name: string }` forces one named tool. The Anthropic client sends
+`tool_choice: { type: 'tool', name }` with no thinking on that request. The OpenAI-compatible client sends
+`tool_choice: { type: 'function', function: { name } }`. The subscription runner asks for the same object
+as JSON text and validates it with the same zod schema.
 
-For an explicitly authorized unresolved public descriptor, the coordinator may reserve one
-direct guarded factual identification lookup after the first resolver has confirmed closure.
-Count it in the shared tool allowance, leaving one preparation slot and, for mixed turns,
-one factual slot. Charge lookup duration to total tool time, not the independent preparation
-or factual tool allowance. The coordinator owns the lookup guard and deadline.
-After confirmed resolution, the coordinator may reopen `photo-resolve` once for identification.
-This requires no active run and no previous identification start. The second tool-less
-substage allows at most two additional actual resolver attempts, increasing the finite
-model-attempt ceiling by two without resetting counts or reducing the factual reserve.
-The same routing, correction, closure and failure rules apply; the coordinator must retain
-the original absolute turn deadline, including the lookup, identification and preparation.
-No new tool is offered to either resolver.
+An owned photo turn runs a forced `photo_decide` step before the persona step, on the model the router
+selects (the fallback when the main breaker is open). Budget: one attempt per model, at most two models,
+6 seconds in total. A primary that fails does not consume the fallback's attempt. The step offers no other
+tool and runs at provider-minimal effort, independent of `/think`.
 
-The shared state transitions pending -> resolving -> resolved -> preparing -> closed
-(or skip/terminal), with one explicit resolved -> pending identification transition.
-Direct grounded current subjects skip resolution. The registry owns
-the single preparation slot after validated resolution. Keep cumulative tool-call count,
-call IDs, receipts and total wall time, but give preparation and factual tools separate
-time allowances so slow image search cannot starve facts. Use no coalescing delay for
-isolated photo events. Partition the actual remaining deadline: at least 14s mixed factual
-reserve and 12s v3 dispatch reserve when possible; cap resolve+prepare at 16s mixed/22s
-photo-only, with 5s API or 7s subscription resolver cap and a discovery/decode reserve.
-Each provider and decoder obeys the remaining deadline. Before preparation ends, keep
-external intake and untrusted data outside its authority. Preserve a prepared image
-if the factual model fails. A facts-only provisional decision is an ordinary factual run
-without photo instructions or notice. A photo-only response uses code-owned natural text.
+A granted turn shares one deadline, route and role, model-attempt and spend allowance, tool count,
+elapsed tool time, call-ID sequence and outstanding command obligations. Preparation runs in parallel
+with the persona step and has its own time allowance, so slow image search cannot starve facts.
+Partition the remaining deadline: keep a 12-second v3 dispatch reserve when possible. Each provider and
+decoder obeys the remaining deadline. Preserve a prepared image if the persona step fails.
 No forced retry of an already failed primary or a phase that has executed a tool.
 
 ## Host Runner Service
