@@ -466,7 +466,13 @@ export function validatePhotoSignature(
   file: { data: Buffer; contentType: string },
   allowedMimes: readonly string[]
 ): Pick<ValidatedPhoto, 'mime' | 'ext'> | undefined {
-  const mime = photoMime(file.contentType)
+  // Object stores often serve images as a generic binary type; then the file's own signature names the format.
+  const generic = /^(?:application|binary)\/octet-stream$|^$/u.test(normalizeMime(file.contentType))
+  const mime =
+    photoMime(file.contentType) ??
+    (generic
+      ? (Object.keys(FORMATS) as PhotoMime[]).find((candidate) => signatureMatches(file.data, candidate))
+      : undefined)
   if (!mime || !allowedMimes.some((value) => normalizeMime(value) === mime) || !signatureMatches(file.data, mime))
     return
   return { mime, ext: FORMATS[mime].ext }
