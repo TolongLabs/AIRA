@@ -172,6 +172,7 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
       const runFallback = async (error: ModelError, failedCall?: ModelCallRecord): Promise<RunResult> => {
         if (
           !pinned &&
+          (phase !== 'photo-resolve' || error.kind !== 'budget') &&
           (phase === 'photo-resolve'
             ? hasPhotoResolverAttempt(sharedBudget)
             : error.kind !== 'refusal' && (!phase || error.kind !== 'budget')) &&
@@ -365,9 +366,7 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
         await session.end(
           confirmed || isolatedDecision,
           Boolean(
-            failure &&
-            (isolatedDecision || (failure.kind !== 'refusal' && failure.kind !== 'budget')) &&
-            !signal.aborted
+            failure && failure.kind !== 'budget' && (isolatedDecision || failure.kind !== 'refusal') && !signal.aborted
           )
         )
       }
@@ -487,7 +486,8 @@ export function withSubscriptionFallback(api: TurnRunner, wrapper: TurnRunner): 
           (input.phase === 'photo-resolve' && !hasPhotoResolverAttempt(input.sharedBudget)) ||
           input.signal.aborted ||
           !(error instanceof ModelError) ||
-          (input.phase !== 'photo-resolve' && (error.kind === 'refusal' || error.kind === 'budget'))
+          error.kind === 'budget' ||
+          (input.phase !== 'photo-resolve' && error.kind === 'refusal')
         )
           throw error
         const result = await wrapper.run(input)

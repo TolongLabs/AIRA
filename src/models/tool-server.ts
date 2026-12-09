@@ -102,14 +102,17 @@ export class ToolRunBudget {
     if (input.phase === 'photo-resolve' && input.tools.length)
       throw new ModelError('malformed', 'photo resolver cannot offer tools')
     const state = input.sharedBudget ?? createTurnToolBudget()
+    const deferred = input.deferredPhotoCall
     if (
       state.running ||
+      (deferred !== undefined &&
+        (input.phase !== 'photo-prepare' || state.photoPhase !== 'skipped' || !(deferred <= state.toolCalls))) ||
       (!input.phase && state.photoPhase !== 'pending') ||
       (input.phase === 'photo-resolve' && state.photoPhase !== 'pending') ||
       (input.phase === 'photo-prepare' &&
         state.photoPhase !== 'pending' &&
         state.photoPhase !== 'resolved' &&
-        input.deferredPhotoCall === undefined) ||
+        deferred === undefined) ||
       (input.phase === 'photo-facts' &&
         (state.photoPhase === 'resolving' || state.photoPhase === 'preparing' || state.photoPhase === 'unconfirmed'))
     ) {

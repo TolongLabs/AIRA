@@ -19,6 +19,7 @@ import {
   claimPhotoAttempt,
   persistPhotoResolution
 } from '../../src/storage/web-photo.js'
+import { scopedPhotoWindow } from '../../src/turn/photo-window.js'
 import type { TurnService } from '../../src/turn/pipeline.js'
 import { tmpDir, tmpStorage } from '../support/tmp.js'
 
@@ -52,7 +53,8 @@ async function fixture() {
     filesDir,
     currentRoute: () => current,
     mayDeliverPhoto: () => true,
-    photoMimes: () => ['image/png']
+    photoMimes: () => ['image/png'],
+    photoHistoryEnabled: () => true
   })
   const admit = vi.fn(async (_input: NativePhotoIngress): Promise<'pass' | 'owned' | 'conflict'> => 'conflict')
   const resumeOwned = vi.fn()
@@ -431,12 +433,20 @@ describe('authenticated v3 photo gateway', () => {
       photoRouteId: routeId,
       also(db) {
         expect(claimPhotoAttempt(db, attempt, attempt.turnId, attempt.fence, now)).toBe(true)
+        const { fence } = scopedPhotoWindow(
+          db,
+          attempt,
+          ingress.text,
+          { historyEnabled: true, maxMessages: 40, windowDays: 1 },
+          now()
+        )
         expect(
           persistPhotoResolution(
             db,
             attempt,
             { decision: 'photo', subject: 'Fixture subject', count: 1, source: 'forced' },
-            now
+            now,
+            fence
           )
         ).toBe(true)
         db.prepare(

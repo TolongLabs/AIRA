@@ -303,7 +303,7 @@ export function readPhotoRequest(db: Db, input: PhotoBinding): StoredPhotoReques
     row.subject_evidence && plan?.decision === 'photo'
       ? photoFenceSchema.safeParse(JSON.parse(row.subject_evidence))
       : undefined
-  if (fence && !fence.success) plan = null
+  if (plan?.decision === 'photo' && !fence?.success) plan = null
   return {
     origin: row.origin,
     deadline: row.deadline,
@@ -322,37 +322,28 @@ export function readPhotoRequest(db: Db, input: PhotoBinding): StoredPhotoReques
   }
 }
 
-/** Commit one decision. A deferred persona nomination can replace an unprepared forced decision. */
+/** Commit the first decision. A photo plan requires a history fence. */
 export function persistPhotoResolution(
   db: Db,
   attempt: PhotoAttempt,
   plan: PhotoResolutionPlan,
   now: () => Date,
-  replaceForcedDecision = false,
   fence?: PhotoFence
 ): boolean {
   const parsed = photoResolutionPlanSchema.safeParse(plan)
   if (!parsed.success || !hasPhotoAuthority(db, attempt, attempt.turnId, attempt.fence, now)) return false
   const request = readPhotoRequest(db, attempt)
+  if (!request || request.retiredPlan || request.resolutionPlan) return false
   const decision = parsed.data
-  if (
-    !request ||
-    request.retiredPlan ||
-    (request.resolutionPlan &&
-      !(
-        replaceForcedDecision &&
-        request.resolutionPlan.source === 'forced' &&
-        decision.decision === 'photo' &&
-        decision.source === 'persona'
-      ))
-  )
-    return false
   const photo = decision.decision === 'photo' ? decision : undefined
+  const photoFence = photo ? photoFenceSchema.safeParse(fence) : undefined
+  if (photoFence && !photoFence.success) return false
   return (
     db
       .prepare(
         `UPDATE web_photo_ingress SET resolution_state=?,resolution_plan=?,resolution_source='model',
-       requested_count=?,subject=?,depiction=?,subject_evidence=? WHERE chat_id=? AND inbound_mid=? AND attempt_fence=? AND preparation_receipt_id IS NULL`
+       requested_count=?,subject=?,depiction=?,subject_evidence=? WHERE chat_id=? AND inbound_mid=? AND attempt_fence=?
+       AND resolution_plan IS NULL AND preparation_receipt_id IS NULL`
       )
       .run(
         photo ? 'authorized' : 'facts_only',
@@ -360,7 +351,7 @@ export function persistPhotoResolution(
         photo?.count ?? null,
         photo?.subject ?? null,
         photo ? 'photo' : null,
-        photo && fence ? JSON.stringify(fence) : null,
+        photoFence?.success ? JSON.stringify(photoFence.data) : null,
         attempt.chatId,
         attempt.mid,
         attempt.fence

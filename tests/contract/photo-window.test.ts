@@ -107,6 +107,21 @@ it('withdraws old messages, quote authority and the frozen cutoff after a forget
   })
 })
 
+it('excludes an older assistant reply after a forget', () => {
+  const { storage, chatId, owned } = fixture()
+  const old = owned('old-inbound', 'Tell me about tree kangaroos.')
+  const reply = 'Tree kangaroos live in forests.'
+  expect(closeTurn(storage, { turnId: old.turnId, state: 'delivered', reply }, now)).toBe(true)
+  const before = owned('before-forget', newest)
+  expect(storage.read((db) => scopedPhotoWindow(db, before, newest, limits, now()).window)).toContainEqual({
+    role: 'assistant',
+    text: reply
+  })
+  storage.tx((db) => forgetBarrier(db, chatId, now))
+  const after = owned('after-forget', newest)
+  expect(storage.read((db) => scopedPhotoWindow(db, after, newest, limits, now()).window)).toEqual([])
+})
+
 it('shows only a natively confirmed subject and filters old delivery denials out of assistant prose', () => {
   const { storage, owned } = fixture()
   const origin = owned('origin', 'Show me a photo of Mount Fuji.')

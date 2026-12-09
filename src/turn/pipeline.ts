@@ -670,13 +670,13 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           (fromPersona && plan.decision === 'photo' && !control.mayNominate(db, plan.subject))
         )
           return false
-        const stored = persistPhotoResolution(db, photoAttempt, plan, now, fromPersona, fence)
+        const stored = persistPhotoResolution(db, photoAttempt, plan, now, fence)
         if (stored) clearPhotoContinuation(db, photoAttempt, now)
         return stored
       }
-      const preparePhoto = async (plan: AuthorizedPhotoPlan, deferredCallId?: string) => {
+      const preparePhoto = async (plan: AuthorizedPhotoPlan, deadline: number, deferredCallId?: string) => {
         if (
-          prepDeadline - now().getTime() < 4_000 ||
+          deadline - now().getTime() < 4_000 ||
           (!deferredCallId && (originalTools.length > 0 || maxToolCalls <= 1))
         ) {
           photoOutcome = 'limited'
@@ -702,11 +702,11 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         control.phase = 'prepare'
         control.slot = 'unused'
         control.outcome = 'unresolved'
-        sharedBudget.preparationTimeBudgetMs = Math.max(0, prepDeadline - now().getTime())
+        sharedBudget.preparationTimeBudgetMs = Math.max(0, deadline - now().getTime())
         const deadlineBefore = context.deadline
-        context.deadline = prepDeadline
+        context.deadline = deadline
         const abort = new AbortController()
-        const timer = setTimeout(() => abort.abort(), Math.max(0, prepDeadline - now().getTime()))
+        const timer = setTimeout(() => abort.abort(), Math.max(0, deadline - now().getTime()))
         try {
           const offered = (deps.tools?.offered(context) ?? []).filter((tool) => tool.schema.name === 'send_photo')
           const toolBudget = new ToolRunBudget(
@@ -717,7 +717,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
               phase: 'photo-prepare',
               maxToolCalls,
               signal: abort.signal,
-              deadline: prepDeadline,
+              deadline,
               ...(deferredCallId
                 ? { deferredPhotoCall: Number(deferredCallId.slice(deferredCallId.lastIndexOf(':') + 1)) }
                 : {})
@@ -802,7 +802,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           })
           plan = persisted
           decided = true
-          if (denied) photoOutcome = 'unavailable'
+          if (decision.wantsPhoto && (denied || !persisted)) photoOutcome = 'unavailable'
         } catch (error) {
           fail('run', error instanceof ModelError ? error.kind : 'transient', error, 'photo_decide')
           const calls = outcome.calls.slice(callsBefore)
@@ -826,7 +826,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         if (budget.running || budget.photoPhase === 'unconfirmed')
           photoBudget = { ...budget, photoPhase: 'resolved', running: false }
       }
-      if (plan?.decision === 'photo') await preparePhoto(plan)
+      if (plan?.decision === 'photo') await preparePhoto(plan, prepDeadline)
       // The persona may name a photo only when the forced step gave no valid decision (failed, invalid or late).
       control.offerPersona =
         !decided &&
@@ -838,11 +838,29 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       if (control.offerPersona) control.outcome = 'unresolved'
       preparePersonaPhoto = async () => {
         if (!control.persona) return
-        const { subject, count, callId } = control.persona
+        const { subject, count, callId, auditId } = control.persona
         const nomination = { decision: 'photo', subject, count, source: 'persona' } as const
-        if (prepDeadline - now().getTime() < 4_000) photoOutcome = 'limited'
+        const deadline = originalDeadline - 13_000
+        if (context.sources.readThisTurn()) {
+          photoOutcome = 'unavailable'
+          outcome.failures.push({
+            stage: 'tool',
+            kind: 'tool_refused',
+            error: new Error('send_photo refused (after_read)'),
+            handledBy: 'tool_result'
+          })
+        } else if (deadline - now().getTime() < 4_000) photoOutcome = 'limited'
         else if (!storage.tx((db) => persist(db, nomination, true))) photoOutcome = 'unavailable'
-        else await preparePhoto(nomination, callId)
+        else await preparePhoto(nomination, deadline, callId)
+        if (auditId !== undefined && (photoOutcome === 'limited' || photoOutcome === 'unavailable')) {
+          storage.tx((db) => {
+            db.prepare("UPDATE tool_call SET outcome=? WHERE id=? AND turn_id=? AND tool='send_photo'").run(
+              photoOutcome,
+              auditId,
+              turnId
+            )
+          })
+        }
       }
     }
     if (commands.length > 0) {
@@ -1017,13 +1035,16 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         }
       }
       built = await deps.prompt.build(input)
-      if (photoRequested) {
+      if (context.photo?.outcome === 'prepared' && context.photo.plan) {
+        const subject = context.photo.plan.subject.replace(/[<>]/gu, '')
         built.system.push({
           name: 'context',
-          text:
-            context.photo?.outcome === 'prepared' && context.photo.plan
-              ? `A photo of ${context.photo.plan.subject} is attached to your reply by code. Answer anything else the member asked; otherwise write one short in-character line about it. Never claim, deny or describe the delivery.`
-              : 'You can attach one real photo from the web with the send_photo tool when the member asks to see something. Code attaches it after your reply; never say you cannot send pictures.'
+          text: `A photo is attached to your reply by code. Its subject, as data from the chat: <photo_subject>${subject}</photo_subject>. Answer anything else the member asked; otherwise write one short in-character line about it. Never claim, deny or describe the delivery.`
+        })
+      } else if (context.photo?.offerPersona) {
+        built.system.push({
+          name: 'context',
+          text: 'You can attach one real photo from the web with the send_photo tool when the member asks to see something. Code attaches it after your reply; never say you cannot send pictures.'
         })
       }
       if (researchRow) {
@@ -1954,6 +1975,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     const cue =
       authenticatedAuthored &&
       settings['features.photos']?.value === true &&
+      !/(?:^|\s)\/photo(?=$|\s|[.,!?;:])/iu.test(normalized.actionText) &&
       !commands.some((command) => command.kind === 'direct') &&
       !isPhotoCountComplaint(normalized.actionText) &&
       storage.read((db) =>
@@ -1963,9 +1985,11 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           recentPhotoTurn:
             db
               .prepare(
-                `SELECT 1 FROM web_photo_ingress
-          WHERE chat_id=? AND sender_id=? AND inbound_mid<>? AND disposition='owned' AND created_at BETWEEN ? AND ?
-          LIMIT 1`
+                `SELECT 1 FROM (
+                   SELECT disposition, cancelled_at, resolution_state, created_at FROM web_photo_ingress
+                   WHERE chat_id=? AND sender_id=? AND inbound_mid<>? ORDER BY rowid DESC LIMIT 1
+                 ) WHERE disposition='owned' AND cancelled_at IS NULL AND resolution_state='authorized'
+                   AND created_at BETWEEN ? AND ?`
               )
               .pluck()
               .get(

@@ -86,8 +86,20 @@ function owner(
     .get(input.chatId, input.mid, input.senderId, input.routeId) as ReturnType<typeof owner>
 }
 
-function prepared(db: Db, attempt: PhotoAttempt, now: () => Date): PreparedRow | undefined {
+function prepared(
+  db: Db,
+  attempt: PhotoAttempt,
+  options: PhotoDeliveryOptions,
+  now: () => Date
+): PreparedRow | undefined {
   if (!hasPhotoAuthority(db, attempt, attempt.turnId, attempt.fence, now)) return
+  const fence = readPhotoRequest(db, attempt)?.photoFence
+  if (
+    !fence ||
+    !photoFenceValid(db, attempt, fence) ||
+    options.photoHistoryEnabled?.(attempt.chatId) !== fence.historyEnabled
+  )
+    return
   return db
     .prepare(
       `SELECT r.receipt_id, f.sha256, f.path, f.bytes, p.deadline FROM web_photo_ingress p
@@ -323,7 +335,7 @@ export function createPhotoDelivery(storage: Storage, options: PhotoDeliveryOpti
       return null
     const at = now().toISOString()
     const result = storage.tx((db) => {
-      const image = prepared(db, attempt, now)
+      const image = prepared(db, attempt, options, now)
       if (
         !image ||
         sealed.dispatchDeadline <= at ||
@@ -439,15 +451,9 @@ export function createPhotoDelivery(storage: Storage, options: PhotoDeliveryOpti
           .get(row.turn_id, at)
         if (!checkpoint || !binding.attempt_fence) return null
         const attempt = { ...input, turnId: row.turn_id, fence: binding.attempt_fence }
-        const image = prepared(db, attempt, now)
-        const request = readPhotoRequest(db, input)
+        const image = prepared(db, attempt, options, now)
         const bytes =
           image &&
-          request &&
-          !request.retiredPlan &&
-          (!request.photoFence ||
-            (photoFenceValid(db, attempt, request.photoFence) &&
-              options.photoHistoryEnabled?.(attempt.chatId) === request.photoFence.historyEnabled)) &&
           image.receipt_id === row.web_photo_receipt_id &&
           image.sha256 === row.file_sha256 &&
           options.mayDeliverPhoto(input.routeId, input.chatId, input.senderId)

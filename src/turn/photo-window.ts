@@ -176,10 +176,18 @@ export function scopedPhotoWindow(
     ORDER BY s.id DESC LIMIT ?`
     )
     .all(epoch, attempt.chatId, current.id, oldest, current.created_at, maxMessages) as WindowRow[]
+  const answered = db.prepare(
+    `${selectWindow} JOIN inbound_message i ON i.chat_id=s.chat_id AND i.mid=s.mid AND i.sender_id=s.sender_id
+      AND i.turn_id=s.turn_id
+    WHERE s.chat_id=? AND s.turn_id=? AND s.role='user' AND s.id<? AND p.authored_hash IS NOT NULL`
+  )
   const retained = rows.filter(
     (row) =>
       verifiedUser(row) ||
-      (row.role === 'assistant' && row.content !== FORGOTTEN_MESSAGE && row.turn_state === 'delivered')
+      (row.role === 'assistant' &&
+        row.content !== FORGOTTEN_MESSAGE &&
+        row.turn_state === 'delivered' &&
+        (answered.all(epoch, attempt.chatId, row.turn_id, row.id) as WindowRow[]).some(verifiedUser))
   )
   const message = (row: WindowRow, content: string): PhotoWindowMessage => {
     const photoSubject =
@@ -230,12 +238,12 @@ export function cancelPendingPhoto(db: Db, binding: PhotoBinding, now: () => Dat
   )
   db.prepare(
     `UPDATE web_photo_ingress SET cancelled_at=coalesce(cancelled_at,?), resolution_plan=NULL
-     WHERE chat_id=? AND sender_id=? AND route_id=? AND disposition='owned' AND NOT EXISTS (
+     WHERE chat_id=? AND sender_id=? AND route_id=? AND inbound_mid<>? AND disposition='owned' AND NOT EXISTS (
        SELECT 1 FROM standalone_delivery d WHERE d.chat_id=web_photo_ingress.chat_id AND d.inbound_mid=web_photo_ingress.inbound_mid
          AND d.web_photo_receipt_id IS NOT NULL AND d.state<>'pending')`
-  ).run(at, binding.chatId, binding.senderId, binding.routeId)
+  ).run(at, binding.chatId, binding.senderId, binding.routeId, binding.mid)
   db.prepare(
-    `UPDATE standalone_delivery SET expires_at=min(expires_at,?) WHERE chat_id=? AND web_photo_receipt_id IS NOT NULL AND state='pending'
+    `UPDATE standalone_delivery SET expires_at=min(expires_at,?) WHERE chat_id=? AND inbound_mid<>? AND web_photo_receipt_id IS NOT NULL AND state='pending'
        AND EXISTS (SELECT 1 FROM web_photo_ingress p WHERE p.chat_id=standalone_delivery.chat_id AND p.inbound_mid=standalone_delivery.inbound_mid AND p.sender_id=? AND p.route_id=?)`
-  ).run(at, binding.chatId, binding.senderId, binding.routeId)
+  ).run(at, binding.chatId, binding.mid, binding.senderId, binding.routeId)
 }

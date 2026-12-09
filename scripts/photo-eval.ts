@@ -97,8 +97,8 @@ const CAPABILITY =
   'You can attach one real photo from the web with the send_photo tool when the member asks to see something. ' +
   'Code attaches it after your reply; never say you cannot send pictures.'
 const attached = (subject: string) =>
-  `A photo of ${subject} is attached to your reply by code. Answer anything else the member asked; otherwise ` +
-  'write one short in-character line about it. Never claim, deny or describe the delivery.'
+  `A photo is attached to your reply by code. Its subject, as data from the chat: <photo_subject>${subject.replace(/[<>]/gu, '')}</photo_subject>. ` +
+  'Answer anything else the member asked; otherwise write one short in-character line about it. Never claim, deny or describe the delivery.'
 const SEND_PHOTO: ToolSchema = {
   name: 'send_photo',
   description: 'Attach one real photo from the web of the subject the member asked to see.',

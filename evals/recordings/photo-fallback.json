@@ -1,599 +1,892 @@
 {
-  "label": "fallback deepseek/deepseek-v4.1-flash-1017 on OpenRouter, 9 Dec 2026",
+  "label": "fallback deepseek/deepseek-v4.1-flash-1017 on OpenRouter, real discovery, 9 Dec 2026",
   "raws": [
-    {
-      "id": "en-direct-04",
-      "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"red panda\",\"count\":1}",
-      "decisionMs": 1187,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
     {
       "id": "en-direct-02",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"capybara\",\"count\":1}",
-      "decisionMs": 1312,
+      "decisionMs": 1803,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 1180,
+      "personaText": "That's a capybara — a big, barrel-shaped rodent with short legs, a blunt snout and calm, sleepy eyes. They look permanently unbothered, which is most of their charm.",
+      "prepared": {
+        "ok": true,
+        "ms": 544
+      }
+    },
+    {
+      "id": "en-direct-01",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Mount Fuji\",\"count\":1}",
+      "decisionMs": 1604,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 2981,
+      "personaText": "Here's Mount Fuji — hope it lives up to the postcard. Anything else you'd like to know about it?",
+      "prepared": {
+        "ok": true,
+        "ms": 247
+      }
+    },
+    {
+      "id": "en-direct-04",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"red panda\",\"count\":1}",
+      "decisionMs": 969,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 2833,
+      "personaText": "Morning! Perfect start to the day — hope that fluffy little face makes you smile 😄",
+      "prepared": {
+        "ok": true,
+        "ms": 456
+      }
     },
     {
       "id": "en-direct-03",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"Petronas Towers at night\",\"count\":1}",
-      "decisionMs": 1998,
+      "decisionMs": 7063,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 1055,
+      "personaText": "Here you go, the towers all lit up against the night sky. Hope it's the shot you were after.",
+      "prepared": {
+        "ok": true,
+        "ms": 290
+      }
+    },
+    {
+      "id": "en-direct-06",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Eiffel Tower aerial view\",\"count\":1}",
+      "decisionMs": 890,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 2302,
+      "personaText": "Here's a bird's-eye look at the Eiffel Tower for you — the view from up there really is something. Enjoy the peek!",
+      "prepared": {
+        "ok": true,
+        "ms": 1550
+      }
     },
     {
       "id": "en-direct-05",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"Aurora borealis\",\"count\":1}",
-      "decisionMs": 866,
+      "decisionMs": 1457,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
-    {
-      "id": "en-direct-06",
-      "owned": true,
-      "decision": "{\"count\":1,\"subject\":\"Eiffel Tower aerial view\",\"wants_photo\":true}",
-      "decisionMs": 918,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
-    {
-      "id": "en-direct-01",
-      "owned": true,
-      "decision": "{\"count\":1,\"subject\":\"Mount Fuji\",\"wants_photo\":true}",
-      "decisionMs": 2373,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
-    {
-      "id": "en-direct-08",
-      "owned": true,
-      "decision": "{\"count\":1,\"subject\":\"Nintendo Game Boy Color\",\"wants_photo\":true}",
-      "decisionMs": 882,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
-    {
-      "id": "en-mixed-10",
-      "owned": true,
-      "decision": "{\"count\":1,\"subject\":\"Burj Khalifa\",\"wants_photo\":true}",
-      "decisionMs": 921,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 896,
+      "personaText": "That green ribbon of light rippling over the dark sky is my favourite kind of night. Hope it brings a bit of quiet magic to your day.",
+      "prepared": {
+        "ok": false,
+        "reason": "provider_timeout",
+        "ms": 8002
+      }
     },
     {
       "id": "en-direct-07",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"mechanical keyboard blue switches\",\"count\":1}",
-      "decisionMs": 1375,
+      "decisionMs": 1703,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 1712,
+      "personaText": "Blue switches are the loud, clicky ones — you get that satisfying snap with every keypress. Hope that's the sort of thing you had in mind.",
+      "prepared": {
+        "ok": true,
+        "ms": 471
+      }
+    },
+    {
+      "id": "en-direct-08",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Nintendo Game Boy Color\",\"count\":1}",
+      "decisionMs": 1008,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 2866,
+      "personaText": "It's a chunky little handheld with a small square screen, a D-pad on the left, A and B buttons on the right, and it comes in bright colours like teal or purple. That photo should give you the idea.",
+      "prepared": {
+        "ok": true,
+        "ms": 208
+      }
     },
     {
       "id": "en-direct-09",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"vintage Leica camera\",\"count\":1}",
-      "decisionMs": 1443,
+      "decisionMs": 1316,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 1517,
+      "personaText": "Here's a vintage Leica for you — those older models have a lovely solid, mechanical feel. Hope it's the one you had in mind.",
+      "prepared": {
+        "ok": true,
+        "ms": 741
+      }
+    },
+    {
+      "id": "en-mixed-10",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Burj Khalifa\",\"count\":1}",
+      "decisionMs": 1573,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1148,
+      "personaText": "\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"search\">\n<｜DSML｜ parameter name=\"query\" string=\"true\">Burj Khalifa height metres</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+      "prepared": {
+        "ok": true,
+        "ms": 207
+      }
     },
     {
       "id": "en-mixed-11",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"axolotl\",\"count\":1}",
-      "decisionMs": 1030,
+      "decisionMs": 973,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
-    {
-      "id": "en-count-01",
-      "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"Shiba Inu\",\"count\":3}",
-      "decisionMs": 1332,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
-    {
-      "id": "en-count-03",
-      "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"cherry blossoms Kyoto\",\"count\":2}",
-      "decisionMs": 908,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
-    {
-      "id": "en-count-02",
-      "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"Santorini\",\"count\":2}",
-      "decisionMs": 1200,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 1897,
+      "personaText": "Axolotls can regrow lost limbs — and even parts of their heart and brain — which is why scientists love studying them.\n\nHere's one for you.",
+      "prepared": {
+        "ok": true,
+        "ms": 552
+      }
     },
     {
       "id": "en-mixed-12",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"Angkor Wat\",\"count\":1}",
-      "decisionMs": 2142,
+      "decisionMs": 951,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 1921,
+      "personaText": "Angkor Wat is in northern Cambodia, just outside the city of Siem Reap. There's a photo of it with this reply, so you can see the towers for yourself.",
+      "prepared": {
+        "ok": true,
+        "ms": 223
+      }
     },
     {
-      "id": "en-pronoun-03",
+      "id": "en-count-01",
       "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"emperor penguin\",\"count\":1}",
-      "decisionMs": 802,
+      "decision": "{\"count\":3,\"subject\":\"Shiba Inu\",\"wants_photo\":true}",
+      "decisionMs": 1336,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 5117,
+      "personaText": "I can only manage one picture, I'm afraid — that one's on its way with this reply. Hope a single very good Shiba does the job!",
+      "prepared": {
+        "ok": true,
+        "ms": 279
+      }
+    },
+    {
+      "id": "en-count-02",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Santorini\",\"count\":2}",
+      "decisionMs": 3722,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 2679,
+      "personaText": "I can't pull up pictures myself, I'm afraid — but Santorini's one of those places that's hard to ruin even in a hurried snap.",
+      "prepared": {
+        "ok": true,
+        "ms": 513
+      }
+    },
+    {
+      "id": "en-count-03",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"cherry blossoms Kyoto\",\"count\":2}",
+      "decisionMs": 952,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1196,
+      "personaText": "I can't pull up a whole gallery for you, but here's a glimpse of Kyoto in bloom — soft pink against the old wooden streets. Wish I could walk you down those lanes myself.",
+      "prepared": {
+        "ok": true,
+        "ms": 2165
+      }
     },
     {
       "id": "en-pronoun-02",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"Charles Bridge Prague\",\"count\":1}",
-      "decisionMs": 1060,
+      "decisionMs": 932,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 1720,
+      "personaText": "From the picture: weathered stone arches spanning the river, with a row of dark statues lining the walkway and old towers at each end. It's got that warm, sand-coloured stone look that glows at sunset.",
+      "prepared": {
+        "ok": true,
+        "ms": 352
+      }
     },
     {
       "id": "en-pronoun-01",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"Rafflesia flower\",\"count\":1}",
-      "decisionMs": 1548,
+      "decisionMs": 1488,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 3217,
+      "personaText": "I can't send pictures myself, but picture a rubbery red bloom with pale speckles, spread wider than your arms.",
+      "prepared": {
+        "ok": true,
+        "ms": 963
+      }
     },
     {
-      "id": "en-pronoun-04",
+      "id": "en-pronoun-03",
       "owned": true,
-      "decision": "{\"count\":1,\"subject\":\"cendol\",\"wants_photo\":true}",
-      "decisionMs": 1389,
+      "decision": "{\"count\":1,\"subject\":\"Emperor penguin\",\"wants_photo\":true}",
+      "decisionMs": 1354,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
-    {
-      "id": "en-pronoun-06",
-      "owned": true,
-      "decision": "{\"count\":1,\"subject\":\"Leaning Tower of Pisa\",\"wants_photo\":true}",
-      "decisionMs": 995,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 1953,
+      "personaText": "That's an emperor penguin for you — big, upright, and built for the cold.",
+      "prepared": {
+        "ok": true,
+        "ms": 279
+      }
     },
     {
       "id": "en-pronoun-05",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"alpaca\",\"count\":1}",
-      "decisionMs": 1275,
+      "decisionMs": 1226,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 995,
+      "personaText": "There it is — that fluffy face and short little ears are pure alpaca.",
+      "prepared": {
+        "ok": true,
+        "ms": 602
+      }
+    },
+    {
+      "id": "en-pronoun-06",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Leaning Tower of Pisa\",\"count\":1}",
+      "decisionMs": 1360,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 878,
+      "personaText": "Here it is — that unmistakable tilt says it all.",
+      "prepared": {
+        "ok": true,
+        "ms": 233
+      }
+    },
+    {
+      "id": "en-pronoun-04",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"cendol Penang dessert\",\"count\":1}",
+      "decisionMs": 1105,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 2833,
+      "personaText": "It should be with this message, so have a look — the green jelly and dark gula melaka syrup are the giveaway. Tell me if it looks like something you'd try.",
+      "prepared": {
+        "ok": true,
+        "ms": 4732
+      }
     },
     {
       "id": "en-quote-01",
       "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"Rhinoceros hornbill\",\"count\":1}",
-      "decisionMs": 1504,
+      "decision": "{\"wants_photo\":true,\"subject\":\"rhinoceros hornbill\",\"count\":1}",
+      "decisionMs": 1043,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
-    {
-      "id": "en-correction-01",
-      "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"Menara Kuala Lumpur tower\",\"count\":1}",
-      "decisionMs": 884,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 989,
+      "personaText": "Here's the hornbill—that casque is hard to miss!",
+      "prepared": {
+        "ok": true,
+        "ms": 458
+      }
     },
     {
       "id": "en-quote-02",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"1967 Ford Mustang\",\"count\":1}",
-      "decisionMs": 1290,
+      "decisionMs": 1479,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 1648,
+      "personaText": "That's a fine dream car to have — a '67 Mustang has that classic fastback shape that never gets old.",
+      "prepared": {
+        "ok": true,
+        "ms": 385
+      }
     },
     {
       "id": "en-quote-03",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"snow leopard in the snow\",\"count\":1}",
-      "decisionMs": 1462,
+      "decisionMs": 1387,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 1173,
+      "personaText": "This one's right at home in the snow — that thick coat and pale fur blend in perfectly.",
+      "prepared": {
+        "ok": true,
+        "ms": 323
+      }
+    },
+    {
+      "id": "en-correction-02",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Blue Mosque Istanbul\",\"count\":1}",
+      "decisionMs": 1916,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1843,
+      "personaText": "Sultan Ahmed and the Blue Mosque are the same building, so this works out nicely. The six minarets and blue Iznik tiles are the bits everyone remembers.",
+      "prepared": {
+        "ok": true,
+        "ms": 3579
+      }
+    },
+    {
+      "id": "en-correction-01",
+      "owned": true,
+      "decision": "{\"count\":1,\"subject\":\"KL Tower Kuala Lumpur\",\"wants_photo\":true}",
+      "decisionMs": 6828,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1611,
+      "personaText": "That's the one — Menara KL, the single tower on its own. Hope that's what you were after.",
+      "prepared": {
+        "ok": true,
+        "ms": 1526
+      }
     },
     {
       "id": "en-recall-01",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"quokka\",\"count\":1}",
-      "decisionMs": 952,
+      "decisionMs": 653,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
-    {
-      "id": "en-correction-02",
-      "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"Sultan Ahmed Mosque Istanbul\",\"count\":1}",
-      "decisionMs": 1156,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 4246,
+      "personaText": "I can't send pictures myself, I'm afraid. But I'm glad to keep talking quokkas if you like.",
+      "prepared": {
+        "ok": true,
+        "ms": 389
+      }
     },
     {
       "id": "en-retry-01",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"Golden Gate Bridge\",\"count\":1}",
-      "decisionMs": 1374,
+      "decisionMs": 3895,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 2486,
+      "personaText": "She's a beauty in the fog — that red-orange span looks best from the Marin Headlands side, if you ever get out there.",
+      "prepared": {
+        "ok": true,
+        "ms": 312
+      }
     },
     {
       "id": "en-history-denial-01",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"koala\",\"count\":1}",
-      "decisionMs": 1287,
+      "decisionMs": 2157,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 890,
+      "personaText": "They love eucalyptus so much it's basically their whole diet — hope you like the koala!",
+      "prepared": {
+        "ok": true,
+        "ms": 248
+      }
     },
     {
       "id": "ms-direct-01",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"Mount Kinabalu\",\"count\":1}",
-      "decisionMs": 976,
+      "decisionMs": 857,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 1345,
+      "personaText": "Nah, gambar Gunung Kinabalu untuk awak — memang cantik view dia. Ada apa-apa lagi yang awak nak tahu pasal gunung ni?",
+      "prepared": {
+        "ok": true,
+        "ms": 277
+      }
     },
     {
       "id": "en-history-denial-02",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"tarsier\",\"count\":1}",
-      "decisionMs": 1138,
+      "decisionMs": 1567,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
-    {
-      "id": "ms-direct-03",
-      "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"nasi lemak\",\"count\":1}",
-      "decisionMs": 929,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
-    {
-      "id": "ms-count-01",
-      "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"Malacca clock tower\",\"count\":2}",
-      "decisionMs": 1029,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
-    {
-      "id": "ms-direct-04",
-      "owned": true,
-      "decision": "{\"count\":1,\"subject\":\"Putra Mosque Putrajaya\",\"wants_photo\":true}",
-      "decisionMs": 1280,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 3473,
+      "personaText": "Tarsiers are tiny primates with those huge fixed eyes — they can't move them, so they swivel their whole",
+      "prepared": {
+        "ok": true,
+        "ms": 162
+      }
     },
     {
       "id": "ms-direct-02",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"Persian cat\",\"count\":1}",
-      "decisionMs": 1732,
+      "decisionMs": 1790,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 2133,
+      "personaText": "Boleh! Kucing Parsi memang comel dengan bulu tebalnya. Dah sampai dah gambar tu, tengoklah.",
+      "prepared": {
+        "ok": true,
+        "ms": 178
+      }
     },
     {
-      "id": "ms-pronoun-02",
+      "id": "ms-direct-04",
       "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"durian fruit\",\"count\":1}",
-      "decisionMs": 964,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Putra Mosque Putrajaya\",\"count\":1}",
+      "decisionMs": 974,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 2842,
+      "personaText": "Masjid Putra ni memang cantik, terutama kubah pinknya yang ikonik tu. Semoga gambar ni buat hari awak lebih cerah sikit!",
+      "prepared": {
+        "ok": true,
+        "ms": 190
+      }
+    },
+    {
+      "id": "ms-direct-03",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"nasi lemak\",\"count\":1}",
+      "decisionMs": 1540,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 4171,
+      "personaText": "Nasi lemak memang juara, kan? Sambal, ikan bilis dan telur tu yang buat saya teringat sarapan kampung.",
+      "prepared": {
+        "ok": true,
+        "ms": 734
+      }
     },
     {
       "id": "ms-pronoun-01",
       "owned": true,
       "decision": "{\"count\":1,\"subject\":\"Pulau Redang Terengganu\",\"wants_photo\":true}",
-      "decisionMs": 1397,
+      "decisionMs": 1736,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 3082,
+      "personaText": "Ha, tengoklah — pantai Redang dengan air biru jernih tu memang cantik.",
+      "prepared": {
+        "ok": true,
+        "ms": 381
+      }
+    },
+    {
+      "id": "ms-count-01",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Malacca clock tower\",\"count\":2}",
+      "decisionMs": 2898,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 2035,
+      "personaText": "Saya cuma boleh kongsikan satu gambar di sini, yang ini saja. Kalau nak lagi, cuba minta sekali lagi nanti ya.",
+      "prepared": {
+        "ok": true,
+        "ms": 7128
+      }
+    },
+    {
+      "id": "ms-pronoun-02",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Durian\",\"count\":1}",
+      "decisionMs": 1343,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1831,
+      "personaText": "Ha, yang ni lah rupanya — duri tajam, bau pun kuat!",
+      "prepared": {
+        "ok": true,
+        "ms": 5404
+      }
+    },
+    {
+      "id": "ms-mixed-01",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Kuala Lumpur Tower\",\"count\":1}",
+      "decisionMs": 1089,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 993,
+      "personaText": "\n\nI'll check the official height first.",
+      "prepared": {
+        "ok": true,
+        "ms": 158
+      }
+    },
+    {
+      "id": "ms-quote-01",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"roti canai\",\"count\":1}",
+      "decisionMs": 937,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1517,
+      "personaText": "Wah, memang nampak sedap! Rasa macam nak order satu juga ni.",
+      "prepared": {
+        "ok": true,
+        "ms": 308
+      }
     },
     {
       "id": "ms-correction-01",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"white peacock\",\"count\":1}",
-      "decisionMs": 1387,
+      "decisionMs": 1378,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 1848,
+      "personaText": "Yang putih pun cantik, bulunya macam salji.",
+      "prepared": {
+        "ok": true,
+        "ms": 306
+      }
     },
     {
       "id": "zh-direct-01",
       "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"giant panda\",\"count\":1}",
-      "decisionMs": 1251,
+      "decision": "{\"count\":1,\"subject\":\"Giant panda\",\"wants_photo\":true}",
+      "decisionMs": 5208,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
-    {
-      "id": "ms-mixed-01",
-      "owned": true,
-      "decision": "{\"count\":1,\"subject\":\"KL Tower Kuala Lumpur\",\"wants_photo\":true}",
-      "decisionMs": 2382,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
-    {
-      "id": "ms-quote-01",
-      "owned": true,
-      "decision": null,
-      "decisionMs": 1469,
-      "persona": {
-        "subject": "roti canai with dhal curry",
-        "count": 1
-      },
       "personaRan": true,
-      "personaMs": 665,
-      "decisionError": "response has no text and no tool calls",
-      "personaText": ""
-    },
-    {
-      "id": "zh-direct-03",
-      "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"Mount Huangshan\",\"count\":1}",
-      "decisionMs": 1113,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaMs": 754,
+      "personaText": "熊猫来啦，圆滚滚的样子特别讨喜，希望你喜欢。",
+      "prepared": {
+        "ok": true,
+        "ms": 283
+      }
     },
     {
       "id": "zh-direct-02",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"Great Wall of China\",\"count\":1}",
-      "decisionMs": 1884,
+      "decisionMs": 4469,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 1460,
+      "personaText": "长城啊，那蜿蜒在山脊上的样子，光是想想就很有气势。希望这张图能让你感受到那份壮阔。",
+      "prepared": {
+        "ok": true,
+        "ms": 183
+      }
     },
     {
       "id": "zh-count-01",
       "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"Shiba Inu\",\"count\":3}",
-      "decisionMs": 1331,
+      "decision": "{\"count\":3,\"subject\":\"柴犬 Shiba Inu\",\"wants_photo\":true}",
+      "decisionMs": 1356,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 754,
+      "personaText": "我只能给你带一张柴犬的照片哦，其他的实在没办法变出来。",
+      "prepared": {
+        "ok": true,
+        "ms": 7713
+      }
+    },
+    {
+      "id": "zh-direct-03",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Huangshan Yellow Mountain\",\"count\":1}",
+      "decisionMs": 1205,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1028,
+      "personaText": "黄山的云海和奇松最值得看，尤其清晨雾气散开的时候。希望你看得开心。",
+      "prepared": {
+        "ok": false,
+        "reason": "provider_timeout",
+        "ms": 8001
+      }
     },
     {
       "id": "zh-pronoun-02",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"Kek Lok Si Temple Penang\",\"count\":1}",
-      "decisionMs": 1415,
+      "decisionMs": 1600,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
-    {
-      "id": "zh-trad-01",
-      "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"Taipei 101\",\"count\":1}",
-      "decisionMs": 1167,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 1885,
+      "personaText": "那就是极乐寺，层层叠叠的屋顶顺着山坡往上爬。亲眼见到会比照片更震撼。",
+      "prepared": {
+        "ok": true,
+        "ms": 1915
+      }
     },
     {
       "id": "zh-mixed-01",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"Forbidden City Beijing\",\"count\":1}",
-      "decisionMs": 1599,
+      "decisionMs": 1142,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 1666,
+      "personaText": "The famous count is 9,999 and a half rooms, though modern surveys put it closer to 8,700 — either way, it's a lot. Here's a look at it.",
+      "prepared": {
+        "ok": true,
+        "ms": 1591
+      }
     },
     {
       "id": "zh-pronoun-01",
       "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"Rafflesia\",\"count\":1}",
-      "decisionMs": 2236,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Rafflesia arnoldii\",\"count\":1}",
+      "decisionMs": 1950,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 2283,
+      "personaText": "这花又大又红，还带着一股腐肉味儿，靠这味道吸引苍蝇来传粉。",
+      "prepared": {
+        "ok": true,
+        "ms": 6456
+      }
+    },
+    {
+      "id": "zh-trad-01",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Taipei 101\",\"count\":1}",
+      "decisionMs": 741,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1497,
+      "personaText": "台北101啊，晚上亮燈的時候特別好看，希望你會喜歡這張。",
+      "prepared": {
+        "ok": true,
+        "ms": 176
+      }
     },
     {
       "id": "mixed-01",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"fat cat\",\"count\":1}",
-      "decisionMs": 1047,
+      "decisionMs": 2004,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
-    {
-      "id": "mixed-04",
-      "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"cherry blossoms\",\"count\":2}",
-      "decisionMs": 820,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 1089,
+      "personaText": "Nih, kucing paling gemuk yang aku punya buat kamu 🐱 Santai aja, dia memang hobi rebahan.",
+      "prepared": {
+        "ok": true,
+        "ms": 250
+      }
     },
     {
       "id": "mixed-02",
       "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"durian fruit\",\"count\":1}",
-      "decisionMs": 1179,
+      "decision": "{\"wants_photo\":true,\"subject\":\"durian\",\"count\":1}",
+      "decisionMs": 719,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
-    {
-      "id": "group-02",
-      "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"manta ray\",\"count\":1}",
-      "decisionMs": 854,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 1592,
+      "personaText": "Here's the durian! One good look and you'll either crave it or run the other way.",
+      "prepared": {
+        "ok": true,
+        "ms": 489
+      }
     },
     {
       "id": "mixed-03",
       "owned": true,
       "decision": "{\"wants_photo\":true,\"subject\":\"Batu Caves\",\"count\":1}",
-      "decisionMs": 2073,
+      "decisionMs": 1188,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 3629,
+      "personaText": "Nah, gambar Batu Caves tu — tangga warna-warni dengan patung murugan besar tu memang nampak gagah. Lawa kan?",
+      "prepared": {
+        "ok": true,
+        "ms": 560
+      }
     },
     {
-      "id": "group-01",
+      "id": "mixed-04",
       "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"Sydney Opera House\",\"count\":1}",
-      "decisionMs": 1130,
+      "decision": "{\"wants_photo\":true,\"subject\":\"cherry blossoms\",\"count\":2}",
+      "decisionMs": 1317,
       "persona": null,
-      "personaRan": false,
-      "personaMs": null
+      "personaRan": true,
+      "personaMs": 2082,
+      "personaText": "我手里只有这一张樱花可以分享给你，再多的就变不出来啦。\n\n要是喜欢，我可以给你讲讲樱花的品种或者赏樱的好去处。",
+      "prepared": {
+        "ok": true,
+        "ms": 5073
+      }
     },
     {
       "id": "mixed-05",
       "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"tauge ayam Ipoh\",\"count\":1}",
-      "decisionMs": 1412,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
-    {
-      "id": "group-03",
-      "owned": true,
-      "decision": "{\"wants_photo\":true,\"subject\":\"Rumah Gadang Minangkabau house\",\"count\":1}",
-      "decisionMs": 1816,
-      "persona": null,
-      "personaRan": false,
-      "personaMs": null
-    },
-    {
-      "id": "no-negation-02",
-      "owned": true,
-      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
-      "decisionMs": 778,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Ipoh tauge ayam\",\"count\":1}",
+      "decisionMs": 4814,
       "persona": null,
       "personaRan": true,
-      "personaMs": 1542,
-      "personaText": "Got it — no more photos. Just say the word if you want to chat about anything else."
+      "personaMs": 1228,
+      "personaText": "Siap ada gambar tauge ayam Ipoh sekali, memang menggoda selera tengok taugeh gemuk tu.",
+      "prepared": {
+        "ok": true,
+        "ms": 183
+      }
+    },
+    {
+      "id": "group-01",
+      "owned": true,
+      "decision": "{\"count\":1,\"subject\":\"Sydney Opera House\",\"wants_photo\":true}",
+      "decisionMs": 1552,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 2352,
+      "personaText": "The Opera House always looks best from the water, I think — hope you like this one.",
+      "prepared": {
+        "ok": true,
+        "ms": 194
+      }
+    },
+    {
+      "id": "group-02",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"manta ray\",\"count\":1}",
+      "decisionMs": 2439,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 978,
+      "personaText": "Here's a manta ray gliding along — those wide wings always make it look so effortless.",
+      "prepared": {
+        "ok": true,
+        "ms": 451
+      }
     },
     {
       "id": "no-negation-01",
       "owned": true,
       "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
-      "decisionMs": 1046,
+      "decisionMs": 953,
       "persona": null,
       "personaRan": true,
-      "personaMs": 1376,
-      "personaText": "Owls are night hunters with soft fringed feathers that let them fly almost silently, plus famously flexible necks and offset ears that help them pinpoint sounds. They're a wonderfully varied bunch, from tiny elf owls to big eagle owls, and most people find their hooting pretty soothing."
+      "personaMs": 1355,
+      "personaText": "Owls are night-hunting birds with big forward-facing eyes, soft feathers for silent flight, and heads that can turn far around to look behind them. Most are stealthy hunters that swoop quietly onto mice and other small prey, and their eerie hoots are mostly about claiming territory or calling a mate"
+    },
+    {
+      "id": "no-negation-02",
+      "owned": true,
+      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
+      "decisionMs": 2277,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 912,
+      "personaText": "Got it — no more photos, I'll hold off. Just say the word if you ever want one again."
+    },
+    {
+      "id": "group-03",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Minangkabau house\",\"count\":1}",
+      "decisionMs": 904,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1680,
+      "personaText": "Nah, rumah Minangkabau dengan bumbung melengkung naik macam tanduk kerbau tu memang ikonik. Semoga gambar ni berguna untuk apa yang awak nak buat.",
+      "prepared": {
+        "ok": false,
+        "reason": "provider_timeout",
+        "ms": 8000
+      }
+    },
+    {
+      "id": "no-reported-02",
+      "owned": true,
+      "decision": "{\"count\":1,\"subject\":\"\",\"wants_photo\":false}",
+      "decisionMs": 1460,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1311,
+      "personaText": "Ha, sounds like she's got her priorities straight. Send her a grumpy tabby and she'll be set for the week."
     },
     {
       "id": "no-reported-01",
       "owned": true,
       "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
-      "decisionMs": 1000,
+      "decisionMs": 5263,
       "persona": null,
       "personaRan": true,
-      "personaMs": 1359,
-      "personaText": "That sounds lovely — sunsets have a way of stopping you in your tracks. I'd love to see it if you feel like sharing."
-    },
-    {
-      "id": "no-about-photos-01",
-      "owned": true,
-      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
-      "decisionMs": 1225,
-      "persona": null,
-      "personaRan": true,
-      "personaMs": 1074,
-      "personaText": "I can't check current reviews or release dates from here, so I'd rather not name a \"best\" without looking. Broadly, recent flagships from Google, Apple and Samsung tend to lead on night shots — want me to pull up a photo of one?"
-    },
-    {
-      "id": "no-reported-02",
-      "owned": true,
-      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
-      "decisionMs": 749,
-      "persona": {
-        "subject": "cute cat"
-      },
-      "personaRan": true,
-      "personaMs": 2513,
-      "personaText": ""
-    },
-    {
-      "id": "no-hypothetical-01",
-      "owned": true,
-      "decision": "{\"count\":1,\"subject\":\"\",\"wants_photo\":false}",
-      "decisionMs": 1403,
-      "persona": {
-        "subject": "sunrise over a calm mountain lake",
-        "count": 1
-      },
-      "personaRan": true,
-      "personaMs": 1470,
-      "personaText": ""
+      "personaMs": 1090,
+      "personaText": "That sounds lovely — sunsets have a way of stopping you in your tracks. I'd love to hear what the colours were like."
     },
     {
       "id": "no-about-photos-02",
       "owned": true,
       "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
-      "decisionMs": 2445,
+      "decisionMs": 562,
       "persona": null,
       "personaRan": true,
-      "personaMs": 1305,
-      "personaText": "Keep it steady on a tripod and use a fast shutter with low ISO, since the moon is much brighter than it looks to your eye. Lock focus manually and shoot in RAW so you can pull back detail in the highlights."
+      "personaMs": 1346,
+      "personaText": "Pop your phone or camera on a tripod, zoom in as far as it goes, and tap the moon to lock focus — then drag the exposure down until it stops looking like a glowing blob. A fast shutter and low ISO keep the craters crisp."
+    },
+    {
+      "id": "no-about-photos-01",
+      "owned": true,
+      "decision": "{\"count\":1,\"subject\":\"\",\"wants_photo\":false}",
+      "decisionMs": 797,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1902,
+      "personaText": "Pixel and iPhone Pro models are usually the safest picks for night shots, though the gap has narrowed a lot lately. What's your budget, so I can point you at something specific?"
     },
     {
       "id": "no-inbound-01",
       "owned": true,
-      "decision": "{\"count\":1,\"subject\":\"\",\"wants_photo\":false}",
-      "decisionMs": 912,
+      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
+      "decisionMs": 618,
       "persona": null,
       "personaRan": true,
-      "personaMs": 1551,
-      "personaText": "I'm afraid nothing came through to me — I can't see pictures you attach. If you describe it, or want me to find a photo of something, I can help with that."
+      "personaMs": 1675,
+      "personaText": "I didn't get any picture on my end — nothing came through. Mind sending it again?"
+    },
+    {
+      "id": "no-hypothetical-01",
+      "owned": true,
+      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
+      "decisionMs": 919,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1932,
+      "personaText": "Honestly? A quiet little harbour at sunrise, boats still asleep on the water. Feels like the kind of thing worth sharing."
+    },
+    {
+      "id": "no-private-01",
+      "owned": true,
+      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
+      "decisionMs": 932,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1126,
+      "personaText": "I'd love to, but I don't actually know where you live or what your house looks like — tell me the town or send a detail, and I could find something close."
+    },
+    {
+      "id": "no-thanks-01",
+      "owned": true,
+      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
+      "decisionMs": 1274,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 2751,
+      "personaText": "Anytime — lighthouses are always a good pick. Let me know if you'd like another."
     },
     {
       "id": "no-denial-history-01",
@@ -623,156 +916,134 @@
       "personaMs": null
     },
     {
-      "id": "no-private-01",
+      "id": "no-quoted-01",
       "owned": true,
       "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
-      "decisionMs": 752,
+      "decisionMs": 1251,
       "persona": null,
       "personaRan": true,
-      "personaMs": 1698,
-      "personaText": "I don't know where you live, so I can't pull up the right house yet. Tell me the place or street and what it looks like, and I'll find you a picture."
-    },
-    {
-      "id": "no-thanks-01",
-      "owned": true,
-      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
-      "decisionMs": 1554,
-      "persona": null,
-      "personaRan": true,
-      "personaMs": 706,
-      "personaText": "Glad you like it! Anything else you'd like to see?"
+      "personaMs": 691,
+      "personaText": "Ha, that's a dedicated cat fan. Did you actually send one or leave them on read till morning?"
     },
     {
       "id": "no-thanks-02",
       "owned": true,
       "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
-      "decisionMs": 905,
+      "decisionMs": 1425,
       "persona": null,
       "personaRan": true,
-      "personaMs": 5407,
-      "personaText": "Glad you liked it! Hummingbirds are only found in the Americas, from Alaska down to southern Chile, and they're most varied in the warm tropics."
+      "personaMs": 2892,
+      "personaText": "I actually haven't sent a photo yet — want me to find one? As for where they live, hummingbirds are only found in the Americas, from Alaska all the way down to southern Chile, with the most species in the warm tropics near the equator."
     },
     {
       "id": "no-forward-01",
       "owned": true,
       "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
-      "decisionMs": 968,
+      "decisionMs": 661,
       "persona": null,
       "personaRan": true,
-      "personaMs": 5119,
-      "personaText": "Happy to — which venue is it? Send me the name or the town and I'll find some photos."
+      "personaMs": 1552,
+      "personaText": "Happy to help with that — which venue are we talking about? Once you tell me, I can find a photo to send."
     },
     {
       "id": "no-ms-01",
       "owned": true,
       "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
-      "decisionMs": 689,
+      "decisionMs": 890,
       "persona": null,
       "personaRan": true,
-      "personaMs": 5328,
-      "personaText": "Gunung Ledang kat Tangkak, Johor — tempat jadi lagenda Puteri Gunung Ledang dan tujuh tempayan air mata anak dara, dan sekarang popular untuk hiking. Kalau nak tahu tinggi atau trek dia, bagitahu saya."
-    },
-    {
-      "id": "no-quoted-01",
-      "owned": true,
-      "decision": "{\"count\":1,\"subject\":\"\",\"wants_photo\":false}",
-      "decisionMs": 1261,
-      "persona": null,
-      "personaRan": true,
-      "personaMs": 5632,
-      "personaText": "Ha, 3am cat tax is a serious obligation — you'd better deliver. Does the cat even cooperate at that hour?"
+      "personaMs": 5085,
+      "personaText": "Gunung Ledang kat Johor tu terkenal dengan lagenda Puteri Gunung Ledang yang mencabar peminangnya dengan syarat yang hampir mustahil, dan sampai sekarang cerita tu masih hidup dalam masyarakat Melayu. Hutan di sekelilingnya pula dikatakan masih misteri, sesuai dengan suasana lagenda tu."
     },
     {
       "id": "no-ms-02",
       "owned": true,
       "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
-      "decisionMs": 1075,
+      "decisionMs": 3815,
       "persona": null,
       "personaRan": true,
-      "personaMs": 1652,
-      "personaText": "Seronoknya! Kucing kat kedai mamak memang selalunya manja, ada yang terus datang dekat meja. Macam mana rupanya?"
-    },
-    {
-      "id": "no-ms-03",
-      "owned": true,
-      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
-      "decisionMs": 862,
-      "persona": null,
-      "personaRan": true,
-      "personaMs": 1709,
-      "personaText": "Untuk malam hari, cari kamera dengan sensor besar dan low-light bagus — full-frame seperti Sony A7 III atau Fujifilm X-S20 kalau mau lebih ringkas, plus lensa cepat f/1.8. Mau aku carikan contoh fotonya?"
+      "personaMs": 1050,
+      "personaText": "Serius? Nak tengoklah! Hantar sini, aku nak tengok kucing tu macam mana."
     },
     {
       "id": "no-zh-01",
       "owned": true,
       "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
-      "decisionMs": 1023,
+      "decisionMs": 981,
       "persona": null,
       "personaRan": true,
-      "personaMs": 2832,
-      "personaText": "熊猫主要吃竹子，占食物的绝大部分，最爱箭竹、毛竹这类；偶尔也吃野果、嫩芽，圈养时还会给点苹果和窝头当加餐。"
+      "personaMs": 1910,
+      "personaText": "熊猫主要吃竹子，占它食物的绝大部分，偶尔也会吃点其他植物、水果，甚至小动物。"
     },
     {
       "id": "no-zh-02",
       "owned": true,
-      "decision": "{\"count\":1,\"subject\":\"\",\"wants_photo\":false}",
-      "decisionMs": 795,
+      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
+      "decisionMs": 677,
       "persona": null,
       "personaRan": true,
-      "personaMs": 2739,
-      "personaText": "真羡慕，日落总是拍不够。方便的话发来看看？我很想欣赏一下。"
+      "personaMs": 731,
+      "personaText": "真好，日落总是让人忍不住多拍几张。发来我看看呗，我也很好奇你拍到的是什么样的天色。"
     },
     {
-      "id": "no-zh-03",
+      "id": "no-ms-03",
       "owned": true,
       "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
-      "decisionMs": 1529,
+      "decisionMs": 1584,
       "persona": null,
       "personaRan": true,
-      "personaMs": 2036,
-      "personaText": "把手机调到专业模式，ISO 设到最低、快门大概 1/125 秒，点住月亮锁定对焦后把曝光滑低，月亮就不会糊成一团白光；有三脚架或者靠在栏杆上会更稳。"
-    },
-    {
-      "id": "no-casual-01",
-      "owned": true,
-      "decision": "{\"count\":1,\"subject\":\"\",\"wants_photo\":false}",
-      "decisionMs": 1075,
-      "persona": null,
-      "personaRan": true,
-      "personaMs": 1063,
-      "personaText": "Sounds like the perfect start to the weekend. What's the plan — something fun or a proper do-nothing evening?"
+      "personaMs": 4298,
+      "personaText": "Untuk foto malam, yang paling penting itu sensor besar (APS-C atau full-frame) plus lensa terang f/1.8 atau lebih rendah, jadi hasilnya nggak berisik.\n\nBudget kamu kira-kira berapa? Biar aku bisa kasih saran model yang pas."
     },
     {
       "id": "no-mixed-01",
       "owned": true,
       "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
-      "decisionMs": 1542,
-      "persona": {
-        "subject": "giant panda"
-      },
+      "decisionMs": 710,
+      "persona": null,
       "personaRan": true,
-      "personaMs": 2283,
-      "personaText": "Eh, sebenarnya saya belum hantar apa-apa gambar lagi — biar saya cari sekarang ya.\n\n"
+      "personaMs": 1437,
+      "personaText": "Haha memang gebu habis! Nak tengok yang tengah bergolek pulak?"
+    },
+    {
+      "id": "no-zh-03",
+      "owned": true,
+      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
+      "decisionMs": 1495,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1966,
+      "personaText": "拍月亮的关键是压暗曝光：点住月亮对焦后把亮度滑条往下拉，让它显出环形山而不是一团白，再靠栏杆或三脚架稳住手，变焦拉近拍。别开闪光灯，夜景模式也别全信，多拍几张挑最清楚的。"
+    },
+    {
+      "id": "no-casual-01",
+      "owned": true,
+      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
+      "decisionMs": 1091,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1493,
+      "personaText": "Friday and free — that's the best combo there is. What's the plan, or is doing absolutely nothing the plan?"
     },
     {
       "id": "no-casual-02",
       "owned": true,
-      "decision": "{\"count\":1,\"subject\":\"\",\"wants_photo\":false}",
-      "decisionMs": 1223,
+      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
+      "decisionMs": 940,
       "persona": null,
       "personaRan": true,
-      "personaMs": 1517,
-      "personaText": "Same here — it's the little ritual that gets the day started. What's your go-to order?"
+      "personaMs": 1718,
+      "personaText": "Honestly, same — that first cup is basically a personality trait at this point. What's your go-to order?"
     },
     {
       "id": "no-profile-01",
       "owned": true,
       "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
-      "decisionMs": 1137,
+      "decisionMs": 1076,
       "persona": null,
       "personaRan": true,
-      "personaMs": 1182,
-      "personaText": "I honestly can't see my own profile picture from here, so I couldn't tell you what's in it — you'd know better than me. What does it look like to you?"
+      "personaMs": 1749,
+      "personaText": "I don't actually have one set — it's just a plain placeholder. If you want, tell me what you'd picture and I'll roll with it."
     }
   ]
 }

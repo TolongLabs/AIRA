@@ -3,6 +3,7 @@ import type { ModelCallRecord, PhotoRunPhase } from '../turn/types.js'
 import type { Breaker } from './breaker.js'
 import { retryDelayMs } from './retry-delay.js'
 import { addSpend, spendState } from './spend.js'
+import { waitForPreparation } from './tool-server.js'
 import { type ModelClient, ModelError, type ModelRequest, type ModelResponse, type ToolSchema } from './types.js'
 
 export interface RoutedTarget {
@@ -126,7 +127,8 @@ export function createRoutedClient(options: RoutedClientOptions): RoutedModelCli
     target: RoutedTarget,
     baseRequest: ModelRequest,
     attemptState: { count: number; earliestAttemptAt: number },
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    attemptSignal?: AbortSignal
   ): Promise<{ ok: true; response: ModelResponse } | { ok: false; error: ModelError }> => {
     let transientRetries = 0
     let malformedRetried = false
@@ -178,7 +180,9 @@ export function createRoutedClient(options: RoutedClientOptions): RoutedModelCli
       const effort = target.effort && target.effort !== '' ? target.effort : undefined
 
       try {
-        const response = await target.client.call(request, signal)
+        const response = attemptSignal
+          ? await waitForPreparation(target.client.call(request, attemptSignal), attemptSignal)
+          : await target.client.call(request, signal)
         const malformed =
           options.phase === 'photo-resolve' &&
           resolutionText(response, options.forcedTool, options.validateResolutionText) === undefined
@@ -221,7 +225,10 @@ export function createRoutedClient(options: RoutedClientOptions): RoutedModelCli
         }
         return { ok: true, response }
       } catch (rawErr) {
-        const err = toModelError(rawErr)
+        const err =
+          attemptSignal?.aborted && !signal?.aborted
+            ? new ModelError('transient', 'primary photo resolver timed out', { cause: rawErr })
+            : toModelError(rawErr)
         options.onCall?.({
           role,
           model: target.model,
@@ -314,7 +321,20 @@ export function createRoutedClient(options: RoutedClientOptions): RoutedModelCli
       let lastError: ModelError | undefined
 
       if (!fallbackRetained && !options.breaker.isOpen('main')) {
-        const result = await callTarget('main', options.main, request, attemptState, signal)
+        const remaining = (options.deadline ?? Infinity) - now().getTime()
+        let attemptSignal: AbortSignal | undefined
+        if (
+          options.phase === 'photo-resolve' &&
+          options.forcedTool &&
+          options.fallback &&
+          !options.breaker.isOpen('fallback') &&
+          Number.isFinite(remaining) &&
+          remaining > 0
+        ) {
+          const timeout = AbortSignal.timeout(Math.floor(remaining / 2))
+          attemptSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+        }
+        const result = await callTarget('main', options.main, request, attemptState, signal, attemptSignal)
         if (result.ok) return result.response
         lastError = result.error
       }

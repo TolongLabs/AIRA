@@ -68,7 +68,8 @@ Issue [#361](https://github.com/TolongLabs/AIRA/issues/361): native conversation
 a staged contract, not shipped until the legacy and separately negotiated standalone installed
 fixtures and live evidence satisfy [web photo acceptance](harness.md#web-photo-acceptance). The
 owner retired the member photo slash command; natural requests and the existing feature switch
-remain. Code executes unambiguous preparations and the native ledger owns member-visible outcomes.
+remain. A cue owns the turn, a forced model decision names the subject, code prepares it, and the native
+ledger owns member-visible outcomes ([ADR-0209](../decisions/0209-let-the-model-call-send-photo-on-owned-turns.md)).
 
 ## Memory
 

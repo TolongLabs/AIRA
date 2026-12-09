@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createApiRunner } from '../../src/models/api-runner.js'
 import { createBreaker } from '../../src/models/breaker.js'
-import { createSubscriptionRunner } from '../../src/models/subscription-runner.js'
+import { createRoutedClient } from '../../src/models/routed-client.js'
+import { createSubscriptionRunner, withSubscriptionFallback } from '../../src/models/subscription-runner.js'
 import {
   createToolServer,
   createTurnToolBudget,
@@ -9,8 +10,11 @@ import {
   ToolRunBudget,
   waitForPreparation
 } from '../../src/models/tool-server.js'
+import { type ModelClient, ModelError } from '../../src/models/types.js'
 import { createLogger } from '../../src/records/logger.js'
+import { PHOTO_DECISION_TOOL } from '../../src/turn/photo-decision.js'
 import type { OfferedTool, TurnContext, TurnRunner } from '../../src/turn/types.js'
+import { tmpStorage } from '../support/tmp.js'
 
 const signal = new AbortController().signal
 const limits = { maxCallsPerTurn: 3, timeBudgetMs: 100 }
@@ -21,6 +25,25 @@ const photo: OfferedTool = {
 const logger = createLogger({ level: 'error', module: 'resolver-test' })
 
 describe('photo phase budget', () => {
+  it.each([
+    ['pending', 1],
+    ['resolved', 1],
+    ['closed', 1],
+    ['unconfirmed', 1],
+    ['skipped', 2],
+    ['skipped', NaN]
+  ] as const)('rejects a deferred call in %s with call number %i', (photoPhase, deferredPhotoCall) => {
+    const sharedBudget = { ...createTurnToolBudget(), photoPhase, toolCalls: 1 }
+    expect(
+      () =>
+        new ToolRunBudget(
+          { tools: [photo], sharedBudget, signal, phase: 'photo-prepare', deferredPhotoCall },
+          limits,
+          () => new Date()
+        )
+    ).toThrow(ModelError)
+  })
+
   it('allows facts after a direct preparation settles cooperatively on abort', async () => {
     const sharedBudget = createTurnToolBudget({ preparationTimeBudgetMs: 400 })
     const deadline = Date.now() + 400
@@ -172,7 +195,7 @@ describe('subscription resolver without network', () => {
       context: { turnId: 'fixture', deadline: Date.now() + 5000, think: true } as TurnContext,
       validateResolutionText: (text: string) => JSON.parse(text).selected === 'fixture'
     }
-    return { runner, input, sharedBudget, fetchMock }
+    return { runner, input, sharedBudget, fetchMock, toolServer }
   }
 
   const result = { type: 'result', subtype: 'success', result: '{"selected":"fixture"}' }
@@ -226,6 +249,28 @@ describe('subscription resolver without network', () => {
     await expect(runner.run({ ...input, phase: 'photo-facts' })).rejects.toMatchObject({ kind: 'transient' })
     expect(fetchMock).toHaveBeenCalledOnce()
   })
+
+  it('revokes the forced MCP session before handing off after missing child closure', async () => {
+    const fallback = vi.fn<TurnRunner['run']>(async () => {
+      expect(sharedBudget.photoPhase).toBe('pending')
+      const token = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)).tools.token
+      const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` }
+      })
+      expect(response.status).toBe(401)
+      throw new ModelError('transient', 'fallback fixture')
+    })
+    const { runner, input, sharedBudget, fetchMock, toolServer } = fixture([result], false, { run: fallback })
+    const port = await toolServer.listen(0)
+    try {
+      await expect(runner.run({ ...input, forcedTool: PHOTO_DECISION_TOOL })).rejects.toThrow('fallback fixture')
+      expect(fallback).toHaveBeenCalledOnce()
+      expect(sharedBudget).toMatchObject({ photoPhase: 'pending', running: false, resolverAttempts: 1 })
+    } finally {
+      await toolServer.close()
+    }
+  })
   it('does not accept a close acknowledgement received after core cancellation', async () => {
     const { runner, input, sharedBudget, fetchMock } = fixture([result])
     const abort = new AbortController()
@@ -244,5 +289,86 @@ describe('subscription resolver without network', () => {
     ])
     await expect(runner.run(input)).rejects.toMatchObject({ kind: 'malformed' })
     expect(sharedBudget.toolCalls).toBe(0)
+  })
+})
+
+describe('forced API resolver handoff', () => {
+  const forcedTool = PHOTO_DECISION_TOOL
+  const decision = { wants_photo: false, subject: '', count: 1 }
+  const success: ModelClient['call'] = async (request) => ({
+    text: '',
+    toolCalls: [{ id: 'decision', name: forcedTool.name, args: decision }],
+    usage: { inputTokens: 1, outputTokens: 1, cachedTokens: 0 },
+    costUsd: 0,
+    model: request.model
+  })
+  function routed(main: ModelClient['call'], fallback: ModelClient['call'], fallbackOpen = false) {
+    const storage = tmpStorage()
+    const breaker = createBreaker({ breakerMs: 10_000 })
+    if (fallbackOpen) breaker.open('fallback')
+    const api = createApiRunner({
+      clientFor: (onCall, _onSpendError, _think, _pin, deadline, beforeRetry, phase) =>
+        createRoutedClient({
+          main: { client: { call: main }, model: 'primary' },
+          fallback: { client: { call: fallback }, model: 'backup' },
+          config: { llm: { monthlyBudgetUsd: 0, maxRetries: 0 } },
+          storage,
+          breaker,
+          deadline,
+          beforeRetry,
+          phase,
+          forcedTool,
+          onCall,
+          transport: 'api'
+        }),
+      model: 'primary',
+      limits
+    })
+    const sharedBudget = createTurnToolBudget()
+    const input = {
+      system: [],
+      messages: [],
+      tools: [],
+      signal,
+      forcedTool,
+      phase: 'photo-resolve' as const,
+      sharedBudget,
+      context: { turnId: 'forced', deadline: Date.now() + 800 } as TurnContext
+    }
+    const wrapper = vi.fn<TurnRunner['run']>(async () => {
+      throw new ModelError('transient', 'wrapper reached')
+    })
+    return { api, input, sharedBudget, wrapper, run: () => withSubscriptionFallback(api, { run: wrapper }).run(input) }
+  }
+
+  it('hands a stalled primary to the fallback before the deadline', async () => {
+    const main = vi.fn<ModelClient['call']>(() => new Promise(() => {}))
+    const fallback = vi.fn(success)
+    const { api, input, sharedBudget } = routed(main, fallback)
+    const result = await api.run(input)
+    expect(result).toMatchObject({ text: JSON.stringify(decision), model: 'backup' })
+    expect(result.calls[0]?.failureKind).toBe('transient')
+    expect(main.mock.calls[0]?.[1]?.aborted).toBe(true)
+    expect(fallback.mock.calls[0]?.[1]?.aborted).toBe(false)
+    expect(Date.now()).toBeLessThan(input.context.deadline)
+    expect(sharedBudget.resolverAttempts).toBe(2)
+  })
+
+  it.each([
+    ['malformed', false, 2, 0],
+    ['malformed', true, 1, 1],
+    ['transient', true, 1, 1],
+    ['refusal', true, 1, 1],
+    ['budget', true, 1, 0],
+    ['budget', false, 2, 0]
+  ] as const)('bounds wrapper use after %s with fallback breaker open=%s', async (kind, open, attempts, wrappers) => {
+    const reject: ModelClient['call'] = async () => {
+      throw new ModelError(kind, 'API fixture')
+    }
+    const { run, sharedBudget, wrapper } = routed(reject, reject, open)
+    await expect(run()).rejects.toThrow(wrappers ? 'wrapper reached' : 'API fixture')
+    expect(wrapper).toHaveBeenCalledTimes(wrappers)
+    expect(sharedBudget.resolverAttempts).toBe(attempts)
+    if (kind === 'budget') expect(sharedBudget.photoPhase).toBe('resolved')
   })
 })
