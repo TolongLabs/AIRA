@@ -10,6 +10,7 @@ import {
   capitaliseParagraphs,
   LIST_COMMAND_TOOLS,
   MAX_SOURCES,
+  PHOTO_HISTORY_NOTE,
   RESEARCH_MAX_CHARS,
   RESEARCH_TOOLS
 } from './footer.js'
@@ -479,7 +480,10 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
         ? photoNotice(options.photoOutcome, options.photoLanguage)
         : undefined
 
-    const afterTool = removeToolNarration(current.replace(CODE_REPLY_NOTE_LINE, ''), options.toolNames)
+    const afterTool = removeToolNarration(
+      current.replace(CODE_REPLY_NOTE_LINE, '').replace(PHOTO_HISTORY_NOTE, ''),
+      options.toolNames
+    )
     if (afterTool !== current) {
       steps.push('tool_narration')
       current = afterTool

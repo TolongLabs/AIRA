@@ -294,3 +294,17 @@ describe('isFace', () => {
     for (const word of ['(hello)', 'smile', '(a)(b)', `(${'・'.repeat(21)})`]) expect(isFace(word)).toBe(false)
   })
 })
+
+describe('photo history note', () => {
+  const echoed =
+    '(You showed the member a photo of Land Rover Series I with this message.)The oldest is the Series I, from 1948.'
+
+  it('removes a note the model repeats in a new reply', () => {
+    expect(cleanReply(echoed, base).content).toBe('The oldest is the Series I, from 1948.')
+    expect(cleanReply(`Sure.\n${echoed}`, base).content).not.toContain('You showed the member')
+  })
+
+  it('removes a stored note before replay', () => {
+    expect(forReplay(echoed)).toBe('The oldest is the Series I, from 1948.')
+  })
+})

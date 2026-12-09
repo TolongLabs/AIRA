@@ -130,13 +130,20 @@ export function capitaliseParagraphs(text: string): string {
 export const CODE_REPLY_NOTE =
   '[Code wrote this reply from stored data for a command. It is accurate; you did not write it.]'
 export const CODE_REPLY_NOTE_LINE = /^\[Code wrote this reply[^\]\n]*\]\s*$\n?/gm
+/** The replay note on an assistant message that came with a photo. The model must never repeat it. */
+export const photoHistoryNote = (subject: string): string =>
+  `(You showed the member a photo of ${subject} with this message.)`
+export const PHOTO_HISTORY_NOTE = /\(You showed the member a photo of [^)\n]*? with this message\.\)[ \t]*\n?/g
 
 /**
  * The text of a stored reply as the model should see it on replay: no bubble breaks, no `MEDIA:` lines and no
  * footer lines.
  */
 export function forReplay(content: string): string {
-  const lines = content.split('\n').filter((line) => line.trim() !== BUBBLE_BREAK && !line.startsWith('MEDIA:'))
+  const lines = content
+    .replace(PHOTO_HISTORY_NOTE, '')
+    .split('\n')
+    .filter((line) => line.trim() !== BUBBLE_BREAK && !line.startsWith('MEDIA:'))
   const trimEnd = () => {
     while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') lines.pop()
   }
