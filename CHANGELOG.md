@@ -1,5 +1,65 @@
 # Changelog
 
+## [1.9.0](https://github.com/TolongLabs/AIRA/compare/v1.8.0...v1.9.0) (2026-12-09)
+
+
+### Features
+
+* **cli:** pair and revoke web photo capability ([ba398da](https://github.com/TolongLabs/AIRA/commit/ba398dac6685f83fc238f5713e3a3a9f7961ac89))
+* **gateway:** attach verified native photo routes ([ba1d21f](https://github.com/TolongLabs/AIRA/commit/ba1d21fa8e3f3bb14b5960453f1cc37896477d95))
+* **gateway:** seal and settle native photos ([45d782c](https://github.com/TolongLabs/AIRA/commit/45d782c1e0ad635c72dc982cf70460ba0a0f307b))
+* **models:** force a named tool on request ([87b3992](https://github.com/TolongLabs/AIRA/commit/87b3992449f74e08757057639abb0c543e8d87aa))
+* orchestrate owned native photo turns ([628d5bb](https://github.com/TolongLabs/AIRA/commit/628d5bb2a12f1edad4ff7df42fc426badfdbf437))
+* **photo:** add the photo cue and decision step ([b5ed8d2](https://github.com/TolongLabs/AIRA/commit/b5ed8d29e56427743519855e688f89ef3e4b854b))
+* **photo:** let the model name photo subjects ([03c8513](https://github.com/TolongLabs/AIRA/commit/03c8513db4b838e72c4a0857cf62452435a85036))
+* **photo:** let the persona voice photo outcomes ([74b2416](https://github.com/TolongLabs/AIRA/commit/74b24167f3078a36e2820a05a6b463809bb79016))
+* **site:** add textured gradient palettes ([c5836e8](https://github.com/TolongLabs/AIRA/commit/c5836e821c6683da27db5c2d0ceeb5670c07908c)), closes [#453](https://github.com/TolongLabs/AIRA/issues/453)
+* **site:** expose outbound web photo setting ([9189d9f](https://github.com/TolongLabs/AIRA/commit/9189d9f208bbbd7b683bccfe3468470266e10b46))
+* **site:** tint reading surfaces by palette ([f05b96c](https://github.com/TolongLabs/AIRA/commit/f05b96cc4888c59f1069450842ee596a3ad76b8c)), closes [#456](https://github.com/TolongLabs/AIRA/issues/456)
+* **storage:** fence owned photo attempts ([dee61b7](https://github.com/TolongLabs/AIRA/commit/dee61b79216c0206e5037ae4c6643bb682d832f5))
+* **studio:** add agent pack commands ([75ea1a2](https://github.com/TolongLabs/AIRA/commit/75ea1a2d1469ea357dca53fce2e574ed8a99552a))
+* **tools:** rank and validate photo candidates ([17beab6](https://github.com/TolongLabs/AIRA/commit/17beab64f263c8432ed565acc0eef4232ddd44d4))
+* **turn:** ground member photo requests ([f69067d](https://github.com/TolongLabs/AIRA/commit/f69067dc199e2c6926e0fbd274710b2ca3ad388b))
+
+
+### Bug Fixes
+
+* **autofetch:** apply ADR-0212 ([7b12f60](https://github.com/TolongLabs/AIRA/commit/7b12f609bbec5f2784dd78a260b6ea097c3e3787))
+* **ci:** retain stopped photo smoke fixture ([df58007](https://github.com/TolongLabs/AIRA/commit/df580070721578c6189e36edbb9ed54008308488))
+* **gateway:** keep hook patch anchors reversible ([d18944b](https://github.com/TolongLabs/AIRA/commit/d18944b5f0c6580915e3396b23bc0e9caef18ea4))
+* **media:** autofetch mentioned group links ([ee0a829](https://github.com/TolongLabs/AIRA/commit/ee0a829948f9aba3a7e3603f3f6f721b1f8c08eb))
+* **photo:** accept subject pages in exa results ([9f70748](https://github.com/TolongLabs/AIRA/commit/9f70748bae3e00c34870ca956b003ba74f956ee2))
+* **photo:** admit linked-device mention requests ([70607a6](https://github.com/TolongLabs/AIRA/commit/70607a636133711b914b9c1713a01fd7e831d4dd))
+* **photo:** anchor focus to authored exchanges ([82ed72a](https://github.com/TolongLabs/AIRA/commit/82ed72a15d448c406a5171d25f36a7c97138e2d7))
+* **photo:** anchor verified conversation focus ([a014655](https://github.com/TolongLabs/AIRA/commit/a01465569407d0aee1d852c0d372c22af8ccfb05))
+* **photo:** bind stock photos by item identity ([64e2271](https://github.com/TolongLabs/AIRA/commit/64e22719da4f49b466dde10c5dbe49dc3bc574c9))
+* **photo:** close review gaps in the photo turn ([a969a29](https://github.com/TolongLabs/AIRA/commit/a969a294e68da50f93f472cb9c125c30b2647de0))
+* **photo:** decouple delivery from persona ([5870e97](https://github.com/TolongLabs/AIRA/commit/5870e97e14e1387c4150f46c15b348f9b31d1337))
+* **photo:** ground focus and public identity ([977d70e](https://github.com/TolongLabs/AIRA/commit/977d70e278d30429a701d84814c106de44660a8c))
+* **photo:** ground semantic visual requests ([0d3e25b](https://github.com/TolongLabs/AIRA/commit/0d3e25b8d8cd41433a62c4b1fc8463267ca22022))
+* **photo:** match conversational articles ([193bb81](https://github.com/TolongLabs/AIRA/commit/193bb8169e6563a574c1f5ee16aef400d52ea4b4))
+* **photo:** match model subjects by content words ([e9583f5](https://github.com/TolongLabs/AIRA/commit/e9583f585032bd917d0c5aa802ab76337ba2ffef))
+* **photo:** match subjects named in two scripts ([882748d](https://github.com/TolongLabs/AIRA/commit/882748db283e99fa43a62461ea7f8626dc052d73))
+* **photo:** prefer a new file for a repeat subject ([2f3eeb4](https://github.com/TolongLabs/AIRA/commit/2f3eeb45a2c7f78b73fdfe3507921691842661e4))
+* **photo:** preserve mixed turns on fallback ([5f451c2](https://github.com/TolongLabs/AIRA/commit/5f451c23593ccf7a09c07c8fce9cdf67ec400526))
+* **photo:** preserve persona stickers ([85b3285](https://github.com/TolongLabs/AIRA/commit/85b3285d064c48c23d8821152504f22809b5a7e1))
+* **photo:** report a deadline abort as exhausted ([13908e6](https://github.com/TolongLabs/AIRA/commit/13908e69fb56c613fdcca876851c63168812d0d0))
+* **photo:** resolve operative photo references ([04fa04c](https://github.com/TolongLabs/AIRA/commit/04fa04cddd1e83f2ce20beb3ee7f0c6fe8b46196)), closes [#361](https://github.com/TolongLabs/AIRA/issues/361)
+* **photo:** skip blocked hosts and widen titles ([4a591bd](https://github.com/TolongLabs/AIRA/commit/4a591bd20328876ca412d56049feaa06d1f79a31))
+* **photo:** sniff generic binary image types ([20a37f6](https://github.com/TolongLabs/AIRA/commit/20a37f629c70216f3f1c8034bdb215f6d95e3eb1))
+* **photo:** strip the history note from replies ([3700167](https://github.com/TolongLabs/AIRA/commit/3700167c3ee554250872157bc39ce801ce2e31f6))
+* **photo:** use dedicated image discovery ([d0c8103](https://github.com/TolongLabs/AIRA/commit/d0c810398ae511d9be014a7e003565fc7b9e0dae))
+* preserve facts and fence photo retries ([86dcd8c](https://github.com/TolongLabs/AIRA/commit/86dcd8c1a3e81e9d18e9c2744278034e07916ef9))
+* **site:** harden texture customization ([1593d01](https://github.com/TolongLabs/AIRA/commit/1593d012e4a9619a16b89e0a369ddc906ca14944)), closes [#453](https://github.com/TolongLabs/AIRA/issues/453)
+* **site:** preserve texture through frosted shells ([6143c0f](https://github.com/TolongLabs/AIRA/commit/6143c0fc051053a69546e23fc21b1b4807c92cab))
+* **site:** refine dashboard shell ([7785e6e](https://github.com/TolongLabs/AIRA/commit/7785e6e5ca435524b97767352f24d97e7a5ac1cf))
+* **site:** refresh themed charts and focus cues ([6ecd3e9](https://github.com/TolongLabs/AIRA/commit/6ecd3e91ce6a2aca53d082c1d6b9d188ab344d20)), closes [#456](https://github.com/TolongLabs/AIRA/issues/456)
+* **storage:** report the newest local snapshot ([2133777](https://github.com/TolongLabs/AIRA/commit/21337778874a27d55a5f918cb236fb52288ba5dd))
+* **studio:** address pack workflow review ([831ca00](https://github.com/TolongLabs/AIRA/commit/831ca0075d939c015f697ceb230e25d1b9b95e23))
+* **studio:** close pack preview qa gaps ([90fd224](https://github.com/TolongLabs/AIRA/commit/90fd224fdfc36c6a72f22c6cdb62bd9e5f2e895d))
+* **studio:** protect private persona prose ([78db927](https://github.com/TolongLabs/AIRA/commit/78db927a88b482383469f02c0d913854116bd10d))
+* **turn:** recognize photo chat shorthand ([974d33c](https://github.com/TolongLabs/AIRA/commit/974d33c387e9ff5843751bd15b00818f71d4cce5))
+
 ## [1.8.0](https://github.com/TolongLabs/AIRA/compare/v1.7.1...v1.8.0) (2026-11-26)
 
 
