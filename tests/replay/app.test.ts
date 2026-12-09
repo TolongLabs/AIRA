@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type App, createApp } from '../../src/app.js'
 import { ConfigError } from '../../src/config/loader.js'
@@ -529,6 +530,22 @@ describe('the whole service', () => {
       status: 'ready',
       activeTurns: 0,
       snapshot: { id: snapshot.id, state: 'verified', reason: 'deploy' }
+    })
+  })
+
+  it('keeps reporting the newest local snapshot after an off-site copy starts', async () => {
+    const dataDir = tmpDir('aira-app-')
+    const { app, baseUrl } = await start(queueModel([{ text: 'hello' }]), { dataDir })
+    const snapshot = await app.snapshot('deploy')
+    const db = new Database(join(dataDir, 'aira.db'))
+    db.prepare("INSERT INTO backup_run (reason, state, file, started_at) VALUES ('offsite', 'started', '', ?)").run(
+      new Date().toISOString()
+    )
+    db.close()
+    expect(((await (await fetch(`${baseUrl}/health`)).json()) as { snapshot: unknown }).snapshot).toEqual({
+      id: snapshot.id,
+      state: 'verified',
+      reason: 'deploy'
     })
   })
 

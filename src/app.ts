@@ -1202,7 +1202,10 @@ export async function createApp(options: AppOptions): Promise<App> {
             }
           : undefined,
         snapshot: storage.read((db): Record<string, unknown> | undefined => {
-          const newest = db.prepare('SELECT id, state, reason FROM backup_run ORDER BY id DESC LIMIT 1')
+          // The newest local snapshot: an off-site copy or a check starts right after one and must not hide it.
+          const newest = db.prepare(
+            "SELECT id, state, reason FROM backup_run WHERE reason NOT IN ('offsite', 'check') ORDER BY id DESC LIMIT 1"
+          )
           return newest.get() as Record<string, unknown> | undefined
         })
       })
