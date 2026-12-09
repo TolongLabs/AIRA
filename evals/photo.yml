@@ -542,7 +542,7 @@ cases:
     lang: zh
     shape: direct
     message: 可以給我看台北101的照片嗎
-    subject: 101
+    subject: '101'
     count: one
 
   # ---- Mixed script and code-switching ----
