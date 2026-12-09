@@ -79,7 +79,7 @@ Where the record came from.
 
 ## Architecture
 
-Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and social readers. 143 records, in ID order.
+Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and social readers. 144 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -228,6 +228,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 | ADR-0208 | 2026-12-05 | [Separate Photo Authority From Referenced Subject Data][ADR-0208]                       | Superseded by [ADR-0209]                                      |
 | ADR-0209 | 2026-12-09 | [Let the Model Call `send_photo` on Owned Turns][ADR-0209]                              | Accepted                                                      |
 | ADR-0211 | 2026-12-09 | [Let the Persona Voice Photo Outcomes][ADR-0211]                                        | Accepted                                                      |
+| ADR-0212 | 2026-12-10 | [Retry Autofetch After Transient Failures][ADR-0212]                                    | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -250,6 +251,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 [ADR-0208]: 0208-separate-photo-authority-from-referenced-subject-data.md
 [ADR-0209]: 0209-let-the-model-call-send-photo-on-owned-turns.md
 [ADR-0211]: 0211-let-the-persona-voice-photo-outcomes.md
+[ADR-0212]: 0212-retry-autofetch-after-transient-failures.md
 [ADR-0181]: 0181-recover-malformed-api-replies.md
 [ADR-0180]: 0180-fetch-only-verified-youtube-shorts.md
 [ADR-0001]: 0001-build-the-core-as-a-typescript-service-on-node-24.md
