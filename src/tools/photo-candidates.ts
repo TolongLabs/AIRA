@@ -179,8 +179,12 @@ function topicPage(title: string, parent: string, subject: string): boolean {
   const path = decodedPath(parent)
   if (!path || negativeEvidence(title, subject) || negativeEvidence(path, subject)) return false
   const heading = words(title.split(/\s+[|–—-]\s+|\s*\|\s*|:\s+/u, 1)[0] ?? '')
+  // A model-named subject's own page may add place words ("Masjid Kristal, Kuala Terengganu"); a heading that holds
+  // every content word and at most three more is still the subject's page.
+  const extra = heading.split(' ').length - subject.split(' ').length
   return (
     heading === subject ||
+    (subject.includes(' ') && extra >= 0 && extra <= 3 && mentionsPhotoSubject(heading, subject)) ||
     ['biography', 'profile', 'official site', 'official website'].some((end) => heading === `${subject} ${end}`)
   )
 }
@@ -228,8 +232,13 @@ function assetScore(filename: string, observation: ImageEvidence, subject: strin
   if (negativeEvidence(filename, subject) || negativeEvidence(label, subject)) return -1
   if (label && !mentionsPhotoSubject(label, subject) && !GENERIC_ASSET.test(label)) return -1
   const named = mentionsPhotoSubject(filename, subject)
-  const opaque = !filename || /^[a-f0-9 ]+$/.test(filename) || /^[a-z]{0,8}\d+[a-z0-9]*$/.test(filename)
-  if (!named && !opaque && !GENERIC_ASSET.test(filename)) return -1
+  // CDN identifiers such as Google's long random tokens say nothing about the subject.
+  const randomToken = filename.split(' ').some((token) => token.length >= 24 && /\d/.test(token))
+  const opaque = !filename || /^[a-f0-9 ]+$/.test(filename) || /^[a-z]{0,8}\d+[a-z0-9]*$/.test(filename) || randomToken
+  // A file named with two or more of the subject's own words, and nothing else, names a part of the subject.
+  const fileWords = filename.split(' ').filter(Boolean)
+  const partOfSubject = fileWords.length >= 2 && fileWords.every((word) => subject.split(' ').includes(word))
+  if (!named && !opaque && !partOfSubject && !GENERIC_ASSET.test(filename)) return -1
   return named || mentionsPhotoSubject(label, subject) ? 1 : 0
 }
 

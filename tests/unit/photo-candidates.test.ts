@@ -577,3 +577,39 @@ describe('class words in model-named subjects', () => {
     expect(mentionsPhotoSubject('Vivlos plushie from the event', 'vivlos plush')).toBe(true)
   })
 })
+
+describe('page-image candidates for model-named subjects', () => {
+  const main = (url: string, parentUrl: string, parentTitle: string) => ({
+    url,
+    evidence: [{ parentTitle, parentUrl, relation: 'main', providerRank: 1 }]
+  })
+
+  it('accepts an opaque CDN token on the subject page and a place-qualified heading', () => {
+    expect(
+      rankPhotoCandidates('Angel Falls', [
+        main(
+          'https://lh3.googleusercontent.com/ci/AL18g_SfvFfdsATNqWBFsQ2pMIxrignSILnN7HrEd0rZ7EQsj6vMhajemPvny',
+          'https://artsandculture.google.com/entity/angel-falls',
+          'Angel Falls — Google Arts & Culture'
+        )
+      ] as never)
+    ).toHaveLength(1)
+    expect(
+      rankPhotoCandidates('Masjid Kristal Terengganu', [
+        main(
+          'https://media.example.org/masjid-kristal.jpg',
+          'https://www.example.org/masjid-kristal',
+          'Masjid Kristal, Kuala Terengganu'
+        )
+      ] as never)
+    ).toHaveLength(1)
+  })
+
+  it('still rejects a file that names another subject', () => {
+    expect(
+      rankPhotoCandidates('Angel Falls', [
+        main('https://media.example.org/niagara-falls-night.jpg', 'https://www.example.org/angel-falls', 'Angel Falls')
+      ] as never)
+    ).toHaveLength(0)
+  })
+})
