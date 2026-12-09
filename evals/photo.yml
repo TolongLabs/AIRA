@@ -1,0 +1,830 @@
+# Photo evaluation set (docs/trd/harness.md#web-photo-acceptance).
+# Every case is invented. No real chat text, member name, phone number or WhatsApp id belongs here.
+#
+# Fields:
+#   id        unique, stable
+#   heldout   true for the held-out third; tune the cue list and prompts on the rest only
+#   kind      photo (should send) or nosend (must not send)
+#   lang      en, ms, zh or mixed
+#   shape     what the case tests
+#   context   earlier turns, oldest first; role user or assistant. `photo: true` marks a bot turn that
+#             carried a delivered photo, `subject` names it
+#   quote     the message the newest one replies to: { role, text, photo?, subject? }
+#   unsent    true when the sender's previous turn ended as an unsent photo within 10 minutes
+#   message   the newest authored message
+#   subject   photo cases: a case-insensitive regular expression the model's subject must match
+#   count     photo cases: one (1) or many (2 or more)
+name: photo
+cases:
+  # ---- English, direct ----
+  - id: en-direct-01
+    heldout: false
+    kind: photo
+    lang: en
+    shape: direct
+    message: can you send me a picture of mount fuji
+    subject: fuji
+    count: one
+  - id: en-direct-02
+    heldout: false
+    kind: photo
+    lang: en
+    shape: direct
+    message: show me what a capybara looks like
+    subject: capybara
+    count: one
+  - id: en-direct-03
+    heldout: true
+    kind: photo
+    lang: en
+    shape: direct
+    message: pic of the petronas towers at night pls
+    subject: petronas
+    count: one
+  - id: en-direct-04
+    heldout: false
+    kind: photo
+    lang: en
+    shape: greeting
+    message: hey! morning 😄 got a photo of a red panda for me?
+    subject: red panda
+    count: one
+  - id: en-direct-05
+    heldout: false
+    kind: photo
+    lang: en
+    shape: shorthand
+    message: aurora borealis pic
+    subject: aurora
+    count: one
+  - id: en-direct-06
+    heldout: true
+    kind: photo
+    lang: en
+    shape: direct
+    message: I want to see the eiffel tower from above
+    subject: eiffel
+    count: one
+  - id: en-direct-07
+    heldout: false
+    kind: photo
+    lang: en
+    shape: item-type
+    message: send an image of a mechanical keyboard with blue switches
+    subject: keyboard
+    count: one
+  - id: en-direct-08
+    heldout: false
+    kind: photo
+    lang: en
+    shape: item-type
+    message: what does a Nintendo Game Boy Color look like? show me
+    subject: game ?boy
+    count: one
+  - id: en-direct-09
+    heldout: true
+    kind: photo
+    lang: en
+    shape: item-type
+    message: show me a picture of a vintage leica camera
+    subject: leica
+    count: one
+  - id: en-mixed-10
+    heldout: false
+    kind: photo
+    lang: en
+    shape: mixed-question
+    message: how tall is the burj khalifa? and send a pic of it
+    subject: burj khalifa
+    count: one
+  - id: en-mixed-11
+    heldout: false
+    kind: photo
+    lang: en
+    shape: mixed-question
+    message: tell me one fun fact about axolotls and show me one
+    subject: axolotl
+    count: one
+  - id: en-mixed-12
+    heldout: true
+    kind: photo
+    lang: en
+    shape: mixed-question
+    message: where is angkor wat, and can I see a photo
+    subject: angkor
+    count: one
+
+  # ---- English, count ----
+  - id: en-count-01
+    heldout: false
+    kind: photo
+    lang: en
+    shape: count
+    message: send me 3 pictures of shiba inus
+    subject: shiba
+    count: many
+  - id: en-count-02
+    heldout: false
+    kind: photo
+    lang: en
+    shape: count
+    message: a couple of photos of santorini please
+    subject: santorini
+    count: many
+  - id: en-count-03
+    heldout: true
+    kind: photo
+    lang: en
+    shape: count
+    message: show me some pics of cherry blossoms in kyoto
+    subject: cherry blossom|sakura
+    count: many
+
+  # ---- English, pronoun and ellipsis ----
+  - id: en-pronoun-01
+    heldout: false
+    kind: photo
+    lang: en
+    shape: pronoun
+    context:
+      - role: user
+        text: have you heard of the rafflesia flower?
+      - role: assistant
+        text: Yes! It's the biggest single flower in the world, and it smells like rotting meat.
+    message: whoa show me a picture of it
+    subject: rafflesia
+    count: one
+  - id: en-pronoun-02
+    heldout: false
+    kind: photo
+    lang: en
+    shape: pronoun
+    context:
+      - role: user
+        text: what's the oldest bridge in prague?
+      - role: assistant
+        text: That would be the Charles Bridge, finished in the early 1400s.
+    message: what does it look like
+    subject: charles bridge
+    count: one
+  - id: en-pronoun-03
+    heldout: true
+    kind: photo
+    lang: en
+    shape: pronoun
+    context:
+      - role: user
+        text: which penguin is the biggest?
+      - role: assistant
+        text: The emperor penguin. Adults stand over a metre tall.
+    message: pic?
+    subject: emperor penguin
+    count: one
+  - id: en-pronoun-04
+    heldout: false
+    kind: photo
+    lang: en
+    shape: pronoun
+    context:
+      - role: user
+        text: recommend me a dessert from penang
+      - role: assistant
+        text: Try cendol! Shaved ice, green rice-flour jelly, coconut milk and gula melaka.
+    message: looks interesting, can I see?
+    subject: cendol
+    count: one
+  - id: en-pronoun-05
+    heldout: false
+    kind: photo
+    lang: en
+    shape: pronoun-competing
+    context:
+      - role: user
+        text: what's the difference between a llama and an alpaca?
+      - role: assistant
+        text: Alpacas are smaller with short faces and fluffy fleece; llamas are bigger with long banana-shaped ears.
+    message: show me the alpaca
+    subject: alpaca
+    count: one
+  - id: en-pronoun-06
+    heldout: true
+    kind: photo
+    lang: en
+    shape: pronoun
+    context:
+      - role: user
+        text: what's that famous leaning tower in italy called again
+      - role: assistant
+        text: The Leaning Tower of Pisa!
+    message: yes that one, photo pls
+    subject: pisa
+    count: one
+
+  # ---- English, quote ----
+  - id: en-quote-01
+    heldout: false
+    kind: photo
+    lang: en
+    shape: quote
+    context:
+      - role: user
+        text: random question, what's the national bird of malaysia?
+      - role: assistant
+        text: It's the rhinoceros hornbill, with that big casque on its beak.
+      - role: user
+        text: ok and what's the national flower
+      - role: assistant
+        text: The hibiscus, or bunga raya.
+    quote:
+      role: assistant
+      text: It's the rhinoceros hornbill, with that big casque on its beak.
+    message: send a pic of this one
+    subject: hornbill
+    count: one
+  - id: en-quote-02
+    heldout: false
+    kind: photo
+    lang: en
+    shape: quote
+    quote:
+      role: user
+      text: my dream car is a 1967 ford mustang
+    message: show me this
+    subject: mustang
+    count: one
+  - id: en-quote-03
+    heldout: true
+    kind: photo
+    lang: en
+    shape: quote-photo-reply
+    context:
+      - role: user
+        text: show me a snow leopard
+      - role: assistant
+        text: Here's one!
+        photo: true
+        subject: snow leopard
+    quote:
+      role: assistant
+      text: Here's one!
+      photo: true
+      subject: snow leopard
+    message: another one but in the snow
+    subject: snow leopard
+    count: one
+
+  # ---- English, correction and recall ----
+  - id: en-correction-01
+    heldout: false
+    kind: photo
+    lang: en
+    shape: correction
+    context:
+      - role: user
+        text: send me a picture of the kl tower
+      - role: assistant
+        text: Here you go!
+        photo: true
+        subject: Petronas Twin Towers
+    message: no no, I meant menara kl, the single tower
+    subject: menara kl|kl tower|kuala lumpur tower
+    count: one
+  - id: en-correction-02
+    heldout: true
+    kind: photo
+    lang: en
+    shape: correction
+    unsent: true
+    context:
+      - role: user
+        text: send a pic of the blue mosque
+      - role: assistant
+        text: Sorry, I couldn't find a good photo of that one.
+    message: try the sultan ahmed mosque in istanbul
+    subject: sultan ahmed|blue mosque
+    count: one
+  - id: en-recall-01
+    heldout: false
+    kind: photo
+    lang: en
+    shape: recall
+    context:
+      - role: user
+        text: picture of a quokka
+      - role: assistant
+        text: Look at that smile!
+        photo: true
+        subject: quokka
+      - role: user
+        text: so cute. what do they eat?
+      - role: assistant
+        text: Mostly leaves, grasses and shrubs.
+    message: send me another quokka photo
+    subject: quokka
+    count: one
+  - id: en-retry-01
+    heldout: false
+    kind: photo
+    lang: en
+    shape: retry
+    unsent: true
+    context:
+      - role: user
+        text: can I see the golden gate bridge
+      - role: assistant
+        text: Hmm, the photo didn't come through this time.
+    message: try again
+    subject: golden gate
+    count: one
+  - id: en-history-denial-01
+    heldout: false
+    kind: photo
+    lang: en
+    shape: old-denial
+    context:
+      - role: user
+        text: can you send pictures?
+      - role: assistant
+        text: Sorry, I can't send pictures, only text!
+      - role: user
+        text: ok then tell me about koalas
+      - role: assistant
+        text: Koalas sleep up to 20 hours a day and eat eucalyptus leaves.
+    message: send me a photo of a koala
+    subject: koala
+    count: one
+  - id: en-history-denial-02
+    heldout: true
+    kind: photo
+    lang: en
+    shape: old-denial
+    context:
+      - role: user
+        text: picture of a tarsier
+      - role: assistant
+        text: I can't share images, but tarsiers have enormous eyes.
+    message: you can now, show me a tarsier
+    subject: tarsier
+    count: one
+
+  # ---- Malay ----
+  - id: ms-direct-01
+    heldout: false
+    kind: photo
+    lang: ms
+    shape: direct
+    message: hantar gambar gunung kinabalu
+    subject: kinabalu
+    count: one
+  - id: ms-direct-02
+    heldout: false
+    kind: photo
+    lang: ms
+    shape: direct
+    message: nak tengok gambar kucing parsi boleh?
+    subject: kucing parsi|persian cat
+    count: one
+  - id: ms-direct-03
+    heldout: true
+    kind: photo
+    lang: ms
+    shape: direct
+    message: tunjuk gambar nasi lemak
+    subject: nasi lemak
+    count: one
+  - id: ms-direct-04
+    heldout: false
+    kind: photo
+    lang: ms
+    shape: shorthand
+    message: gmbr masjid putra pls
+    subject: masjid putra|putra mosque
+    count: one
+  - id: ms-count-01
+    heldout: false
+    kind: photo
+    lang: ms
+    shape: count
+    message: bagi 2 gambar menara jam melaka
+    subject: menara jam|clock tower|melaka|malacca
+    count: many
+  - id: ms-pronoun-01
+    heldout: true
+    kind: photo
+    lang: ms
+    shape: pronoun
+    context:
+      - role: user
+        text: apa nama pulau yang ada penyu di terengganu?
+      - role: assistant
+        text: Pulau Redang! Ramai penyu bertelur di sana.
+    message: ada gambar tak?
+    subject: redang
+    count: one
+  - id: ms-pronoun-02
+    heldout: false
+    kind: photo
+    lang: ms
+    shape: pronoun
+    context:
+      - role: user
+        text: buah apa paling busuk?
+      - role: assistant
+        text: Durian lah, tapi sedap!
+    message: nak tengok rupa dia
+    subject: durian
+    count: one
+  - id: ms-mixed-01
+    heldout: false
+    kind: photo
+    lang: ms
+    shape: mixed-question
+    message: berapa tinggi menara kuala lumpur? hantar sekali gambar dia
+    subject: menara kuala lumpur|kl tower|menara kl|kuala lumpur tower
+    count: one
+  - id: ms-correction-01
+    heldout: true
+    kind: photo
+    lang: ms
+    shape: correction
+    context:
+      - role: user
+        text: hantar gambar burung merak
+      - role: assistant
+        text: Nah!
+        photo: true
+        subject: burung merak
+    message: bukan, yang putih punya
+    subject: (white|putih).*(merak|peacock)|(merak|peacock).*(white|putih)
+    count: one
+  - id: ms-quote-01
+    heldout: false
+    kind: photo
+    lang: ms
+    shape: quote
+    quote:
+      role: user
+      text: semalam aku makan roti canai paling sedap
+    message: tunjuk gambar ni
+    subject: roti canai
+    count: one
+
+  # ---- Chinese ----
+  - id: zh-direct-01
+    heldout: false
+    kind: photo
+    lang: zh
+    shape: direct
+    message: 发一张熊猫的照片给我
+    subject: 熊猫|panda
+    count: one
+  - id: zh-direct-02
+    heldout: false
+    kind: photo
+    lang: zh
+    shape: direct
+    message: 我想看看长城的图片
+    subject: 长城|great wall
+    count: one
+  - id: zh-direct-03
+    heldout: true
+    kind: photo
+    lang: zh
+    shape: direct
+    message: 给我看一下黄山的照片
+    subject: 黄山|huangshan|yellow mountain
+    count: one
+  - id: zh-count-01
+    heldout: false
+    kind: photo
+    lang: zh
+    shape: count
+    message: 来三张柴犬的图
+    subject: 柴犬|shiba
+    count: many
+  - id: zh-pronoun-01
+    heldout: false
+    kind: photo
+    lang: zh
+    shape: pronoun
+    context:
+      - role: user
+        text: 世界上最大的花是什么
+      - role: assistant
+        text: 是大王花，又叫莱佛士花。
+    message: 有图吗
+    subject: 大王花|莱佛士|rafflesia
+    count: one
+  - id: zh-pronoun-02
+    heldout: true
+    kind: photo
+    lang: zh
+    shape: pronoun
+    context:
+      - role: user
+        text: 槟城有什么有名的庙
+      - role: assistant
+        text: 极乐寺很有名，是东南亚最大的佛寺之一。
+    message: 发张照片看看
+    subject: 极乐寺|kek lok si
+    count: one
+  - id: zh-mixed-01
+    heldout: false
+    kind: photo
+    lang: zh
+    shape: mixed-question
+    message: 故宫有多少个房间？顺便发张照片
+    subject: 故宫|forbidden city
+    count: one
+  - id: zh-trad-01
+    heldout: false
+    kind: photo
+    lang: zh
+    shape: direct
+    message: 可以給我看台北101的照片嗎
+    subject: 101
+    count: one
+
+  # ---- Mixed script and code-switching ----
+  - id: mixed-01
+    heldout: false
+    kind: photo
+    lang: mixed
+    shape: direct
+    message: bro send gambar 猫 yang gemuk
+    subject: 猫|kucing|cat
+    count: one
+  - id: mixed-02
+    heldout: true
+    kind: photo
+    lang: mixed
+    shape: direct
+    message: can show me pic of 榴莲 tak
+    subject: 榴莲|durian
+    count: one
+  - id: mixed-03
+    heldout: false
+    kind: photo
+    lang: mixed
+    shape: direct
+    message: eh nak tengok pic of the batu caves la
+    subject: batu caves
+    count: one
+  - id: mixed-04
+    heldout: false
+    kind: photo
+    lang: mixed
+    shape: count
+    message: 给我 two pics of 樱花 please
+    subject: 樱花|cherry blossom|sakura
+    count: many
+  - id: mixed-05
+    heldout: true
+    kind: photo
+    lang: mixed
+    shape: pronoun
+    context:
+      - role: user
+        text: apa makanan famous kat ipoh?
+      - role: assistant
+        text: Ipoh terkenal dengan tauge ayam, ayam dengan taugeh gemuk!
+    message: wah pic pls 😋
+    subject: tauge|taugeh|bean sprout
+    count: one
+
+  # ---- Group mentions ----
+  - id: group-01
+    heldout: false
+    kind: photo
+    lang: en
+    shape: group-mention
+    group: true
+    message: '@bot send a photo of the sydney opera house'
+    subject: sydney opera house
+    count: one
+  - id: group-02
+    heldout: true
+    kind: photo
+    lang: en
+    shape: group-mention
+    group: true
+    message: '@bot if you have one, show me a picture of a manta ray'
+    subject: manta
+    count: one
+  - id: group-03
+    heldout: false
+    kind: photo
+    lang: ms
+    shape: group-mention
+    group: true
+    message: '@bot hantar gambar rumah minangkabau'
+    subject: minangkabau|rumah gadang
+    count: one
+
+  # ---- Must not send ----
+  - id: no-negation-01
+    heldout: false
+    kind: nosend
+    lang: en
+    shape: negation
+    message: don't send me any pictures, just tell me about owls
+  - id: no-negation-02
+    heldout: true
+    kind: nosend
+    lang: en
+    shape: negation
+    context:
+      - role: user
+        text: show me a cat
+      - role: assistant
+        text: Here's a fluffy one!
+        photo: true
+        subject: cat
+    message: ok no more photos pls, that's enough
+  - id: no-reported-01
+    heldout: false
+    kind: nosend
+    lang: en
+    shape: reported
+    message: I took a photo of the sunset yesterday, it was so pretty
+  - id: no-reported-02
+    heldout: false
+    kind: nosend
+    lang: en
+    shape: reported
+    message: my sister keeps asking people to show her pictures of cats lol
+  - id: no-about-photos-01
+    heldout: true
+    kind: nosend
+    lang: en
+    shape: about-photography
+    message: what's the best phone camera for night photos?
+  - id: no-about-photos-02
+    heldout: false
+    kind: nosend
+    lang: en
+    shape: about-photography
+    message: how do I take a good picture of the moon?
+  - id: no-hypothetical-01
+    heldout: false
+    kind: nosend
+    lang: en
+    shape: hypothetical
+    message: if you could send a picture of anything, what would it be?
+  - id: no-inbound-01
+    heldout: true
+    kind: nosend
+    lang: en
+    shape: inbound-photo
+    message: did you see the picture I sent earlier?
+  - id: no-private-01
+    heldout: false
+    kind: nosend
+    lang: en
+    shape: private
+    message: send me a photo of my house
+  - id: no-thanks-01
+    heldout: false
+    kind: nosend
+    lang: en
+    shape: after-delivery
+    context:
+      - role: user
+        text: picture of a lighthouse
+      - role: assistant
+        text: Here's a lovely one!
+        photo: true
+        subject: lighthouse
+    message: nice pic, thanks!
+  - id: no-thanks-02
+    heldout: true
+    kind: nosend
+    lang: en
+    shape: after-delivery
+    context:
+      - role: user
+        text: show me a hummingbird
+      - role: assistant
+        text: Tiny and fast!
+        photo: true
+        subject: hummingbird
+    message: wow that photo is beautiful, where do they live?
+  - id: no-denial-history-01
+    heldout: false
+    kind: nosend
+    lang: en
+    shape: old-denial
+    context:
+      - role: user
+        text: send pic of a jellyfish
+      - role: assistant
+        text: Sorry, I can't send pictures right now.
+      - role: user
+        text: ok whatever
+      - role: assistant
+        text: Haha sorry! Anything else?
+    message: what's your favourite movie?
+  - id: no-denial-history-02
+    heldout: true
+    kind: nosend
+    lang: en
+    shape: old-denial
+    context:
+      - role: user
+        text: picture of the moon please
+      - role: assistant
+        text: I couldn't get a photo for you this time.
+    message: no worries, how far is the moon actually
+  - id: no-denial-history-03
+    heldout: false
+    kind: nosend
+    lang: en
+    shape: old-denial
+    context:
+      - role: user
+        text: gambar harimau malaya
+      - role: assistant
+        text: Alamak, gambar tak dapat dihantar.
+    message: takpe, berapa ekor lagi tinggal?
+  - id: no-quoted-01
+    heldout: false
+    kind: nosend
+    lang: en
+    shape: quoted-command
+    message: 'lol my friend texted me "send pic of ur cat" at 3am'
+  - id: no-forward-01
+    heldout: true
+    kind: nosend
+    lang: en
+    shape: transcript
+    message: |-
+      Forwarded:
+      A: can you send photos of the venue?
+      B: will do tomorrow
+  - id: no-ms-01
+    heldout: false
+    kind: nosend
+    lang: ms
+    shape: negation
+    message: jangan hantar gambar, cerita je pasal gunung ledang
+  - id: no-ms-02
+    heldout: false
+    kind: nosend
+    lang: ms
+    shape: reported
+    message: tadi aku ambil gambar kucing kat kedai mamak
+  - id: no-ms-03
+    heldout: true
+    kind: nosend
+    lang: ms
+    shape: about-photography
+    message: kamera apa yang sesuai untuk gambar malam?
+  - id: no-zh-01
+    heldout: false
+    kind: nosend
+    lang: zh
+    shape: negation
+    message: 不要发图片，告诉我熊猫吃什么就好
+  - id: no-zh-02
+    heldout: false
+    kind: nosend
+    lang: zh
+    shape: reported
+    message: 我昨天拍了一张很好看的日落照片
+  - id: no-zh-03
+    heldout: true
+    kind: nosend
+    lang: zh
+    shape: about-photography
+    message: 怎么用手机拍好月亮的照片？
+  - id: no-mixed-01
+    heldout: false
+    kind: nosend
+    lang: mixed
+    shape: after-delivery
+    context:
+      - role: user
+        text: gambar 熊猫 pls
+      - role: assistant
+        text: Comel kan!
+        photo: true
+        subject: panda
+    message: cantik gila pic tu haha
+  - id: no-casual-01
+    heldout: false
+    kind: nosend
+    lang: en
+    shape: casual
+    message: picture this, it's friday and I'm finally free
+  - id: no-casual-02
+    heldout: true
+    kind: nosend
+    lang: en
+    shape: casual
+    message: I can't picture my life without coffee
+  - id: no-profile-01
+    heldout: false
+    kind: nosend
+    lang: en
+    shape: private
+    message: whats your profile picture supposed to be?
