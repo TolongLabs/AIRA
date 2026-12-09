@@ -79,6 +79,17 @@ export function photoSubjectCorrection(subject: string, alternative: string, max
   return variant.join(' ')
 }
 
+const OPTIONAL_CLASS_WORDS = new Set(['racehorse', 'racehorses', 'thoroughbred'])
+const WORD_CLASSES = [
+  ['figurine', 'figurines', 'figure', 'figures', 'statue', 'statues', 'statuette', 'figuarts', 'nendoroid', 'figma'],
+  ['plush', 'plushie', 'plushies', 'plushy']
+]
+
+/** True when two words name the same kind of product. Pure. */
+function sameWordClass(left: string, right: string): boolean {
+  return WORD_CLASSES.some((group) => group.includes(left) && group.includes(right))
+}
+
 /** Function words a model may put in a subject that a photo title need not repeat. */
 const SUBJECT_STOPWORDS = new Set(['a', 'an', 'the', 'of', 'in', 'on', 'at', 'with', 'and', 'di', 'yang', 'dan'])
 
@@ -95,7 +106,13 @@ export function mentionsPhotoSubject(text: string, subject: string): boolean {
   const han = content.filter((word) => /\p{Script=Han}/u.test(word))
   const latin = content.filter((word) => !/\p{Script=Han}/u.test(word))
   const tokens = normalized.split(' ')
-  const latinMatch = latin.length > 0 && latin.every((word) => tokens.some((token) => equivalentWord(word, token)))
+  // A model adds a class word that titles rarely repeat ("Vivlos racehorse" vs "Vivlos - Wikipedia"); with a name
+  // left it is optional. Product nouns match any word of their class ("figurine" vs "Statuette", "Figuarts").
+  const required = latin.filter((word) => !OPTIONAL_CLASS_WORDS.has(word))
+  const named = required.length > 0 ? required : latin
+  const matchesWord = (word: string) =>
+    tokens.some((token) => equivalentWord(word, token) || sameWordClass(word, token))
+  const latinMatch = named.length > 0 && named.every(matchesWord)
   // A subject that names the thing in two scripts ("榴莲 durian") matches on either name in full.
   if (han.length > 0)
     return latinMatch || han.every((word) => /^\p{Script=Han}{2,}$/u.test(word) && normalized.includes(word))
@@ -225,6 +242,22 @@ const IMAGE_NON_PHOTO =
   /\b(?:graphics?|posters?|wall art|vectors?|illustrations?|clipart|3d render)\b|海报|海報|插画|插畫|图标|圖標|地图|地圖/iu
 const LOWER_QUALITY_IMAGE = /\bstock (?:photo|image)s?\b|(?:^|\.)(?:instagram\.com|facebook\.com|fbsbx\.com)$/iu
 
+/**
+ * Social platform pages and their login-walled image proxies never serve the image itself to a plain download;
+ * they only burn attempts. Discovery drops them before deciding that a provider found eligible candidates.
+ */
+const SOCIAL_PAGE_HOST =
+  /^(?:(?:www|m)\.)?(?:tiktok\.com|instagram\.com|facebook\.com|x\.com|twitter\.com|threads\.net|threads\.com)$|^lookaside\.(?:instagram\.com|fbsbx\.com|facebook\.com)$/iu
+
+/** True when the URL's host never yields the image to a plain download. Pure. */
+export function blockedImageHost(url: string): boolean {
+  try {
+    return SOCIAL_PAGE_HOST.test(new URL(url).hostname)
+  } catch {
+    return true
+  }
+}
+
 export function rankPhotoCandidates(
   subject: string,
   candidates: readonly ImageCandidate[],
@@ -243,6 +276,7 @@ export function rankPhotoCandidates(
   if (candidates.length > MAX_CANDIDATES) return []
   for (const candidate of candidates) {
     if (!publicUrl(candidate.url) || new URL(candidate.url).protocol !== 'https:') continue
+    if (blockedImageHost(candidate.url)) continue
     const evidence = grouped.get(candidate.url) ?? []
     if (evidence.length + (candidate.evidence?.length ?? 0) > MAX_OBSERVATIONS) return []
     evidence.push(...(candidate.evidence ?? []))
@@ -468,8 +502,11 @@ export function validatePhotoSignature(
 ): Pick<ValidatedPhoto, 'mime' | 'ext'> | undefined {
   // Object stores often serve images as a generic binary type; then the file's own signature names the format.
   const generic = /^(?:application|binary)\/octet-stream$|^$/u.test(normalizeMime(file.contentType))
+  // A server may also mislabel one image format as another; the signature decides among allowed formats.
+  const declared = photoMime(file.contentType)
+  const sniffed = (Object.keys(FORMATS) as PhotoMime[]).find((candidate) => signatureMatches(file.data, candidate))
   const mime =
-    photoMime(file.contentType) ??
+    (declared && !signatureMatches(file.data, declared) && sniffed ? sniffed : declared) ??
     (generic
       ? (Object.keys(FORMATS) as PhotoMime[]).find((candidate) => signatureMatches(file.data, candidate))
       : undefined)
