@@ -1,7 +1,7 @@
 # ADR-0203: Execute Grounded Photo Requests In Code
 
 - **Date:** 2026-12-03
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0209](0209-let-the-model-call-send-photo-on-owned-turns.md)
 - **Group:** [Architecture](README.md#architecture)
 - **Extends:** [ADR-0202](0202-claim-requested-web-photos-before-native-send.md)
 

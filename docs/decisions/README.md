@@ -79,7 +79,7 @@ Where the record came from.
 
 ## Architecture
 
-Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and social readers. 141 records, in ID order.
+Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and social readers. 142 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -220,12 +220,13 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 | ADR-0200 | 2026-11-28 | [Use the Studio Writer for Host Pack Commands][ADR-0200]                                | Accepted                                                      |
 | ADR-0201 | 2026-11-30 | [Decouple Group Autofetch From the Reply Gate][ADR-0201]                                | Accepted                                                      |
 | ADR-0202 | 2026-12-03 | [Claim Requested Web Photos Before Native Send][ADR-0202]                               | Accepted                                                      |
-| ADR-0203 | 2026-12-03 | [Execute Grounded Photo Requests In Code][ADR-0203]                                     | Accepted                                                      |
+| ADR-0203 | 2026-12-03 | [Execute Grounded Photo Requests In Code][ADR-0203]                                     | Superseded by [ADR-0209]                                      |
 | ADR-0204 | 2026-12-04 | [Use Dedicated Image Search For Photo Delivery][ADR-0204]                               | Accepted                                                      |
-| ADR-0205 | 2026-12-04 | [Resolve Photo Requests With Grounded Semantics][ADR-0205]                              | Accepted                                                      |
-| ADR-0206 | 2026-12-04 | [Separate Photo Authority From Identification][ADR-0206]                                | Accepted                                                      |
-| ADR-0207 | 2026-12-04 | [Anchor Photo Focus In Authored Exchanges][ADR-0207]                                    | Accepted                                                      |
-| ADR-0208 | 2026-12-05 | [Separate Photo Authority From Referenced Subject Data][ADR-0208]                       | Accepted                                                      |
+| ADR-0205 | 2026-12-04 | [Resolve Photo Requests With Grounded Semantics][ADR-0205]                              | Superseded by [ADR-0209]                                      |
+| ADR-0206 | 2026-12-04 | [Separate Photo Authority From Identification][ADR-0206]                                | Superseded by [ADR-0209]                                      |
+| ADR-0207 | 2026-12-04 | [Anchor Photo Focus In Authored Exchanges][ADR-0207]                                    | Superseded by [ADR-0209]                                      |
+| ADR-0208 | 2026-12-05 | [Separate Photo Authority From Referenced Subject Data][ADR-0208]                       | Superseded by [ADR-0209]                                      |
+| ADR-0209 | 2026-12-09 | [Let the Model Call `send_photo` on Owned Turns][ADR-0209]                              | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -246,6 +247,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 [ADR-0206]: 0206-separate-photo-authority-from-identification.md
 [ADR-0207]: 0207-anchor-photo-focus-in-authored-exchanges.md
 [ADR-0208]: 0208-separate-photo-authority-from-referenced-subject-data.md
+[ADR-0209]: 0209-let-the-model-call-send-photo-on-owned-turns.md
 [ADR-0181]: 0181-recover-malformed-api-replies.md
 [ADR-0180]: 0180-fetch-only-verified-youtube-shorts.md
 [ADR-0001]: 0001-build-the-core-as-a-typescript-service-on-node-24.md

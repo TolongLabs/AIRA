@@ -1,7 +1,7 @@
 # ADR-0207: Anchor Photo Focus In Authored Exchanges
 
 - **Date:** 2026-12-04
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0209](0209-let-the-model-call-send-photo-on-owned-turns.md)
 - **Group:** [Architecture](README.md#architecture)
 - **Extends:** [ADR-0206](0206-separate-photo-authority-from-identification.md)
 

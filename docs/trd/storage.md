@@ -402,13 +402,12 @@ same row after an authoritative acknowledgement. A failed final commit leaves th
 
 ### Photo Resolution Decisions
 
-The v3 photo ingress stores the initial gate separately from an immutable validated resolution
-state and redacted-at-retention plan (exact bounded source references, desired count, depiction
-and reply projection). Commit the plan with the current attempt/fence before discovery;
-replay it instead of re-running a resolver. An authorized continuation atomically consumes its
-same-member, same-route live clarification or recent unavailable-photo reference. Forget and
-window pruning scrub the resolution plan and revoke pending authority. Existing ingress rows
-and single-image receipts remain valid; v3 effective count remains one.
+The v3 photo ingress stores the initial gate separately from an immutable resolution plan
+`{ decision, subject, count, source }`. `resolution_source` is one of `policy`, `model`, `forced` or
+`persona` (migration 0026). Commit the plan with the current attempt and fence before discovery; replay it
+instead of calling the model again. Forget and window pruning scrub the plan and revoke pending authority.
+An older core that reads a plan shape it does not know fails closed. Existing ingress rows and
+single-image receipts remain valid; v3 effective count remains one.
 
 Verified quote focus uses same-chat retained message identity and exact content with
 the original cutoff and forget epoch. A native assistant message identity is recorded only

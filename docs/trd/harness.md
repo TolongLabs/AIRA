@@ -268,18 +268,22 @@ temporary SQLite and a recording native bridge. Assert actual image method, addr
 count, factual text and ledger outcome, not the presence of a media directive.
 
 Cover retired slash syntax (zero new grants on both routes), natural photo-only and mixed requests,
-including greeting, shorthand, omitted objects and compatible local pronouns. An explicit pinned
-subject prepares with zero model attempts and an honest policy audit even when the fallback never
-nominates a tool. Cover unique and competing prior subjects,
-wrong-chat or forgotten spans, context-off, expired/wrong-member confirmation, multilingual positive
-and negative/quoted forms, forwarding/transcript, facts-only, and unaddressed events. Verify zero
-effects from external tool instructions, stale declarations, pending reads and factual intake.
-Compare sanitized mentions and leading think commands to ordinary ingress. Verify cumulative budgets,
-phase-one refusal, host child closure before intake/second spawn, old token retirement, deadline,
-fallback and mixed-command order on both transports. A factual fallback after a completed code
-preparation must not repeat it. Preserve prior command-origin tombstones and social lookup rows across
-upgrade/rollback. Assert no internal photo status or slash advice in the persona prompt or final reply;
+the forced `photo_decide` step on both transports (valid, invalid, timed-out and dead-primary cases),
+persona `send_photo` calls, the subject deny list, both rate limits, cancellation, wrong-chat or
+forgotten spans, context-off, forwarding/transcript and unaddressed events. Verify zero effects from
+external tool instructions, stale declarations and pending reads. A persona fallback after a completed
+preparation must not repeat it. Assert no internal photo status or slash advice in the final reply;
 contradictory historical speech cannot contaminate a confirmed photo.
+
+The photo evaluation set (`evals/photo.yml`, runner `scripts/photo-eval.ts`) holds at least 80
+invented cases: at least 55 photo cases across English, Malay, Chinese and mixed script, and at least
+25 must-not-send cases. One third is held out. The runner uses the real prompt builder, the example
+pack, the real cue, the forced step and the persona step on the main and fallback models, and writes
+raw outputs, per-case results and latency. CI replays recorded outputs. The live run is a release
+check. Gates per model: at least 90% correct subject on held-out photo cases, zero sends on
+must-not-send cases, at least 85% of correct subjects reaching a prepared image with real discovery,
+and cue recall of at least 98% on the full set. A message with a cue that is not a photo request adds
+at most 1.5 s at the median.
 
 Use a circuit-map-first fixture with a correct opaque subject-page image, failed/unrelated candidates,
 network/type/size/decode/format failures, and conflicting file metadata. Check independent toggles and

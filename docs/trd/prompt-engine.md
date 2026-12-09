@@ -209,24 +209,18 @@ in-character error line. The cleaner records `fourth_wall`. The failure stores o
 
 ### Requested photo outcome
 
-For an owned photo turn, the persona writes factual content only. Do not include photo
-preparation payloads, status, tool instructions or historical delivery copy in its prompt projection.
-Keep immutable member-visible history in storage and strip delivery narration only for replay of
-photo replies. Photo-only turns do not call the persona model. A provisional facts-only decision uses the
-ordinary prompt and no photo notice. A mixed resolved plan removes only its verified pure
-delivery directive while retaining factual and appearance questions; resolver output and
-preparation diagnostics are never persona context.
+An owned turn carries one capability sentence: the character can attach a real photo with `send_photo`.
+A passed turn carries none and offers no photo tool. When a photo is being prepared, the context block
+says that a photo of the subject is attached by code; the persona answers anything else asked, otherwise
+writes one short in-character line, and never claims, denies or describes delivery.
 
-Code owns the localized outcome, not model prose. Suppress model claims, refusals, mechanical
-clarification and instructions about photo delivery, preserving legitimate facts about photographs.
-Seal fully rendered confirmed, definitely unsent and uncertain variants before issuing the image;
-select one based on native evidence. A settled factual failure or empty cleaned prose must not
-discard an independently prepared image; record the factual failure and use a safe pack fallback.
-A confirmed mixed reply needs no redundant success notice;
-a confirmed photo-only reply uses a short conversational acknowledgment. A failed or unclear photo
-request gets one short natural explanation or question, never slash advice or tool/budget jargon.
-Do not include a photo tool label in the member footer. Preserve factual sources, hard bubble
-limits, short-link sharing, independent sticker selection and the sole immutable close transaction.
+Code owns the outcome, not model prose. Keep immutable member-visible history in storage and strip
+delivery narration only for replay of photo replies (`photoHistoryText`). Suppress model claims and
+refusals about photo delivery (`photoFactualText`), preserving legitimate facts about photographs.
+Seal fully rendered confirmed, definitely unsent and uncertain variants before issuing the image; select
+one from native evidence. A preparation failure appends the existing code-owned notice. A settled factual
+failure or empty cleaned prose must not discard a prepared image. Do not include a photo tool label in
+the member footer. Text, image and sticker order is unchanged.
 
 ## Tool Footer
 
