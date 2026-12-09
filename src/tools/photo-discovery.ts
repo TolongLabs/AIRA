@@ -1,4 +1,5 @@
 import {
+  blockedImageHost,
   dedicatedPhotoSubjects,
   matchesPhotoComposition,
   mentionsPhotoSubject,
@@ -129,6 +130,7 @@ export function createSerpApiPhotoSearch(options: { apiKey: string; fetch?: type
         // Retain original provider ranks, but admit editorial results before commercial ones at the cap.
         const orderedHits = [...hits].sort((a, b) => Number(a.isProduct) - Number(b.isProduct))
         for (const hit of orderedHits) {
+          if (blockedImageHost(hit.url)) continue
           if (!matches(hit) || hits.some((other) => other.url === hit.url && !matches(other))) continue
           const evidence = {
             parentTitle: hit.title,

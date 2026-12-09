@@ -153,7 +153,10 @@ numeric item ID, the page title names the requested subject as a photo, and no n
 asset evidence exists. Do not promote gallery/search pages, mismatched IDs, other hosts or unlabeled extras. Unrelated maps, charts,
 logos, placeholders and conflicting subject evidence fail. Try at most three ranked candidates.
 Keep guarded network, redirect, size and timeout checks; validate bounded image decoding,
-dimensions, signature, MIME and the negotiated outbound format. Never identify by biometric matching.
+dimensions, signature, MIME and the negotiated outbound format. When the declared type is generic or names another
+allowed image format than the file's signature, the signature decides; non-image bytes are always refused. Skip
+candidates whose URL is a social platform page (TikTok, Instagram, Facebook, X, Threads), which never serves the
+image itself. Never identify by biometric matching.
 Preparation is not delivery; the native route ledger alone establishes the outcome.
 
 ## Modes

@@ -196,8 +196,12 @@ describe('bounded image validation', () => {
 
   it('rejects spoofed MIME, truncated data, oversized bytes, thumbnails and extreme aspect ratios', async () => {
     const png = image('png')
+    // A real PNG labelled as JPEG is not spoofing: its signature names an allowed format and it is decoded as PNG.
+    expect(
+      (await validatePhotoImage({ data: png, contentType: 'image/jpeg' }, 'portrait', portable, signal()))?.mime
+    ).toBe('image/png')
     const bad = [
-      { data: png, contentType: 'image/jpeg' },
+      { data: Buffer.from('<html>not media</html>'), contentType: 'image/jpeg' },
       { data: Buffer.from('<html>not media</html>'), contentType: 'image/png' },
       { data: png.subarray(0, png.length - 13), contentType: 'image/png' },
       { data: Buffer.alloc(5_000_001), contentType: 'image/png' },
@@ -224,13 +228,16 @@ describe('bounded image validation', () => {
       mime: 'image/jpeg',
       ext: '.jpg'
     })
-    expect(validatePhotoSignature({ data: jpeg, contentType: 'image/png' }, portable)).toBeUndefined()
     expect(validatePhotoSignature({ data: jpeg, contentType: 'image/jpeg' }, ['image/png'])).toBeUndefined()
     // A generic binary type is named by the file's own signature, still only within the allowed formats.
     expect(validatePhotoSignature({ data: jpeg, contentType: 'application/octet-stream' }, portable)).toEqual(
       validatePhotoSignature({ data: jpeg, contentType: 'image/jpeg' }, portable)
     )
     expect(validatePhotoSignature({ data: jpeg, contentType: 'binary/octet-stream' }, ['image/png'])).toBeUndefined()
+    // A JPEG served as PNG is read as the JPEG it is.
+    expect(validatePhotoSignature({ data: jpeg, contentType: 'image/png' }, portable)).toEqual(
+      validatePhotoSignature({ data: jpeg, contentType: 'image/jpeg' }, portable)
+    )
     expect(
       validatePhotoSignature({ data: Buffer.from('<html>'), contentType: 'application/octet-stream' }, portable)
     ).toBeUndefined()
@@ -538,5 +545,35 @@ describe('model-named multiword subjects', () => {
     expect(mentionsPhotoSubject('Durian fruit at a market', '榴莲 durian fruit')).toBe(true)
     expect(mentionsPhotoSubject('新鲜榴莲', '榴莲 durian fruit')).toBe(true)
     expect(mentionsPhotoSubject('Fresh fruit stall', '榴莲 durian fruit')).toBe(false)
+  })
+})
+
+describe('social page candidates', () => {
+  it('drops social platform page URLs before ranking', () => {
+    const candidate = (url: string) => ({ url, evidence: [{ parentTitle: 'Vivlos racehorse', parentUrl: url }] })
+    const ranked = rankPhotoCandidates('Vivlos racehorse', [
+      candidate('https://www.tiktok.com/@someone/photo/1'),
+      candidate('https://www.instagram.com/p/abc/'),
+      candidate('https://lookaside.instagram.com/seo/google_widget/crawler/?media_id=1'),
+      candidate('https://images.example.org/vivlos-racehorse.jpg')
+    ] as never)
+    expect(ranked.map((c) => new URL(c.url).hostname)).not.toContain('www.tiktok.com')
+    expect(ranked.map((c) => new URL(c.url).hostname)).not.toContain('www.instagram.com')
+    expect(ranked.map((c) => new URL(c.url).hostname)).not.toContain('lookaside.instagram.com')
+  })
+})
+
+describe('class words in model-named subjects', () => {
+  it('treats racehorse as optional when a name remains', () => {
+    expect(mentionsPhotoSubject('Vivlos - Wikipedia', 'vivlos racehorse')).toBe(true)
+    expect(mentionsPhotoSubject('A racehorse at Meydan', 'vivlos racehorse')).toBe(false)
+  })
+
+  it('matches product nouns within their class', () => {
+    expect(
+      mentionsPhotoSubject('Uma Musume Pretty Derby Statuette PVC 1/7 Special Week', 'special week uma musume figurine')
+    ).toBe(true)
+    expect(mentionsPhotoSubject('Special Week Uma Musume wallpaper', 'special week uma musume figurine')).toBe(false)
+    expect(mentionsPhotoSubject('Vivlos plushie from the event', 'vivlos plush')).toBe(true)
   })
 })
