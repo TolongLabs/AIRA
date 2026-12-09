@@ -29,7 +29,7 @@ describe('photo decision', () => {
   it('denies chat display names, phone-like strings and handles, whole subject only', () => {
     expect(photoSubjectDenied('alex tan', ['Alex Tan'])).toBe(true)
     expect(photoSubjectDenied('Alex Tan statue', ['Alex Tan'])).toBe(false)
-    expect(photoSubjectDenied('+60 12-345 6789', [])).toBe(true)
+    expect(photoSubjectDenied('+00 00-000 0000', [])).toBe(true)
     expect(photoSubjectDenied('@someone', [])).toBe(true)
     expect(photoSubjectDenied('Boeing 747', [])).toBe(false)
   })

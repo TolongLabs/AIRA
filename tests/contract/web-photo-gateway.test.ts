@@ -17,7 +17,7 @@ import {
   admitPhotoIngress,
   bindPreparedPhoto,
   claimPhotoAttempt,
-  freezePhotoSubject
+  persistPhotoResolution
 } from '../../src/storage/web-photo.js'
 import type { TurnService } from '../../src/turn/pipeline.js'
 import { tmpDir, tmpStorage } from '../support/tmp.js'
@@ -432,7 +432,12 @@ describe('authenticated v3 photo gateway', () => {
       also(db) {
         expect(claimPhotoAttempt(db, attempt, attempt.turnId, attempt.fence, now)).toBe(true)
         expect(
-          freezePhotoSubject(db, attempt, { text: 'Fixture subject', depiction: 'portrait', evidence: {} }, now)
+          persistPhotoResolution(
+            db,
+            attempt,
+            { decision: 'photo', subject: 'Fixture subject', count: 1, source: 'forced' },
+            now
+          )
         ).toBe(true)
         db.prepare(
           "INSERT INTO tool_result (call_id,turn_id,chat_id,tool,result,created_at) VALUES ('fixture-call',?,?,'send_photo',?,?)"

@@ -7,8 +7,8 @@ import {
   admitPhotoIngress,
   bindPreparedPhoto,
   claimPhotoAttempt,
-  freezePhotoSubject,
-  hasPhotoAuthority
+  hasPhotoAuthority,
+  persistPhotoResolution
 } from '../../src/storage/web-photo.js'
 import { claimPending, storeUserMessage } from '../../src/turn/window.js'
 import { tmpStorage } from '../support/tmp.js'
@@ -203,18 +203,18 @@ describe('exact preparation binding', () => {
     const prepared = { callId: 'call-a', receiptId: 'receipt-a', sha256 }
     storage.tx((db) => {
       expect(
-        freezePhotoSubject(
+        persistPhotoResolution(
           db,
           attempt,
-          { text: 'Fixture subject', depiction: 'portrait', evidence: { sourceId: 'message-a' } },
+          { decision: 'photo', subject: 'Fixture subject', count: 1, source: 'forced' },
           clock
         )
       ).toBe(true)
       expect(
-        freezePhotoSubject(
+        persistPhotoResolution(
           db,
           attempt,
-          { text: 'Other subject', depiction: 'portrait', evidence: { sourceId: 'message-b' } },
+          { decision: 'photo', subject: 'Other subject', count: 1, source: 'forced' },
           clock
         )
       ).toBe(false)

@@ -402,20 +402,18 @@ same row after an authoritative acknowledgement. A failed final commit leaves th
 
 ### Photo Resolution Decisions
 
-The v3 photo ingress stores the initial gate separately from an immutable resolution plan
-`{ decision, subject, count, source }`. `resolution_source` is one of `policy`, `model`, `forced` or
-`persona` (migration 0026). Commit the plan with the current attempt and fence before discovery; replay it
-instead of calling the model again. Forget and window pruning scrub the plan and revoke pending authority.
-An older core that reads a plan shape it does not know fails closed. Existing ingress rows and
-single-image receipts remain valid; v3 effective count remains one.
+The v3 photo ingress stores the initial gate separately from the resolution plan. A photo plan is
+`{ decision: 'photo', subject, count, source }` and a no-photo plan is `{ decision: 'none', source }`.
+Both shapes are strict. The plan JSON carries source `forced` or `persona`. The existing
+`resolution_source` check remains `policy` or `model`, and both new paths write `model`. Photo plans store the subject and count in their existing columns and use the
+`authorized` state. A no-photo plan uses `facts_only`, and an undecided request uses `pending`.
+Commit the photo plan with the current attempt and fence before discovery and reuse it on replay.
+The existing subject evidence column stores the fence for a photo plan.
+Legacy span plans are terminal for preparation, and an older core rejects the new plan shape.
+Single-image receipts remain valid and v3 delivers one image.
 
-Verified quote focus uses same-chat retained message identity and exact content with
-the original cutoff and forget epoch. A native assistant message identity is recorded only
-from authoritative delivery evidence. Follow a bounded verified quote chain; never
-reconstruct authority by matching free text from an unverified quote. Any retained factual
-subject evidence is bound to the same photo attempt and subject plan, and is scrubbed
-with its authority on expiry or forget. Only finite redacted rejection categories survive
-as diagnostics.
+Verified quotes use same-chat retained identity and exact content within the cutoff and forget epoch.
+Forget and pruning scrub the plan and revoke pending authority.
 
 An owned ingress draft scrub also removes the bound assistant's native quote identity and
 claim source pointer. The migration enforces this on the existing forget and prune write,
@@ -434,13 +432,9 @@ inbound and delivered source must remain retained. The exact route and expiry ap
 forget and pruning barriers must remove receipt identity and copied quote text. Native IDs must
 not collide with another text, image or inbound identity within the chat. Historic rows without
 receipt evidence cannot establish an ordinary assistant native quote by text alone.
-A deictic clarification candidate retains the selected origin MID digest at admission. A
-replacement grant cannot authorize it; the persisted plan must bind the same origin.
 Rollback to a pruner without ordinary-receipt counts retires all ordinary receipt identity at its
 next successful retention job. This fails closed even if the owner shortens history while rolled back.
 Before that job, a conflicting acknowledgement from an older writer cannot create a new native alias.
 Retain the conflicted receipt only as a non-authoritative collision fence until normal pruning.
 
-For owned photo preparation, `tool_call.photo_failure_reason` is a nullable finite, redacted
-code. An authorized, completed origin with an actual unavailable call (or typed provider/
-selection timeout/error without a receipt) may supply the short correction window.
+For owned photo preparation, `tool_call.photo_failure_reason` is a nullable finite, redacted code.

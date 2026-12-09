@@ -172,9 +172,9 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
       const runFallback = async (error: ModelError, failedCall?: ModelCallRecord): Promise<RunResult> => {
         if (
           !pinned &&
-          error.kind !== 'refusal' &&
-          (!phase || error.kind !== 'budget') &&
-          (phase !== 'photo-resolve' || (error.kind !== 'transient' && hasPhotoResolverAttempt(sharedBudget))) &&
+          (phase === 'photo-resolve'
+            ? hasPhotoResolverAttempt(sharedBudget)
+            : error.kind !== 'refusal' && (!phase || error.kind !== 'budget')) &&
           options.fallback &&
           !input.signal.aborted &&
           (sharedBudget?.toolCalls ?? 0) === callsAtEntry &&
@@ -359,9 +359,16 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
           }
         }
       } finally {
+        // A forced decision has no executable tools. A failed or unreachable host can hand off after
+        // its empty session closes, even when it could not acknowledge child closure.
+        const isolatedDecision = phase === 'photo-resolve' && forcedTool !== undefined
         await session.end(
-          confirmed,
-          Boolean(failure && failure.kind !== 'refusal' && failure.kind !== 'budget' && !signal.aborted)
+          confirmed || isolatedDecision,
+          Boolean(
+            failure &&
+            (isolatedDecision || (failure.kind !== 'refusal' && failure.kind !== 'budget')) &&
+            !signal.aborted
+          )
         )
       }
       if (phase && (!confirmed || sharedBudget?.photoPhase === 'unconfirmed')) {
@@ -428,7 +435,12 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
         failureKind: failure.kind
       }
       input.onCall?.(failedCall)
-      if (session.state.toolCalls > callsAtEntry || (phase && !confirmed) || signal.aborted) throw failure
+      if (
+        session.state.toolCalls > callsAtEntry ||
+        (phase && !confirmed && !(phase === 'photo-resolve' && forcedTool)) ||
+        signal.aborted
+      )
+        throw failure
       return runFallback(failure, failedCall)
     }
   }
@@ -472,13 +484,10 @@ export function withSubscriptionFallback(api: TurnRunner, wrapper: TurnRunner): 
           (input.phase === 'photo-prepare' &&
             input.sharedBudget?.photoPhase !== 'pending' &&
             input.sharedBudget?.photoPhase !== 'resolved') ||
-          (input.phase === 'photo-resolve' &&
-            (!hasPhotoResolverAttempt(input.sharedBudget) ||
-              (error instanceof ModelError && error.kind === 'transient'))) ||
+          (input.phase === 'photo-resolve' && !hasPhotoResolverAttempt(input.sharedBudget)) ||
           input.signal.aborted ||
           !(error instanceof ModelError) ||
-          error.kind === 'refusal' ||
-          error.kind === 'budget'
+          (input.phase !== 'photo-resolve' && (error.kind === 'refusal' || error.kind === 'budget'))
         )
           throw error
         const result = await wrapper.run(input)

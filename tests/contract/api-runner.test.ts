@@ -5,6 +5,7 @@ import { createRoutedClient, photoResolverEffort } from '../../src/models/routed
 import { createTurnToolBudget } from '../../src/models/tool-server.js'
 import { type ModelClient, ModelError, type ModelRequest, type ModelResponse } from '../../src/models/types.js'
 import { createLogger } from '../../src/records/logger.js'
+import { PHOTO_DECISION_TOOL, parsePhotoDecision } from '../../src/turn/photo-decision.js'
 import type { OfferedTool, ReplyTarget, TurnContext } from '../../src/turn/types.js'
 import { fakeModel, textResponse } from '../support/fake-model.js'
 import { tmpStorage } from '../support/tmp.js'
@@ -147,8 +148,8 @@ describe('the API runner', () => {
   })
 
   describe('forced photo resolution', () => {
-    const forcedTool = lookupTool().schema
-    const forcedCall = call('resolution', forcedTool.name, { q: 'fixture' })
+    const forcedTool = PHOTO_DECISION_TOOL
+    const forcedCall = call('resolution', forcedTool.name, { wants_photo: true, subject: 'Shoebill', count: 1 })
     const resolutionInput = () => ({
       system,
       messages: window,
@@ -158,7 +159,7 @@ describe('the API runner', () => {
       sharedBudget: createTurnToolBudget(),
       phase: 'photo-resolve' as const,
       forcedTool,
-      validateResolutionText: (text: string) => JSON.parse(text).q === 'fixture'
+      validateResolutionText: (text: string) => parsePhotoDecision(text) !== undefined
     })
 
     it('returns the forced call arguments without executing any tool', async () => {
@@ -177,6 +178,47 @@ describe('the API runner', () => {
       expect(input.sharedBudget.toolCalls).toBe(0)
       expect(result.receipts).toEqual([])
     })
+
+    it.each(['malformed', 'transient', 'refusal', 'budget'] as const)(
+      'preserves one fallback attempt when primary fails with %s',
+      async (kind) => {
+        const main = queueModel([new ModelError(kind, 'primary fixture failure')])
+        const fallback = queueModel([{ toolCalls: [forcedCall] }])
+        const breaker = createBreaker({ breakerMs: 60_000 })
+        const storage = tmpStorage()
+        const runner = createApiRunner({
+          clientFor: (onCall, onSpendError, _think, pin, deadline, beforeRetry, phase, validateResolutionText, tool) =>
+            createRoutedClient({
+              main: { client: main, model: 'main' },
+              fallback: { client: fallback, model: 'fallback' },
+              breaker,
+              storage,
+              transport: 'api',
+              config: { llm: { maxRetries: 0, monthlyBudgetUsd: 50 } },
+              onCall,
+              onSpendError,
+              pin,
+              deadline,
+              beforeRetry,
+              phase,
+              validateResolutionText,
+              forcedTool: tool
+            }),
+          model: 'main',
+          limits: { maxCallsPerTurn: 3, timeBudgetMs: 100 }
+        })
+        const input = resolutionInput()
+        const output = await runner.run(input)
+        expect(output.text).toBe(JSON.stringify(forcedCall.args))
+        expect(output.calls.map(({ role, failureKind }) => [role, failureKind])).toEqual([
+          ['main', kind],
+          ['fallback', undefined]
+        ])
+        expect(main.requests).toHaveLength(1)
+        expect(fallback.requests).toHaveLength(1)
+        expect(input.sharedBudget.resolverAttempts).toBe(2)
+      }
+    )
 
     it.each([
       { scenario: 'no call', toolCalls: [] },

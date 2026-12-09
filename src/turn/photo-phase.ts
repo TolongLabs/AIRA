@@ -1,79 +1,74 @@
 import { isDeepStrictEqual } from 'node:util'
-import { z } from 'zod'
+import type { resolveSettings } from '../settings/settings.js'
 import type { Db } from '../storage/database.js'
 import { hasPhotoAuthority, type PhotoAttempt, readPhotoRequest } from '../storage/web-photo.js'
-import type { AuthorizedPhotoPlan, PhotoProviderDiagnostics } from './photo-resolution-types.js'
-import {
-  type PhotoDepiction,
-  type PhotoSubjectFence,
-  type PhotoSubjectScope,
-  photoChoiceNominationSchema,
-  photoPriorNominationSchema
-} from './photo-subject.js'
+import { photoSubjectDenied } from './photo-decision.js'
+import type { AuthorizedPhotoPlan, PhotoFence, PhotoProviderDiagnostics } from './photo-resolution-types.js'
+import { photoFenceValid } from './photo-window.js'
 import type { TurnContext } from './types.js'
 
-/** Code-owned preparation grant, shared by both phases of one isolated inbound turn. */
+/** Code-owned preparation grant, shared by the decision, persona and preparation. */
 export interface PhotoTurnControl {
   readonly attempt: PhotoAttempt
-  readonly scope: PhotoSubjectScope
+  readonly fence: PhotoFence
   phase: 'prepare' | 'facts'
   slot: 'unused' | 'used'
-  outcome: 'unresolved' | 'prepared' | 'failed' | 'clarify' | 'disabled'
-  /** Current delivery capability, membership and settings (the runners own the shared budget). */
+  outcome: 'unresolved' | 'prepared' | 'failed' | 'disabled'
+  offerPersona: boolean
+  plan?: AuthorizedPhotoPlan
+  persona?: { subject: string; count: 1 | 2 | 3; callId: string; auditId?: number }
   readonly mayPrepare: () => boolean
+  readonly mayNominate: (db: Db, subject: string) => boolean
   readonly allowedMimes: readonly string[]
-  /** Exact code-selected nomination, never supplied by a model. */
-  readonly policyNomination?: { choiceId: string; depiction: PhotoDepiction }
-  /** Immutable semantic grant, validated against the live dialogue before each preparation step. */
-  readonly resolvedPlan?: AuthorizedPhotoPlan
-  readonly photoOnly?: boolean
-  /** Code-owned, redacted discovery measurements; never part of the persona prompt. */
   discoveryDiagnostics?: PhotoProviderDiagnostics
-  /** Current scope fence; absent when the frozen dialogue is no longer eligible. */
-  readonly liveFence: () => PhotoSubjectFence | undefined
 }
 
-/** The static registry catalog is independent of this turn's executable capabilities. */
 export function photoPhaseAllows(name: string, context: TurnContext): boolean {
-  if (context.photo?.phase === 'prepare') return name === 'send_photo'
-  return name !== 'send_photo' || (!context.photo && !context.nativePhotoMode)
+  const photo = context.photo
+  if (photo?.phase === 'prepare') return name === 'send_photo'
+  return name !== 'send_photo' || (photo ? photo.offerPersona && !photo.persona : !context.nativePhotoMode)
 }
 
-export function photoNominationSchema(scope: PhotoSubjectScope, frozenDepiction?: string | null) {
-  const depiction = z.enum(
-    frozenDepiction == null ? scope.depictions : scope.depictions.filter((value) => value === frozenDepiction)
-  )
-  if (scope.mode === 'prior') {
-    const sources = scope.passages.map((passage) => passage.sourceId)
-    return photoPriorNominationSchema.extend({ depiction, sourceId: sources.length ? z.enum(sources) : z.string() })
-  }
-  const choices = scope.choices.map((choice) => choice.choiceId)
-  return photoChoiceNominationSchema.extend({ depiction, choiceId: choices.length ? z.enum(choices) : z.string() })
-}
-
-export function photoPolicyNominationSchema(nomination: NonNullable<PhotoTurnControl['policyNomination']>) {
-  return z.strictObject({ choiceId: z.literal(nomination.choiceId), depiction: z.literal(nomination.depiction) })
-}
-
-/** A single current pinned subject may be prepared by code, but not an alternative or compound request. */
-export function pinnedPhotoNomination(scope: PhotoSubjectScope, depiction: PhotoDepiction = 'photo') {
-  if (scope.mode !== 'explicit' || scope.choices.length !== 1 || !scope.depictions.includes(depiction)) return undefined
-  const choice = scope.choices[0]!
-  if (
-    /\b(?:and|or|either|versus|vs|between|whichever|whoever|whatever|someone|anyone|somebody|something|this|that)\b|[&/;:]/iu.test(
-      choice.verbatim
+export function photoNominationAllowed(
+  db: Db,
+  attempt: PhotoAttempt,
+  subject: string,
+  settings: ReturnType<typeof resolveSettings>,
+  now: Date
+): boolean {
+  const names = db
+    .prepare(
+      `SELECT DISTINCT i.display_name FROM identity i WHERE i.display_name IS NOT NULL AND (
+    EXISTS (SELECT 1 FROM inbound_message m WHERE m.chat_id=? AND m.sender_id=i.subject_id) OR
+    EXISTS (SELECT 1 FROM web_photo_ingress p WHERE p.chat_id=? AND p.sender_id=i.subject_id AND p.authored_hash IS NOT NULL)
+  )`
     )
+    .pluck()
+    .all(attempt.chatId, attempt.chatId) as string[]
+  if (photoSubjectDenied(subject, names)) return false
+  const tenMinutes = new Date(now.getTime() - 600_000).toISOString()
+  const hour = new Date(now.getTime() - 3_600_000).toISOString()
+  const counts = db
+    .prepare(
+      `SELECT count(*) AS chat, count(CASE WHEN sender_id=? AND created_at>=? THEN 1 END) AS sender
+     FROM web_photo_ingress WHERE chat_id=? AND inbound_mid<>? AND created_at BETWEEN ? AND ?
+       AND json_extract(resolution_plan, '$.decision')='photo'`
+    )
+    .get(attempt.senderId, tenMinutes, attempt.chatId, attempt.mid, hour, now.toISOString()) as {
+    chat: number
+    sender: number
+  }
+  return (
+    counts.sender < Number(settings['photos.maxPerSenderPer10Min']?.value ?? 6) &&
+    counts.chat < Number(settings['photos.maxPerChatPerHour']?.value ?? 30)
   )
-    return undefined
-  return { choiceId: choice.choiceId, depiction }
 }
 
-/** Rechecked synchronously at dispatch, before freezing, and in the receipt transaction. */
+/** Rechecked at dispatch and in the receipt transaction. */
 export function currentPhotoGrant(db: Db, context: TurnContext, control: PhotoTurnControl, now: () => Date): boolean {
-  const { attempt, scope } = control
+  const { attempt } = control
   if (
     context.photo !== control ||
-    control.phase !== 'prepare' ||
     control.outcome !== 'unresolved' ||
     context.portableReminder ||
     context.kind === 'scheduled' ||
@@ -82,41 +77,22 @@ export function currentPhotoGrant(db: Db, context: TurnContext, control: PhotoTu
     context.chat.chatId !== attempt.chatId ||
     context.senderId !== attempt.senderId ||
     (context.typedRouteId !== undefined && context.typedRouteId !== attempt.routeId) ||
-    scope.fence.chatId !== attempt.chatId ||
-    scope.fence.requestId !== attempt.mid ||
     now().getTime() >= context.deadline ||
-    control.allowedMimes.length === 0 ||
-    scope.depictions.length === 0
+    control.allowedMimes.length === 0
   )
     return false
-  try {
-    const live = control.liveFence()
-    const frozen = scope.fence
-    const request = readPhotoRequest(db, attempt)
-    return (
-      !!live &&
-      live.chatId === frozen.chatId &&
-      live.requestId === frozen.requestId &&
-      live.cutoff === frozen.cutoff &&
-      live.forgetEpoch === frozen.forgetEpoch &&
-      live.historyEnabled === frozen.historyEnabled &&
-      request?.forgetEpoch === scope.fence.forgetEpoch &&
-      control.mayPrepare() &&
-      hasPhotoAuthority(db, attempt, attempt.turnId, attempt.fence, now) &&
-      (control.resolvedPlan
-        ? request.resolutionState === 'authorized' && isDeepStrictEqual(request.resolutionPlan, control.resolvedPlan)
-        : request.intent === 'positive' &&
-          (request.resolutionState == null ||
-            request.resolutionState === 'pending' ||
-            (request.resolutionState === 'authorized' &&
-              !request.resolutionPlan &&
-              request.gateKind === 'fast_path'))) &&
-      request.origin !== 'command' &&
-      (request.depiction === null || scope.depictions.some((value) => value === request.depiction))
-    )
-  } catch {
+  if (
+    !control.mayPrepare() ||
+    !photoFenceValid(db, attempt, control.fence) ||
+    !hasPhotoAuthority(db, attempt, attempt.turnId, attempt.fence, now)
+  )
     return false
-  }
+  const request = readPhotoRequest(db, attempt)
+  return (
+    !!request &&
+    request.origin !== 'command' &&
+    (control.phase === 'facts' || (!!control.plan && isDeepStrictEqual(request.resolutionPlan, control.plan)))
+  )
 }
 
 export interface BoundPhoto {
@@ -154,16 +130,9 @@ export function readBoundPhoto(db: Db, attempt: PhotoAttempt): BoundPhoto | null
   )
 }
 
-/** Created only by the registry after grounding and freezing, never by model schema parsing. */
 export interface PhotoPreparationArgs {
   query: string
   subject: string
-  /** Exact grounded components for merchandise discovery; subject remains the composed query label. */
-  primarySubject?: string
-  qualifier?: string
-  product?: boolean
-  photoOnly?: boolean
-  depiction: PhotoDepiction
-  excludeImageSha256?: string
+  depiction: 'photo'
   reuse?: BoundPhoto
 }

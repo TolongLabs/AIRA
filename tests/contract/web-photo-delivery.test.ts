@@ -13,10 +13,8 @@ import { putFile } from '../../src/storage/files.js'
 import { closeTurn, openTurn, receiveInbound } from '../../src/storage/turns.js'
 import {
   admitPhotoIngress,
-  authoredHash,
   bindPreparedPhoto,
   claimPhotoAttempt,
-  freezePhotoSubject,
   persistPhotoResolution
 } from '../../src/storage/web-photo.js'
 import { plainCleaner } from '../../src/turn/defaults.js'
@@ -104,35 +102,13 @@ function fixture(storage = tmpStorage(), authoredCount?: 2 | 3 | 5) {
       photoRouteId: attempt.routeId,
       also(db) {
         expect(claimPhotoAttempt(db, attempt, attempt.turnId, attempt.fence, now)).toBe(true)
-        if (requestedCount) {
-          const span = (verbatim: string) => ({
-            kind: 'current' as const,
-            role: 'user' as const,
-            position: 1,
-            verbatim,
-            passageHash: authoredHash(text),
-            range: { start: text.indexOf(verbatim), end: text.indexOf(verbatim) + verbatim.length }
-          })
-          expect(
-            persistPhotoResolution(
-              db,
-              attempt,
-              {
-                decision: 'photo',
-                primary: span('Driver Kestrel'),
-                intent: span(text),
-                depiction: 'portrait',
-                requestedCount,
-                countEvidence: span(String(authoredCount)),
-                replyMode: 'photo_only'
-              },
-              'policy',
-              now
-            )
-          ).toBe(true)
-        }
         expect(
-          freezePhotoSubject(db, attempt, { text: 'Driver Kestrel', depiction: 'portrait', evidence: {} }, now)
+          persistPhotoResolution(
+            db,
+            attempt,
+            { decision: 'photo', subject: 'Driver Kestrel', count: requestedCount ?? 1, source: 'forced' },
+            now
+          )
         ).toBe(true)
         db.prepare(
           "INSERT INTO tool_result (call_id,turn_id,chat_id,tool,result,created_at) VALUES ('call-a',?,?,'send_photo',?,?)"
@@ -179,7 +155,7 @@ describe('one native photo attempt and immutable reply', () => {
   const complaint = 'I requested several, but you only sent one'
   const ordinary = "Passing pictures along isn't a thing I can do in this chat."
   async function countFixture(count: 2 | 3 | 5, confirmed = true, draft = "I didn't send you anything.") {
-    const runner = scriptedRunner(() => draft)
+    const runner = scriptedRunner((input) => (input.phase === 'photo-resolve' ? '{"wants_photo":false}' : draft))
     let route = 'route-a'
     let f: ReturnType<typeof fixture>
     const core = await startTestCore({
@@ -205,7 +181,13 @@ describe('one native photo attempt and immutable reply', () => {
         confirmed ? { ...claim, outcome: 'confirmed', nativeId: 'native-image' } : { ...claim, outcome: 'unknown' }
       )
     ).toBe(true)
-    const send = async (text = complaint, sender = 'member-a', chat = 'fixture@lid', mid = 'count-complaint') => {
+    const send = async (
+      text = complaint,
+      sender = 'member-a',
+      chat = 'fixture@lid',
+      mid = 'count-complaint',
+      owned = false
+    ) => {
       const event = { mid, text, kind: 'dm' as const, chat, sender }
       expect(
         await core.turns.handlePhotoIngress!({
@@ -216,7 +198,16 @@ describe('one native photo attempt and immutable reply', () => {
           platform: 'whatsapp',
           provenance: 'authored'
         })
-      ).toBe('pass')
+      ).toBe(owned ? 'owned' : 'pass')
+      if (owned) {
+        const binding = { ...f.attempt, mid }
+        await vi.waitFor(() => expect(f.delivery.resume(binding)?.phase).toBe('final'))
+        const id = f.delivery.resume(binding)!.deliveries[0]!.id
+        const delivery = f.delivery.claim({ ...binding, id })
+        expect(delivery?.kind).toBe('text')
+        expect(f.delivery.ack({ ...binding, id, outcome: 'confirmed' })).toBe(true)
+        return delivery?.kind === 'text' ? delivery.bubbles.join('\n') : ''
+      }
       return (await core.gateway.send({ ...event, chat: { waId: chat, kind: event.kind } })).content
     }
     return {
@@ -273,14 +264,17 @@ describe('one native photo attempt and immutable reply', () => {
           : { key: 'context.maxMessages', value: 2 })
       })
     if (reason === 'intervening turn')
-      await f.send('Explain the archive policy.', 'member-a', 'fixture@lid', 'other-turn')
+      await f.send('Explain the archive policy.', 'member-b', 'fixture@lid', 'other-turn')
     const text = reason === 'separate factual clause' ? complaint + '. Who drew the map?' : complaint
     const result = await f.send(
       text,
       reason === 'other member' ? 'member-b' : 'member-a',
-      reason === 'other chat' ? 'fixture-other' : 'fixture@lid'
+      reason === 'other chat' ? 'fixture-other' : 'fixture@lid',
+      'count-complaint',
+      reason === 'separate factual clause'
     )
-    expect(result).toBe(ordinary)
+    if (reason === 'separate factual clause') expect(result).not.toMatch(/You asked for multiple photos|I sent 1/)
+    else expect(result).toBe(ordinary)
     expect(f.runner.inputs.at(-1)?.messages.at(-1)?.content).toContain(text)
   })
 

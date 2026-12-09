@@ -1,14 +1,9 @@
 import { createHash } from 'node:crypto'
 import { forgetEpoch } from '../memory/store.js'
-import { FORGOTTEN_MESSAGE } from '../memory/types.js'
-import { isDeicticPhotoSelection } from '../turn/photo-intent.js'
 import {
-  type PhotoContinuation,
-  type PhotoResolutionGate,
+  type PhotoFence,
   type PhotoResolutionPlan,
-  type PhotoResolutionSource,
-  type PhotoResolutionState,
-  photoPreparationFailureSchema,
+  photoFenceSchema,
   photoResolutionPlanSchema
 } from '../turn/photo-resolution-types.js'
 import { storeUserMessage } from '../turn/window.js'
@@ -45,10 +40,6 @@ export type PhotoDecision =
       actionText?: string
       think?: boolean
       intent?: 'positive' | 'ambiguous'
-      gateKind?: PhotoResolutionGate
-      selectedQuoteRetry?: boolean
-      selectedClarificationOriginMid?: string
-      confirmation?: { originMid: string; subject: FrozenPhotoSubject }
       quote?: PhotoQuote
     }
 export type PhotoDisposition = { kind: 'pass' | 'owned'; fresh: boolean } | { kind: 'conflict' }
@@ -87,23 +78,11 @@ export function admitPhotoIngress(
     const at = isoNow(now)
     const owned = decision.kind === 'owned'
     if (owned && decision.deadline <= at) return { kind: 'conflict' }
-    const selectedOrigin = owned ? decision.selectedClarificationOriginMid : undefined
-    if (
-      selectedOrigin !== undefined &&
-      (!owned ||
-        decision.gateKind !== 'clarification_candidate' ||
-        decision.confirmation !== undefined ||
-        !isDeicticPhotoSelection(decision.actionText ?? decision.text) ||
-        selectedOrigin.length === 0 ||
-        selectedOrigin.length > 256 ||
-        selectedOrigin === input.mid)
-    )
-      return { kind: 'conflict' }
     const quote = (owned || decision.authoredText !== undefined) && decision.quote?.id ? decision.quote : undefined
     db.prepare(
       `INSERT INTO web_photo_ingress
-       (chat_id, inbound_mid, sender_id, route_id, evidence_hash, disposition, origin, created_at, deadline, forget_epoch, authored_hash, action_hash, think, intent_kind, gate_kind, resolution_state, quote_hash, quote_identity_hash, selected_quote_retry, ordinary_receipt_eligible, selected_clarification_origin_hash)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (chat_id, inbound_mid, sender_id, route_id, evidence_hash, disposition, origin, created_at, deadline, forget_epoch, authored_hash, action_hash, think, intent_kind, gate_kind, resolution_state, quote_hash, quote_identity_hash, ordinary_receipt_eligible)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       input.chatId,
       input.mid,
@@ -123,30 +102,13 @@ export function admitPhotoIngress(
       decision.actionText === undefined ? null : authoredHash(decision.actionText),
       Number(owned && !!decision.think),
       owned ? (decision.intent ?? 'positive') : null,
-      owned ? (decision.gateKind ?? (decision.intent === 'ambiguous' ? 'candidate' : 'fast_path')) : null,
+      owned ? (decision.intent === 'ambiguous' ? 'candidate' : 'fast_path') : null,
       owned ? 'pending' : null,
       quote ? photoQuoteHash(quote) : null,
       quote?.ofAira ? photoQuoteIdentityHash(quote) : null,
-      Number(owned && !!decision.selectedQuoteRetry),
-      Number(!owned && decision.authoredText !== undefined && inbound === undefined),
-      selectedOrigin === undefined ? null : authoredHash(selectedOrigin)
+      Number(!owned && decision.authoredText !== undefined && inbound === undefined)
     )
     if (owned) {
-      if (decision.confirmation) {
-        const { originMid, subject } = decision.confirmation
-        const removed = db
-          .prepare(
-            'DELETE FROM web_photo_clarification WHERE chat_id=? AND sender_id=? AND origin_mid=? AND route_id=? AND expires_at>? AND forget_epoch=?'
-          )
-          .run(input.chatId, input.senderId, originMid, input.routeId, at, forgetEpoch(db, input.chatId))
-        if (removed.changes !== 1 || !consumeContinuation(db, input, originMid))
-          throw new Error('photo clarification expired')
-        db.prepare(
-          `UPDATE web_photo_ingress SET subject=?,depiction=?,subject_evidence=?,
-             resolution_state='authorized',resolution_source='policy',requested_count=1
-           WHERE chat_id=? AND inbound_mid=?`
-        ).run(subject.text, subject.depiction, JSON.stringify(subject.evidence), input.chatId, input.mid)
-      }
       db.prepare(
         `INSERT INTO inbound_message (chat_id, mid, sender_id, state, received_at)
          VALUES (?, ?, ?, 'received', ?)`
@@ -244,54 +206,11 @@ export function hasPhotoAuthority(
 }
 
 export type PhotoAttempt = PhotoBinding & { turnId: string; fence: string }
-export interface FrozenPhotoSubject {
-  text: string
-  depiction: string
-  evidence: object
-}
 export interface PreparedPhoto {
   callId: string
   receiptId: string
   sha256: string
 }
-/** Only the scoped subject validator calls this before image discovery. An existing subject is immutable. */
-export function freezePhotoSubject(
-  db: Db,
-  attempt: PhotoAttempt,
-  subject: FrozenPhotoSubject,
-  now: () => Date
-): boolean {
-  if (!hasPhotoAuthority(db, attempt, attempt.turnId, attempt.fence, now)) return false
-  if (subject.text.trim() === '' || [...subject.text].length > 100) return false
-  const request = readPhotoRequest(db, attempt)
-  if (!request) return false
-  const fastPath =
-    request.gateKind === 'fast_path' && request.intent === 'positive' && request.resolutionState === 'pending'
-  if (request.resolutionState != null && request.resolutionState !== 'authorized' && !fastPath) return false
-  const evidence = JSON.stringify(subject.evidence)
-  if (evidence.length > 2048) return false
-  return (
-    db
-      .prepare(
-        `UPDATE web_photo_ingress SET subject = ?, depiction = ?, subject_evidence = ?,
-       resolution_state = CASE WHEN ? THEN 'authorized' ELSE resolution_state END,
-       resolution_source = CASE WHEN ? THEN 'policy' ELSE resolution_source END,
-       requested_count = CASE WHEN ? THEN 1 ELSE requested_count END
-     WHERE chat_id = ? AND inbound_mid = ? AND subject IS NULL`
-      )
-      .run(
-        subject.text,
-        subject.depiction,
-        evidence,
-        Number(fastPath),
-        Number(fastPath),
-        Number(fastPath),
-        attempt.chatId,
-        attempt.mid
-      ).changes === 1
-  )
-}
-
 /** Registry calls this inside the same transaction as its successful tool result and receipt insert. */
 export function bindPreparedPhoto(db: Db, attempt: PhotoAttempt, prepared: PreparedPhoto, now: () => Date): boolean {
   if (!hasPhotoAuthority(db, attempt, attempt.turnId, attempt.fence, now)) return false
@@ -330,33 +249,25 @@ export function authoredHash(text: string): string {
 
 export interface StoredPhotoRequest {
   origin: PhotoOrigin
-  intent: 'positive' | 'ambiguous'
   deadline: string
   think: boolean
   forgetEpoch: number
   actionHash: string | null
-  subject: string | null
-  depiction: string | null
-  subjectEvidence: string | null
-  gateKind?: PhotoResolutionGate | null
-  selectedQuoteRetry?: boolean
-  selectedClarificationOriginHash: string | null
-  resolutionState?: PhotoResolutionState | null
-  resolutionPlan?: PhotoResolutionPlan | null
-  resolutionSource?: PhotoResolutionSource | null
-  requestedCount?: number | null
+  resolutionPlan: PhotoResolutionPlan | null
+  retiredPlan: boolean
+  photoFence?: PhotoFence
 }
+
 export function readPhotoRequest(db: Db, input: PhotoBinding): StoredPhotoRequest | undefined {
   const row = db
     .prepare(
-      `SELECT origin,intent_kind,deadline,think,forget_epoch,action_hash,subject,depiction,subject_evidence,
-       gate_kind,resolution_state,resolution_plan,resolution_source,requested_count,cancelled_at,selected_quote_retry,selected_clarification_origin_hash FROM web_photo_ingress
+      `SELECT origin,deadline,think,forget_epoch,action_hash,subject,depiction,subject_evidence,
+       resolution_state,resolution_plan,resolution_source,requested_count FROM web_photo_ingress
      WHERE chat_id=? AND inbound_mid=? AND sender_id=? AND route_id=? AND disposition='owned'`
     )
     .get(input.chatId, input.mid, input.senderId, input.routeId) as
     | {
         origin: PhotoOrigin
-        intent_kind: 'positive' | 'ambiguous' | null
         deadline: string
         think: number
         forget_epoch: number
@@ -364,272 +275,103 @@ export function readPhotoRequest(db: Db, input: PhotoBinding): StoredPhotoReques
         subject: string | null
         depiction: string | null
         subject_evidence: string | null
-        gate_kind: PhotoResolutionGate | null
-        resolution_state: PhotoResolutionState | null
+        resolution_state: string | null
         resolution_plan: string | null
-        resolution_source: PhotoResolutionSource | null
+        resolution_source: 'policy' | 'model' | null
         requested_count: number | null
-        cancelled_at: string | null
-        selected_quote_retry: number
-        selected_clarification_origin_hash: string | null
       }
     | undefined
   if (!row) return undefined
   let plan: PhotoResolutionPlan | null = null
   if (row.resolution_plan !== null) {
-    try {
-      const parsed = photoResolutionPlanSchema.safeParse(JSON.parse(row.resolution_plan))
-      if (!parsed.success) return undefined
-      plan = parsed.data
-    } catch {
-      return undefined
+    const parsed = photoResolutionPlanSchema.safeParse(JSON.parse(row.resolution_plan))
+    if (parsed.success && row.resolution_source === 'model') {
+      const decision = parsed.data
+      if (
+        decision.decision === 'photo'
+          ? row.resolution_state === 'authorized' &&
+            row.requested_count === decision.count &&
+            row.subject === decision.subject &&
+            row.depiction === 'photo'
+          : row.resolution_state === 'facts_only' && row.requested_count === null && row.subject === null
+      ) {
+        plan = decision
+      }
     }
-    if (
-      !matchesSelectedClarification(plan, row.selected_clarification_origin_hash) ||
-      row.resolution_state !== resolutionState(plan) ||
-      (row.resolution_source !== 'policy' && row.resolution_source !== 'model') ||
-      (row.subject !== null && (plan.decision !== 'photo' || row.depiction !== plan.depiction)) ||
-      row.requested_count !== (plan.decision === 'photo' ? plan.requestedCount : null)
-    )
-      return undefined
-  } else if (row.resolution_state === null || row.resolution_state === 'pending') {
-    if (row.resolution_source !== null || row.requested_count !== null) return undefined
-  } else if (row.cancelled_at === null) {
-    // The only live terminal state allowed without a plan is the deterministic frozen subject.
-    if (
-      row.resolution_state !== 'authorized' ||
-      row.gate_kind !== 'fast_path' ||
-      row.intent_kind !== 'positive' ||
-      row.resolution_source !== 'policy' ||
-      row.requested_count !== 1 ||
-      row.subject === null
-    )
-      return undefined
   }
+  const fence =
+    row.subject_evidence && plan?.decision === 'photo'
+      ? photoFenceSchema.safeParse(JSON.parse(row.subject_evidence))
+      : undefined
+  if (fence && !fence.success) plan = null
   return {
     origin: row.origin,
-    intent: row.intent_kind ?? 'ambiguous',
     deadline: row.deadline,
     think: row.think === 1,
     forgetEpoch: row.forget_epoch,
     actionHash: row.action_hash,
-    subject: row.subject,
-    depiction: row.depiction,
-    subjectEvidence: row.subject_evidence,
-    gateKind: row.gate_kind,
-    ...(row.selected_quote_retry === 1 ? { selectedQuoteRetry: true } : {}),
-    selectedClarificationOriginHash: row.selected_clarification_origin_hash,
-    resolutionState: row.resolution_state,
     resolutionPlan: plan,
-    resolutionSource: row.resolution_source,
-    requestedCount: row.requested_count
+    ...(fence?.success ? { photoFence: fence.data } : {}),
+    retiredPlan:
+      !plan &&
+      (row.resolution_plan !== null ||
+        row.subject !== null ||
+        row.resolution_source !== null ||
+        row.requested_count !== null ||
+        (row.resolution_state !== null && row.resolution_state !== 'pending'))
   }
 }
 
-/** A selected grant may expire or be replaced, but cannot authorize a different photo. */
-function matchesSelectedClarification(plan: PhotoResolutionPlan, hash: string | null): boolean {
-  return (
-    hash === null ||
-    plan.decision !== 'photo' ||
-    (plan.continuation?.kind === 'clarification' && authoredHash(plan.continuation.originMid) === hash)
-  )
-}
-
-function resolutionState(plan: PhotoResolutionPlan): PhotoResolutionState {
-  return plan.decision === 'photo' ? 'authorized' : plan.decision
-}
-
-/** The caller validates live scope and exact spans; storage commits a single immutable decision. */
+/** Commit one decision. A deferred persona nomination can replace an unprepared forced decision. */
 export function persistPhotoResolution(
   db: Db,
   attempt: PhotoAttempt,
   plan: PhotoResolutionPlan,
-  source: PhotoResolutionSource,
-  now: () => Date
+  now: () => Date,
+  replaceForcedDecision = false,
+  fence?: PhotoFence
 ): boolean {
   const parsed = photoResolutionPlanSchema.safeParse(plan)
-  if (!parsed.success || (source !== 'policy' && source !== 'model')) return false
-  const at = now()
-  const clock = () => at
-  if (!hasPhotoAuthority(db, attempt, attempt.turnId, attempt.fence, clock)) return false
+  if (!parsed.success || !hasPhotoAuthority(db, attempt, attempt.turnId, attempt.fence, now)) return false
   const request = readPhotoRequest(db, attempt)
+  const decision = parsed.data
   if (
     !request ||
-    request.subject !== null ||
-    (request.resolutionState != null && request.resolutionState !== 'pending')
+    request.retiredPlan ||
+    (request.resolutionPlan &&
+      !(
+        replaceForcedDecision &&
+        request.resolutionPlan.source === 'forced' &&
+        decision.decision === 'photo' &&
+        decision.source === 'persona'
+      ))
   )
     return false
-  const decision = parsed.data
-  if (!matchesSelectedClarification(decision, request.selectedClarificationOriginHash)) return false
-  const continuation = decision.decision === 'photo' ? decision.continuation : undefined
-  if (
-    continuation &&
-    !photoContinuations(db, attempt, at).some(
-      (origin) => origin.originMid === continuation.originMid && origin.kind === continuation.kind
-    )
-  )
-    return false
-
-  // A nested transaction is a savepoint inside storage.tx. Undo both writes if either loses its conditional update.
-  const rejected = Symbol('photo resolution transition rejected')
-  try {
-    return db.transaction(() => {
-      const changed = db
-        .prepare(
-          `UPDATE web_photo_ingress SET resolution_state=?,resolution_plan=?,resolution_source=?,requested_count=?
-         WHERE chat_id=? AND inbound_mid=? AND (resolution_state IS NULL OR resolution_state='pending')`
-        )
-        .run(
-          resolutionState(decision),
-          JSON.stringify(decision),
-          source,
-          decision.decision === 'photo' ? decision.requestedCount : null,
-          attempt.chatId,
-          attempt.mid
-        )
-      if (changed.changes !== 1) return false
-      if (continuation) {
-        if (!consumeContinuation(db, attempt, continuation.originMid)) throw rejected
-        const removed = db
-          .prepare(
-            'DELETE FROM web_photo_clarification WHERE chat_id=? AND sender_id=? AND route_id=? AND origin_mid=?'
-          )
-          .run(attempt.chatId, attempt.senderId, attempt.routeId, continuation.originMid)
-        if (continuation.kind === 'clarification' && removed.changes !== 1) throw rejected
-      }
-      return true
-    })()
-  } catch (error) {
-    if (error === rejected) return false
-    throw error
-  }
-}
-
-/** A saved clarification takes precedence over a recent audited unavailable preparation.
- * At ingress, the origin must still be an authenticated user message in the retained conversation window.
- */
-export function readPhotoContinuation(
-  db: Db,
-  binding: PhotoBinding,
-  now: () => Date,
-  limits = { historyEnabled: true, maxMessages: 100, windowDays: 30 }
-): PhotoContinuation | undefined {
-  const maxMessages = Math.floor(Math.min(limits.maxMessages, 100))
-  if (
-    !limits.historyEnabled ||
-    !Number.isFinite(maxMessages) ||
-    maxMessages <= 0 ||
-    !Number.isFinite(limits.windowDays) ||
-    limits.windowDays < 0
-  )
-    return undefined
-  const at = now()
-  const oldest = new Date(at.getTime() - limits.windowDays * 86_400_000)
-  if (!Number.isFinite(oldest.getTime())) return undefined
-  const rows = db
-    .prepare(
-      `SELECT s.mid,s.content,p.authored_hash FROM (
-       SELECT mid,content,role,sender_id FROM session_message
-       WHERE chat_id=? AND created_at>=? AND created_at<=? ORDER BY id DESC LIMIT ?
-     ) s JOIN web_photo_ingress p ON p.chat_id=? AND p.inbound_mid=s.mid AND p.sender_id=s.sender_id
-     WHERE s.role='user' AND s.sender_id=? AND p.route_id=? AND p.forget_epoch=? AND p.disposition='owned'`
-    )
-    .all(
-      binding.chatId,
-      oldest.toISOString(),
-      at.toISOString(),
-      maxMessages,
-      binding.chatId,
-      binding.senderId,
-      binding.routeId,
-      forgetEpoch(db, binding.chatId)
-    ) as { mid: string; content: string; authored_hash: string | null }[]
-  const retained = new Set(
-    rows
-      .filter((row) => row.content !== FORGOTTEN_MESSAGE && row.authored_hash === authoredHash(row.content))
-      .map((row) => row.mid)
-  )
-  if (retained.size === 0) return undefined
-  return photoContinuations(db, binding, at).find((origin) => retained.has(origin.originMid))
-}
-
-function photoContinuations(db: Db, binding: PhotoBinding, at: Date): PhotoContinuation[] {
-  const params = {
-    ...binding,
-    epoch: forgetEpoch(db, binding.chatId),
-    at: at.toISOString(),
-    cutoff: new Date(at.getTime() - 120_000).toISOString(),
-    failureReasons: JSON.stringify(photoPreparationFailureSchema.options)
-  }
-  const eligible = `p.chat_id=@chatId AND p.sender_id=@senderId AND p.route_id=@routeId
-    AND p.inbound_mid<>@mid AND p.forget_epoch=@epoch AND p.disposition='owned'
-    AND p.cancelled_at IS NULL AND p.continuation_consumed_by IS NULL`
-  const clarification = db
-    .prepare(
-      `SELECT p.inbound_mid AS originMid, 'clarification' AS kind
-     FROM web_photo_clarification c
-     JOIN web_photo_ingress p ON p.chat_id=c.chat_id AND p.inbound_mid=c.origin_mid
-       AND p.sender_id=c.sender_id AND p.route_id=c.route_id AND p.forget_epoch=c.forget_epoch
-     WHERE ${eligible} AND c.expires_at>@at`
-    )
-    .get(params) as PhotoContinuation | undefined
-  const unavailable = db
-    .prepare(
-      `SELECT p.inbound_mid AS originMid, 'unavailable' AS kind
-     FROM web_photo_ingress p
-     JOIN turn t ON t.turn_id=p.attempt_turn_id AND t.chat_id=p.chat_id AND t.sender_id=p.sender_id
-     JOIN tool_call tc ON tc.turn_id=t.turn_id AND tc.tool='send_photo'
-     WHERE ${eligible}
-       AND t.state='delivered' AND t.ended_at<=@at
-       AND (p.resolution_state='authorized' OR
-         (p.resolution_state IS NULL AND p.gate_kind IS NULL AND p.intent_kind='positive'))
-       AND (tc.outcome='unavailable' OR (tc.outcome IN ('timeout','error')
-         AND tc.photo_failure_reason IN (SELECT value FROM json_each(@failureReasons))))
-       AND p.preparation_receipt_id IS NULL AND tc.receipt_id IS NULL
-       AND NOT EXISTS (SELECT 1 FROM receipt r WHERE r.turn_id=t.turn_id AND r.chat_id=p.chat_id
-         AND r.tool='send_photo')
-       AND NOT EXISTS (SELECT 1 FROM standalone_delivery d WHERE d.chat_id=p.chat_id
-         AND d.inbound_mid=p.inbound_mid AND d.web_photo_receipt_id IS NOT NULL)
-       AND strftime('%Y-%m-%dT%H:%M:%fZ', tc.started_at, (tc.duration_ms / 1000.0) || ' seconds')>@cutoff
-       AND strftime('%Y-%m-%dT%H:%M:%fZ', tc.started_at, (tc.duration_ms / 1000.0) || ' seconds')<=@at
-     GROUP BY p.inbound_mid
-     ORDER BY max(strftime('%Y-%m-%dT%H:%M:%fZ', tc.started_at, (tc.duration_ms / 1000.0) || ' seconds')) DESC,
-       p.created_at DESC, p.inbound_mid DESC`
-    )
-    .all(params) as PhotoContinuation[]
-  return clarification ? [clarification, ...unavailable] : unavailable
-}
-
-function continuationConsumer(mid: string): string {
-  // Keep the tombstone bounded even if an older gateway supplied an unusually long MID.
-  return mid.length > 0 && mid.length <= 256 ? mid : authoredHash(mid)
-}
-
-function consumeContinuation(db: Db, binding: PhotoBinding, originMid: string): boolean {
-  const consumedBy = continuationConsumer(binding.mid)
+  const photo = decision.decision === 'photo' ? decision : undefined
   return (
     db
       .prepare(
-        `UPDATE web_photo_ingress SET continuation_consumed_by=?
-     WHERE chat_id=? AND sender_id=? AND route_id=? AND inbound_mid=? AND inbound_mid<>?
-       AND disposition='owned' AND forget_epoch=? AND cancelled_at IS NULL AND continuation_consumed_by IS NULL`
+        `UPDATE web_photo_ingress SET resolution_state=?,resolution_plan=?,resolution_source='model',
+       requested_count=?,subject=?,depiction=?,subject_evidence=? WHERE chat_id=? AND inbound_mid=? AND attempt_fence=? AND preparation_receipt_id IS NULL`
       )
       .run(
-        consumedBy,
-        binding.chatId,
-        binding.senderId,
-        binding.routeId,
-        originMid,
-        binding.mid,
-        forgetEpoch(db, binding.chatId)
+        photo ? 'authorized' : 'facts_only',
+        JSON.stringify(decision),
+        photo?.count ?? null,
+        photo?.subject ?? null,
+        photo ? 'photo' : null,
+        photo && fence ? JSON.stringify(fence) : null,
+        attempt.chatId,
+        attempt.mid,
+        attempt.fence
       ).changes === 1
   )
 }
 
-/**
- * Withdraw continuation consent for every predecessor, including attempts still running.
- * Do not cancel their deliveries. A late tool result or clarification cannot reopen consent.
- */
+function continuationConsumer(mid: string): string {
+  return authoredHash(mid)
+}
+
 export function clearPhotoContinuation(db: Db, binding: PhotoBinding, now: () => Date): void {
   const epoch = forgetEpoch(db, binding.chatId)
   const current = db

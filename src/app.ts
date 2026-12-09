@@ -94,7 +94,8 @@ import { createSerpApiPhotoSearch } from './tools/photo-discovery.js'
 import { createFetchPagePort, type ToolPorts } from './tools/ports.js'
 import { createToolRegistry, type ToolRegistry } from './tools/registry.js'
 import { type Alerter, createAlerter } from './turn/alerts.js'
-import { createTurnService, revalidateSelectedPhotoClaim, type TurnService } from './turn/pipeline.js'
+import { currentPhotoHistoryLimits } from './turn/photo-window.js'
+import { createTurnService, type TurnService } from './turn/pipeline.js'
 import type { TurnRunner } from './turn/types.js'
 
 // The service, put together (docs/trd/system.md). One function builds every part in the start-up order of
@@ -272,23 +273,10 @@ export async function createApp(options: AppOptions): Promise<App> {
       currentRoute: currentPhotoRoute,
       photoMimes,
       mayDeliverPhoto: mayPreparePhoto,
-      revalidateSelectedOrigin: (db, attempt, request) => {
-        const chat = getChat(storage, attempt.chatId)
-        if (chat?.status !== 'active') return false
-        const settings = resolveSettings(storage, chat)
-        const character = settings['character']?.value
-        const pack = typeof character === 'string' ? packs().packs.get(character) : undefined
+      photoHistoryEnabled: (chatId) => {
+        const chat = getChat(storage, chatId)
         return (
-          !!pack &&
-          revalidateSelectedPhotoClaim(
-            db,
-            attempt,
-            request,
-            pack.card.displayName,
-            settings,
-            config.records.windowDays,
-            now
-          )
+          !!chat && currentPhotoHistoryLimits(resolveSettings(storage, chat), config.records.windowDays).historyEnabled
         )
       },
       mayDeliverReply: (routeId, chatId, senderId) => {
@@ -856,7 +844,6 @@ export async function createApp(options: AppOptions): Promise<App> {
         nativeOnly: () => !!(legacyPhoto?.selected() || standaloneGateway?.photoSelected()),
         mayPrepare: mayPreparePhoto,
         mimes: photoMimes,
-        ...(search ? { identifySearch: search } : {}),
         cleaner: textCleaner,
         selectSticker: (routeId, context, built) =>
           legacyStickerReplies(routeId)

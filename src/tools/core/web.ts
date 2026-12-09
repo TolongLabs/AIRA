@@ -5,6 +5,7 @@ import { modelPostResult } from '../../social/result.js'
 import { PLATFORM_NAME, readPolicyTarget, recognitionOnlyName, type SocialPostTarget } from '../../social/urls.js'
 import type { Storage } from '../../storage/database.js'
 import { putFile, readOwnedFile } from '../../storage/files.js'
+import { photoSubjectSchema } from '../../turn/photo-decision.js'
 import type { PhotoPreparationArgs } from '../../turn/photo-phase.js'
 import { photoProviderDiagnosticsSchema } from '../../turn/photo-resolution-types.js'
 import { SOURCE_ID, type SourceEntry } from '../../turn/sources.js'
@@ -234,9 +235,6 @@ async function prepareOwnedPhoto(storage: Storage, ports: ToolPorts, args: Photo
     return { ok: false, kind: 'timeout', reason: 'budget_exhausted' } as const
   if (args.reuse) {
     const file = args.reuse
-    if (file.sha256 === args.excludeImageSha256) {
-      return { ok: false, kind: 'unavailable', reason: 'no_eligible_candidates' } as const
-    }
     const mime = Object.entries(IMAGE_EXTENSIONS).find(([, ext]) => file.path.endsWith(ext))?.[0]
     const data = readOwnedFile(ports.filesDir, file, MAX_PHOTO_BYTES)
     if (!data || !mime || !validatePhotoSignature({ data, contentType: mime }, control.allowedMimes)) {
@@ -260,12 +258,17 @@ async function prepareOwnedPhoto(storage: Storage, ports: ToolPorts, args: Photo
   }
   const remaining = deadline - now()
   if (remaining <= 0) return { ok: false, kind: 'timeout', reason: 'budget_exhausted' } as const
+  const product =
+    /\b(?:plush(?:ie)?s?|figurines?|figures?|toys?|replicas?|collectibles?|models?|dolls?|keychains?|mugs?|phones?|smartphones?|iphone|laptops?|tablets?|cameras?|shoes?|sneakers?|watches?|cars?|bicycles?|furniture|patung|boneka)\b|毛绒玩具|毛絨玩具|手办|手辦|模型|公仔/iu.test(
+      args.subject
+    )
   const discovery = await discoverPhotoCandidates({
     ...args,
+    product,
     photoSearch: ports.photoSearch,
     search: ports.search,
     signal: context.signal,
-    budgetMs: Math.min(args.photoOnly ? 10_000 : 8_000, remaining > 4000 ? remaining - 4000 : remaining / 2)
+    budgetMs: Math.min(8_000, remaining > 4000 ? remaining - 4000 : remaining / 2)
   })
   const diagnostics = photoProviderDiagnosticsSchema.safeParse(discovery.diagnostics)
   if (diagnostics.success) control.discoveryDiagnostics = diagnostics.data
@@ -284,6 +287,7 @@ async function prepareOwnedPhoto(storage: Storage, ports: ToolPorts, args: Photo
   if ('reason' in discovery) return failed(discovery.reason)
   const selection = await selectPhotoCandidateDetailed({
     ...args,
+    product,
     candidates: discovery.candidates,
     comparisonSubject: discovery.comparisonSubject,
     page: ports.page,
@@ -310,6 +314,11 @@ async function prepareOwnedPhoto(storage: Storage, ports: ToolPorts, args: Photo
   })
   return { ok: true, data } as const
 }
+
+export const ownedPhotoToolSchema = z.strictObject({
+  subject: photoSubjectSchema.meta({ minLength: 1, maxLength: 120 }),
+  count: z.int().min(1).max(3).default(1)
+})
 
 export function sendPhotoTool(
   storage: Storage,

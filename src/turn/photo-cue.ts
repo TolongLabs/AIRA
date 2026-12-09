@@ -52,7 +52,23 @@ const LATIN_CUES = [
 ]
 
 /** Han-script cue fragments (Simplified and Traditional). Matched anywhere. */
-const HAN_CUES = ['照片', '相片', '图片', '圖片', '图', '圖', '看看', '看一下', '看一看', '发张', '發張', '来张', '來張', '长什么样', '長什麼樣']
+const HAN_CUES = [
+  '照片',
+  '相片',
+  '图片',
+  '圖片',
+  '图',
+  '圖',
+  '看看',
+  '看一下',
+  '看一看',
+  '发张',
+  '發張',
+  '来张',
+  '來張',
+  '长什么样',
+  '長什麼樣'
+]
 
 const LATIN = new RegExp(`(?:^|[^\\p{L}\\p{N}])(?:${LATIN_CUES.join('|')})(?=$|[^\\p{L}\\p{N}])`, 'iu')
 const HAN = new RegExp(HAN_CUES.join('|'), 'u')

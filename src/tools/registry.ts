@@ -1,4 +1,5 @@
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { recordSocialLookup } from '../records/autofetch.js'
 import type { Logger } from '../records/logger.js'
@@ -6,21 +7,18 @@ import type { Redactor } from '../records/redact.js'
 import { recordFailure, recordToolCall, type ToolCallSource } from '../records/turn-record.js'
 import type { SocialLookupObservation, SocialLookupObserver } from '../social/types.js'
 import { type Db, isoNow, type Storage } from '../storage/database.js'
-import { bindPreparedPhoto, freezePhotoSubject, readPhotoRequest } from '../storage/web-photo.js'
+import { bindPreparedPhoto } from '../storage/web-photo.js'
 import {
   currentPhotoGrant,
   type PhotoPreparationArgs,
   type PhotoTurnControl,
-  photoNominationSchema,
   photoPhaseAllows,
-  photoPolicyNominationSchema,
   readBoundPhoto
 } from '../turn/photo-phase.js'
 import { photoPreparationFailureSchema, photoProviderDiagnosticsSchema } from '../turn/photo-resolution-types.js'
-import { photoResolutionPrimary, photoResolutionSubject } from '../turn/photo-resolver.js'
-import { groundPhotoSubject } from '../turn/photo-subject.js'
 import { type SourceLookup, searchLookup } from '../turn/sources.js'
 import type { OfferedTool, TurnContext } from '../turn/types.js'
+import { ownedPhotoToolSchema } from './core/web.js'
 import { outcomePayload } from './outcomes.js'
 import type { Receipt, ReceiptDraft, ToolContext, ToolDefinition, ToolFailure, ToolResult } from './types.js'
 
@@ -95,7 +93,7 @@ export interface ToolRegistry {
     name: string,
     args: unknown,
     context: TurnContext,
-    call: { callId: string; source: ToolCallSource; signal?: AbortSignal }
+    call: { callId: string; source: ToolCallSource; signal?: AbortSignal; preparation?: boolean }
   ): Promise<ToolResult>
   /** Text for prompt block 3: one line per tool offered this turn (`- <name>: <description>`), under a short heading. */
   rulesText(context: TurnContext): string
@@ -126,8 +124,8 @@ interface StoredReceiptRow {
 }
 
 interface PhotoCall {
-  control: PhotoTurnControl
   args: PhotoPreparationArgs
+  control: PhotoTurnControl
   source: ToolCallSource
 }
 
@@ -239,12 +237,12 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
 
   const offeredDescription = (def: ToolDefinition, context: TurnContext, catalog = false): string =>
     !catalog && def.name === 'send_photo' && context.photo
-      ? 'Prepares one real photo of the grounded subject for later delivery. Does not send it.'
+      ? 'Request one real photo of a subject to attach after the reply.'
       : def.description
 
   const checkAccess = (def: ToolDefinition, source: ToolCallSource, context: TurnContext): ToolFailure | undefined => {
     if (context.portableReminder) return { ok: false, kind: 'refused', reason: 'standalone reminder is text only' }
-    if (source === 'policy' && (def.name !== 'send_photo' || !context.photo))
+    if (source === 'policy' && (def.name !== 'send_photo' || context.photo?.phase !== 'prepare'))
       return { ok: false, kind: 'refused', reason: 'policy preparation is not authorized' }
     if (def.mode === 'explicit' && source === 'model') {
       return { ok: false, kind: 'refused', reason: 'tool is explicit only' }
@@ -320,15 +318,13 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
 
     const checkPhotoCommit = (db: Db) => {
       if (!photoCall) return
-      const { control, args, source } = photoCall
-      const frozen = readPhotoRequest(db, control.attempt)
+      const { control, source } = photoCall
       if (
         controller.signal.aborted ||
+        control.phase !== 'prepare' ||
         control.slot !== 'used' ||
         !currentPhotoGrant(db, context, control, now) ||
-        checkAccess(def, source, context) ||
-        frozen?.subject !== args.subject ||
-        frozen.depiction !== args.depiction
+        checkAccess(def, source, context)
       ) {
         throw new Error('photo preparation authority expired')
       }
@@ -542,7 +538,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     args: unknown,
     context: TurnContext,
     control: PhotoTurnControl,
-    call: { callId: string; source: ToolCallSource; signal?: AbortSignal }
+    call: { callId: string; source: ToolCallSource; signal?: AbortSignal; preparation?: boolean }
   ): Promise<{ result: ToolResult; error?: unknown }> => {
     const finish = (result: ToolFailure, outcome: PhotoTurnControl['outcome']) => {
       if (control.outcome === 'unresolved') control.outcome = outcome
@@ -554,96 +550,31 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
       const prep = deps.storage.tx((db) => {
         if (call.signal?.aborted || control.slot !== 'used' || !currentPhotoGrant(db, context, control, now))
           return undefined
-        const request = readPhotoRequest(db, control.attempt)
-        if (!request || request.origin === 'command' || call.source === 'command') return undefined
-        // A model-supplied call id is never authority to reuse a previous result.
-        if (db.prepare('SELECT 1 FROM tool_result WHERE call_id = ?').get(call.callId)) return undefined
-        const live = control.liveFence()
-        if (!live) return 'clarify' as const
-        const plan = control.resolvedPlan
-        const policy = control.policyNomination
-        let subject: { subject: string; depiction: PhotoPreparationArgs['depiction']; evidence: object }
-        if (plan) {
-          if (call.source !== 'policy' || !policy || !photoPolicyNominationSchema(policy).safeParse(args).success)
-            return 'clarify' as const
-          subject = {
-            subject: photoResolutionSubject(plan),
-            depiction: plan.depiction,
-            evidence: {
-              primary: plan.primary,
-              ...(plan.qualifier ? { qualifier: plan.qualifier } : {}),
-              ...(plan.identified
-                ? {
-                    identificationDigest: createHash('sha256')
-                      .update(JSON.stringify(plan.identified.evidence))
-                      .digest('hex')
-                  }
-                : {})
-            }
-          }
-        } else {
-          const parsed = photoNominationSchema(control.scope, request.depiction).safeParse(args)
-          if (!parsed.success) return 'clarify' as const
-          if (call.source === 'policy' && (!policy || !photoPolicyNominationSchema(policy).safeParse(args).success))
-            return 'clarify' as const
-          const grounded = groundPhotoSubject(control.scope, parsed.data, live)
-          if (grounded.kind !== 'grounded') return 'clarify' as const
-          subject = { ...grounded, evidence: { sourceId: grounded.sourceId, range: grounded.range } }
-        }
-        if (request.subject !== null) {
-          // Retry or an authenticated confirmation. Never replace the already frozen target.
-          if (request.subject !== subject.subject || request.depiction !== subject.depiction) return 'clarify' as const
-        } else if (
-          !freezePhotoSubject(
-            db,
-            control.attempt,
-            {
-              text: subject.subject,
-              depiction: subject.depiction,
-              evidence: subject.evidence
-            },
-            now
-          )
+        const plan = control.plan
+        const source = plan?.source === 'forced' ? 'policy' : 'model'
+        if (
+          !plan ||
+          call.source !== source ||
+          (source === 'model' && !call.preparation) ||
+          !isDeepStrictEqual(args, {
+            subject: plan.subject,
+            count: plan.count,
+            source: plan.source
+          })
         )
           return undefined
-
+        if (db.prepare('SELECT 1 FROM tool_result WHERE call_id = ?').get(call.callId)) return undefined
         const reuse = readBoundPhoto(db, control.attempt)
         if (reuse === null) return 'failed' as const
-        const modifier =
-          subject.depiction === 'photo'
-            ? 'photo'
-            : subject.depiction === 'portrait'
-              ? 'portrait photo'
-              : subject.depiction === 'aerial'
-                ? 'aerial photo'
-                : 'full body photo'
         return {
-          query: `${subject.subject} ${modifier}`,
-          subject: subject.subject,
-          depiction: subject.depiction,
-          ...(control.photoOnly ? { photoOnly: true } : {}),
-          ...(plan?.selectedSubject?.excludeImageSha256
-            ? { excludeImageSha256: plan.selectedSubject.excludeImageSha256 }
-            : {}),
-          ...(plan
-            ? {
-                primarySubject: photoResolutionPrimary(plan),
-                ...(plan.qualifier ? { qualifier: plan.qualifier.verbatim } : {})
-              }
-            : {}),
-          ...(plan?.qualifier ||
-          /\b(?:plush(?:ie)?s?|figurines?|figures?|toys?|replicas?|collectibles?|models?|dolls?|keychains?|mugs?|phones?|smartphones?|iphone|laptops?|tablets?|cameras?|shoes?|sneakers?|watches?|cars?|bicycles?|furniture|patung|boneka)\b|毛绒玩具|毛絨玩具|手办|手辦|模型|公仔/iu.test(
-            subject.subject
-          )
-            ? { product: true }
-            : {}),
+          query: plan.subject,
+          subject: plan.subject,
+          depiction: 'photo' as const,
           ...(reuse ? { reuse } : {})
         }
       })
       if (prep === undefined)
         return finish({ ok: false, kind: 'refused', reason: 'photo preparation is not authorized' }, 'disabled')
-      if (prep === 'clarify')
-        return finish({ ok: false, kind: 'refused', reason: 'photo subject needs clarification' }, 'clarify')
       if (prep === 'failed')
         return finish({ ok: false, kind: 'error', reason: 'bound photo evidence is unavailable' }, 'failed')
       const ran = await runHandler(def, prep, context, call, undefined, { control, args: prep, source: call.source })
@@ -699,7 +630,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     outcome: ToolResult,
     error: unknown,
     socialLookup?: SocialLookupObservation
-  ): void => {
+  ): number | undefined => {
     if (outcome.ok) noteSources(name, args, outcome.data, context, call.callId)
     const durationMs = Math.max(0, now().getTime() - startedAt.getTime())
     const outcomeLabel = outcome.ok ? 'ok' : outcome.kind
@@ -726,18 +657,38 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     const receiptId = outcome.ok ? outcome.receipt?.receiptId : undefined
     try {
       const toolCallId = deps.storage.tx((db) => {
-        const id = recordToolCall(db, {
-          turnId: context.turnId,
-          tool: name,
-          source: call.source,
-          startedAt,
-          durationMs,
-          outcome: outcomeLabel,
-          receiptId,
-          photoFailureReason,
-          photoProviderDiagnostics,
-          args
-        })
+        const previous =
+          context.photo?.phase === 'prepare' && context.photo.persona?.callId === call.callId
+            ? context.photo.persona.auditId
+            : undefined
+        const id =
+          previous ??
+          recordToolCall(db, {
+            turnId: context.turnId,
+            tool: name,
+            source: call.source,
+            startedAt,
+            durationMs,
+            outcome: outcomeLabel,
+            receiptId,
+            photoFailureReason,
+            photoProviderDiagnostics,
+            args
+          })
+        if (previous !== undefined) {
+          db.prepare(
+            `UPDATE tool_call SET duration_ms=duration_ms+?,outcome=?,receipt_id=?,
+             photo_failure_reason=?,photo_provider_diagnostics=? WHERE id=? AND turn_id=?`
+          ).run(
+            durationMs,
+            outcomeLabel,
+            receiptId ?? null,
+            photoFailureReason ?? null,
+            photoProviderDiagnostics ? JSON.stringify(photoProviderDiagnostics) : null,
+            previous,
+            context.turnId
+          )
+        }
         if (!outcome.ok && (outcome.kind === 'timeout' || outcome.kind === 'error' || outcome.kind === 'refused')) {
           const failureKind =
             outcome.kind === 'timeout' ? 'tool_timeout' : outcome.kind === 'error' ? 'tool_error' : 'tool_refused'
@@ -771,6 +722,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
           deps.logger.warn('social.lookup_record_failed', { consumer: 'tool' })
         }
       }
+      return toolCallId
     } catch (err) {
       deps.logger.warn('tool_record_failed', { turnId: context.turnId, tool: name, error: err })
     }
@@ -849,19 +801,26 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
   }
 
   const makeOfferedCall =
-    (name: string, context: TurnContext, policy = false) =>
+    (name: string, context: TurnContext, prepare = false) =>
     async (args: unknown, callId: string, signal: AbortSignal) => {
       // The policy entry point exists only on the core-owned photo tool, not the model schema.
-      const source = policy
-        ? 'policy'
+      const source = prepare
+        ? context.photo?.plan?.source === 'forced'
+          ? 'policy'
+          : 'model'
         : context.kind === 'command' && context.commandTool === name
           ? 'command'
           : 'model'
-      const result = await registry.call(name, args, context, { callId, source, signal })
+      const result = await registry.call(name, args, context, {
+        callId,
+        source,
+        signal,
+        ...(prepare ? { preparation: true } : {})
+      })
       if (result.ok) {
         return {
           ok: true,
-          content: JSON.stringify(result.data),
+          content: typeof result.data === 'string' ? result.data : JSON.stringify(result.data),
           ...(result.receipt ? { receiptId: result.receipt.receiptId } : {})
         }
       }
@@ -873,7 +832,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     name: string,
     args: unknown,
     context: TurnContext,
-    call: { callId: string; source: ToolCallSource; signal?: AbortSignal },
+    call: { callId: string; source: ToolCallSource; signal?: AbortSignal; preparation?: boolean },
     startedPhoto: PhotoTurnControl | undefined,
     startedPhase: PhotoTurnControl['phase'] | undefined,
     reserved: boolean
@@ -900,7 +859,34 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     ) {
       result = { ok: false, kind: 'refused', reason: 'tool is not available in this photo phase' }
     } else if (name === 'send_photo' && startedPhoto) {
-      if (!def) {
+      if (def && startedPhase === 'facts' && call.source === 'model') {
+        const refused = checkAccess(def, call.source, context) ?? readTainted(def, context)
+        if (refused) result = refused
+        else {
+          const parsed = ownedPhotoToolSchema.safeParse(args)
+          if (!parsed.success) {
+            result = { ok: false, kind: 'invalid', reason: formatZodIssues(parsed.error), code: 'schema' }
+          } else if (
+            call.signal?.aborted ||
+            !deps.storage.read(
+              (db) =>
+                currentPhotoGrant(db, context, startedPhoto, now) && startedPhoto.mayNominate(db, parsed.data.subject)
+            )
+          ) {
+            result = { ok: false, kind: 'refused', reason: 'photo request is not authorized' }
+          } else {
+            const { subject, count } = parsed.data
+            const accepted = {
+              ok: true,
+              data: `A photo of ${subject} will be attached by code after your reply. Do not describe it.`
+            } as const
+            const auditId = recordOutcome(name, args, context, call, startedAt, accepted, undefined)
+            startedPhoto.persona = { subject, count: count as 1 | 2 | 3, callId: call.callId, auditId }
+            return accepted
+          }
+        }
+        startedPhoto.slot = 'unused'
+      } else if (!def) {
         startedPhoto.outcome = 'disabled'
         result = { ok: false, kind: 'unavailable', reason: 'photo preparation is not set up' }
       } else {
@@ -1005,19 +991,13 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
         schema: {
           name: def.name,
           description: offeredDescription(def, context, catalog),
-          parameters: z.toJSONSchema(
-            !catalog && def.name === 'send_photo' && context.photo
-              ? context.photo.resolvedPlan && context.photo.policyNomination
-                ? photoPolicyNominationSchema(context.photo.policyNomination)
-                : photoNominationSchema(
-                    context.photo.scope,
-                    deps.storage.read((db) => readPhotoRequest(db, context.photo!.attempt)?.depiction)
-                  )
-              : def.schema
-          ) as Record<string, unknown>
+          parameters: (!catalog && def.name === 'send_photo' && context.photo
+            ? z.toJSONSchema(ownedPhotoToolSchema, { io: 'input' })
+            : z.toJSONSchema(def.schema)) as Record<string, unknown>
         },
         call: makeOfferedCall(def.name, context),
-        ...(def.name === 'send_photo' && context.photo?.policyNomination
+        ...(def.name === 'send_photo' && context.photo?.phase === 'facts' ? { deferredPhoto: true as const } : {}),
+        ...(def.name === 'send_photo' && context.photo?.phase === 'prepare'
           ? { policyCall: makeOfferedCall(def.name, context, true) }
           : {}),
         available: () =>
@@ -1061,7 +1041,8 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
       // Claim the only photo slot synchronously, before waiting for pending reads or running any handler.
       const reserved =
         name === 'send_photo' &&
-        startedPhoto?.phase === 'prepare' &&
+        startedPhoto !== undefined &&
+        photoPhaseAllows(name, context) &&
         startedPhoto.slot === 'unused' &&
         startedPhoto.outcome === 'unresolved'
       if (reserved) startedPhoto.slot = 'used'
