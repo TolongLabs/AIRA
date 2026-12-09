@@ -1392,3 +1392,37 @@ it('refuses invalid or oversized input before starting a duration probe', async 
     vi.unstubAllEnvs()
   }
 })
+
+describe('transient failures and download reasons (ADR-0212)', () => {
+  const xUrl = 'https://x.com/demo/status/1'
+
+  it('releases the repeat reservation after a timeout, so a resend looks up again', async () => {
+    const env = setup()
+    env.viewer.lookup.mockResolvedValueOnce({ status: 'failed', platform: 'x', reason: 'timeout' })
+    await env.autofetch.fetch({ chat: env.waId, text: xUrl })
+    await env.autofetch.fetch({ chat: env.waId, text: xUrl })
+    expect(env.viewer.lookup).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the reservation after a permanent failure', async () => {
+    const env = setup()
+    await env.autofetch.fetch({ chat: env.waId, text: xUrl })
+    await env.autofetch.fetch({ chat: env.waId, text: xUrl })
+    expect(env.lookups).toEqual(['x:1'])
+    expect(
+      env.storage.read((db) => db.prepare('SELECT reason FROM social_lookup ORDER BY rowid').all()).at(-1)
+    ).toEqual({ reason: 'repeat' })
+  })
+
+  it.each([
+    ['https://img.example/huge.jpg', 'download_failed'],
+    ['https://img.example/page.jpg', 'wrong_type']
+  ])('records why %s was not saved', async (url, reason) => {
+    const env = setup({ posts: { 'x:1': { photoUrls: [url] } } })
+    expect(await env.autofetch.fetch({ chat: env.waId, text: xUrl })).toEqual([])
+    expect(env.storage.read((db) => db.prepare('SELECT outcome, reason FROM social_lookup').get())).toEqual({
+      outcome: 'readable',
+      reason
+    })
+  })
+})

@@ -5,9 +5,9 @@ import {
   claimAutofetchDelivery,
   completeAutofetchDelivery,
   invalidateAutofetchDelivery,
+  type MediaSkipReason, 
   recordAutofetchHandoff,
-  recordSocialLookup,
-  type VideoSkipReason
+  recordSocialLookup
 } from '../records/autofetch.js'
 import type { Logger } from '../records/logger.js'
 import { endJobRun, startJobRun } from '../records/turn-record.js'
@@ -157,7 +157,7 @@ type DurationBand = 'le_60' | 'le_120' | 'le_180' | 'gt_180' | 'unknown'
 interface SaveOutcome {
   downloaded: boolean
   file?: { name: string; media: AutofetchMedia }
-  skip?: VideoSkipReason
+  skip?: MediaSkipReason
   measuredSec?: number
 }
 
@@ -185,9 +185,16 @@ function videoDurationBand(
 }
 
 /** Why the post's video was not kept, when it was skipped for its duration or its compression. */
-function videoSkipOf(items: readonly PostMediaItem[], saved: readonly SaveOutcome[]): VideoSkipReason | undefined {
+function videoSkipOf(items: readonly PostMediaItem[], saved: readonly SaveOutcome[]): MediaSkipReason | undefined {
   const video = items.findIndex((item) => item.kind === 'video')
   return saved[video]?.skip
+}
+
+/** A lookup that threw, hit a deadline, a rate limit or a server error may succeed on the next share. */
+function isTransient(lookup: SocialPostLookup | undefined): boolean {
+  if (!lookup) return true
+  if (lookup.status !== 'failed') return false
+  return lookup.reason === 'timeout' || lookup.reason === 'http_429' || /^http_5\d\d$/.test(lookup.reason)
 }
 
 function postMedia(
@@ -308,6 +315,12 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
     )
   }
 
+  /** A transient failure says nothing about the post, so the next share of the link is looked up again. */
+  function releaseRepeat(db: Db, chatId: string, lookupKey: string): void {
+    const digest = createHmac('sha256', chatId).update(lookupKey).digest('hex')
+    db.prepare('DELETE FROM autofetch_repeat WHERE digest = ?').run(digest)
+  }
+
   function freshTargets(
     chatId: string,
     inGroup: boolean,
@@ -352,11 +365,9 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
     if (nativeSec !== undefined && nativeSec > COMPRESSION_MAX_SECONDS) return { downloaded: false, skip: 'too_long' }
     let downloaded = false
     let measuredSec: number | undefined
+    const budget = AbortSignal.any([signal, AbortSignal.timeout(item.downloadTimeoutMs ?? AUTOFETCH_ASSET_TIMEOUT_MS)])
+    const timedOut = () => budget.aborted
     try {
-      const budget = AbortSignal.any([
-        signal,
-        AbortSignal.timeout(item.downloadTimeoutMs ?? AUTOFETCH_ASSET_TIMEOUT_MS)
-      ])
       // A video may be compressed, so it may download up to the compressor's input cap.
       const cap = isVideo && options.compressVideo ? COMPRESSION_MAX_INPUT_BYTES : maxBytes
       const file = item.shortId
@@ -364,11 +375,13 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
         : item.rangeBytes !== undefined && item.rangeBytes <= cap
           ? await options.download(item.url, budget, cap, item.headers, item.rangeBytes)
           : await options.download(item.url, budget, cap, item.headers)
-      if (budget.aborted) return { downloaded }
+      if (budget.aborted) return { downloaded, skip: 'download_timeout' }
       const mime = file.contentType.split(';')[0]?.trim().toLowerCase() ?? ''
       const ext = EXTENSIONS[mime]
       const kindMatches = isVideo ? mime === 'video/mp4' : mime.startsWith('image/')
-      if (!ext || !kindMatches || file.data.length > cap || !matchesSignature(mime, file.data)) return { downloaded }
+      if (!ext || !kindMatches || file.data.length > cap || !matchesSignature(mime, file.data)) {
+        return { downloaded, skip: 'wrong_type' }
+      }
       downloaded = true
       if (isVideo && nativeSec === undefined) {
         // No native duration: measure the downloaded MP4 before it is compressed or delivered.
@@ -396,7 +409,7 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
         file: { name, media: { kind: item.kind, path: join(options.hostCacheDir, name) } }
       }
     } catch {
-      return { downloaded }
+      return { downloaded, skip: timedOut() ? 'download_timeout' : 'download_failed' }
     }
   }
 
@@ -429,6 +442,13 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
                     trace = value
                   })
                   .catch(() => undefined)
+          if (!skip && isTransient(lookup)) {
+            try {
+              options.storage.tx((db) => releaseRepeat(db, chatId, target.lookupKey))
+            } catch {
+              options.logger?.warn('autofetch.record_failed', { phase: 'release' })
+            }
+          }
           const items =
             lookup?.status === 'found' && !controller.signal.aborted
               ? postMedia(lookup.post, target, chatId, allowed.inGroup, options.mirrors)
@@ -468,7 +488,8 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
                   downloaded,
                   videoDurationBand:
                     !skip && lookup?.status === 'found' ? videoDurationBand(lookup.post, items, downloads) : undefined,
-                  videoSkip: videoSkipOf(items, downloads)
+                  videoSkip: videoSkipOf(items, downloads),
+                  downloadSkip: saved.length === 0 ? downloads.find((result) => result.skip)?.skip : undefined
                 }
               )
             )
