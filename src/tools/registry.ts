@@ -566,10 +566,19 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
         if (db.prepare('SELECT 1 FROM tool_result WHERE call_id = ?').get(call.callId)) return undefined
         const reuse = readBoundPhoto(db, control.attempt)
         if (reuse === null) return 'failed' as const
+        // "Another", "a different one", "same pic": never send this chat's last file of the same subject again.
+        const previous = db
+          .prepare(
+            `SELECT file_sha256 FROM web_photo_ingress WHERE chat_id = ? AND inbound_mid <> ? AND file_sha256 IS NOT NULL
+               AND subject IS NOT NULL AND lower(subject) = lower(?) ORDER BY created_at DESC LIMIT 1`
+          )
+          .pluck()
+          .get(control.attempt.chatId, control.attempt.mid, plan.subject) as string | undefined
         return {
           query: plan.subject,
           subject: plan.subject,
           depiction: 'photo' as const,
+          ...(previous && !reuse ? { excludeImageSha256: previous, excludePreferred: true } : {}),
           ...(reuse ? { reuse } : {})
         }
       })

@@ -1715,6 +1715,13 @@ describe('native photo route through installed core seams', () => {
 
   it('refuses the seventh request by one sender inside ten minutes', async () => {
     const f = await fixture()
+    setSetting(f.app.storage, {
+      level: 'global',
+      scope: '',
+      key: 'photos.maxPerSenderPer10Min',
+      value: 6,
+      actor: 'test'
+    })
     for (let n = 1; n <= 6; n++) {
       const mid = `photo-rate-${n}`
       await f.dispatch(mid, await prepare(f, authored(mid, 'Show me a photo of Driver Kestrel.')))

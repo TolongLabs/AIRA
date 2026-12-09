@@ -236,3 +236,25 @@ describe('trusted photo notice before final footer', () => {
     expect(photoHistoryText(forReplay(result.content))).toBe(facts)
   })
 })
+
+describe('photo denials from the 9 Dec recipient test', () => {
+  it('drops sentences that deny handing over photos', () => {
+    for (const denial of [
+      "Mou, darling-kun — the actual horse is still a photograph, and photographs don't leave this bench.",
+      'Not one image has come off this bench tonight.',
+      "Different angle, sure — so angle one is a photograph I can't hand you.",
+      'Alamak, saya tak dapat hantar gambar.',
+      '我不能发照片给你。'
+    ])
+      expect(photoFactualText(`${denial} Angel Falls drops 979 metres.`)).toBe('Angel Falls drops 979 metres.')
+  })
+
+  it('keeps facts about photographs', () => {
+    for (const fact of [
+      "Photos can't be taken inside the museum.",
+      'The first photograph of the falls was published in 1949.',
+      'Bay with black points and a dark mane.'
+    ])
+      expect(photoFactualText(fact)).toBe(fact)
+  })
+})

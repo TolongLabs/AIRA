@@ -1046,6 +1046,12 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           name: 'context',
           text: 'You can attach one real photo from the web with the send_photo tool when the member asks to see something. Code attaches it after your reply; never say you cannot send pictures.'
         })
+      } else if (context.photo) {
+        // Every owned turn says that photos work, so old denials in the window cannot set the persona's line.
+        built.system.push({
+          name: 'context',
+          text: 'Real photos from the web are attached by code when a member asks for one; none is attached to this reply. Never say you cannot send, share or hand over pictures. Do not talk about photos unless the member asked; if they did, answer anything else they asked and leave the photo outcome to code.'
+        })
       }
       if (researchRow) {
         built.shape = { ...(typeof built.shape === 'object' ? built.shape : {}), maxChars: 1400, lengthBypass: false }

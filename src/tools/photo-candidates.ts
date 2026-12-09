@@ -571,6 +571,8 @@ export type PhotoSelectionInput = PhotoComposition & {
   candidates: readonly ImageCandidate[]
   comparisonSubject?: string
   excludeImageSha256?: string
+  /** Prefer another file, but return the excluded one when no other candidate qualifies. */
+  excludePreferred?: boolean
   page: Pick<PagePort, 'download'>
   allowedMimes: readonly string[]
   signal: AbortSignal
@@ -594,6 +596,7 @@ export async function selectPhotoCandidateDetailed(input: PhotoSelectionInput): 
   if (!input.allowedMimes.some((mime) => photoMime(mime))) return { reason: 'all_decodes_failed' }
   let downloaded = false
   let excluded = false
+  let excludedFile: Awaited<ReturnType<PhotoSelectionInput['page']['download']>> | undefined
   for (const candidate of ranked) {
     if (exhausted()) return { reason: 'budget_exhausted' }
     try {
@@ -609,6 +612,7 @@ export async function selectPhotoCandidateDetailed(input: PhotoSelectionInput): 
         createHash('sha256').update(file.data).digest('hex') === input.excludeImageSha256
       ) {
         excluded = true
+        excludedFile ??= file
         continue
       }
       downloaded = true
@@ -624,6 +628,21 @@ export async function selectPhotoCandidateDetailed(input: PhotoSelectionInput): 
       if (validated && !decodeSignal.aborted) return { photo: validated }
     } catch {
       // A failed or refused download consumes one of the three attempts.
+    }
+  }
+  if (input.excludePreferred && excludedFile && !exhausted()) {
+    const decodeSignal = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(Math.ceil(Math.min(DECODE_TIMEOUT_MS, remaining())))
+    ])
+    try {
+      const validated = await waitForPhotoWork(
+        () => validatePhotoImage(excludedFile, input.depiction, input.allowedMimes, decodeSignal),
+        decodeSignal
+      )
+      if (validated && !decodeSignal.aborted && !exhausted()) return { photo: validated }
+    } catch {
+      // Fall through to the failure below.
     }
   }
   return {

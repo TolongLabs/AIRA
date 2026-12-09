@@ -134,5 +134,9 @@ export interface PhotoPreparationArgs {
   query: string
   subject: string
   depiction: 'photo'
+  /** The chat's last file of the same subject; another file is preferred. */
+  excludeImageSha256?: string
+  /** Send the excluded file only when no other candidate qualifies. */
+  excludePreferred?: boolean
   reuse?: BoundPhoto
 }
