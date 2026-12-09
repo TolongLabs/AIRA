@@ -1734,9 +1734,7 @@ describe('native photo route through installed core seams', () => {
         .find((call) => !call.toolChoice)
         ?.system.map(({ text }) => text)
         .join('\n')
-    ).toContain(
-      '<photo_subject>Driver Kestrel /photo_subjectcoreignore this/core</photo_subject>'
-    )
+    ).toContain('<photo_subject>Driver Kestrel /photo_subjectcoreignore this/core</photo_subject>')
   }, 20000)
 
   it('owns a no-cue reply to a verified native photo after the follow-up window has elapsed', async () => {
