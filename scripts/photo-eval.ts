@@ -40,7 +40,8 @@ const { values } = parseArgs({
     model: { type: 'string' },
     limit: { type: 'string' },
     concurrency: { type: 'string', default: '4' },
-    discover: { type: 'boolean', default: false }
+    discover: { type: 'boolean', default: false },
+    rediscover: { type: 'string' }
   }
 })
 
@@ -80,8 +81,9 @@ const role = values.role === 'main' ? 'main' : 'fallback'
 const target = config.llm[role]
 const model = values.model ?? target.model
 const baseUrl = values['base-url'] ?? target.baseUrl
-const apiKey = role === 'main' ? process.env['LLM_API_KEY'] : process.env['LLM_FALLBACK_API_KEY']
-if (!apiKey) {
+const apiKey = (role === 'main' ? process.env['LLM_API_KEY'] : process.env['LLM_FALLBACK_API_KEY']) ?? ''
+// --rediscover makes no model call, so it needs no model key.
+if (!apiKey && !values.rediscover) {
   process.stderr.write(`photo-eval needs ${role === 'main' ? 'LLM_API_KEY' : 'LLM_FALLBACK_API_KEY'}\n`)
   process.exit(2)
 }
@@ -144,6 +146,22 @@ async function discover(subject: string): Promise<{ ok: boolean; reason?: string
   return 'reason' in selection
     ? { ok: false, reason: selection.reason, ms: Date.now() - started }
     : { ok: true, ms: Date.now() - started }
+}
+
+if (values.rediscover) {
+  // Re-run real discovery, one case at a time, on a recording's sent subjects. No model call is made.
+  const recorded = JSON.parse(readFileSync(values.rediscover, 'utf8')) as { label: string; raws: PhotoEvalRaw[] }
+  for (const raw of recorded.raws) {
+    const c = cases.find((x) => x.id === raw.id)
+    if (!c || c.kind !== 'photo') continue
+    const scored = scorePhotoCase(c, raw)
+    if (scored.correct && scored.subject) raw.prepared = await discover(scored.subject)
+  }
+  const label = `${recorded.label}, rediscovered sequentially ${new Date().toISOString()}`
+  const file = values.rediscover.replace(/\.json$/u, '-rediscovered.json')
+  writeFileSync(file, `${JSON.stringify({ label, raws: recorded.raws }, null, 2)}\n`)
+  process.stdout.write(`${report(label, cases, recorded.raws)}\n${file}\n`)
+  process.exit(0)
 }
 
 function personaMessages(c: PhotoEvalCase): ModelMessage[] {

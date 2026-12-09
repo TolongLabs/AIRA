@@ -525,4 +525,10 @@ describe('model-named multiword subjects', () => {
     expect(mentionsPhotoSubject('大熊猫在吃竹子', '熊猫')).toBe(true)
     expect(mentionsPhotoSubject('熊在吃竹子', '熊猫')).toBe(false)
   })
+
+  it('match a subject named in two scripts on either name in full', () => {
+    expect(mentionsPhotoSubject('Durian fruit at a market', '榴莲 durian fruit')).toBe(true)
+    expect(mentionsPhotoSubject('新鲜榴莲', '榴莲 durian fruit')).toBe(true)
+    expect(mentionsPhotoSubject('Fresh fruit stall', '榴莲 durian fruit')).toBe(false)
+  })
 })

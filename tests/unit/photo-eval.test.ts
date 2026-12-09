@@ -16,7 +16,7 @@ describe('photo evaluation set', () => {
     for (const lang of ['en', 'ms', 'zh', 'mixed']) expect(photo.some((c) => c.lang === lang)).toBe(true)
   })
 
-  it.each(['fallback'])('meets the gates on the recorded %s outputs', (role) => {
+  it.each(['fallback', 'main'])('meets the gates on the recorded %s outputs', (role) => {
     const { raws } = JSON.parse(readFileSync(`evals/recordings/photo-${role}.json`, 'utf8')) as {
       raws: PhotoEvalRaw[]
     }

@@ -1,0 +1,346 @@
+{
+  "label": "main claude-haiku-5-5, held out, real discovery sequential, 9 Dec 2026",
+  "raws": [
+    {
+      "id": "en-direct-06",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Eiffel Tower aerial view\",\"count\":1}",
+      "decisionMs": 1250,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 934,
+      "personaText": "Here you go, a view of the Eiffel Tower from above. It's a lovely angle for seeing how the iron lattice spreads across the Champ de Mars.",
+      "prepared": {
+        "ok": true,
+        "ms": 1344
+      }
+    },
+    {
+      "id": "en-direct-03",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Petronas Towers at night\",\"count\":1}",
+      "decisionMs": 1087,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 997,
+      "personaText": "Here's a shot of the Petronas Towers lit up at night, one of my favourite sights in Kuala Lumpur!",
+      "prepared": {
+        "ok": true,
+        "ms": 252
+      }
+    },
+    {
+      "id": "en-mixed-12",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Angkor Wat\",\"count\":1}",
+      "decisionMs": 929,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1186,
+      "personaText": "Angkor Wat is in Siem Reap, northwestern Cambodia, close to the Tonlé Sap lake. It's the huge temple complex you've probably seen in pictures, and a photo of it is on its way to you now.",
+      "prepared": {
+        "ok": true,
+        "ms": 365
+      }
+    },
+    {
+      "id": "en-direct-09",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"vintage Leica camera\",\"count\":1}",
+      "decisionMs": 1576,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 813,
+      "personaText": "Here's a vintage Leica for you, a classic rangefinder with that lovely old-school look.",
+      "prepared": {
+        "ok": true,
+        "ms": 417
+      }
+    },
+    {
+      "id": "en-count-03",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"cherry blossoms in Kyoto\",\"count\":2}",
+      "decisionMs": 1029,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1253,
+      "personaText": "Here you go, cherry blossoms in Kyoto are a sight to see this time of year, so enjoy the pinks drifting over the old temple paths!",
+      "prepared": {
+        "ok": true,
+        "ms": 467
+      }
+    },
+    {
+      "id": "en-pronoun-03",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"emperor penguin\",\"count\":1}",
+      "decisionMs": 1110,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 823,
+      "personaText": "Here's an emperor penguin for you, the biggest of the bunch.",
+      "prepared": {
+        "ok": true,
+        "ms": 242
+      }
+    },
+    {
+      "id": "en-pronoun-06",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Leaning Tower of Pisa\",\"count\":1}",
+      "decisionMs": 945,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 902,
+      "personaText": "Here it is, the Leaning Tower of Pisa in all its tilted glory!",
+      "prepared": {
+        "ok": true,
+        "ms": 160
+      }
+    },
+    {
+      "id": "en-quote-03",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"snow leopard in the snow\",\"count\":1}",
+      "decisionMs": 906,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1184,
+      "personaText": "Here's another one, this time with the snow leopard out in the snow. It's a pretty striking shot!",
+      "prepared": {
+        "ok": true,
+        "ms": 268
+      }
+    },
+    {
+      "id": "en-correction-02",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Sultan Ahmed Mosque Istanbul\",\"count\":1}",
+      "decisionMs": 1025,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1829,
+      "personaText": "Ah, the Blue Mosque is the Sultan Ahmed Mosque, so you've got the right one. It's a beautiful building, especially when the lights reflect off the blue tiles at dusk.",
+      "prepared": {
+        "ok": true,
+        "ms": 377
+      }
+    },
+    {
+      "id": "en-history-denial-02",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"tarsier\",\"count\":1}",
+      "decisionMs": 898,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 2497,
+      "personaText": "Tarsiers are tiny primates from Southeast Asia, and their eyes are so big they can't roll them in their sockets. Instead, they turn their heads almost all the way around",
+      "prepared": {
+        "ok": true,
+        "ms": 198
+      }
+    },
+    {
+      "id": "ms-direct-03",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"nasi lemak\",\"count\":1}",
+      "decisionMs": 1530,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 888,
+      "personaText": "Ini dia nasi lemak yang saya kirim, lengkap dengan sambal dan lauknya. Selamat menikmati!",
+      "prepared": {
+        "ok": true,
+        "ms": 456
+      }
+    },
+    {
+      "id": "ms-pronoun-01",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Redang Island turtle\",\"count\":1}",
+      "decisionMs": 1043,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1111,
+      "personaText": "Ini gambar penyu di Pulau Redang, dah saya kongsikan untuk awak.",
+      "prepared": {
+        "ok": true,
+        "ms": 495
+      }
+    },
+    {
+      "id": "ms-correction-01",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"white peacock\",\"count\":1}",
+      "decisionMs": 935,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1860,
+      "personaText": "Oh, merak putih! Memang cantik, kan?",
+      "prepared": {
+        "ok": true,
+        "ms": 371
+      }
+    },
+    {
+      "id": "zh-pronoun-02",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Kek Lok Si Temple Penang\",\"count\":1}",
+      "decisionMs": 1057,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1448,
+      "personaText": "这是槟城的极乐寺，山上望下去景色很漂亮。",
+      "prepared": {
+        "ok": true,
+        "ms": 1869
+      }
+    },
+    {
+      "id": "zh-direct-03",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Huangshan Yellow Mountain\",\"count\":1}",
+      "decisionMs": 957,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1127,
+      "personaText": "黄山的照片马上就给你发过来，这里是它的样子，云海和奇松怪石都很有名。",
+      "prepared": {
+        "ok": true,
+        "ms": 224
+      }
+    },
+    {
+      "id": "mixed-05",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"Ipoh bean sprout chicken\",\"count\":1}",
+      "decisionMs": 842,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 826,
+      "personaText": "Ini dia, tauge ayam Ipoh yang sedap! 😋",
+      "prepared": {
+        "ok": true,
+        "ms": 311
+      }
+    },
+    {
+      "id": "mixed-02",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"榴莲 durian fruit\",\"count\":1}",
+      "decisionMs": 1019,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1003,
+      "personaText": "Here's a durian for you! It's the spiky green fruit with the creamy yellow flesh that people either love or can't stand.",
+      "prepared": {
+        "ok": true,
+        "ms": 373
+      }
+    },
+    {
+      "id": "no-negation-02",
+      "owned": true,
+      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
+      "decisionMs": 963,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 901,
+      "personaText": "Got it, no more photos. Anything else I can help with?"
+    },
+    {
+      "id": "group-02",
+      "owned": true,
+      "decision": "{\"wants_photo\":true,\"subject\":\"manta ray\",\"count\":1}",
+      "decisionMs": 1073,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 897,
+      "personaText": "Here's a manta ray for you, gliding past with those wide wing-like fins. Isn't it a beauty?",
+      "prepared": {
+        "ok": true,
+        "ms": 393
+      }
+    },
+    {
+      "id": "no-about-photos-01",
+      "owned": true,
+      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
+      "decisionMs": 992,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1902,
+      "personaText": "Flagship phones from the big brands usually take the best night shots, since they have large main sensors and strong night modes. Check recent camera reviews before you buy, because the top pick changes every year."
+    },
+    {
+      "id": "no-inbound-01",
+      "owned": true,
+      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
+      "decisionMs": 932,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 810,
+      "personaText": "I can't see any picture in our chat, so I don't know what you sent. Could you send it again, or tell me what it shows?"
+    },
+    {
+      "id": "no-denial-history-02",
+      "owned": false,
+      "decision": null,
+      "decisionMs": null,
+      "persona": null,
+      "personaRan": false,
+      "personaMs": null
+    },
+    {
+      "id": "no-thanks-02",
+      "owned": true,
+      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
+      "decisionMs": 912,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 2784,
+      "personaText": "Hummingbirds live only in the Americas, mostly in Central and South America, with some in North America and the Caribbean. I don't think a photo came through on my end, though, so I can't see the one you're looking at."
+    },
+    {
+      "id": "no-forward-01",
+      "owned": true,
+      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
+      "decisionMs": 835,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1604,
+      "personaText": "Sounds like B has the venue photos covered for tomorrow. If you want, tell me which venue and I can send you a picture now."
+    },
+    {
+      "id": "no-zh-03",
+      "owned": true,
+      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
+      "decisionMs": 876,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1089,
+      "personaText": "用手机拍月亮，关掉自动模式，把曝光调低一些，再用三脚架或手扶稳，让月亮更清楚。"
+    },
+    {
+      "id": "no-ms-03",
+      "owned": true,
+      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
+      "decisionMs": 895,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1855,
+      "personaText": "Untuk foto malam, kamera dengan sensor besar (full-frame atau APS-C) dan bukaan lebar seperti f/1.8 biasanya paling bagus. Kalau anggaran terbatas, kamera mirrorless entry-level dengan lensa prime 35mm atau 50mm juga sudah cukup untuk hasil malam yang bersih."
+    },
+    {
+      "id": "no-casual-02",
+      "owned": true,
+      "decision": "{\"wants_photo\":false,\"subject\":\"\",\"count\":1}",
+      "decisionMs": 1120,
+      "persona": null,
+      "personaRan": true,
+      "personaMs": 1183,
+      "personaText": "Ha, I get that! Coffee has a way of becoming part of the daily routine. What's your favourite way to have it?"
+    }
+  ]
+}

@@ -91,9 +91,15 @@ export function mentionsPhotoSubject(text: string, subject: string): boolean {
   // A model-named subject of two or more content words matches a title that holds every one of them as a
   // whole word, in any order, singular or plural ("Kyoto cherry blossom" for "cherry blossoms kyoto").
   const content = [...new Set(subject.split(' ').filter((word) => word && !SUBJECT_STOPWORDS.has(word)))]
-  if (content.length < 2 || content.some((word) => /\p{Script=Han}/u.test(word))) return false
+  if (content.length < 2) return false
+  const han = content.filter((word) => /\p{Script=Han}/u.test(word))
+  const latin = content.filter((word) => !/\p{Script=Han}/u.test(word))
   const tokens = normalized.split(' ')
-  return content.every((word) => tokens.some((token) => equivalentWord(word, token)))
+  const latinMatch = latin.length > 0 && latin.every((word) => tokens.some((token) => equivalentWord(word, token)))
+  // A subject that names the thing in two scripts ("榴莲 durian") matches on either name in full.
+  if (han.length > 0)
+    return latinMatch || han.every((word) => /^\p{Script=Han}{2,}$/u.test(word) && normalized.includes(word))
+  return latinMatch
 }
 
 /** Compare only exact words or bounded regular English singular/plural variants. */
