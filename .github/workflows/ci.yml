@@ -233,92 +233,6 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-  qa-hermes:
-    needs: [image-scope]
-    if: needs.image-scope.outputs.docs_only != 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
-    env:
-      ARCH: ${{ matrix.arch }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Check out the supported Hermes version for synthetic QA
-        uses: actions/checkout@v7
-        with:
-          repository: NousResearch/hermes-agent
-          ref: 8fc0374447313e276f6b9a2764bfc750190c966a
-          path: hermes-fixture
-          persist-credentials: false
-
-      - name: Check out Hermes v0.23.3 candidate for synthetic QA
-        uses: actions/checkout@v7
-        with:
-          repository: NousResearch/hermes-agent
-          ref: caafe5389ae585ef77387a962aee05b1bcf17029
-          path: hermes-fixture-0233
-          persist-credentials: false
-
-      - name: Check out Hermes v0.23.2 candidate for synthetic QA
-        uses: actions/checkout@v7
-        with:
-          repository: NousResearch/hermes-agent
-          ref: ae2a81ccc00e9b7c06301523e5bb09608397149c
-          path: hermes-fixture-0232
-          persist-credentials: false
-
-      - name: Check out the exact legacy owner photo fixture
-        if: matrix.arch == 'amd64'
-        uses: actions/checkout@v7
-        with:
-          repository: NousResearch/hermes-agent
-          ref: 26e0b1c12c2bbc2d1ef4640df18abff2d737445a
-          path: hermes-fixture-owner-photo
-          persist-credentials: false
-
-      - name: Install the pinned public fixture dependencies
-        run: |
-          suffixes=('' -0233 -0232)
-          if [ "$ARCH" = amd64 ]; then suffixes+=(-owner-photo); fi
-          bash scripts/ci/hermes-fixtures.sh "${suffixes[@]}"
-
-      - name: Verify the actual pinned Hermes admission and delivery pipelines
-        env:
-          PYTHONDONTWRITEBYTECODE: '1'
-        run: |
-          for suffix in '' -0233 -0232; do
-            fixture="$GITHUB_WORKSPACE/hermes-fixture${suffix}"
-            if [ -z "$suffix" ]; then fixture="$RUNNER_TEMP/aira-hermes-profile/hermes-agent"; fi
-            cp tests/install/hermes_fixture.py "$fixture/tests/gateway/test_aira_transport_spike.py"
-            cp tests/install/hermes_bridge_fixture.py "$fixture/tests/gateway/test_aira_bridge_fixture.py"
-            cp tests/install/hermes_capabilities_fixture.py "$fixture/tests/gateway/test_aira_capabilities_fixture.py"
-            (cd "$fixture" && .venv/bin/pytest -q \
-              tests/gateway/test_aira_transport_spike.py tests/gateway/test_aira_bridge_fixture.py \
-              tests/gateway/test_aira_capabilities_fixture.py tests/gateway/test_whatsapp_group_gating.py \
-              tests/gateway/test_whatsapp_media_path_profile.py)
-            python3 tests/install/run_hermes_typed_fixture.py "$fixture"
-            python3 tests/install/run_hermes_typed_fixture.py "$fixture" --documents
-            python3 tests/install/run_hermes_typed_fixture.py "$fixture" --media
-            python3 tests/install/run_hermes_typed_fixture.py "$fixture" --scheduler
-            if [ -z "$suffix" ]; then
-              python3 tests/install/run_hermes_standalone_photo_fixture.py "$fixture" --python "$fixture/.venv/bin/python"
-            fi
-          done
-          if [ "$ARCH" = amd64 ]; then
-            fixture="$GITHUB_WORKSPACE/hermes-fixture-owner-photo"
-            python3 tests/install/run_hermes_legacy_photo_fixture.py "$fixture" --python "$fixture/.venv/bin/python"
-          fi
-
   qa-install:
     needs: [image-scope, image-build]
     if: needs.image-scope.outputs.docs_only != 'true'
@@ -395,6 +309,31 @@ jobs:
             --uv-bin "$RUNNER_TEMP/aira-uv/bin/uv" \
             --update-image "$NEXT" --bad-image "$BAD" --keep-container "${previous_args[@]}"
 
+      - name: Verify the actual pinned Hermes admission and delivery pipelines for the supported version
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          # The smoke run above installed AIRA's adapter into these fixtures; the pipelines need it.
+          suffixes=('')
+          for suffix in "${suffixes[@]}"; do
+            fixture="$GITHUB_WORKSPACE/hermes-fixture${suffix}"
+            if [ -z "$suffix" ]; then fixture="$RUNNER_TEMP/aira-hermes-profile/hermes-agent"; fi
+            cp tests/install/hermes_fixture.py "$fixture/tests/gateway/test_aira_transport_spike.py"
+            cp tests/install/hermes_bridge_fixture.py "$fixture/tests/gateway/test_aira_bridge_fixture.py"
+            cp tests/install/hermes_capabilities_fixture.py "$fixture/tests/gateway/test_aira_capabilities_fixture.py"
+            (cd "$fixture" && .venv/bin/pytest -q \
+              tests/gateway/test_aira_transport_spike.py tests/gateway/test_aira_bridge_fixture.py \
+              tests/gateway/test_aira_capabilities_fixture.py tests/gateway/test_whatsapp_group_gating.py \
+              tests/gateway/test_whatsapp_media_path_profile.py)
+            python3 tests/install/run_hermes_typed_fixture.py "$fixture"
+            python3 tests/install/run_hermes_typed_fixture.py "$fixture" --documents
+            python3 tests/install/run_hermes_typed_fixture.py "$fixture" --media
+            python3 tests/install/run_hermes_typed_fixture.py "$fixture" --scheduler
+            if [ -z "$suffix" ]; then
+              python3 tests/install/run_hermes_standalone_photo_fixture.py "$fixture" --python "$fixture/.venv/bin/python"
+            fi
+          done
+
       - name: Verify the installed separate photo attachment and paired rollback
         run: |
           python3 tests/install/run_standalone_photo_attachment.py \
@@ -468,6 +407,31 @@ jobs:
               --adapter-version "hermes-v0.23.${minor}"
           done
 
+      - name: Verify the actual pinned Hermes admission and delivery pipelines for v0.23.3 and v0.23.2
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          # The smoke run above installed AIRA's adapter into these fixtures; the pipelines need it.
+          suffixes=(-0233 -0232)
+          for suffix in "${suffixes[@]}"; do
+            fixture="$GITHUB_WORKSPACE/hermes-fixture${suffix}"
+            if [ -z "$suffix" ]; then fixture="$RUNNER_TEMP/aira-hermes-profile/hermes-agent"; fi
+            cp tests/install/hermes_fixture.py "$fixture/tests/gateway/test_aira_transport_spike.py"
+            cp tests/install/hermes_bridge_fixture.py "$fixture/tests/gateway/test_aira_bridge_fixture.py"
+            cp tests/install/hermes_capabilities_fixture.py "$fixture/tests/gateway/test_aira_capabilities_fixture.py"
+            (cd "$fixture" && .venv/bin/pytest -q \
+              tests/gateway/test_aira_transport_spike.py tests/gateway/test_aira_bridge_fixture.py \
+              tests/gateway/test_aira_capabilities_fixture.py tests/gateway/test_whatsapp_group_gating.py \
+              tests/gateway/test_whatsapp_media_path_profile.py)
+            python3 tests/install/run_hermes_typed_fixture.py "$fixture"
+            python3 tests/install/run_hermes_typed_fixture.py "$fixture" --documents
+            python3 tests/install/run_hermes_typed_fixture.py "$fixture" --media
+            python3 tests/install/run_hermes_typed_fixture.py "$fixture" --scheduler
+            if [ -z "$suffix" ]; then
+              python3 tests/install/run_hermes_standalone_photo_fixture.py "$fixture" --python "$fixture/.venv/bin/python"
+            fi
+          done
+
   qa-rollback:
     needs: [image-scope]
     if: needs.image-scope.outputs.docs_only != 'true'
@@ -494,8 +458,23 @@ jobs:
           path: hermes-fixture-typed-baseline
           persist-credentials: false
 
+      - name: Check out the exact legacy owner photo fixture
+        uses: actions/checkout@v7
+        with:
+          repository: NousResearch/hermes-agent
+          ref: 26e0b1c12c2bbc2d1ef4640df18abff2d737445a
+          path: hermes-fixture-owner-photo
+          persist-credentials: false
+
       - name: Install the pinned public fixture dependencies
-        run: bash scripts/ci/hermes-fixtures.sh -legacy -typed-baseline
+        run: bash scripts/ci/hermes-fixtures.sh -legacy -typed-baseline -owner-photo
+
+      - name: Verify the exact legacy owner photo pipeline
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          fixture="$GITHUB_WORKSPACE/hermes-fixture-owner-photo"
+          python3 tests/install/run_hermes_legacy_photo_fixture.py "$fixture" --python "$fixture/.venv/bin/python"
 
       - name: Pull the previous released core
         run: |
@@ -523,7 +502,7 @@ jobs:
             --uv-bin "$RUNNER_TEMP/aira-uv/bin/uv" --expect-document-rejection
 
   image-publish:
-    needs: [image-build, qa-hermes, qa-install, qa-attachments, qa-rollback]
+    needs: [image-build, qa-install, qa-attachments, qa-rollback]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
@@ -611,7 +590,7 @@ jobs:
           retention-days: 7
 
   image:
-    needs: [image-scope, image-build, qa-hermes, qa-install, qa-attachments, qa-rollback, image-publish]
+    needs: [image-scope, image-build, qa-install, qa-attachments, qa-rollback, image-publish]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -623,7 +602,6 @@ jobs:
         env:
           DOCS_ONLY: ${{ needs.image-scope.outputs.docs_only }}
           IMAGE_BUILD_RESULT: ${{ needs.image-build.result }}
-          QA_HERMES_RESULT: ${{ needs.qa-hermes.result }}
           QA_INSTALL_RESULT: ${{ needs.qa-install.result }}
           QA_ATTACHMENTS_RESULT: ${{ needs.qa-attachments.result }}
           QA_ROLLBACK_RESULT: ${{ needs.qa-rollback.result }}
@@ -642,7 +620,6 @@ jobs:
             require_result "$1" "$2" success
           }
           require_result image-build "$IMAGE_BUILD_RESULT" success
-          require_qa qa-hermes "$QA_HERMES_RESULT"
           require_qa qa-install "$QA_INSTALL_RESULT"
           require_qa qa-attachments "$QA_ATTACHMENTS_RESULT"
           require_qa qa-rollback "$QA_ROLLBACK_RESULT"

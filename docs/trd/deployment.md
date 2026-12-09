@@ -12,7 +12,7 @@ one night.
 | `site`          | Site typecheck and build                                                                          | Every push and pull request |
 | `image-scope`   | Decides whether a pull request changes only documents and the committed graph                     | Every push and pull request |
 | `image-build`   | Builds each native Linux image once, checks it, and saves it as a workflow artifact               | Every push and pull request |
-| `qa-*`          | Native QA shards in parallel: `qa-hermes`, `qa-install`, `qa-attachments`, `qa-rollback`          | Every push and pull request |
+| `qa-*`          | Native QA shards in parallel: `qa-install`, `qa-attachments`, `qa-rollback`                       | Every push and pull request |
 | `image-publish` | Loads the saved artifact, checks its image ID, and publishes and proves the child                 | Push to `main` only         |
 | `image`         | Requires every native job; on main assembles their exact proved manifests as `sha-<7>` and `edge` | After the native jobs       |
 | `images-ok`     | Re-reports the image result, so a skipped or failed build still fails the gate                    | After `image`, always       |
@@ -23,7 +23,8 @@ one night.
 The hosted install gate builds the candidate once per native Linux architecture (amd64 and arm64) in
 `image-build`, records its local image ID and config digest, and saves the exact image with `docker save` as a
 workflow artifact. Each `qa-*` shard that needs the candidate loads that artifact and checks the image ID before it
-runs; shards that need no candidate (`qa-hermes`, `qa-rollback`) start without waiting for the build. The build cache
+runs; `qa-rollback` needs no candidate and starts without waiting for the build. The Hermes admission and
+delivery fixtures run in the shard whose smoke run installed AIRA's adapter into them. The build cache
 is a GHCR registry cache per architecture (`ghcr.io/tolonglabs/aira:buildcache-<arch>`), read by every run and
 written only by pushes to `main`; it does not use the Actions cache. The shards run `tests/install/smoke.py` on a non-root, non-1000 UID Ubuntu runner for each architecture.
 It exercises the real CLI, protected service, occupied ports, model save/restart, selected stock Hermes profile
