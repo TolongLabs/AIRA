@@ -209,18 +209,33 @@ in-character error line. The cleaner records `fourth_wall`. The failure stores o
 
 ### Requested photo outcome
 
-An owned turn carries one capability sentence: the character can attach a real photo with `send_photo`.
-A passed turn carries none and offers no photo tool. When a photo is being prepared, the context block
-says that a photo of the subject is attached by code; the persona answers anything else asked, otherwise
-writes one short in-character line, and never claims, denies or describes delivery.
+Showing a real photo is the character's own ability. No persona-facing text names a tool, code, a system or an
+attachment mechanism, and the persona never breaks the fourth wall about it
+([ADR-0211](../decisions/0211-let-the-persona-voice-photo-outcomes.md)). A passed turn carries no photo text and
+offers no photo function.
 
-Code owns the outcome, not model prose. Keep immutable member-visible history in storage and strip
-delivery narration only for replay of photo replies (`photoHistoryText`). Suppress model claims and
-refusals about photo delivery (`photoFactualText`), preserving legitimate facts about photographs.
-Seal fully rendered confirmed, definitely unsent and uncertain variants before issuing the image; select
-one from native evidence. A preparation failure appends the existing code-owned notice. A settled factual
-failure or empty cleaned prose must not discard a prepared image. Do not include a photo tool label in
-the member footer. Text, image and sticker order is unchanged.
+Every owned turn carries one outcome brief, written as the character's own act, and the persona writes the words:
+
+| Outcome before the reply               | Brief                                                                                  |
+| -------------------------------------- | -------------------------------------------------------------------------------------- |
+| A photo of X is prepared               | The character is showing the member a photo of X with this reply                       |
+| No good photo of X found, or timed out | The character looked but found no good photo of X this time; say so briefly, own words |
+| Too many photos just now (rate limit)  | The character will show more photos in a little while                                  |
+| Photos switched off in this chat       | The character does not show photos in this chat                                        |
+| Not a photo request                    | The character can show real photos when asked; no photo goes with this reply           |
+
+Every owned brief also says that any earlier claim of being unable to show photos was mistaken. The persona never
+claims a photo it was not told about. In the same call it writes, after a fixed delimiter, one short line for the case
+where the photo does not reach the member; code removes the delimiter and seals that line as the unsent and uncertain
+variant, falling back to the pack's `error` line when it is missing. When a deferred persona-path preparation fails,
+one short extra persona call writes the "found none this time" line. Code never writes an outcome sentence.
+
+Keep immutable member-visible history in storage. On replay, an assistant message from a turn that delivered a photo
+carries a note that the character showed a photo of X with it; `photoHistoryText` strips old delivery notices and
+photo denials. `photoFactualText` removes delivery claims and denials from new replies, preserving facts about
+photographs. Seal the confirmed, unsent and uncertain variants before the image is issued; select one from native
+evidence. A settled factual failure or empty cleaned prose must not discard a prepared image. Do not include a photo
+label in the member footer. Text, image and sticker order is unchanged.
 
 ## Tool Footer
 
