@@ -154,6 +154,25 @@ function stripDeliveryClauses(text: string, owned: boolean): string {
   return content + separator
 }
 
+const PHOTO_NOUN = /\b(?:photo(?:graph)?s?|pictures?|pics?|images?|gambar)\b|照片|图片|圖片/iu
+const PHOTO_DENIAL = [
+  // "photographs don't leave this bench", "no image has come off it"
+  /\b(?:photo(?:graph)?s?|pictures?|pics?|images?)\s+(?:\w+\s+){0,2}?(?:don['’]?t|doesn['’]?t|never|won['’]?t)\s+(?:leave|come off|go out)\b/iu,
+  /\b(?:not one|no)\s+(?:photo(?:graph)?|picture|pic|image)s?\s+(?:\w+\s+){0,2}?(?:come|came|left|gone)\b/iu,
+  // "a photograph I can't hand you": a refusal addressed to the member, not a fact about rights or a third party
+  /\b(?:can['’]?t|cannot|can not|won['’]?t|unable to)\s+(?:send|hand|give|pass|share|show)\s+(?:(?:it|them|one)\s+)?(?:to\s+)?you\b/iu,
+  /\btak\s+(?:boleh|dapat|bole)\s+(?:nak\s+)?(?:hantar|kongsi|bagi|tunjuk)/iu,
+  /(?:不能|无法|無法|没办法|沒辦法)(?:发|發|传|傳|给|給)/u
+]
+
+/** Drop whole sentences in which the character denies sending, sharing or handing over photos. */
+function withoutPhotoDenials(text: string): string {
+  return text
+    .split(/(?<=[.!?。！？])(?=\s|$)|\n/u)
+    .filter((sentence) => !(PHOTO_NOUN.test(sentence) && PHOTO_DENIAL.some((pattern) => pattern.test(sentence))))
+    .join('')
+}
+
 /** Remove only delivery directives/claims, not ordinary facts about a photo or its subject. */
 export function photoFactualText(text: string, scope: 'owned' | 'ordinary' = 'owned'): string {
   const factual = text
@@ -170,7 +189,7 @@ export function photoFactualText(text: string, scope: 'owned' | 'ordinary' = 'ow
       withoutStatus = withoutStatus.replace(new RegExp(escaped, 'giu'), '')
     }
   }
-  return stripDeliveryClauses(withoutStatus, scope === 'owned')
+  return stripDeliveryClauses(scope === 'owned' ? withoutPhotoDenials(withoutStatus) : withoutStatus, scope === 'owned')
     .replace(/^[ \t,;:]+|[ \t]+$/gm, '')
     .trim()
 }
