@@ -1,6 +1,6 @@
 import { BUBBLE_BREAK } from '../gateway/response.js'
-import type { CleanedReply } from '../turn/types.js'
-import { GATEWAY_CHUNK_LIMIT } from './bubbles.js'
+import { GATEWAY_CHUNK_LIMIT, splitBubbles } from './bubbles.js'
+import { DEFAULT_FOOTER_ICON } from './footer.js'
 
 export type PhotoReplyOutcome =
   'confirmed' | 'unsent' | 'uncertain' | 'clarify' | 'disabled' | 'limited' | 'unavailable'
@@ -71,8 +71,9 @@ export function photoNoticeLanguage(configured: unknown, authored: string | unde
   if (authored && /\b(?:boleh|tolong|gambar|tunjuk|hantar|pemandu|jangan)\b/iu.test(authored)) return 'ms'
   return 'en'
 }
-export function photoNotice(outcome: PhotoReplyOutcome, language?: string): string {
-  return (notices[language?.split('-')[0] ?? 'en'] ?? notices.en)![outcome]
+// The shared cleaner still accepts old outcome options. Only history uses the old notices.
+export function photoNotice(_outcome: PhotoReplyOutcome, _language?: string): undefined {
+  return undefined
 }
 
 export function photoCountReply(requested: number, delivered: number, language?: string): string {
@@ -94,10 +95,11 @@ const SENTENCE_END = /^[.!?。！？\r\n]/u
 
 const PHOTO_CAPABILITY =
   /^(?:passing (?:photos|pictures|images) (?:along|on)|(?:sending|sharing) (?:photos|pictures|images)) (?:isn['’]t|is not) (?:a thing|something) (?:i|we) can do(?: directly)?(?: here| from here| in this chat| for you)?$/iu
+const NEGATIVE_DELIVERY =
+  /^(?:i|we)\s+(?:can(?:not|'t)|could(?: not|n't)|won't|wasn't able to|am unable to)\s+(?:find|send|show|attach|get|confirm)\b[^.!?]*\b(?:photo|picture|image|portrait)s?\b.*$/iu
 
 const DELIVERY_CLAUSES = [
   /^(?:which subject (?:should|do) i (?:show|send)|reply with (?:its|the) exact name|no photo prepared|photo preparation result)\b.*$/iu,
-  /^(?:i|we)\s+(?:can(?:not|'t)|could(?: not|n't)|won't|wasn't able to|am unable to)\s+(?:find|send|show|attach|get|confirm)\b[^.!?]*\b(?:photo|picture|image|portrait)s?\b.*$/iu,
   // Generic capability claims, including object-first wording, not ownership or archive facts.
   /^(?:photos|pictures|images|portraits)\s+(?:aren['’]t|are not) something (?:i|we) can (?:just |directly )?(?:hand over|send|share|provide|attach|show)(?: directly)?(?: here| in this chat| to you)?$/iu,
   /^(?:photos|pictures|images|portraits)\s+(?:aren['’]t|are not) mine to (?:hand over|send|share|provide|attach|show)(?: directly)?(?: here| in this chat| to you)?$/iu,
@@ -128,21 +130,24 @@ const PASSIVE_CLAUSES = [
 const QUALIFIER =
   /^(?:yesterday|today|earlier|last|previously|then|later|by|in|on|at|for|to|before|after|during|since|according to)\b|^(?:昨天|前天|上次)/iu
 const COMMA = /^[,，][ \t]*$/u
+const SEARCH_MISS = /^(?:i|we)\s+could(?: not|n't)\s+find\b/iu
 
-function stripDeliveryClauses(text: string, owned: boolean): string {
+function stripDeliveryClauses(text: string, owned: boolean, allowSearchMiss: boolean): string {
   const parts = text.split(CLAUSE_SEPARATOR)
   let content = ''
   let separator = ''
   for (let i = 0; i < parts.length; i += 2) {
     const clause = parts[i]!
+    const trimmed = clause.trim()
     const next = parts[i + 1] ?? ''
     const qualified =
       (COMMA.test(parts[i - 1] ?? '') && QUALIFIER.test(parts[i - 2]?.trim() ?? '')) ||
       (COMMA.test(next) && QUALIFIER.test(parts[i + 2]?.trim() ?? ''))
     const claim =
-      (owned && PHOTO_CAPABILITY.test(clause.trim())) ||
-      DELIVERY_CLAUSES.some((pattern) => pattern.test(clause.trim())) ||
-      (!qualified && PASSIVE_CLAUSES.some((pattern) => pattern.test(clause.trim())))
+      (owned && PHOTO_CAPABILITY.test(trimmed)) ||
+      (NEGATIVE_DELIVERY.test(trimmed) && !(allowSearchMiss && SEARCH_MISS.test(trimmed))) ||
+      DELIVERY_CLAUSES.some((pattern) => pattern.test(trimmed)) ||
+      (!qualified && PASSIVE_CLAUSES.some((pattern) => pattern.test(trimmed)))
     if (claim) {
       if (!content.trim()) separator = ''
       else if (!SENTENCE_END.test(separator)) separator = next
@@ -174,7 +179,7 @@ function withoutPhotoDenials(text: string): string {
 }
 
 /** Remove only delivery directives/claims, not ordinary facts about a photo or its subject. */
-export function photoFactualText(text: string, scope: 'owned' | 'ordinary' = 'owned'): string {
+export function photoFactualText(text: string, scope: 'owned' | 'ordinary' | 'not_found' = 'owned'): string {
   const factual = text
     .replace(/\bphoto['’]s not happening[^.!?。！？\n]*(?:[.!?。！？][ \t]*(?:\([^\n)]*\))?)?/giu, '')
     .replace(/!\[[^\]\n]*\]\([^\n)]*\)/gu, '')
@@ -189,34 +194,34 @@ export function photoFactualText(text: string, scope: 'owned' | 'ordinary' = 'ow
       withoutStatus = withoutStatus.replace(new RegExp(escaped, 'giu'), '')
     }
   }
-  return stripDeliveryClauses(scope === 'owned' ? withoutPhotoDenials(withoutStatus) : withoutStatus, scope === 'owned')
+  const owned = scope !== 'ordinary'
+  return stripDeliveryClauses(owned ? withoutPhotoDenials(withoutStatus) : withoutStatus, owned, scope === 'not_found')
     .replace(/^[ \t,;:]+|[ \t]+$/gm, '')
     .trim()
+}
+
+/** Keep the same factual bubbles and footer, with room for the alternate line in the last bubble. */
+export function withPhotoNotSentLine(
+  content: string,
+  line: string,
+  footerIcon = DEFAULT_FOOTER_ICON
+): { confirmed: string; unsent: string } {
+  const separator = `\n${BUBBLE_BREAK}\n`
+  const preceding = content.split(separator)
+  const last = preceding.pop() ?? ''
+  const footerAt = last.lastIndexOf(`\n\n_${footerIcon} `)
+  const body = footerAt < 0 ? last : last.slice(0, footerAt)
+  const footer = footerAt < 0 ? '' : last.slice(footerAt + 2)
+  const reserved = line.length + 2 + (footer ? footer.length + 2 : 0)
+  const fitted = splitBubbles(body, { maxChars: GATEWAY_CHUNK_LIMIT, maxBubbles: 1, reserveChars: reserved })
+  const text = fitted.bubbles[0] ?? ''
+  const confirmed = [...preceding, [text, footer].filter(Boolean).join('\n\n')].join(separator)
+  const unsent = [...preceding, [text, line, footer].filter(Boolean).join('\n\n')].join(separator)
+  return { confirmed, unsent }
 }
 
 /** The stored reply remains immutable; delivery-only wording does not become persona context. */
 export function photoHistoryText(text: string): string {
   const factual = photoFactualText(text)
   return Object.values(notices).some((group) => group.confirmed === factual) ? '' : factual
-}
-
-/** Reuse the one short-link expansion in other sealed variants only when their hard cap still permits it. */
-export function sharePhotoFooterLinks(reply: CleanedReply, resolved: CleanedReply, expanded: string): string {
-  const source = reply.footerSources
-  const base = resolved.footerSources
-  if (
-    !source ||
-    !base ||
-    JSON.stringify(source.urls) !== JSON.stringify(base.urls) ||
-    source.line !== base.line ||
-    expanded === resolved.content
-  )
-    return reply.content
-  const prefix = resolved.content.slice(0, resolved.content.lastIndexOf(base.line))
-  if (!expanded.startsWith(prefix)) return reply.content
-  const replacement = expanded.slice(prefix.length)
-  const at = reply.content.lastIndexOf(source.line)
-  if (at < 0 || at + source.line.length !== reply.content.length) return reply.content
-  const content = reply.content.slice(0, at) + replacement
-  return content.split(`\n${BUBBLE_BREAK}\n`).every((b) => b.length < GATEWAY_CHUNK_LIMIT) ? content : reply.content
 }

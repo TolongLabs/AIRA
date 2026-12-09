@@ -70,6 +70,8 @@ export interface WindowMessage {
   byCode?: boolean
   /** An owned photo reply whose delivery wording is not persona history. */
   photoReply?: boolean
+  /** The subject of a photo confirmed delivered with this reply. */
+  photoSubject?: string
   /** The message a user message quotes. It is untrusted and never part of the sender's own text. */
   quote?: { text: string; ofAira: boolean }
   at: string

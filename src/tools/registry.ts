@@ -237,7 +237,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
 
   const offeredDescription = (def: ToolDefinition, context: TurnContext, catalog = false): string =>
     !catalog && def.name === 'send_photo' && context.photo
-      ? 'Request one real photo of a subject to attach after the reply.'
+      ? 'Show the member one real photo of something they asked to see.'
       : def.description
 
   const checkAccess = (def: ToolDefinition, source: ToolCallSource, context: TurnContext): ToolFailure | undefined => {
@@ -887,7 +887,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
             const { subject, count } = parsed.data
             const accepted = {
               ok: true,
-              data: `A photo of ${subject} will be attached by code after your reply. Do not describe it.`
+              data: `You will show a photo of ${subject} with your reply. Do not describe it.`
             } as const
             const auditId = recordOutcome(name, args, context, call, startedAt, accepted, undefined)
             startedPhoto.persona = { subject, count: count as 1 | 2 | 3, callId: call.callId, auditId }

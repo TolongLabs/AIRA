@@ -4,13 +4,7 @@ import type { PackSet } from '../character/loader.js'
 import type { LineKind } from '../character/schema.js'
 import type { Config } from '../config/schema.js'
 import { identityClaim } from '../format/fourth-wall.js'
-import {
-  type PhotoReplyOutcome,
-  photoCountReply,
-  photoFactualText,
-  photoNoticeLanguage,
-  sharePhotoFooterLinks
-} from '../format/photo-reply.js'
+import { photoCountReply, photoFactualText, photoNoticeLanguage, withPhotoNotSentLine } from '../format/photo-reply.js'
 import { portableReminderMid, type ReminderOccurrence, type ReminderScope } from '../gateway/reminder-scope.js'
 import type { GatewayRequest, TurnAttachment } from '../gateway/request.js'
 import { compactDue } from '../gateway/schedule.js'
@@ -65,6 +59,7 @@ import {
 } from '../storage/web-photo.js'
 import type { Alerter } from './alerts.js'
 import { type DeliveryKind, deliverySettings, mayDeliver } from './deliver.js'
+import { type PhotoBriefOutcome, photoOfferSentence, photoOutcomeBrief, splitNotSentLine } from './photo-brief.js'
 import { isPhotoCancellation } from './photo-cancel.js'
 import { photoCue } from './photo-cue.js'
 import { PHOTO_DECISION_TOOL, parsePhotoDecision, photoDecisionPrompt } from './photo-decision.js'
@@ -360,6 +355,33 @@ function codeRun(text: string, receipts: string[] = []): RunResult {
   }
 }
 
+function combinePhotoRuns(first: RunResult, last: RunResult): RunResult {
+  return {
+    ...last,
+    calls: [...first.calls, ...last.calls],
+    usage: {
+      inputTokens: last.usage.inputTokens + first.usage.inputTokens,
+      outputTokens: last.usage.outputTokens + first.usage.outputTokens,
+      cachedTokens: last.usage.cachedTokens + first.usage.cachedTokens
+    },
+    costUsd: last.costUsd + first.costUsd,
+    receipts: [...new Set([...first.receipts, ...last.receipts])],
+    chainLimit: first.chainLimit ?? last.chainLimit
+  }
+}
+
+function photoAttemptCosts(calls: ModelCallRecord[]): Pick<RunResult, 'calls' | 'usage' | 'costUsd'> {
+  const usage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0 }
+  let costUsd = 0
+  for (const call of calls) {
+    usage.inputTokens += call.usage?.inputTokens ?? 0
+    usage.outputTokens += call.usage?.outputTokens ?? 0
+    usage.cachedTokens += call.usage?.cachedTokens ?? 0
+    costUsd += call.costUsd ?? 0
+  }
+  return { calls, usage, costUsd }
+}
+
 const LINE_FOR: Record<string, LineKind> = { refusal: 'refusal', malformed: 'fallback', budget: 'limit' }
 const DIRECT_FAILURE: Record<string, FailureKind> = {
   timeout: 'tool_timeout',
@@ -602,7 +624,9 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     let modelMs = 0
     let photoBudget: TurnToolBudget | undefined
     let photoRun: RunResult | undefined
-    let photoOutcome: PhotoReplyOutcome | undefined
+    let briefOutcome: PhotoBriefOutcome = 'no_request'
+    let photoSubject: string | undefined
+    let deferredReplyFailed = false
     let preparePersonaPhoto: (() => Promise<void>) | undefined
     let photoDispatchDeadline: number | undefined
     const photoAttempt = newest.photoAttempt
@@ -635,6 +659,19 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         scopedPhotoWindow(db, photoAttempt, text, photoHistoryLimits(settings), now())
       )
       const fence = storedPhoto.photoFence ?? scoped.fence
+      const nominationRefusal = (db: Db, subject: string): 'denied' | 'rate_limited' | 'unavailable' | undefined => {
+        const current = liveSettings()
+        if (!current) return 'unavailable'
+        const at = now()
+        if (photoNominationAllowed(db, photoAttempt, subject, current, at)) return undefined
+        // Reuse the nomination guard with the two quotas lifted to isolate a deny-list refusal.
+        const withoutLimits = {
+          ...current,
+          'photos.maxPerSenderPer10Min': { ...current['photos.maxPerSenderPer10Min']!, value: Infinity },
+          'photos.maxPerChatPerHour': { ...current['photos.maxPerChatPerHour']!, value: Infinity }
+        }
+        return photoNominationAllowed(db, photoAttempt, subject, withoutLimits, at) ? 'rate_limited' : 'denied'
+      }
       const control: PhotoTurnControl = {
         attempt: photoAttempt,
         fence,
@@ -679,13 +716,11 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           deadline - now().getTime() < 4_000 ||
           (!deferredCallId && (originalTools.length > 0 || maxToolCalls <= 1))
         ) {
-          photoOutcome = 'limited'
-          return
+          return 'limited'
         }
         const sharedBudget = photoBudget!
         if (sharedBudget.photoPhase === 'unconfirmed' || sharedBudget.running) {
-          photoOutcome = 'unavailable'
-          return
+          return 'unavailable'
         }
         if (
           !control.mayPrepare() ||
@@ -695,8 +730,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
               hasPhotoAuthority(db, photoAttempt, turnId, photoAttempt.fence, now)
           )
         ) {
-          photoOutcome = 'unavailable'
-          return
+          return 'unavailable'
         }
         control.plan = plan
         control.phase = 'prepare'
@@ -751,10 +785,11 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           control.phase = 'facts'
         }
         if ((control.outcome as PhotoTurnControl['outcome']) === 'prepared' && sharedBudget.photoPhase === 'closed') {
-          photoOutcome = 'unsent'
           photoDispatchDeadline = originalDeadline
           context.deadline = originalDeadline - 13_000
-        } else photoOutcome = 'unavailable'
+          return 'prepared'
+        }
+        return 'unavailable'
       }
       let denied = false
       let decided = false
@@ -793,7 +828,11 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           const decision = parsePhotoDecision(photoRun.text)
           if (!decision) throw new ModelError('malformed', 'invalid photo decision')
           const persisted = storage.tx((db) => {
-            denied = decision.wantsPhoto && !control.mayNominate(db, decision.subject)
+            const refusal = decision.wantsPhoto ? nominationRefusal(db, decision.subject) : undefined
+            denied = refusal !== undefined
+            if (decision.wantsPhoto && (refusal === undefined || refusal === 'rate_limited'))
+              photoSubject = decision.subject
+            briefOutcome = refusal === 'rate_limited' ? 'rate_limited' : 'not_found'
             const next: PhotoResolutionPlan =
               decision.wantsPhoto && !denied
                 ? { decision: 'photo', subject: decision.subject, count: decision.count, source: 'forced' }
@@ -802,23 +841,10 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           })
           plan = persisted
           decided = true
-          if (decision.wantsPhoto && (denied || !persisted)) photoOutcome = 'unavailable'
+          if (!decision.wantsPhoto) briefOutcome = 'no_request'
         } catch (error) {
           fail('run', error instanceof ModelError ? error.kind : 'transient', error, 'photo_decide')
-          const calls = outcome.calls.slice(callsBefore)
-          photoRun = {
-            ...codeRun(''),
-            calls,
-            usage: calls.reduce(
-              (sum, call) => ({
-                inputTokens: sum.inputTokens + (call.usage?.inputTokens ?? 0),
-                outputTokens: sum.outputTokens + (call.usage?.outputTokens ?? 0),
-                cachedTokens: sum.cachedTokens + (call.usage?.cachedTokens ?? 0)
-              }),
-              { inputTokens: 0, outputTokens: 0, cachedTokens: 0 }
-            ),
-            costUsd: calls.reduce((sum, call) => sum + (call.costUsd ?? 0), 0)
-          }
+          photoRun = { ...codeRun(''), ...photoAttemptCosts(outcome.calls.slice(callsBefore)) }
         } finally {
           clearTimeout(timer)
         }
@@ -826,7 +852,15 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         if (budget.running || budget.photoPhase === 'unconfirmed')
           photoBudget = { ...budget, photoPhase: 'resolved', running: false }
       }
-      if (plan?.decision === 'photo') await preparePhoto(plan, prepDeadline)
+      if (plan?.decision === 'photo') {
+        photoSubject = plan.subject
+        briefOutcome = (await preparePhoto(plan, prepDeadline)) === 'prepared' ? 'prepared' : 'not_found'
+      }
+      if (
+        briefOutcome !== 'prepared' &&
+        (liveSettings()?.['features.photos']?.value === false || control.outcome === 'disabled')
+      )
+        briefOutcome = 'switched_off'
       // The persona may name a photo only when the forced step gave no valid decision (failed, invalid or late).
       control.offerPersona =
         !decided &&
@@ -841,21 +875,23 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         const { subject, count, callId, auditId } = control.persona
         const nomination = { decision: 'photo', subject, count, source: 'persona' } as const
         const deadline = originalDeadline - 13_000
+        let preparation: Awaited<ReturnType<typeof preparePhoto>>
         if (context.sources.readThisTurn()) {
-          photoOutcome = 'unavailable'
+          preparation = 'unavailable'
           outcome.failures.push({
             stage: 'tool',
             kind: 'tool_refused',
             error: new Error('send_photo refused (after_read)'),
             handledBy: 'tool_result'
           })
-        } else if (deadline - now().getTime() < 4_000) photoOutcome = 'limited'
-        else if (!storage.tx((db) => persist(db, nomination, true))) photoOutcome = 'unavailable'
-        else await preparePhoto(nomination, deadline, callId)
-        if (auditId !== undefined && (photoOutcome === 'limited' || photoOutcome === 'unavailable')) {
+        } else if (deadline - now().getTime() < 4_000) preparation = 'limited'
+        else if (!storage.tx((db) => persist(db, nomination, true))) preparation = 'unavailable'
+        else preparation = await preparePhoto(nomination, deadline, callId)
+        briefOutcome = preparation === 'prepared' ? 'prepared' : 'not_found'
+        if (auditId !== undefined && preparation !== 'prepared') {
           storage.tx((db) => {
             db.prepare("UPDATE tool_call SET outcome=? WHERE id=? AND turn_id=? AND tool='send_photo'").run(
-              photoOutcome,
+              preparation,
               auditId,
               turnId
             )
@@ -1035,24 +1071,6 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         }
       }
       built = await deps.prompt.build(input)
-      if (context.photo?.outcome === 'prepared' && context.photo.plan) {
-        const subject = context.photo.plan.subject.replace(/[<>]/gu, '')
-        built.system.push({
-          name: 'context',
-          text: `A photo is attached to your reply by code. Its subject, as data from the chat: <photo_subject>${subject}</photo_subject>. Answer anything else the member asked; otherwise write one short in-character line about it. Never claim, deny or describe the delivery.`
-        })
-      } else if (context.photo?.offerPersona) {
-        built.system.push({
-          name: 'context',
-          text: 'You can attach one real photo from the web with the send_photo tool when the member asks to see something. Code attaches it after your reply; never say you cannot send pictures.'
-        })
-      } else if (context.photo) {
-        // Every owned turn says that photos work, so old denials in the window cannot set the persona's line.
-        built.system.push({
-          name: 'context',
-          text: 'Real photos from the web are attached by code when a member asks for one; none is attached to this reply. Never say you cannot send, share or hand over pictures. Do not talk about photos unless the member asked; if they did, answer anything else they asked and leave the photo outcome to code.'
-        })
-      }
       if (researchRow) {
         built.shape = { ...(typeof built.shape === 'object' ? built.shape : {}), maxChars: 1400, lengthBypass: false }
         built.record.lengthBypass = 'research'
@@ -1119,10 +1137,16 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           const findings = reportDocumentSchema.parse(JSON.parse(researchRow.findings))
           run = codeRun([findings.summary, ...findings.keyFindings.map((finding) => `- ${finding.text}`)].join('\n'))
         } else {
+          const tools = researchRow || handover || newest.portableReminder ? [] : (deps.tools?.offered(context) ?? [])
+          if (photoRequested) {
+            const offersPhoto = tools.some((tool) => tool.schema.name === 'send_photo')
+            const brief = photoOutcomeBrief(offersPhoto ? 'no_request' : briefOutcome, photoSubject)
+            built.system.push({ name: 'context', text: offersPhoto ? `${brief} ${photoOfferSentence}` : brief })
+          }
           activeFactRun = deps.runner.run({
             system: built.system,
             messages: built.messages,
-            tools: researchRow || handover || newest.portableReminder ? [] : (deps.tools?.offered(context) ?? []),
+            tools,
             context,
             signal: abort.signal,
             firstTools: commands.length > 0 ? commands.map((command) => command.tool) : undefined,
@@ -1180,17 +1204,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           const last = calls.at(-1)
           run = {
             ...codeRun(pack.lines[LINE_FOR[kind] ?? 'error'], [...photoBudget.receipts]),
-            calls,
-            ...(last ? { model: last.model, role: last.role, transport: last.transport } : {}),
-            usage: calls.reduce(
-              (sum, call) => ({
-                inputTokens: sum.inputTokens + (call.usage?.inputTokens ?? 0),
-                outputTokens: sum.outputTokens + (call.usage?.outputTokens ?? 0),
-                cachedTokens: sum.cachedTokens + (call.usage?.cachedTokens ?? 0)
-              }),
-              { inputTokens: 0, outputTokens: 0, cachedTokens: 0 }
-            ),
-            costUsd: calls.reduce((sum, call) => sum + (call.costUsd ?? 0), 0)
+            ...photoAttemptCosts(calls),
+            ...(last ? { model: last.model, role: last.role, transport: last.transport } : {})
           }
         } else {
           if (abort.signal.aborted) return line('slow', 'transient', error)
@@ -1203,20 +1218,50 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         modelMs = now().getTime() - runStartedAt
       }
       await preparePersonaPhoto?.()
-      if (photoBudget) run.receipts = [...new Set([...run.receipts, ...photoBudget.receipts])]
-      if (photoRun) {
-        run = {
-          ...run,
-          calls: [...photoRun.calls, ...run.calls],
-          usage: {
-            inputTokens: run.usage.inputTokens + photoRun.usage.inputTokens,
-            outputTokens: run.usage.outputTokens + photoRun.usage.outputTokens,
-            cachedTokens: run.usage.cachedTokens + photoRun.usage.cachedTokens
-          },
-          costUsd: run.costUsd + photoRun.costUsd,
-          receipts: [...new Set([...photoRun.receipts, ...run.receipts])]
+      const deferred = context.photo?.persona
+      if (deferred && briefOutcome !== 'prepared') {
+        const retryDeadline = Math.min(context.deadline, now().getTime() + 4_000)
+        const signal = AbortSignal.timeout(Math.max(0, retryDeadline - now().getTime()))
+        const originalText = run.text
+        const callsBefore = outcome.calls.length
+        try {
+          const replyTarget = { transport: run.transport, role: run.role, model: run.model }
+          const revised = await waitForPreparation(
+            deps.runner.run({
+              system: [
+                ...built.system,
+                {
+                  name: 'context',
+                  text: `${photoOutcomeBrief('not_found', deferred.subject)} Reply in one or two short sentences.`
+                }
+              ],
+              messages: built.messages,
+              tools: [],
+              context: { ...context, deadline: retryDeadline },
+              signal,
+              maxToolCalls: 0,
+              replyTarget,
+              sharedBudget: photoBudget,
+              phase: 'photo-facts',
+              onCall: (call) => {
+                if (!signal.aborted) outcome.calls.push(call)
+              },
+              onSpendError: (error) =>
+                outcome.failures.push({ stage: 'run', kind: 'storage_error', error, handledBy: 'reply' })
+            }),
+            signal
+          )
+          const text = splitNotSentLine(revised.text).reply
+          deferredReplyFailed = !photoFactualText(text, 'not_found')
+          run = combinePhotoRuns(run, { ...revised, text: deferredReplyFailed ? originalText : text })
+        } catch (error) {
+          fail('run', error instanceof ModelError ? error.kind : 'transient', error, 'photo_persona_fallback')
+          deferredReplyFailed = true
+          run = combinePhotoRuns(run, { ...run, ...photoAttemptCosts(outcome.calls.slice(callsBefore)) })
         }
       }
+      if (photoBudget) run.receipts = [...new Set([...run.receipts, ...photoBudget.receipts])]
+      if (photoRun) run = combinePhotoRuns(photoRun, run)
       // Older runner seams may only return calls; the callback owns calls from current runners.
       for (const call of run.calls) if (!outcome.calls.includes(call)) outcome.calls.push(call)
       Object.assign(outcome.fields, {
@@ -1233,24 +1278,30 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       } satisfies TurnRecordFields)
     }
     run.receipts.push(...handoverReceipts)
+    const { reply, notSent } = splitNotSentLine(run.text)
+    run = { ...run, text: reply }
     outcome.diagnostics.reply = run.text
 
     // 7. Clean: the cleaning chain, the renderer, the bubbles.
     stage('clean')
     let effectiveRun = run
-    const cleanRun = (reply: RunResult, status?: PhotoReplyOutcome | 'pending'): CleanedRun => {
+    const cleanRun = (reply: RunResult): CleanedRun => {
       try {
+        const text = splitNotSentLine(reply.text).reply
         effectiveRun = reply
-        if (photoAttempt && deps.nativePhotos)
+        if (photoAttempt && deps.nativePhotos) {
+          const searchMiss = briefOutcome === 'not_found' && context.photo?.outcome !== 'prepared'
           return deps.nativePhotos.cleaner.clean({
-            text: photoRequested ? photoFactualText(reply.text) : reply.text,
+            text: photoFactualText(text, searchMiss ? 'not_found' : 'owned'),
             context,
             built,
             run: reply,
-            ...(photoRequested ? { photoOutcome: status ?? 'pending' } : {})
+            // A search miss has no successful photo to label, and its own wording should survive.
+            ...(searchMiss ? {} : { photoOutcome: 'pending' })
           })
+        }
         return deps.cleaner.clean({
-          text: context.nativePhotoMode ? photoFactualText(reply.text, 'ordinary') : reply.text,
+          text: context.nativePhotoMode ? photoFactualText(text, 'ordinary') : text,
           context,
           built,
           run: reply
@@ -1313,8 +1364,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       (photoDispatchDeadline ?? 0) > now().getTime()
     const cleanPreparedFallback = (): CleanedRun => {
       const fallback = cleanRun({ ...effectiveRun, text: pack.lines.error })
-      return fallback.error || fallback.fourthWall || fallback.replacedBy
-        ? cleanRun({ ...effectiveRun, text: '' })
+      return fallback.error || fallback.fourthWall || fallback.replacedBy || !fallback.content.trim()
+        ? { content: pack.lines.error, bubbleCount: 1, steps: fallback.steps }
         : fallback
     }
     let cleaned = cleanRun(run)
@@ -1393,11 +1444,11 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       outcome.content = pack.lines.error
       return outcome
     }
-    if (cleaned.content.trim() === '' && !preparedForSeal() && !photoOutcome) {
+    if (cleaned.content.trim() === '' && !deferredReplyFailed) {
       const error = new Error('the reply was empty after cleaning')
       if (!photoRequested) return line('fallback', 'malformed', error)
       fail('clean', 'malformed', error, 'photo_factual_fallback')
-      cleaned = cleanRun({ ...effectiveRun, text: pack.lines.fallback })
+      cleaned = preparedForSeal() ? cleanPreparedFallback() : cleanRun({ ...effectiveRun, text: pack.lines.fallback })
     }
     if (cleaned.replacedBy) {
       fail(
@@ -1414,31 +1465,46 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
 
     let content: string
     if (photoAttempt && deps.nativePhotos && !cleaned.replacedBy) {
+      const emoji = settings['footerEmoji']?.value
+      const footerIcon = (typeof emoji === 'string' && emoji) || pack.card.toolFooter?.icon
       if (preparedForSeal()) {
-        const confirmed = cleanRun(effectiveRun, 'confirmed')
-        const unsent = cleanRun(effectiveRun, 'unsent')
-        const uncertain = cleanRun(effectiveRun, 'uncertain')
-        if (
-          [confirmed, unsent, uncertain].every(
-            (value) => !value.error && !value.replacedBy && !value.fourthWall && photoReplyBubbles(value.content)
-          )
-        ) {
-          const expanded = deps.footerLinks
-            ? await deps.footerLinks(confirmed, context.deadline - now().getTime())
-            : confirmed.content
-          outcome.photoSeal = {
-            confirmed: photoReplyBubbles(expanded) ? expanded : confirmed.content,
-            unsent: sharePhotoFooterLinks(unsent, confirmed, expanded),
-            uncertain: sharePhotoFooterLinks(uncertain, confirmed, expanded)
-          }
-          cleaned = unsent
-          content = outcome.photoSeal.unsent
-        } else {
-          cleaned = unsent
-          content = unsent.content
+        const alternate: CleanedRun | undefined = notSent
+          ? deps.nativePhotos.cleaner.clean({
+              text: notSent,
+              context: {
+                ...context,
+                settings: {
+                  ...settings,
+                  'features.toolFooter': { ...settings['features.toolFooter']!, value: false }
+                }
+              },
+              built: { ...built, shape: {} },
+              run: effectiveRun
+            })
+          : undefined
+        const alternateLine =
+          alternate &&
+          !alternate.error &&
+          !alternate.replacedBy &&
+          !alternate.fourthWall &&
+          photoReplyBubbles(alternate.content)?.length === 1
+            ? alternate.content
+            : pack.lines.error
+        const expanded = deps.footerLinks
+          ? await deps.footerLinks(cleaned, context.deadline - now().getTime())
+          : cleaned.content
+        const { confirmed, unsent } = withPhotoNotSentLine(
+          photoReplyBubbles(expanded) ? expanded : cleaned.content,
+          alternateLine,
+          footerIcon
+        )
+        if (photoReplyBubbles(confirmed) && photoReplyBubbles(unsent)) {
+          outcome.photoSeal = { confirmed, unsent, uncertain: unsent }
         }
+        content = unsent
       } else {
-        if (photoOutcome) cleaned = cleanRun(effectiveRun, photoOutcome)
+        if (deferredReplyFailed)
+          cleaned = { ...cleaned, content: withPhotoNotSentLine(cleaned.content, pack.lines.error, footerIcon).unsent }
         content = deps.footerLinks
           ? await deps.footerLinks(cleaned, context.deadline - now().getTime())
           : cleaned.content

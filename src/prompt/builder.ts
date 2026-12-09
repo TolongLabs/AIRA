@@ -128,8 +128,15 @@ function formatMessages(input: TurnInput, names: Map<string, string> = new Map()
   for (const [index, message] of input.window.entries()) {
     if (message.role === 'assistant') {
       const replayed = message.photoReply ? photoHistoryText(forReplay(message.content)) : forReplay(message.content)
-      if (message.photoReply && !replayed) continue
-      messages.push({ role: 'assistant', content: message.byCode ? `${CODE_REPLY_NOTE}\n${replayed}` : replayed })
+      const subject = message.photoSubject?.replace(/[<>]/gu, '')
+      if (message.photoReply && !replayed && !subject) continue
+      const content = message.byCode ? `${CODE_REPLY_NOTE}\n${replayed}` : replayed
+      messages.push({
+        role: 'assistant',
+        content: subject
+          ? [`(You showed the member a photo of ${subject} with this message.)`, content].filter(Boolean).join('\n')
+          : content
+      })
       continue
     }
     // A file sent with no caption has no text, and a model API refuses an empty message.
