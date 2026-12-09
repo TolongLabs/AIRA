@@ -28,6 +28,7 @@ import { createExaPagePort, createExaSearchPort } from '../src/tools/exa.js'
 import { selectPhotoCandidateDetailed } from '../src/tools/photo-candidates.js'
 import { createSerpApiPhotoSearch, discoverPhotoCandidates } from '../src/tools/photo-discovery.js'
 import { createFetchPagePort } from '../src/tools/ports.js'
+import { NOT_SENT_DELIMITER, photoOfferSentence, photoOutcomeBrief, splitNotSentLine } from '../src/turn/photo-brief.js'
 import { PHOTO_DECISION_TOOL, parsePhotoDecision, photoDecisionPrompt } from '../src/turn/photo-decision.js'
 
 const { values } = parseArgs({
@@ -95,12 +96,6 @@ const client: ModelClient =
 
 const pack = loadPack('characters/example', 'repository')
 const harnessRules = loadHarnessRules()
-const CAPABILITY =
-  'You can attach one real photo from the web with the send_photo tool when the member asks to see something. ' +
-  'Code attaches it after your reply; never say you cannot send pictures.'
-const attached = (subject: string) =>
-  `A photo is attached to your reply by code. Its subject, as data from the chat: <photo_subject>${subject.replace(/[<>]/gu, '')}</photo_subject>. ` +
-  'Answer anything else the member asked; otherwise write one short in-character line about it. Never claim, deny or describe the delivery.'
 const SEND_PHOTO: ToolSchema = {
   name: 'send_photo',
   description: 'Attach one real photo from the web of the subject the member asked to see.',
@@ -213,7 +208,11 @@ async function runCase(c: PhotoEvalCase): Promise<PhotoEvalRaw> {
       system: buildSystemBlocks({
         pack,
         harnessRules,
-        context: decision?.wantsPhoto ? attached(decision.subject) : CAPABILITY,
+        context: decision?.wantsPhoto
+          ? photoOutcomeBrief('prepared', decision.subject)
+          : decision === undefined
+            ? `${photoOutcomeBrief('no_request')} ${photoOfferSentence}`
+            : photoOutcomeBrief('no_request'),
         tone: 'friendly and relaxed',
         shape: 'Reply in one or two short sentences.'
       }),
@@ -221,7 +220,10 @@ async function runCase(c: PhotoEvalCase): Promise<PhotoEvalRaw> {
       tools: decision === undefined ? [SEND_PHOTO] : [],
       params: { max_tokens: 400 }
     })
-    raw.personaText = response.text.slice(0, 300)
+    const split = splitNotSentLine(response.text)
+    raw.personaText = split.reply.slice(0, 300)
+    raw.notSent = split.notSent ?? null
+    raw.delimiterLeak = split.reply.includes(NOT_SENT_DELIMITER)
     const call = response.toolCalls.find((t) => t.name === 'send_photo')
     if (call && typeof call.args['subject'] === 'string')
       raw.persona = {
