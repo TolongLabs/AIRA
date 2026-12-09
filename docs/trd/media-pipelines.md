@@ -735,7 +735,9 @@ for that message. The normal reply does not send the fetched files again. Fetchi
   Douyin play URLs use the cookieless media downloader for cross-origin CDN redirects.
   Each file has up to 25 s to download within the 60 s core job deadline (including before compression), and
   a large TikWM MP4 comes in byte ranges. The gateway waits up to 90 s for the core.
-- **Repeats.** Core reserves a keyed digest of the chat and target for ten minutes, including failed reads.
+- **Repeats.** Core reserves a keyed digest of the chat and target for ten minutes, including permanently failed
+  reads. A transient lookup failure (a timeout, HTTP 429, an HTTP 5xx, the job deadline or a reader that threw)
+  releases the target's reservation at once, so the next share of the link is looked up again.
   Resolved aliases must also win the canonical target reservation. Reservations survive restart.
 - **Records.** A recognized target can create a `job_run` even when selection skips it. Outcomes include
   `ready`, `nothing`, `failed` and `interrupted`. A returned batch has an ordered slot list and a
@@ -743,6 +745,10 @@ for that message. The normal reply does not send the fetched files again. Fetchi
   calls, `POST /v1/aira/autofetch/complete` with the key and an ordered boolean outcome per slot.
   A missing completion leaves delivery unknown. Each file has one slot and one adapter outcome.
   A completed or expired batch cannot be claimed again. Restart invalidates outstanding keys and clears leftovers.
+- **Download reasons.** Every eligible file that is not saved records why: `too_long`, `unknown_duration`,
+  `compression_failed`, `download_timeout` (its budget or the job deadline ran out), `wrong_type` (the type or
+  signature does not match the attachment) or `download_failed` (any other refusal). The lookup row keeps the video's
+  reason, else the first file's reason when no file was saved.
 - **Failure is silent.** A post that cannot be read, a file over its limit or a refused download sends no autofetch
   message to the chat. A normal reply is unaffected.
 - **Mirror delivery.** A mirror's `read_and_group` grant applies equally to opted-in groups and DMs. Direct chats can
