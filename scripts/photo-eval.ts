@@ -1,0 +1,192 @@
+// Live photo evaluation (docs/trd/harness.md#web-photo-acceptance). A release check, not a CI step: it calls real
+// models. Keys come from the environment and are never printed.
+//
+//   bun scripts/photo-eval.ts --role fallback --split all --out eval-results
+//   bun scripts/photo-eval.ts --score eval-results/photo-fallback-<stamp>.json   (re-score a recording, no network)
+
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { parseArgs } from 'node:util'
+import {
+  caseCue,
+  caseDecisionInput,
+  caseText,
+  loadPhotoEvalSet,
+  type PhotoEvalCase,
+  type PhotoEvalRaw,
+  scorePhotoCase,
+  summarizePhotoEval
+} from '../src/bench/photo-eval.js'
+import { loadPack } from '../src/character/loader.js'
+import { loadConfig } from '../src/config/loader.js'
+import { createAnthropicClient } from '../src/models/anthropic-client.js'
+import { createOpenAiClient } from '../src/models/openai-client.js'
+import type { ModelClient, ModelMessage, ToolSchema } from '../src/models/types.js'
+import { buildSystemBlocks, loadHarnessRules } from '../src/prompt/builder.js'
+import { PHOTO_DECISION_TOOL, parsePhotoDecision, photoDecisionPrompt } from '../src/turn/photo-decision.js'
+
+const { values } = parseArgs({
+  options: {
+    role: { type: 'string', default: 'fallback' },
+    split: { type: 'string', default: 'all' },
+    out: { type: 'string', default: 'eval-results' },
+    score: { type: 'string' },
+    'base-url': { type: 'string' },
+    model: { type: 'string' },
+    limit: { type: 'string' },
+    concurrency: { type: 'string', default: '4' }
+  }
+})
+
+const cases = loadPhotoEvalSet()
+
+function report(label: string, chosen: PhotoEvalCase[], raws: PhotoEvalRaw[]) {
+  const lines = [`# ${label}`]
+  for (const split of ['all', 'heldout', 'tune'] as const) {
+    const s = summarizePhotoEval(chosen, raws, split)
+    lines.push(
+      `${split}: subject ${(s.subjectAccuracy * 100).toFixed(1)}% of ${s.photoCases}; count ${
+        s.countAccuracy === null ? '-' : `${(s.countAccuracy * 100).toFixed(1)}%`
+      }; must-not-send sends ${s.nosendSends}/${s.nosendCases}; cue recall ${(s.cueRecall * 100).toFixed(1)}%; ` +
+        `persona sends ${s.personaSends}; invalid ${s.invalidDecisions}; denials ${s.denials}; decision median ${s.decisionMedianMs ?? '-'} ms; ` +
+        `false-cue median ${s.falseCueDecisionMedianMs ?? '-'} ms`
+    )
+  }
+  const misses = chosen
+    .map((c) => {
+      const raw = raws.find((r) => r.id === c.id)
+      return raw ? scorePhotoCase(c, raw) : undefined
+    })
+    .filter((r) => r && !r.correct)
+    .map((r) => `${r!.id}${r!.heldout ? ' (held-out)' : ''}: sent=${r!.sent} source=${r!.source} subject=${r!.subject}`)
+  return [...lines, 'misses:', ...misses].join('\n')
+}
+
+if (values.score) {
+  const recorded = JSON.parse(readFileSync(values.score, 'utf8')) as { label: string; raws: PhotoEvalRaw[] }
+  process.stdout.write(`${report(recorded.label, cases, recorded.raws)}\n`)
+  process.exit(0)
+}
+
+const config = loadConfig('config.yml')
+const role = values.role === 'main' ? 'main' : 'fallback'
+const target = config.llm[role]
+const model = values.model ?? target.model
+const baseUrl = values['base-url'] ?? target.baseUrl
+const apiKey = role === 'main' ? process.env['LLM_API_KEY'] : process.env['LLM_FALLBACK_API_KEY']
+if (!apiKey) {
+  process.stderr.write(`photo-eval needs ${role === 'main' ? 'LLM_API_KEY' : 'LLM_FALLBACK_API_KEY'}\n`)
+  process.exit(2)
+}
+const prices = { usdPerMTokIn: target.usdPerMTokIn, usdPerMTokOut: target.usdPerMTokOut, usdPerMTokCached: 0 }
+const client: ModelClient =
+  target.provider === 'anthropic'
+    ? createAnthropicClient({ baseUrl, apiKey, effort: target.effort, prices })
+    : createOpenAiClient({ baseUrl, apiKey, effort: target.effort, prices })
+
+const pack = loadPack('characters/example', 'repository')
+const harnessRules = loadHarnessRules()
+const CAPABILITY =
+  'You can attach one real photo from the web with the send_photo tool when the member asks to see something. ' +
+  'Code attaches it after your reply; never say you cannot send pictures.'
+const attached = (subject: string) =>
+  `A photo of ${subject} is attached to your reply by code. Answer anything else the member asked; otherwise ` +
+  'write one short in-character line about it. Never claim, deny or describe the delivery.'
+const SEND_PHOTO: ToolSchema = {
+  name: 'send_photo',
+  description: 'Attach one real photo from the web of the subject the member asked to see.',
+  parameters: {
+    type: 'object',
+    properties: {
+      subject: { type: 'string', description: 'What the photo should show, as a short search phrase.' },
+      count: { type: 'integer', minimum: 1, maximum: 3 }
+    },
+    required: ['subject'],
+    additionalProperties: false
+  }
+}
+
+function personaMessages(c: PhotoEvalCase): ModelMessage[] {
+  const history: ModelMessage[] = (c.context ?? []).map((t) =>
+    t.role === 'user' ? { role: 'user', content: t.text } : { role: 'assistant', content: t.text }
+  )
+  const quoted = c.quote ? `(Replying to: "${c.quote.text}")\n` : ''
+  return [...history, { role: 'user', content: `${quoted}${caseText(c)}` }]
+}
+
+async function runCase(c: PhotoEvalCase): Promise<PhotoEvalRaw> {
+  const owned = caseCue(c) !== undefined
+  const raw: PhotoEvalRaw = {
+    id: c.id,
+    owned,
+    decision: null,
+    decisionMs: null,
+    persona: null,
+    personaRan: false,
+    personaMs: null
+  }
+  if (!owned) return raw
+  const started = Date.now()
+  try {
+    const response = await client.call({
+      role,
+      model,
+      ...photoDecisionPrompt(caseDecisionInput(c)),
+      tools: [PHOTO_DECISION_TOOL],
+      toolChoice: { name: PHOTO_DECISION_TOOL.name },
+      params: { max_tokens: 300 }
+    })
+    const call = response.toolCalls.find((t) => t.name === PHOTO_DECISION_TOOL.name)
+    raw.decision = call ? JSON.stringify(call.args) : null
+    if (!call) raw.decisionError = 'no forced call'
+  } catch (error) {
+    raw.decisionError = error instanceof Error ? error.message.slice(0, 200) : 'error'
+  }
+  raw.decisionMs = Date.now() - started
+  let decision: ReturnType<typeof parsePhotoDecision>
+  if (raw.decision !== null) decision = parsePhotoDecision(raw.decision)
+  // The persona step runs on every owned turn; send_photo is offered only when the forced step failed.
+  raw.personaRan = true
+  const personaStarted = Date.now()
+  try {
+    const response = await client.call({
+      role,
+      model,
+      system: buildSystemBlocks({
+        pack,
+        harnessRules,
+        context: decision?.wantsPhoto ? attached(decision.subject) : CAPABILITY,
+        tone: 'friendly and relaxed',
+        shape: 'Reply in one or two short sentences.'
+      }),
+      messages: personaMessages(c),
+      tools: decision === undefined ? [SEND_PHOTO] : [],
+      params: { max_tokens: 400 }
+    })
+    raw.personaText = response.text.slice(0, 300)
+    const call = response.toolCalls.find((t) => t.name === 'send_photo')
+    if (call && typeof call.args['subject'] === 'string')
+      raw.persona = {
+        subject: call.args['subject'],
+        ...(typeof call.args['count'] === 'number' ? { count: call.args['count'] } : {})
+      }
+  } catch {}
+  raw.personaMs = Date.now() - personaStarted
+  return raw
+}
+
+const chosen = cases
+  .filter((c) => values.split === 'all' || (values.split === 'heldout') === c.heldout)
+  .slice(0, values.limit ? Number(values.limit) : undefined)
+const raws: PhotoEvalRaw[] = []
+const queue = [...chosen]
+await Promise.all(
+  Array.from({ length: Math.max(1, Number(values.concurrency)) }, async () => {
+    for (let c = queue.shift(); c; c = queue.shift()) raws.push(await runCase(c))
+  })
+)
+const label = `${role} ${model} (${new Date().toISOString()})`
+mkdirSync(values.out ?? 'eval-results', { recursive: true })
+const file = join(values.out ?? 'eval-results', `photo-${role}-${Date.now()}.json`)
+writeFileSync(file, `${JSON.stringify({ label, raws }, null, 2)}\n`)
+process.stdout.write(`${report(label, chosen, raws)}\n${file}\n`)
