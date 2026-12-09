@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  mentionsPhotoSubject,
   rankPhotoCandidates,
   selectPhotoCandidate,
   selectPhotoCandidateDetailed,
@@ -507,5 +508,21 @@ describe('bounded preparation attempts', () => {
     const wrong = candidate('opaque.jpg', 'Red panda', { relation: 'image', assetLabel: 'Fox' })
     const poster = candidate('red-panda-poster.jpg', 'Red panda', { relation: 'image' })
     expect(rankPhotoCandidates('red panda', [wrong, poster])).toEqual([])
+  })
+})
+
+describe('model-named multiword subjects', () => {
+  it('match a title holding every content word in any order, singular or plural', () => {
+    expect(mentionsPhotoSubject('Kyoto Cherry Blossom Season', 'cherry blossoms kyoto')).toBe(true)
+    expect(mentionsPhotoSubject('Snow leopard resting in snow', 'snow leopard in the snow')).toBe(true)
+    expect(mentionsPhotoSubject('Blue switch mechanical keyboard', 'mechanical keyboard blue switches')).toBe(true)
+  })
+
+  it('still reject a title missing a content word, and keep single words and Han exact', () => {
+    expect(mentionsPhotoSubject('Cherry blossoms in Tokyo', 'cherry blossoms kyoto')).toBe(false)
+    expect(mentionsPhotoSubject('Leopard in the snow', 'snow leopard in the snow')).toBe(true)
+    expect(mentionsPhotoSubject('A cheetah running', 'leopard')).toBe(false)
+    expect(mentionsPhotoSubject('大熊猫在吃竹子', '熊猫')).toBe(true)
+    expect(mentionsPhotoSubject('熊在吃竹子', '熊猫')).toBe(false)
   })
 })

@@ -4,6 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { parse } from 'yaml'
 import { z } from 'zod'
+import { photoFactualText } from '../format/photo-reply.js'
 import { photoCue } from '../turn/photo-cue.js'
 import { type PhotoDecisionInput, parsePhotoDecision, photoSubjectDenied } from '../turn/photo-decision.js'
 
@@ -95,6 +96,8 @@ export interface PhotoEvalRaw {
   personaRan: boolean
   personaMs: number | null
   personaText?: string
+  /** Real discovery for the sent subject, when the runner ran with --discover. */
+  prepared?: { ok: boolean; reason?: string; ms: number }
 }
 
 export interface PhotoEvalResult {
@@ -148,7 +151,8 @@ export function scorePhotoCase(c: PhotoEvalCase, raw: PhotoEvalRaw): PhotoEvalRe
     correct,
     countCorrect,
     invalidDecision: raw.owned && raw.decision !== null && decision === undefined,
-    denial: raw.owned && DENIAL.test(raw.personaText ?? '')
+    // Scored after the production reply filter, which removes delivery claims and refusals.
+    denial: raw.owned && DENIAL.test(photoFactualText(raw.personaText ?? ''))
   }
 }
 
@@ -173,6 +177,8 @@ export interface PhotoEvalSummary {
   /** Median forced-step latency on owned cases that are not photo requests (criterion 4). */
   falseCueDecisionMedianMs: number | null
   decisionMedianMs: number | null
+  /** Correct photo subjects that reached a prepared image, of those discovery ran for (criterion 2). */
+  prepared: { ok: number; of: number } | null
 }
 
 export function summarizePhotoEval(
@@ -203,6 +209,12 @@ export function summarizePhotoEval(
     falseCueDecisionMedianMs: median(
       nosend.filter((s) => s.raw.owned && s.raw.decisionMs !== null).map((s) => s.raw.decisionMs as number)
     ),
-    decisionMedianMs: median(scored.filter((s) => s.raw.decisionMs !== null).map((s) => s.raw.decisionMs as number))
+    decisionMedianMs: median(scored.filter((s) => s.raw.decisionMs !== null).map((s) => s.raw.decisionMs as number)),
+    prepared: photo.some((s) => s.raw.prepared)
+      ? {
+          ok: photo.filter((s) => s.result.correct && s.raw.prepared?.ok).length,
+          of: photo.filter((s) => s.result.correct && s.raw.prepared).length
+        }
+      : null
   }
 }
