@@ -85,8 +85,8 @@ independent. The model names the subject; code never re-derives or grounds it
 
 **Ownership (cue).** Ingress stays model-free. It owns an admitted, authored message in a chat whose
 photo switch is on when the message contains a word from one multilingual cue list, replies to a bot
-message that carried a photo, or comes from a sender whose previous turn in this chat ended as an unsent
-or unavailable photo within 10 minutes. No other pattern decides ownership; `@`, conditional,
+message that carried a photo, or comes from a sender whose previous turn in this chat was a photo turn
+(delivered, unsent or unavailable) within 10 minutes. No other pattern decides ownership; `@`, conditional,
 reported-speech and direct-command text do not veto it. A message without a cue is passed and cannot
 send a photo. Cue recall is a gated number ([Harness](harness.md#web-photo-acceptance)).
 
