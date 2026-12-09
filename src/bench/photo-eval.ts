@@ -96,6 +96,9 @@ export interface PhotoEvalRaw {
   personaRan: boolean
   personaMs: number | null
   personaText?: string
+  /** The persona's line for a photo that does not reach the member, after the delimiter. */
+  notSent?: string | null
+  delimiterLeak?: boolean
   /** Real discovery for the sent subject, when the runner ran with --discover. */
   prepared?: { ok: boolean; reason?: string; ms: number }
 }
