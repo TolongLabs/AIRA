@@ -479,7 +479,10 @@ pass on a push to `main`. Deploys run one at a time. Every merge to `main` goes 
 ![How one merge to main becomes a running container](../diagrams/release-deploy.svg)
 
 1. If a turn is in flight, wait up to `AIRA_WAIT_FOR_IDLE_MS` (default 120000).
-2. Take a verified snapshot of the database. When no image runs yet, this step is skipped.
+2. Take a verified snapshot of the database. When no image runs yet, this step is skipped. The updater signals the core
+   and waits for the health endpoint's `snapshot` field to show a newer verified row. That field reports the newest
+   local snapshot (`deploy`, `timer` or `migration`), never an off-site copy or a check, which follow a snapshot at once
+   and would hide it.
 3. Pull `sha-<7>` under one 20-minute budget across up to 3 attempts. The first attempt gets 3 minutes, so a stalled
    first connection retries quickly; each later attempt gets the time left. When the budget runs out or all 3 attempts
    fail, the deploy fails as `pull_failed` before `.env` is touched. Otherwise
