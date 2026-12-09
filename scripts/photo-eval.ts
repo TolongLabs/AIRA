@@ -23,6 +23,11 @@ import { createAnthropicClient } from '../src/models/anthropic-client.js'
 import { createOpenAiClient } from '../src/models/openai-client.js'
 import type { ModelClient, ModelMessage, ToolSchema } from '../src/models/types.js'
 import { buildSystemBlocks, loadHarnessRules } from '../src/prompt/builder.js'
+import { isProductPhotoSubject } from '../src/tools/core/web.js'
+import { createExaPagePort, createExaSearchPort } from '../src/tools/exa.js'
+import { selectPhotoCandidateDetailed } from '../src/tools/photo-candidates.js'
+import { createSerpApiPhotoSearch, discoverPhotoCandidates } from '../src/tools/photo-discovery.js'
+import { createFetchPagePort } from '../src/tools/ports.js'
 import { PHOTO_DECISION_TOOL, parsePhotoDecision, photoDecisionPrompt } from '../src/turn/photo-decision.js'
 
 const { values } = parseArgs({
@@ -34,7 +39,8 @@ const { values } = parseArgs({
     'base-url': { type: 'string' },
     model: { type: 'string' },
     limit: { type: 'string' },
-    concurrency: { type: 'string', default: '4' }
+    concurrency: { type: 'string', default: '4' },
+    discover: { type: 'boolean', default: false }
   }
 })
 
@@ -49,7 +55,8 @@ function report(label: string, chosen: PhotoEvalCase[], raws: PhotoEvalRaw[]) {
         s.countAccuracy === null ? '-' : `${(s.countAccuracy * 100).toFixed(1)}%`
       }; must-not-send sends ${s.nosendSends}/${s.nosendCases}; cue recall ${(s.cueRecall * 100).toFixed(1)}%; ` +
         `persona sends ${s.personaSends}; invalid ${s.invalidDecisions}; denials ${s.denials}; decision median ${s.decisionMedianMs ?? '-'} ms; ` +
-        `false-cue median ${s.falseCueDecisionMedianMs ?? '-'} ms`
+        `false-cue median ${s.falseCueDecisionMedianMs ?? '-'} ms` +
+        (s.prepared ? `; prepared ${s.prepared.ok}/${s.prepared.of}` : '')
     )
   }
   const misses = chosen
@@ -104,6 +111,39 @@ const SEND_PHOTO: ToolSchema = {
     required: ['subject'],
     additionalProperties: false
   }
+}
+
+const exaKey = process.env['EXA_API_KEY']
+const serpKey = process.env['SERPAPI_API_KEY']
+const plainPage = createFetchPagePort({ maxChars: config.search.pageMaxChars })
+const page = exaKey
+  ? createExaPagePort({ apiKey: exaKey, fallback: plainPage, maxChars: config.search.pageMaxChars })
+  : plainPage
+const search = exaKey ? createExaSearchPort({ apiKey: exaKey }) : undefined
+const photoSearch = serpKey ? createSerpApiPhotoSearch({ apiKey: serpKey }) : undefined
+
+/** Real discovery and candidate validation for one subject, with the core's preparation budget. */
+async function discover(subject: string): Promise<{ ok: boolean; reason?: string; ms: number }> {
+  const started = Date.now()
+  const deadline = started + 16_000
+  const signal = AbortSignal.timeout(16_000)
+  const product = isProductPhotoSubject(subject)
+  const args = { query: subject, subject, depiction: 'photo' as const, product }
+  const found = await discoverPhotoCandidates({ ...args, photoSearch, search, signal, budgetMs: 8_000 })
+  if ('reason' in found) return { ok: false, reason: found.reason, ms: Date.now() - started }
+  const selection = await selectPhotoCandidateDetailed({
+    ...args,
+    candidates: found.candidates,
+    comparisonSubject: found.comparisonSubject,
+    page,
+    allowedMimes: ['image/jpeg', 'image/png', 'image/webp'],
+    signal,
+    deadline,
+    now: Date.now
+  })
+  return 'reason' in selection
+    ? { ok: false, reason: selection.reason, ms: Date.now() - started }
+    : { ok: true, ms: Date.now() - started }
 }
 
 function personaMessages(c: PhotoEvalCase): ModelMessage[] {
@@ -172,6 +212,10 @@ async function runCase(c: PhotoEvalCase): Promise<PhotoEvalRaw> {
       }
   } catch {}
   raw.personaMs = Date.now() - personaStarted
+  if (values.discover && c.kind === 'photo') {
+    const scored = scorePhotoCase(c, raw)
+    if (scored.correct && scored.subject) raw.prepared = await discover(scored.subject)
+  }
   return raw
 }
 

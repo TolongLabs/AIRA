@@ -227,6 +227,13 @@ export function readPostTool(ports: ToolPorts): ToolDefinition<z.infer<typeof re
   }
 }
 
+/** True when the subject names a product or collectible, which discovery matches as merchandise. Pure. */
+export function isProductPhotoSubject(subject: string): boolean {
+  return /\b(?:plush(?:ie)?s?|figurines?|figures?|toys?|replicas?|collectibles?|models?|dolls?|keychains?|mugs?|phones?|smartphones?|iphone|laptops?|tablets?|cameras?|shoes?|sneakers?|watches?|cars?|bicycles?|furniture|patung|boneka)\b|毛绒玩具|毛絨玩具|手办|手辦|模型|公仔/iu.test(
+    subject
+  )
+}
+
 async function prepareOwnedPhoto(storage: Storage, ports: ToolPorts, args: PhotoPreparationArgs, context: ToolContext) {
   const control = context.photo!
   const deadline = Math.min(context.callDeadline ?? context.deadline, context.deadline)
@@ -258,10 +265,7 @@ async function prepareOwnedPhoto(storage: Storage, ports: ToolPorts, args: Photo
   }
   const remaining = deadline - now()
   if (remaining <= 0) return { ok: false, kind: 'timeout', reason: 'budget_exhausted' } as const
-  const product =
-    /\b(?:plush(?:ie)?s?|figurines?|figures?|toys?|replicas?|collectibles?|models?|dolls?|keychains?|mugs?|phones?|smartphones?|iphone|laptops?|tablets?|cameras?|shoes?|sneakers?|watches?|cars?|bicycles?|furniture|patung|boneka)\b|毛绒玩具|毛絨玩具|手办|手辦|模型|公仔/iu.test(
-      args.subject
-    )
+  const product = isProductPhotoSubject(args.subject)
   const discovery = await discoverPhotoCandidates({
     ...args,
     product,

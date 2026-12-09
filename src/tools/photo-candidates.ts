@@ -79,12 +79,21 @@ export function photoSubjectCorrection(subject: string, alternative: string, max
   return variant.join(' ')
 }
 
+/** Function words a model may put in a subject that a photo title need not repeat. */
+const SUBJECT_STOPWORDS = new Set(['a', 'an', 'the', 'of', 'in', 'on', 'at', 'with', 'and', 'di', 'yang', 'dan'])
+
 export function mentionsPhotoSubject(text: string, subject: string): boolean {
   // Han text does not normally contain word separators. Keep the exact grounded sequence,
   // requiring at least two Han characters; do not enable substring matches for Latin names.
   const normalized = words(text)
   if (/^\p{Script=Han}{2,}$/u.test(subject)) return normalized.includes(subject)
-  return ` ${normalized} `.includes(` ${subject} `)
+  if (` ${normalized} `.includes(` ${subject} `)) return true
+  // A model-named subject of two or more content words matches a title that holds every one of them as a
+  // whole word, in any order, singular or plural ("Kyoto cherry blossom" for "cherry blossoms kyoto").
+  const content = [...new Set(subject.split(' ').filter((word) => word && !SUBJECT_STOPWORDS.has(word)))]
+  if (content.length < 2 || content.some((word) => /\p{Script=Han}/u.test(word))) return false
+  const tokens = normalized.split(' ')
+  return content.every((word) => tokens.some((token) => equivalentWord(word, token)))
 }
 
 /** Compare only exact words or bounded regular English singular/plural variants. */
