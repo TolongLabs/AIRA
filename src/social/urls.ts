@@ -602,6 +602,25 @@ export function linkUrls(text: string): string[] {
   return (text.match(LINK_CANDIDATE) ?? []).map(unwrapLink).filter((link) => link.length > 0)
 }
 
+/** Platforms whose own host was linked in `text` without naming a supported post. Excluded hosts are ignored. */
+export function unrecognisedPostLinks(text: string): SocialPlatform[] {
+  const platforms: SocialPlatform[] = []
+  for (const link of linkUrls(text)) {
+    if (parseSocialPostUrl(link)) continue
+    let url: URL
+    try {
+      url = new URL(link)
+    } catch {
+      continue
+    }
+    const host = url.hostname.toLowerCase().replace(/\.$/, '')
+    if (isIP(host) || isExcludedHost(host)) continue
+    const platform = platformForHost(host)
+    if (platform) platforms.push(platform)
+  }
+  return platforms
+}
+
 /** Every supported post link in a text, in order. A link on an unknown host is reported by platform and hostname. */
 export function findSocialPostTargets(text: string, onUnknownHost?: UnknownHostReport): SocialPostTarget[] {
   const targets: SocialPostTarget[] = []

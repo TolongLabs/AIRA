@@ -55,7 +55,7 @@ function plcDocument(serviceEndpoint: string) {
 describe('SocialPostViewer', () => {
   it('fetches and caches one normalized X post by platform and post ID', async () => {
     const fetcher = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) =>
-      jsonResponse({ tweet: { id: '123', text: 'post' } })
+      jsonResponse({ tweet: { id: '123', text: 'post', author: { screen_name: 'example_user' } } })
     )
     const viewer = createSocialPostViewer(settings, { fetcher })
     const target = parseSocialPostUrl('https://x.com/example_user/status/123')!
@@ -406,7 +406,7 @@ describe('SocialPostViewer', () => {
     let now = 0
     const fetcher = vi.fn(async (url: string | URL | Request, _init?: RequestInit) => {
       const id = String(url).split('/').at(-1)!
-      return jsonResponse({ tweet: { id, text: id } })
+      return jsonResponse({ tweet: { id, text: id, author: { screen_name: 'example_user' } } })
     })
     const viewer = createSocialPostViewer({ ...settings, cacheTtlMs: 10 }, { fetcher, now: () => now })
     const first = parseSocialPostUrl('https://x.com/example_user/status/101')!

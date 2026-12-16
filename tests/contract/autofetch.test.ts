@@ -24,7 +24,7 @@ import { ensureChat, setChatStatus } from '../../src/settings/chats.js'
 import { setSetting } from '../../src/settings/settings.js'
 import { parseFxTwitterResponse } from '../../src/social/parsers.js'
 import { groupOperations, socialCapabilities } from '../../src/social/readers.js'
-import type { SocialPost, SocialPostLookup } from '../../src/social/types.js'
+import type { SocialLookupTrace, SocialPost, SocialPostLookup } from '../../src/social/types.js'
 import { findLinkTarget, parseOfficialSocialPostUrl, type SocialPostTarget } from '../../src/social/urls.js'
 import { SocialPostViewer } from '../../src/social/viewer.js'
 import type { Storage } from '../../src/storage/database.js'
@@ -85,13 +85,19 @@ function setup(
   }
   const lookups: string[] = []
   const viewer = {
-    lookup: vi.fn(async (target: SocialPostTarget): Promise<SocialPostLookup> => {
-      lookups.push(target.lookupKey)
-      const found = options.posts?.[target.lookupKey]
-      return found
-        ? { status: 'found', post: post(target, found) }
-        : { status: 'failed', platform: target.platform, reason: 'http_404' }
-    })
+    lookup: vi.fn(
+      async (
+        target: SocialPostTarget,
+        _signal?: AbortSignal,
+        _observe?: (trace: SocialLookupTrace) => void
+      ): Promise<SocialPostLookup> => {
+        lookups.push(target.lookupKey)
+        const found = options.posts?.[target.lookupKey]
+        return found
+          ? { status: 'found', post: post(target, found) }
+          : { status: 'failed', platform: target.platform, reason: 'http_404' }
+      }
+    )
   }
   const downloads: string[] = []
   const download = vi.fn(async (url: string, _signal: AbortSignal, maxBytes: number) => {
@@ -790,7 +796,7 @@ describe('autofetch', () => {
     expect(
       env.storage.read((db) => db.prepare('SELECT outcome, reason FROM social_lookup ORDER BY rowid').all())
     ).toEqual([
-      { outcome: 'readable', reason: 'no_verified_attachment' },
+      { outcome: 'readable', reason: 'no_media' },
       { outcome: 'skipped', reason: 'repeat' },
       { outcome: 'skipped', reason: 'repeat' }
     ])
@@ -1424,5 +1430,106 @@ describe('transient failures and download reasons (ADR-0212)', () => {
       outcome: 'readable',
       reason
     })
+  })
+
+  it('records specific empty post reasons and gated traces', async () => {
+    const ownerEnv = setup({
+      posts: { 'x:1': { attachments: [{ kind: 'image', owner: 'x:999', url: 'https://img.example/a.jpg' }] } }
+    })
+    await ownerEnv.autofetch.fetch({ chat: ownerEnv.waId, text: xUrl })
+    expect(ownerEnv.storage.read((db) => db.prepare('SELECT reason FROM social_lookup').get())).toEqual({
+      reason: 'owner_mismatch'
+    })
+
+    const opExcludedEnv = setup()
+    const tiktokTarget = parseOfficialSocialPostUrl('https://www.tiktok.com/@example_user/video/1234567890')!
+    opExcludedEnv.viewer.lookup.mockResolvedValueOnce({
+      status: 'found',
+      post: post(tiktokTarget, {
+        attachments: [{ kind: 'image', owner: 'tiktok:1234567890', url: 'https://img.example/a.jpg' }]
+      })
+    })
+    await createAutofetch({ ...opExcludedEnv.options, mirrors: { tiktok: 'read_and_group' } }).fetch({
+      chat: opExcludedEnv.waId,
+      text: tiktokTarget.canonicalUrl
+    })
+    expect(
+      opExcludedEnv.storage.read((db) =>
+        db.prepare('SELECT reason FROM social_lookup ORDER BY rowid DESC LIMIT 1').get()
+      )
+    ).toEqual({ reason: 'operation_excluded' })
+
+    const previewEnv = setup({ posts: { 'x:1': { imageUrl: 'https://img.example/a.jpg', attachments: [] } } })
+    await previewEnv.autofetch.fetch({ chat: previewEnv.waId, text: xUrl })
+    expect(previewEnv.storage.read((db) => db.prepare('SELECT reason FROM social_lookup').get())).toEqual({
+      reason: 'preview_only'
+    })
+
+    const emptyEnv = setup({ posts: { 'x:1': { attachments: [] } } })
+    await emptyEnv.autofetch.fetch({ chat: emptyEnv.waId, text: xUrl })
+    expect(emptyEnv.storage.read((db) => db.prepare('SELECT reason FROM social_lookup').get())).toEqual({
+      reason: 'no_media'
+    })
+
+    const gatedEnv = setup()
+    gatedEnv.viewer.lookup.mockImplementationOnce(async (target, _signal, observe) => {
+      observe?.({ reason: 'gated', attempts: [{ readerId: 'instagram.page', ok: true, reason: 'gated', ms: 5 }] })
+      return { status: 'found', post: post(target, { attachments: [] }), missing: ['media'] }
+    })
+    await gatedEnv.autofetch.fetch({ chat: gatedEnv.waId, text: xUrl })
+    expect(gatedEnv.storage.read((db) => db.prepare('SELECT reason FROM social_lookup').get())).toEqual({
+      reason: 'gated'
+    })
+
+    const cacheEnv = setup()
+    cacheEnv.viewer.lookup.mockImplementationOnce(async (target, _signal, observe) => {
+      observe?.({ reason: 'cache_hit', attempts: [] })
+      return {
+        status: 'found',
+        post: post(target, { photoUrls: ['https://img.example/a.jpg'] })
+      }
+    })
+    await cacheEnv.autofetch.fetch({ chat: cacheEnv.waId, text: xUrl })
+    expect(cacheEnv.storage.read((db) => db.prepare('SELECT reason FROM social_lookup').get())).toEqual({
+      reason: 'cache_hit'
+    })
+  })
+
+  it('records unrecognised_link and link_limit audit rows without reserving repeat locks or calling the viewer', async () => {
+    const auditOnly = setup()
+    expect(await auditOnly.autofetch.fetch({ chat: auditOnly.waId, text: 'https://x.com/example_user' })).toEqual([])
+    expect(auditOnly.viewer.lookup).not.toHaveBeenCalled()
+    expect(auditOnly.storage.read((db) => db.prepare('SELECT outcome FROM job_run').get())).toEqual({
+      outcome: 'nothing'
+    })
+    expect(
+      auditOnly.storage.read((db) =>
+        db.prepare('SELECT platform, input_form, outcome, reason FROM social_lookup').all()
+      )
+    ).toEqual([{ platform: 'x', input_form: 'direct', outcome: 'skipped', reason: 'unrecognised_link' }])
+
+    const limitEnv = setup()
+    const text = [
+      'https://x.com/u/status/1',
+      'https://x.com/u/status/2',
+      'https://x.com/u/status/3',
+      'https://x.com/u/status/4',
+      'https://www.instagram.com/explore/tags/test/'
+    ].join(' ')
+    await limitEnv.autofetch.fetch({ chat: limitEnv.waId, text })
+    expect(limitEnv.lookups).toEqual(['x:1', 'x:2', 'x:3'])
+    expect(
+      limitEnv.storage.read((db) =>
+        db.prepare('SELECT platform, outcome, reason FROM social_lookup ORDER BY ordinal').all()
+      )
+    ).toEqual([
+      { platform: 'x', outcome: 'failed', reason: 'not_found' },
+      { platform: 'x', outcome: 'failed', reason: 'not_found' },
+      { platform: 'x', outcome: 'failed', reason: 'not_found' },
+      { platform: 'x', outcome: 'skipped', reason: 'link_limit' },
+      { platform: 'instagram', outcome: 'skipped', reason: 'unrecognised_link' }
+    ])
+    await limitEnv.autofetch.fetch({ chat: limitEnv.waId, text: 'https://x.com/u/status/4' })
+    expect(limitEnv.lookups).toEqual(['x:1', 'x:2', 'x:3', 'x:4'])
   })
 })

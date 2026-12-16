@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { SocialLookupTrace, SocialPostLookup } from '../social/types.js'
-import { platformOwnsHost, type SocialPostTarget } from '../social/urls.js'
+import { platformOwnsHost, type SocialPlatform, type SocialPostTarget } from '../social/urls.js'
 import type { Db, Storage } from '../storage/database.js'
 
 const ATTEMPT_IDS = new Set([
   'x.fxtwitter',
+  'x.syndication',
   'bluesky.api',
   'threads.page',
   'instagram.page',
@@ -39,7 +40,13 @@ const REASONS = new Set([
   'repeat',
   'platform_excluded',
   'platform_disabled',
-  'no_verified_attachment',
+  'gated',
+  'owner_mismatch',
+  'operation_excluded',
+  'preview_only',
+  'no_media',
+  'unrecognised_link',
+  'link_limit',
   'too_long',
   'unknown_duration',
   'compression_failed',
@@ -68,6 +75,19 @@ function elapsed(started: number, ended: number, limit: number): number {
   return Math.min(limit, Math.max(0, Math.round(ended - started) || 0))
 }
 
+function inputFormOf(target: SocialPostTarget): 'share' | 'mirror' | 'mobile' | 'direct' {
+  const input = new URL(target.originalUrl ?? target.canonicalUrl)
+  if (
+    target.needsRedirect ||
+    /(?:^|[-:])share:/.test(target.lookupKey) ||
+    (target.platform === 'threads' && input.pathname.startsWith('/t/'))
+  ) {
+    return 'share'
+  }
+  if (!platformOwnsHost(input.hostname, target.platform)) return 'mirror'
+  return /^(?:m|mobile|vm|vt)\./.test(input.hostname) ? 'mobile' : 'direct'
+}
+
 type SocialLookupParent = { runId: number } | { turnId: string } | { toolCallId: number }
 
 export function recordSocialLookup(
@@ -75,17 +95,19 @@ export function recordSocialLookup(
   parent: SocialLookupParent,
   data: {
     ordinal?: number
-    target: SocialPostTarget
+    target?: SocialPostTarget
+    platform?: SocialPlatform
     started: Date
     ended: Date
     lookup?: SocialPostLookup
     trace?: SocialLookupTrace
-    skip?: 'repeat' | 'platform_excluded' | 'platform_disabled'
+    skip?: 'repeat' | 'platform_excluded' | 'platform_disabled' | 'link_limit' | 'unrecognised_link'
     eligible?: number
     downloaded?: number
     videoDurationBand?: 'le_60' | 'le_120' | 'le_180' | 'gt_180' | 'unknown'
     videoSkip?: MediaSkipReason
     downloadSkip?: MediaSkipReason
+    emptyReason?: 'owner_mismatch' | 'operation_excluded' | 'preview_only' | 'no_media'
   }
 ): void {
   const {
@@ -100,8 +122,10 @@ export function recordSocialLookup(
     downloaded = 0,
     videoDurationBand,
     videoSkip,
-    downloadSkip
+    downloadSkip,
+    emptyReason
   } = data
+  const platform = target ? target.platform : data.platform!
   const runId = 'runId' in parent ? parent.runId : null
   const turnId = 'turnId' in parent ? parent.turnId : null
   const toolCallId = 'toolCallId' in parent ? parent.toolCallId : null
@@ -116,25 +140,17 @@ export function recordSocialLookup(
     skip ??
     videoSkip ??
     downloadSkip ??
-    (lookup?.status === 'failed' ? lookup.reason : trace?.reason) ??
-    (runId !== null && lookup?.status === 'found' && eligible === 0 ? 'no_verified_attachment' : undefined)
+    (lookup?.status === 'failed' ? lookup.reason : undefined) ??
+    (trace?.reason === 'gated' ? 'gated' : undefined) ??
+    (runId !== null && lookup?.status === 'found' && eligible === 0 ? emptyReason : undefined) ??
+    trace?.reason
   const attempts = (trace?.attempts ?? []).slice(0, 4).map((attempt) => ({
     reader: ATTEMPT_IDS.has(attempt.readerId) ? attempt.readerId : 'unknown',
     ok: attempt.ok,
     reason: safeReason(attempt.reason),
     ms: elapsed(0, attempt.ms, 60_000)
   }))
-  const input = new URL(target.originalUrl ?? target.canonicalUrl)
-  const inputForm =
-    target.needsRedirect ||
-    /(?:^|[-:])share:/.test(target.lookupKey) ||
-    (target.platform === 'threads' && input.pathname.startsWith('/t/'))
-      ? 'share'
-      : !platformOwnsHost(input.hostname, target.platform)
-        ? 'mirror'
-        : /^(?:m|mobile|vm|vt)\./.test(input.hostname)
-          ? 'mobile'
-          : 'direct'
+  const inputForm = target ? inputFormOf(target) : 'direct'
   const missingFields =
     lookup?.status === 'found'
       ? (lookup.missing ?? []).reduce((bits, field) => bits | { text: 1, author: 2, media: 4, video: 8 }[field], 0)
@@ -143,7 +159,7 @@ export function recordSocialLookup(
     ordinal,
     started.toISOString(),
     elapsed(started.getTime(), ended.getTime(), 60_000),
-    target.platform,
+    platform,
     inputForm,
     outcome,
     safeReason(reason),

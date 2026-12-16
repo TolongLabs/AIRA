@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-export const MAX_YTDLP_STDOUT_BYTES = 2 * 1024 * 1024
+export const MAX_YTDLP_STDOUT_BYTES = 8 * 1024 * 1024
 
 export function buildYtDlpArgs(url: string, timeoutMs: number, extraArgs: readonly string[] = []): string[] {
   return [

@@ -19,7 +19,10 @@ describe('social network boundaries', () => {
   )
 
   it('does not follow a redirect from an allowed endpoint', async () => {
-    const fetcher = vi.fn(async () => new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/' } }))
+    const fetcher = vi.fn(
+      async (_input: string | URL | Request, _init?: RequestInit) =>
+        new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/' } })
+    )
     const lookup = vi.fn(async () => ['8.8.8.8'])
     const viewer = new SocialPostViewer(settings, {
       fetcher,
@@ -31,7 +34,11 @@ describe('social network boundaries', () => {
       status: 'failed',
       reason: 'http_302'
     })
-    expect(fetcher).toHaveBeenCalledOnce()
+    // One request per X reader, and none to the redirect's address.
+    expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).hostname)).toEqual([
+      'api.fxtwitter.com',
+      'cdn.syndication.twimg.com'
+    ])
     expect(fetcher).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ redirect: 'manual' }))
   })
 

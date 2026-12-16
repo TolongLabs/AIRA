@@ -922,3 +922,88 @@ describe('media download headers', () => {
     )
   })
 })
+
+describe('X syndication fallback', () => {
+  it('reads video and photos from x.syndication when fxtwitter times out', async () => {
+    const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      if (url.startsWith('https://api.fxtwitter.com/')) {
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+      }
+      return new Response(
+        JSON.stringify({
+          __typename: 'Tweet',
+          id_str: '123',
+          created_at: '2026-12-17T00:00:00.000Z',
+          text: 'From syndication',
+          user: { name: 'Example Person', screen_name: 'example_user' },
+          mediaDetails: [
+            { type: 'photo', media_url_https: 'https://pbs.twimg.com/p1.jpg' },
+            {
+              type: 'video',
+              media_url_https: 'https://pbs.twimg.com/v1.jpg',
+              video_info: {
+                duration_millis: 5000,
+                variants: [{ content_type: 'video/mp4', bitrate: 1000, url: 'https://video.example/v.mp4' }]
+              }
+            }
+          ]
+        })
+      )
+    })
+    const viewer = new SocialPostViewer(
+      { ...settings, timeoutMs: 200, httpReaderTimeoutMs: 40 },
+      { fetcher, lookup: async () => ['8.8.8.8'], warn: vi.fn() }
+    )
+    let trace: { attempts: readonly { readerId: string; ok: boolean; reason?: string }[] } | undefined
+    const result = await viewer.lookup(xTarget, undefined, (value) => {
+      trace = value
+    })
+    expect(result).toMatchObject({
+      status: 'found',
+      post: {
+        text: 'From syndication',
+        photoUrls: ['https://pbs.twimg.com/p1.jpg'],
+        video: { url: 'https://video.example/v.mp4' }
+      }
+    })
+    expect(trace?.attempts.map((a) => a.readerId)).toEqual(['x.fxtwitter', 'x.syndication'])
+  })
+
+  it('rejects a syndication payload with a different id_str as identity_mismatch', async () => {
+    const fetcher = vi.fn(async (input: string | URL | Request) => {
+      if (String(input).startsWith('https://api.fxtwitter.com/')) return new Response(null, { status: 502 })
+      return new Response(
+        JSON.stringify({
+          __typename: 'Tweet',
+          id_str: '999',
+          text: 'Wrong post',
+          user: { name: 'Other', screen_name: 'other' }
+        })
+      )
+    })
+    const viewer = new SocialPostViewer(settings, { fetcher, lookup: async () => ['8.8.8.8'], warn: vi.fn() })
+    let trace: { attempts: readonly { readerId: string; ok: boolean; reason?: string }[] } | undefined
+    const result = await viewer.lookup(xTarget, undefined, (value) => {
+      trace = value
+    })
+    expect(result).toMatchObject({ status: 'failed' })
+    expect(trace?.attempts[1]).toMatchObject({ readerId: 'x.syndication', ok: false, reason: 'identity_mismatch' })
+  })
+
+  it('treats a syndication TweetTombstone as missing_post before checking id_str', async () => {
+    const fetcher = vi.fn(async (input: string | URL | Request) => {
+      if (String(input).startsWith('https://api.fxtwitter.com/')) return new Response(null, { status: 502 })
+      return new Response(JSON.stringify({ __typename: 'TweetTombstone' }))
+    })
+    const viewer = new SocialPostViewer(settings, { fetcher, lookup: async () => ['8.8.8.8'], warn: vi.fn() })
+    let trace: { attempts: readonly { readerId: string; ok: boolean; reason?: string }[] } | undefined
+    const result = await viewer.lookup(xTarget, undefined, (value) => {
+      trace = value
+    })
+    expect(result).toMatchObject({ status: 'failed' })
+    expect(trace?.attempts[1]).toMatchObject({ readerId: 'x.syndication', ok: false, reason: 'missing_post' })
+  })
+})
