@@ -20,7 +20,8 @@ import {
   findSocialPostTargets,
   parseOfficialSocialPostUrl,
   type SocialPlatform,
-  type SocialPostTarget
+  type SocialPostTarget,
+  unrecognisedPostLinks
 } from '../social/urls.js'
 import type { Db, Storage } from '../storage/database.js'
 import type { PagePort } from '../tools/ports.js'
@@ -149,7 +150,8 @@ function positiveSeconds(seconds: number | null | undefined): number | undefined
   return typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
 }
 
-type PostMediaItem = ReturnType<typeof postMedia>[number]
+type PostMediaItem = ReturnType<typeof postMedia>['items'][number]
+type EmptyPostReason = 'owner_mismatch' | 'operation_excluded' | 'preview_only' | 'no_media'
 
 type DurationBand = 'le_60' | 'le_120' | 'le_180' | 'gt_180' | 'unknown'
 
@@ -204,44 +206,60 @@ function postMedia(
   inGroup: boolean,
   mirrors?: SocialMirrorSettings
 ): {
-  kind: AutofetchMedia['kind']
-  url: string
-  headers?: Record<string, string> | null
-  durationSec?: number | null
-  downloadTimeoutMs?: number
-  rangeBytes?: number
-  shortId?: string
-}[] {
+  items: {
+    kind: AutofetchMedia['kind']
+    url: string
+    headers?: Record<string, string> | null
+    durationSec?: number | null
+    downloadTimeoutMs?: number
+    rangeBytes?: number
+    shortId?: string
+  }[]
+  emptyReason?: EmptyPostReason
+} {
   const resolved = canonicalTarget(post, target)
-  if (!resolved) return []
+  if (!resolved) return { items: [], emptyReason: 'owner_mismatch' }
   const operations = groupOperations(resolved.platform, mirrors, chatId, inGroup)
   if (resolved.platform === 'youtube') {
     return target.youtubeShort && operations.includes('video')
-      ? [{ kind: 'video', url: resolved.canonicalUrl, shortId: resolved.id, durationSec: post.durationSec }]
-      : []
+      ? { items: [{ kind: 'video', url: resolved.canonicalUrl, shortId: resolved.id, durationSec: post.durationSec }] }
+      : { items: [], emptyReason: 'operation_excluded' }
   }
-  const attachments = (post.attachments ?? []).filter(
-    (item) => item.owner === resolved.lookupKey && operations.includes(item.kind === 'image' ? 'photos' : 'video')
-  )
+  const allAttachments = post.attachments ?? []
+  const owned = allAttachments.filter((item) => item.owner === resolved.lookupKey)
+  if (allAttachments.length > 0 && owned.length === 0) return { items: [], emptyReason: 'owner_mismatch' }
+  const attachments = owned.filter((item) => operations.includes(item.kind === 'image' ? 'photos' : 'video'))
+  if (owned.length > 0 && attachments.length === 0) return { items: [], emptyReason: 'operation_excluded' }
+  if (attachments.length === 0) {
+    const hasPreview =
+      post.imageUrl !== null ||
+      post.photoUrls.length > 0 ||
+      post.video !== null ||
+      post.photoCount > 0 ||
+      post.videoCount > 0
+    return { items: [], emptyReason: hasPreview ? 'preview_only' : 'no_media' }
+  }
   const video = attachments.find((item) => item.kind === 'video')
   const photos = attachments.flatMap((item) => (item.kind === 'image' ? [{ kind: item.kind, url: item.url }] : []))
-  return [
-    ...(video?.kind === 'video'
-      ? [
-          {
-            kind: video.kind,
-            url: video.video.url,
-            headers: video.video.headers,
-            durationSec: positiveSeconds(video.durationSec) ?? null,
-            ...(video.video.mirror ? { downloadTimeoutMs: MIRROR_VIDEO_TIMEOUT_MS } : {}),
-            ...(mirrorVideoRangeBytes(video.video) !== undefined
-              ? { rangeBytes: mirrorVideoRangeBytes(video.video) }
-              : {})
-          }
-        ]
-      : []),
-    ...photos
-  ].slice(0, AUTOFETCH_MAX_FILES)
+  return {
+    items: [
+      ...(video?.kind === 'video'
+        ? [
+            {
+              kind: video.kind,
+              url: video.video.url,
+              headers: video.video.headers,
+              durationSec: positiveSeconds(video.durationSec) ?? null,
+              ...(video.video.mirror ? { downloadTimeoutMs: MIRROR_VIDEO_TIMEOUT_MS } : {}),
+              ...(mirrorVideoRangeBytes(video.video) !== undefined
+                ? { rangeBytes: mirrorVideoRangeBytes(video.video) }
+                : {})
+            }
+          ]
+        : []),
+      ...photos
+    ].slice(0, AUTOFETCH_MAX_FILES)
+  }
 }
 
 export function createAutofetch(options: AutofetchOptions): Autofetch {
@@ -300,7 +318,10 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
     }
   }
 
-  type Skip = 'repeat' | 'platform_excluded' | 'platform_disabled'
+  type Skip = 'repeat' | 'platform_excluded' | 'platform_disabled' | 'link_limit' | 'unrecognised_link'
+  type PickedEntry =
+    | { target: SocialPostTarget; platform?: undefined; skip?: Skip }
+    | { target?: undefined; platform: SocialPlatform; skip: 'unrecognised_link' }
 
   function reserveRepeat(db: Db, chatId: string, lookupKey: string, at: Date): boolean {
     const digest = createHmac('sha256', chatId).update(lookupKey).digest('hex')
@@ -328,11 +349,18 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
     platformOn: (platform: SocialPlatform) => boolean
   ) {
     const targets = findSocialPostTargets(text, (entry) => options.logger?.info('social.unknown_host', entry))
-    if (targets.length === 0) return { picked: [], selected: 0 }
+    const unrecognised = unrecognisedPostLinks(text)
+    if (targets.length === 0 && unrecognised.length === 0) return { picked: [] as PickedEntry[], selected: 0 }
+    if (targets.length === 0) {
+      return {
+        picked: unrecognised.slice(0, 8).map((platform): PickedEntry => ({ platform, skip: 'unrecognised_link' })),
+        selected: 0
+      }
+    }
     return options.storage.tx((db) => {
       const at = now()
       db.prepare('DELETE FROM autofetch_repeat WHERE expires_at <= ?').run(at.toISOString())
-      const picked: { target: SocialPostTarget; skip?: Skip }[] = []
+      const picked: PickedEntry[] = []
       let selected = 0
       let skips = 0
       for (const target of targets) {
@@ -344,7 +372,7 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
         )
           skip = 'platform_excluded'
         else if (!platformOn(target.platform)) skip = 'platform_disabled'
-        else if (selected >= AUTOFETCH_MAX_LINKS) continue
+        else if (selected >= AUTOFETCH_MAX_LINKS) skip = 'link_limit'
         else if (!reserveRepeat(db, chatId, target.lookupKey, at)) skip = 'repeat'
         if (skip) {
           if (skips++ < 8) picked.push({ target, skip })
@@ -352,6 +380,9 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
           picked.push({ target })
           selected++
         }
+      }
+      for (const platform of unrecognised) {
+        if (skips++ < 8) picked.push({ platform, skip: 'unrecognised_link' })
       }
       return { picked, selected }
     })
@@ -430,30 +461,31 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
       let threw = false
       let deliveryKey: string | undefined
       try {
-        for (const [ordinal, { target, skip: initialSkip }] of picked.entries()) {
+        for (const [ordinal, entry] of picked.entries()) {
+          const { target, platform, skip: initialSkip } = entry
           let skip = initialSkip
           const started = now()
           let trace: SocialLookupTrace | undefined
           const lookup =
-            skip || controller.signal.aborted
+            skip || !target || controller.signal.aborted
               ? undefined
               : await options.viewer
                   .lookup(target, controller.signal, (value) => {
                     trace = value
                   })
                   .catch(() => undefined)
-          if (!skip && isTransient(lookup)) {
+          if (!skip && target && isTransient(lookup)) {
             try {
               options.storage.tx((db) => releaseRepeat(db, chatId, target.lookupKey))
             } catch {
               options.logger?.warn('autofetch.record_failed', { phase: 'release' })
             }
           }
-          const items =
-            lookup?.status === 'found' && !controller.signal.aborted
+          const { items, emptyReason } =
+            lookup?.status === 'found' && target && !controller.signal.aborted
               ? postMedia(lookup.post, target, chatId, allowed.inGroup, options.mirrors)
-              : []
-          if (lookup?.status === 'found') {
+              : { items: [], emptyReason: undefined }
+          if (lookup?.status === 'found' && target) {
             // Reserve the canonical post too, so another share link to it is not looked up again, media or not.
             const canonical = canonicalTarget(lookup.post, target)
             if (
@@ -479,6 +511,7 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
                 {
                   ordinal,
                   target,
+                  platform,
                   started,
                   ended: now(),
                   lookup,
@@ -489,7 +522,8 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
                   videoDurationBand:
                     !skip && lookup?.status === 'found' ? videoDurationBand(lookup.post, items, downloads) : undefined,
                   videoSkip: videoSkipOf(items, downloads),
-                  downloadSkip: saved.length === 0 ? downloads.find((result) => result.skip)?.skip : undefined
+                  downloadSkip: saved.length === 0 ? downloads.find((result) => result.skip)?.skip : undefined,
+                  emptyReason
                 }
               )
             )

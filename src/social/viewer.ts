@@ -69,7 +69,8 @@ const FIXED_REASONS: ReadonlySet<string> = new Set([
   'output_too_large',
   'spawn_error',
   'unsupported',
-  'unsupported_url'
+  'unsupported_url',
+  'gated'
 ])
 
 function safeReason(reason: string | undefined): string | undefined {
@@ -90,6 +91,7 @@ function isReportableFailure(attempt: ChainAttempt): boolean {
 
 /** The first reportable reason an attempt gave. Silent fallback readers stay internal so the next reader reports. */
 function reasonOf(outcome: Extract<ChainOutcome, { status: 'failed' }>): string {
+  if (outcome.attempts.some((attempt) => attempt.reason === 'gated')) return 'gated'
   return outcome.attempts.find(isReportableFailure)?.reason ?? 'no_post_data'
 }
 
@@ -291,7 +293,10 @@ export class SocialPostViewer {
           budgetMs: lookupTimeoutMs
         }
       )
-      observe?.({ ...resolution, attempts: outcome.attempts })
+      const gated = outcome.status !== 'failed' && outcome.attempts.some((attempt) => attempt.reason === 'gated')
+      // A gated post shows its caption only, so its media is missing even when the caption completes the chain.
+      if (gated && !outcome.missing.includes('media')) outcome.missing.push('media')
+      observe?.({ ...resolution, attempts: outcome.attempts, ...(gated ? { reason: 'gated' } : {}) })
       if (outcome.status === 'failed') {
         const reason = controller.signal.aborted ? 'timeout' : reasonOf(outcome)
         this.logLookup(requested.platform, 'failed', outcome.attempts, reason)

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   parseBlueskyThread,
   parseFxTwitterResponse,
+  parseXSyndication,
   parseYouTubeOEmbed,
   parseYtDlpMetadata
 } from '../../src/social/parsers.js'
@@ -534,3 +535,84 @@ it.each(['p=0', 'p=abc', 'p=', 'p=1&p=2', 'p=2&p=2'])(
     expect(parseYtDlpMetadata(envelope, target!, 300).attachments ?? []).toEqual([])
   }
 )
+
+describe('parseXSyndication', () => {
+  it('maps display_text_range, quoted tweet, photos, video and animated_gif', () => {
+    const target = { ...xTarget, id: '125', lookupKey: 'x:125' }
+    const videoPost = parseXSyndication(
+      {
+        __typename: 'Tweet',
+        id_str: '125',
+        created_at: '2026-12-17T01:00:00.000Z',
+        text: '@user Hello world https://t.co/abc',
+        display_text_range: [6, 17],
+        user: { name: 'Example User', screen_name: 'example_user' },
+        conversation_count: 4,
+        quoted_tweet: { text: 'Original post', user: { screen_name: 'quotee' } },
+        mediaDetails: [
+          { type: 'photo', media_url_https: 'https://pbs.twimg.com/p1.jpg' },
+          {
+            type: 'video',
+            media_url_https: 'https://pbs.twimg.com/v1.jpg',
+            video_info: {
+              duration_millis: 12500,
+              variants: [
+                { content_type: 'application/x-mpegURL', url: 'https://video.example/v.m3u8' },
+                { content_type: 'video/mp4', bitrate: 832000, url: 'https://video.example/v.mp4' }
+              ]
+            }
+          }
+        ]
+      },
+      target,
+      100
+    )
+    expect(videoPost).toMatchObject({
+      authorHandle: 'example_user',
+      authorName: 'Example User',
+      createdAt: '2026-12-17',
+      text: 'Hello world',
+      quotedText: 'Original post',
+      quotedAuthorHandle: 'quotee',
+      replyCount: 4,
+      photoCount: 1,
+      videoCount: 1,
+      durationSec: 12.5,
+      imageUrl: 'https://pbs.twimg.com/p1.jpg',
+      photoUrls: ['https://pbs.twimg.com/p1.jpg'],
+      video: { url: 'https://video.example/v.mp4' }
+    })
+    expect(videoPost.attachments).toEqual([
+      { kind: 'image', owner: 'x:125', url: 'https://pbs.twimg.com/p1.jpg' },
+      {
+        kind: 'video',
+        owner: 'x:125',
+        video: expect.objectContaining({ url: 'https://video.example/v.mp4' }),
+        durationSec: 12.5
+      }
+    ])
+
+    const gifPost = parseXSyndication(
+      {
+        __typename: 'Tweet',
+        id_str: '125',
+        text: 'Gif',
+        user: { name: 'Example User', screen_name: 'example_user' },
+        mediaDetails: [
+          {
+            type: 'animated_gif',
+            media_url_https: 'https://pbs.twimg.com/gif.jpg',
+            video_info: {
+              variants: [{ content_type: 'video/mp4', bitrate: 0, url: 'https://video.example/gif.mp4' }]
+            }
+          }
+        ]
+      },
+      target,
+      100
+    )
+    expect(gifPost.video).toMatchObject({ url: 'https://video.example/gif.mp4' })
+    expect(gifPost.imageUrl).toBe('https://pbs.twimg.com/gif.jpg')
+    expect(gifPost.attachments).toEqual([])
+  })
+})

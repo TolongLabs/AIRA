@@ -1,8 +1,8 @@
 import { resolveBlueskyDid } from './blueskyDid.js'
 import type { ReaderResult, SocialReader } from './chain.js'
-import { parseFacebookPage } from './facebook.js'
+import { isFacebookPrivateGroupPage, parseFacebookPage } from './facebook.js'
 import { type Lookup, publicAddress } from './fetch.js'
-import { parseInstagramPage } from './instagram.js'
+import { parseInstagramPageResult } from './instagram.js'
 import { parseLemon8Page } from './lemon8.js'
 import { fetchPostPage, META_PAGE_HEADERS } from './meta.js'
 import { createMirrorReader, createTikTokApifyReader, type MirrorPlatform } from './mirror-readers.js'
@@ -10,6 +10,7 @@ import {
   object,
   parseBlueskyThread,
   parseFxTwitterResponse,
+  parseXSyndication,
   parseYouTubeOEmbed,
   parseYtDlpMetadata
 } from './parsers.js'
@@ -159,7 +160,7 @@ const adapters: Record<SocialPlatform, PlatformAdapter> = {
   x: {
     read: ['text', 'preview', 'photos', 'video'],
     group: ['photos', 'video'],
-    readers: (_, env) => [fxTwitterReader(env)]
+    readers: (_, env) => [fxTwitterReader(env), xSyndicationReader(env)]
   },
   bluesky: {
     read: ['text', 'preview', 'photos', 'video'],
@@ -378,6 +379,38 @@ function fxTwitterReader(env: ReaderEnv): SocialReader {
   }
 }
 
+function xSyndicationReader(env: ReaderEnv): SocialReader {
+  return {
+    id: 'x.syndication',
+    kind: 'api_public',
+    provides: ALL_FIELDS,
+    timeoutMs: env.httpTimeoutMs,
+    isConfigured: () => true,
+    async read(target, ctx): Promise<ReaderResult> {
+      const url = new URL('https://cdn.syndication.twimg.com/tweet-result')
+      url.searchParams.set('id', target.id)
+      url.searchParams.set('token', 'a')
+      const response = await ctx.fetcher(url, { signal: ctx.signal })
+      if (!response.ok) {
+        await response.body?.cancel()
+        return { ok: false, reason: `http_${response.status}` }
+      }
+      let payload: unknown
+      try {
+        payload = await response.json()
+      } catch {
+        return { ok: false, reason: ctx.signal.aborted ? 'timeout' : 'invalid_json' }
+      }
+      const root = object(payload)
+      if (root.__typename !== 'Tweet') return { ok: false, reason: 'missing_post' }
+      if (typeof root.id_str !== 'string' || root.id_str !== target.id) {
+        return { ok: false, reason: 'identity_mismatch' }
+      }
+      return { ok: true, post: parseXSyndication(payload, target, ctx.maxTextChars) }
+    }
+  }
+}
+
 function threadsPageReader(env: ReaderEnv): SocialReader {
   return {
     id: 'threads.page',
@@ -455,8 +488,12 @@ function instagramPageReader(env: ReaderEnv): SocialReader {
           await response.body?.cancel()
           return { ok: false, reason: `http_${response.status}` }
         }
-        const post = parseInstagramPage(await response.text(), target, ctx.maxTextChars)
-        return post ? { ok: true, post } : { ok: false, reason: 'no_post_data' }
+        const result = parseInstagramPageResult(await response.text(), target, ctx.maxTextChars)
+        if (result.status === 'post') return { ok: true, post: result.post }
+        if (result.status === 'gated') {
+          return result.post ? { ok: true, post: result.post, reason: 'gated' } : { ok: false, reason: 'gated' }
+        }
+        return { ok: false, reason: 'no_post_data' }
       } catch {
         return { ok: false, reason: ctx.signal.aborted ? 'timeout' : 'network_error' }
       }
@@ -480,13 +517,15 @@ function facebookPageReader(env: ReaderEnv, videoIds: Set<string>): SocialReader
           await fetched.response.body?.cancel()
           return { ok: false, reason: `http_${fetched.response.status}` }
         }
+        const html = await fetched.response.text()
         const post = parseFacebookPage(
-          await fetched.response.text(),
+          html,
           fetched.page,
           ctx.maxTextChars,
           fetched.page.canonicalUrl === target.canonicalUrl ? videoIds : undefined
         )
-        return post ? { ok: true, post } : { ok: false, reason: 'no_post_data' }
+        if (post) return { ok: true, post }
+        return { ok: false, reason: isFacebookPrivateGroupPage(html) ? 'gated' : 'no_post_data' }
       } catch {
         return { ok: false, reason: ctx.signal.aborted ? 'timeout' : 'network_error' }
       }

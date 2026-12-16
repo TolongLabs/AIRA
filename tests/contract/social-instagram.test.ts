@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { parseInstagramPage } from '../../src/social/instagram.js'
+import { parseInstagramPage, parseInstagramPageResult } from '../../src/social/instagram.js'
 import { ReplyReader } from '../../src/social/replies/service.js'
 import { parseSocialPostUrl } from '../../src/social/urls.js'
 import { createSocialPostViewer as buildViewer } from '../../src/social/viewer.js'
@@ -313,4 +313,79 @@ it('attaches the typed carousel clip with its own duration alongside the two pho
       durationSec: 11.5
     }
   ])
+})
+
+describe('gated Instagram posts', () => {
+  const reelTarget = parseSocialPostUrl('https://www.instagram.com/reel/DGate00001/')!
+  const gatedBlock = (typename: string, code = 'DGate00001') =>
+    `<script type="application/json" data-sjs>${JSON.stringify({
+      require: [
+        [
+          'ScheduledServerJS',
+          'handle',
+          null,
+          [{ xig_polaris_media: { __typename: typename, code, if_not_gated_logged_out: null } }]
+        ]
+      ]
+    })}</script>`
+
+  it('reads author and caption from metadata on a gated video post without taking og:image', async () => {
+    const html = `<html><head>
+      <meta content="https://www.instagram.com/example.user/reel/DGate00001/" property="og:url">
+      <meta property="og:title" content="Example &amp; User on Instagram: &quot;Line one &#x2014; &#39;quoted&#39;&quot;">
+      <meta property="og:description" content="desc">
+      <meta property="og:image" content="https://cdn.example/cover.jpg">
+    </head>${gatedBlock('XIGPolarisVideoMedia')}</html>`
+
+    expect(parseInstagramPageResult(html, reelTarget, 1500)).toMatchObject({
+      status: 'gated',
+      post: {
+        authorHandle: 'example.user',
+        authorName: 'Example & User',
+        text: "Line one \u2014 'quoted'",
+        videoCount: 1,
+        imageUrl: null,
+        photoUrls: [],
+        video: null
+      }
+    })
+
+    const viewer = buildViewer(settings, {
+      fetcher: vi.fn(async () => new Response(html)),
+      runExtractor: vi.fn(async () => ({ reason: 'exit_1' })),
+      lookup: async () => ['8.8.8.8'],
+      warn: vi.fn()
+    })
+    let trace: { reason?: string } | undefined
+    const lookup = await viewer.lookup(reelTarget, undefined, (value) => {
+      trace = value
+    })
+    expect(lookup).toMatchObject({
+      status: 'found',
+      missing: ['media', 'video'],
+      post: { authorHandle: 'example.user', text: "Line one \u2014 'quoted'", imageUrl: null, video: null }
+    })
+    expect(trace?.reason).toBe('gated')
+  })
+
+  it('reports gated when metadata gives neither caption nor author', async () => {
+    const html = `<html>${gatedBlock('XIGPolarisImageMedia')}</html>`
+    expect(parseInstagramPageResult(html, reelTarget, 1500)).toEqual({ status: 'gated' })
+
+    const viewer = buildViewer(settings, {
+      fetcher: vi.fn(async () => new Response(html)),
+      runExtractor: vi.fn(async () => ({ reason: 'exit_1' })),
+      lookup: async () => ['8.8.8.8'],
+      warn: vi.fn()
+    })
+    expect(await viewer.lookup(reelTarget)).toMatchObject({ status: 'failed', reason: 'gated' })
+  })
+
+  it('rejects gated metadata whose og:url names another code', () => {
+    const html = `<html><head>
+      <meta property="og:url" content="https://www.instagram.com/example.user/reel/DOther9999/">
+      <meta property="og:title" content="Example User on Instagram: &quot;Other&quot;">
+    </head>${gatedBlock('XIGPolarisImageMedia')}</html>`
+    expect(parseInstagramPageResult(html, reelTarget, 1500)).toEqual({ status: 'gated' })
+  })
 })

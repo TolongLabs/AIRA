@@ -33,6 +33,46 @@ function attachmentMedia(story: JsonObject): JsonObject[] {
   })
 }
 
+/** The page's canonical link when it is an HTTPS facebook.com URL. */
+function canonicalFacebookUrl(html: string): URL | null {
+  for (const [tag] of html.matchAll(/<link\b[^>]*>/gi)) {
+    const attrs: Record<string, string> = {}
+    for (const [, key, dq, sq] of tag.matchAll(/([a-zA-Z_:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+      if (key) attrs[key.toLowerCase()] = dq ?? sq ?? ''
+    }
+    const rels = (attrs.rel ?? '').toLowerCase().split(/\s+/)
+    if (!rels.includes('canonical') || !attrs.href) continue
+    let url: URL
+    try {
+      url = new URL(attrs.href.replace(/&amp;/g, '&'))
+    } catch {
+      continue
+    }
+    const host = url.hostname.toLowerCase().replace(/\.$/, '')
+    if (url.protocol === 'https:' && (host === 'facebook.com' || host.endsWith('.facebook.com'))) {
+      return url
+    }
+  }
+  return null
+}
+
+/** True when the page's canonical link is a group's `/about/` page (private group). */
+export function isFacebookPrivateGroupPage(html: string): boolean {
+  const url = canonicalFacebookUrl(html)
+  return url !== null && /^\/groups\/[^/]+\/about\/?$/i.test(url.pathname)
+}
+
+function pfbidStory(html: string, found: JsonObject[], target: SocialPostTarget): JsonObject | undefined {
+  if (!target.id.startsWith('pfbid') || !target.profile || !/^\d+$/.test(target.profile)) return undefined
+  const url = canonicalFacebookUrl(html)
+  if (!url) return undefined
+  const lastSegment = url.pathname.split('/').filter(Boolean).at(-1)
+  if (!lastSegment || !/^\d+$/.test(lastSegment)) return undefined
+  return found.find(
+    (item) => item.post_id === lastSegment && array(item.actors).some((actor) => object(actor).id === target.profile)
+  )
+}
+
 /** The linked post from its logged-out page, or null when the page holds no post or the post is a video. */
 export function parseFacebookPage(
   html: string,
@@ -42,11 +82,12 @@ export function parseFacebookPage(
 ): SocialPost | null {
   const found = stories(html)
   const photoLink = target.lookupKey.startsWith('facebook:photo:')
-  const story = found.find((item) =>
-    photoLink
-      ? attachmentMedia(item).some((asset) => asset.__typename === 'Photo' && asset.id === target.id)
-      : item.post_id === target.id
-  )
+  const story =
+    found.find((item) =>
+      photoLink
+        ? attachmentMedia(item).some((asset) => asset.__typename === 'Photo' && asset.id === target.id)
+        : item.post_id === target.id
+    ) ?? (photoLink ? undefined : pfbidStory(html, found, target))
   if (!story) return null
   const media = attachmentMedia(story)
   if (target.facebookGroup && videoIds) {

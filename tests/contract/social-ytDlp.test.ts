@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { parseYtDlpMetadata } from '../../src/social/parsers.js'
 import type { SocialPostTarget } from '../../src/social/urls.js'
-import { buildYtDlpArgs, isYtDlpAvailable, runYtDlp } from '../../src/social/yt-dlp.js'
+import { buildYtDlpArgs, isYtDlpAvailable, MAX_YTDLP_STDOUT_BYTES, runYtDlp } from '../../src/social/yt-dlp.js'
 
 const tempDirs: string[] = []
 
@@ -95,8 +95,9 @@ describe('yt-dlp metadata runner', () => {
     await expect(runYtDlp(binary, target.extractorUrl, 50)).resolves.toEqual({ reason: 'timeout' })
   })
 
-  it('kills a child that exceeds the stdout cap', async () => {
-    const binary = await fakeBinary("require('node:fs').writeSync(1, 'x'.repeat(2 * 1024 * 1024 + 1))")
+  it('kills a child that exceeds the 8 MiB stdout cap', async () => {
+    expect(MAX_YTDLP_STDOUT_BYTES).toBe(8 * 1024 * 1024)
+    const binary = await fakeBinary("require('node:fs').writeSync(1, 'x'.repeat(8 * 1024 * 1024 + 1))")
 
     await expect(runYtDlp(binary, target.extractorUrl, 1000)).resolves.toEqual({ reason: 'output_too_large' })
   })

@@ -3,7 +3,8 @@ import {
   findSocialPostTargets,
   isFacebookPost,
   isResolvedFacebookPost,
-  parseSocialPostUrl
+  parseSocialPostUrl,
+  unrecognisedPostLinks
 } from '../../src/social/urls.js'
 
 describe('parseSocialPostUrl', () => {
@@ -310,5 +311,18 @@ describe('mobile and web post identity', () => {
     expect(desktop).toMatchObject({ lookupKey })
     expect(mobile).toMatchObject({ lookupKey, canonicalUrl: desktop?.canonicalUrl })
     expect(mobile?.needsRedirect).toBe(desktop?.needsRedirect)
+  })
+})
+
+describe('unrecognisedPostLinks', () => {
+  it('returns platforms for unrecognised links on known hosts and ignores recognised, unknown or excluded hosts', () => {
+    const text = [
+      'https://x.com/example_user',
+      'https://www.instagram.com/explore/tags/test/',
+      'https://x.com/example_user/status/1234567890123456789',
+      'https://example.test/not-a-post',
+      'https://localhost/test'
+    ].join(' ')
+    expect(unrecognisedPostLinks(text)).toEqual(['x', 'instagram'])
   })
 })
