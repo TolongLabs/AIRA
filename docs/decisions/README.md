@@ -79,7 +79,7 @@ Where the record came from.
 
 ## Architecture
 
-Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and social readers. 146 records, in ID order.
+Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and social readers. 147 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -231,6 +231,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 | ADR-0212 | 2026-12-10 | [Retry Autofetch After Transient Failures][ADR-0212]                                    | Accepted                                                      |
 | ADR-0213 | 2026-12-17 | [Fill Post Reading Gaps From First-Party Pages][ADR-0213]                               | Accepted                                                      |
 | ADR-0214 | 2026-12-17 | [Record Why a Shared Link Sent Nothing][ADR-0214]                                       | Accepted                                                      |
+| ADR-0215 | 2026-12-17 | [Chain Group Messages as Untrusted Context][ADR-0215]                                   | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -256,6 +257,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 [ADR-0212]: 0212-retry-autofetch-after-transient-failures.md
 [ADR-0213]: 0213-fill-post-reading-gaps-from-first-party-pages.md
 [ADR-0214]: 0214-record-why-a-shared-link-sent-nothing.md
+[ADR-0215]: 0215-chain-group-messages-as-untrusted-context.md
 [ADR-0181]: 0181-recover-malformed-api-replies.md
 [ADR-0180]: 0180-fetch-only-verified-youtube-shorts.md
 [ADR-0001]: 0001-build-the-core-as-a-typescript-service-on-node-24.md

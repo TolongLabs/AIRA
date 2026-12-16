@@ -120,6 +120,9 @@ Forgetting a fact also, in the same transaction:
 - replaces the text of the window message that supported the fact with a marker.
 - clears every stored quote of that message, because a quote is a copy of its text.
 
+**A forget clears the group's kept context.** It deletes the chat's `group_context` rows, because a stray message may
+repeat the fact and memory never reads those rows to tell which one does.
+
 **Every forget is a barrier.** Whether or not it found a fact, a forget moves the chat's cursor to its newest
 message, ends the chat's queued memory jobs as skipped, and increases the chat's forget counter. A job that is
 already running reads the counter again when it applies, and applies nothing if it changed. So what was said

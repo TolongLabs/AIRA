@@ -127,11 +127,12 @@ No external telemetry or automatic diagnostic upload.
 
 Verbatim text is kept in three places only:
 
-| Store                 | Holds                                                     | Retention                  |
-| --------------------- | --------------------------------------------------------- | -------------------------- |
-| `session_message`     | The conversation window the bot needs to work             | `records.windowDays`       |
-| `failure_diagnostics` | The request and reply of a failed turn, for a post-mortem | `records.diagnosticsHours` |
-| `feedback_report`     | Zod-checked answers submitted through the feedback form   | `records.feedbackDays`     |
+| Store                 | Holds                                                      | Retention                               |
+| --------------------- | ---------------------------------------------------------- | --------------------------------------- |
+| `session_message`     | The conversation window the bot needs to work              | `records.windowDays`                    |
+| `group_context`       | Group messages not sent to AIRA, kept for context chaining | `records.windowDays`, at most 50 a chat |
+| `failure_diagnostics` | The request and reply of a failed turn, for a post-mortem  | `records.diagnosticsHours`              |
+| `feedback_report`     | Zod-checked answers submitted through the feedback form    | `records.feedbackDays`                  |
 
 ## Retention
 
