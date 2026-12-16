@@ -199,6 +199,39 @@ class ChatFlagsTest(unittest.TestCase):
             self.file.unlink()
             self.assertEqual(chatflags.reaction_chance(group_a), 0.33)
 
+    def test_context_on_reads_flag_and_never_raises(self):
+        group_a = "0000000000@g.us"
+        group_b = "12345678901@g.us"
+
+        with self.env(""):
+            self.assertFalse(chatflags.context_on(group_a))
+            self.assertFalse(chatflags.context_on(None))
+
+        self.file.write_text("{bad json", encoding="utf-8")
+        with self.env(self.dir.name):
+            self.assertFalse(chatflags.context_on(group_a))
+
+        self.write_flags(
+            {
+                group_a: {"context": True},
+                group_b: {"context": False},
+                CHAT_A: {"context": "yes"},
+            },
+            mtime_ns=10_000_000_000,
+        )
+        with self.env(self.dir.name):
+            self.assertTrue(chatflags.context_on(group_a))
+            self.assertFalse(chatflags.context_on(group_b))
+            self.assertFalse(chatflags.context_on(CHAT_A))
+            self.assertFalse(chatflags.context_on("missing@g.us"))
+            self.assertFalse(chatflags.context_on(""))
+
+            self.write_flags({group_a: {"context": False}}, mtime_ns=11_000_000_000)
+            self.assertFalse(chatflags.context_on(group_a))
+
+            self.file.unlink()
+            self.assertFalse(chatflags.context_on(group_a))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -758,6 +758,42 @@ function DefaultsForm({
             onSave={(v) => save('context.maxMessages', v)()}
           />
         </DefaultsRow>
+        {!standalone && groupScope && (
+          <>
+            <DefaultsRow
+              label="Context chaining"
+              {...row('features.contextChaining')}
+              busy={busy}
+              onClear={clear('features.contextChaining')}
+            >
+              <ToggleRow
+                current={asBool(valueOf('features.contextChaining'), false)}
+                label="Read what the group said before calling AIRA"
+                hint="Off: AIRA sees only messages sent to her."
+                busy={busy}
+                onSave={(v) => void save('features.contextChaining', v)()}
+              />
+            </DefaultsRow>
+            <DefaultsRow
+              label="Chained messages"
+              hint="Group messages before the call that AIRA may read (1 to 50)."
+              {...row('context.chainMessages')}
+              busy={busy}
+              onClear={clear('context.chainMessages')}
+            >
+              <NumberRow
+                key={draftKey('context.chainMessages')}
+                current={asInt(valueOf('context.chainMessages'), 20)}
+                min={1}
+                max={50}
+                unit="messages"
+                label="Chained messages"
+                busy={busy}
+                onSave={(v) => save('context.chainMessages', v)()}
+              />
+            </DefaultsRow>
+          </>
+        )}
         <DefaultsRow label="Memory" {...row('features.memory')} busy={busy} onClear={clear('features.memory')}>
           <ToggleRow
             current={asBool(valueOf('features.memory'), true)}

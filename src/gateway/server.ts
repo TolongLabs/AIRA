@@ -8,6 +8,7 @@ import type { Redactor } from '../records/redact.js'
 import { recordFailure } from '../records/turn-record.js'
 import { getChatByWaId } from '../settings/chats.js'
 import { type Storage, StorageError } from '../storage/database.js'
+import type { GroupContextInput } from '../turn/group-context.js'
 import type { TurnService } from '../turn/pipeline.js'
 import { type GatewayRequest, MalformedRequestError, parseGatewayRequest } from './request.js'
 import { NO_REPLY, openStream, writeReply } from './response.js'
@@ -46,6 +47,8 @@ export interface GatewayServerOptions {
   now?: () => Date
   /** Absent: autofetch answers an empty list (docs/trd/system.md#autofetch). */
   autofetch?: Autofetch
+  /** Absent: context endpoint answers `{ accepted: false }` (docs/trd/system.md#group-context). */
+  groupContext?: (input: GroupContextInput) => boolean
 }
 
 const DEFAULT_MAX_BODY = 20 * 1024 * 1024
@@ -54,6 +57,14 @@ const AUTOFETCH_MAX_BODY = 64 * 1024
 const AUTOFETCH_READ_LIMIT = 1024 * 1024
 const autofetchDeliveryKey = z.uuid()
 const autofetchBody = z.strictObject({ chat: z.string().min(1).max(256), text: z.string() })
+const groupContextBody = z.strictObject({
+  chat: z.string().min(1).max(256),
+  sender: z.string().min(1).max(256),
+  mid: z.string().min(1).max(256),
+  name: z.string().max(200),
+  text: z.string(),
+  addressed: z.boolean()
+})
 type StandaloneAction =
   | 'v1Attach'
   | 'v1Turn'
@@ -341,6 +352,25 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
     }
   }
 
+  async function groupContext(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    let input: z.infer<typeof groupContextBody>
+    try {
+      const raw = await readBody(request, Math.min(options.maxBodyBytes ?? DEFAULT_MAX_BODY, AUTOFETCH_READ_LIMIT))
+      if (Buffer.byteLength(raw) > AUTOFETCH_MAX_BODY) throw new MalformedRequestError('the request body is too large')
+      input = groupContextBody.parse(JSON.parse(raw))
+    } catch {
+      json(response, 400, { error: { message: 'the request could not be parsed', type: 'invalid_request_error' } }, log)
+      return
+    }
+    try {
+      const accepted = options.groupContext?.(input) ?? false
+      json(response, 200, { accepted }, log)
+    } catch (error) {
+      log.error('context.failed', { kind: error instanceof Error ? error.name : 'unknown' })
+      json(response, 200, { accepted: false }, log)
+    }
+  }
+
   async function standaloneRequest(
     request: IncomingMessage,
     response: ServerResponse,
@@ -571,7 +601,8 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
       (path === '/v1/chat/completions' ||
         path === '/v1/aira/autofetch' ||
         path === '/v1/aira/autofetch/claim' ||
-        path === '/v1/aira/autofetch/complete')
+        path === '/v1/aira/autofetch/complete' ||
+        path === '/v1/aira/context')
     ) {
       // Standalone with no applied model: refuse before parsing, without a turn record or a reply.
       if (options.ready() && !chatbotActive) {
@@ -624,6 +655,14 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
         return
       }
       void autofetch(request, response)
+      return
+    }
+    if (request.method === 'POST' && path === '/v1/aira/context') {
+      if (!options.ready()) {
+        json(response, 503, { error: { message: 'the core is not ready', type: 'server_error' } }, log)
+        return
+      }
+      void groupContext(request, response)
       return
     }
     json(response, 404, { error: { message: 'not found', type: 'invalid_request_error' } }, log)

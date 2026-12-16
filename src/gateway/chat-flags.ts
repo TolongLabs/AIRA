@@ -5,6 +5,7 @@ import { listChats } from '../settings/chats.js'
 import { resolveSettings } from '../settings/settings.js'
 import type { Storage } from '../storage/database.js'
 import { writeFileAtomic } from '../storage/files.js'
+import { chainingOn } from '../turn/group-context.js'
 import { resolveNames } from '../turn/name-call.js'
 
 // Per-chat gateway flags (docs/trd/system.md#chat-flags-file).
@@ -17,6 +18,7 @@ export interface ChatFlagsEntry {
   names?: string[]
   free?: true
   autofetch?: true
+  context?: true
 }
 
 export interface ChatFlagsFile {
@@ -47,6 +49,7 @@ export function buildChatFlags(storage: Storage, packs?: PacksSource): ChatFlags
     const reactionChance = typeof chanceValue === 'number' ? chanceValue / 100 : 0.33
     const free = chat.type === 'group' && settings['freeResponse']?.value === true
     const autofetch = settings['features.autofetch']?.value === true && !muted
+    const context = chainingOn(settings, chat.type)
     const nameCall = chat.type === 'group' && settings['nameCall']?.value === true
     let names: string[] = []
     if (nameCall) {
@@ -54,7 +57,7 @@ export function buildChatFlags(storage: Storage, packs?: PacksSource): ChatFlags
       const pack = typeof characterId === 'string' ? getPacks()?.packs.get(characterId) : undefined
       names = resolveNames(settings, pack)
     }
-    if (!voice && !reactions && names.length === 0 && !free && !autofetch) continue
+    if (!voice && !reactions && names.length === 0 && !free && !autofetch && !context) continue
     const entry: ChatFlagsEntry = {}
     if (voice) entry.voice = 'all'
     if (reactions) {
@@ -64,6 +67,7 @@ export function buildChatFlags(storage: Storage, packs?: PacksSource): ChatFlags
     if (names.length > 0) entry.names = names
     if (free) entry.free = true
     if (autofetch) entry.autofetch = true
+    if (context) entry.context = true
     chats[chat.waId] = entry
   }
   return { version: 1, chats }

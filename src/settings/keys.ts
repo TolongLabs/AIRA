@@ -107,6 +107,8 @@ export const SETTING_KEYS: Record<string, SettingDefinition> = {
   'features.memory': { schema: z.boolean(), default: true },
   'features.context': { schema: z.boolean(), default: true },
   'context.maxMessages': { schema: z.number().int().min(0).max(100), default: 40 },
+  'features.contextChaining': { schema: z.boolean(), default: false },
+  'context.chainMessages': { schema: z.number().int().min(1).max(50), default: 20 },
   'memory.pageMessages': { schema: z.number().int().min(5).max(50), default: 25 },
   'features.reminders': { schema: z.boolean(), default: true },
   'features.search': { schema: z.boolean(), default: true },

@@ -375,6 +375,11 @@ describe('retention pruning', () => {
         `INSERT INTO setting_change (target, actor, level, scope, key, new_value, changed_at)
          VALUES ('setting', 'admin', 'global', '', 'k', '"v"', '2020-01-01T00:00:00.000Z')`
       ).run()
+      db.prepare(
+        `INSERT INTO group_context (chat_id, mid, sender_id, content, created_at)
+         VALUES ('c_test', 'gc-old', 's_one', 'old stray', '2026-01-01T00:00:00.000Z'),
+                ('c_test', 'gc-new', 's_one', 'new stray', '2026-01-10T00:00:00.000Z')`
+      ).run()
     })
 
     const exportedTables: string[] = []
@@ -395,6 +400,7 @@ describe('retention pruning', () => {
     expect(exportedTables).toContain('failure')
     expect(exportedTables).toContain('inbound_message')
     expect(exportedTables).not.toContain('session_message')
+    expect(exportedTables).not.toContain('group_context')
     expect(exportedTables).not.toContain('failure_diagnostics')
 
     expect(result.counts['turn']).toBe(1)
@@ -403,6 +409,7 @@ describe('retention pruning', () => {
     expect(result.counts['failure']).toBe(1)
     expect(result.counts['inbound_message']).toBe(1)
     expect(result.counts['failure_diagnostics']).toBe(2)
+    expect(result.counts['group_context']).toBe(1)
     // Both window messages are past the window. The newest row of the table always stays: its id is the
     // high-water mark the memory cursors count from.
     expect(result.counts['session_message']).toBe(1)

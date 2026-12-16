@@ -1161,6 +1161,50 @@ function ChatRow({
                       onSave={(v) => save('context.maxMessages', v)}
                     />
                   </SettingRow>
+                  {!standalone && chat.type === 'group' && (
+                    <>
+                      <SettingRow vm={vm} name="features.contextChaining" label="Context chaining" onClear={clear}>
+                        <Toggle
+                          checked={vm.settingValue('features.contextChaining', false)}
+                          disabled={
+                            busy ||
+                            !vm.settingValue('features.context', true) ||
+                            vm.settingValue<number>('context.maxMessages', 40) === 0
+                          }
+                          onChange={(v) => save('features.contextChaining', v)}
+                          label="Read what the group said before calling AIRA"
+                          hint={
+                            vm.settingValue('features.context', true) &&
+                            vm.settingValue<number>('context.maxMessages', 40) > 0
+                              ? 'Off: AIRA sees only messages sent to her.'
+                              : 'Applies when Live context is on and Context size is above 0.'
+                          }
+                        />
+                      </SettingRow>
+                      <SettingRow
+                        vm={vm}
+                        name="context.chainMessages"
+                        label="Chained messages"
+                        hint={
+                          vm.settingValue('features.contextChaining', false)
+                            ? 'Group messages before the call that AIRA may read (1 to 50).'
+                            : 'Applies when Context chaining is on (1 to 50).'
+                        }
+                        onClear={clear}
+                      >
+                        <NumberSettingField
+                          key={`${chat.settings['context.chainMessages']?.level ?? 'unset'}:${vm.settingValue('context.chainMessages', 20)}`}
+                          value={vm.settingValue('context.chainMessages', 20)}
+                          min={1}
+                          max={50}
+                          unit="messages"
+                          label="Chained messages"
+                          busy={busy}
+                          onSave={(v) => save('context.chainMessages', v)}
+                        />
+                      </SettingRow>
+                    </>
+                  )}
                   <SettingRow vm={vm} name="features.memory" label="Memory" onClear={clear}>
                     <Toggle
                       checked={vm.settingValue('features.memory', true)}
