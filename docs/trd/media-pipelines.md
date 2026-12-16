@@ -485,14 +485,21 @@ search results must respect host exclusions before retrieving or passing content
   and playable video. YouTube needs author, text or a title, and duration. A verified terminal result from
   a first-party API can stop the chain. A deadline or exhausted chain returns a partial result when any
   author, text, media or video was found. Intake identifies which fields it could see.
-- **Post dispatch.** X is read through the fxtwitter API, Bluesky through its public API after handle-to-DID
+- **Post dispatch.** X is read through the fxtwitter API; when that times out, fails or misses a field, X's own
+  syndication endpoint (`cdn.syndication.twimg.com/tweet-result`) reads the post by its numeric id. Its text, typed photos,
+  MP4 variants and durations count as native evidence when `id_str` matches the link. Bluesky through its public API after handle-to-DID
   resolution (video comes from the author's data server when found), and Threads through its logged-out page, which
   holds only the first batch of replies. Instagram is read from its logged-out post page first, which carries the
-  post in the same Meta shape as Threads (`xig_polaris_media`); when the page holds no post (gated, removed or
-  refused), yt-dlp reads it. Reddit is read through its RSS feed first: a refused feed (403 or 429) is reported, and
+  post in the same Meta shape as Threads (`xig_polaris_media`); when the page holds no post (removed or refused), yt-dlp
+  reads it. A gated post (`if_not_gated_logged_out` is null for the linked code) still shows its author and caption in
+  the page's metadata. The reader takes only those two, never the cover, so the lookup is partial with media missing.
+  There is no third Instagram reader: a paid scraper also answered `restricted_page` for the gated post
+  ([ADR-0213](../decisions/0213-fill-post-reading-gaps-from-first-party-pages.md)). Reddit is read through its RSS feed first: a refused feed (403 or 429) is reported, and
   a feed with no video is returned without calling yt-dlp. A Facebook post link is read from its logged-out page:
   the post's text, author, date and photos (`all_subattachments`, each photo's `viewer_image`); when the page holds
-  no post, or the post is a video, yt-dlp reads it. For an official group permalink, T0 keeps the group and post
+  no post, or the post is a video, yt-dlp reads it. A `pfbid` link names its story by the page's own canonical numeric
+  post id, accepted only when the story's actor id also equals the link's numeric owner id. A page whose canonical address is
+  a group's `/about/` is a private group and fails as `gated`. For an official group permalink, T0 keeps the group and post
   identity after resolving a share. A video with a different ID is deliverable only when the matching story lists
   that native video attachment and the extractor reports the same group permalink. Evidence is local to one lookup. Facebook video links, Bilibili and YouTube use yt-dlp. YouTube can fall back to oEmbed for title and author.
   Lemon8 uses its logged-out article page. See [Platform Mirrors And Readers](#platform-mirrors-and-readers)
@@ -516,7 +523,7 @@ partial result. Only a first-party API can stop the chain on a confirmed private
   rejects forbidden and non-public addresses. A share redirect is read manually only on the platform's own
   domains, for at most two hops. Threads keeps its existing one-hop page lookup. The final address must parse
   as the same platform. Other redirects fail.
-  yt-dlp runs in a fresh temporary home with an isolated environment and a 2 MiB output cap. When the binary
+  yt-dlp runs in a fresh temporary home with an isolated environment and an 8 MiB output cap. When the binary
   is missing, lookups fail as `binary_missing`.
 
 Official direct paths include Reddit comment permalinks, TikTok photos, Threads posts with or without an account,
@@ -749,6 +756,14 @@ for that message. The normal reply does not send the fetched files again. Fetchi
   `compression_failed`, `download_timeout` (its budget or the job deadline ran out), `wrong_type` (the type or
   signature does not match the attachment) or `download_failed` (any other refusal). The lookup row keeps the video's
   reason, else the first file's reason when no file was saved.
+- **Empty posts.** A readable post with no file to send records why instead of one shared code: `no_media` (the post is
+  text only), `preview_only` (media was seen but no native attachment proved it), `owner_mismatch` (the post or its
+  attachments belong to another post) or `operation_excluded` (native media exists, but this platform or chat does not allow that
+  kind). Verified native attachments stay the only deliverable media; a preview is never sent.
+- **Recognition audit.** In a chat with autofetch on, a link on a supported platform's own host that names no post
+  records one skipped row with the platform and `unrecognised_link`. A recognised link past the three-link limit records
+  `link_limit`. At most eight skipped rows are kept per message. No URL, path or hostname is stored. Neither kind
+  contacts a platform.
 - **Failure is silent.** A post that cannot be read, a file over its limit or a refused download sends no autofetch
   message to the chat. A normal reply is unaffected.
 - **Mirror delivery.** A mirror's `read_and_group` grant applies equally to opted-in groups and DMs. Direct chats can
