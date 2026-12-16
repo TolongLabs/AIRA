@@ -14,7 +14,8 @@ import { createCommandRouter } from '../../src/tools/commands.js'
 import { registerCoreTools } from '../../src/tools/core/index.js'
 import { outcomePayload } from '../../src/tools/outcomes.js'
 import { createToolRegistry } from '../../src/tools/registry.js'
-import type { RunResult } from '../../src/turn/types.js'
+import { basicPromptBuilder } from '../../src/turn/defaults.js'
+import type { RunResult, TurnInput } from '../../src/turn/types.js'
 import type { GatewayMessage } from '../harness/gateway.js'
 import { loadScenario, scenarioIds, scenarioMessages } from '../harness/scenario.js'
 import {
@@ -1609,5 +1610,43 @@ describe('turn sources through the pipeline', () => {
       lookup: 'message'
     })
     expect(visibleSources?.find({ source: 's6' })).toBeUndefined()
+  })
+
+  it('includes groupChat on ordinary group turns with chaining on and omits it on scheduled turns', async () => {
+    const runner = scriptedRunner(() => 'ok')
+    const built: TurnInput[] = []
+    const core = await startTestCore({
+      runner,
+      deps: {
+        prompt: {
+          build(input) {
+            built.push(input)
+            return basicPromptBuilder.build(input)
+          }
+        }
+      }
+    })
+    const chatId = core.activate(CHAT)
+    setSetting(core.storage, {
+      level: 'chat',
+      scope: chatId,
+      key: 'features.contextChaining',
+      value: true,
+      actor: 'test'
+    })
+    core.storage.tx((db) => {
+      db.prepare(
+        `INSERT INTO group_context (chat_id, mid, sender_id, content, created_at)
+         VALUES (?, 'stray-1', 's_stray', 'anyone free tonight?', ?)`
+      ).run(chatId, new Date(Date.now() - 60_000).toISOString())
+    })
+
+    await core.gateway.send(msg('m-1', 'what do you think?'))
+    expect(built.at(-1)?.groupChat).toMatchObject([{ senderId: 's_stray', content: 'anyone free tonight?' }])
+
+    const remId = addReminder(core.storage, chatId)
+    await core.gateway.fire(scheduledTag(remId, DUE))
+    expect(built).toHaveLength(2)
+    expect(built.at(-1)?.groupChat).toBeUndefined()
   })
 })

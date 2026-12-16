@@ -239,3 +239,15 @@ export function displayNameOfNumber(storage: Storage, number: string): string | 
         .get(number, `${number}@%`) as string | undefined
   )
 }
+
+/** Rewrites WhatsApp numeric mentions to display names or `@member`, so no WhatsApp id reaches the model. */
+export function rewriteMentions(
+  storage: Storage,
+  value: string,
+  options: { selfIds?: readonly string[]; packName?: string } = {}
+): string {
+  const selfIds = new Set((options.selfIds ?? []).map((id) => id.replace(/@.*$/, '')))
+  return value.replace(/@(\d{6,20})\b/g, (_, number: string) =>
+    selfIds.has(number) ? `@${options.packName ?? 'you'}` : `@${displayNameOfNumber(storage, number) ?? 'member'}`
+  )
+}

@@ -55,6 +55,7 @@ export function pruneRecords(
       failure_diagnostics: 0,
       feedback_answers: pruneFeedbackAnswers(db, feedbackCutoff),
       session_message: 0,
+      group_context: 0,
       ordinary_text_receipt: ordinaryReceiptCount.get() as number,
       inbound_message: 0,
       model_call: 0,
@@ -76,6 +77,8 @@ export function pruneRecords(
     counts.session_message = db
       .prepare('DELETE FROM session_message WHERE created_at < ? AND id < (SELECT max(id) FROM session_message)')
       .run(windowCutoff).changes
+
+    counts.group_context = db.prepare('DELETE FROM group_context WHERE created_at < ?').run(windowCutoff).changes
 
     // The retained user row must stay claimed until the window high-water mark advances.
     const oldTurnsWhere = `state <> 'running' AND received_at < ? AND turn_id IS NOT (

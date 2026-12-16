@@ -499,7 +499,9 @@ from unittest.mock import Mock
 tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
 fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_build_message_event")
 # Execute the inbound gate without the rest of the event builder's I/O.
-fn.body = next(s.body for s in fn.body if isinstance(s, ast.Try))[:3] + ast.parse("return data").body
+try_body = next(s.body for s in fn.body if isinstance(s, ast.Try))
+stop = next(i for i, s in enumerate(try_body) if "not should_process" in ast.unparse(s))
+fn.body = try_body[:stop + 1] + ast.parse("return data").body
 fn.args.args[1].annotation = None
 fn.returns = None
 helper, adapter = Mock(), Mock()
@@ -519,6 +521,50 @@ helper.offer.side_effect = RuntimeError("unavailable")
 adapter._should_process_message.return_value = True
 data = {"isGroup": True}
 assert asyncio.run(scope[fn.name](adapter, data)) == data
+'''
+
+GROUP_CONTEXT_TEST = r'''import ast, asyncio, sys, types
+from unittest.mock import Mock
+tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
+fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_build_message_event")
+# Execute the inbound gate without the rest of the event builder's I/O.
+try_body = next(s.body for s in fn.body if isinstance(s, ast.Try))
+stop = next(i for i, s in enumerate(try_body) if "not should_process" in ast.unparse(s))
+fn.body = try_body[:stop + 1] + ast.parse("return data").body
+fn.args.args[1].annotation = None
+fn.returns = None
+helper, adapter = Mock(), Mock()
+fake_brain = types.ModuleType("brain")
+fake_brain.context = helper
+prev_brain, prev_ctx = sys.modules.get("brain"), sys.modules.get("brain.context")
+sys.modules["brain"] = fake_brain
+sys.modules["brain.context"] = helper
+try:
+    scope = {"_aira_autofetch": lambda: None}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[fn], type_ignores=[])), "adapter", "exec"), scope)
+    for group in (True, False):
+        for addressed in (True, False):
+            helper.reset_mock()
+            adapter._should_process_message.return_value = addressed
+            data = {"isGroup": group, "body": "hello"}
+            assert asyncio.run(scope[fn.name](adapter, data)) == (data if addressed else None)
+            if group:
+                helper.offer.assert_called_once_with(data, addressed=addressed)
+            else:
+                helper.offer.assert_not_called()
+    helper.offer.side_effect = RuntimeError("unavailable")
+    adapter._should_process_message.return_value = True
+    data = {"isGroup": True}
+    assert asyncio.run(scope[fn.name](adapter, data)) == data
+finally:
+    if prev_brain is None:
+        sys.modules.pop("brain", None)
+    else:
+        sys.modules["brain"] = prev_brain
+    if prev_ctx is None:
+        sys.modules.pop("brain.context", None)
+    else:
+        sys.modules["brain.context"] = prev_ctx
 '''
 
 
@@ -1159,6 +1205,29 @@ async def test_reply_prefix_still_injected_when_text_in_history():
             "why": "addressed group messages skipped autofetch even when the chat opted in",
         },
         {
+            "name": "context-from-core",
+            "target": ADAPTER,
+            "present": "[aira] context-from-core",
+            "edits": (('''            if not should_process:
+                return None
+''',
+                       '''            # [aira] context-from-core: forward group messages to brain.context with the gate decision.
+            if data.get("isGroup"):
+                try:
+                    from brain import context as _aira_context
+                    _aira_context.offer(data, addressed=bool(should_process))
+                except Exception:
+                    pass
+            if not should_process:
+                # [aira] context-from-core: the reply gate is unchanged.
+                return None
+'''),),
+            "syntax": py,
+            "tests": [["{python}", "-c", GROUP_CONTEXT_TEST, "{target}"]],
+            "cwd": ".",
+            "why": "unaddressed group messages were dropped before the core could record them for context chaining",
+        },
+        {
             "name": "legacy-photo",
             "target": ADAPTER,
             "targets": [ADAPTER] * 5 + [PHOTO_BRIDGE, PHOTO_RUNNER, PHOTO_RUNNER, PHOTO_BASE, PHOTO_BASE],
@@ -1215,6 +1284,13 @@ def _photo_source_supported(patch, tree, texts):
                 if originals[rel].count(replace) != 1:
                     return False
                 originals[rel] = originals[rel].replace(replace, find, 1)
+        # context-from-core is independent of the photo path, so an exact copy of it does not change the baseline.
+        context = next(p for p in patches() if p["name"] == "context-from-core")
+        if ADAPTER in originals and is_applied(context, originals[ADAPTER]):
+            find, replace = context["edits"][0]
+            if originals[ADAPTER].count(replace) != 1:
+                return False
+            originals[ADAPTER] = originals[ADAPTER].replace(replace, find, 1)
         hashes = []
         for rel in PHOTO_FILES:
             path = tree / rel

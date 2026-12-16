@@ -94,6 +94,7 @@ import { createSerpApiPhotoSearch } from './tools/photo-discovery.js'
 import { createFetchPagePort, type ToolPorts } from './tools/ports.js'
 import { createToolRegistry, type ToolRegistry } from './tools/registry.js'
 import { type Alerter, createAlerter } from './turn/alerts.js'
+import { keepGroupMessage, pruneGroupContext } from './turn/group-context.js'
 import { currentPhotoHistoryLimits } from './turn/photo-window.js'
 import { createTurnService, type TurnService } from './turn/pipeline.js'
 import type { TurnRunner } from './turn/types.js'
@@ -552,6 +553,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       }
     }
     if (!standalone) logger.info('schedule.written', { reminders: writeScheduleFile(storage, paths.root, now) })
+    pruneGroupContext(storage)
     writeChatFlags(storage, paths.root, packs)
     const registry = createToolRegistry({ storage, config, logger: logger.child({ module: 'tools' }), redactor, now })
     const exaKey = env['EXA_API_KEY']
@@ -1192,6 +1194,16 @@ export async function createApp(options: AppOptions): Promise<App> {
       ...(standaloneGateway ? { standaloneGateway } : {}),
       now,
       autofetch,
+      groupContext: (input) =>
+        keepGroupMessage(
+          storage,
+          input,
+          {
+            selfIds: config.gateway?.selfIds,
+            packName: (id) => packs().packs.get(id)?.card.displayName
+          },
+          now
+        ),
       afterTurn: refreshUnavailableLine,
       health: () => ({
         webPhotoRoute: currentPhotoRoute()
@@ -1263,7 +1275,10 @@ export async function createApp(options: AppOptions): Promise<App> {
       }),
       logger,
       now,
-      onWrite: () => void writeChatFlags(storage, paths.root, packs)
+      onWrite: () => {
+        pruneGroupContext(storage)
+        writeChatFlags(storage, paths.root, packs)
+      }
     })
 
     let closed = false

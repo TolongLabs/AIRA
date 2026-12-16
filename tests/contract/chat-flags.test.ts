@@ -446,4 +446,69 @@ describe('chat flags file', () => {
       }
     })
   })
+
+  it('includes context: true only for active groups with chaining, context, and maxMessages > 0', async () => {
+    const { app, dataDir } = await startApp(queueModel([{ text: 'ok' }]))
+    const group = ensureChat(app.storage, { waId: '1234567890@g.us', type: 'group' })
+    setChatStatus(app.storage, { chatId: group.chatId, status: 'active', actor: 'test' })
+    setSetting(app.storage, {
+      level: 'chat',
+      scope: group.chatId,
+      key: 'features.contextChaining',
+      value: true,
+      actor: 'test'
+    })
+    const dm = ensureChat(app.storage, { waId: '12345678901@s.whatsapp.net', type: 'dm' })
+    setChatStatus(app.storage, { chatId: dm.chatId, status: 'active', actor: 'test' })
+    setSetting(app.storage, {
+      level: 'chat',
+      scope: dm.chatId,
+      key: 'features.contextChaining',
+      value: true,
+      actor: 'test'
+    })
+    const pendingGroup = ensureChat(app.storage, { waId: '123456789012@g.us', type: 'group' })
+    setSetting(app.storage, {
+      level: 'chat',
+      scope: pendingGroup.chatId,
+      key: 'features.contextChaining',
+      value: true,
+      actor: 'test'
+    })
+
+    writeChatFlags(app.storage, dataDir)
+    expect(readFlags(dataDir)).toEqual({
+      version: 1,
+      chats: {
+        '1234567890@g.us': { context: true }
+      }
+    })
+
+    setSetting(app.storage, {
+      level: 'chat',
+      scope: group.chatId,
+      key: 'context.maxMessages',
+      value: 0,
+      actor: 'test'
+    })
+    writeChatFlags(app.storage, dataDir)
+    expect(readFlags(dataDir)).toEqual({ version: 1, chats: {} })
+
+    setSetting(app.storage, {
+      level: 'chat',
+      scope: group.chatId,
+      key: 'context.maxMessages',
+      value: 10,
+      actor: 'test'
+    })
+    setSetting(app.storage, {
+      level: 'chat',
+      scope: group.chatId,
+      key: 'features.context',
+      value: false,
+      actor: 'test'
+    })
+    writeChatFlags(app.storage, dataDir)
+    expect(readFlags(dataDir)).toEqual({ version: 1, chats: {} })
+  })
 })

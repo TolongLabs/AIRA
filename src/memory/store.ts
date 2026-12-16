@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { type Db, isoNow, type Storage } from '../storage/database.js'
 import { forgetPhotoEvidence } from '../storage/web-photo-retention.js'
+import { clearGroupContext } from '../turn/group-context.js'
 import {
   FORGOTTEN_KEY,
   FORGOTTEN_MESSAGE,
@@ -375,6 +376,7 @@ export function forgetBarrier(db: Db, chatId: string, now: Clock = wallClock): n
        updated_at = excluded.updated_at`
   ).run(chatId, newestId, at)
   forgetPhotoEvidence(db, chatId, at)
+  clearGroupContext(db, chatId)
 
   const queuedJobs = db
     .prepare("SELECT job_id FROM memory_job WHERE chat_id = ? AND state = 'queued'")

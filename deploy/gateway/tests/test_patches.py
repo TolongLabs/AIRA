@@ -620,6 +620,57 @@ class Adapter:
             scope["_aira_autofetch"] = lambda: broken
             self.assertEqual(adapter.parse(data, source, "reply").text, "reply")
 
+    def test_context_from_core_apply_idempotence_check_and_autofetch_coexistence(self):
+        fixture = """class Adapter:
+    def _should_process_message(self, data):
+        return bool(data.get("mentionedIds"))
+
+    async def _build_message_event(self, data):
+        try:
+            if not self._should_process_message(data):
+                # [aira] Group auto-fetch: see plugins/social/autofetch.py in
+                # the Waifu repo. Offered in memory, still dropped here.
+                _af = _aira_autofetch()
+                if _af is not None:
+                    _af.offer(self, data)
+                return None
+
+            return data
+        except Exception:
+            return None
+"""
+        self.adapter.write_text(fixture, encoding="utf-8")
+        all_patches = patches.patches()
+        af_idx = next(i for i, p in enumerate(all_patches) if p["name"] == "autofetch-all-groups")
+        ctx_idx = next(i for i, p in enumerate(all_patches) if p["name"] == "context-from-core")
+        self.assertGreater(ctx_idx, af_idx)
+        autofetch_patch = all_patches[af_idx]
+        context_patch = all_patches[ctx_idx]
+
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertTrue(patches.apply_patch(autofetch_patch, self.tree, check_only=False, python=sys.executable), out.getvalue())
+
+        # Check mode before applying context-from-core reports ABSENT and leaves the file unchanged.
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertFalse(patches.apply_patch(context_patch, self.tree, check_only=True, python=sys.executable), out.getvalue())
+        self.assertIn("ABSENT", out.getvalue())
+        self.assertNotIn("[aira] context-from-core", self.adapter.read_text(encoding="utf-8"))
+
+        # Apply context-from-core and verify idempotence + check mode when already applied.
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertTrue(patches.apply_patch(context_patch, self.tree, check_only=False, python=sys.executable), out.getvalue())
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertTrue(patches.apply_patch(context_patch, self.tree, check_only=False, python=sys.executable), out.getvalue())
+        self.assertIn("already applied", out.getvalue())
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertTrue(patches.apply_patch(context_patch, self.tree, check_only=True, python=sys.executable), out.getvalue())
+        self.assertIn("already applied", out.getvalue())
+
+        # Existing autofetch-all-groups self-test still passes after context-from-core is applied.
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertTrue(patches.apply_patch(autofetch_patch, self.tree, check_only=False, python=sys.executable), out.getvalue())
+        self.assertIn("already applied", out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

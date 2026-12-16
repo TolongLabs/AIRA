@@ -802,6 +802,8 @@ Every key the audits found: its kind, its default, and the TRD module that owns 
 | `report.format`                                                                      | chat setting | unset; renderer defaults                  | [Data And Settings](trd/data.md)        |
 | `nameCall`                                                                           | chat setting | false                                     | [Data And Settings](trd/data.md)        |
 | `nameCall.names`                                                                     | chat setting | card names and aliases                    | [Data And Settings](trd/data.md)        |
+| `features.contextChaining`                                                           | chat setting | false                                     | [Data And Settings](trd/data.md)        |
+| `context.chainMessages`                                                              | chat setting | 20                                        | [Data And Settings](trd/data.md)        |
 | `reactions`                                                                          | chat setting | false                                     | [Data And Settings](trd/data.md)        |
 | `reactions.chance`                                                                   | chat setting | 33                                        | [Data And Settings](trd/data.md)        |
 | `commands.maxPerMessage`                                                             | chat setting | 1; at most 5                              | [Data And Settings](trd/data.md)        |

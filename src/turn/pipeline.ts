@@ -34,11 +34,11 @@ import { reportDocumentSchema } from '../render/types.js'
 import { offerAnswer, RESEARCH_LINES, type ResearchOffers, type ResearchRow } from '../research/offer.js'
 import {
   type Chat,
-  displayNameOfNumber,
   ensureChat,
   ensureSubject,
   getChat,
   getChatByWaId,
+  rewriteMentions,
   setChatLabel,
   setDisplayName
 } from '../settings/chats.js'
@@ -59,6 +59,7 @@ import {
 } from '../storage/web-photo.js'
 import type { Alerter } from './alerts.js'
 import { type DeliveryKind, deliverySettings, mayDeliver } from './deliver.js'
+import { chainingOn, readChain } from './group-context.js'
 import { type PhotoBriefOutcome, photoOfferSentence, photoOutcomeBrief, splitNotSentLine } from './photo-brief.js'
 import { isPhotoCancellation } from './photo-cancel.js'
 import { photoCue } from './photo-cue.js'
@@ -542,7 +543,33 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     if ((newest.portableReminder || newest.photoBinding) && pending.length !== 1) return decline('declined')
     const lastPending = pending.length > 0 ? window.lastIndexOf(pending[pending.length - 1] as WindowMessage) : -1
     const trimmed = lastPending < 0 ? window : window.slice(0, lastPending + 1)
-    const input: TurnInput = { context, window: !contextOn || maxMessages === 0 ? pending : trimmed, pending }
+    const rawChainMessages = settings['context.chainMessages']?.value
+    const chainLimit =
+      typeof rawChainMessages === 'number' &&
+      Number.isInteger(rawChainMessages) &&
+      rawChainMessages >= 1 &&
+      rawChainMessages <= 50
+        ? rawChainMessages
+        : 20
+    const groupChat =
+      chainingOn(settings, chat.type) && !newest.scheduled && !newest.portableReminder && delivery.kind !== 'research'
+        ? readChain(
+            storage,
+            {
+              chatId: chat.chatId,
+              triggerMid: newest.mid,
+              limit: chainLimit,
+              windowDays: config.records.windowDays
+            },
+            now
+          )
+        : []
+    const input: TurnInput = {
+      context,
+      window: !contextOn || maxMessages === 0 ? pending : trimmed,
+      pending,
+      ...(groupChat.length > 0 ? { groupChat } : {})
+    }
     outcome.fields.windowSize = input.window.length
     outcome.diagnostics = { request: input.pending.map((message) => message.content).join('\n\n') }
     context.messageText = outcome.diagnostics.request
@@ -1952,9 +1979,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     const stripped = think ? text.slice(think[0].length) : text
     const selfIds = new Set((config.gateway?.selfIds ?? []).map((id) => id.replace(/@.*$/, '')))
     const replaceMentions = (value: string) =>
-      value.replace(/@(\d{6,20})\b/g, (_, number: string) =>
-        selfIds.has(number) ? `@${packName ?? 'you'}` : `@${displayNameOfNumber(storage, number) ?? 'member'}`
-      )
+      rewriteMentions(storage, value, { selfIds: config.gateway?.selfIds, packName })
     let action = stripped
     const addressed = /^\s*@(\d{6,20})\b[\s,:]+/u.exec(action)
     if (addressed && selfIds.has(addressed[1]!)) action = action.slice(addressed[0].length)

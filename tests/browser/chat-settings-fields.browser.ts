@@ -161,6 +161,21 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
       await clear('Context size')
       await expect(panel.getByLabel('Context size')).toHaveValue('40')
 
+      const contextChaining = panel.getByRole('switch', { name: 'Read what the group said before calling AIRA' })
+      await expect(contextChaining).toBeVisible()
+      await contextChaining.click()
+      await expect(contextChaining).toBeChecked()
+      await clear('Context chaining')
+      await expect(contextChaining).not.toBeChecked()
+
+      const chainedMessages = panel.getByLabel('Chained messages')
+      await expect(chainedMessages).toHaveValue('20')
+      await chainedMessages.fill('15')
+      await chainedMessages.press('Enter')
+      await expect(panel.getByLabel('Chained messages')).toHaveValue('15')
+      await clear('Chained messages')
+      await expect(panel.getByLabel('Chained messages')).toHaveValue('20')
+
       await expect(panel.getByRole('switch', { name: 'Learn and recall facts in this chat' })).toBeVisible()
       await expect(panel.getByLabel('Memory page')).toHaveValue('25')
       const reactions = panel.getByRole('switch', { name: "React to members' messages with an emoji" })
@@ -316,6 +331,8 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
       await tab('Reply').click()
       await expect(panel.getByText('Free response', { exact: true })).toHaveCount(0)
       await expect(panel.getByText('Name call', { exact: true })).toHaveCount(0)
+      await expect(panel.getByText('Context chaining', { exact: true })).toHaveCount(0)
+      await expect(panel.getByText('Chained messages', { exact: true })).toHaveCount(0)
       await tab('Features').click()
       await photoOverride('built-in default', true)
 

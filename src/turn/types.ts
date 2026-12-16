@@ -85,6 +85,8 @@ export interface TurnInput {
   pending: WindowMessage[]
   /** What the files those messages carried show, as labelled text for prompt block 4. Absent: no files. */
   media?: string
+  /** Unaddressed group messages before this turn, oldest first, for prompt background only. */
+  groupChat?: { senderId: string; content: string; at: string }[]
 }
 
 /** Step 5. Prompt Engine implements it. */

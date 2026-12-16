@@ -14,6 +14,7 @@ export interface ArchiveResult {
 
 const VERBATIM_TABLES = new Set([
   'session_message',
+  'group_context',
   'failure_diagnostics',
   'feedback_report',
   'web_photo_ingress',

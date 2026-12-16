@@ -120,6 +120,14 @@ def autofetch_on(chat_id: str | None) -> bool:
         return False
 
 
+def context_on(chat_id: str | None) -> bool:
+    """True when group context chaining is enabled for this chat."""
+    try:
+        return flags(chat_id).get("context") is True
+    except Exception:
+        return False
+
+
 def _clamp_unit(value: object, fallback: float) -> float:
     try:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
