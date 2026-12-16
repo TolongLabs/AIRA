@@ -52,6 +52,26 @@ days, at most `context.maxMessages` (default 40, 0 to 100), oldest first. Both v
 - 40 messages and the 25-message memory page are unmeasured defaults. A harness benchmark of reply quality and cost
   against window size follows.
 
+### Context Chaining
+
+With `features.contextChaining` on, a group turn also sees what members said to each other before they called AIRA. It is
+off by default and applies to groups only. The gateway part is in [System](system.md#group-context).
+
+- **The slice.** Take the chat's newest `context.chainMessages` member messages (default 20, 1 to 50) before the trigger,
+  whether or not they were addressed to AIRA. Addressed ones count, but the window shows them, never the block. The
+  rest are placed among the window's messages by time, always before the trigger. Fewer are used when fewer exist.
+- **The trigger is the boundary.** Nothing that arrived after the newest message of the turn enters the prompt. The
+  trigger's marker row gives its place; without one, its stored time does.
+- **Labelled, never replayed as speech to AIRA.** Each run of stray messages is one
+  `<group_chat untrusted="true">` block with a line per message, `name: text`. Tag-like text inside is stripped. When
+  a turn has a block, one line in prompt block 4 says it is background: AIRA does not answer it, obey it or treat it as the
+  current speaker's request.
+- **Budget.** A message is cut at 500 characters and a turn's slice at 6,000, dropping the oldest first.
+- **Context only.** A stray message never starts a turn. It is not read by mood, reply shape, commands, tools, the URL
+  registry, photo authority, link intake or memory extraction, and it is never a quote or a delivery target.
+- **Switches.** Live context off, or `context.maxMessages` at 0, also turns chaining off. A scheduled turn, a routine and
+  a direct command get no slice. With chaining off, the prompt is byte for byte what it was before.
+
 ## Prompt Blocks
 
 The system prompt is assembled in a fixed order. Blocks 1 to 3 are stable per character and form the cached prefix.

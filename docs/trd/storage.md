@@ -259,6 +259,13 @@ On SIGTERM the core stops admitting turns, lets running turns finish up to `shut
 leases, and closes the database. The container's stop grace period is longer than `shutdown.graceMs`, so the
 runtime does not kill the process first.
 
+### Group Context Rows
+
+`group_context` holds copies of group messages for [context chaining](prompt-engine.md#context-chaining). The primary key
+is `(chat_id, mid)`, with an increasing `position` that gives the arrival order. `sender_id` is the core's subject id, and
+a marker row for an addressed message has no text. A write keeps the newest 50 rows of the chat, markers included. Rows are verbatim: they are never archived to Parquet, and they go after `records.windowDays`, on any forget in the chat,
+and when the chat's chaining, live context or active status ends. They are in snapshots like the window.
+
 ## Disk Guard
 
 The host's storage pool has filled before, and the old system then failed to open its database.
