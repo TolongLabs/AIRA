@@ -100,7 +100,7 @@ class ContextTest(unittest.TestCase):
                 "chat": GROUP,
                 "sender": "sender-1@lid",
                 "mid": "mid-1",
-                "name": "A" * 40,
+                "name": "",
                 "text": "x" * 4000,
                 "addressed": False,
             },
