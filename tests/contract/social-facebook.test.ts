@@ -338,6 +338,16 @@ describe('SocialPostViewer on Facebook posts', () => {
     expect(
       parseFacebookPage(withHead(link('https://www.facebook.com/permalink.php?story_fbid=222&id=1')), pfbidTarget, 1500)
     ).toMatchObject({ text: 'Post 222' })
+    // Every entity form of `&` in the canonical link decodes.
+    for (const amp of ['&amp;', '&#38;', '&#x26;']) {
+      expect(
+        parseFacebookPage(
+          withHead(link(`https://www.facebook.com/permalink.php?id=1${amp}story_fbid=222`)),
+          pfbidTarget,
+          1500
+        )
+      ).toMatchObject({ text: 'Post 222' })
+    }
     expect(
       parseFacebookPage(
         withHead('', `<script>{"t":"<link rel='canonical' href='https://www.facebook.com/p/posts/222/'>"}</script>`),
