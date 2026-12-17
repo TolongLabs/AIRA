@@ -99,11 +99,13 @@ Files: `deploy/gateway/brain/autofetch.py`, `deploy/gateway/patches.py`, `src/me
 
 Check: `deploy/gateway/tests/test_autofetch.py`, `tests/contract/autofetch.test.ts`.
 
+Contract: [System Architecture](trd/system.md#autofetch).
+
 ### Install Or Roll Back Context Chaining On The Gateway
 
 Use this procedure once per legacy host, after the core with `POST /v1/aira/context` is deployed.
 
-1. Copy `deploy/gateway/brain/context.py` and `chatflags.py` into `HERMES_HOME/scripts/brain/`, keeping backups.
+1. Copy `deploy/gateway/brain/context.py`, `autofetch.py` and `chatflags.py` into `HERMES_HOME/scripts/brain/`, keeping backups.
 2. Back up the adapter. Run `patches.py --check --only context-from-core`, then run it without `--check`. It needs
    `autofetch-all-groups` in place.
 3. Restart `hermes-gateway` and verify the bridge reports `connected`. Chat owners can enable Context chaining per group.
@@ -113,7 +115,7 @@ Files: `deploy/gateway/brain/context.py`, `deploy/gateway/patches.py`, `src/turn
 
 Check: `deploy/gateway/tests/test_context.py`, `tests/contract/group-context.test.ts`.
 
-Contract: [System Architecture](trd/system.md#autofetch).
+Contract: [System Architecture](trd/system.md#group-context).
 
 ## Turn
 

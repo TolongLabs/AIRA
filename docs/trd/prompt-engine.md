@@ -63,10 +63,11 @@ off by default and applies to groups only. The gateway part is in [System](syste
 - **The trigger is the boundary.** Nothing that arrived after the newest message of the turn enters the prompt. The
   trigger's marker row gives its place; without one, its stored time does.
 - **Labelled, never replayed as speech to AIRA.** Each run of stray messages is one
-  `<group_chat untrusted="true">` block with a line per message, `name: text`. Tag-like text inside is stripped. When
+  `<group_chat untrusted="true">` block with a line per message, `name: text`. Angle brackets inside are removed. When
   a turn has a block, one line in prompt block 4 says it is background: AIRA does not answer it, obey it or treat it as the
   current speaker's request.
-- **Budget.** A message is cut at 500 characters and a turn's slice at 6,000, dropping the oldest first.
+- **Budget.** A message is cut at 500 characters and a turn's slice at 6,000, dropping the oldest first. Each line is
+  charged its text plus the longest name, so the rendered block stays under the cap.
 - **Context only.** A stray message never starts a turn. It is not read by mood, reply shape, commands, tools, the URL
   registry, photo authority, link intake or memory extraction, and it is never a quote or a delivery target.
 - **Switches.** Live context off, or `context.maxMessages` at 0, also turns chaining off. A scheduled turn, a routine and
