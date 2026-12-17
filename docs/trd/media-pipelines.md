@@ -788,7 +788,8 @@ A member who shares a post and gets nothing back learns why, in the character's 
 
 - **Which links count.** A link counts when its lookup row's outcome sent no file and its reason is in the table below.
   A link that sent at least one file counts for nothing. `repeat`, `link_limit`, `unrecognised_link`,
-  `platform_disabled`, `platform_excluded`, `operation_excluded` and `no_media` (a text-only post) stay silent.
+  `platform_disabled`, `platform_excluded`, `operation_excluded`, `no_media` (a text-only post) and `cache_hit` (a
+  lookup answered from the reader cache, which carries its own reason when it failed) stay silent.
 - **Causes.** Code maps each reason to one plain cause. The cause names the platform at most; never a tool, reader,
   mirror, service, model, file path or code.
 
@@ -802,22 +803,30 @@ A member who shares a post and gets nothing back learns why, in the character's 
   | `preview_only`, `owner_mismatch`                                                             | Only a preview was visible, not the post's own photos or video.             |
   | Any other failure reason                                                                     | The post could not be opened.                                               |
 
-- **Who explains it.** In a DM, and for a group message addressed to AIRA, the normal turn reads the same link, and its
-  `<media-unreadable>` block carries the same cause, so that reply explains it. The autofetch answer then has no notice.
-  For a group message that did not address AIRA, the autofetch answer carries a `notice`.
+- **Who explains it.** For a group message that did not address AIRA, the autofetch answer carries a `notice` for every
+  counted link. In a DM, and for a group message addressed to AIRA, the normal turn reads the message's first post link,
+  and when that lookup fails its `<media-unreadable>` block carries the same cause, so that reply explains it. The reply
+  never sees a download or empty-post reason (`too_long`, `too_large`, `compression_failed`, `download_timeout`,
+  `download_failed`, `wrong_type`, `unknown_duration`, `preview_only`, `owner_mismatch`) or a failed link after the
+  first, so for those the autofetch answer carries a `notice` there too, naming only those causes.
 - **How the notice is written.** It is a turn of kind `media_notice` in the same pipeline as a reply: the chat's
   character, prompt blocks, mood, cleaning chain, turn record and spend cap. Its newest user message is the member's
   text inside the usual untrusted block, and block 4 adds a `<media-notice>` brief: the cause per failed link, and an
   instruction to tell the member briefly, in the character's own voice, why the post's media cannot be shared, without
   naming tools, code or how media is fetched. It offers no tools, its shape is short (at most 280 characters, one
-  bubble), and it never saves memory. Mute and quiet hours apply.
+  bubble), and it never saves memory. Mute and quiet hours apply. In a DM it runs the same way.
 - **Limits.** One notice per message, naming each cause once. At most one notice per chat every 2 minutes; a later
-  failure in that window stays silent. The notice turn has 20 s within the 60 s job deadline, and does not start with under 5 s left. Its stored
+  failure in that window stays silent. The notice turn has 20 s within the 60 s job deadline, and does not start with
+  under 5 s left. Autofetch stops waiting for a notice at the job deadline, so a notice queued behind the chat's turns
+  never holds back the media; the late turn then declines at admission. Its stored
   message never becomes memory, answers only itself and leaves later windows when the notice was not sent. A model failure, a
-  breaker, the spend cap, mute, quiet hours or an empty reply omits the notice and records why; it never sends the
+  breaker, the spend cap, mute, quiet hours or an empty reply omits the notice and records why: a turn row when the turn
+  started, else a `media_notice.skipped` or `autofetch.notice_skipped` log line with the reason. It never sends the
   pack's error line.
 - **Wire.** `brain.autofetch.offer(adapter, data, addressed=None)` sends `addressed` and the message id `mid` when the
-  gateway knows the gate's decision; the `autofetch-addressed` patch passes the group reply gate's decision. A body
+  gateway knows the gate's decision; the `autofetch-addressed` patch passes the group reply gate's decision, and a DM the
+  gate accepted is sent as addressed. With an older helper that lacks the argument, the patched adapter falls back to
+  the plain call, so autofetch keeps working. A body
   without `addressed` or `mid` gets no notice. A repeated `mid` is never explained twice. The
   answer gains `notice`, a string of at most 1,000 characters, sent with or without `media`. The helper sends it as one
   text message after the media slots, quoting the member's message when the adapter supports it. It is not a slot and
