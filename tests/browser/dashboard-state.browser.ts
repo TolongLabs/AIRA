@@ -11,8 +11,8 @@ const COPY_ID = 'fixture-copy'
 
 async function auth(page: import('playwright').Page, origin: string) {
   await page.goto(origin + '/app/preview/chats')
-  const tokenInput = page.getByPlaceholder('site token')
-  const saveButton = page.getByRole('button', { name: 'Save token' })
+  const tokenInput = page.getByPlaceholder('owner token')
+  const saveButton = page.getByRole('button', { name: 'Sign in' })
   await tokenInput.fill(TOKEN)
   await saveButton.click()
   await page
