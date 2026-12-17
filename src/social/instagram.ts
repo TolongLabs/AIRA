@@ -1,4 +1,3 @@
-import { decodeHtmlEntities } from './entities.js'
 import { fillMetaPost, headTags, type JsonObject, walkPageData } from './meta.js'
 import { base, capped, nonNegativeInteger, object, string } from './parsers.js'
 import type { SocialPost } from './types.js'
@@ -11,7 +10,7 @@ function metaTagContent(html: string, name: string): string | null {
   const target = name.toLowerCase()
   for (const attrs of headTags(html, 'meta')) {
     const prop = (attrs.property ?? attrs.name ?? '').toLowerCase()
-    if (prop === target && attrs.content !== undefined) return decodeHtmlEntities(attrs.content)
+    if (prop === target && attrs.content !== undefined) return attrs.content
   }
   return null
 }
