@@ -299,12 +299,12 @@ describe('SocialPostViewer on Facebook posts', () => {
   it('matches a pfbid post by canonical numeric post_id and matching numeric owner', () => {
     const pfbidTarget = parseSocialPostUrl('https://www.facebook.com/100000000000001/posts/pfbid0AbCdEf123')!
     const matchingStory = {
-      ...story('1594220412727137', { media: photo('p1').media }, 'Pfbid post'),
+      ...story('1234567890123456', { media: photo('p1').media }, 'Pfbid post'),
       actors: [{ __typename: 'User', name: 'Page One', id: '100000000000001' }]
     }
     const html = pageWith(matchingStory).replace(
       '<html>',
-      '<html><head><link href="https://www.facebook.com/Page/posts/some-slug/1594220412727137/?a=1&amp;b=2" rel="canonical"></head>'
+      '<html><head><link href="https://www.facebook.com/Page/posts/some-slug/1234567890123456/?a=1&amp;b=2" rel="canonical"></head>'
     )
     expect(parseFacebookPage(html, pfbidTarget, 1500)).toMatchObject({
       text: 'Pfbid post',
@@ -317,7 +317,7 @@ describe('SocialPostViewer on Facebook posts', () => {
     }
     const otherHtml = pageWith(otherOwnerStory).replace(
       '<html>',
-      '<html><head><link rel="canonical" href="https://www.facebook.com/Page/posts/some-slug/1594220412727137/"></head>'
+      '<html><head><link rel="canonical" href="https://www.facebook.com/Page/posts/some-slug/1234567890123456/"></head>'
     )
     expect(parseFacebookPage(otherHtml, pfbidTarget, 1500)).toBeNull()
   })
