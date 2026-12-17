@@ -80,6 +80,39 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
+.core-model-status-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+.core-model-status {
+  display: grid;
+  gap: 4px;
+  margin-top: 15px;
+  border-top: 1px solid var(--tile-edge);
+  padding-top: 10px;
+  font-size: 13px;
+}
+.core-model-status-label {
+  border-radius: 8px;
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--tile-inset);
+}
+.core-model-status-label[data-state='ok'] {
+  background: var(--active);
+  color: var(--chart-ink);
+}
+.core-model-status-label[data-state='auth_failed'],
+.core-model-status-label[data-state='unreachable'],
+.core-model-status-label[data-state='unavailable'] {
+  background: color-mix(in srgb, var(--down) 14%, transparent);
+  color: var(--down);
+}
+.core-model-status-detail {
+  color: var(--muted);
+}
 .core-settings a {
   color: var(--chart-ink);
   text-decoration: underline;
