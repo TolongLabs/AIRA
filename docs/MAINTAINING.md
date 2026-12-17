@@ -272,7 +272,8 @@ When a slash word or its help line is wrong.
 
 1. Edit the tool command names and usage string.
 2. Keep names unique: the registry rejects duplicates at start-up.
-3. Update the plain-words `HELP_TEXT` entry so `/help` stays consistent.
+3. Update the plain-words `HELP_TEXT` entry in `src/tools/core/describe.ts`, with its `/help` group and, for a
+   command that takes text, a hint of what to type.
 
 `make_report` answers `/doc` ([ADR-0067](decisions/0067-replace-make-report-with-doc.md)).
 
@@ -502,7 +503,10 @@ When chats need a new knob, or a knob needs a new control on the site.
 2. Keep the value JSON-compatible.
 3. Unknown keys are rejected; the Setting Keys table in `docs/trd/data.md` is the contract.
 4. Add a `SettingRow` with a control on the Chats page, or add the key to the `FEATURES`
-   list if it is a feature switch.
+   list if it is a feature switch. A member-facing feature switch also needs a row in `FEATURES` in
+   `src/tools/core/describe.ts`, or `/list` never names it. A feature that needs a key, a model or a route also
+   needs its readiness in the `list` options in `src/app.ts`. A feature standalone never serves goes in
+   `STANDALONE_UNLISTED` in `describe.ts`.
 5. Add the row to the Setting Keys table in `docs/trd/data.md`.
 
 Files: `src/settings/keys.ts`, `src/settings/settings.ts`, `site/src/pages/chats.tsx`, `docs/trd/data.md`.
