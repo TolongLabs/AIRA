@@ -1,8 +1,15 @@
 import { ChevronDown, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import type { DeploymentModel, DeploymentSettings, HostSettingsSnapshot } from '../../../src/config/dashboard-types'
+import type {
+  DeploymentModel,
+  DeploymentSettings,
+  HostSettingsSnapshot,
+  ModelRoleStatus,
+  ModelStatus
+} from '../../../src/config/dashboard-types'
 import { Button, Input } from '@/components/ui'
 import { post } from '@/lib/api'
+import { balanceLines, formatCheckedAt, formatLastCall, modelStatusLabel } from '@/lib/model-status'
 import { CredentialEditor, GroupEditor, ModelEditor, type SaveSettings } from './settings-editor'
 import { useApi } from '@/lib/hooks'
 import { Loading } from './loading'
@@ -47,7 +54,20 @@ const states: Record<DeploymentSettings['activation'], string> = {
   memory_only: 'Running settings · no source file'
 }
 
-function ModelCard({ role, model }: { role: string; model: DeploymentModel }) {
+function ModelCard({
+  role,
+  model,
+  status,
+  statusUnavailable,
+  statusLoaded
+}: {
+  role: string
+  model: DeploymentModel
+  status?: ModelRoleStatus
+  statusUnavailable: boolean
+  /** The status answer has arrived; a role missing from it is not configured. */
+  statusLoaded: boolean
+}) {
   return (
     <section className="dashboard-pane core-model">
       <div className="core-model-heading">
@@ -68,6 +88,32 @@ function ModelCard({ role, model }: { role: string; model: DeploymentModel }) {
           {model.credential === 'Host Claude login' ? model.credential : <a href="#credentials">{model.credential}</a>}
         </dd>
       </dl>
+      <div className="core-model-status">
+        {/* A failed request says so, also above a status shown earlier. */}
+        {statusUnavailable && (
+          <p className="core-model-status-label" data-state="unavailable" role="status">
+            Status unavailable
+          </p>
+        )}
+        {status ? (
+          <>
+            <p role="status">
+              <span className="core-model-status-label" data-state={status.check.state}>
+                {modelStatusLabel(status.check.state)}
+              </span>
+            </p>
+            {status.check.detail && status.check.detail !== modelStatusLabel(status.check.state) && (
+              <p className="core-model-status-detail">{status.check.detail}</p>
+            )}
+            {status.check.state !== 'unsupported' && <p>{formatCheckedAt(status.check.checkedAt)}</p>}
+            <p>{formatLastCall(status.lastCall)}</p>
+            {status.balance && balanceLines(status.balance).map((line) => <p key={line}>{line}</p>)}
+          </>
+        ) : (
+          // A role missing from a loaded answer has no model set; the card heading already says so.
+          !statusUnavailable && !statusLoaded && <p role="status">Checking…</p>
+        )}
+      </div>
     </section>
   )
 }
@@ -139,6 +185,18 @@ function ConfigGroups({
 export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
   const result = useApi<DeploymentSettings>('/api/core/deployment-settings')
   const file = useApi<HostSettingsSnapshot>('/api/settings/core_config')
+  const [statusPath, setStatusPath] = useState('/api/core/model-status')
+  const modelStatus = useApi<ModelStatus>(tab === 'models' ? statusPath : null)
+  // The last good answer, so a failed refresh (which may move the request path) never hides it.
+  const [lastStatus, setLastStatus] = useState<ModelStatus | null>(null)
+  useEffect(() => {
+    if (modelStatus.data) setLastStatus(modelStatus.data)
+  }, [modelStatus.data])
+  const shownStatus = modelStatus.data ?? lastStatus
+  // A later visit uses the cached status again; only the button forces a live check.
+  useEffect(() => {
+    if (tab !== 'models') setStatusPath('/api/core/model-status')
+  }, [tab])
   const host = file.data
   const [saving, setSaving] = useState(false)
   const [applying, setApplying] = useState(false)
@@ -201,6 +259,13 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
     } finally {
       setSaving(false)
     }
+  }
+  async function refreshModelStatus() {
+    if (modelStatus.loading) return
+    // useApi reloads the path it was given, so the first refresh switches to
+    // the ?refresh=1 path; later refreshes reload that same path.
+    if (statusPath === '/api/core/model-status') setStatusPath('/api/core/model-status?refresh=1')
+    else await modelStatus.reload()
   }
   const groups = host
     ? Object.fromEntries(
@@ -266,9 +331,26 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
           </p>
           {tab === 'models' && (
             <>
+              <div className="core-model-status-actions">
+                <Button size="sm" disabled={modelStatus.loading} onClick={() => void refreshModelStatus()}>
+                  <RefreshCw size={15} /> Refresh status
+                </Button>
+              </div>
               <div className="core-model-grid">
-                <ModelCard role="Primary model" model={data.models.main} />
-                <ModelCard role="Fallback model" model={data.models.fallback} />
+                <ModelCard
+                  role="Primary model"
+                  model={data.models.main}
+                  status={shownStatus?.roles.find((r) => r.role === 'main')}
+                  statusUnavailable={Boolean(modelStatus.error)}
+                  statusLoaded={Boolean(shownStatus)}
+                />
+                <ModelCard
+                  role="Fallback model"
+                  model={data.models.fallback}
+                  status={shownStatus?.roles.find((r) => r.role === 'fallback')}
+                  statusUnavailable={Boolean(modelStatus.error)}
+                  statusLoaded={Boolean(shownStatus)}
+                />
               </div>
               {host && <ModelEditor host={host} save={save} disabled={busy} />}
               <section className="dashboard-pane">
