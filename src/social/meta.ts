@@ -1,3 +1,4 @@
+import { type DefaultTreeAdapterMap, parse } from 'parse5'
 import {
   array,
   capped,
@@ -31,91 +32,30 @@ export const META_PAGE_HEADERS = {
 }
 
 const HEAD_LIMIT = 256 * 1024
-// The lookbehind anchors each name at its start, so a long unquoted run cannot make the scan quadratic.
-const ATTRIBUTE = /(?<![\w:.-])([a-zA-Z_:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
-
-const SPACE = new Set([' ', '\t', '\n', '\r', '\f'])
-// Elements whose text holds no tags, so a `<` inside them is text.
-const RAW_TEXT: Record<string, RegExp> = { script: /<\/script/i, style: /<\/style/i, title: /<\/title/i }
 
 /**
- * The index of the `>` that ends the start tag opened at `from`, skipping a `>` inside a quoted value; -1 when none.
- * A quote opens a value only right after `=`, as in HTML, never inside an unquoted value.
- */
-function tagEnd(html: string, from: number): number {
-  let state: 'other' | 'equals' | 'unquoted' = 'other'
-  for (let at = from + 1; at < html.length; at++) {
-    const char = html[at] ?? ''
-    if (char === '>') return at
-    if (SPACE.has(char)) {
-      if (state === 'unquoted') state = 'other'
-    } else if (state === 'equals' && (char === '"' || char === "'")) {
-      at = html.indexOf(char, at + 1)
-      if (at < 0) return -1
-      state = 'other'
-    } else if (char === '=') {
-      state = state === 'unquoted' ? 'unquoted' : 'equals'
-    } else if (state === 'equals') {
-      state = 'unquoted'
-    }
-  }
-  return -1
-}
-
-/**
- * The attributes of each `<tag>` in the page's head, in linear time. Comments, scripts, styles and the title are
- * skipped, and a `>` inside a quoted value does not end its tag, so text a user wrote into the page cannot pose as a
- * head tag.
+ * The attributes of each `<tag>` in the page's head, parsed as a browser would (WHATWG HTML, through parse5), so text
+ * a user wrote into a comment, script, title, quoted value or the body cannot pose as a head tag. Values arrive with
+ * their character references already decoded.
  */
 export function headTags(html: string, tag: string): Record<string, string>[] {
-  const head = html.slice(0, HEAD_LIMIT)
+  const document = parse(html.slice(0, HEAD_LIMIT))
+  const root = document.childNodes.find((node) => isElement(node) && node.tagName === 'html')
+  const head =
+    root && isElement(root) ? root.childNodes.find((node) => isElement(node) && node.tagName === 'head') : undefined
+  if (!head || !isElement(head)) return []
   const tags: Record<string, string>[] = []
-  let at = 0
-  for (;;) {
-    const open = head.indexOf('<', at)
-    if (open < 0) break
-    if (head.startsWith('<!--', open)) {
-      // `<!-->` and `<!--->` close at once, as in HTML.
-      const close = head.indexOf('-->', open + 2)
-      if (close < 0) break
-      at = close + 3
-      continue
-    }
-    // The head ends at its first real closing tag, not at one inside a comment, script, style or title.
-    if (/^<\/head[\s>]/i.test(head.slice(open, open + 7))) break
-    const next = head[open + 1] ?? ''
-    if (next === '!' || next === '?' || next === '/') {
-      // A declaration, processing instruction or end tag: it holds no quoted value to skip.
-      const close = head.indexOf('>', open)
-      if (close < 0) break
-      at = close + 1
-      continue
-    }
-    if (!/[a-z]/i.test(next)) {
-      // A bare `<` is text.
-      at = open + 1
-      continue
-    }
-    const close = tagEnd(head, open)
-    if (close < 0) break
-    const name = /^<([a-z][a-z0-9-]*)/i.exec(head.slice(open, open + 16))?.[1]?.toLowerCase() ?? ''
-    const rawEnd = RAW_TEXT[name]
-    if (rawEnd) {
-      const rest = head.slice(close).search(rawEnd)
-      if (rest < 0) break
-      at = close + rest + 2
-      continue
-    }
-    if (name === tag) {
-      const attrs: Record<string, string> = {}
-      for (const [, key, dq, sq] of head.slice(open, close).matchAll(ATTRIBUTE)) {
-        if (key) attrs[key.toLowerCase()] = dq ?? sq ?? ''
-      }
-      tags.push(attrs)
-    }
-    at = close + 1
+  for (const node of head.childNodes) {
+    if (!isElement(node) || node.tagName !== tag) continue
+    const attrs: Record<string, string> = {}
+    for (const { name, value } of node.attrs) attrs[name] = value
+    tags.push(attrs)
   }
   return tags
+}
+
+function isElement(node: DefaultTreeAdapterMap['node']): node is DefaultTreeAdapterMap['element'] {
+  return 'tagName' in node
 }
 
 const DATA_BLOCK = /<script type="application\/json"[^>]*\bdata-sjs\b[^>]*>([\s\S]*?)<\/script>/g

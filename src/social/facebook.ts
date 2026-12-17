@@ -1,4 +1,3 @@
-import { decodeHtmlEntities } from './entities.js'
 import { headTags, type JsonObject, walkPageData } from './meta.js'
 import {
   array,
@@ -41,7 +40,7 @@ function canonicalFacebookUrl(html: string): URL | null {
     if (!rels.includes('canonical') || !attrs.href) continue
     let url: URL
     try {
-      url = new URL(decodeHtmlEntities(attrs.href))
+      url = new URL(attrs.href)
     } catch {
       continue
     }
