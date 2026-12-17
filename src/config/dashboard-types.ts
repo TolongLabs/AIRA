@@ -16,6 +16,25 @@ export interface DeploymentSettings {
   credentials: { name: string; purpose: string; present: boolean }[]
 }
 
+/** One reply model role's live status (docs/trd/site.md#model-status). */
+export interface ModelRoleStatus {
+  role: 'main' | 'fallback'
+  model: string
+  check: {
+    state: 'ok' | 'auth_failed' | 'unreachable' | 'unsupported'
+    checkedAt: string
+    /** A fixed plain phrase, never provider text. */
+    detail?: string
+  }
+  /** The newest model_call row of this role, or null when it has none. */
+  lastCall: { at: string; ok: boolean; failureKind?: string } | null
+  /** OpenRouter only. */
+  balance?: { remainingUsd?: number; keyLimitRemainingUsd?: number; keyLimitReset?: string }
+}
+export interface ModelStatus {
+  roles: ModelRoleStatus[]
+}
+
 export interface ConfigField {
   kind: 'string' | 'number' | 'boolean' | 'list'
   display: string
