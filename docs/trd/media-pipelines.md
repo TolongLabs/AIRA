@@ -812,7 +812,8 @@ A member who shares a post and gets nothing back learns why, in the character's 
   naming tools, code or how media is fetched. It offers no tools, its shape is short (at most 280 characters, one
   bubble), and it never saves memory. Mute and quiet hours apply.
 - **Limits.** One notice per message, naming each cause once. At most one notice per chat every 2 minutes; a later
-  failure in that window stays silent. The notice turn has 20 s within the 60 s job deadline. A model failure, a
+  failure in that window stays silent. The notice turn has 20 s within the 60 s job deadline, and does not start with under 5 s left. Its stored
+  message never becomes memory, answers only itself and leaves later windows when the notice was not sent. A model failure, a
   breaker, the spend cap, mute, quiet hours or an empty reply omits the notice and records why; it never sends the
   pack's error line.
 - **Wire.** `brain.autofetch.offer(adapter, data, addressed=None)` sends `addressed` and the message id `mid` when the
