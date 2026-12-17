@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { parseInstagramPage, parseInstagramPageResult } from '../../src/social/instagram.js'
+import { headTags } from '../../src/social/meta.js'
 import { ReplyReader } from '../../src/social/replies/service.js'
 import { parseSocialPostUrl } from '../../src/social/urls.js'
 import { createSocialPostViewer as buildViewer } from '../../src/social/viewer.js'
@@ -427,11 +428,46 @@ describe('gated Instagram posts', () => {
     })
   })
 
-  it('scans long unquoted attribute runs in linear time', () => {
-    const html = `<html><head><meta ${'a'.repeat(200_000)}>${'<meta '.repeat(40_000)}</head></html>`
-    const started = performance.now()
-    parseInstagramPageResult(html, reelTarget, 1500)
-    expect(performance.now() - started).toBeLessThan(500)
+  it('scans long attribute runs and open tags in linear time', () => {
+    const head = '<meta property="og:url" content="https://www.instagram.com/example.user/reel/DGate00001/">'
+    for (const run of [`<meta ${'a'.repeat(100_000)}=x>`, '<meta '.repeat(20_000)]) {
+      const html = `<html><head>${head}${run}</head>${gatedBlock('XIGPolarisImageMedia')}</html>`
+      const started = performance.now()
+      expect(headTags(html, 'meta').length).toBeGreaterThan(0)
+      expect(parseInstagramPageResult(html, reelTarget, 1500)).toMatchObject({ status: 'gated' })
+      expect(performance.now() - started).toBeLessThan(500)
+    }
+  })
+
+  it('keeps a > inside a quoted value and ignores a closing head tag inside a script', () => {
+    const html = `<html><head><script>const s = "</head>"</script>
+      <meta property="og:url" content="https://www.instagram.com/example.user/reel/DGate00001/">
+      <meta property="og:title" content="Example User on Instagram: &quot;a > b&quot;">
+      <meta property="og:description" content="x > <meta property='og:url' content='https://www.instagram.com/evil/reel/X/'>">
+    </head>${gatedBlock('XIGPolarisImageMedia')}</html>`
+    expect(parseInstagramPageResult(html, reelTarget, 1500)).toMatchObject({
+      status: 'gated',
+      post: { authorHandle: 'example.user', text: 'a > b' }
+    })
+  })
+
+  it('reports a gated photo post with metadata as missing its media', async () => {
+    const html = `<html><head>
+      <meta property="og:url" content="https://www.instagram.com/example.user/reel/DGate00001/">
+      <meta property="og:title" content="Example User on Instagram: &quot;Photo&quot;">
+    </head>${gatedBlock('XIGPolarisImageMedia')}</html>`
+    const viewer = buildViewer(settings, {
+      fetcher: vi.fn(async () => new Response(html)),
+      runExtractor: vi.fn(async () => ({ reason: 'exit_1' })),
+      lookup: async () => ['8.8.8.8'],
+      warn: vi.fn()
+    })
+    let trace: { reason?: string } | undefined
+    const lookup = await viewer.lookup(reelTarget, undefined, (value) => {
+      trace = value
+    })
+    expect(lookup).toMatchObject({ status: 'found', missing: ['media'] })
+    expect(trace?.reason).toBe('gated')
   })
 
   it('rejects gated metadata from an unresolved share link', () => {

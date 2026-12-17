@@ -34,14 +34,27 @@ const HEAD_LIMIT = 256 * 1024
 // The lookbehind anchors each name at its start, so a long unquoted run cannot make the scan quadratic.
 const ATTRIBUTE = /(?<![\w:.-])([a-zA-Z_:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
 
+/** The index of the `>` that ends the tag opened at `from`, skipping `>` inside quoted values; -1 when none. */
+function tagEnd(html: string, from: number): number {
+  let previous = ''
+  for (let at = from + 1; at < html.length; at++) {
+    const char = html[at]
+    if (char === '>') return at
+    if ((char === '"' || char === "'") && previous === '=') {
+      at = html.indexOf(char, at + 1)
+      if (at < 0) return -1
+    }
+    if (char !== ' ' && char !== '\t' && char !== '\n' && char !== '\r') previous = char ?? ''
+  }
+  return -1
+}
+
 /**
- * The attributes of each `<tag>` in the page's head, in linear time. Comments, scripts and styles are skipped, so
- * text a user wrote into the page cannot pose as a head tag.
+ * The attributes of each `<tag>` in the page's head, in linear time. Comments, scripts and styles are skipped, and a
+ * `>` inside a quoted value does not end its tag, so text a user wrote into the page cannot pose as a head tag.
  */
 export function headTags(html: string, tag: string): Record<string, string>[] {
-  let head = html.slice(0, HEAD_LIMIT)
-  const end = head.search(/<\/head\s*>/i)
-  if (end >= 0) head = head.slice(0, end)
+  const head = html.slice(0, HEAD_LIMIT)
   const tags: Record<string, string>[] = []
   let at = 0
   for (;;) {
@@ -53,7 +66,9 @@ export function headTags(html: string, tag: string): Record<string, string>[] {
       at = close + 3
       continue
     }
-    const close = head.indexOf('>', open)
+    // The head ends at its first real closing tag, not at one inside a comment, script or style.
+    if (/^<\/head[\s>]/i.test(head.slice(open, open + 7))) break
+    const close = tagEnd(head, open)
     if (close < 0) break
     const name = /^<([a-z][a-z0-9-]*)/i.exec(head.slice(open, open + 16))?.[1]?.toLowerCase()
     if (name === 'script' || name === 'style') {
