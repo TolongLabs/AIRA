@@ -815,8 +815,9 @@ A member who shares a post and gets nothing back learns why, in the character's 
   failure in that window stays silent. The notice turn has 20 s within the 60 s job deadline. A model failure, a
   breaker, the spend cap, mute, quiet hours or an empty reply omits the notice and records why; it never sends the
   pack's error line.
-- **Wire.** `brain.autofetch.offer(adapter, data, addressed=None)` sends `addressed` when the gateway knows it; the
-  `autofetch-addressed` patch passes the group reply gate's decision. A body without `addressed` gets no notice. The
+- **Wire.** `brain.autofetch.offer(adapter, data, addressed=None)` sends `addressed` and the message id `mid` when the
+  gateway knows the gate's decision; the `autofetch-addressed` patch passes the group reply gate's decision. A body
+  without `addressed` or `mid` gets no notice. A repeated `mid` is never explained twice. The
   answer gains `notice`, a string of at most 1,000 characters, sent with or without `media`. The helper sends it as one
   text message after the media slots, quoting the member's message when the adapter supports it. It is not a slot and
   needs no claim.
