@@ -738,6 +738,13 @@ jobs:
           systemctl --user try-restart aira-settings.service
           systemctl --user start aira-directory.service
 
+      # The owner's `aira login` on this host matches the deployed commit (docs/trd/deployment.md#deploy).
+      # A failure here never blocks the chatbot deploy; the step shows red and the old CLI stays.
+      - name: Install the host CLI
+        continue-on-error: true
+        run: |
+          python3 -c 'import sys; sys.path.insert(0, "deploy"); from cli.launcher import install_runtime; _, path, warnings = install_runtime("."); print("aira:", path); [print("warning:", w) for w in warnings]'
+
       - name: Deploy on host
         env:
           SECRET_NTFY_URL: ${{ secrets.AIRA_NTFY_URL }}
