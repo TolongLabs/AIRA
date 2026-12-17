@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import os
 import shutil
+import socket
 import subprocess
 import sys
 from pathlib import Path
 
 from . import (
     __version__, backup, compose, configure, diagnostics, hermes, hermes_versions,
-    install, launcher, operations, pack, update,
+    install, launcher, login, operations, pack, update,
 )
 from .result import CommandError, args_error, conflict_error, emit, error_envelope, ok_envelope, operational_error
 
@@ -51,6 +53,10 @@ def build_parser():
     _globals(dashboard, True)
     _browser_flags(dashboard)
     dashboard.add_argument("--show-token", action="store_true", help="Reveal the owned credential to an interactive TTY.")
+    login_parser = sub.add_parser("login", help="Print the dashboard address and a sign-in link for the owner.")
+    _globals(login_parser, True)
+    login_parser.add_argument("--new", action="store_true",
+                              help="Make a new owner token; every signed-in browser must sign in again.")
     status = sub.add_parser("status", help="Read-only installation and runtime state.")
     _globals(status, True)
     doctor = sub.add_parser("doctor", help="Run read-only installation diagnostics.")
@@ -199,7 +205,7 @@ def cmd_setup(args):
     if result["state"]["service"] == "running":
         if result["state"]["configuration"] == "setup_required":
             result["nextAction"] = {
-                "code": "configure_models", "message": "Run aira dashboard --show-token on the host, sign in, and configure a model."
+                "code": "configure_models", "message": "Run aira login on the host, sign in, and configure a model."
             }
         _open(args, result)
     return result
@@ -228,6 +234,43 @@ def cmd_dashboard(args, op):
         return error_envelope("dashboard", op, err, report["state"], report["checks"],
                               report["warnings"], report["dashboard"])
     _open(args, result)
+    return result
+
+
+def cmd_login(args, op):
+    """Owner sign-in (docs/trd/deployment.md#owner-sign-in). Secrets go to an interactive owner TTY only."""
+    if args.json or args.non_interactive or not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise conflict_error("owner_auth_failed", "Sign-in needs an interactive owner terminal.", stage="login",
+                             recovery="Run aira login in an interactive terminal on the host, without --json.")
+    home, manifest, report = _report(args)
+    if report["state"]["installation"] == "not_installed":
+        raise operational_error("not_installed", "No installation was selected.", "discover", "Run aira setup.")
+    dashboard = report.get("dashboard")
+    service = report["state"]["service"]
+    standalone = report.get("mode") == "standalone"
+    path = home / "data" / "standalone" / "owner.token" if standalone else install.legacy_token_file()
+    # The health check that marks a service unhealthy uses the current token, so --new must not depend on it.
+    if not dashboard or service == "stopped" or (not args.new and service != "running"):
+        recovery = "Run aira setup to resume, or aira doctor to diagnose."
+        if dashboard and service == "unhealthy" and not login.token_usable(path, standalone):
+            recovery = "The owner token is missing or invalid. Run aira login --new to make a new one."
+        err = operational_error("service_stopped" if service == "stopped" else "health_timeout",
+                                "The dashboard service is not available.", "login", recovery)
+        return error_envelope("login", op, err, report["state"], report["checks"], report["warnings"], dashboard)
+    site_url = dashboard["url"]
+    if args.new:
+        with install.DeployLock(home):
+            token = login.replace_owner_token(home, manifest, path, dashboard, standalone)
+    else:
+        token = install.read_owner_token(path, standalone=standalone)
+        if not login.LINK_TOKEN.fullmatch(token):
+            raise operational_error("owner_auth_failed", "The owner token has characters a sign-in link cannot carry.",
+                                    "login", "Run aira login --new to make a new one.")
+    lines = login.sign_in_lines(site_url, token, path, ssh_connection=os.environ.get("SSH_CONNECTION"),
+                                user=getpass.getuser(), host_name=socket.gethostname(), new=bool(args.new))
+    sys.stdout.write("\n".join(lines) + "\n")
+    result = _envelope("login", op, report)
+    result["login"] = {"tokenFile": str(path), "newToken": bool(args.new)}
     return result
 
 
@@ -262,6 +305,8 @@ def main(argv=None, repo_root=None):
             result = cmd_setup(args)
         elif command == "dashboard":
             result = cmd_dashboard(args, op)
+        elif command == "login":
+            result = cmd_login(args, op)
         elif command == "status":
             _, _, report = _report(args)
             result = _envelope("status", op, report)
