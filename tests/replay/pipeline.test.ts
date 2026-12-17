@@ -1681,7 +1681,7 @@ describe('a media failure notice', () => {
     expect(await core.turns.handleMediaNotice?.({ chatWaId: GROUP_CHAT, mid: 'g-1', text: 'again', causes })).toBeNull()
   })
 
-  it('sends nothing when muted, past the spend cap or when the model fails', async () => {
+  it('sends nothing when muted or when the model fails, and logs why it did not start', async () => {
     const runner = scriptedRunner(() => {
       throw modelError('transient')
     })
@@ -1698,6 +1698,7 @@ describe('a media failure notice', () => {
     })
     expect(await core.turns.handleMediaNotice?.({ chatWaId: GROUP_CHAT, mid: 'f-2', text: 'x', causes })).toBeNull()
     expect(one(core.storage, "SELECT count(*) FROM session_message WHERE role = 'assistant' AND content <> ''")).toBe(0)
+    expect(core.logs).toContainEqual(expect.objectContaining({ event: 'media_notice.skipped', reason: 'muted' }))
   })
 
   it('records a spend cap reached during the notice, and stores nothing when it is reached before', async () => {
@@ -1751,13 +1752,13 @@ describe('a media failure notice', () => {
     expect(runner.inputs).toHaveLength(0)
   })
 
-  it('never runs in a direct chat', async () => {
-    const runner = scriptedRunner(() => 'no')
+  it('runs in a direct chat too', async () => {
+    const runner = scriptedRunner(() => 'That one is age-locked.')
     const core = await startTestCore({ runner })
     core.activate('1234567890@s.whatsapp.net', 'dm')
     expect(
       await core.turns.handleMediaNotice?.({ chatWaId: '1234567890@s.whatsapp.net', mid: 'd-1', text: 'x', causes })
-    ).toBeNull()
-    expect(runner.inputs).toHaveLength(0)
+    ).toBe('That one is age-locked.')
+    expect(runner.inputs[0]?.tools).toEqual([])
   })
 })

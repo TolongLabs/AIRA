@@ -232,6 +232,20 @@ class AutofetchTest(unittest.TestCase):
         autofetch.ask_core_full(GROUP, "x", mid="m-3", addressed=True, opener=opener)
         self.assertEqual(seen, [{"chat": GROUP, "text": "x"}, {"chat": GROUP, "text": "x", "mid": "m-3", "addressed": True}])
 
+    def test_an_accepted_dm_is_sent_as_addressed(self):
+        adapter = _Adapter()
+
+        async def scenario():
+            with (
+                mock.patch.object(autofetch, "ask_core_full", return_value=([], None, None)) as ask,
+                mock.patch.object(autofetch, "_delivery", return_value=True),
+            ):
+                autofetch.offer(adapter, self.message(isGroup=False, chatId=DM, messageId="d-1"), accepted=True)
+                await asyncio.gather(*list(autofetch._tasks))
+                return ask.call_args
+
+        self.assertEqual(asyncio.run(scenario()).kwargs, {"mid": "d-1", "addressed": True})
+
     def test_offer_outside_an_event_loop_never_raises(self):
         autofetch.offer(_Adapter(), self.message())
 
