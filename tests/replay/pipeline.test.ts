@@ -1319,7 +1319,7 @@ describe('intake footer kinds and URLs in pipeline', () => {
     })
     cmdCore.activate(CHAT)
     const delivery = await cmdCore.gateway.send(msg('m-cmd', '/help'))
-    expect(delivery.content).toContain('Commands in this chat:')
+    expect(delivery.content).toContain('**Commands you can use here**')
     expect(delivery.content).not.toContain('_🛠️')
   })
 })

@@ -156,12 +156,12 @@ describe('createReplyCleaner intake and tool footers', () => {
       () => ['https://example.com']
     )
     const direct = cleaner.clean({
-      text: 'Commands in this chat:',
+      text: '**Commands you can use here**',
       context: makeContext({ kind: 'command' }),
       built: { system: [], messages: [], record: { lengthBypass: 'command_list' }, shape: { lengthBypass: true } },
       run: emptyRun
     })
-    expect(direct.content).toBe('Commands in this chat:')
+    expect(direct.content).toBe('**Commands you can use here**')
 
     const off = cleaner.clean({
       text: 'found it',

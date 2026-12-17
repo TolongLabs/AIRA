@@ -387,6 +387,52 @@ describe('standalone direct media candidate', () => {
   })
 })
 
+describe('standalone /list (docs/trd/tools.md#direct-command-answers)', () => {
+  // The typed reply carries only delivery ids; the text is the turn's stored reply.
+  const lastReply = (core: Awaited<ReturnType<typeof start>>, chatId: string) =>
+    String(
+      core.app.storage.read((db) =>
+        db
+          .prepare("SELECT content FROM session_message WHERE chat_id = ? AND role = 'assistant' ORDER BY id DESC")
+          .pluck()
+          .get(chatId)
+      )
+    )
+  const sections = (text: string) => {
+    const cut = text.indexOf('Off here')
+    return { on: cut < 0 ? text : text.slice(0, cut), off: cut < 0 ? '' : text.slice(cut) }
+  }
+
+  it('never names a feature standalone cannot serve, and media follows the route', async () => {
+    const core = await start(true, [], 20, true)
+    for (const key of ['features.autofetch', 'features.voice', 'features.contextChaining', 'features.research']) {
+      setSetting(core.app.storage, { level: 'global', scope: '', key, value: true, actor: 'test' })
+    }
+    setSetting(core.app.storage, { level: 'global', scope: '', key: 'character', value: 'example', actor: 'test' })
+    const chat = ensureChat(core.app.storage, { waId: 'fixture-list', type: 'dm' })
+    setChatStatus(core.app.storage, { chatId: chat.chatId, status: 'active', actor: 'test' })
+
+    // A route that can receive media: media watching is on, and the unsupported features are never named.
+    const media = routeIdOf((await core.post('/v2/aira/attach-check', mediaAttach())).body)
+    const withMedia = await core.post('/v2/aira/turn', typedTurn(media, chat.waId, 'list-media', '/list'))
+    expect(withMedia.body).toMatchObject({ disposition: 'reply' })
+    const mediaReply = lastReply(core, chat.chatId)
+    expect(mediaReply).toContain('Off here')
+    expect(sections(mediaReply).on).toContain('Media watching')
+    for (const label of ['Post media', 'Voice notes', 'Group context', 'Research'])
+      expect(mediaReply).not.toContain(label)
+
+    // A text-only route cannot receive media: media watching is off.
+    const text = routeIdOf((await core.post('/v2/aira/attach-check', typedAttach())).body)
+    expect((await core.post('/v2/aira/turn', typedTurn(text, chat.waId, 'list-text', '/list'))).body).toMatchObject({
+      disposition: 'reply'
+    })
+    const textOnly = sections(lastReply(core, chat.chatId))
+    expect(textOnly.on).not.toContain('Media watching')
+    expect(textOnly.off).toContain('Media watching')
+  })
+})
+
 describe('standalone structured Hermes transport', () => {
   it('has only the reviewed v1 adapter version IDs', () => {
     expect(STANDALONE_ADAPTER_VERSIONS).toEqual(['hermes-v0.23.2', 'hermes-v0.23.3', 'hermes-v0.23.4'])

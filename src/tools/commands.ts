@@ -1,4 +1,5 @@
 import type { CommandMatch, CommandRouter, TurnContext } from '../turn/types.js'
+import { HELP_GROUPS } from './core/describe.js'
 import type { ToolRegistry } from './registry.js'
 import type { ToolFailureKind, ToolResult } from './types.js'
 
@@ -76,33 +77,34 @@ export function renderDirect(
   }
   if ((tool === 'research_start' || tool === 'report_pdf') && typeof data['text'] === 'string') return data['text']
   if (tool === 'help' && Array.isArray(data['commands'])) {
-    const rows = data['commands'] as { command: string; usage: string; description?: string }[]
+    const rows = data['commands'] as { command: string; group?: string; hint?: string; description?: string }[]
     if (rows.length === 0 && data['think'] !== true) return 'No commands are switched on in this chat.'
-    const lines =
-      rows.length === 0
-        ? ['No commands are switched on in this chat.']
-        : ['Commands in this chat:', ...rows.map((row) => `- **${row.command}** ${row.description ?? ''}`.trimEnd())]
+    const lines = ['**Commands you can use here**']
+    if (rows.length === 0) lines.push('', 'No commands are switched on in this chat.')
+    for (const group of HELP_GROUPS) {
+      const inGroup = rows.filter((row) => (row.group ?? 'Other') === group)
+      if (inGroup.length === 0) continue
+      lines.push('', `**${group}**`)
+      for (const row of inGroup) {
+        const hint = row.hint ? ` _${row.hint}_` : ''
+        lines.push(`- **${row.command}**${hint}${row.description ? `: ${row.description}` : ''}`)
+      }
+    }
+    const tips: string[] = []
     const max = data['maxPerMessage']
-    if (typeof max === 'number' && max > 1) {
-      lines.push(`Up to ${max} commands per message.`)
-    }
-    if (data['think'] === true) {
-      lines.push('Start a message with /think to think harder on one turn.')
-    }
+    if (typeof max === 'number' && max > 1) tips.push(`You can use up to ${max} commands in one message.`)
+    if (data['think'] === true) tips.push('Start a message with /think for a more careful answer.')
+    if (tips.length > 0) lines.push('', ...tips)
     return lines.join('\n')
   }
   if (tool === 'list') {
-    const tools = Array.isArray(data['tools']) ? (data['tools'] as string[]) : []
-    const features = (data['features'] ?? {}) as Record<string, unknown>
-    const on = Object.entries(features)
-      .filter(([, value]) => value === true)
-      .map(([key]) => words(key))
-    const off = Object.entries(features)
-      .filter(([, value]) => value === false)
-      .map(([key]) => words(key))
-    const lines = [`Tools on here: ${tools.length ? tools.map(words).join(', ') : 'none'}.`]
-    if (on.length || off.length)
-      lines.push(`Features on: ${on.join(', ') || 'none'}. Off: ${off.join(', ') || 'none'}.`)
+    const on = Array.isArray(data['on']) ? (data['on'] as { label: string; text: string }[]) : []
+    const off = Array.isArray(data['off']) ? (data['off'] as string[]) : []
+    const lines = ['**What I can do in this chat**', '']
+    if (on.length > 0) lines.push(...on.map((row) => `- **${row.label}**: ${row.text}`))
+    else lines.push('Nothing extra is switched on in this chat.')
+    if (off.length > 0) lines.push('', `**Off here:** ${off.join(', ')}.`)
+    lines.push('', 'Send /help to see the commands.')
     return lines.join('\n')
   }
   if (tool === 'reminder_list' && Array.isArray(data['reminders'])) {

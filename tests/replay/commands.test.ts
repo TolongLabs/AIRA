@@ -23,6 +23,39 @@ const names = (request: { tools: { name: string }[] } | undefined) => request?.t
 const inAnHour = () => new Date(Date.now() + 3_600_000).toISOString()
 
 describe('direct commands', () => {
+  it('/help and /list follow what this install can serve (docs/trd/tools.md#direct-command-answers)', async () => {
+    // The default test app has no search key and no media watcher.
+    const bare = await startApp(queueModel([]))
+    const help = (await bare.gateway.send(msg('m-1', '/help'))).content
+    expect(help).toContain('/remember')
+    expect(help).not.toContain('/search')
+    expect(help).not.toContain('/research')
+    const list = (await bare.gateway.send(msg('m-2', '/list'))).content
+    const off = list.slice(list.indexOf('Off here'))
+    for (const label of ['Web search', 'Research', 'Media watching', 'Web photos']) {
+      expect(off).toContain(label)
+      expect(list.slice(0, list.indexOf('Off here'))).not.toContain(`**${label}**`)
+    }
+
+    // A search key and a media watcher bring them back.
+    const search = { search: async () => [], images: async () => [] }
+    const ready = await startApp(queueModel([]), {
+      ports: { search },
+      mediaWatcher: { watch: async () => ({ text: '' }) } as never
+    })
+    expect((await ready.gateway.send(msg('m-1', '/help'))).content).toContain('/search')
+    const on = (await ready.gateway.send(msg('m-2', '/list'))).content
+    const onPart = on.includes('Off here') ? on.slice(0, on.indexOf('Off here')) : on
+    for (const label of ['Web search', 'Research', 'Media watching', 'Web photos']) expect(onPart).toContain(label)
+
+    // A photo search key alone serves only a native photo route: with no route, web photos are off.
+    const serpOnly = await startApp(queueModel([]), {
+      ports: { search: { search: async () => [] }, photoSearch: { search: async () => [] } as never }
+    })
+    const photos = (await serpOnly.gateway.send(msg('m-1', '/list'))).content
+    expect(photos.slice(photos.indexOf('Off here'))).toContain('Web photos')
+  })
+
   it('/help lists the commands this chat may use, with no model call', async () => {
     const model = queueModel([{ text: 'must not be asked' }])
     const { app, gateway, chatId } = await startApp(model)

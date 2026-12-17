@@ -14,6 +14,8 @@ import { ReplyReader } from '../../src/social/replies/service.js'
 import { SocialPostViewer } from '../../src/social/viewer.js'
 import { closeTurn, openTurn, receiveInbound } from '../../src/storage/turns.js'
 import { createCommandRouter } from '../../src/tools/commands.js'
+import { LISTED_FEATURES, listTool, STANDALONE_UNLISTED } from '../../src/tools/core/describe.js'
+import { identifyImageTool } from '../../src/tools/core/identify.js'
 import { CORE_TOOL_NAMES, type CoreToolOptions, registerCoreTools } from '../../src/tools/core/index.js'
 import {
   createFetchPagePort,
@@ -850,8 +852,16 @@ describe('core tools', () => {
     const helpRes = await registry.call('help', {}, ctx, { callId: 'c-help', source: 'command' })
     expect(helpRes.ok).toBe(true)
     if (helpRes.ok) {
-      const data = helpRes.data as { commands: { command: string }[]; think?: boolean }
+      const data = helpRes.data as { commands: { command: string; group: string; hint?: string }[]; think?: boolean }
       const cmds = data.commands.map((c) => c.command)
+      // Grouped for members, in a fixed order within each group, with a hint for commands that take text.
+      const memory = data.commands.filter((c) => c.group === 'Memory').map((c) => c.command)
+      expect(memory).toEqual(['/remember', '/recall', '/forget'])
+      expect(data.commands.find((c) => c.command === '/remind')).toMatchObject({
+        group: 'Reminders',
+        hint: 'what and when'
+      })
+      expect(data.commands.find((c) => c.command === '/help')?.hint).toBeUndefined()
       expect(cmds).toContain('/help')
       expect(cmds).toContain('/mute')
       expect(cmds).toContain('/unmute')
@@ -864,11 +874,138 @@ describe('core tools', () => {
     const listRes = await registry.call('list', {}, ctx, { callId: 'c-list-tools', source: 'command' })
     expect(listRes.ok).toBe(true)
     if (listRes.ok) {
-      const data = listRes.data as { tools: string[]; features: Record<string, boolean> }
-      expect(data.tools).toContain('recall')
-      expect(data.tools).not.toContain('help')
-      expect(data.features['features.reminders']).toBe(true)
-      expect(data.features['features.lessons']).toBe(false)
+      const data = listRes.data as { on: { label: string; text: string }[]; off: string[] }
+      const on = data.on.map((row) => row.label)
+      expect(on).toContain('Reminders')
+      expect(on).toContain('Memory')
+      expect(data.off).toContain('Lessons')
+      // Owner tools are hidden while off, and internal switches and tool ids are never named.
+      expect(data.off).not.toContain('Owner tools')
+      const shown = JSON.stringify(data)
+      for (const internal of ['reminder_set', 'web_search', 'toolFooter', 'Tool footer', 'Live context', 'features.'])
+        expect(shown).not.toContain(internal)
+      // Context chaining is a group feature: never listed in a DM, and on in a group only while chaining runs.
+      const chaining = { ...ctx.settings, 'features.contextChaining': { value: true, level: 'chat' as const } }
+      const dmList = await registry.call(
+        'list',
+        {},
+        { ...ctx, chat: { ...ctx.chat, type: 'dm' as const }, settings: chaining },
+        { callId: 'c-list-dm', source: 'command' }
+      )
+      expect(dmList.ok).toBe(true)
+      expect(JSON.stringify(dmList)).not.toContain('Group context')
+      const group = { ...ctx, chat: { ...ctx.chat, type: 'group' as const }, settings: chaining }
+      const groupList = await registry.call('list', {}, group, { callId: 'c-list-group', source: 'command' })
+      expect(groupList.ok && (groupList.data as { on: { label: string }[] }).on.map((row) => row.label)).toContain(
+        'Group context'
+      )
+      // A feature that works through tools is off when none of them is registered here, whatever its switch says.
+      const bare = createToolRegistry({
+        storage: tmpStorage(),
+        config: { tools: { defaultTimeoutMs: 500 } },
+        logger: createLogger({ level: 'error', module: 'core-tools-test', sink: () => {} }),
+        redactor: createRedactor()
+      })
+      bare.register(listTool(bare))
+      const bareList = await bare.call('list', {}, ctx, { callId: 'c-list-bare', source: 'command' })
+      const bareData = bareList.ok ? (bareList.data as { on: { label: string }[]; off: string[] }) : undefined
+      expect(bareData?.on.map((row) => row.label)).not.toContain('Research')
+      expect(bareData?.off).toContain('Research')
+
+      // What the install can serve decides the rest (docs/trd/tools.md#direct-command-answers).
+      const set = (values: Record<string, unknown>): TurnContext => ({
+        ...ctx,
+        settings: {
+          ...ctx.settings,
+          ...Object.fromEntries(Object.entries(values).map(([key, value]) => [key, { value, level: 'chat' as const }]))
+        }
+      })
+      const listWith = async (options: Parameters<typeof listTool>[1], context: TurnContext) => {
+        const one = createToolRegistry({
+          storage: tmpStorage(),
+          config: { tools: { defaultTimeoutMs: 500 } },
+          logger: createLogger({ level: 'error', module: 'core-tools-test', sink: () => {} }),
+          redactor: createRedactor()
+        })
+        one.register(listTool(one, options))
+        const result = await one.call('list', {}, context, { callId: `c-list-${Math.random()}`, source: 'command' })
+        const data = result.ok ? (result.data as { on: { label: string }[]; off: string[] }) : { on: [], off: [] }
+        return { on: data.on.map((row) => row.label), off: data.off }
+      }
+      // Media watching with no media model or route is off.
+      const media = set({ 'features.media': true })
+      expect((await listWith({}, media)).on).toContain('Media watching')
+      const noMedia = await listWith({ ready: (key) => key !== 'features.media' }, media)
+      expect(noMedia.on).not.toContain('Media watching')
+      expect(noMedia.off).toContain('Media watching')
+      // A feature the install never serves is not named at all.
+      const voice = set({ 'features.voice': true })
+      const standalone = await listWith({ unsupported: new Set(['features.voice']) }, voice)
+      expect([...standalone.on, ...standalone.off]).not.toContain('Voice notes')
+      // Mute stops post media.
+      const autofetch = set({ 'features.autofetch': true })
+      expect((await listWith({}, autofetch)).on).toContain('Post media')
+      const muted = await listWith({}, set({ 'features.autofetch': true, muted: { by: 'member-1', at: 'now' } }))
+      expect(muted.off).toContain('Post media')
+      // Every standalone gap is a real /list feature, so a typo cannot hide nothing.
+      for (const key of STANDALONE_UNLISTED) expect(LISTED_FEATURES).toContain(key)
+
+      // Install readiness also applies to tool features, and /help drops a command it cannot serve.
+      const ready = (key: string) => key !== 'features.search'
+      const full = createToolRegistry({
+        storage: tmpStorage(),
+        config: { tools: { defaultTimeoutMs: 500 } },
+        logger: createLogger({ level: 'error', module: 'core-tools-test', sink: () => {} }),
+        redactor: createRedactor()
+      })
+      const fakes = makeFakePorts()
+      registerCoreTools(
+        full,
+        { memory: fakes.memory, search: fakes.search, page: fakes.page, filesDir: tmpDir() },
+        { feedback: { formUrl: '', referenceEntryId: '', refTtlHours: 168 }, list: { ready } }
+      )
+      const searchCtx = set({ 'features.search': true })
+      const help = await full.call('help', {}, searchCtx, { callId: 'c-help-ready', source: 'command' })
+      const helpNames = help.ok
+        ? (help.data as { commands: { command: string }[] }).commands.map((row) => row.command)
+        : []
+      expect(helpNames).toContain('/remember')
+      expect(helpNames).not.toContain('/search')
+      const noSearch = await full.call('list', {}, searchCtx, { callId: 'c-list-ready', source: 'command' })
+      // Identification looks at pictures media intake took in: the media switch, not a watcher.
+      const identify = createToolRegistry({
+        storage: tmpStorage(),
+        config: { tools: { defaultTimeoutMs: 500 } },
+        logger: createLogger({ level: 'error', module: 'core-tools-test', sink: () => {} }),
+        redactor: createRedactor()
+      })
+      identify.register(
+        identifyImageTool({
+          port: { lookup: async () => [] } as never,
+          gatewayDirs: [],
+          maxUploadBytes: 1,
+          timeoutMs: 1
+        } as never)
+      )
+      identify.register(listTool(identify))
+      const identifyLabels = async (values: Record<string, unknown>) => {
+        const result = await identify.call('list', {}, set(values), {
+          callId: `c-id-${Math.random()}`,
+          source: 'command'
+        })
+        return result.ok ? (result.data as { on: { label: string }[]; off: string[] }) : { on: [], off: [] }
+      }
+      expect(
+        (await identifyLabels({ 'features.identify': true, 'features.media': true })).on.map((r) => r.label)
+      ).toContain('Image identification')
+      expect((await identifyLabels({ 'features.identify': true, 'features.media': false })).off).toContain(
+        'Image identification'
+      )
+      const noSearchData = noSearch.ok ? (noSearch.data as { on: { label: string }[]; off: string[] }) : undefined
+      expect(noSearchData?.on.map((row) => row.label)).not.toContain('Web search')
+      expect(noSearchData?.off).toContain('Web search')
+      // The model still has web_search, which says in character that search is not set up.
+      expect(full.offered(searchCtx).map((tool) => tool.schema.name)).toContain('web_search')
     }
   })
 
