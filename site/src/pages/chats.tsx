@@ -1168,8 +1168,10 @@ function ChatRow({
                           checked={vm.settingValue('features.contextChaining', false)}
                           disabled={
                             busy ||
-                            !vm.settingValue('features.context', true) ||
-                            vm.settingValue<number>('context.maxMessages', 40) === 0
+                            // A switch that is on can always be turned off.
+                            (!vm.settingValue('features.contextChaining', false) &&
+                              (!vm.settingValue('features.context', true) ||
+                                vm.settingValue<number>('context.maxMessages', 40) === 0))
                           }
                           onChange={(v) => save('features.contextChaining', v)}
                           label="Read what the group said before calling AIRA"
