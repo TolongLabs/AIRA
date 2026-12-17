@@ -141,8 +141,8 @@ export function readWindow(
            FROM session_message AS message
            WHERE chat_id = ? AND created_at >= ?
              AND ${PORTABLE_HISTORY_VISIBLE}
-             AND NOT (message.role = 'user' AND message.mid LIKE 'notice-%' AND EXISTS (
-               SELECT 1 FROM turn t WHERE t.turn_id = message.turn_id AND t.state <> 'running' AND t.state <> 'delivered'))
+             AND NOT (message.role = 'user' AND message.mid LIKE 'notice-%' AND NOT EXISTS (
+               SELECT 1 FROM turn t WHERE t.turn_id = message.turn_id AND t.state IN ('running', 'delivered')))
              AND (? IS NULL OR position <= (SELECT id FROM session_message WHERE chat_id=message.chat_id AND mid=? AND role='user'))
            ORDER BY position DESC LIMIT ?`
         )

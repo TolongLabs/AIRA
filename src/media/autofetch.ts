@@ -17,6 +17,7 @@ import { mirrorVideoRangeBytes } from '../social/mirror-readers.js'
 import { groupOperations, type SocialMirrorSettings } from '../social/readers.js'
 import type { SocialLookupTrace, SocialPost, SocialPostLookup } from '../social/types.js'
 import {
+  findLinkTarget,
   findSocialPostTargets,
   parseOfficialSocialPostUrl,
   type SocialPlatform,
@@ -27,6 +28,7 @@ import type { Db, Storage } from '../storage/database.js'
 import type { PagePort } from '../tools/ports.js'
 import { openDeliveryFiles } from './autofetch-files.js'
 import { causeFor } from './failure-cause.js'
+import { type LinkAllow, replyLinkKey } from './link-intake.js'
 import {
   COMPRESSION_MAX_INPUT_BYTES,
   COMPRESSION_MAX_SECONDS,
@@ -329,7 +331,9 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
   /** True when an active group or DM has the switch on and is not muted. Also its platform switches. */
   function allowedChat(
     waId: string
-  ): { chatId: string; inGroup: boolean; platformOn: (platform: SocialPlatform) => boolean } | undefined {
+  ):
+    | { chatId: string; inGroup: boolean; platformOn: (platform: SocialPlatform) => boolean; replyAllow: LinkAllow }
+    | undefined {
     const chat = getChatByWaId(options.storage, waId)
     if (chat?.status !== 'active') return undefined
     const settings = resolveSettings(options.storage, chat)
@@ -337,7 +341,13 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
     return {
       chatId: chat.chatId,
       inGroup: chat.type === 'group',
-      platformOn: (platform) => platformSwitchOn(settings, 'autofetch', platform)
+      platformOn: (platform) => platformSwitchOn(settings, 'autofetch', platform),
+      // The switches a normal reply reads links under (docs/trd/media-pipelines.md#failure-notice).
+      replyAllow: {
+        media: settings['features.media']?.value !== false,
+        social: settings['features.social']?.value !== false,
+        platformOn: (platform) => platformSwitchOn(settings, 'social', platform)
+      }
     }
   }
 
@@ -469,7 +479,7 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
 
   const lastNotice = new Map<string, number>()
 
-  /** A notice only for a group message that did not address AIRA: an addressed one is explained by its reply. */
+  /** A notice: every cause for an unaddressed group message, only the causes its reply cannot see otherwise. */
   async function noticeFor(
     input: AutofetchInput,
     chatId: string,
@@ -532,14 +542,13 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
       // Every cause, and those a normal reply to the same message cannot see (docs/trd/media-pipelines.md#failure-notice).
       const causes: string[] = []
       const unseen: string[] = []
-      let firstTarget = true
+      // The link a normal reply to this message reads, if any: it learns only why that link's lookup failed.
+      const replyKey = replyLinkKey([input.text], (url) => findLinkTarget([url]), allowed.replyAllow)
       try {
         for (const [ordinal, entry] of picked.entries()) {
           const { target, platform, skip: initialSkip } = entry
           let skip = initialSkip
-          // A reply reads only the message's first post link, and learns only why its lookup failed.
-          const turnsLink = target !== undefined && firstTarget
-          if (target) firstTarget = false
+          const turnsLink = target !== undefined && target.lookupKey === replyKey
           const started = now()
           let trace: SocialLookupTrace | undefined
           const lookup =

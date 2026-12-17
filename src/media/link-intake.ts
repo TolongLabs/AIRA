@@ -130,6 +130,15 @@ interface PickedTarget {
   disabled: LinkTarget[]
 }
 
+/** The lookup key of the post link a reply to these texts reads, under the same switches as `readLink`. */
+export function replyLinkKey(
+  texts: readonly string[],
+  findTarget: (text: string) => LinkTarget | null | undefined,
+  allow: LinkAllow
+): string | undefined {
+  return pickTarget(texts, findTarget, allow).target?.lookupKey
+}
+
 function pickTarget(
   texts: readonly string[],
   findTarget: (text: string) => LinkTarget | null | undefined,
