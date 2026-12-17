@@ -549,9 +549,11 @@ The gateway drops a group message that does not address AIRA. For a chat whose `
   arrives out of order or minutes late. It never delays, blocks or repeats a reply.
 - **What the core keeps.** Only for an active group with chaining on. A message from a sender outside `allowedSenders` is
   not kept, and nothing about that sender is stored. Text is cut at 500 characters, mentions are rewritten as in a turn,
-  and a repeated message id changes nothing. A kept message sets the sender's display name, cleaned of brackets, colons,
-  quotes, angle brackets, control and format characters and cut at 40 characters. A message received before the chat's
-  last forget is refused.
+  and a repeated message id changes nothing. A kept message sets the sender's display name only when it fits the rule
+  of the gateway's group prefix (1 to 40 characters, with no `[`, `]`, `:`, `"` or line break), and stores it as is, so
+  every chat's window label matches what an addressed message gives. A stray line shows the name cleaned of brackets,
+  colons, quotes, angle brackets, control and format characters and cut at 40 characters. A message received before
+  the chat's last forget is refused.
   Rows live in `group_context`, apart from the window, at most 50 rows a chat ([Persistence](storage.md#group-context-rows)).
 - **Answer.** 200 with `{ "accepted": true | false }`, 400 for a bad body, at most 64 KiB, 503 while the core is not ready.
 - **Standalone.** Stock Hermes drops an unaddressed group message before AIRA's reviewed insertion runs, so there is
