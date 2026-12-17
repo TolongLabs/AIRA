@@ -61,9 +61,10 @@ const groupContextBody = z.strictObject({
   chat: z.string().min(1).max(256),
   sender: z.string().min(1).max(256),
   mid: z.string().min(1).max(256),
-  name: z.string().max(200),
+  name: z.string().max(400),
   text: z.string(),
-  addressed: z.boolean()
+  addressed: z.boolean(),
+  receivedAt: z.string().max(40).optional()
 })
 type StandaloneAction =
   | 'v1Attach'

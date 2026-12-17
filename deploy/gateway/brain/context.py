@@ -15,6 +15,8 @@ import json
 import logging
 import urllib.request as _urlreq
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 from brain import chatflags
 from brain.autofetch import core_url
@@ -24,10 +26,12 @@ LOG = logging.getLogger("aira.context")
 CORE_TIMEOUT = 3.0
 MAX_QUEUE = 50
 MAX_TEXT = 4000
-MAX_NAME = 200
+MAX_NAME = 40
 
 _queues: dict[str, deque[dict]] = {}
 _workers: dict[str, asyncio.Task] = {}
+# Its own small pool, so a hung core never holds the gateway's shared worker threads.
+_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="aira-context")
 
 
 def _truthy(value) -> bool:
@@ -50,6 +54,11 @@ def _build_payload(data, *, addressed: bool) -> dict | None:
         if not isinstance(data, dict) or not _truthy(data.get("isGroup")):
             return None
         if _truthy(data.get("fromMe")) or _truthy(data.get("fromOwner")):
+            return None
+        key = data.get("readReceiptKey")
+        if isinstance(key, dict) and (
+            _truthy(key.get("fromMe")) or _is_ignored_chat(str(key.get("remoteJid") or ""))
+        ):
             return None
         chat = str(data.get("chatId") or "").strip()
         if not chat or _is_ignored_chat(chat) or not chatflags.context_on(chat):
@@ -78,6 +87,7 @@ def _build_payload(data, *, addressed: bool) -> dict | None:
             "name": name,
             "text": text,
             "addressed": is_addressed,
+            "receivedAt": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
         }
     except Exception:
         return None
@@ -104,16 +114,23 @@ def _post_context(payload: dict, *, timeout: float = CORE_TIMEOUT, opener=None) 
 
 
 async def _drain(chat: str) -> None:
+    clean = False
     try:
+        loop = asyncio.get_running_loop()
         while True:
             queue = _queues.get(chat)
             if not queue:
+                clean = True
                 break
             payload = queue.popleft()
-            await asyncio.to_thread(_post_context, payload)
+            # A failed post drops the rest, so no later message is kept out of order or long after it was sent.
+            if not await loop.run_in_executor(_executor, _post_context, payload):
+                break
+    except Exception:
+        pass
     finally:
         queue = _queues.get(chat)
-        if not queue:
+        if not clean or not queue:
             _queues.pop(chat, None)
         if _workers.get(chat) is asyncio.current_task():
             _workers.pop(chat, None)
@@ -137,7 +154,11 @@ def offer(data, *, addressed: bool) -> None:
         queue.append(payload)
         worker = _workers.get(chat)
         if worker is None or worker.done():
-            _workers[chat] = loop.create_task(_drain(chat))
+            try:
+                _workers[chat] = loop.create_task(_drain(chat))
+            except BaseException:
+                _queues.pop(chat, None)
+                raise
     except Exception as exc:
         try:
             LOG.warning("context offer failed: error=%s", type(exc).__name__)
