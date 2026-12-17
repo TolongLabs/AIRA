@@ -804,11 +804,11 @@ A member who shares a post and gets nothing back learns why, in the character's 
   | Any other failure reason                                                                     | The post could not be opened.                                               |
 
 - **Who explains it.** For a group message that did not address AIRA, the autofetch answer carries a `notice` for every
-  counted link. In a DM, and for a group message addressed to AIRA, the normal turn reads the message's first post link,
-  and when that lookup fails its `<media-unreadable>` block carries the same cause, so that reply explains it. The reply
-  never sees a download or empty-post reason (`too_long`, `too_large`, `compression_failed`, `download_timeout`,
-  `download_failed`, `wrong_type`, `unknown_duration`, `preview_only`, `owner_mismatch`) or a failed link after the
-  first, so for those the autofetch answer carries a `notice` there too, naming only those causes.
+  counted link. In a DM, and for a group message addressed to AIRA, the normal turn reads one post link: the first whose
+  platform passes the chat's `features.media` or `features.social` switch and its `social.platforms.<id>` read switch.
+  When that link's lookup fails, the reply's `<media-unreadable>` block carries the same cause, so the reply explains
+  it. Every other cause, from any other link or from any reason but a failed lookup, reaches the autofetch answer's
+  `notice` there too. A merged burst whose reply reads a link from another message may then name a cause twice.
 - **How the notice is written.** It is a turn of kind `media_notice` in the same pipeline as a reply: the chat's
   character, prompt blocks, mood, cleaning chain, turn record and spend cap. Its newest user message is the member's
   text inside the usual untrusted block, and block 4 adds a `<media-notice>` brief: the cause per failed link, and an
@@ -816,7 +816,7 @@ A member who shares a post and gets nothing back learns why, in the character's 
   naming tools, code or how media is fetched. It offers no tools, its shape is short (at most 280 characters, one
   bubble), and it never saves memory. Mute and quiet hours apply. In a DM it runs the same way.
 - **Limits.** One notice per message, naming each cause once. At most one notice per chat every 2 minutes; a later
-  failure in that window stays silent. The notice turn has 20 s within the 60 s job deadline, and does not start with
+  failure in that window stays silent. The notice turn has 20 s, ending 1 s before the 60 s job deadline, and does not start with
   under 5 s left. Autofetch stops waiting for a notice at the job deadline, so a notice queued behind the chat's turns
   never holds back the media; the late turn then declines at admission. Its stored
   message never becomes memory, answers only itself and leaves later windows when the notice was not sent. A model failure, a
