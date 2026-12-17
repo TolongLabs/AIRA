@@ -96,7 +96,34 @@ inheritance still come from `GET /api/chats` and writes use the existing setting
 | `GET /api/memory`       | With `chat` (required, else 400): that chat's memory items: id, kind, subject, key, value, status, updated time                                                                                                                                           |
 | `GET /api/characters`   | `characters`: each loaded pack's id, display name, aliases when configured, source (`repository` or `data`) and languages. `faults`: each pack that did not load, with its id and reason                                                                  |
 | `GET /api/tools`        | `features`: tools grouped by feature `key`, each with `name`, `mode` (`implicit`, `explicit` or `both`) and slash-prefixed `commands`, read from the registry                                                                                             |
+| `GET /api/model-status` | Per reply model role (`main`, `fallback`): a live check of its endpoint and key, its newest model call, and its balance where the provider reports one. Served only as `/owner-api/core/model-status`. See [Model Status](#model-status)                  |
 | `GET /api/feedback/:id` | One report by `report_id`: state, issued and received times, checked answers, and the existing turn records named by `turn_ids`. It never returns `ref`; unknown ids get 404. Answers are untrusted text and never enter a model prompt                   |
+
+### Model Status
+
+The Models tab of System Settings shows, on each reply model card, whether that model can answer now, and its
+balance where the provider reports one. `GET /owner-api/core/model-status` (owner token required) answers `roles`,
+one entry per role that has a model set (`main`, then `fallback`). Both roles are checked at the same time:
+
+- `check`: a live request with the role's own key, at most once a minute per role; `?refresh=1` asks again, at most
+  once every 10 seconds. `ok` on a 2xx answer, `auth_failed` on 401 or 403, `unreachable` on a timeout (5 seconds),
+  a network error or any other status, and `unsupported` when there is nothing to check: the subscription
+  transport, a role with no credential, or a provider such as `aira-router` with no check of its own. Anthropic is
+  checked with `GET <baseUrl>/v1/models`; OpenRouter with `GET /api/v1/key`; any other OpenAI-compatible endpoint
+  with `GET <baseUrl>/models`, which some servers answer without checking the key. Redirects are not followed, so a key never reaches another host. The check is free: it
+  never calls a model.
+- `lastCall`: the newest `model_call` row of that role (`at`, `ok`, and its `failureKind` when it failed), or `null`.
+- `balance`: OpenRouter only. `remainingUsd` (credits less usage) comes from `GET /api/v1/credits`, which OpenRouter
+  may refuse to a key that cannot manage the account; `keyLimitRemainingUsd` and `keyLimitReset` (an interval such as
+  `daily`) come from `GET /api/v1/key` when the key has its own limit. Each part is shown when its source answers.
+  Absent for other providers, which offer no balance to an ordinary key.
+
+The answer never carries a key, a raw provider message or a response body: `detail` is one of a fixed set of plain
+phrases. The card shows the check as a status label (Working, Key rejected, Not reachable, Not checked), the last
+call's time and outcome, and the balance when present, with a Refresh status button. A role missing from the answer
+shows no status line (its card already says Not configured), never a lasting Checking. A failed status request leaves
+the configuration cards in place and says the status is unavailable, also above a status shown earlier. Failures use
+the dashboard's down colour; the text always names the state.
 
 ### Write Routes
 
