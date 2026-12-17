@@ -541,8 +541,9 @@ The gateway drops a group message that does not address AIRA. For a chat whose `
 - **What is sent.** `POST /v1/aira/context` with `{ chat, sender, mid, name, text, addressed, receivedAt }`. `receivedAt`
   is when the helper took the message; the core uses it as the row's time when it is at most 5 minutes old and not in
   the future, and otherwise uses its own clock. `name` is cut at 40 characters. A message that passed the
-  gate is sent with `addressed: true` and empty text: it only marks the trigger's place in the order. The bot's own
-  messages, broadcasts, direct chats, messages with no text and commands that start with `/` are not sent.
+  gate is sent with `addressed: true` and empty text: it only marks the trigger's place in the order. Messages the
+  bridge marks as the bot account's own (`fromMe` or `fromOwner`), broadcasts, direct chats, messages with no text
+  and commands that start with `/` are not sent.
 - **Order.** The helper sends one request per chat at a time, in arrival order, with a 3 s timeout and at most 50 waiting
   per chat, on its own two-thread pool. A failed copy is lost with every copy waiting behind it in that chat, so nothing
   arrives out of order or minutes late. It never delays, blocks or repeats a reply.
@@ -554,7 +555,8 @@ The gateway drops a group message that does not address AIRA. For a chat whose `
   Rows live in `group_context`, apart from the window, at most 50 rows a chat ([Persistence](storage.md#group-context-rows)).
 - **Answer.** 200 with `{ "accepted": true | false }`, 400 for a bad body, at most 64 KiB, 503 while the core is not ready.
 - **Standalone.** Stock Hermes drops an unaddressed group message before AIRA's reviewed insertion runs, so there is
-  nothing to keep. The endpoint answers 403 `capability_unavailable`, the site hides the two settings, as it does for free
+  nothing to keep. The endpoint answers 503 while the standalone chatbot is inactive and 403 `capability_unavailable`
+  otherwise, the site hides the two settings, as it does for free
   response and name call, and a turn's prompt is the same as with chaining off. A standalone core deletes any kept rows
   at start-up and on every settings write.
 - **Code lives in** `src/turn/group-context.ts`, `src/gateway/server.ts` and `deploy/gateway/brain/context.py`.

@@ -108,8 +108,10 @@ between Speech and Harness Rules; it is also stable and counts toward the prompt
   the prompt for every pack and fails above it.
 - Block 3 ends with the tool rules when the registry supplies them for this turn. Otherwise it holds the harness
   rules alone (`src/prompt/builder.ts`).
-- In a group, each user message carries the sender's display name when the gateway gave one, else a stable
-  per-window member number. Consecutive user messages join into one model message (`src/prompt/builder.ts`).
+- In a group, each user message carries the sender's display name when the gateway gave one, with only brackets and
+  line breaks removed, else a stable per-window member number. A context-chaining line uses the stricter cleaning of
+  [Group Context](system.md#group-context). Consecutive user messages join into one model message
+  (`src/prompt/builder.ts`).
 - A quote arrives as a `<quoted>` block before the message that quotes it. It names its source and is marked
   untrusted. Tag-like text inside is stripped, so a quote can never close its own block (`src/prompt/quote.ts`).
 - Block 4 opens with the chat type and a local-time line: weekday, date, minute, time zone and UTC offset. The
