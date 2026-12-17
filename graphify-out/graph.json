@@ -72809,7 +72809,7 @@
       "node_kind": "heading",
       "norm_label": "characters and per-chat settings",
       "source_file": "docs/trd/traceability.md",
-      "source_location": "L25"
+      "source_location": "L26"
     },
     {
       "id": "docs_trd_traceability_conversation",
@@ -72833,7 +72833,7 @@
       "node_kind": "heading",
       "norm_label": "expression, mood and tone",
       "source_file": "docs/trd/traceability.md",
-      "source_location": "L35"
+      "source_location": "L36"
     },
     {
       "id": "docs_trd_traceability_memory",
@@ -72845,7 +72845,7 @@
       "node_kind": "heading",
       "norm_label": "memory",
       "source_file": "docs/trd/traceability.md",
-      "source_location": "L74"
+      "source_location": "L76"
     },
     {
       "id": "docs_trd_traceability_models",
@@ -72857,7 +72857,7 @@
       "node_kind": "heading",
       "norm_label": "models",
       "source_file": "docs/trd/traceability.md",
-      "source_location": "L93"
+      "source_location": "L95"
     },
     {
       "id": "docs_trd_traceability_non_functional_requirements",
@@ -72869,7 +72869,7 @@
       "node_kind": "heading",
       "norm_label": "non-functional requirements",
       "source_file": "docs/trd/traceability.md",
-      "source_location": "L114"
+      "source_location": "L116"
     },
     {
       "id": "docs_trd_traceability_owner_site",
@@ -72881,7 +72881,7 @@
       "node_kind": "heading",
       "norm_label": "owner site",
       "source_file": "docs/trd/traceability.md",
-      "source_location": "L85"
+      "source_location": "L87"
     },
     {
       "id": "docs_trd_traceability_records_and_test_harness",
@@ -72893,7 +72893,7 @@
       "node_kind": "heading",
       "norm_label": "records and test harness",
       "source_file": "docs/trd/traceability.md",
-      "source_location": "L103"
+      "source_location": "L105"
     },
     {
       "id": "docs_trd_traceability_reply_formatting",
@@ -72905,7 +72905,7 @@
       "node_kind": "heading",
       "norm_label": "reply formatting",
       "source_file": "docs/trd/traceability.md",
-      "source_location": "L44"
+      "source_location": "L45"
     },
     {
       "id": "docs_trd_traceability_tools_and_commands",
@@ -72917,7 +72917,7 @@
       "node_kind": "heading",
       "norm_label": "tools and commands",
       "source_file": "docs/trd/traceability.md",
-      "source_location": "L53"
+      "source_location": "L54"
     },
     {
       "id": "docs_trd_traceability_traceability",
@@ -92422,7 +92422,7 @@
       "node_kind": "heading",
       "norm_label": "batching",
       "source_file": "docs/trd/reliability.md",
-      "source_location": "L40"
+      "source_location": "L41"
     },
     {
       "id": "docs_trd_reliability_configuration",
@@ -92434,7 +92434,7 @@
       "node_kind": "heading",
       "norm_label": "configuration",
       "source_file": "docs/trd/reliability.md",
-      "source_location": "L144"
+      "source_location": "L145"
     },
     {
       "id": "docs_trd_reliability_containment",
@@ -92446,7 +92446,7 @@
       "node_kind": "heading",
       "norm_label": "containment",
       "source_file": "docs/trd/reliability.md",
-      "source_location": "L98"
+      "source_location": "L99"
     },
     {
       "id": "docs_trd_reliability_deadlines",
@@ -92458,7 +92458,7 @@
       "node_kind": "heading",
       "norm_label": "deadlines",
       "source_file": "docs/trd/reliability.md",
-      "source_location": "L84"
+      "source_location": "L85"
     },
     {
       "id": "docs_trd_reliability_feedback_sync",
@@ -92470,7 +92470,7 @@
       "node_kind": "heading",
       "norm_label": "feedback sync",
       "source_file": "docs/trd/reliability.md",
-      "source_location": "L109"
+      "source_location": "L110"
     },
     {
       "id": "docs_trd_reliability_mute_and_quiet",
@@ -92494,7 +92494,7 @@
       "node_kind": "heading",
       "norm_label": "operator alerts",
       "source_file": "docs/trd/reliability.md",
-      "source_location": "L135"
+      "source_location": "L136"
     },
     {
       "id": "docs_trd_reliability_owned_photo_turns",
@@ -92506,7 +92506,7 @@
       "node_kind": "heading",
       "norm_label": "owned photo turns",
       "source_file": "docs/trd/reliability.md",
-      "source_location": "L68"
+      "source_location": "L69"
     },
     {
       "id": "docs_trd_reliability_reliability",
@@ -92530,7 +92530,7 @@
       "node_kind": "heading",
       "norm_label": "repeat requests",
       "source_file": "docs/trd/reliability.md",
-      "source_location": "L56"
+      "source_location": "L57"
     },
     {
       "id": "docs_trd_reliability_start_up_and_shutdown",
@@ -92542,7 +92542,7 @@
       "node_kind": "heading",
       "norm_label": "start-up and shutdown",
       "source_file": "docs/trd/reliability.md",
-      "source_location": "L124"
+      "source_location": "L125"
     },
     {
       "id": "docs_trd_reliability_turn_admission",
@@ -333368,7 +333368,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/reliability.md",
-      "source_location": "L56",
+      "source_location": "L57",
       "weight": 1.0
     },
     {
@@ -333379,7 +333379,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/reliability.md",
-      "source_location": "L68",
+      "source_location": "L69",
       "weight": 1.0
     },
     {
@@ -333390,7 +333390,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/reliability.md",
-      "source_location": "L109",
+      "source_location": "L110",
       "weight": 1.0
     },
     {
@@ -333401,7 +333401,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/reliability.md",
-      "source_location": "L124",
+      "source_location": "L125",
       "weight": 1.0
     },
     {
@@ -333412,7 +333412,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/reliability.md",
-      "source_location": "L135",
+      "source_location": "L136",
       "weight": 1.0
     },
     {
@@ -333423,7 +333423,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/reliability.md",
-      "source_location": "L144",
+      "source_location": "L145",
       "weight": 1.0
     },
     {
@@ -333445,7 +333445,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/reliability.md",
-      "source_location": "L40",
+      "source_location": "L41",
       "weight": 1.0
     },
     {
@@ -333467,7 +333467,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/reliability.md",
-      "source_location": "L84",
+      "source_location": "L85",
       "weight": 1.0
     },
     {
@@ -333478,7 +333478,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/reliability.md",
-      "source_location": "L98",
+      "source_location": "L99",
       "weight": 1.0
     },
     {
@@ -334611,7 +334611,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/traceability.md",
-      "source_location": "L103",
+      "source_location": "L105",
       "weight": 1.0
     },
     {
@@ -334622,7 +334622,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/traceability.md",
-      "source_location": "L114",
+      "source_location": "L116",
       "weight": 1.0
     },
     {
@@ -334644,7 +334644,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/traceability.md",
-      "source_location": "L25",
+      "source_location": "L26",
       "weight": 1.0
     },
     {
@@ -334655,7 +334655,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/traceability.md",
-      "source_location": "L35",
+      "source_location": "L36",
       "weight": 1.0
     },
     {
@@ -334666,7 +334666,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/traceability.md",
-      "source_location": "L44",
+      "source_location": "L45",
       "weight": 1.0
     },
     {
@@ -334677,7 +334677,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/traceability.md",
-      "source_location": "L53",
+      "source_location": "L54",
       "weight": 1.0
     },
     {
@@ -334688,7 +334688,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/traceability.md",
-      "source_location": "L74",
+      "source_location": "L76",
       "weight": 1.0
     },
     {
@@ -334699,7 +334699,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/traceability.md",
-      "source_location": "L85",
+      "source_location": "L87",
       "weight": 1.0
     },
     {
@@ -334710,7 +334710,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/traceability.md",
-      "source_location": "L93",
+      "source_location": "L95",
       "weight": 1.0
     },
     {
@@ -398487,7 +398487,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/reliability.md",
-      "source_location": "L130",
+      "source_location": "L131",
       "weight": 1.0
     },
     {
@@ -398718,7 +398718,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/traceability.md",
-      "source_location": "L69",
+      "source_location": "L71",
       "weight": 1.0
     },
     {
@@ -398729,7 +398729,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/trd/traceability.md",
-      "source_location": "L72",
+      "source_location": "L74",
       "weight": 1.0
     },
     {
@@ -408162,5 +408162,5 @@
     }
   ],
   "hyperedges": [],
-  "built_at_commit": "3e6c480542d64f47baf6483d97f9a6128f0cedfe"
+  "built_at_commit": "10a00c81e28c1f5a8f08062ebcf03f7737cc5930"
 }
