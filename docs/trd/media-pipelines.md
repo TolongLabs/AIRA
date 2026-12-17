@@ -810,8 +810,9 @@ A member who shares a post and gets nothing back learns why, in the character's 
   platform passes the chat's `features.media` or `features.social` switch and its `social.platforms.<id>` read switch.
   When that link's lookup fails, the reply's `<media-unreadable>` block carries the same cause, so the reply explains
   it. Every other cause, from any other link or from any reason but a failed lookup, reaches the autofetch answer's
-  `notice` there too. A merged burst whose reply reads a link from another message may then name a cause twice, and a
-  direct command that reads no link leaves that link's failed lookup unexplained.
+  `notice` there too. A merged burst whose reply reads a link from another message may then name a cause twice or
+  leave an older message's failed link unexplained, and a direct command, which reads no link, leaves that link's
+  failed lookup unexplained.
 - **How the notice is written.** It is a turn of kind `media_notice` in the same pipeline as a reply: the chat's
   character, prompt blocks, mood, cleaning chain, turn record and spend cap. Its newest user message is the member's
   text inside the usual untrusted block, and block 4 adds a `<media-notice>` brief: the cause per failed link, and an
