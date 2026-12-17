@@ -264,10 +264,23 @@ the tool's result in plain words: a list for `/help`, `/list` and `/reminders`, 
 `/unmute`. `/report` uses the pack's optional `feedback` line or a plain prompt from code, followed by the form link. The answer still passes the
 cleaning chain and the bubble splitter.
 
-- `/help` lists each command with a plain one-line text written for members, never the description the model reads. A
-  command with no plain entry of its own (such as `/lyrics`, `/song` or `/word`) falls back to the first sentence of
-  its model description. `/list` names the tools and features switched on, in
-  words, not tool ids. `/reminders` lists each reminder's text and due time, shown in `format.timeZone` (default
+- `/help` groups the commands this chat may use under plain headings, in this order: Memory, Reminders, Search and
+  writing, Lessons, This chat. Each line shows the command, an italic hint of what to type after it when it takes
+  text, and a plain one-line text written for members, never the description the model reads. A command with no
+  entry of its own falls back to the first sentence of its model description, under Other. `/think` closes the list
+  when the chat may use it.
+- `/list` says in plain words what AIRA can do in this chat: each member-facing feature that is on, with one line on how
+  to use it, then one line naming the features that are off. A feature counts as on only when its switch is on and what
+  it needs is here: for a feature with tools, at least one of them usable in this chat, and in every case the install's
+  own readiness. Media watching needs a media model and key, and on standalone a route that can receive media. Web
+  search and research need a search key, and web photos need an image search (or a photo search key with a native photo
+  route). Post media is off while the chat is muted, and image identification needs media intake switched on. It never
+  names a tool. It leaves out the internal switches (live context, tool footer, messages first), owner tools while they
+  are off, group context outside groups, and on standalone every feature that install never serves (post media, voice
+  notes, group context, image identification, research, lessons, feedback and owner tools). It ends by pointing to
+  `/help`. `/help` applies the same readiness: it leaves out a command whose feature this install cannot serve now, such
+  as `/search` with no search key. The model's tools are unchanged by this.
+- `/reminders` lists each reminder's text and due time, shown in `format.timeZone` (default
   `Asia/Kuala_Lumpur`) as a weekday, date and time, with the repeat when there is one. No internal id is shown.
 - An answer never shows a raw field name, an internal id or a UTC timestamp. Pack templates for these answers
   are a later change to the pack contract.
@@ -300,7 +313,7 @@ cleaning chain and the bubble splitter.
 | `report_pdf`      | Renders the open offer's findings as a PDF                                 | explicit | `/pdf`             | Direct      | `features.research`  |
 | `lingo_note`      | Files what one of this chat's words means                                  | implicit | none               |             | none                 |
 | `help`            | Lists the commands this chat may use                                       | explicit | `/help`            | Direct      | none                 |
-| `list`            | Lists the tools and features switched on                                   | explicit | `/list`            | Direct      | none                 |
+| `list`            | Says what AIRA can do in this chat, in plain words                         | explicit | `/list`            | Direct      | none                 |
 
 - `make_report` caps the title at 120 characters and each section body at 4,000, across 1 to 8 sections.
 - `read_page` reads through Exa's contents endpoint, with a live crawl when Exa has no copy, so a page that refuses
@@ -548,8 +561,8 @@ the chat that searched.
   link to. It uses a full-text index kept in step by code, in the same transaction.
 - **Lyrics come from a provider.** `lyrics_search` asks the lyrics provider and stores its results as candidates.
   `lyrics_fetch` takes the id of one stored candidate of this chat, never an address from the model. Lyrics text is
-  untrusted and is labelled as such. With `lessons.lyricsProvider` set to `off`, both tools answer that lyrics are
-  not available.
+  untrusted and is labelled as such. With no lyrics provider (none is built today), neither tool is offered
+  and `/lyrics` is not a command.
 - **Limits.** A title holds at most 120 characters, a note body 8,000, a song 200 lines, a line 500 characters.
   A text over a limit is refused, not cut.
 - **Receipts.** `song_save`, `gloss_set` and `library_write` change state and return receipts of kind
