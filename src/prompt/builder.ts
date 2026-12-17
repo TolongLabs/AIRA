@@ -152,7 +152,7 @@ function formatMessages(input: TurnInput, names: Map<string, string> = new Map()
     }
     // A member the gateway named is called by name; anyone else keeps a stable number.
     const name = names.get(senderKey)
-    return name ? clean(name) : `member ${memberNumber}`
+    return (name ? clean(name) : '') || `member ${memberNumber}`
   }
 
   const pushUserText = (text: string) => {

@@ -78,7 +78,10 @@ def _build_payload(data, *, addressed: bool) -> dict | None:
             if not stripped or stripped.startswith("/"):
                 return None
             text = raw_text[:MAX_TEXT]
-            name = str(data.get("senderName") or "").strip()[:MAX_NAME]
+            # A name longer than the gateway's group prefix allows is not sent at all, never cut, so the core stores
+            # only names an addressed message could also carry.
+            raw_name = str(data.get("senderName") or "")
+            name = raw_name.strip() if len(raw_name) <= MAX_NAME else ""
 
         return {
             "chat": chat,
