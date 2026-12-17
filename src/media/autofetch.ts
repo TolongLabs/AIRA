@@ -474,15 +474,34 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
     input: AutofetchInput,
     chatId: string,
     inGroup: boolean,
-    causes: string[],
+    found: { causes: string[]; unseen: string[] },
     deadlineAt: number
   ): Promise<string | undefined> {
-    if (!options.notice || causes.length === 0 || !inGroup || input.addressed !== false || !input.mid) return undefined
+    if (!options.notice || typeof input.addressed !== 'boolean' || !input.mid) return undefined
+    // An unaddressed group message is explained in full; an addressed one or a DM only where its reply cannot see.
+    const unaddressedGroup = inGroup && input.addressed === false
+    if (!unaddressedGroup && input.addressed === false) return undefined
+    const causes = unaddressedGroup ? found.causes : found.unseen
+    if (causes.length === 0) return undefined
+    const skipped = (reason: string) => {
+      options.logger?.info('autofetch.notice_skipped', { reason })
+      return undefined
+    }
     const at = now().getTime()
-    if (at - (lastNotice.get(chatId) ?? Number.NEGATIVE_INFINITY) < AUTOFETCH_NOTICE_WINDOW_MS) return undefined
+    if (at - (lastNotice.get(chatId) ?? Number.NEGATIVE_INFINITY) < AUTOFETCH_NOTICE_WINDOW_MS) return skipped('window')
+    const remaining = deadlineAt - at
+    if (remaining <= 0) return skipped('deadline')
     try {
-      const text = await options.notice({ chatWaId: input.chat, mid: input.mid, text: input.text, causes, deadlineAt })
-      if (!text) return undefined
+      // The notice may queue behind the chat's turns: the media never waits past the job's deadline for it.
+      let timer: NodeJS.Timeout | undefined
+      const text = await Promise.race([
+        options.notice({ chatWaId: input.chat, mid: input.mid, text: input.text, causes, deadlineAt }),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), remaining)
+          timer.unref()
+        })
+      ]).finally(() => clearTimeout(timer))
+      if (!text) return skipped(now().getTime() >= deadlineAt ? 'deadline' : 'none')
       lastNotice.set(chatId, now().getTime())
       if (lastNotice.size > 1024) lastNotice.delete(lastNotice.keys().next().value as string)
       return text.slice(0, 1000)
@@ -510,11 +529,17 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
       let failed = 0
       let threw = false
       let deliveryKey: string | undefined
+      // Every cause, and those a normal reply to the same message cannot see (docs/trd/media-pipelines.md#failure-notice).
       const causes: string[] = []
+      const unseen: string[] = []
+      let firstTarget = true
       try {
         for (const [ordinal, entry] of picked.entries()) {
           const { target, platform, skip: initialSkip } = entry
           let skip = initialSkip
+          // A reply reads only the message's first post link, and learns only why its lookup failed.
+          const turnsLink = target !== undefined && firstTarget
+          if (target) firstTarget = false
           const started = now()
           let trace: SocialLookupTrace | undefined
           const lookup =
@@ -579,6 +604,7 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
             )
             const cause = saved.length === 0 ? causeFor(reason) : null
             if (cause && !causes.includes(cause)) causes.push(cause)
+            if (cause && !(turnsLink && lookup?.status === 'failed') && !unseen.includes(cause)) unseen.push(cause)
           } catch {
             options.logger?.warn('autofetch.record_failed', { phase: 'lookup' })
           }
@@ -619,7 +645,7 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
         }
         options.logger?.info('autofetch.done', counts)
       }
-      const notice = await noticeFor(input, chatId, allowed.inGroup, causes, jobDeadline)
+      const notice = await noticeFor(input, chatId, allowed.inGroup, { causes, unseen }, jobDeadline)
       return { media, ...(deliveryKey ? { deliveryKey } : {}), ...(notice ? { notice } : {}) }
     },
     claim(key) {

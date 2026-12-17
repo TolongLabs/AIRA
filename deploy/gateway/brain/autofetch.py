@@ -203,7 +203,8 @@ def offer(adapter, data, *, accepted: bool = False, addressed: bool | None = Non
         if chat is None:
             return
         mid = str(data.get("messageId") or "").strip() or None
-        gate = addressed if isinstance(addressed, bool) and not accepted else None
+        # A DM the gate accepted is addressed; a group message carries the gate's own decision when known.
+        gate = True if accepted else (addressed if isinstance(addressed, bool) else None)
         task = asyncio.get_running_loop().create_task(
             _run(adapter, chat, str(data.get("body") or ""), mid, gate)
         )

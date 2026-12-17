@@ -529,7 +529,19 @@ assert asyncio.run(scope[fn.name](adapter, data)) == data
 ADDRESSED_AUTOFETCH_TEST = GROUP_AUTOFETCH_TEST.replace(
     'assert helper.offer.call_args.kwargs in ({}, {"addressed": addressed})',
     'assert helper.offer.call_args.kwargs == {"addressed": addressed}',
-)
+) + r'''
+# An older helper without the argument still gets the plain call.
+def old_offer(adapter_, data_, **kwargs):
+    if kwargs:
+        raise TypeError("unexpected keyword argument")
+    old_offer.calls.append((adapter_, data_))
+old_offer.calls = []
+helper.offer.side_effect = old_offer
+adapter._should_process_message.return_value = False
+data = {"isGroup": True, "body": "https://x.com/example/status/1"}
+assert asyncio.run(scope[fn.name](adapter, data)) is None
+assert old_offer.calls == [(adapter, data)]
+'''
 
 GROUP_CONTEXT_TEST = r'''import ast, asyncio, sys, types
 from unittest.mock import Mock
@@ -1246,7 +1258,11 @@ async def test_reply_prefix_still_injected_when_text_in_history():
 ''',
                        '''                    if _af is not None:
                         # [aira] autofetch-addressed: the gate's decision lets the core explain a failed link.
-                        _af.offer(self, data, addressed=bool(should_process))
+                        try:
+                            _af.offer(self, data, addressed=bool(should_process))
+                        except TypeError:
+                            # An older brain.autofetch takes no gate decision: keep plain autofetch working.
+                            _af.offer(self, data)
                 except Exception:
                     pass
 '''),),

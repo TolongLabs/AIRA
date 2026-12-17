@@ -2411,16 +2411,21 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
 
   async function handleMediaNotice(request: MediaNoticeRequest): Promise<string | null> {
     const chat = getChatByWaId(storage, request.chatWaId)
-    if (chat?.status !== 'active' || chat.type !== 'group') return null
+    if (chat?.status !== 'active') return null
     const causes = [...new Set(request.causes.filter((cause) => cause.trim() !== ''))].slice(0, 3)
     if (causes.length === 0) return null
+    // A notice not started is recorded in the log with its reason; one started leaves a turn row.
+    const skipped = (reason: string) => {
+      logger.info('media_notice.skipped', { chatId: chat.chatId, reason })
+      return null
+    }
     const deadlineAt = request.deadlineAt ?? now().getTime() + MEDIA_NOTICE_DEADLINE_MS
-    if (deadlineAt - now().getTime() < MEDIA_NOTICE_MIN_MS) return null
+    if (deadlineAt - now().getTime() < MEDIA_NOTICE_MIN_MS) return skipped('deadline')
     // Nothing is stored for a notice that may not be sent now; the turn asks again before it returns.
     const settings = resolveSettings(storage, chat)
-    if (!mayDeliver(deliverySettings(settings), { kind: 'media_notice', causes, deadlineAt }, now()).allowed)
-      return null
-    if (deps.hooks?.spendAllows?.() === false) return null
+    const decision = mayDeliver(deliverySettings(settings), { kind: 'media_notice', causes, deadlineAt }, now())
+    if (!decision.allowed) return skipped(decision.reason)
+    if (deps.hooks?.spendAllows?.() === false) return skipped('budget')
     const mid = `notice-${request.mid}`
     // A WhatsApp id never reaches the window or the model, and no tag inside may close the block.
     const characterId = settings['character']?.value

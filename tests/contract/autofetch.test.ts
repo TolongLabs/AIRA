@@ -1600,4 +1600,57 @@ describe('transient failures and download reasons (ADR-0212)', () => {
     expect(batch.notice).toBeUndefined()
     expect(notice).not.toHaveBeenCalled()
   })
+
+  it('explains to a DM or an addressed message only what its reply cannot see', async () => {
+    const GONE = 'The post looks deleted, private or the link is broken.'
+    const PREVIEW = 'Only a preview was visible, not the post’s own photos or video.'
+    for (const type of ['dm', 'group'] as const) {
+      const env = setup({ type, posts: { 'x:2': { imageUrl: 'https://img.example/a.jpg', attachments: [] } } })
+      const notice = vi.fn(async (_request: { causes: string[] }) => 'explained')
+      const fetcher = createAutofetch({ ...env.options, notice })
+      // The first link's failed lookup is explained by the reply itself.
+      const first = await fetcher.fetch({
+        chat: env.waId,
+        text: 'https://x.com/u/status/1',
+        mid: `${type}-1`,
+        addressed: true
+      })
+      expect(first.notice).toBeUndefined()
+      expect(notice).not.toHaveBeenCalled()
+      // A post that showed only a preview, and a failed second link, are invisible to that reply.
+      env.advance(3 * 60_000)
+      const second = await fetcher.fetch({
+        chat: env.waId,
+        text: 'https://x.com/u/status/2 https://x.com/u/status/3',
+        mid: `${type}-2`,
+        addressed: true
+      })
+      expect(second.notice).toBe('explained')
+      expect(notice.mock.calls.at(-1)?.[0].causes).toEqual([PREVIEW, GONE])
+    }
+  })
+
+  it('stops waiting for a notice at the job deadline, so the media still goes out', async () => {
+    const env = setup({ posts: { 'x:9': { photoUrls: ['https://img.example/a.jpg'] } } })
+    env.viewer.lookup.mockImplementation(async (target) => {
+      // Almost the whole 60 s job passes on the test clock before the lookups answer.
+      env.advance(29_950)
+      return target.lookupKey === 'x:9'
+        ? { status: 'found', post: post(target, { photoUrls: ['https://img.example/a.jpg'] }) }
+        : { status: 'failed', platform: target.platform, reason: 'gated' }
+    })
+    const notice = vi.fn(() => new Promise<string | null>(() => {}))
+    const fetcher = createAutofetch({ ...env.options, notice })
+    const started = Date.now()
+    const batch = await fetcher.fetch({
+      chat: env.waId,
+      text: 'https://x.com/u/status/9 https://x.com/u/status/8',
+      mid: 'q-1',
+      addressed: false
+    })
+    expect(Date.now() - started).toBeLessThan(5_000)
+    expect(batch.media).toHaveLength(1)
+    expect(batch.notice).toBeUndefined()
+    expect(env.logged.some((line) => line.includes('autofetch.notice_skipped'))).toBe(true)
+  })
 })
