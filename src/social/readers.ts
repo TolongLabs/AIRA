@@ -175,7 +175,16 @@ const adapters: Record<SocialPlatform, PlatformAdapter> = {
   instagram: {
     read: ['text', 'preview', 'photos', 'video'],
     group: ['photos', 'video'],
-    readers: (_, env) => [instagramPageReader(env), ytDlpReader(env)]
+    readers: (_, env) => {
+      // A gated post stays gated for yt-dlp too, and its cover must not stand in for the media.
+      let gated = false
+      return [
+        instagramPageReader(env, () => {
+          gated = true
+        }),
+        ytDlpReader(env, () => !gated)
+      ]
+    }
   },
   facebook: {
     read: ['text', 'preview', 'photos', 'video'],
@@ -183,7 +192,11 @@ const adapters: Record<SocialPlatform, PlatformAdapter> = {
     readers: (target, env) => {
       if (!isFacebookPost(target)) return [ytDlpReader(env)]
       const videoIds = new Set<string>()
-      return [facebookPageReader(env, videoIds), ytDlpReader(env, undefined, videoIds)]
+      let gated = false
+      const onGated = () => {
+        gated = true
+      }
+      return [facebookPageReader(env, videoIds, onGated), ytDlpReader(env, () => !gated, videoIds)]
     }
   },
   reddit: { read: ['text', 'preview', 'video'], group: [], readers: (_, env) => redditReaders(env) },
@@ -474,7 +487,7 @@ function blueskyApiReader(env: ReaderEnv): SocialReader {
 }
 
 /** Instagram's logged-out page, which carries the photo posts yt-dlp refuses. */
-function instagramPageReader(env: ReaderEnv): SocialReader {
+function instagramPageReader(env: ReaderEnv, onGated: () => void): SocialReader {
   return {
     id: 'instagram.page',
     kind: 'page_meta',
@@ -491,6 +504,7 @@ function instagramPageReader(env: ReaderEnv): SocialReader {
         const result = parseInstagramPageResult(await response.text(), target, ctx.maxTextChars)
         if (result.status === 'post') return { ok: true, post: result.post }
         if (result.status === 'gated') {
+          onGated()
           return result.post ? { ok: true, post: result.post, reason: 'gated' } : { ok: false, reason: 'gated' }
         }
         return { ok: false, reason: 'no_post_data' }
@@ -502,7 +516,7 @@ function instagramPageReader(env: ReaderEnv): SocialReader {
 }
 
 /** A Facebook post's or photo's logged-out page, after a share's one redirect. */
-function facebookPageReader(env: ReaderEnv, videoIds: Set<string>): SocialReader {
+function facebookPageReader(env: ReaderEnv, videoIds: Set<string>, onGated: () => void): SocialReader {
   return {
     id: 'facebook.page',
     kind: 'page_meta',
@@ -525,7 +539,9 @@ function facebookPageReader(env: ReaderEnv, videoIds: Set<string>): SocialReader
           fetched.page.canonicalUrl === target.canonicalUrl ? videoIds : undefined
         )
         if (post) return { ok: true, post }
-        return { ok: false, reason: isFacebookPrivateGroupPage(html) ? 'gated' : 'no_post_data' }
+        if (!isFacebookPrivateGroupPage(html)) return { ok: false, reason: 'no_post_data' }
+        onGated()
+        return { ok: false, reason: 'gated' }
       } catch {
         return { ok: false, reason: ctx.signal.aborted ? 'timeout' : 'network_error' }
       }

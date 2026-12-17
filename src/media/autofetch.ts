@@ -510,8 +510,7 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
                 { runId },
                 {
                   ordinal,
-                  target,
-                  platform,
+                  ...(entry.target ? { target: entry.target } : { platform: entry.platform }),
                   started,
                   ended: now(),
                   lookup,

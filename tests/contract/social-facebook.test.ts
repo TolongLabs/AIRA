@@ -322,15 +322,42 @@ describe('SocialPostViewer on Facebook posts', () => {
     expect(parseFacebookPage(otherHtml, pfbidTarget, 1500)).toBeNull()
   })
 
+  it('takes the pfbid post id only from a post address in the head', () => {
+    const pfbidTarget = parseSocialPostUrl('https://www.facebook.com/100000000000001/posts/pfbid0AbCdEf123')!
+    const owned = (id: string) => ({
+      ...story(id, { media: photo('p1').media }, 'Post ' + id),
+      actors: [{ __typename: 'User', name: 'Page One', id: '100000000000001' }]
+    })
+    const withHead = (head: string, body = '') =>
+      pageWith(owned('222')).replace('<html>', `<html><head>${head}</head>${body}`)
+    const link = (href: string) => `<link rel="canonical" href="${href}">`
+
+    expect(
+      parseFacebookPage(withHead(link('https://www.facebook.com/Page/photos/a.1/222/')), pfbidTarget, 1500)
+    ).toBeNull()
+    expect(
+      parseFacebookPage(withHead(link('https://www.facebook.com/permalink.php?story_fbid=222&id=1')), pfbidTarget, 1500)
+    ).toMatchObject({ text: 'Post 222' })
+    expect(
+      parseFacebookPage(
+        withHead('', `<script>{"t":"<link rel='canonical' href='https://www.facebook.com/p/posts/222/'>"}</script>`),
+        pfbidTarget,
+        1500
+      )
+    ).toBeNull()
+  })
+
   it('reports gated when a Facebook page canonical link is a group /about/ page', async () => {
     const groupTarget = parseSocialPostUrl('https://www.facebook.com/groups/12345/permalink/2921750018/')!
     const html = '<html><head><link rel="canonical" href="https://www.facebook.com/groups/12345/about/"></head></html>'
+    const runExtractor = vi.fn(async () => ({ reason: 'exit_1' }))
     const viewer = buildViewer(settings, {
       fetcher: vi.fn(async () => new Response(html)),
-      runExtractor: vi.fn(async () => ({ reason: 'exit_1' })),
+      runExtractor,
       lookup: async () => ['8.8.8.8'],
       warn: vi.fn()
     })
     expect(await viewer.lookup(groupTarget)).toMatchObject({ status: 'failed', reason: 'gated' })
+    expect(runExtractor).not.toHaveBeenCalled()
   })
 })

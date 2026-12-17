@@ -30,6 +30,50 @@ export const META_PAGE_HEADERS = {
   'Sec-Fetch-User': '?1'
 }
 
+const HEAD_LIMIT = 256 * 1024
+// The lookbehind anchors each name at its start, so a long unquoted run cannot make the scan quadratic.
+const ATTRIBUTE = /(?<![\w:.-])([a-zA-Z_:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
+
+/**
+ * The attributes of each `<tag>` in the page's head, in linear time. Comments, scripts and styles are skipped, so
+ * text a user wrote into the page cannot pose as a head tag.
+ */
+export function headTags(html: string, tag: string): Record<string, string>[] {
+  let head = html.slice(0, HEAD_LIMIT)
+  const end = head.search(/<\/head\s*>/i)
+  if (end >= 0) head = head.slice(0, end)
+  const tags: Record<string, string>[] = []
+  let at = 0
+  for (;;) {
+    const open = head.indexOf('<', at)
+    if (open < 0) break
+    if (head.startsWith('<!--', open)) {
+      const close = head.indexOf('-->', open + 4)
+      if (close < 0) break
+      at = close + 3
+      continue
+    }
+    const close = head.indexOf('>', open)
+    if (close < 0) break
+    const name = /^<([a-z][a-z0-9-]*)/i.exec(head.slice(open, open + 16))?.[1]?.toLowerCase()
+    if (name === 'script' || name === 'style') {
+      const rest = head.slice(close).search(name === 'script' ? /<\/script/i : /<\/style/i)
+      if (rest < 0) break
+      at = close + rest + 2
+      continue
+    }
+    if (name === tag) {
+      const attrs: Record<string, string> = {}
+      for (const [, key, dq, sq] of head.slice(open, close).matchAll(ATTRIBUTE)) {
+        if (key) attrs[key.toLowerCase()] = dq ?? sq ?? ''
+      }
+      tags.push(attrs)
+    }
+    at = close + 1
+  }
+  return tags
+}
+
 const DATA_BLOCK = /<script type="application\/json"[^>]*\bdata-sjs\b[^>]*>([\s\S]*?)<\/script>/g
 
 /** Calls `visit` on every object in the page's embedded JSON blocks, depth first. */

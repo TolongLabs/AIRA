@@ -1,3 +1,4 @@
+import { decodeHtmlEntities } from './entities.js'
 import type { PlayableVideo, SocialPost } from './types.js'
 import { parseOfficialSocialPostUrl, type SocialPostTarget } from './urls.js'
 import { selectPlayableVideo, type VideoCandidate } from './videoVariant.js'
@@ -210,8 +211,9 @@ export function parseXSyndication(payload: unknown, target: SocialPostTarget, ma
   post.authorHandle = string(user.screen_name)
   post.authorName = string(user.name)
   post.createdAt = date(tweet.created_at)
-  post.text = capped(syndicationText(tweet), maxTextChars)
-  post.quotedText = capped(quote.text, maxTextChars)
+  // The endpoint escapes `&`, `<` and `>` in text, and its display range counts the escaped form.
+  post.text = capped(decodeHtmlEntities(syndicationText(tweet)), maxTextChars)
+  post.quotedText = capped(decodeHtmlEntities(string(quote.text)), maxTextChars)
   post.quotedAuthorHandle = string(quoteUser.screen_name)
   post.photoCount = photos.length
   post.videoCount = videos.length

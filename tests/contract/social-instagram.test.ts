@@ -214,8 +214,22 @@ describe('SocialPostViewer on Instagram and Facebook', () => {
     expect(new Headers(init?.headers).get('sec-fetch-mode')).toBe('navigate')
   })
 
+  it('does not run yt-dlp on a gated page, so no cover stands in for its media', async () => {
+    const runExtractor = vi.fn(async () => ({
+      metadata: { title: 'From yt-dlp', thumbnail: 'https://cdn.example/t.jpg' }
+    }))
+    const viewer = buildViewer(settings, {
+      fetcher: vi.fn(async () => new Response(pageWith(null))),
+      runExtractor,
+      lookup: async () => ['8.8.8.8'],
+      warn: vi.fn()
+    })
+
+    expect(await viewer.lookup(post)).toMatchObject({ status: 'failed', reason: 'gated' })
+    expect(runExtractor).not.toHaveBeenCalled()
+  })
+
   it.each([
-    ['a gated page', async () => new Response(pageWith(null))],
     ['a login redirect', async () => new Response(null, { status: 302, headers: { location: '/accounts/login/' } })],
     [
       'a failed fetch',
@@ -379,6 +393,53 @@ describe('gated Instagram posts', () => {
       warn: vi.fn()
     })
     expect(await viewer.lookup(reelTarget)).toMatchObject({ status: 'failed', reason: 'gated' })
+  })
+
+  it('keeps the gated reason for a cached partial post', async () => {
+    const html = `<html><head>
+      <meta property="og:url" content="https://www.instagram.com/example.user/reel/DGate00001/">
+      <meta property="og:title" content="Example User on Instagram: &quot;Caption&quot;">
+    </head>${gatedBlock('XIGPolarisVideoMedia')}</html>`
+    const runExtractor = vi.fn(async () => ({ reason: 'exit_1' }))
+    const viewer = buildViewer(
+      { ...settings, cacheTtlMs: 60_000 },
+      { fetcher: vi.fn(async () => new Response(html)), runExtractor, lookup: async () => ['8.8.8.8'], warn: vi.fn() }
+    )
+    const reasons: (string | undefined)[] = []
+    for (let i = 0; i < 2; i += 1) {
+      await viewer.lookup(reelTarget, undefined, (trace) => {
+        reasons.push(trace.reason)
+      })
+    }
+    expect(reasons).toEqual(['gated', 'gated'])
+    expect(runExtractor).not.toHaveBeenCalled()
+  })
+
+  it('reads metadata only from the head, outside scripts and comments', () => {
+    const injected = `<script>{"x":"<meta property='og:title' content='Fake on Instagram: \\"Injected\\"'>"}</script>
+      <!-- <meta property="og:title" content="Fake on Instagram: &quot;Comment&quot;"> -->`
+    const head = `<meta property="og:url" content="https://www.instagram.com/example.user/reel/DGate00001/">`
+    const html = `<html><head>${head}${injected}</head><body>
+      <meta property="og:title" content="Fake on Instagram: &quot;Body&quot;"></body>${gatedBlock('XIGPolarisImageMedia')}</html>`
+    expect(parseInstagramPageResult(html, reelTarget, 1500)).toMatchObject({
+      status: 'gated',
+      post: { authorHandle: 'example.user', authorName: '', text: '' }
+    })
+  })
+
+  it('scans long unquoted attribute runs in linear time', () => {
+    const html = `<html><head><meta ${'a'.repeat(200_000)}>${'<meta '.repeat(40_000)}</head></html>`
+    const started = performance.now()
+    parseInstagramPageResult(html, reelTarget, 1500)
+    expect(performance.now() - started).toBeLessThan(500)
+  })
+
+  it('rejects gated metadata from an unresolved share link', () => {
+    const html = `<html><head>
+      <meta property="og:url" content="https://www.instagram.com/share/reel/DGate00001/">
+      <meta property="og:title" content="Example User on Instagram: &quot;Share&quot;">
+    </head>${gatedBlock('XIGPolarisImageMedia')}</html>`
+    expect(parseInstagramPageResult(html, reelTarget, 1500)).toEqual({ status: 'gated' })
   })
 
   it('rejects gated metadata whose og:url names another code', () => {
