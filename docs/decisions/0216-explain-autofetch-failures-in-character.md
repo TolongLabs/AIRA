@@ -8,7 +8,8 @@
 
 When autofetch sends nothing for a shared post, the chat learns why in the character's own voice. A group message
 that did not address AIRA gets a short notice turn in the autofetch answer; a DM or an addressed message gets the cause
-in its normal reply. Code supplies a plain cause; the character never sees tool, reader or code names.
+in its normal reply, and a notice only for causes that reply cannot see (a download or empty-post reason, or a later
+link). Code supplies a plain cause; the character never sees tool, reader or code names.
 
 ## Rationale
 
