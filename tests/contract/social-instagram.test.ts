@@ -456,12 +456,37 @@ describe('gated Instagram posts', () => {
   it('treats a bare < in the title and bogus or empty comments as text that never crosses the head', () => {
     const url = '<meta property="og:url" content="https://www.instagram.com/example.user/reel/DGate00001/">'
     const fake = '<meta property="og:title" content="Fake on Instagram: &quot;Body&quot;">'
-    for (const trap of ["<title>a < b, c = 'd</title>", "<! x = '>", "<?pi x = '>", '<!-->', '<!--->']) {
+    const traps = [
+      "<title>a < b, c = 'd</title>",
+      "<title>a <b c='d</title>",
+      "<! x = '>",
+      "<?pi x = '>",
+      '<!-->',
+      '<!--->',
+      '<!-- c --!>',
+      "<meta a=='>",
+      "<meta = '>",
+      "<meta data-x=a'>",
+      '<title>a </titlebar> x</title>',
+      '</head/>'
+    ]
+    for (const trap of traps) {
       const html = `<html><head>${url}${trap}</head><body>' >${fake}<!-- --></body></html>`
-      expect(headTags(html, 'meta')).toHaveLength(1)
+      const tags = headTags(html, 'meta')
+      // The real og:url is read, and the body's tag never is; a trap that is itself a head <meta> may add one more.
+      expect(tags[0]?.property).toBe('og:url')
+      expect(tags.some((attrs) => Object.values(attrs).some((value) => value.includes('Fake')))).toBe(false)
     }
     const title = "<title>a < b, c = 'd</title>"
     expect(headTags(`<head>${title}<link rel="canonical" href="https://x.test/"></head>`, 'link')).toHaveLength(1)
+    expect(
+      headTags('<head><title></head></title><link rel="canonical" href="https://x.test/"></head>', 'link')
+    ).toHaveLength(1)
+    const script = '<script>s="</scripture></head>"</script><link rel="canonical" href="https://x.test/">'
+    expect(headTags(`<html><head>${script}</head></html>`, 'link')).toHaveLength(1)
+    expect(
+      headTags('<html><head><constructor><link rel="canonical" href="https://x.test/"></head></html>', 'link')
+    ).toEqual([])
   })
 
   it('reports a gated photo post with metadata as missing its media', async () => {
