@@ -83,6 +83,13 @@ describe('context chaining', () => {
     expect(scrub(offModel.requests[0]!.system)).toEqual(scrub(plainModel.requests[0]!.system))
   })
 
+  it('keeps a joined emoji in a window label whole, as before chaining existed', async () => {
+    const model = queueModel([{ text: 'ok' }])
+    const { gateway } = await startApp(model)
+    await gateway.send({ ...msg('m-2', 'hello', ALI), name: 'Ana \u{1F469}\u200D\u{1F4BB}' })
+    expect(JSON.stringify(model.requests[0]!.messages)).toContain('[Ana \u{1F469}\u200D\u{1F4BB}] hello')
+  })
+
   it('places strays before the trigger in order with labels, counts addressed markers, and skips after-trigger strays', async () => {
     const model = queueModel([{ text: 'sure' }, { text: 'next' }])
     const { app, baseUrl, gateway, chatId } = await startApp(model)
