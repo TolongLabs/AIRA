@@ -764,8 +764,8 @@ for that message. The normal reply does not send the fetched files again. Fetchi
   records one skipped row with the platform and `unrecognised_link`. A recognised link past the three-link limit records
   `link_limit`. At most eight skipped rows are kept per message. No URL, path or hostname is stored. Neither kind
   contacts a platform.
-- **Failure is silent.** A post that cannot be read, a file over its limit or a refused download sends no autofetch
-  message to the chat. A normal reply is unaffected.
+- **Failures are explained once.** A link that sends nothing for an explainable cause is explained to the chat in
+  the character's voice, either by a [failure notice](#failure-notice) or by the normal reply. Other skips stay silent.
 - **Mirror delivery.** A mirror's `read_and_group` grant applies equally to opted-in groups and DMs. Direct chats can
   also fetch independently verified native attachments from platforms with direct delivery support. When configured,
   `social.mirrors.redditGroupChatIds` limits Reddit attachment lookup to listed internal chat IDs that also pass the
@@ -780,6 +780,48 @@ for that message. The normal reply does not send the fetched files again. Fetchi
 - **Request shape.** The body is JSON of at most 64 KiB. A bad body gets 400 and a core that is not ready 503. Every
   other answer is 200, with an empty `media` list when nothing is sent.
 - **Code lives in** `src/media/autofetch.ts`, `src/gateway/server.ts` and `deploy/gateway/brain/autofetch.py`.
+
+### Failure Notice
+
+A member who shares a post and gets nothing back learns why, in the character's own words
+([ADR-0216](../decisions/0216-explain-autofetch-failures-in-character.md)).
+
+- **Which links count.** A link counts when its lookup row's outcome sent no file and its reason is in the table below.
+  A link that sent at least one file counts for nothing. `repeat`, `link_limit`, `unrecognised_link`,
+  `platform_disabled`, `platform_excluded`, `operation_excluded` and `no_media` (a text-only post) stay silent.
+- **Causes.** Code maps each reason to one plain cause. The cause names the platform at most; never a tool, reader,
+  mirror, service, model, file path or code.
+
+  | Reasons                                                                                      | Cause given to the character                                                |
+  | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+  | `gated`                                                                                      | The platform shows this post only to signed-in or age-checked viewers.      |
+  | `not_found`, `missing_post`, `identity_mismatch`, `http_404`, `http_410`                     | The post looks deleted, private or the link is broken.                      |
+  | `timeout`, `network_error`, `http_429`, any other `http_5xx`, `deadline`, `download_timeout` | The platform did not answer in time. Sharing it again in a minute may work. |
+  | `too_long`                                                                                   | The video runs longer than 5 minutes.                                       |
+  | `compression_failed`, `too_large`                                                            | The video is too big to send on WhatsApp.                                   |
+  | `preview_only`, `owner_mismatch`                                                             | Only a preview was visible, not the post's own photos or video.             |
+  | Any other failure reason                                                                     | The post could not be opened.                                               |
+
+- **Who explains it.** In a DM, and for a group message addressed to AIRA, the normal turn reads the same link, and its
+  `<media-unreadable>` block carries the same cause, so that reply explains it. The autofetch answer then has no notice.
+  For a group message that did not address AIRA, the autofetch answer carries a `notice`.
+- **How the notice is written.** It is a turn of kind `media_notice` in the same pipeline as a reply: the chat's
+  character, prompt blocks, mood, cleaning chain, turn record and spend cap. Its newest user message is the member's
+  text inside the usual untrusted block, and block 4 adds a `<media-notice>` brief: the cause per failed link, and an
+  instruction to tell the member briefly, in the character's own voice, why the post's media cannot be shared, without
+  naming tools, code or how media is fetched. It offers no tools, its shape is short (at most 280 characters, one
+  bubble), and it never saves memory. Mute and quiet hours apply.
+- **Limits.** One notice per message, naming each cause once. At most one notice per chat every 2 minutes; a later
+  failure in that window stays silent. The notice turn has 20 s within the 60 s job deadline. A model failure, a
+  breaker, the spend cap, mute, quiet hours or an empty reply omits the notice and records why; it never sends the
+  pack's error line.
+- **Wire.** `brain.autofetch.offer(adapter, data, addressed=None)` sends `addressed` when the gateway knows it; the
+  `autofetch-addressed` patch passes the group reply gate's decision. A body without `addressed` gets no notice. The
+  answer gains `notice`, a string of at most 1,000 characters, sent with or without `media`. The helper sends it as one
+  text message after the media slots, quoting the member's message when the adapter supports it. It is not a slot and
+  needs no claim.
+- **Code lives in** `src/media/failure-cause.ts`, `src/media/autofetch.ts`, `src/turn/pipeline.ts`,
+  `src/media/turn-media.ts` and `deploy/gateway/brain/autofetch.py`.
 
 ## Deadlines
 
