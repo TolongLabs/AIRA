@@ -1,7 +1,9 @@
-import { cleanSenderName, MAX_NAME_UNITS } from '../prompt/sender-name.js'
+import { MAX_NAME_UNITS } from '../prompt/sender-name.js'
 import { ensureSubject, getChat, getChatByWaId, rewriteMentions, setDisplayName } from '../settings/chats.js'
 import { type Resolved, resolveSettings } from '../settings/settings.js'
 import { type Db, isoNow, type Storage } from '../storage/database.js'
+
+const GATEWAY_NAME = /^[^[\]\n:"]{1,40}$/
 
 // Context chaining for unaddressed group messages (docs/trd/prompt-engine.md#context-chaining).
 // Kept outside session_message so memory, mood, commands, tools and URLs never read them.
@@ -127,8 +129,10 @@ export function keepGroupMessage(
     ).run(chat.chatId, chat.chatId, MAX_KEPT_PER_CHAT)
     return true
   })
-  const name = kept && !input.addressed ? cleanSenderName(input.name) : ''
-  if (name) setDisplayName(storage, input.sender, name)
+  // A stray names its sender only with a name the gateway's own group prefix would accept, stored as is, so every
+  // chat's window label stays what an addressed message gives (src/gateway/request.ts SENDER_NAME).
+  const name = input.name.trim()
+  if (kept && !input.addressed && GATEWAY_NAME.test(name)) setDisplayName(storage, input.sender, name)
   return kept
 }
 

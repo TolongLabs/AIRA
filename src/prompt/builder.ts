@@ -11,7 +11,6 @@ import { detectMood, type MoodJudge } from './mood.js'
 import { withQuote } from './quote.js'
 import { newSeed } from './random.js'
 import { cleanSenderName } from './sender-name.js'
-
 import { detectLengthBypass, drawShape, shapeText } from './shape.js'
 
 /** A member name as a window label: brackets and line breaks removed, nothing else changed. */
@@ -152,8 +151,8 @@ function formatMessages(input: TurnInput, names: Map<string, string> = new Map()
       memberNumbers.set(senderKey, memberNumber)
     }
     // A member the gateway named is called by name; anyone else keeps a stable number.
-    const name = clean(names.get(senderKey) ?? '')
-    return name || `member ${memberNumber}`
+    const name = names.get(senderKey)
+    return name ? clean(name) : `member ${memberNumber}`
   }
 
   const pushUserText = (text: string) => {
