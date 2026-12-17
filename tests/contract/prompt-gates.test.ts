@@ -127,7 +127,7 @@ describe('prompt gates', () => {
         character: pack,
         settings: {},
         kind: 'scheduled',
-        delivery: { kind: 'media_notice', causes: [cause, cause] },
+        delivery: { kind: 'media_notice', causes: [cause, cause], deadlineAt: Date.UTC(2026, 0, 2, 3, 5, 0) },
         deadline: Date.UTC(2026, 0, 2, 3, 5, 0),
         sources: createTurnSources()
       },

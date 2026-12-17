@@ -131,7 +131,13 @@ export interface AutofetchOptions {
   logger?: Logger
   now?: () => Date
   /** Writes a failure notice as a turn of its own; null when none may be sent. */
-  notice?: (request: { chatWaId: string; mid: string; text: string; causes: string[] }) => Promise<string | null>
+  notice?: (request: {
+    chatWaId: string
+    mid: string
+    text: string
+    causes: string[]
+    deadlineAt: number
+  }) => Promise<string | null>
 }
 
 /** One notice per chat in this window, so a burst of failed links is explained once. */
@@ -468,13 +474,14 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
     input: AutofetchInput,
     chatId: string,
     inGroup: boolean,
-    causes: string[]
+    causes: string[],
+    deadlineAt: number
   ): Promise<string | undefined> {
     if (!options.notice || causes.length === 0 || !inGroup || input.addressed !== false || !input.mid) return undefined
     const at = now().getTime()
     if (at - (lastNotice.get(chatId) ?? Number.NEGATIVE_INFINITY) < AUTOFETCH_NOTICE_WINDOW_MS) return undefined
     try {
-      const text = await options.notice({ chatWaId: input.chat, mid: input.mid, text: input.text, causes })
+      const text = await options.notice({ chatWaId: input.chat, mid: input.mid, text: input.text, causes, deadlineAt })
       if (!text) return undefined
       lastNotice.set(chatId, now().getTime())
       if (lastNotice.size > 1024) lastNotice.delete(lastNotice.keys().next().value as string)
@@ -494,6 +501,8 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
       if (picked.length === 0) return { media: [] }
 
       const runId = options.storage.tx((db) => startJobRun(db, { kind: 'autofetch', chatId }, now))
+      // The notice shares the job's deadline, so the whole answer stays inside the gateway's wait.
+      const jobDeadline = now().getTime() + AUTOFETCH_TIMEOUT_MS
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), AUTOFETCH_TIMEOUT_MS)
       const media: AutofetchMedia[] = []
@@ -610,7 +619,7 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
         }
         options.logger?.info('autofetch.done', counts)
       }
-      const notice = await noticeFor(input, chatId, allowed.inGroup, causes)
+      const notice = await noticeFor(input, chatId, allowed.inGroup, causes, jobDeadline)
       return { media, ...(deliveryKey ? { deliveryKey } : {}), ...(notice ? { notice } : {}) }
     },
     claim(key) {

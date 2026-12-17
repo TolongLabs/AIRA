@@ -83,6 +83,8 @@ export function withStickers(cleaner: ReplyCleaner, options: StickerOptions): Re
       const cleaned = cleaner.clean(input)
       if (cleaned.content.length === 0) return cleaned
       if (cleaned.replacedBy !== undefined) return cleaned
+      // A failure notice is one short text: it carries no sticker.
+      if (input.context.delivery.kind === 'media_notice') return cleaned
       try {
         const selected = selectReplySticker(input, options)
         if (!selected) return cleaned

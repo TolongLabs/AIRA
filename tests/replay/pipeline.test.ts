@@ -1700,6 +1700,57 @@ describe('a media failure notice', () => {
     expect(one(core.storage, "SELECT count(*) FROM session_message WHERE role = 'assistant' AND content <> ''")).toBe(0)
   })
 
+  it('records a spend cap reached during the notice, and stores nothing when it is reached before', async () => {
+    let calls = 0
+    const core = await startTestCore({ deps: { hooks: { spendAllows: () => calls++ === 0 } } })
+    core.activate(GROUP_CHAT, 'group')
+    expect(await core.turns.handleMediaNotice?.({ chatWaId: GROUP_CHAT, mid: 'b-1', text: 'x', causes })).toBeNull()
+    expect(rows(core.storage, 'SELECT state, stage, failure_kind FROM turn')).toEqual([
+      { state: 'declined', stage: 'admit:budget', failure_kind: 'budget' }
+    ])
+    // Past the cap already: nothing is stored at all.
+    expect(await core.turns.handleMediaNotice?.({ chatWaId: GROUP_CHAT, mid: 'b-2', text: 'x', causes })).toBeNull()
+    expect(one(core.storage, "SELECT count(*) FROM session_message WHERE mid = 'notice-b-2'")).toBe(0)
+  })
+
+  it('keeps the notice out of memory, other messages and later windows, and rewrites mentions', async () => {
+    const runner = scriptedRunner((_, call) => (call === 1 ? '' : 'later reply'))
+    const core = await startTestCore({ runner })
+    const chatId = core.activate(GROUP_CHAT, 'group')
+    // A member row no turn has answered yet must stay unclaimed by the notice.
+    core.storage.tx((db) =>
+      db
+        .prepare(
+          "INSERT INTO session_message (chat_id, role, sender_id, content, mid, created_at) VALUES (?, 'user', 's_x', 'earlier', 'e-1', ?)"
+        )
+        .run(chatId, new Date().toISOString())
+    )
+    const text = 'hey @123456789012345 look https://x.com/u/status/1'
+    expect(await core.turns.handleMediaNotice?.({ chatWaId: GROUP_CHAT, mid: 'k-1', text, causes })).toBeNull()
+    expect(userText(runner.inputs[0]!)).not.toContain('123456789012345')
+    expect(one(core.storage, "SELECT memory_skip FROM session_message WHERE mid = 'notice-k-1'")).toBe(1)
+    expect(one(core.storage, "SELECT turn_id FROM session_message WHERE mid = 'e-1'")).toBeNull()
+    // The failed notice's row never shows in a later turn's window.
+    await core.gateway.send(msg('k-2', 'hello', ALICE, GROUP_CHAT))
+    expect(runner.inputs[1]!.messages.map((m) => m.content).join('\n')).not.toContain('shared_message')
+  })
+
+  it('does not start a notice with too little time left', async () => {
+    const runner = scriptedRunner(() => 'no')
+    const core = await startTestCore({ runner })
+    core.activate(GROUP_CHAT, 'group')
+    expect(
+      await core.turns.handleMediaNotice?.({
+        chatWaId: GROUP_CHAT,
+        mid: 't-1',
+        text: 'x',
+        causes,
+        deadlineAt: Date.now() + 2_000
+      })
+    ).toBeNull()
+    expect(runner.inputs).toHaveLength(0)
+  })
+
   it('never runs in a direct chat', async () => {
     const runner = scriptedRunner(() => 'no')
     const core = await startTestCore({ runner })

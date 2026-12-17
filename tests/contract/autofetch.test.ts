@@ -1547,7 +1547,9 @@ describe('transient failures and download reasons (ADR-0212)', () => {
       chatWaId: env.waId,
       mid: 'm-1',
       text: 'https://x.com/u/status/1',
-      causes: ['The post looks deleted, private or the link is broken.']
+      causes: ['The post looks deleted, private or the link is broken.'],
+      // The job's own 60 s deadline, from its start on the test clock.
+      deadlineAt: Date.parse('2026-11-18T08:01:00Z')
     })
 
     // Within 2 minutes a second failure stays silent.
@@ -1565,6 +1567,24 @@ describe('transient failures and download reasons (ADR-0212)', () => {
     // A notice that throws is omitted and the batch still answers.
     notice.mockRejectedValueOnce(new Error('model down'))
     expect(await ask('https://x.com/u/status/5', { mid: 'm-5', addressed: false })).toEqual({ media: [] })
+  })
+
+  it('chooses the cause from the raw failure reason', async () => {
+    const env = setup()
+    env.viewer.lookup.mockImplementation(async (target) => ({
+      status: 'failed',
+      platform: target.platform,
+      reason: target.lookupKey === 'x:1' ? 'http_429' : 'http_410'
+    }))
+    const notice = vi.fn(async (_request: { causes: string[] }) => 'ok')
+    const fetcher = createAutofetch({ ...env.options, notice })
+    await fetcher.fetch({ chat: env.waId, text: 'https://x.com/u/status/1', mid: 'r-1', addressed: false })
+    env.advance(3 * 60_000)
+    await fetcher.fetch({ chat: env.waId, text: 'https://x.com/u/status/2', mid: 'r-2', addressed: false })
+    expect(notice.mock.calls.map(([request]) => request.causes)).toEqual([
+      ['The platform did not answer in time. Sharing it again in a minute may work.'],
+      ['The post looks deleted, private or the link is broken.']
+    ])
   })
 
   it('asks for no notice in a direct chat', async () => {

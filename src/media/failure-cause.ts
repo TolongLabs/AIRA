@@ -9,7 +9,8 @@ export const SILENT_REASONS: ReadonlySet<string> = new Set([
   'platform_disabled',
   'platform_excluded',
   'operation_excluded',
-  'no_media'
+  'no_media',
+  'cache_hit'
 ])
 
 const GATED = 'The platform shows this post only to signed-in or age-checked viewers.'
