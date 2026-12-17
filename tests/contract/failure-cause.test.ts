@@ -9,7 +9,7 @@ describe('causeFor', () => {
     expect(causeFor('too_long')).toMatch(/5 minutes/)
     expect(causeFor('extractor_error')).toBe('The post could not be opened.')
     for (const reason of SILENT_REASONS) expect(causeFor(reason)).toBeNull()
-    for (const reason of ['repeat', 'link_limit', 'no_media', 'cache_hit']) expect(causeFor(reason)).toBeNull()
+    expect([...SILENT_REASONS]).toEqual(expect.arrayContaining(['repeat', 'link_limit', 'no_media', 'cache_hit']))
     expect(causeFor(undefined)).toBeNull()
   })
 
