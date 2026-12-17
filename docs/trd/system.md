@@ -571,7 +571,7 @@ keeping the originals for rollback.
 | `brain.failure`   | `aira-failure-line`                                           | Returns the unavailable line the core last wrote to `<hostDataDir>/gateway/unavailable.txt`, or a fixed neutral line                                    |
 | `brain.chatflags` | `voice-from-core`, `name-call-from-core`                      | Reads `chats.json` with a size and time cache and answers voice, reaction, name and free-response checks                                                |
 | `brain.reactions` | `aira-reactions`, `passive-reactions`                         | Decides and posts a passive emoji reaction to a member's message in a chat with `reactions: true`, using per-chat odds, deduplication and bounded state |
-| `brain.autofetch` | `autofetch-from-core`, `autofetch-dm`, `autofetch-all-groups` | Asks the core for the media of a post link in a chat with `autofetch: true`, and sends it. See [Autofetch](#autofetch).                                 |
+| `brain.autofetch` | `autofetch-from-core`, `autofetch-dm`, `autofetch-all-groups` | Asks the core for the media of a post link in a chat with `autofetch: true`, and sends it and any failure notice. See [Autofetch](#autofetch).          |
 | `brain.context`   | `context-from-core`                                           | Hands a group message to the core as context in a chat with `context: true`. See [Group Context](#group-context).                                       |
 
 - **Only these files are replaced.** `brain.autofetch` is new; the old core's plugin it replaces stays on disk for
