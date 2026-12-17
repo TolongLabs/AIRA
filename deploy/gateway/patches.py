@@ -526,6 +526,18 @@ data = {"isGroup": True}
 assert asyncio.run(scope[fn.name](adapter, data)) == data
 '''
 
+AUTOFETCH_ADDRESSED_V1_FIND = '''                    if _af is not None:
+                        _af.offer(self, data)
+                except Exception:
+                    pass
+'''
+AUTOFETCH_ADDRESSED_V1_REPLACE = '''                    if _af is not None:
+                        # [aira] autofetch-addressed: the gate's decision lets the core explain a failed link.
+                        _af.offer(self, data, addressed=bool(should_process))
+                except Exception:
+                    pass
+'''
+
 ADDRESSED_AUTOFETCH_TEST = GROUP_AUTOFETCH_TEST.replace(
     'assert helper.offer.call_args.kwargs in ({}, {"addressed": addressed})',
     'assert helper.offer.call_args.kwargs == {"addressed": addressed}',
@@ -1250,14 +1262,20 @@ async def test_reply_prefix_still_injected_when_text_in_history():
         {
             "name": "autofetch-addressed",
             "target": ADAPTER,
-            "present": "[aira] autofetch-addressed",
+            "present": "[aira] autofetch-addressed v2",
+            # The first version, without the older-helper fallback, is upgraded in place.
+            "previous": {
+                "present": "[aira] autofetch-addressed:",
+                "targets": [ADAPTER],
+                "edits": ((AUTOFETCH_ADDRESSED_V1_FIND, AUTOFETCH_ADDRESSED_V1_REPLACE),),
+            },
             "edits": (('''                    if _af is not None:
                         _af.offer(self, data)
                 except Exception:
                     pass
 ''',
                        '''                    if _af is not None:
-                        # [aira] autofetch-addressed: the gate's decision lets the core explain a failed link.
+                        # [aira] autofetch-addressed v2: the gate's decision lets the core explain a failed link.
                         try:
                             _af.offer(self, data, addressed=bool(should_process))
                         except TypeError:
@@ -1369,7 +1387,9 @@ def apply_patch(patch: dict, tree: Path, *, check_only: bool, python: str) -> bo
     previous = patch.get("previous")
     if previous:
         old = {rel: texts[rel] for rel in previous["targets"]}
-        if all(is_applied(previous, body) for body in old.values()) and _photo_source_supported(previous, tree, old):
+        if all(is_applied(previous, body) for body in old.values()) and (
+            not previous.get("photo_pin") or _photo_source_supported(previous, tree, old)
+        ):
             for rel, (before, after) in reversed(list(zip(previous["targets"], previous["edits"]))):
                 texts[rel] = texts[rel].replace(after, before, 1)
     if patch.get("photo_pin") and not _photo_source_supported(patch, tree, texts):

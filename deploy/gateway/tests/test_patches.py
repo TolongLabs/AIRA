@@ -686,6 +686,18 @@ class Adapter:
                 self.assertTrue(patches.apply_patch(patch, self.tree, check_only=False, python=sys.executable), out.getvalue())
             self.assertIn("already applied", out.getvalue())
 
+        # A gateway with the first version of autofetch-addressed is upgraded in place to the fallback version.
+        upgraded = self.adapter.read_text(encoding="utf-8")
+        ((_, v2_after),) = addressed_patch["edits"]
+        self.assertEqual(upgraded.count(v2_after), 1)
+        first = upgraded.replace(v2_after, patches.AUTOFETCH_ADDRESSED_V1_REPLACE)
+        self.adapter.write_text(first, encoding="utf-8")
+        self.assertIn("[aira] autofetch-addressed:", first)
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertTrue(patches.apply_patch(addressed_patch, self.tree, check_only=False, python=sys.executable), out.getvalue())
+        self.assertNotIn("already applied", out.getvalue())
+        self.assertEqual(self.adapter.read_text(encoding="utf-8"), upgraded)
+
 
 if __name__ == "__main__":
     unittest.main()

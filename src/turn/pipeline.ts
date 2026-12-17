@@ -199,6 +199,7 @@ export interface MediaNoticeRequest {
 
 /** Below this much time left, a notice is not started: it could not answer before the gateway gives up. */
 const MEDIA_NOTICE_MIN_MS = 5_000
+const MEDIA_NOTICE_GRACE_MS = 1_000
 
 /** Time a media notice has, inside the autofetch job deadline. */
 const MEDIA_NOTICE_DEADLINE_MS = 20_000
@@ -493,7 +494,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       deadline: storedPhoto
         ? Math.min(Date.parse(storedPhoto.deadline), now().getTime() + config.llm.turnDeadlineMs)
         : delivery.kind === 'media_notice'
-          ? Math.min(now().getTime() + MEDIA_NOTICE_DEADLINE_MS, delivery.deadlineAt)
+          ? // A second before the job's deadline, so a notice that finishes is still sent.
+            Math.min(now().getTime() + MEDIA_NOTICE_DEADLINE_MS, delivery.deadlineAt - MEDIA_NOTICE_GRACE_MS)
           : now().getTime() + config.llm.turnDeadlineMs,
       ...(deps.nativePhotos ? { nativePhotoMode: true } : {}),
       sources: createTurnSources(),

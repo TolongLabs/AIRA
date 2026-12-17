@@ -1630,6 +1630,36 @@ describe('transient failures and download reasons (ADR-0212)', () => {
     }
   })
 
+  it("counts the link a reply reads under the chat's read switches", async () => {
+    const GONE = 'The post looks deleted, private or the link is broken.'
+    const env = setup({ type: 'dm' })
+    // X reads are off for this chat, so the reply reads the Instagram link and explains its failure itself.
+    setSetting(env.storage, {
+      level: 'chat',
+      scope: env.chat.chatId,
+      key: 'social.platforms.x',
+      value: false,
+      actor: 'test'
+    })
+    env.viewer.lookup.mockImplementation(async (target) => {
+      env.lookups.push(target.lookupKey)
+      return { status: 'failed', platform: target.platform, reason: target.platform === 'x' ? 'http_404' : 'gated' }
+    })
+    const notice = vi.fn(async (_request: { causes: string[] }) => 'explained')
+    const fetcher = createAutofetch({ ...env.options, notice })
+    const batch = await fetcher.fetch({
+      chat: env.waId,
+      text: 'https://x.com/u/status/1 https://www.instagram.com/p/AbCdEf/',
+      mid: 'sw-1',
+      addressed: true
+    })
+    expect(batch.notice).toBe('explained')
+    // Only the X link's cause: the reply never reads it, and it already names the Instagram one.
+    expect(notice.mock.calls).toHaveLength(1)
+    expect(notice.mock.calls[0]?.[0].causes).toEqual([GONE])
+    expect(env.lookups).toEqual(['x:1', 'instagram:AbCdEf'])
+  })
+
   it('stops waiting for a notice at the job deadline, so the media still goes out', async () => {
     const env = setup({ posts: { 'x:9': { photoUrls: ['https://img.example/a.jpg'] } } })
     env.viewer.lookup.mockImplementation(async (target) => {

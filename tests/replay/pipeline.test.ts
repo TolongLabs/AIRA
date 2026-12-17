@@ -1712,6 +1712,7 @@ describe('a media failure notice', () => {
     // Past the cap already: nothing is stored at all.
     expect(await core.turns.handleMediaNotice?.({ chatWaId: GROUP_CHAT, mid: 'b-2', text: 'x', causes })).toBeNull()
     expect(one(core.storage, "SELECT count(*) FROM session_message WHERE mid = 'notice-b-2'")).toBe(0)
+    expect(core.logs).toContainEqual(expect.objectContaining({ event: 'media_notice.skipped', reason: 'budget' }))
   })
 
   it('keeps the notice out of memory, other messages and later windows, and rewrites mentions', async () => {
@@ -1750,6 +1751,30 @@ describe('a media failure notice', () => {
       })
     ).toBeNull()
     expect(runner.inputs).toHaveLength(0)
+    expect(core.logs).toContainEqual(expect.objectContaining({ event: 'media_notice.skipped', reason: 'deadline' }))
+  })
+
+  it('keeps a notice row that never answered out of later turns, whether unopened or interrupted', async () => {
+    const runner = scriptedRunner(() => 'hi')
+    const core = await startTestCore({ runner })
+    const chatId = core.activate(GROUP_CHAT, 'group')
+    const at = new Date().toISOString()
+    core.storage.tx((db) => {
+      db.prepare(
+        "INSERT INTO turn (turn_id, chat_id, sender_id, kind, state, stage, received_at, ended_at) VALUES ('t-int', ?, 's_routine', 'scheduled', 'interrupted', 'model', ?, ?)"
+      ).run(chatId, at, at)
+      const insert = db.prepare(
+        "INSERT INTO session_message (chat_id, role, sender_id, content, mid, turn_id, created_at) VALUES (?, 'user', 's_x', ?, ?, ?, ?)"
+      )
+      insert.run(chatId, 'unopened notice text', 'notice-o-1', null, at)
+      insert.run(chatId, 'interrupted notice text', 'notice-o-2', 't-int', at)
+    })
+    await core.gateway.send(msg('o-3', 'hello', ALICE, GROUP_CHAT))
+    const seen = runner.inputs[0]!.messages.map((m) => m.content).join('\n')
+    expect(seen).not.toContain('unopened notice text')
+    expect(seen).not.toContain('interrupted notice text')
+    expect(one(core.storage, "SELECT turn_id FROM session_message WHERE mid = 'notice-o-1'")).toBeNull()
+    expect(one(core.storage, "SELECT turn_id FROM session_message WHERE mid = 'notice-o-2'")).toBe('t-int')
   })
 
   it('runs in a direct chat too', async () => {
