@@ -499,7 +499,9 @@ search results must respect host exclusions before retrieving or passing content
   the post's text, author, date and photos (`all_subattachments`, each photo's `viewer_image`); when the page holds
   no post, or the post is a video, yt-dlp reads it. A `pfbid` link names its story by the page's own canonical numeric
   post id, accepted only when the story's actor id also equals the link's numeric owner id. A page whose canonical address is
-  a group's `/about/` is a private group and fails as `gated`, and yt-dlp is not tried. For an official group permalink,
+  a group's `/about/` is a private group and fails as `gated`, and yt-dlp is not tried. A page's head tags (Instagram
+  `og:` metadata, the Facebook canonical link) are read from the head a browser would build, parsed by parse5
+  ([ADR-0217](../decisions/0217-read-page-heads-with-a-standard-html-parser.md)). For an official group permalink,
   T0 keeps the group and post identity after resolving a share. A video with a different ID is deliverable only when the
   matching story lists that native video attachment and the extractor reports the same group permalink. Evidence is
   local to one lookup. Facebook video links, Bilibili and YouTube use yt-dlp. YouTube can fall back to oEmbed for title
