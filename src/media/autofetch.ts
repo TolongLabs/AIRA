@@ -26,6 +26,7 @@ import {
 import type { Db, Storage } from '../storage/database.js'
 import type { PagePort } from '../tools/ports.js'
 import { openDeliveryFiles } from './autofetch-files.js'
+import { causeFor } from './failure-cause.js'
 import {
   COMPRESSION_MAX_INPUT_BYTES,
   COMPRESSION_MAX_SECONDS,
@@ -84,11 +85,22 @@ export interface AutofetchMedia {
 export interface AutofetchBatch {
   media: AutofetchMedia[]
   deliveryKey?: string
+  /** Why a shared post sent nothing, in the character's words (docs/trd/media-pipelines.md#failure-notice). */
+  notice?: string
+}
+
+export interface AutofetchInput {
+  chat: string
+  text: string
+  /** The gateway's message id. A notice needs it. */
+  mid?: string
+  /** Whether the gateway's reply gate passed the message. Absent: unknown, so no notice. */
+  addressed?: boolean
 }
 
 export interface Autofetch {
   /** The media to send for one group message, in order. Empty when nothing applies. Never throws for a post. */
-  fetch(input: { chat: string; text: string }): Promise<AutofetchBatch>
+  fetch(input: AutofetchInput): Promise<AutofetchBatch>
   /** Accepts the gateway's claim of a batch once. False for an unknown, expired, claimed or completed key. */
   claim(key: string): boolean
   /** Accepts the gateway's outcomes once, one per slot, and removes the batch's files. False when refused. */
@@ -118,7 +130,12 @@ export interface AutofetchOptions {
   hostCacheDir: string
   logger?: Logger
   now?: () => Date
+  /** Writes a failure notice as a turn of its own; null when none may be sent. */
+  notice?: (request: { chatWaId: string; mid: string; text: string; causes: string[] }) => Promise<string | null>
 }
+
+/** One notice per chat in this window, so a burst of failed links is explained once. */
+export const AUTOFETCH_NOTICE_WINDOW_MS = 2 * 60_000
 
 /**
  * The post's own canonical target, when it is the post the link named: same platform and id, and either the link
@@ -444,6 +461,30 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
     }
   }
 
+  const lastNotice = new Map<string, number>()
+
+  /** A notice only for a group message that did not address AIRA: an addressed one is explained by its reply. */
+  async function noticeFor(
+    input: AutofetchInput,
+    chatId: string,
+    inGroup: boolean,
+    causes: string[]
+  ): Promise<string | undefined> {
+    if (!options.notice || causes.length === 0 || !inGroup || input.addressed !== false || !input.mid) return undefined
+    const at = now().getTime()
+    if (at - (lastNotice.get(chatId) ?? Number.NEGATIVE_INFINITY) < AUTOFETCH_NOTICE_WINDOW_MS) return undefined
+    try {
+      const text = await options.notice({ chatWaId: input.chat, mid: input.mid, text: input.text, causes })
+      if (!text) return undefined
+      lastNotice.set(chatId, now().getTime())
+      if (lastNotice.size > 1024) lastNotice.delete(lastNotice.keys().next().value as string)
+      return text.slice(0, 1000)
+    } catch {
+      options.logger?.warn('autofetch.notice_failed', {})
+      return undefined
+    }
+  }
+
   return {
     async fetch(input) {
       const allowed = allowedChat(input.chat)
@@ -460,6 +501,7 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
       let failed = 0
       let threw = false
       let deliveryKey: string | undefined
+      const causes: string[] = []
       try {
         for (const [ordinal, entry] of picked.entries()) {
           const { target, platform, skip: initialSkip } = entry
@@ -504,7 +546,7 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
           written.push(...saved.map((file) => file.name))
           media.push(...saved.map((file) => file.media))
           try {
-            options.storage.tx((db) =>
+            const reason = options.storage.tx((db) =>
               recordSocialLookup(
                 db,
                 { runId },
@@ -526,6 +568,8 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
                 }
               )
             )
+            const cause = saved.length === 0 ? causeFor(reason) : null
+            if (cause && !causes.includes(cause)) causes.push(cause)
           } catch {
             options.logger?.warn('autofetch.record_failed', { phase: 'lookup' })
           }
@@ -566,7 +610,8 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
         }
         options.logger?.info('autofetch.done', counts)
       }
-      return deliveryKey ? { media, deliveryKey } : { media }
+      const notice = await noticeFor(input, chatId, allowed.inGroup, causes)
+      return { media, ...(deliveryKey ? { deliveryKey } : {}), ...(notice ? { notice } : {}) }
     },
     claim(key) {
       return claimAutofetchDelivery(options.storage, key, now())

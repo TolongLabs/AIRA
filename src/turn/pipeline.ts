@@ -7,6 +7,7 @@ import { identityClaim } from '../format/fourth-wall.js'
 import { photoCountReply, photoFactualText, photoNoticeLanguage, withPhotoNotSentLine } from '../format/photo-reply.js'
 import { portableReminderMid, type ReminderOccurrence, type ReminderScope } from '../gateway/reminder-scope.js'
 import type { GatewayRequest, TurnAttachment } from '../gateway/request.js'
+import { BUBBLE_BREAK, NO_REPLY } from '../gateway/response.js'
 import { compactDue } from '../gateway/schedule.js'
 import { type createPhotoDelivery, photoReplyBubbles, type SealedPhotoReply } from '../gateway/web-photo-delivery.js'
 import type { NativePhotoIngress } from '../gateway/web-photo-gateway.js'
@@ -183,6 +184,21 @@ type CleanedRun = ReturnType<ReplyCleaner['clean']> & {
   warnings?: { kind?: FailureKind; error: unknown; handledBy?: string }[]
 }
 
+export interface MediaNoticeRequest {
+  /** The WhatsApp id of the group. */
+  chatWaId: string
+  /** The gateway's id of the member's message that shared the post. */
+  mid: string
+  /** The member's message text, kept as untrusted text. */
+  text: string
+  /** One plain cause per failed link (src/media/failure-cause.ts). */
+  causes: string[]
+}
+
+/** Time a media notice has, inside the autofetch job deadline. */
+const MEDIA_NOTICE_DEADLINE_MS = 20_000
+const MEDIA_NOTICE_MAX_CHARS = 280
+
 export interface TurnReply {
   /** The content for the gateway. Empty means: send nothing. */
   content: string
@@ -244,6 +260,8 @@ export interface TurnService {
   resumeOwnedPhoto?(binding: PhotoBinding): void
   /** A firing of the gateway's schedule. Null when its reminder is not active or not due at that time. */
   handleScheduled(request: ScheduledRequest): Promise<TurnReply | null>
+  /** A short in-character line on why a shared post's media was not sent, or null when none may be sent. */
+  handleMediaNotice?(request: MediaNoticeRequest): Promise<string | null>
   handleStandaloneReminder(occurrence: ReminderOccurrence): Promise<TurnReply | null>
   /** Stops waiting for more messages, then waits for running turns to finish, up to graceMs. */
   drain(graceMs: number): Promise<void>
@@ -442,6 +460,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     }
     const think = batch.some((waiter) => waiter.think === true) && settings['features.think']?.value !== false
     const delivery: DeliveryKind = newest.scheduled ?? { kind: 'reply' }
+    const notice = delivery.kind === 'media_notice' ? delivery.causes : undefined
     const typedRouteId =
       newest.photoBinding?.routeId ??
       (newest.typedRouteId && batch.every((waiter) => waiter.typedRouteId === newest.typedRouteId)
@@ -468,7 +487,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       delivery,
       deadline: storedPhoto
         ? Math.min(Date.parse(storedPhoto.deadline), now().getTime() + config.llm.turnDeadlineMs)
-        : now().getTime() + config.llm.turnDeadlineMs,
+        : now().getTime() +
+          (notice ? Math.min(MEDIA_NOTICE_DEADLINE_MS, config.llm.turnDeadlineMs) : config.llm.turnDeadlineMs),
       ...(deps.nativePhotos ? { nativePhotoMode: true } : {}),
       sources: createTurnSources(),
       ...(typedRouteId ? { typedRouteId } : {}),
@@ -509,6 +529,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       stage(`admit:${decision.reason}`)
       return decline('muted')
     }
+    // A notice is never worth a limit line: past the cap it is simply not sent.
+    if (notice && deps.hooks?.spendAllows?.() === false) return decline('declined')
     if (delivery.kind !== 'research' && deps.hooks?.spendAllows?.() === false) {
       return line('limit', 'budget', new Error('the monthly spend cap is reached'))
     }
@@ -574,7 +596,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       context,
       window: !contextOn || maxMessages === 0 ? pending : trimmed,
       pending,
-      ...(groupChat.length > 0 ? { groupChat } : {})
+      ...(groupChat.length > 0 ? { groupChat } : {}),
+      ...(notice ? { mediaNotice: notice } : {})
     }
     outcome.fields.windowSize = input.window.length
     outcome.diagnostics = { request: input.pending.map((message) => message.content).join('\n\n') }
@@ -651,7 +674,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       }
     }
     const commands =
-      researchRow || handover || newest.portableReminder ? [] : (deps.commands?.match(text, context) ?? [])
+      researchRow || handover || newest.portableReminder || notice ? [] : (deps.commands?.match(text, context) ?? [])
     let built: BuiltPrompt
     let run: RunResult
     let modelMs = 0
@@ -970,9 +993,9 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       // The files members sent, and at most one supported link, are read before the model runs. A failure never ends
       // the turn: the prompt carries a note, and the failure is recorded.
       const mediaOn =
-        !newest.portableReminder && !researchRow && !handover && settings['features.media']?.value !== false
+        !newest.portableReminder && !researchRow && !handover && !notice && settings['features.media']?.value !== false
       const socialOn =
-        !newest.portableReminder && !researchRow && !handover && settings['features.social']?.value !== false
+        !newest.portableReminder && !researchRow && !handover && !notice && settings['features.social']?.value !== false
       // identify_image may look up only pictures this turn validated, and only while media intake is on.
       const identifyOn = settings['features.identify']?.value === true
       const files = mediaToRead(batch.map((waiter) => waiter.attachments ?? []))
@@ -1104,6 +1127,15 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         }
       }
       built = await deps.prompt.build(input)
+      if (notice) {
+        built.shape = {
+          ...(typeof built.shape === 'object' ? built.shape : {}),
+          maxChars: MEDIA_NOTICE_MAX_CHARS,
+          lengthBypass: false
+        }
+        const shape = built.system.find((block) => block.name === 'shape')
+        if (shape) shape.text = `One short message, at most ${MEDIA_NOTICE_MAX_CHARS} characters.`
+      }
       if (researchRow) {
         built.shape = { ...(typeof built.shape === 'object' ? built.shape : {}), maxChars: 1400, lengthBypass: false }
         built.record.lengthBypass = 'research'
@@ -1170,7 +1202,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           const findings = reportDocumentSchema.parse(JSON.parse(researchRow.findings))
           run = codeRun([findings.summary, ...findings.keyFindings.map((finding) => `- ${finding.text}`)].join('\n'))
         } else {
-          const tools = researchRow || handover || newest.portableReminder ? [] : (deps.tools?.offered(context) ?? [])
+          const tools =
+            researchRow || handover || newest.portableReminder || notice ? [] : (deps.tools?.offered(context) ?? [])
           if (photoRequested) {
             const offersPhoto = tools.some((tool) => tool.schema.name === 'send_photo')
             const brief = photoOutcomeBrief(offersPhoto ? 'no_request' : briefOutcome, photoSubject)
@@ -1690,6 +1723,11 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
 
       // 8. Return: store the reply and close the turn record in one transaction. Only then is it sent.
       let content = currentOutcome.state === 'declined' ? undefined : currentOutcome.content
+      // A notice that failed sends nothing, never the pack's error or limit line.
+      if (newest.scheduled?.kind === 'media_notice' && currentOutcome.state !== 'delivered') {
+        content = undefined
+        currentOutcome.content = undefined
+      }
       currentOutcome.fields.replyChars = content?.length ?? 0
       const returnedAt = now()
       currentOutcome.fields.totalMs = Math.max(0, returnedAt.getTime() - Date.parse(arrivedAt))
@@ -2342,6 +2380,45 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     return handleReminder(request.reminderId, request.due)
   }
 
+  async function handleMediaNotice(request: MediaNoticeRequest): Promise<string | null> {
+    const chat = getChatByWaId(storage, request.chatWaId)
+    if (chat?.status !== 'active' || chat.type !== 'group') return null
+    const causes = [...new Set(request.causes.filter((cause) => cause.trim() !== ''))].slice(0, 3)
+    if (causes.length === 0) return null
+    const mid = `notice-${request.mid}`
+    // The member's words are data: no tag inside may close the block.
+    const body = request.text.replace(/<\/?[a-z_-][^>]*>/gi, '').slice(0, 2000)
+    const reply = await admit(
+      chat,
+      { chatId: chat.chatId, mid, senderId: ROUTINE_SENDER },
+      { kind: 'media_notice', causes },
+      (db) => {
+        storeUserMessage(
+          db,
+          {
+            chatId: chat.chatId,
+            senderId: ROUTINE_SENDER,
+            content: `<shared_message untrusted="true">${body}</shared_message>`,
+            mid
+          },
+          now
+        )
+      },
+      { command: true }
+    )
+    // A repeated request was answered before: the gateway already sent that notice.
+    if (reply.replayed) return null
+    const text = reply.content
+      .split(/\r?\n/)
+      .filter((line) => !line.trimStart().startsWith('MEDIA:'))
+      .join('\n')
+      .replaceAll(BUBBLE_BREAK, ' ')
+      .replace(/\s*\n\s*/g, ' ')
+      .trim()
+    if (text === '' || text === NO_REPLY) return null
+    return text.slice(0, 1000)
+  }
+
   function handleStandaloneReminder(occurrence: ReminderOccurrence): Promise<TurnReply | null> {
     return handleReminder(occurrence.reminderId, occurrence.dueAt, occurrence)
   }
@@ -2415,6 +2492,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     handlePhotoIngress,
     resumeOwnedPhoto,
     handleScheduled,
+    handleMediaNotice,
     handleStandaloneReminder,
     active: () => queues.size,
     drain: async (graceMs) => {

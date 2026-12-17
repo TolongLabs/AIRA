@@ -4,7 +4,8 @@ The adapter's autofetch hook hands every group message to `offer`, regardless of
 the mention gate, and every authorized DM the gate passes with `accepted=True`. In a
 chat whose chats.json entry has `autofetch: true`, a message
 with a link goes to the core, which reads the post links and answers the files
-to send. This module sends them, in order, through the adapter.
+to send. This module sends them, in order, through the adapter, then any failure
+notice the core wrote (docs/trd/media-pipelines.md#failure-notice) as one text.
 
 Nothing here keeps or logs the text, a link, the sender or the chat. A failure
 is silent and does not affect normal replies. No function raises.
@@ -26,6 +27,7 @@ LOG = logging.getLogger("aira.autofetch")
 CORE_TIMEOUT = 90.0
 DEFAULT_CORE_URL = "http://127.0.0.1:9881"
 _LINK = re.compile(r"https?://", re.I)
+MAX_NOTICE = 1000
 
 _locks: dict[str, asyncio.Lock] = {}
 _tasks: set = set()
@@ -72,10 +74,36 @@ def wanted(data, *, accepted: bool = False) -> str | None:
 
 def ask_core(chat: str, text: str, *, timeout: float = CORE_TIMEOUT, opener=None) -> tuple[list[dict], str | None]:
     """The ordered files and the delivery key. Never raises."""
+    media, key, _notice = ask_core_full(chat, text, timeout=timeout, opener=opener)
+    return media, key
+
+
+def _notice_of(data) -> str | None:
+    notice = data.get("notice") if isinstance(data, dict) else None
+    if not isinstance(notice, str) or not notice.strip():
+        return None
+    return notice.strip()[:MAX_NOTICE]
+
+
+def ask_core_full(
+    chat: str,
+    text: str,
+    *,
+    mid: str | None = None,
+    addressed: bool | None = None,
+    timeout: float = CORE_TIMEOUT,
+    opener=None,
+) -> tuple[list[dict], str | None, str | None]:
+    """The ordered files, the delivery key and any failure notice. Never raises."""
     try:
+        body: dict = {"chat": chat, "text": text}
+        # Only a known gate decision is sent: without it the core writes no notice.
+        if isinstance(addressed, bool) and mid:
+            body["mid"] = mid
+            body["addressed"] = addressed
         request = _urlreq.Request(
             f"{core_url()}/v1/aira/autofetch",
-            data=json.dumps({"chat": chat, "text": text}).encode("utf-8"),
+            data=json.dumps(body).encode("utf-8"),
             method="POST",
             headers={"content-type": "application/json"},
         )
@@ -90,15 +118,16 @@ def ask_core(chat: str, text: str, *, timeout: float = CORE_TIMEOUT, opener=None
             if kind in ("image", "video") and isinstance(path, str) and path:
                 media.append({"kind": kind, "path": path})
         key = data.get("deliveryKey") if isinstance(data, dict) else None
+        notice = _notice_of(data)
         if not isinstance(items, list) or not isinstance(key, str) or len(key) != 36 or len(media) != len(items):
-            return [], None
-        return media, key
+            return [], None, notice
+        return media, key, notice
     except Exception as exc:
         try:
             LOG.warning("autofetch core request failed: error=%s", type(exc).__name__)
         except Exception:
             pass
-        return [], None
+        return [], None, None
 
 
 def _delivery(action: str, body: dict) -> bool:
@@ -133,32 +162,54 @@ async def send_all(adapter, chat: str, media: list[dict]) -> list[bool]:
     return outcomes
 
 
-async def _run(adapter, chat: str, text: str) -> None:
+async def send_notice(adapter, chat: str, notice: str, mid: str | None) -> bool:
+    """Send the failure notice once as text, replying to the member's message when possible. Never raises."""
+    try:
+        try:
+            result = await adapter.send(chat, notice, reply_to=mid or None)
+        except TypeError:
+            result = await adapter.send(chat, notice)
+        return bool(getattr(result, "success", False))
+    except Exception as exc:
+        try:
+            LOG.warning("autofetch notice send failed: error=%s", type(exc).__name__)
+        except Exception:
+            pass
+        return False
+
+
+async def _run(adapter, chat: str, text: str, mid: str | None = None, addressed: bool | None = None) -> None:
     # One job per chat at a time, so a burst of links arrives in order.
     lock = _locks.setdefault(chat, asyncio.Lock())
     async with lock:
-        media, key = await asyncio.to_thread(ask_core, chat, text)
-        if not media or not key or not await asyncio.to_thread(_delivery, "claim", {"key": key}):
-            return
-        outcomes = await send_all(adapter, chat, media)
-        # The core accepts one completion per claim, so a retry after a refused connection is safe.
-        for delay in (0, 1, 2):
-            await asyncio.sleep(delay)
-            if await asyncio.to_thread(_delivery, "complete", {"key": key, "outcomes": outcomes}):
-                break
-        LOG.info("autofetch sent %d of %d", sum(outcomes), len(outcomes))
+        media, key, notice = await asyncio.to_thread(ask_core_full, chat, text, mid=mid, addressed=addressed)
+        if media and key and await asyncio.to_thread(_delivery, "claim", {"key": key}):
+            outcomes = await send_all(adapter, chat, media)
+            # The core accepts one completion per claim, so a retry after a refused connection is safe.
+            for delay in (0, 1, 2):
+                await asyncio.sleep(delay)
+                if await asyncio.to_thread(_delivery, "complete", {"key": key, "outcomes": outcomes}):
+                    break
+            LOG.info("autofetch sent %d of %d", sum(outcomes), len(outcomes))
+        if notice:
+            await send_notice(adapter, chat, notice, mid)
 
 
-def offer(adapter, data, *, accepted: bool = False) -> None:
+def offer(adapter, data, *, accepted: bool = False, addressed: bool | None = None) -> None:
     """A group message regardless of the mention gate, or a DM it passed when `accepted`.
 
-    Returns at once; the work runs as a task. Never raises.
+    `addressed` is the group reply gate's decision when the adapter knows it; only then may the core
+    answer a failure notice. Returns at once; the work runs as a task. Never raises.
     """
     try:
         chat = wanted(data, accepted=accepted)
         if chat is None:
             return
-        task = asyncio.get_running_loop().create_task(_run(adapter, chat, str(data.get("body") or "")))
+        mid = str(data.get("messageId") or "").strip() or None
+        gate = addressed if isinstance(addressed, bool) and not accepted else None
+        task = asyncio.get_running_loop().create_task(
+            _run(adapter, chat, str(data.get("body") or ""), mid, gate)
+        )
         _tasks.add(task)
         task.add_done_callback(_tasks.discard)
     except Exception as exc:

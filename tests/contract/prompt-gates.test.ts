@@ -106,4 +106,38 @@ describe('prompt gates', () => {
     const text = built.system.map((block) => `--- ${block.name} ---\n${block.text}`).join('\n')
     await expect(text).toMatchFileSnapshot('golden/prompt-example.txt')
   })
+
+  it('writes each failure cause once into block 4 of a media notice, with no tool words', async () => {
+    const storage = tmpStorage()
+    const pack = loadPack('characters/example', 'repository')
+    const builder = createPromptBuilder({
+      storage,
+      config: { prompt: { maxSystemTokens: 8000 }, judge: { mood: 'off', moodMinProbability: 0.3, timeoutMs: 1000 } },
+      harnessRules: loadHarnessRules(),
+      newSeed: () => 7,
+      now: () => new Date('2026-01-02T03:04:05.000Z')
+    })
+    const message = { role: 'user' as const, senderId: 'routine', content: 'look', at: '2026-01-02T03:04:05.000Z' }
+    const cause = 'The post looks deleted, private or the link is broken.'
+    const built = await builder.build({
+      context: {
+        turnId: 't_notice',
+        chat: { chatId: 'c_notice', waId: 'test-chat-notice', type: 'group', label: '', status: 'active' },
+        senderId: 'routine',
+        character: pack,
+        settings: {},
+        kind: 'scheduled',
+        delivery: { kind: 'media_notice', causes: [cause, cause] },
+        deadline: Date.UTC(2026, 0, 2, 3, 5, 0),
+        sources: createTurnSources()
+      },
+      window: [message],
+      pending: [message],
+      mediaNotice: [cause, cause]
+    })
+    const context = built.system.find((block) => block.name === 'context')!.text
+    expect(context).toContain('<media-notice>')
+    expect(context.split(cause)).toHaveLength(2)
+    expect(context.slice(context.indexOf('<media-notice>'))).not.toMatch(/yt-dlp|reader|autofetch|tool call/i)
+  })
 })

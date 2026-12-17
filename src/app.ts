@@ -617,7 +617,9 @@ export async function createApp(options: AppOptions): Promise<App> {
       cacheDir: join(paths.cache, 'autofetch'),
       hostCacheDir: join(hostDataDir, 'cache', 'autofetch'),
       logger: logger.child({ module: 'autofetch' }),
-      now
+      now,
+      // The turn service is made below; a notice runs only after start-up, when it exists.
+      notice: (request) => turns.handleMediaNotice?.(request) ?? Promise.resolve(null)
     })
     const research = createResearchOffers({
       storage,

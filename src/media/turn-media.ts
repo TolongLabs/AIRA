@@ -24,7 +24,7 @@ const MEDIA_TEXT_BUDGET = 4500
 export interface TurnMediaResult {
   readings: { kind: MediaKind; reading: MediaReading }[]
   links?: LinkReading[]
-  unreadable: { kind: string; reason: MediaUnreadable; error?: unknown }[]
+  unreadable: { kind: string; reason: MediaUnreadable; error?: unknown; cause?: string }[]
   partial?: { kind: string; reason: MediaUnreadable }[]
   /** Social addresses intake opened this turn, with whether reading them failed. */
   tried?: LinkTried[]
@@ -387,7 +387,9 @@ export function mediaPromptText(
       '<media-unreadable>',
       ...result.unreadable.map((item) => {
         const displayKind = item.kind.endsWith(' link') ? `${item.kind.slice(0, -5)} post` : item.kind
-        return `(The ${displayKind} could not be opened.)`
+        return item.cause
+          ? `(The ${displayKind} could not be opened: ${item.cause})`
+          : `(The ${displayKind} could not be opened.)`
       }),
       result.unreadable.some((item) => ATTACHMENT_KIND_NAMES.has(item.kind))
         ? 'Briefly acknowledge what you could not read in your own voice. Do not ask the sender to resend attached files.'

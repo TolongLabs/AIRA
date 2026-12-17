@@ -56,7 +56,12 @@ const AUTOFETCH_MAX_BODY = 64 * 1024
 /** Past this the connection is destroyed; between the two the request gets a 400. */
 const AUTOFETCH_READ_LIMIT = 1024 * 1024
 const autofetchDeliveryKey = z.uuid()
-const autofetchBody = z.strictObject({ chat: z.string().min(1).max(256), text: z.string() })
+const autofetchBody = z.strictObject({
+  chat: z.string().min(1).max(256),
+  text: z.string(),
+  mid: z.string().min(1).max(256).optional(),
+  addressed: z.boolean().optional()
+})
 const groupContextBody = z.strictObject({
   chat: z.string().min(1).max(256),
   sender: z.string().min(1).max(256),

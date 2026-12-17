@@ -514,7 +514,10 @@ for group in (True, False):
         data = {"isGroup": group, "body": "https://x.com/example/status/1"}
         assert asyncio.run(scope[fn.name](adapter, data)) == (data if addressed else None)
         if group:
-            helper.offer.assert_called_once_with(adapter, data)
+            helper.offer.assert_called_once()
+            assert helper.offer.call_args.args == (adapter, data)
+            # autofetch-addressed, applied on top, adds the gate's decision.
+            assert helper.offer.call_args.kwargs in ({}, {"addressed": addressed})
         else:
             helper.offer.assert_not_called()
 helper.offer.side_effect = RuntimeError("unavailable")
@@ -522,6 +525,11 @@ adapter._should_process_message.return_value = True
 data = {"isGroup": True}
 assert asyncio.run(scope[fn.name](adapter, data)) == data
 '''
+
+ADDRESSED_AUTOFETCH_TEST = GROUP_AUTOFETCH_TEST.replace(
+    'assert helper.offer.call_args.kwargs in ({}, {"addressed": addressed})',
+    'assert helper.offer.call_args.kwargs == {"addressed": addressed}',
+)
 
 GROUP_CONTEXT_TEST = r'''import ast, asyncio, sys, types
 from unittest.mock import Mock
@@ -1226,6 +1234,26 @@ async def test_reply_prefix_still_injected_when_text_in_history():
             "tests": [["{python}", "-c", GROUP_CONTEXT_TEST, "{target}"]],
             "cwd": ".",
             "why": "unaddressed group messages were dropped before the core could record them for context chaining",
+        },
+        {
+            "name": "autofetch-addressed",
+            "target": ADAPTER,
+            "present": "[aira] autofetch-addressed",
+            "edits": (('''                    if _af is not None:
+                        _af.offer(self, data)
+                except Exception:
+                    pass
+''',
+                       '''                    if _af is not None:
+                        # [aira] autofetch-addressed: the gate's decision lets the core explain a failed link.
+                        _af.offer(self, data, addressed=bool(should_process))
+                except Exception:
+                    pass
+'''),),
+            "syntax": py,
+            "tests": [["{python}", "-c", ADDRESSED_AUTOFETCH_TEST, "{target}"]],
+            "cwd": ".",
+            "why": "a group link that sent nothing was never explained, because the core could not tell whether the message addressed AIRA",
         },
         {
             "name": "legacy-photo",
