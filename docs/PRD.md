@@ -13,7 +13,7 @@ Status: draft 0.1, 15 Nov 2026. Not yet approved by the owner.
 | Surfaces | WhatsApp DMs and small groups: mention, reply, free-response chats, and text slash commands |
 | Host     | One Linux machine on a private network, behind the Hermes Agent WhatsApp gateway            |
 | Scope    | The chatbot only. The owner's operations tools on the same machine are out of scope         |
-| Status   | 47 requirements: 24 Shipped, 21 Partial, 1 Exists (faulty), 1 Planned                       |
+| Status   | 49 requirements: 28 Shipped, 20 Partial, 1 Exists (faulty)                                  |
 
 ## Problem
 
@@ -88,13 +88,14 @@ at this commit).
 
 ### Conversation
 
-| ID   | Requirement                                                                                                                           | Status  |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| FR-1 | Answer every DM from an allowed sender. In a group, answer a mention, a reply to AIRA, or any message in a chat set to free response. | Partial |
-| FR-2 | Keep one conversation window per chat, rebuilt from storage after a restart.                                                          | Shipped |
-| FR-3 | Merge messages sent in quick succession into one turn. Allow one active turn per chat.                                                | Shipped |
-| FR-4 | Run exactly one agent loop per turn. No second loop with a different prompt or tool set may answer a chat.                            | Shipped |
-| FR-5 | Honour mute and quiet hours on every delivery path, including proactive and scheduled messages.                                       | Partial |
+| ID    | Requirement                                                                                                                                                                                                                                                                                                                                          | Status  |
+| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| FR-1  | Answer every DM from an allowed sender. In a group, answer a mention, a reply to AIRA, or any message in a chat set to free response.                                                                                                                                                                                                                | Partial |
+| FR-2  | Keep one conversation window per chat, rebuilt from storage after a restart.                                                                                                                                                                                                                                                                         | Shipped |
+| FR-3  | Merge messages sent in quick succession into one turn. Allow one active turn per chat.                                                                                                                                                                                                                                                               | Shipped |
+| FR-4  | Run exactly one agent loop per turn. No second loop with a different prompt or tool set may answer a chat.                                                                                                                                                                                                                                           | Shipped |
+| FR-5  | Honour mute and quiet hours on every delivery path, including proactive and scheduled messages.                                                                                                                                                                                                                                                      | Partial |
+| FR-48 | In a group whose context chaining is on (off by default), give a reply the group's recent messages that did not address AIRA, up to the chat's `context.chainMessages`, as labelled untrusted background. They never start a turn and never reach memory, commands, tools or another chat. A forget, the switch going off and retention delete them. | Shipped |
 
 ### Characters And Per-Chat Settings
 
@@ -135,7 +136,8 @@ at this commit).
 | FR-23 | Give every tool call a timeout and a typed result. Every state change returns a receipt written by code; no receipt means it did not happen.                                                                                                                                                                                                                                                                                                                                                       | Shipped |
 | FR-24 | Ship the core tool set, each tool marked as callable by the model, by command, or both: recall, note, forget, chat history search, web search, read a page, read a social post, send a photo, set, list and cancel a reminder, mute, write a document, open a feedback report, and note a chat's own word.                                                                                                                                                                                         | Shipped |
 | FR-39 | Watch media a member sends, embeds or links, including video from social posts, through a dedicated media model (planned: `gemini-3.5-flash-lite`) with its own key, under size and time limits. Say so in character when a file cannot be read.                                                                                                                                                                                                                                                   | Partial |
-| FR-46 | Send a linked post's own media in a group whose switch is on (off by default): a message with up to 3 supported post links gets each post's video and photos back, up to 10 files a post, with no reply text and no model call. Never a thumbnail, link card or profile picture. A post that cannot be read sends nothing.                                                                                                                                                                         | Shipped |
+| FR-46 | Send a linked post's own media in a group whose switch is on (off by default): a message with up to 3 supported post links gets each post's video and photos back, up to 10 files a post, with no reply text and no model call. Never a thumbnail, link card or profile picture. A post that cannot be read sends no media; FR-49 covers why.                                                                                                                                                      | Shipped |
+| FR-49 | When a shared post sends nothing, say why in the character's voice. A group message that did not address AIRA gets one short notice; a DM or an addressed message gets the cause in its normal reply, plus a notice for causes the reply cannot see. A cause never names a tool, reader or code. At most one notice per chat every 2 minutes, never stored as memory, and mute, quiet hours and the spend cap apply.                                                                               | Shipped |
 | FR-44 | Provide the lessons and library tools behind a per-chat switch: lyrics, songs, vocabulary, glosses and the library. They follow the same registry rules and are built after the core set.                                                                                                                                                                                                                                                                                                          | Shipped |
 | FR-25 | Host external tool servers through the Model Context Protocol. A server is added in configuration with an allowlist of its tools and the chats that may use them. No external server is enabled at launch.                                                                                                                                                                                                                                                                                         | Partial |
 | FR-47 | Let a member type `/report` to receive a prefilled Google Form link without a model call, using the character's feedback line when provided. A random single-use reference privately links the answer to that sender and the chat's five newest turns. Pull answers outbound into SQLite, reject unknown, expired or reused references, expose one report to maintainers through a protected CLI or API, expire unused links after 7 days, and clear answers after 90 days without archiving them. | Partial |
@@ -236,6 +238,8 @@ Each group of requirements has one issue. An issue lists its requirements as a c
 | FR-45                             | [#90](https://github.com/TolongLabs/AIRA/issues/90)   |
 | FR-46                             | [#214](https://github.com/TolongLabs/AIRA/issues/214) |
 | FR-47                             | [#125](https://github.com/TolongLabs/AIRA/issues/125) |
+| FR-48                             | [#472](https://github.com/TolongLabs/AIRA/issues/472) |
+| FR-49                             | [#514](https://github.com/TolongLabs/AIRA/issues/514) |
 
 ## Pending Inputs
 
