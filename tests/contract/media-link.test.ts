@@ -1174,7 +1174,9 @@ describe('createLinkReader', () => {
     })
 
     const res = await reader.read([secretUrl], 5000, { media: true, social: true })
-    expect(res.unreadable).toEqual([{ kind: 'X link', reason: 'link' }])
+    expect(res.unreadable).toEqual([
+      { kind: 'X link', reason: 'link', cause: 'The post looks deleted, private or the link is broken.' }
+    ])
     expect(logLines).toEqual([
       expect.objectContaining({ event: 'media.link_failed', platform: 'x', reason: 'http_404' })
     ])
@@ -2266,7 +2268,9 @@ describe('turn pipeline link intake and media switch', () => {
     const r1 = await core.gateway.send(msg('m-1', `see ${failedUrl}`))
     expect(r1.content).toBe('okay!')
     expect(capturedMedia[0]).toContain('<media-unreadable>')
-    expect(capturedMedia[0]).toContain('(The X post could not be opened.)')
+    expect(capturedMedia[0]).toContain(
+      '(The X post could not be opened: The post looks deleted, private or the link is broken.)'
+    )
     expect(capturedMedia[0]).not.toContain(failedUrl)
 
     const r2 = await core.gateway.send(msg('m-2', `watch ${privateYtUrl}`))

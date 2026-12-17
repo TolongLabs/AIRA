@@ -1532,4 +1532,52 @@ describe('transient failures and download reasons (ADR-0212)', () => {
     await limitEnv.autofetch.fetch({ chat: limitEnv.waId, text: 'https://x.com/u/status/4' })
     expect(limitEnv.lookups).toEqual(['x:1', 'x:2', 'x:3', 'x:4'])
   })
+
+  it('asks for a failure notice only for an unaddressed group link that sent nothing, once per window', async () => {
+    const env = setup({ posts: { 'x:9': { photoUrls: ['https://img.example/a.jpg'] }, 'x:8': { attachments: [] } } })
+    const notice = vi.fn(async (request: { causes: string[] }) => `Sorry, ${request.causes.join(' ')}`)
+    const fetcher = createAutofetch({ ...env.options, notice })
+    const ask = (text: string, extra: { mid?: string; addressed?: boolean }) =>
+      fetcher.fetch({ chat: env.waId, text, ...extra })
+
+    // A broken link in a message that did not address AIRA: one notice with the plain cause.
+    const first = await ask('https://x.com/u/status/1', { mid: 'm-1', addressed: false })
+    expect(first.notice).toBe('Sorry, The post looks deleted, private or the link is broken.')
+    expect(notice).toHaveBeenCalledWith({
+      chatWaId: env.waId,
+      mid: 'm-1',
+      text: 'https://x.com/u/status/1',
+      causes: ['The post looks deleted, private or the link is broken.']
+    })
+
+    // Within 2 minutes a second failure stays silent.
+    env.advance(60_000)
+    expect((await ask('https://x.com/u/status/2', { mid: 'm-2', addressed: false })).notice).toBeUndefined()
+    env.advance(61_000)
+    // Addressed, or with no gate decision: the reply explains it, so no notice.
+    expect((await ask('https://x.com/u/status/3', { mid: 'm-3', addressed: true })).notice).toBeUndefined()
+    expect((await ask('https://x.com/u/status/4', { mid: 'm-4' })).notice).toBeUndefined()
+    // A link that sent a file, or a text-only post, stays silent.
+    expect((await ask('https://x.com/u/status/9', { mid: 'm-9', addressed: false })).notice).toBeUndefined()
+    expect((await ask('https://x.com/u/status/8', { mid: 'm-8', addressed: false })).notice).toBeUndefined()
+    expect(notice).toHaveBeenCalledTimes(1)
+
+    // A notice that throws is omitted and the batch still answers.
+    notice.mockRejectedValueOnce(new Error('model down'))
+    expect(await ask('https://x.com/u/status/5', { mid: 'm-5', addressed: false })).toEqual({ media: [] })
+  })
+
+  it('asks for no notice in a direct chat', async () => {
+    const env = setup({ type: 'dm' })
+    const notice = vi.fn(async () => 'never')
+    const fetcher = createAutofetch({ ...env.options, notice })
+    const batch = await fetcher.fetch({
+      chat: env.waId,
+      text: 'https://x.com/u/status/1',
+      mid: 'd-1',
+      addressed: false
+    })
+    expect(batch.notice).toBeUndefined()
+    expect(notice).not.toHaveBeenCalled()
+  })
 })

@@ -671,6 +671,21 @@ class Adapter:
             self.assertTrue(patches.apply_patch(autofetch_patch, self.tree, check_only=False, python=sys.executable), out.getvalue())
         self.assertIn("already applied", out.getvalue())
 
+        # autofetch-addressed passes the gate's decision on top of both, and the earlier self-tests still pass.
+        addressed_patch = next(p for p in all_patches if p["name"] == "autofetch-addressed")
+        self.assertGreater(all_patches.index(addressed_patch), ctx_idx)
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertFalse(patches.apply_patch(addressed_patch, self.tree, check_only=True, python=sys.executable), out.getvalue())
+        self.assertIn("ABSENT", out.getvalue())
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertTrue(patches.apply_patch(addressed_patch, self.tree, check_only=False, python=sys.executable), out.getvalue())
+        text = self.adapter.read_text(encoding="utf-8")
+        self.assertIn("_af.offer(self, data, addressed=bool(should_process))", text)
+        for patch in (autofetch_patch, context_patch, addressed_patch):
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertTrue(patches.apply_patch(patch, self.tree, check_only=False, python=sys.executable), out.getvalue())
+            self.assertIn("already applied", out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

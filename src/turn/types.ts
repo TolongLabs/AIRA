@@ -87,6 +87,8 @@ export interface TurnInput {
   media?: string
   /** Unaddressed group messages before this turn, oldest first, for prompt background only. */
   groupChat?: { senderId: string; content: string; at: string }[]
+  /** Why a shared post's media was not sent, one plain cause each. Present only on a media notice turn. */
+  mediaNotice?: string[]
 }
 
 /** Step 5. Prompt Engine implements it. */

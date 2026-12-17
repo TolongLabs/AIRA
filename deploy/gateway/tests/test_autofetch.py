@@ -47,6 +47,10 @@ class _Adapter:
             raise RuntimeError("bridge down")
         return _Result()
 
+    async def send(self, chat, content, reply_to=None, metadata=None):
+        self.sent.append(("text", chat, content, reply_to))
+        return _Result()
+
 
 class AutofetchTest(unittest.TestCase):
     def setUp(self):
@@ -144,11 +148,11 @@ class AutofetchTest(unittest.TestCase):
 
     def test_offer_runs_the_whole_job_in_the_background(self):
         adapter = _Adapter()
-        answer = ([{"kind": "image", "path": "/c/a.jpg"}], "key")
+        answer = ([{"kind": "image", "path": "/c/a.jpg"}], "key", None)
 
         async def scenario():
             with (
-                mock.patch.object(autofetch, "ask_core", return_value=answer) as ask,
+                mock.patch.object(autofetch, "ask_core_full", return_value=answer) as ask,
                 mock.patch.object(autofetch, "_delivery", return_value=True) as delivery,
             ):
                 autofetch.offer(adapter, self.message())
@@ -166,11 +170,11 @@ class AutofetchTest(unittest.TestCase):
 
     def test_retries_a_completion_the_core_did_not_take(self):
         adapter = _Adapter()
-        answer = ([{"kind": "image", "path": "/c/a.jpg"}], "key")
+        answer = ([{"kind": "image", "path": "/c/a.jpg"}], "key", None)
 
         async def scenario():
             with (
-                mock.patch.object(autofetch, "ask_core", return_value=answer),
+                mock.patch.object(autofetch, "ask_core_full", return_value=answer),
                 mock.patch.object(autofetch, "_delivery", side_effect=[True, False, True]) as delivery,
                 mock.patch.object(autofetch.asyncio, "sleep", new=mock.AsyncMock()),
             ):
@@ -180,6 +184,53 @@ class AutofetchTest(unittest.TestCase):
 
         calls = asyncio.run(scenario())
         self.assertEqual([call.args[0] for call in calls], ["claim", "complete", "complete"])
+
+    def test_sends_the_notice_once_after_the_media_replying_to_the_message(self):
+        adapter = _Adapter()
+        answer = ([{"kind": "image", "path": "/c/a.jpg"}], "key", "That reel is age-locked.")
+
+        async def scenario():
+            with (
+                mock.patch.object(autofetch, "ask_core_full", return_value=answer) as ask,
+                mock.patch.object(autofetch, "_delivery", return_value=True),
+            ):
+                autofetch.offer(adapter, self.message(messageId="m-1"), addressed=False)
+                await asyncio.gather(*list(autofetch._tasks))
+                return ask.call_args
+
+        call = asyncio.run(scenario())
+        self.assertEqual(call.kwargs, {"mid": "m-1", "addressed": False})
+        self.assertEqual(
+            adapter.sent,
+            [("image", GROUP, "/c/a.jpg"), ("text", GROUP, "That reel is age-locked.", "m-1")],
+        )
+
+    def test_sends_a_notice_with_no_media_and_nothing_when_absent(self):
+        adapter = _Adapter()
+
+        async def scenario(answer):
+            with (
+                mock.patch.object(autofetch, "ask_core_full", return_value=answer),
+                mock.patch.object(autofetch, "_delivery", return_value=True) as delivery,
+            ):
+                autofetch.offer(adapter, self.message(messageId="m-2"), addressed=False)
+                await asyncio.gather(*list(autofetch._tasks))
+                return delivery.call_args_list
+
+        self.assertEqual(asyncio.run(scenario(([], None, "Private group post."))), [])
+        self.assertEqual(asyncio.run(scenario(([], None, None))), [])
+        self.assertEqual(adapter.sent, [("text", GROUP, "Private group post.", "m-2")])
+
+    def test_sends_the_gate_decision_only_when_known(self):
+        seen = []
+
+        def opener(request, timeout):
+            seen.append(json.loads(request.data.decode("utf-8")))
+            return _Response(b'{"media": [], "notice": "  Gone.  "}')
+
+        self.assertEqual(autofetch.ask_core_full(GROUP, "x", opener=opener), ([], None, "Gone."))
+        autofetch.ask_core_full(GROUP, "x", mid="m-3", addressed=True, opener=opener)
+        self.assertEqual(seen, [{"chat": GROUP, "text": "x"}, {"chat": GROUP, "text": "x", "mid": "m-3", "addressed": True}])
 
     def test_offer_outside_an_event_loop_never_raises(self):
         autofetch.offer(_Adapter(), self.message())

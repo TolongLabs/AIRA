@@ -107,7 +107,7 @@ export function recordSocialLookup(
     downloadSkip?: MediaSkipReason
     emptyReason?: 'owner_mismatch' | 'operation_excluded' | 'preview_only' | 'no_media'
   } & ({ target: SocialPostTarget; platform?: undefined } | { target?: undefined; platform: SocialPlatform })
-): void {
+): string | undefined {
   const {
     ordinal = 0,
     target,
@@ -181,6 +181,7 @@ export function recordSocialLookup(
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(runId, ...fields, videoDurationBand ?? null, eligible, downloaded)
   }
+  return safeReason(reason) ?? undefined
 }
 
 function digest(key: string): string {

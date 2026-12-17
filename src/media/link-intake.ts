@@ -5,6 +5,7 @@ import { type ModelPostResult, modelPostResult, toPostPortResult } from '../soci
 import type { SocialLookupObserver, SocialLookupTrace, SocialPost, SocialPostLookup } from '../social/types.js'
 import { linkUrls, PLATFORM_NAME } from '../social/urls.js'
 import type { ModelCallRecord } from '../turn/types.js'
+import { causeFor } from './failure-cause.js'
 import type { MediaUnreadable } from './files.js'
 import type { MediaReading, MediaWatcher, WatchUrlSource } from './gemini-watcher.js'
 import { type MediaOutcome, readMedia } from './intake.js'
@@ -70,7 +71,8 @@ export interface LinkTried {
 export interface LinkReadResult {
   readings: { kind: MediaKind; reading: MediaReading }[]
   links?: LinkReading[]
-  unreadable: { kind: string; reason: MediaUnreadable }[]
+  /** `cause` is the plain reason a post link failed, for the character (src/media/failure-cause.ts). */
+  unreadable: { kind: string; reason: MediaUnreadable; cause?: string }[]
   partial?: { kind: string; reason: MediaUnreadable }[]
   tried?: LinkTried[]
   calls: ModelCallRecord[]
@@ -314,7 +316,13 @@ export function createLinkReader(options: LinkReaderOptions): LinkReader {
           const tried = triedFailed(target, lookup.canonicalUrl)
           return {
             readings: [],
-            unreadable: [{ kind: `${PLATFORM_NAME[lookup.platform]} link`, reason: 'link' }],
+            unreadable: [
+              {
+                kind: `${PLATFORM_NAME[lookup.platform]} link`,
+                reason: 'link',
+                ...(causeFor(lookup.reason) ? { cause: causeFor(lookup.reason)! } : {})
+              }
+            ],
             ...(tried.length > 0 ? { tried } : {}),
             calls: []
           }

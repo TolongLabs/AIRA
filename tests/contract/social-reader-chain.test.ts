@@ -691,7 +691,9 @@ describe('intake failures close the link to read_post and read_page', () => {
       { url: 'https://x.com/example_user/status/123', failed: true },
       { url: xTarget.canonicalUrl, failed: true }
     ])
-    expect(result.unreadable).toEqual([{ kind: 'X link', reason: 'link' }])
+    expect(result.unreadable).toEqual([
+      { kind: 'X link', reason: 'link', cause: 'The post looks deleted, private or the link is broken.' }
+    ])
   })
 
   it('records a successful or partial social read at intake with ModelPostResult, fixed note and rich internal post', async () => {
