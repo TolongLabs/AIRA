@@ -30,8 +30,9 @@ storage error. Legacy admission and shutdown retain their existing semantics. Se
 
 - Mute and quiet hours are settings. See [Data](data.md).
 - **One function decides.** `mayDeliver(chat, kind, now)` is the only code that answers whether a message may be
-  sent. Replies to a user message are always allowed. Proactive messages, reminders set by others and scheduled
-  routines are blocked while muted or quiet.
+  sent. Replies to a user message are always allowed. Proactive messages, reminders set by others, scheduled
+  routines and media failure notices ([Media Pipelines](media-pipelines.md#failure-notice)) are blocked while muted
+  or quiet.
 - **It runs twice for scheduled turns:** at admission, and again immediately before the reply is returned, because a
   mute can arrive while the turn runs.
 - A reminder a member set for themselves fires during quiet hours but not during a mute they set.
