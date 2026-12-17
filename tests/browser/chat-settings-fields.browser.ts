@@ -23,8 +23,8 @@ const MEMBER = 'fixture-fields-member'
 
 async function auth(page: import('playwright').Page, origin: string) {
   await page.goto(origin + '/app/preview/chats')
-  await page.getByPlaceholder('site token').fill(TOKEN)
-  await page.getByRole('button', { name: 'Save token' }).click()
+  await page.getByPlaceholder('owner token').fill(TOKEN)
+  await page.getByRole('button', { name: 'Sign in' }).click()
   await expect(page.getByRole('link', { name: 'Field Inventory', exact: true })).toBeVisible()
 }
 

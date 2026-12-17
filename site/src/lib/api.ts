@@ -1,13 +1,27 @@
 import { checkOwnerResponse } from './owner-response'
+import { signInToken } from './sign-in'
 /* The one door to the brain.
  *
  * Reads are open on loopback; off-loopback the sensitive ones (and every
- * write) need the token from ~/.hermes/brain/.site-token. A 401 asks for it
- * once, remembers it, and retries — the same flow the old app used, so an
+ * write) need the owner token. A sign-in link from `aira login` stores it;
+ * otherwise a 401 asks for it once, remembers it, and retries, so an
  * already-paired browser keeps working. The token never round-trips back out
- * of the API, and it is never put in a URL. */
+ * of the API, and no request ever carries it in a URL: a sign-in link holds it
+ * only in the fragment, which is removed before the first request. */
 
 const TOKEN_KEY = 'tolongai-token'
+
+;(function takeSignInLink() {
+  try {
+    const token = signInToken(window.location.hash)
+    if (token === undefined) return
+    // Remove the fragment first, so the token leaves the address bar even if storage is blocked.
+    window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search)
+    if (token) localStorage.setItem(TOKEN_KEY, token)
+  } catch {
+    /* private mode or no history: the prompt below still asks */
+  }
+})()
 
 export async function ownerImage(path: string, signal: AbortSignal): Promise<Blob> {
   const media = new URL(path, window.location.origin)
@@ -42,7 +56,7 @@ const pending = new Map<string, Promise<void>>()
 /** Ask for a token, once per storage key, no matter how many calls 401 at once. */
 export function requestToken(
   key: string = TOKEN_KEY,
-  message = 'This address needs the owner token: on the host run `aira dashboard --show-token`, or use the token from ~/.hermes/brain/.site-token'
+  message = 'Sign in: on the AIRA host, run `aira login` and open the link it prints. Or paste the owner token here.'
 ): Promise<void> {
   const open = pending.get(key)
   if (open) return open
@@ -64,12 +78,12 @@ export function requestToken(
     const input = document.createElement('input')
     input.type = 'password'
     input.autocomplete = 'off'
-    input.placeholder = 'site token'
-    input.setAttribute('aria-label', 'Owner site token')
+    input.placeholder = 'owner token'
+    input.setAttribute('aria-label', 'Owner token')
     input.className = 'min-h-11 flex-1 rounded-[10px] border border-line bg-sunk px-3 text-ink'
     const btn = document.createElement('button')
     btn.type = 'button'
-    btn.textContent = 'Save token'
+    btn.textContent = 'Sign in'
     btn.className = 'min-h-11 rounded-[10px] bg-accent px-4 font-semibold text-on-accent'
     btn.addEventListener('click', () => done(input.value.trim()))
     input.addEventListener('keydown', (e) => {

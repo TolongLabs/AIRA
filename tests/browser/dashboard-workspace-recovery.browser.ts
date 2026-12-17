@@ -8,8 +8,8 @@ const TOKEN = 'fixture-owner'
 
 async function auth(page: import('playwright').Page, origin: string) {
   await page.goto(origin + '/app/preview/chats')
-  await page.getByPlaceholder('site token').fill(TOKEN)
-  await page.getByRole('button', { name: 'Save token' }).click()
+  await page.getByPlaceholder('owner token').fill(TOKEN)
+  await page.getByRole('button', { name: 'Sign in' }).click()
   await page
     .getByText(/Chats|Chat Directory|No chats yet/)
     .first()

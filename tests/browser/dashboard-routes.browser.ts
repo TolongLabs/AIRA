@@ -480,8 +480,8 @@ async function startFixture(
 
 async function auth(page: import('playwright').Page, origin: string): Promise<void> {
   await page.goto(origin + '/app/preview/overview')
-  await page.getByPlaceholder('site token').fill(TOKEN)
-  await page.getByRole('button', { name: 'Save token' }).click()
+  await page.getByPlaceholder('owner token').fill(TOKEN)
+  await page.getByRole('button', { name: 'Sign in' }).click()
   await page.getByRole('heading', { name: 'Overview' }).waitFor()
 }
 
