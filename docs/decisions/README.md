@@ -465,7 +465,7 @@ The SQLite store, memory and forgetting, the lessons library, backups and the sh
 
 ## Site
 
-The owner site: its front end, write protection, hosting and footer editing. 10 records, in ID order.
+The owner site: its front end, write protection, hosting and footer editing. 11 records, in ID order.
 
 | ID       | Date       | Decision                                                              | Status   |
 | -------- | ---------- | --------------------------------------------------------------------- | -------- |
@@ -479,6 +479,7 @@ The owner site: its front end, write protection, hosting and footer editing. 10 
 | ADR-0183 | 2026-11-23 | [Route Owner Actions Through the Core Site][ADR-0183]                 | Accepted |
 | ADR-0184 | 2026-11-24 | [Use typed core commands for the dashboard][ADR-0184]                 | Accepted |
 | ADR-0186 | 2026-11-25 | [Select Owner Authority by Installation Mode][ADR-0186]               | Accepted |
+| ADR-0218 | 2026-12-17 | [Sign In to the Dashboard With a Host CLI Link][ADR-0218]             | Accepted |
 
 [ADR-0157]: 0157-keep-the-react-front-end-and-design-contract.md
 [ADR-0158]: 0158-require-a-literal-host-and-allowed-origin-for-site-writes.md
@@ -489,6 +490,7 @@ The owner site: its front end, write protection, hosting and footer editing. 10 
 [ADR-0183]: 0183-route-owner-actions-through-the-core-site.md
 [ADR-0184]: 0184-use-typed-dashboard-commands.md
 [ADR-0186]: 0186-select-owner-authority-by-installation-mode.md
+[ADR-0218]: 0218-sign-in-to-the-dashboard-with-a-host-cli-link.md
 [ADR-0182]: 0182-enforce-site-binding-footer-and-cron-guards.md
 
 ## Deployment

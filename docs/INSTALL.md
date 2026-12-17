@@ -24,14 +24,14 @@ cd AIRA
 
 1. Setup pulls `ghcr.io/tolonglabs/aira:stable`, verifies the service and prints the actual dashboard URL. A usable
    local desktop opens it; `--no-open` prints without opening. Opener failure does not stop the installed service.
-2. On a headless or SSH host, use the printed SSH forwarding command on your laptop, replacing `<user>@<host>`
-   with your login. Open the forwarded local URL and keep the SSH tunnel open. The two ends of a tunnel may use
-   different ports; use the actual remote port, not a guessed default. If the local port is busy, select another
-   local port and open that address instead.
-3. On the installation host, run `./aira dashboard --show-token` in an interactive owner terminal, including an
-   authorized SSH session with a TTY. Paste the token into the dashboard sign-in form and select **Save token**.
-   There is no credential reveal in JSON or non-interactive mode. Never put the token in a URL, command argument
-   or support log.
+2. On the installation host, run `aira login` (or `./aira login` from the checkout) in an interactive owner terminal,
+   including an authorized SSH session with a TTY. On an SSH host it first prints the tunnel command: run it on
+   your laptop and keep it open. Then open the sign-in link it prints. The link holds your owner token in its
+   fragment, which the browser never sends and the dashboard removes at once. Do not share the link. If the tunnel
+   port is busy on your laptop, change the first port number in the tunnel and the port in the link.
+3. To replace the owner token, run `aira login --new`. Every signed-in browser must sign in again. There is no
+   credential output in JSON or non-interactive mode. Never put the token in a query string, command argument or
+   support log.
 
 The CLI also installs `~/.local/bin/aira` and a private versioned runtime in `~/.local/share/aira/cli/`. Use that
 launcher, or continue using `./aira` from the checkout. If the launcher is not on `PATH`, setup prints its path.

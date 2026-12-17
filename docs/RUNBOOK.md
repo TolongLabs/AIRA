@@ -53,8 +53,9 @@ remain in use on existing legacy hosts.
 
 Configuration files, secrets, character packs and chat settings are specified in
 [`docs/trd/data.md`](trd/data.md). Change chat settings through the Chats page: each write validates like
-start-up, commits with a `setting_change` row, and applies on the next turn. The owner enters the site credential in the browser. The browser sends it in the
-`X-TolongAI-Token` header, and the core verifies it through the host owner service. The listener checks the request host and any supplied origin.
+start-up, commits with a `setting_change` row, and applies on the next turn. The owner signs in with the link that
+`aira login` prints on the host. The browser sends the token in the `X-TolongAI-Token` header, and the core verifies it
+through the host owner service. The listener checks the request host and any supplied origin.
 See [protected core queries](trd/site.md#protected-core-queries-and-scoped-settings) for the authorization
 and revision checks. After changing deployment configuration, use System Health to verify its applied revision.
 

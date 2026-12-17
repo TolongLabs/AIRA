@@ -119,9 +119,10 @@ The legacy installation instructions below remain valid for existing host-manage
 The portable host launcher is a root executable `aira` backed by standard-library Python 3 modules.
 It reads the selected install, not the source checkout or an unrelated Hermes profile. New installations
 use the explicit standalone mode and existing ones remain legacy. The explicit
-`aira dashboard --show-token` action reveals the local credential only to an interactive installation
-owner TTY (including authorized interactive SSH); it never reveals it to JSON output, unattended callers,
-a browser URL, logs or a subprocess argument. The CLI reads the token file internally for protected
+`aira dashboard --show-token` and `aira login` actions reveal the owner credential only to an interactive
+installation owner TTY (including authorized interactive SSH); they never reveal it to JSON output, unattended
+callers, logs or a subprocess argument. `aira login` prints it only in the fragment of a sign-in link, which the
+browser never sends ([Owner Sign-In](#owner-sign-in)). The CLI reads the token file internally for protected
 standalone probes, not a new authorization mechanism. Legacy owner credentials remain under their existing
 authority. The complete host-command contract is extended here before implementing the installer.
 
@@ -196,11 +197,40 @@ opener stdout and stderr so a launched browser cannot keep its output pipes open
 The opener exit itself is bounded to 15 seconds; failure is a warning after service verification.
 Expose only private loopback access for the initial portable path.
 
+### Owner Sign-In
+
+`aira login` is the owner's one command for reaching the dashboard
+([ADR-0218](../decisions/0218-sign-in-to-the-dashboard-with-a-host-cli-link.md)). It needs an interactive owner TTY,
+like `--show-token`; JSON and non-interactive runs are refused with `owner_auth_failed` before any credential is read
+or printed. It works in both modes with the mode's existing credential ([Site](site.md#owner-sign-in)): legacy
+`~/.hermes/brain/.site-token`, checked by the host owner service, and standalone `<data>/standalone/owner.token`. A
+stopped or unhealthy service is an error with the usual recovery. Otherwise it prints, in order:
+
+1. The SSH tunnel, when the site listens on loopback and the CLI runs in an SSH session. It forwards the site's port
+   number on both ends, so one URL works on the host and on the laptop, and it names the login user and the server
+   address of this session from `SSH_CONNECTION` (with `-p` for a port other than 22).
+2. The sign-in link: the dashboard URL with `#token=<credential>`.
+3. The plain dashboard URL, the credential file's path, and `aira login --new`.
+
+A missing or unusable credential is never replaced silently: the error points to `aira login --new`, which works
+even while the current credential is missing or rejected, because only `--new` skips the authenticated health check.
+A credential with characters outside `[A-Za-z0-9_-]` cannot ride in a link, so it is refused with the same pointer.
+`aira login --new` runs under the deploy lock. It writes a new credential of 32 random bytes as 64 lowercase hex
+characters, mode 0600, to a temporary file renamed over the old one, never through a symlink. The old credential stops
+working and every signed-in browser must sign in again. Legacy: the owner service reads the file on every check, so
+the new credential works at once; the owner's operations site uses it too. A pending host settings edit is signed with
+the legacy credential, so `--new` is refused with `settings_pending` until that edit is applied or discarded.
+Standalone: the core reads the file at start-up, so the CLI restarts the `aira` service; if the restart fails, the old
+credential is written back. Either way the CLI proves the new credential against the protected owner health route
+before it prints the link, and reports `owner_auth_failed` if that fails. The tunnel uses
+`-o ExitOnForwardFailure=yes`, so a busy laptop port fails at once; the output says to change the port in the tunnel
+and the link. `aira dashboard` prints the same same-port tunnel and ends with a line pointing to `aira login`.
+
 ### CLI Results and Commands
 
 Global flags: `--home PATH`, `--json`, `--non-interactive`. `--help` and `--version` are install-independent.
 `setup` takes `--site-port`, `--core-port`, `--image`, `--no-open`; `dashboard` takes
-`--open`, `--no-open`, `--show-token`. `status` and `doctor` are read-only. Config, attach, logs,
+`--open`, `--no-open`, `--show-token`; `login` takes `--new`. `status` and `doctor` are read-only. Config, attach, logs,
 and update follow their typed contracts as integrated, not generic file or host operations.
 
 For non-streaming `--json`, stdout is one object with `schemaVersion: 1`, `command`, `outcome`
@@ -474,7 +504,10 @@ Run by the operator on the host, with each step that changes the host confirmed 
 ## Deploy
 
 A GitHub Actions runner on the host, labelled `aira-dev2`, takes the `deploy` job after `check`, `scan` and `image`
-pass on a push to `main`. Deploys run one at a time. Every merge to `main` goes live.
+pass on a push to `main`. Deploys run one at a time. Every merge to `main` goes live. Before the deploy, the job
+installs the host CLI from the commit being deployed into `~/.local/share/aira/cli/` with the launcher
+`~/.local/bin/aira`, so `aira login` exists on the host. After a failed deploy the CLI can be one commit ahead of the
+running image; it reads only stable host files and routes.
 
 ![How one merge to main becomes a running container](../diagrams/release-deploy.svg)
 
