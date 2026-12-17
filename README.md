@@ -371,9 +371,10 @@ resumes with Docker unless deliberately stopped. Use `./aira` or the printed own
 
 ### Open The Owner Dashboard
 
-1. Run `./aira dashboard`. On SSH, use the printed forwarding command on your laptop and keep the tunnel open.
-2. Run `./aira dashboard --show-token` in an interactive owner terminal. Enter the token and select **Save token**.
-   Never put it in a URL or share it.
+1. Run `./aira login` in an interactive owner terminal. On SSH, run the tunnel command it prints on your laptop and
+   keep it open.
+2. Open the sign-in link it prints. The link holds your owner token, so do not share it. `./aira login --new` makes a
+   new token.
 3. Follow the Overview tasks: save and apply a main model in **System Settings**. The fictional **Example** pack
    is ready in Character Studio. Dashboard readiness does not mean chatbot readiness.
 4. With exact supported [Hermes v0.23.4](https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.4)

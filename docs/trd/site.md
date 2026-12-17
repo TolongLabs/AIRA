@@ -196,6 +196,23 @@ workspaces on demand. The [site build instructions](../../site/README.md) cover 
 Clearing a character at global, type or chat level must leave each active chat that uses that binding
 with a loaded effective character. A more specific binding keeps its precedence.
 
+## Owner Sign-In
+
+The owner signs in with the host command `aira login`
+([Deployment](deployment.md#owner-sign-in), [ADR-0218](../decisions/0218-sign-in-to-the-dashboard-with-a-host-cli-link.md)).
+It prints a sign-in link: the dashboard URL with `#token=<owner token>`. On load, the dashboard reads a fragment of
+that form before any request. It stores a token of 8 to 128 URL-safe characters under its existing storage key, then
+removes the fragment from the address with `history.replaceState`. A sign-in fragment that holds no usable token is
+removed and nothing is stored. No request URL ever carries the token. Other fragments, such as legacy bookmarks, are
+left alone.
+
+Without a stored token, a 401 opens the sign-in bar. It says: "Sign in: on the AIRA host, run `aira login` and open
+the link it prints. Or paste the owner token here." The field is labelled **Owner token** and the button
+**Sign in**. A wrong token is cleared on the next 401 and the bar asks again.
+
+The owner token is the mode's existing credential. Legacy: `~/.hermes/brain/.site-token`, checked by the host owner
+service on every request. Standalone: `<data>/standalone/owner.token`.
+
 ## Standalone Owner Authentication
 
 The installation mode in [Deployment](deployment.md#installation-modes) selects one authority.
@@ -215,8 +232,9 @@ The local owner token is 32 random bytes encoded as 64 lowercase hex characters 
 `<data>/standalone/owner.token`, newline-terminated, created once and read without accepting a symlink,
 non-regular file, incorrect owner, or group/other access. The private directory is mode 0700 and the
 credential is mode 0600. Rerunning or repairing the installation does not rotate the token.
-Invalid stored credentials fail startup rather than being replaced. The operator retrieves the credential
-only through the explicit interactive CLI command defined in [Deployment](deployment.md#standalone-cli).
+Invalid stored credentials fail startup rather than being replaced. Only the owner's explicit `aira login --new`
+replaces it. The operator retrieves the credential only through the interactive CLI commands defined in
+[Deployment](deployment.md#owner-sign-in).
 The browser keeps the existing storage key and sends the credential only on protected requests.
 
 Authenticated `GET /owner-api/core/health` retains its legacy envelope. In standalone it also includes
