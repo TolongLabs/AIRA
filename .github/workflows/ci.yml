@@ -743,7 +743,17 @@ jobs:
       - name: Install the host CLI
         continue-on-error: true
         run: |
-          python3 -c 'import sys; sys.path.insert(0, "deploy"); from cli.launcher import install_runtime; _, path, warnings = install_runtime("."); print("aira:", path); [print("warning:", w) for w in warnings]'
+          python3 - <<'EOF'
+          import sys
+          sys.path.insert(0, "deploy")
+          from cli.launcher import install_runtime
+          _, path, warnings = install_runtime(".")
+          print("aira:", path)
+          # The runner's shell has no ~/.local/bin on PATH; the owner's login shell does.
+          for warning in warnings:
+              if "not on PATH" not in warning:
+                  print("warning:", warning)
+          EOF
 
       - name: Deploy on host
         env:

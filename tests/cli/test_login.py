@@ -55,7 +55,7 @@ class LoginTextTests(unittest.TestCase):
                                     ssh_connection=SSH, user="owner", host_name="box", new=False)
         text = "\n".join(lines)
         self.assertEqual(text.count(token), 1)
-        self.assertIn(f"   http://127.0.0.1:9898/overview#token={token}", lines)
+        self.assertIn(f"   http://127.0.0.1:9898/app/#token={token}", lines)
         self.assertIn("1. On your computer, run this and leave it open:", lines)
         self.assertIn("2. Open this link in your browser to sign in:", lines)
         self.assertIn("Token file: /h/.site-token", lines)
@@ -138,7 +138,7 @@ class LoginCommandTests(unittest.TestCase):
             result, out = self.run_login(["login", "--new"], report(service="unhealthy"))
         token = install.legacy_token_file().read_text().strip()
         probe.assert_called_once_with("http://127.0.0.1:9898", token)
-        self.assertIn(f"http://127.0.0.1:9898/overview#token={token}", out)
+        self.assertIn(f"http://127.0.0.1:9898/app/#token={token}", out)
         self.assertIn("A new owner token is ready.", out)
         self.assertEqual(result["login"], {"tokenFile": str(install.legacy_token_file()), "newToken": True})
         self.assertNotIn(token, repr(result))
@@ -196,11 +196,26 @@ class LoginCommandTests(unittest.TestCase):
         path.write_text("b" * 64 + "\n")
         path.chmod(0o600)
         with (patch.object(install, "_project", return_value="aira"),
-              patch.object(compose, "compose_run", side_effect=compose.RunError("timeout"))):
+              patch.object(compose, "compose_run", side_effect=compose.RunError("timeout")),
+              patch.object(compose, "probe_owner_standalone", return_value=(False, {}))):
             with self.assertRaises(CommandError) as ctx:
                 self.run_login(["login", "--new"], report(mode="standalone"))
         self.assertEqual(ctx.exception.code, "owner_auth_failed")
         self.assertEqual(path.read_text(), "b" * 64 + "\n")
+
+    def test_a_timed_out_restart_that_took_the_new_token_keeps_it(self):
+        path = self.home / "aira" / "data" / "standalone" / "owner.token"
+        path.parent.mkdir(parents=True)
+        path.write_text("b" * 64 + "\n")
+        path.chmod(0o600)
+        with (patch.object(install, "_project", return_value="aira"),
+              patch.object(compose, "compose_run", side_effect=compose.RunError("timeout")),
+              patch.object(compose, "probe_owner_standalone", return_value=(True, {}))):
+            result, out = self.run_login(["login", "--new"], report(mode="standalone"))
+        token = path.read_text().strip()
+        self.assertNotEqual(token, "b" * 64)
+        self.assertIn(f"/app/#token={token}", out)
+        self.assertTrue(result["login"]["newToken"])
 
     def test_stopped_service_is_an_error(self):
         result, _ = self.run_login(["login"], report(service="stopped"))

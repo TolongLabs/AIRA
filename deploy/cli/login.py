@@ -56,7 +56,8 @@ def replace_owner_token(home: Path, manifest, path: Path, dashboard: dict, stand
                                              timeout_s=compose.COMPOSE_START_TIMEOUT_S)
         except compose.RunError:
             code = -1
-        if code != 0:
+        # A timed-out restart may still have started AIRA with the new token: prove it before rolling back.
+        if code != 0 and not compose.probe_owner_standalone(dashboard["port"], token)[0]:
             if old is not None:
                 install.atomic_write_text(path, old, mode=0o600)
             raise operational_error("owner_auth_failed", "AIRA could not restart, so the old owner token stays.",
@@ -68,7 +69,8 @@ def replace_owner_token(home: Path, manifest, path: Path, dashboard: dict, stand
         # The legacy owner service reads the file on every check, so the new token works at once.
         ok = compose.probe_owner_legacy(dashboard["url"].rsplit("/overview", 1)[0], token)
     if not ok:
-        raise operational_error("owner_auth_failed", "The new owner token is saved but the dashboard did not accept it.",
+        raise operational_error("owner_auth_failed",
+                                "The new owner token is saved but the dashboard did not accept it.",
                                 "login", f"Run aira doctor. The token is in {path}.")
     return token
 
@@ -102,23 +104,31 @@ def tunnel_command(site_url: str, ssh_connection: str | None, user: str) -> str 
     return f"ssh -N -o ExitOnForwardFailure=yes -L {port}:{target}:{port}{via} {user}@{server}"
 
 
+def sign_in_url(site_url: str) -> str:
+    """The site's /app/ path. Every dashboard entry serves it, and it keeps a fragment across its redirect."""
+    parts = urlsplit(site_url)
+    return f"{parts.scheme}://{parts.netloc}/app/"
+
+
 def sign_in_lines(site_url: str, token: str, token_file: Path, *, ssh_connection: str | None, user: str,
                   host_name: str, new: bool) -> list[str]:
     """What `aira login` prints, in order. The token appears only in the link's fragment."""
     tunnel = tunnel_command(site_url, ssh_connection, user)
     port = urlsplit(site_url).port
+    app = sign_in_url(site_url)
     lines = [f"AIRA dashboard on {host_name}", ""]
     if new:
         lines += ["A new owner token is ready. Every signed-in browser must sign in again.", ""]
     step = 1
     if tunnel:
         lines += [f"{step}. On your computer, run this and leave it open:", f"   {tunnel}",
-                  f"   If port {port} is busy on your computer, change the first {port} here and in the link.", ""]
+                  f"   If port {port} is busy on your computer, change the first {port} here and in the link.",
+                  "   If that address does not work from your computer, use the host name you normally ssh to.", ""]
         step += 1
-    lines += [f"{step}. Open this link in your browser to sign in:", f"   {site_url}#token={token}", ""]
+    lines += [f"{step}. Open this link in your browser to sign in:", f"   {app}#token={token}", ""]
     lines += [
         "The link holds your owner token. Do not share it.",
-        f"After you sign in, {site_url} opens the dashboard.",
+        f"After you sign in, {app} opens the dashboard.",
         f"Token file: {token_file}",
         "New token: aira login --new",
     ]
