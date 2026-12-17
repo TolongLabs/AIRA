@@ -546,7 +546,7 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
       const replyKey = replyLinkKey([input.text], (url) => findLinkTarget([url]), allowed.replyAllow)
       try {
         for (const [ordinal, entry] of picked.entries()) {
-          const { target, platform, skip: initialSkip } = entry
+          const { target, skip: initialSkip } = entry
           let skip = initialSkip
           const turnsLink = target !== undefined && target.lookupKey === replyKey
           const started = now()

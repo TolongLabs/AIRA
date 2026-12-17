@@ -39,7 +39,7 @@ describe('social network boundaries', () => {
       'api.fxtwitter.com',
       'cdn.syndication.twimg.com'
     ])
-    expect(fetcher).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ redirect: 'manual' }))
+    for (const [, init] of fetcher.mock.calls) expect(init).toMatchObject({ redirect: 'manual' })
   })
 
   it('checks IP literals without DNS and rejects private addresses', async () => {
