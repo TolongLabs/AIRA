@@ -84,6 +84,7 @@ import { type SnapshotReason, type SnapshotResult, startSnapshotTimer, takeSnaps
 import { type DataPaths, startStorage } from './storage/startup.js'
 import { admitPhotoIngress } from './storage/web-photo.js'
 import { createCommandRouter } from './tools/commands.js'
+import { STANDALONE_UNLISTED } from './tools/core/describe.js'
 import { registerCoreTools } from './tools/core/index.js'
 import { createExaPagePort, createExaSearchPort } from './tools/exa.js'
 import { createSerpApiIdentify } from './tools/identify.js'
@@ -728,6 +729,19 @@ export async function createApp(options: AppOptions): Promise<App> {
         feedback: config.feedback,
         searchDepth: config.search.depth,
         standaloneTextOnly: standalone,
+        list: {
+          // Served only by the legacy gateway, the host owner service or tools standalone never registers.
+          ...(standalone ? { unsupported: STANDALONE_UNLISTED } : {}),
+          ready: (key, context) => {
+            // Research searches too: with no search key every job fails for want of sources.
+            if (key === 'features.search' || key === 'features.research') return Boolean(search)
+            // The photo search key serves only a native photo route; elsewhere send_photo needs image search.
+            if (key === 'features.photos') return Boolean(search?.images || (photoSearch && photoRouteStatus()))
+            if (key !== 'features.media') return true
+            if (!mediaReadyNow()) return false
+            return !standaloneGateway || standaloneGateway.canReceiveMedia(context.typedRouteId, context.chat.chatId)
+          }
+        },
         ...(standaloneGateway
           ? {
               standaloneReportPermission: (context) =>
@@ -778,7 +792,8 @@ export async function createApp(options: AppOptions): Promise<App> {
     })
     closers.push(feedback.start(config.feedback.pollMinutes * 60_000))
     void feedback.tick()
-    // The lessons and library tools, behind `features.lessons`. No lyrics provider is built: those two tools say so.
+    // The lessons and library tools, behind `features.lessons`.
+    // No lyrics provider is built, so the lyrics tools stay hidden.
     if (!standalone) registerLessonTools(registry, { ...options.ports, filesDir: paths.files })
     // Host-dependent tools are not a supported standalone capability.
     if (!standalone) registerOwnerTools(registry, config.owner)

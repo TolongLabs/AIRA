@@ -60,6 +60,8 @@ export function lyricsSearchTool(
     mode: 'both',
     mutates: false,
     feature: 'features.lessons',
+    // No lyrics provider is built yet; without one, /lyrics stays out of /help.
+    permission: () => Boolean(ports.lyrics),
     command: {
       names: ['lyrics'],
       kind: 'skill',
@@ -99,6 +101,8 @@ export function lyricsFetchTool(storage: Storage, ports: ToolPorts): ToolDefinit
     mode: 'implicit',
     mutates: false,
     feature: 'features.lessons',
+    // No lyrics provider is built yet; without one, /lyrics stays out of /help.
+    permission: () => Boolean(ports.lyrics),
     async handler(args, context) {
       const candidate = getCandidate(storage, context.chat.chatId, args.candidateId)
       if (!candidate) {

@@ -137,10 +137,12 @@ describe('lessons and library tools', () => {
 
     const onOffered = registry.offered(onCtx).map((t) => t.schema.name)
     const onCmds = registry.commands(onCtx).map((c) => c.name)
+    // With no lyrics provider, the two lyrics tools and /lyrics stay hidden.
     for (const name of LESSON_TOOL_NAMES) {
-      expect(onOffered).toContain(name)
+      if (name.startsWith('lyrics_')) expect(onOffered).not.toContain(name)
+      else expect(onOffered).toContain(name)
     }
-    expect(onCmds).toContain('lyrics')
+    expect(onCmds).not.toContain('lyrics')
     expect(onCmds).toContain('song')
     expect(onCmds).toContain('word')
   })
@@ -389,7 +391,7 @@ describe('lessons and library tools', () => {
         callId: 'c-np-1',
         source: 'model'
       })
-    ).toMatchObject({ ok: false, kind: 'unavailable', reason: 'lyrics are not available' })
+    ).toMatchObject({ ok: false, kind: 'refused' })
 
     const fetchSpy = vi.fn(async () => ({
       title: 'Test Song',
@@ -412,6 +414,7 @@ describe('lessons and library tools', () => {
     const ctxA = makeCtx({ lessons: true })
     const ctxB = makeCtx({ lessons: true })
 
+    expect(registry.commands(ctxA).map((c) => c.name)).toContain('lyrics')
     const searchRes = await registry.call('lyrics_search', { query: 'song' }, ctxA, {
       callId: 'c-ls-1',
       source: 'model'

@@ -6,22 +6,38 @@ const ok = (data: unknown) => ({ ok: true as const, data })
 const tz = { timeZone: 'Asia/Kuala_Lumpur' }
 
 describe('direct command answers', () => {
-  it('lists commands with their descriptions', () => {
+  it('groups commands under plain headings, with a hint of what to type', () => {
     const text = renderDirect(
       'help',
-      ok({ commands: [{ command: '/remind', usage: '/remind', description: 'Sets a reminder.' }] }),
+      ok({
+        commands: [
+          { command: '/remind', group: 'Reminders', hint: 'what and when', description: 'Sets a reminder.' },
+          { command: '/remember', group: 'Memory', hint: 'something', description: 'Saves something about you.' },
+          { command: '/help', group: 'This chat', description: 'Shows this list.' }
+        ],
+        maxPerMessage: 2,
+        think: true
+      }),
       tz
     )
-    expect(text).toBe('Commands in this chat:\n- **/remind** Sets a reminder.')
-
-    const withThink = renderDirect(
-      'help',
-      ok({ commands: [{ command: '/remind', usage: '/remind', description: 'Sets a reminder.' }], think: true }),
-      tz
+    expect(text).toBe(
+      [
+        '**Commands you can use here**',
+        '',
+        '**Memory**',
+        '- **/remember** _something_: Saves something about you.',
+        '',
+        '**Reminders**',
+        '- **/remind** _what and when_: Sets a reminder.',
+        '',
+        '**This chat**',
+        '- **/help**: Shows this list.',
+        '',
+        'You can use up to 2 commands in one message.',
+        'Start a message with /think for a more careful answer.'
+      ].join('\n')
     )
-    expect(withThink).toBe(
-      'Commands in this chat:\n- **/remind** Sets a reminder.\nStart a message with /think to think harder on one turn.'
-    )
+    expect(renderDirect('help', ok({ commands: [] }), tz)).toBe('No commands are switched on in this chat.')
   })
 
   it('puts the character feedback line before the private form URL', () => {
@@ -32,13 +48,26 @@ describe('direct command answers', () => {
     expect(text).toBe('Tell me what went wrong using this form.\nhttps://form.invalid/viewform?entry.1=abcdefghij')
   })
 
-  it('names tools and features in words, never as ids', () => {
+  it('says what is on and off in plain words, never as ids', () => {
     const text = renderDirect(
       'list',
-      ok({ tools: ['web_search', 'reminder_set'], features: { 'features.search': true, 'features.voice': false } }),
+      ok({ on: [{ label: 'Web search', text: 'I look things up and read web pages.' }], off: ['Voice notes'] }),
       tz
     )
-    expect(text).toBe('Tools on here: web search, reminder set.\nFeatures on: search. Off: voice.')
+    expect(text).toBe(
+      [
+        '**What I can do in this chat**',
+        '',
+        '- **Web search**: I look things up and read web pages.',
+        '',
+        '**Off here:** Voice notes.',
+        '',
+        'Send /help to see the commands.'
+      ].join('\n')
+    )
+    expect(renderDirect('list', ok({ on: [], off: [] }), tz)).toBe(
+      '**What I can do in this chat**\n\nNothing extra is switched on in this chat.\n\nSend /help to see the commands.'
+    )
   })
 
   it('shows reminders in local time, with the repeat and who set it, and no id or UTC stamp', () => {

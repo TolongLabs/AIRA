@@ -2,7 +2,7 @@ import type { Config } from '../../config/schema.js'
 import type { TurnContext } from '../../turn/types.js'
 import type { ToolPorts } from '../ports.js'
 import { registryDepsOf, type ToolRegistry } from '../registry.js'
-import { helpTool, listTool } from './describe.js'
+import { helpTool, type ListOptions, listTool } from './describe.js'
 import { type FeedbackToolOptions, feedbackLinkTool } from './feedback.js'
 import { type IdentifyToolOptions, identifyImageTool } from './identify.js'
 import { forgetTool, historySearchTool, lingoNoteTool, noteTool, recallTool } from './memory.js'
@@ -42,6 +42,8 @@ export interface CoreToolOptions {
   standaloneReportPermission?: (context: TurnContext) => boolean
   standalonePhotoPermission?: (context: TurnContext) => boolean
   standaloneReminderScope?: ReminderScopeFor
+  /** What `/list` may claim on this install. */
+  list?: ListOptions
 }
 
 const DEFAULT_OPTIONS: CoreToolOptions = {
@@ -88,6 +90,6 @@ export function registerCoreTools(
   } else if (options.standaloneReportPermission) {
     registry.register({ ...makeReportTool(storage, ports), permission: options.standaloneReportPermission })
   }
-  registry.register(helpTool(registry))
-  registry.register(listTool({ ...registry, offered: (context) => registry.offered(context, true) }))
+  registry.register(helpTool(registry, options.list))
+  registry.register(listTool(registry, options.list))
 }

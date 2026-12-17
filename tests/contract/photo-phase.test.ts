@@ -318,10 +318,10 @@ describe('isolated photo preparation', () => {
     expect(registry.enabled('send_photo', context)).toBe(true)
     expect(registry.commands(context)).not.toContainEqual(expect.objectContaining({ name: 'photo' }))
     expect(registry.offered(context).map((tool) => tool.schema.name)).not.toContain('send_photo')
-    expect(await invoke('list', {}, 'list-call', 'command')).toMatchObject({
-      ok: true,
-      data: { tools: expect.not.arrayContaining(['send_photo']) }
-    })
+    const listed = await invoke('list', {}, 'list-call', 'command')
+    expect(listed.ok).toBe(true)
+    // /list speaks in plain words: never a tool id.
+    expect(JSON.stringify(listed)).not.toContain('send_photo')
     expect(await invoke('send_photo', { query: subject })).toMatchObject({ ok: false, kind: 'refused' })
     context.nativePhotoMode = false
     // A native preparation receipt must never appear as a legacy attachment replay.

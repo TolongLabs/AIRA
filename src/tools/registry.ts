@@ -84,8 +84,8 @@ export interface ToolRegistry {
   takeSources(turnId: string): SourceUse[]
   /** May this chat use this tool, in any mode? Feature switch and permission. */
   enabled(name: string, context: TurnContext): boolean
-  /** The tools the model may call this turn. Catalog mode is for `/list`, not for execution. */
-  offered(context: TurnContext, catalog?: boolean): OfferedTool[]
+  /** The tools the model may call this turn. */
+  offered(context: TurnContext): OfferedTool[]
   /** The commands this chat may use, sorted by name. */
   commands(context: TurnContext): CommandEntry[]
   /** Runs one call. Never throws: every failure is a typed result. */
@@ -213,11 +213,11 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     }
   }
 
-  const offeredDefs = (context: TurnContext, catalog = false): ToolDefinition[] =>
+  const offeredDefs = (context: TurnContext): ToolDefinition[] =>
     [...tools.values()].filter(
       (def) =>
         (def.mode === 'both' || def.mode === 'implicit') &&
-        (catalog || phaseAvailable(def.name, context)) &&
+        phaseAvailable(def.name, context) &&
         enabled(def.name, context)
     )
 
@@ -230,13 +230,11 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     return { ok: false, kind: 'refused', reason: 'state change after a page read', code: 'after_read' }
   }
 
-  const offeredExternals = (context: TurnContext, catalog = false): ExternalTool[] =>
-    [...externalTools.values()].filter(
-      (ext) => isExternalEnabled(ext, context) && (catalog || phaseAvailable(ext.name, context))
-    )
+  const offeredExternals = (context: TurnContext): ExternalTool[] =>
+    [...externalTools.values()].filter((ext) => isExternalEnabled(ext, context) && phaseAvailable(ext.name, context))
 
-  const offeredDescription = (def: ToolDefinition, context: TurnContext, catalog = false): string =>
-    !catalog && def.name === 'send_photo' && context.photo
+  const offeredDescription = (def: ToolDefinition, context: TurnContext): string =>
+    def.name === 'send_photo' && context.photo
       ? 'Show the member one real photo of something they asked to see.'
       : def.description
 
@@ -995,12 +993,12 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
 
     enabled,
 
-    offered(context: TurnContext, catalog = false): OfferedTool[] {
-      const coreOffered: OfferedTool[] = offeredDefs(context, catalog).map((def) => ({
+    offered(context: TurnContext): OfferedTool[] {
+      const coreOffered: OfferedTool[] = offeredDefs(context).map((def) => ({
         schema: {
           name: def.name,
-          description: offeredDescription(def, context, catalog),
-          parameters: (!catalog && def.name === 'send_photo' && context.photo
+          description: offeredDescription(def, context),
+          parameters: (def.name === 'send_photo' && context.photo
             ? z.toJSONSchema(ownedPhotoToolSchema, { io: 'input' })
             : z.toJSONSchema(def.schema)) as Record<string, unknown>
         },
@@ -1014,7 +1012,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
           readTainted(def, context) === undefined &&
           (def.name !== 'send_photo' || !context.photo || enabled(def.name, context))
       }))
-      const extOffered: OfferedTool[] = offeredExternals(context, catalog).map((ext) => ({
+      const extOffered: OfferedTool[] = offeredExternals(context).map((ext) => ({
         schema: {
           name: wireName(ext.name),
           description: ext.description,
