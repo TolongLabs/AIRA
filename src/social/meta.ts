@@ -34,24 +34,38 @@ const HEAD_LIMIT = 256 * 1024
 // The lookbehind anchors each name at its start, so a long unquoted run cannot make the scan quadratic.
 const ATTRIBUTE = /(?<![\w:.-])([a-zA-Z_:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
 
-/** The index of the `>` that ends the tag opened at `from`, skipping `>` inside quoted values; -1 when none. */
+const SPACE = new Set([' ', '\t', '\n', '\r', '\f'])
+// Elements whose text holds no tags, so a `<` inside them is text.
+const RAW_TEXT: Record<string, RegExp> = { script: /<\/script/i, style: /<\/style/i, title: /<\/title/i }
+
+/**
+ * The index of the `>` that ends the start tag opened at `from`, skipping a `>` inside a quoted value; -1 when none.
+ * A quote opens a value only right after `=`, as in HTML, never inside an unquoted value.
+ */
 function tagEnd(html: string, from: number): number {
-  let previous = ''
+  let state: 'other' | 'equals' | 'unquoted' = 'other'
   for (let at = from + 1; at < html.length; at++) {
-    const char = html[at]
+    const char = html[at] ?? ''
     if (char === '>') return at
-    if ((char === '"' || char === "'") && previous === '=') {
+    if (SPACE.has(char)) {
+      if (state === 'unquoted') state = 'other'
+    } else if (state === 'equals' && (char === '"' || char === "'")) {
       at = html.indexOf(char, at + 1)
       if (at < 0) return -1
+      state = 'other'
+    } else if (char === '=') {
+      state = state === 'unquoted' ? 'unquoted' : 'equals'
+    } else if (state === 'equals') {
+      state = 'unquoted'
     }
-    if (char !== ' ' && char !== '\t' && char !== '\n' && char !== '\r') previous = char ?? ''
   }
   return -1
 }
 
 /**
- * The attributes of each `<tag>` in the page's head, in linear time. Comments, scripts and styles are skipped, and a
- * `>` inside a quoted value does not end its tag, so text a user wrote into the page cannot pose as a head tag.
+ * The attributes of each `<tag>` in the page's head, in linear time. Comments, scripts, styles and the title are
+ * skipped, and a `>` inside a quoted value does not end its tag, so text a user wrote into the page cannot pose as a
+ * head tag.
  */
 export function headTags(html: string, tag: string): Record<string, string>[] {
   const head = html.slice(0, HEAD_LIMIT)
@@ -61,18 +75,33 @@ export function headTags(html: string, tag: string): Record<string, string>[] {
     const open = head.indexOf('<', at)
     if (open < 0) break
     if (head.startsWith('<!--', open)) {
-      const close = head.indexOf('-->', open + 4)
+      // `<!-->` and `<!--->` close at once, as in HTML.
+      const close = head.indexOf('-->', open + 2)
       if (close < 0) break
       at = close + 3
       continue
     }
-    // The head ends at its first real closing tag, not at one inside a comment, script or style.
+    // The head ends at its first real closing tag, not at one inside a comment, script, style or title.
     if (/^<\/head[\s>]/i.test(head.slice(open, open + 7))) break
+    const next = head[open + 1] ?? ''
+    if (next === '!' || next === '?' || next === '/') {
+      // A declaration, processing instruction or end tag: it holds no quoted value to skip.
+      const close = head.indexOf('>', open)
+      if (close < 0) break
+      at = close + 1
+      continue
+    }
+    if (!/[a-z]/i.test(next)) {
+      // A bare `<` is text.
+      at = open + 1
+      continue
+    }
     const close = tagEnd(head, open)
     if (close < 0) break
-    const name = /^<([a-z][a-z0-9-]*)/i.exec(head.slice(open, open + 16))?.[1]?.toLowerCase()
-    if (name === 'script' || name === 'style') {
-      const rest = head.slice(close).search(name === 'script' ? /<\/script/i : /<\/style/i)
+    const name = /^<([a-z][a-z0-9-]*)/i.exec(head.slice(open, open + 16))?.[1]?.toLowerCase() ?? ''
+    const rawEnd = RAW_TEXT[name]
+    if (rawEnd) {
+      const rest = head.slice(close).search(rawEnd)
       if (rest < 0) break
       at = close + rest + 2
       continue
