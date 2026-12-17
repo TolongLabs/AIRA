@@ -816,10 +816,10 @@ A member who shares a post and gets nothing back learns why, in the character's 
   naming tools, code or how media is fetched. It offers no tools, its shape is short (at most 280 characters, one
   bubble), and it never saves memory. Mute and quiet hours apply. In a DM it runs the same way.
 - **Limits.** One notice per message, naming each cause once. At most one notice per chat every 2 minutes; a later
-  failure in that window stays silent. The notice turn has 20 s, ending 1 s before the 60 s job deadline, and does not start with
-  under 5 s left. Autofetch stops waiting for a notice at the job deadline, so a notice queued behind the chat's turns
-  never holds back the media; the late turn then declines at admission. Its stored
-  message never becomes memory, answers only itself and leaves later windows when the notice was not sent. A model failure, a
+  failure in that window stays silent. The notice turn has 20 s, ending 1 s before the 60 s job deadline, and does not
+  start with under 5 s left. Autofetch stops waiting for a notice at the job deadline, so a notice queued behind the
+  chat's turns never holds back the media; the late turn then declines at admission. Its stored message never becomes
+  memory, answers only itself and leaves later windows when the notice was not sent. A model failure, a
   breaker, the spend cap, mute, quiet hours or an empty reply omits the notice and records why: a turn row when the turn
   started, else a `media_notice.skipped` or `autofetch.notice_skipped` log line with the reason. It never sends the
   pack's error line.
