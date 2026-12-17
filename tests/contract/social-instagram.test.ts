@@ -440,15 +440,28 @@ describe('gated Instagram posts', () => {
   })
 
   it('keeps a > inside a quoted value and ignores a closing head tag inside a script', () => {
+    const injected = "x > <meta property='og:url' content='https://www.instagram.com/evil/reel/X/'>"
     const html = `<html><head><script>const s = "</head>"</script>
+      <meta property="og:description" content="${injected}">
       <meta property="og:url" content="https://www.instagram.com/example.user/reel/DGate00001/">
       <meta property="og:title" content="Example User on Instagram: &quot;a > b&quot;">
-      <meta property="og:description" content="x > <meta property='og:url' content='https://www.instagram.com/evil/reel/X/'>">
     </head>${gatedBlock('XIGPolarisImageMedia')}</html>`
+    expect(headTags(html, 'meta')).toHaveLength(3)
     expect(parseInstagramPageResult(html, reelTarget, 1500)).toMatchObject({
       status: 'gated',
       post: { authorHandle: 'example.user', text: 'a > b' }
     })
+  })
+
+  it('treats a bare < in the title and bogus or empty comments as text that never crosses the head', () => {
+    const url = '<meta property="og:url" content="https://www.instagram.com/example.user/reel/DGate00001/">'
+    const fake = '<meta property="og:title" content="Fake on Instagram: &quot;Body&quot;">'
+    for (const trap of ["<title>a < b, c = 'd</title>", "<! x = '>", "<?pi x = '>", '<!-->', '<!--->']) {
+      const html = `<html><head>${url}${trap}</head><body>' >${fake}<!-- --></body></html>`
+      expect(headTags(html, 'meta')).toHaveLength(1)
+    }
+    const title = "<title>a < b, c = 'd</title>"
+    expect(headTags(`<head>${title}<link rel="canonical" href="https://x.test/"></head>`, 'link')).toHaveLength(1)
   })
 
   it('reports a gated photo post with metadata as missing its media', async () => {
