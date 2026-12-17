@@ -11,7 +11,13 @@ import { detectMood, type MoodJudge } from './mood.js'
 import { withQuote } from './quote.js'
 import { newSeed } from './random.js'
 import { cleanSenderName } from './sender-name.js'
+
 import { detectLengthBypass, drawShape, shapeText } from './shape.js'
+
+/** A member name as a window label: brackets and line breaks removed, nothing else changed. */
+function windowName(name: string): string {
+  return name.replace(/[[\]\n]/g, '')
+}
 
 /** What the model sees for a message with no text: a file sent with no caption. */
 const NO_TEXT = '(no text, only a file)'
@@ -137,14 +143,16 @@ function formatMessages(input: TurnInput, names: Map<string, string> = new Map()
   const messages: ModelMessage[] = []
   const mediaIndex = input.media ? input.window.findLastIndex((message) => message.role === 'user') : -1
 
-  const labelOf = (senderKey: string): string => {
+  // Window labels keep the name as before chaining (docs/trd/prompt-engine.md#context-chaining); stray lines use
+  // the stricter cleaning, because their names arrive with untrusted text.
+  const labelOf = (senderKey: string, clean: (name: string) => string = windowName): string => {
     let memberNumber = memberNumbers.get(senderKey)
     if (memberNumber === undefined) {
       memberNumber = memberNumbers.size + 1
       memberNumbers.set(senderKey, memberNumber)
     }
     // A member the gateway named is called by name; anyone else keeps a stable number.
-    const name = cleanSenderName(names.get(senderKey) ?? '')
+    const name = clean(names.get(senderKey) ?? '')
     return name || `member ${memberNumber}`
   }
 
@@ -171,7 +179,7 @@ function formatMessages(input: TurnInput, names: Map<string, string> = new Map()
         .replace(/[<>\p{Cf}]/gu, '')
         .replace(/[\p{Cc}\u2028\u2029\s]+/gu, ' ')
         .trim()
-      lines.push(`${labelOf(stray.senderId)}: ${safe}`)
+      lines.push(`${labelOf(stray.senderId, cleanSenderName)}: ${safe}`)
       strayIndex++
     }
     if (lines.length > 0) {
