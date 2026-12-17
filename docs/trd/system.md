@@ -540,7 +540,7 @@ The gateway drops a group message that does not address AIRA. For a chat whose `
 
 - **What is sent.** `POST /v1/aira/context` with `{ chat, sender, mid, name, text, addressed, receivedAt }`. `receivedAt`
   is when the helper took the message; the core uses it as the row's time when it is at most 5 minutes old and not in
-  the future, and otherwise uses its own clock. `name` is cut at 40 characters. A message that passed the
+  the future, and otherwise uses its own clock. `name` is sent only when it is at most 40 characters, never cut. A message that passed the
   gate is sent with `addressed: true` and empty text: it only marks the trigger's place in the order. Messages the
   bridge marks as the bot account's own (`fromMe` or `fromOwner`), broadcasts, direct chats, messages with no text
   and commands that start with `/` are not sent.
