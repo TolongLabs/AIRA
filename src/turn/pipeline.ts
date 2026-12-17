@@ -193,7 +193,12 @@ export interface MediaNoticeRequest {
   text: string
   /** One plain cause per failed link (src/media/failure-cause.ts). */
   causes: string[]
+  /** When the autofetch job that asks must answer, in epoch ms. The notice turn ends by then. */
+  deadlineAt?: number
 }
+
+/** Below this much time left, a notice is not started: it could not answer before the gateway gives up. */
+const MEDIA_NOTICE_MIN_MS = 5_000
 
 /** Time a media notice has, inside the autofetch job deadline. */
 const MEDIA_NOTICE_DEADLINE_MS = 20_000
@@ -487,8 +492,9 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       delivery,
       deadline: storedPhoto
         ? Math.min(Date.parse(storedPhoto.deadline), now().getTime() + config.llm.turnDeadlineMs)
-        : now().getTime() +
-          (notice ? Math.min(MEDIA_NOTICE_DEADLINE_MS, config.llm.turnDeadlineMs) : config.llm.turnDeadlineMs),
+        : delivery.kind === 'media_notice'
+          ? Math.min(now().getTime() + MEDIA_NOTICE_DEADLINE_MS, delivery.deadlineAt)
+          : now().getTime() + config.llm.turnDeadlineMs,
       ...(deps.nativePhotos ? { nativePhotoMode: true } : {}),
       sources: createTurnSources(),
       ...(typedRouteId ? { typedRouteId } : {}),
@@ -529,8 +535,18 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       stage(`admit:${decision.reason}`)
       return decline('muted')
     }
-    // A notice is never worth a limit line: past the cap it is simply not sent.
-    if (notice && deps.hooks?.spendAllows?.() === false) return decline('declined')
+    if (delivery.kind === 'media_notice') {
+      // A notice is never worth a limit line: past the cap or out of time it is simply not sent, and recorded.
+      if (deps.hooks?.spendAllows?.() === false) {
+        stage('admit:budget')
+        outcome.fields.failureKind = 'budget'
+        return decline('declined')
+      }
+      if (delivery.deadlineAt - now().getTime() < MEDIA_NOTICE_MIN_MS) {
+        stage('admit:deadline')
+        return decline('declined')
+      }
+    }
     if (delivery.kind !== 'research' && deps.hooks?.spendAllows?.() === false) {
       return line('limit', 'budget', new Error('the monthly spend cap is reached'))
     }
@@ -1133,6 +1149,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           maxChars: MEDIA_NOTICE_MAX_CHARS,
           lengthBypass: false
         }
+        delete built.record.lengthBypass
         const shape = built.system.find((block) => block.name === 'shape')
         if (shape) shape.text = `One short message, at most ${MEDIA_NOTICE_MAX_CHARS} characters.`
       }
@@ -1453,7 +1470,11 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       )
       let second = again ? cleanRun(again) : undefined
       let handledBy = 'regenerate'
-      if (identity && (!second || second.error || second.fourthWall || second.replacedBy || !second.content.trim())) {
+      if (
+        identity &&
+        !notice &&
+        (!second || second.error || second.fourthWall || second.replacedBy || !second.content.trim())
+      ) {
         second = cleanRun({ ...run, text: `My name here is ${pack.card.displayName}. I’m a fictional character.` })
         handledBy = 'character_intro'
       }
@@ -1666,6 +1687,11 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
             } else if (newest.portableReminder) {
               if (claimPortableReminder(db, chat.chatId, turnId, newest.mid) !== 1)
                 throw new Error('portable reminder occurrence is unavailable')
+            } else if (newest.scheduled?.kind === 'media_notice') {
+              // A notice answers its own stored row only, never a member's earlier or interrupted message.
+              db.prepare(
+                "UPDATE session_message SET turn_id = ? WHERE chat_id = ? AND role = 'user' AND mid = ? AND turn_id IS NULL"
+              ).run(turnId, chat.chatId, newest.mid)
             } else {
               claimPending(db, chat.chatId, turnId, newest.mid, deps.mayRunPortableReminder !== undefined)
             }
@@ -1896,7 +1922,10 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         for (const waiter of batch) for (const settler of waiter.settlers) settler.reject(error)
         return
       }
-      const intentionalEmpty = outcome?.state === 'declined' || outcome?.fields.failureKind === 'binding_invalid'
+      const intentionalEmpty =
+        outcome?.state === 'declined' ||
+        outcome?.fields.failureKind === 'binding_invalid' ||
+        batch.at(-1)?.scheduled?.kind === 'media_notice'
       let fallbackLine = intentionalEmpty ? undefined : (outcome?.context?.character.lines.error ?? defaultErrorLine())
       if (!opened || (!intentionalEmpty && fallbackLine === undefined)) {
         shouldReject = true
@@ -2385,13 +2414,24 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     if (chat?.status !== 'active' || chat.type !== 'group') return null
     const causes = [...new Set(request.causes.filter((cause) => cause.trim() !== ''))].slice(0, 3)
     if (causes.length === 0) return null
+    const deadlineAt = request.deadlineAt ?? now().getTime() + MEDIA_NOTICE_DEADLINE_MS
+    if (deadlineAt - now().getTime() < MEDIA_NOTICE_MIN_MS) return null
+    // Nothing is stored for a notice that may not be sent now; the turn asks again before it returns.
+    const settings = resolveSettings(storage, chat)
+    if (!mayDeliver(deliverySettings(settings), { kind: 'media_notice', causes, deadlineAt }, now()).allowed)
+      return null
+    if (deps.hooks?.spendAllows?.() === false) return null
     const mid = `notice-${request.mid}`
-    // The member's words are data: no tag inside may close the block.
-    const body = request.text.replace(/<\/?[a-z_-][^>]*>/gi, '').slice(0, 2000)
+    // A WhatsApp id never reaches the window or the model, and no tag inside may close the block.
+    const characterId = settings['character']?.value
+    const packName = typeof characterId === 'string' ? deps.packs().packs.get(characterId)?.card.displayName : undefined
+    const body = rewriteMentions(storage, request.text, { selfIds: deps.config.gateway?.selfIds, packName })
+      .replace(/<\/?[a-z_-][^>]*>/gi, '')
+      .slice(0, 2000)
     const reply = await admit(
       chat,
       { chatId: chat.chatId, mid, senderId: ROUTINE_SENDER },
-      { kind: 'media_notice', causes },
+      { kind: 'media_notice', causes, deadlineAt },
       (db) => {
         storeUserMessage(
           db,
@@ -2402,6 +2442,11 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
             mid
           },
           now
+        )
+        // A member's unaddressed words never become memory.
+        db.prepare("UPDATE session_message SET memory_skip = 1 WHERE chat_id = ? AND role = 'user' AND mid = ?").run(
+          chat.chatId,
+          mid
         )
       },
       { command: true }

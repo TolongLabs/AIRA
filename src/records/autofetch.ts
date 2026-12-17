@@ -181,7 +181,8 @@ export function recordSocialLookup(
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(runId, ...fields, videoDurationBand ?? null, eligible, downloaded)
   }
-  return safeReason(reason) ?? undefined
+  // The raw reason, before the record's normalising: a cause is chosen from it (src/media/failure-cause.ts).
+  return reason
 }
 
 function digest(key: string): string {

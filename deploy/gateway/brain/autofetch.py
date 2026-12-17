@@ -165,10 +165,7 @@ async def send_all(adapter, chat: str, media: list[dict]) -> list[bool]:
 async def send_notice(adapter, chat: str, notice: str, mid: str | None) -> bool:
     """Send the failure notice once as text, replying to the member's message when possible. Never raises."""
     try:
-        try:
-            result = await adapter.send(chat, notice, reply_to=mid or None)
-        except TypeError:
-            result = await adapter.send(chat, notice)
+        result = await (adapter.send(chat, notice, reply_to=mid) if mid else adapter.send(chat, notice))
         return bool(getattr(result, "success", False))
     except Exception as exc:
         try:

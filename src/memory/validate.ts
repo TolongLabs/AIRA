@@ -53,6 +53,8 @@ export function quotable(messages: EpisodeMessage[]): EpisodeMessage[] {
     (message) =>
       message.role === 'user' &&
       message.senderId !== undefined &&
+      // Code's own messages (jobs, research findings, a shared post's notice) are never a member's words.
+      message.senderId !== 'routine' &&
       !message.skip &&
       message.content !== FORGOTTEN_MESSAGE &&
       !SCHEDULED.test(message.content)
