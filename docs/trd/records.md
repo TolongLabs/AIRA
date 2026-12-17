@@ -125,7 +125,7 @@ No external telemetry or automatic diagnostic upload.
 - The default logger redacts every value found in `process.env`, not only `.env` entries. A value shorter than 6
   characters is not masked, so a short secret is not safe to rely on. Redaction lives in `src/records/redact.ts`.
 
-Verbatim text is kept in three places only:
+Verbatim text is kept in four places only:
 
 | Store                 | Holds                                                      | Retention                               |
 | --------------------- | ---------------------------------------------------------- | --------------------------------------- |
