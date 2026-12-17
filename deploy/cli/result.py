@@ -186,6 +186,11 @@ def progress(message: str) -> None:
 
 def render_human(envelope: dict) -> None:
     state = envelope.get("state", {})
+    if envelope.get("command") == "login" and envelope.get("outcome") == "ok":
+        # `aira login` has already printed its steps; only warnings follow.
+        for warning in envelope.get("warnings", []):
+            sys.stdout.write(f"warning: {warning}\n")
+        return
     if envelope.get("outcome") == "ok":
         sys.stdout.write(f"ok: {envelope.get('command')}\n")
     else:
@@ -216,3 +221,5 @@ def render_human(envelope: dict) -> None:
         sys.stdout.write(f"dashboard: {dashboard['url']}\n")
         if dashboard.get("forwarding"):
             sys.stdout.write(f"forwarding: {dashboard['forwarding']}\n")
+        if envelope.get("command") == "dashboard" and envelope.get("outcome") == "ok":
+            sys.stdout.write("sign in: run aira login for a sign-in link\n")

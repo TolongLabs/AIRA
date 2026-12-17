@@ -433,7 +433,7 @@ def _dashboard(bindings):
     return {
         "url": url_for(bindings[9890], "/overview"), "port": port, "sitePort": port,
         "corePort": bindings.get(9881, (None, None))[1],
-        "forwarding": f"ssh -N -L 127.0.0.1:9890:{target}:{port} <user>@<host>",
+        "forwarding": f"ssh -N -o ExitOnForwardFailure=yes -L {port}:{target}:{port} <user>@<host>",
     }
 
 
