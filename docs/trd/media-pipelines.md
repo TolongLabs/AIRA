@@ -499,10 +499,11 @@ search results must respect host exclusions before retrieving or passing content
   the post's text, author, date and photos (`all_subattachments`, each photo's `viewer_image`); when the page holds
   no post, or the post is a video, yt-dlp reads it. A `pfbid` link names its story by the page's own canonical numeric
   post id, accepted only when the story's actor id also equals the link's numeric owner id. A page whose canonical address is
-  a group's `/about/` is a private group and fails as `gated`. For an official group permalink, T0 keeps the group and post
-  identity after resolving a share. A video with a different ID is deliverable only when the matching story lists
-  that native video attachment and the extractor reports the same group permalink. Evidence is local to one lookup. Facebook video links, Bilibili and YouTube use yt-dlp. YouTube can fall back to oEmbed for title and author.
-  Lemon8 uses its logged-out article page. See [Platform Mirrors And Readers](#platform-mirrors-and-readers)
+  a group's `/about/` is a private group and fails as `gated`, and yt-dlp is not tried. For an official group permalink,
+  T0 keeps the group and post identity after resolving a share. A video with a different ID is deliverable only when the
+  matching story lists that native video attachment and the extractor reports the same group permalink. Evidence is
+  local to one lookup. Facebook video links, Bilibili and YouTube use yt-dlp. YouTube can fall back to oEmbed for title
+  and author. Lemon8 uses its logged-out article page. See [Platform Mirrors And Readers](#platform-mirrors-and-readers)
   for the TikTok, Reddit, Rednote, Douyin and LinkedIn chains.
 - **Photos.** A post keeps every photo of its own, in order, up to `MAX_POST_PHOTOS` (20): X's photos, Bluesky's
   images, the photo items of a Threads or Instagram carousel, and a Facebook post's photos. Its one picture (`imageUrl`) is separate: the first photo, else
@@ -746,12 +747,12 @@ for that message. The normal reply does not send the fetched files again. Fetchi
   reads. A transient lookup failure (a timeout, HTTP 429, an HTTP 5xx, the job deadline or a reader that threw)
   releases the target's reservation at once, so the next share of the link is looked up again.
   Resolved aliases must also win the canonical target reservation. Reservations survive restart.
-- **Records.** A recognized target can create a `job_run` even when selection skips it. Outcomes include
-  `ready`, `nothing`, `failed` and `interrupted`. A returned batch has an ordered slot list and a
-  short-lived opaque key. The gateway calls `POST /v1/aira/autofetch/claim` with the key and, after adapter
-  calls, `POST /v1/aira/autofetch/complete` with the key and an ordered boolean outcome per slot.
-  A missing completion leaves delivery unknown. Each file has one slot and one adapter outcome.
-  A completed or expired batch cannot be claimed again. Restart invalidates outstanding keys and clears leftovers.
+- **Records.** A recognized target or an audited unrecognised link can create a `job_run` even when selection skips it.
+  Outcomes include `ready`, `nothing`, `failed` and `interrupted`. A returned batch has an ordered slot list and a
+  short-lived opaque key. The gateway calls `POST /v1/aira/autofetch/claim` with the key and, after adapter calls,
+  `POST /v1/aira/autofetch/complete` with the key and an ordered boolean outcome per slot. A missing completion leaves
+  delivery unknown. Each file has one slot and one adapter outcome. A completed or expired batch cannot be claimed
+  again. Restart invalidates outstanding keys and clears leftovers.
 - **Download reasons.** Every eligible file that is not saved records why: `too_long`, `unknown_duration`,
   `compression_failed`, `download_timeout` (its budget or the job deadline ran out), `wrong_type` (the type or
   signature does not match the attachment) or `download_failed` (any other refusal). The lookup row keeps the video's
@@ -759,7 +760,8 @@ for that message. The normal reply does not send the fetched files again. Fetchi
 - **Empty posts.** A readable post with no file to send records why instead of one shared code: `no_media` (the post is
   text only), `preview_only` (media was seen but no native attachment proved it), `owner_mismatch` (the post or its
   attachments belong to another post) or `operation_excluded` (native media exists, but this platform or chat does not allow that
-  kind). Verified native attachments stay the only deliverable media; a preview is never sent.
+  kind). A post the platform hides records `gated`, which wins over these codes. Verified native attachments stay the
+  only deliverable media; a preview is never sent.
 - **Recognition audit.** In a chat with autofetch on, a link on a supported platform's own host that names no post
   records one skipped row with the platform and `unrecognised_link`. A recognised link past the three-link limit records
   `link_limit`. At most eight skipped rows are kept per message. No URL, path or hostname is stored. Neither kind
