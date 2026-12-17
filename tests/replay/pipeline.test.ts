@@ -1777,6 +1777,15 @@ describe('a media failure notice', () => {
     expect(one(core.storage, "SELECT turn_id FROM session_message WHERE mid = 'notice-o-2'")).toBe('t-int')
   })
 
+  it('ends the notice turn a second before the job deadline', async () => {
+    const runner = scriptedRunner(() => 'too late anyway')
+    const core = await startTestCore({ runner })
+    core.activate(GROUP_CHAT, 'group')
+    const deadlineAt = Date.now() + 10_000
+    await core.turns.handleMediaNotice?.({ chatWaId: GROUP_CHAT, mid: 'gr-1', text: 'x', causes, deadlineAt })
+    expect(runner.inputs[0]?.context.deadline).toBeLessThanOrEqual(deadlineAt - 1_000)
+  })
+
   it('runs in a direct chat too', async () => {
     const runner = scriptedRunner(() => 'That one is age-locked.')
     const core = await startTestCore({ runner })
