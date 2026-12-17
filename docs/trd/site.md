@@ -200,8 +200,8 @@ with a loaded effective character. A more specific binding keeps its precedence.
 
 The owner signs in with the host command `aira login`
 ([Deployment](deployment.md#owner-sign-in), [ADR-0218](../decisions/0218-sign-in-to-the-dashboard-with-a-host-cli-link.md)).
-It prints a sign-in link: the dashboard URL with `#token=<owner token>`. On load, the dashboard reads a fragment of
-that form before any request. It stores a token of 8 to 128 URL-safe characters under its existing storage key, then
+It prints a sign-in link: the site's `/app/` path with `#token=<owner token>`. On load, the dashboard reads a fragment
+of that form before any request. It stores a token of 8 to 128 URL-safe characters under its existing storage key, then
 removes the fragment from the address with `history.replaceState`. A sign-in fragment that holds no usable token is
 removed and nothing is stored. No request URL ever carries the token. Other fragments, such as legacy bookmarks, are
 left alone.

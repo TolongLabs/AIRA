@@ -208,12 +208,15 @@ stopped or unhealthy service is an error with the usual recovery. Otherwise it p
 
 1. The SSH tunnel, when the site listens on loopback and the CLI runs in an SSH session. It forwards the site's port
    number on both ends, so one URL works on the host and on the laptop, and it names the login user and the server
-   address of this session from `SSH_CONNECTION` (with `-p` for a port other than 22).
-2. The sign-in link: the dashboard URL with `#token=<credential>`.
-3. The plain dashboard URL, the credential file's path, and `aira login --new`.
+   address of this session from `SSH_CONNECTION` (with `-p` for a port other than 22). Through a jump host or NAT
+   that address can be internal, so the output says to use the host name the owner normally connects to.
+2. The sign-in link: the site's `/app/` path with `#token=<credential>`. Every dashboard entry serves `/app/`: the
+   dashboard entry redirects it to `/overview`, and browsers keep a fragment across a redirect that has none.
+3. The plain `/app/` URL, the credential file's path, and `aira login --new`.
 
 A missing or unusable credential is never replaced silently: the error points to `aira login --new`, which works
 even while the current credential is missing or rejected, because only `--new` skips the authenticated health check.
+Standalone is the exception: an invalid credential at start-up stops the core, so restore it from backup first.
 A credential with characters outside `[A-Za-z0-9_-]` cannot ride in a link, so it is refused with the same pointer.
 `aira login --new` runs under the deploy lock. It writes a new credential of 32 random bytes as 64 lowercase hex
 characters, mode 0600, to a temporary file renamed over the old one, never through a symlink. The old credential stops
@@ -221,7 +224,8 @@ working and every signed-in browser must sign in again. Legacy: the owner servic
 the new credential works at once; the owner's operations site uses it too. A pending host settings edit is signed with
 the legacy credential, so `--new` is refused with `settings_pending` until that edit is applied or discarded.
 Standalone: the core reads the file at start-up, so the CLI restarts the `aira` service; if the restart fails, the old
-credential is written back. Either way the CLI proves the new credential against the protected owner health route
+credential is written back, unless the new credential already works (a restart that timed out can still have
+started the core). Either way the CLI proves the new credential against the protected owner health route
 before it prints the link, and reports `owner_auth_failed` if that fails. The tunnel uses
 `-o ExitOnForwardFailure=yes`, so a busy laptop port fails at once; the output says to change the port in the tunnel
 and the link. `aira dashboard` prints the same same-port tunnel and ends with a line pointing to `aira login`.
@@ -507,7 +511,8 @@ A GitHub Actions runner on the host, labelled `aira-dev2`, takes the `deploy` jo
 pass on a push to `main`. Deploys run one at a time. Every merge to `main` goes live. Before the deploy, the job
 installs the host CLI from the commit being deployed into `~/.local/share/aira/cli/` with the launcher
 `~/.local/bin/aira`, so `aira login` exists on the host. After a failed deploy the CLI can be one commit ahead of the
-running image; it reads only stable host files and routes.
+running image; it reads only stable host files and routes. Each changed CLI bundle adds a small versioned folder there;
+nothing prunes them yet.
 
 ![How one merge to main becomes a running container](../diagrams/release-deploy.svg)
 
