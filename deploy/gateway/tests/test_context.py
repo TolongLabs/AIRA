@@ -93,13 +93,14 @@ class ContextTest(unittest.TestCase):
             self.message(body="x" * 4500, senderName=" " + ("A" * 250) + " "),
             addressed=False,
         )
+        self.assertRegex(unaddressed.pop("receivedAt"), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
         self.assertEqual(
             unaddressed,
             {
                 "chat": GROUP,
                 "sender": "sender-1@lid",
                 "mid": "mid-1",
-                "name": "A" * 200,
+                "name": "A" * 40,
                 "text": "x" * 4000,
                 "addressed": False,
             },
@@ -109,6 +110,7 @@ class ContextTest(unittest.TestCase):
             self.message(body="/help", senderName="Alice"),
             addressed=True,
         )
+        addressed.pop("receivedAt")
         self.assertEqual(
             addressed,
             {
@@ -225,6 +227,32 @@ class ContextTest(unittest.TestCase):
         self.assertEqual(delivered[0], "m-0")
         self.assertEqual(delivered[1:], [f"m-{i}" for i in range(6, 56)])
         self.assertEqual(context._queues, {})
+
+    def test_skips_own_read_receipt_keys(self):
+        self.assertIsNone(context._build_payload(self.message(readReceiptKey={"fromMe": True}), addressed=False))
+        self.assertIsNone(
+            context._build_payload(self.message(readReceiptKey={"remoteJid": "status@broadcast"}), addressed=False)
+        )
+
+    def test_failed_post_drops_the_rest_of_the_queue(self):
+        delivered = []
+
+        def fake_post(payload):
+            delivered.append(payload["mid"])
+            return payload["mid"] != "m-1"
+
+        async def scenario():
+            with mock.patch.object(context, "_post_context", side_effect=fake_post):
+                for i in range(4):
+                    context.offer(self.message(messageId=f"m-{i}", body=f"msg {i}"), addressed=False)
+                worker = context._workers.get(GROUP)
+                if worker is not None:
+                    await worker
+
+        asyncio.run(scenario())
+        self.assertEqual(delivered, ["m-0", "m-1"])
+        self.assertEqual(context._queues, {})
+        self.assertEqual(context._workers, {})
 
     def test_offer_outside_event_loop_never_raises(self):
         context.offer(self.message(), addressed=False)

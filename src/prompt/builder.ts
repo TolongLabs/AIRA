@@ -10,6 +10,7 @@ import { getChatState, setChatState } from './chat-state.js'
 import { detectMood, type MoodJudge } from './mood.js'
 import { withQuote } from './quote.js'
 import { newSeed } from './random.js'
+import { cleanSenderName } from './sender-name.js'
 import { detectLengthBypass, drawShape, shapeText } from './shape.js'
 
 /** What the model sees for a message with no text: a file sent with no caption. */
@@ -136,8 +137,8 @@ function formatMessages(input: TurnInput, names: Map<string, string> = new Map()
       memberNumbers.set(senderKey, memberNumber)
     }
     // A member the gateway named is called by name; anyone else keeps a stable number.
-    const name = names.get(senderKey)
-    return name ? name.replace(/[[\]\n]/g, '') : `member ${memberNumber}`
+    const name = cleanSenderName(names.get(senderKey) ?? '')
+    return name || `member ${memberNumber}`
   }
 
   const pushUserText = (text: string) => {
@@ -149,8 +150,9 @@ function formatMessages(input: TurnInput, names: Map<string, string> = new Map()
   const strays = input.groupChat ?? []
   let strayIndex = 0
   const pendingSet = new Set(input.pending)
-  const firstPending = input.window.findIndex((message) => pendingSet.has(message))
-  const pendingStart = firstPending < 0 ? input.window.length : firstPending
+  // Strays newer than every earlier message go right before the newest pending one, the turn's trigger.
+  const lastPending = input.window.findLastIndex((message) => pendingSet.has(message))
+  const pendingEnd = lastPending < 0 ? input.window.length : lastPending
 
   const emitStrays = (beforeAt?: string) => {
     const lines: string[] = []
@@ -159,10 +161,10 @@ function formatMessages(input: TurnInput, names: Map<string, string> = new Map()
       if (beforeAt !== undefined && stray.at >= beforeAt) break
       // No `<` may open a tag, in the text or the member's chosen name, so a line can never close its block.
       const safe = stray.content
-        .replace(/<+\s*(?=[a-z/])/gi, '')
-        .replace(/\s*[\r\n]+\s*/g, ' ')
+        .replace(/[<>\p{Cf}]/gu, '')
+        .replace(/[\p{Cc}\u2028\u2029\s]+/gu, ' ')
         .trim()
-      lines.push(`${labelOf(stray.senderId).replace(/[<>]/g, '')}: ${safe}`)
+      lines.push(`${labelOf(stray.senderId)}: ${safe}`)
       strayIndex++
     }
     if (lines.length > 0) {
@@ -171,8 +173,9 @@ function formatMessages(input: TurnInput, names: Map<string, string> = new Map()
   }
 
   for (const [index, message] of input.window.entries()) {
-    if (strayIndex < strays.length) {
-      if (index >= pendingStart) emitStrays()
+    // A reply stays with the messages it answered, so strays are placed only before user messages.
+    if (strayIndex < strays.length && message.role === 'user') {
+      if (index >= pendingEnd) emitStrays()
       else emitStrays(message.at)
     }
     if (message.role === 'assistant') {

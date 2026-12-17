@@ -232,6 +232,8 @@ export interface TurnServiceDeps {
   hooks?: TurnHooks
   /** How many window messages a turn reads. */
   maxWindowMessages?: number
+  /** False in a standalone installation, whose prompt never carries group context (docs/trd/system.md). */
+  contextChaining?: boolean
   now?: () => Date
   newId?: () => string
 }
@@ -552,7 +554,11 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         ? rawChainMessages
         : 20
     const groupChat =
-      chainingOn(settings, chat.type) && !newest.scheduled && !newest.portableReminder && delivery.kind !== 'research'
+      deps.contextChaining !== false &&
+      chainingOn(settings, chat.type) &&
+      !newest.scheduled &&
+      !newest.portableReminder &&
+      delivery.kind !== 'research'
         ? readChain(
             storage,
             {

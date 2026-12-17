@@ -1,3 +1,4 @@
+import { cleanSenderName, MAX_NAME_UNITS } from '../prompt/sender-name.js'
 import { ensureSubject, getChat, getChatByWaId, rewriteMentions, setDisplayName } from '../settings/chats.js'
 import { type Resolved, resolveSettings } from '../settings/settings.js'
 import { type Db, isoNow, type Storage } from '../storage/database.js'
@@ -9,6 +10,11 @@ const MAX_MESSAGE_CODE_POINTS = 500
 const MAX_KEPT_PER_CHAT = 50
 const MAX_CHAIN_CHARS = 6000
 const MS_PER_DAY = 86_400_000
+// A rendered line is `name: text`; each kept row is charged its longest name so the slice never passes the cap.
+const LINE_OVERHEAD = MAX_NAME_UNITS + 3
+// The gateway may hold a message in its queue briefly; a later or far older receipt time is not trusted.
+const MAX_RECEIPT_DELAY_MS = 5 * 60_000
+const FORGET_PREFIX = 'forget:'
 
 export interface GroupContextMessage {
   senderId: string
@@ -23,6 +29,8 @@ export interface GroupContextInput {
   name: string
   text: string
   addressed: boolean
+  /** When the gateway received the message, so a queued copy keeps its place and its forget order. */
+  receivedAt?: string
 }
 
 export interface GroupContextNames {
@@ -56,11 +64,6 @@ export function keepGroupMessage(
   const settings = resolveSettings(storage, chat)
   if (!chainingOn(settings, chat.type)) return false
 
-  const senderId = ensureSubject(storage, input.sender, now)
-  const allowed = settings['allowedSenders']?.value
-  if (Array.isArray(allowed) && !allowed.includes(senderId)) return false
-  if (input.name) setDisplayName(storage, input.sender, input.name)
-
   let content: string | null = null
   if (!input.addressed) {
     const charId = settings['character']?.value
@@ -76,8 +79,34 @@ export function keepGroupMessage(
     content = clipped
   }
 
-  const createdAt = isoNow(now)
-  return storage.tx((db) => {
+  // Nothing about the sender changes until the message is known to be kept.
+  const existing = storage.read(
+    (db) =>
+      db.prepare('SELECT subject_id FROM identity WHERE wa_id = ?').pluck().get(input.sender) as string | undefined
+  )
+  const allowed = settings['allowedSenders']?.value
+  if (allowed !== 'all' && !(Array.isArray(allowed) && existing !== undefined && allowed.includes(existing))) {
+    return false
+  }
+  const repeat = storage.read((db) =>
+    db.prepare('SELECT 1 FROM group_context WHERE chat_id = ? AND mid = ?').get(chat.chatId, input.mid)
+  )
+  if (repeat !== undefined) return false
+
+  const at = now().getTime()
+  const received = input.receivedAt === undefined ? Number.NaN : Date.parse(input.receivedAt)
+  const createdAt =
+    Number.isFinite(received) && received <= at && received >= at - MAX_RECEIPT_DELAY_MS
+      ? new Date(received).toISOString()
+      : new Date(at).toISOString()
+  const senderId = existing ?? ensureSubject(storage, input.sender, now)
+  const kept = storage.tx((db) => {
+    // A message the gateway received before a forget is part of what was forgotten.
+    const forgotAt = db
+      .prepare(`SELECT max(created_at) FROM group_context WHERE chat_id = ? AND mid LIKE '${FORGET_PREFIX}%'`)
+      .pluck()
+      .get(chat.chatId) as string | null
+    if (content !== null && forgotAt !== null && createdAt < forgotAt) return false
     const inserted = db
       .prepare(
         `INSERT INTO group_context (chat_id, mid, sender_id, content, created_at)
@@ -98,6 +127,9 @@ export function keepGroupMessage(
     ).run(chat.chatId, chat.chatId, MAX_KEPT_PER_CHAT)
     return true
   })
+  const name = kept && !input.addressed ? cleanSenderName(input.name) : ''
+  if (name) setDisplayName(storage, input.sender, name)
+  return kept
 }
 
 interface ChainRow {
@@ -151,7 +183,7 @@ export function readChain(
          ORDER BY id DESC LIMIT 1`
       )
       .get(input.chatId, input.triggerMid) as { created_at: string } | undefined
-    const beforeAt = trigger?.created_at ?? isoNow(now)
+    if (trigger === undefined) return []
 
     return db
       .prepare(
@@ -170,28 +202,40 @@ export function readChain(
            )
          ORDER BY gc.position ASC`
       )
-      .all(input.chatId, beforeAt, cutoff, input.limit, input.chatId) as ChainRow[]
+      .all(input.chatId, trigger.created_at, cutoff, input.limit, input.chatId) as ChainRow[]
   })
 
   let total = 0
   const kept: GroupContextMessage[] = []
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i]!
-    if (total + row.content.length > MAX_CHAIN_CHARS) break
-    total += row.content.length
+    const cost = row.content.length + LINE_OVERHEAD
+    if (total + cost > MAX_CHAIN_CHARS) break
+    total += cost
     kept.push({ senderId: row.sender_id, content: row.content, at: row.created_at })
   }
   kept.reverse()
   return kept
 }
 
-/** Deletes all kept group context rows for one chat. */
-export function clearGroupContext(db: Db, chatId: string): number {
-  return db.prepare('DELETE FROM group_context WHERE chat_id = ?').run(chatId).changes
+/**
+ * Deletes all kept group context rows for one chat and leaves a forget mark, so a copy the gateway received before
+ * the forget but delivers after it is refused.
+ */
+export function clearGroupContext(db: Db, chatId: string, at = isoNow()): number {
+  const deleted = db.prepare('DELETE FROM group_context WHERE chat_id = ?').run(chatId).changes
+  db.prepare(
+    `INSERT INTO group_context (chat_id, mid, sender_id, content, created_at)
+     VALUES (?, ?, '', NULL, ?) ON CONFLICT DO NOTHING`
+  ).run(chatId, `${FORGET_PREFIX}${at}`, at)
+  return deleted
 }
 
-/** Deletes kept group context rows for every chat that is not an active group with chaining on. */
-export function pruneGroupContext(storage: Storage): number {
+/**
+ * Deletes kept group context rows for every chat that is not an active group with chaining on, or for every chat
+ * when `all` is set (a standalone installation keeps none).
+ */
+export function pruneGroupContext(storage: Storage, all = false): number {
   const chatIds = storage.read(
     (db) => db.prepare('SELECT DISTINCT chat_id FROM group_context').pluck().all() as string[]
   )
@@ -200,7 +244,7 @@ export function pruneGroupContext(storage: Storage): number {
   const toDelete: string[] = []
   for (const chatId of chatIds) {
     const chat = getChat(storage, chatId)
-    if (chat?.status !== 'active' || chat.type !== 'group') {
+    if (all || chat?.status !== 'active' || chat.type !== 'group') {
       toDelete.push(chatId)
       continue
     }

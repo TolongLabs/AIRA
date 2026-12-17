@@ -376,7 +376,7 @@ export function forgetBarrier(db: Db, chatId: string, now: Clock = wallClock): n
        updated_at = excluded.updated_at`
   ).run(chatId, newestId, at)
   forgetPhotoEvidence(db, chatId, at)
-  clearGroupContext(db, chatId)
+  clearGroupContext(db, chatId, at)
 
   const queuedJobs = db
     .prepare("SELECT job_id FROM memory_job WHERE chat_id = ? AND state = 'queued'")
