@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { extname, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import { generatePackSchema } from '../character/draft.js'
+import type { ModelStatus } from '../config/dashboard-types.js'
 import type { InstallationMode } from '../config/installation-mode.js'
 import { StandaloneModelError, type StandaloneModelStore } from '../config/standalone-models.js'
 import { verifyStandaloneOwnerToken } from '../config/standalone-owner.js'
@@ -39,6 +40,7 @@ export interface SiteApiServerOptions extends SiteApiDeps, PackRoutes {
   deploymentSettings?: (
     roles: ReturnType<SiteApiDeps['roles']>
   ) => import('../config/dashboard-types.js').DeploymentSettings
+  modelStatus?: (refresh: boolean) => Promise<ModelStatus>
   marketsPath?: string
   ownerApiSocket?: string
   ownerApiOrigin?: string
@@ -333,6 +335,13 @@ export function createSiteApiServer(options: SiteApiServerOptions): Server {
           data.body
         )
         return json(response, result.status, result.body)
+      }
+      // Owner-authenticated, like deployment settings: only through the /owner-api/core/ prefix.
+      if (path === '/api/model-status') {
+        if (request.method !== 'GET') return json(response, 405, { error: 'method_not_allowed' })
+        if (!options.modelStatus) return json(response, 503, { error: 'model_status_unavailable' })
+        const refresh = new URLSearchParams(target.split('?')[1] ?? '').get('refresh') === '1'
+        return json(response, 200, await options.modelStatus(refresh))
       }
       if (path === '/api/deployment-settings') {
         if (request.method !== 'GET') return json(response, 405, { error: 'method_not_allowed' })
