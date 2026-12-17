@@ -224,6 +224,24 @@ describe('owner deployment settings', () => {
     expect(body.models.main).toMatchObject({ model: 'm', connection: 'OpenAI-compatible API', configured: true })
     expect(Object.keys(body.groups).sort()).toEqual(Object.keys(loadConfig(path)).sort())
   })
+  it('serves model status only after authentication (docs/trd/site.md#model-status)', async () => {
+    const path = join(tmpDir('aira-status-'), 'config.yml')
+    writeConfigFile(path)
+    const { origin, token } = await ownerStub()
+    const { site } = await startFileApp(path, origin)
+    const url = site + '/owner-api/core/model-status'
+    const headers = { 'x-tolongai-token': token }
+    expect((await fetch(url)).status).toBe(401)
+    expect((await fetch(site + '/api/model-status')).status).toBe(404)
+    expect((await fetch(url, { method: 'POST', headers })).status).toBe(405)
+    const res = await fetch(url, { headers })
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toBe('no-store')
+    const body = (await res.json()) as { roles: { role: string; check: { state: string } }[] }
+    expect(body.roles.map((role) => role.role)).toContain('main')
+    for (const role of body.roles)
+      expect(['ok', 'auth_failed', 'unreachable', 'unsupported']).toContain(role.check.state)
+  })
   it('describes the subscription primary and independent API fallback without returning private data', () => {
     const marker = 'private-fixture-marker'
     const config = testConfig((c) => {

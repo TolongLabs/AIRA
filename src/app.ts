@@ -11,6 +11,7 @@ import { writeUnavailableLine } from './character/unavailable.js'
 import { credentialPurposes, deploymentSettings } from './config/dashboard-settings.js'
 import { type InstallationMode, installationModeFromEnv, type StandaloneReadiness } from './config/installation-mode.js'
 import { ConfigError, requireDeployable } from './config/loader.js'
+import { createModelStatus } from './config/model-status.js'
 import type { Config } from './config/schema.js'
 import { createStandaloneModelStore } from './config/standalone-models.js'
 import { ensureStandaloneOwnerToken } from './config/standalone-owner.js'
@@ -1245,6 +1246,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       })
     })
 
+    const modelStatus = createModelStatus({ config, env: () => env, storage })
     const siteServer = createSiteApiServer({
       packValidation: { ceiling: config.prompt.maxSystemTokens, harnessRules },
       packPreview: (pack, message, live) =>
@@ -1286,6 +1288,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       activeTurns: () => turns.active(),
       configStatus,
       deploymentSettings: (roles) => deploymentSettings(config, env, configStatus(), roles),
+      modelStatus: (refresh) => modelStatus.get(refresh),
       roles: () => ({
         main: { configured: Boolean(mainRole) || subscription, breakerOpen: breaker.isOpen('main') },
         fallback: {
