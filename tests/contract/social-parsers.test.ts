@@ -537,6 +537,24 @@ it.each(['p=0', 'p=abc', 'p=', 'p=1&p=2', 'p=2&p=2'])(
 )
 
 describe('parseXSyndication', () => {
+  it('decodes the escaped text the endpoint returns', () => {
+    const target = { ...xTarget, id: '126', lookupKey: 'x:126' }
+    const post = parseXSyndication(
+      {
+        __typename: 'Tweet',
+        id_str: '126',
+        text: 'Cats &amp; dogs &lt;3',
+        display_text_range: [0, 21],
+        user: { screen_name: 'u' },
+        quoted_tweet: { text: 'A &gt; B' }
+      },
+      target,
+      1500
+    )
+    expect(post.text).toBe('Cats & dogs <3')
+    expect(post.quotedText).toBe('A > B')
+  })
+
   it('maps display_text_range, quoted tweet, photos, video and animated_gif', () => {
     const target = { ...xTarget, id: '125', lookupKey: 'x:125' }
     const videoPost = parseXSyndication(

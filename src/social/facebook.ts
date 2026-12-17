@@ -1,4 +1,4 @@
-import { type JsonObject, walkPageData } from './meta.js'
+import { headTags, type JsonObject, walkPageData } from './meta.js'
 import {
   array,
   base,
@@ -35,11 +35,7 @@ function attachmentMedia(story: JsonObject): JsonObject[] {
 
 /** The page's canonical link when it is an HTTPS facebook.com URL. */
 function canonicalFacebookUrl(html: string): URL | null {
-  for (const [tag] of html.matchAll(/<link\b[^>]*>/gi)) {
-    const attrs: Record<string, string> = {}
-    for (const [, key, dq, sq] of tag.matchAll(/([a-zA-Z_:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
-      if (key) attrs[key.toLowerCase()] = dq ?? sq ?? ''
-    }
+  for (const attrs of headTags(html, 'link')) {
     const rels = (attrs.rel ?? '').toLowerCase().split(/\s+/)
     if (!rels.includes('canonical') || !attrs.href) continue
     let url: URL
@@ -62,14 +58,24 @@ export function isFacebookPrivateGroupPage(html: string): boolean {
   return url !== null && /^\/groups\/[^/]+\/about\/?$/i.test(url.pathname)
 }
 
+/** The numeric post id of a canonical post address: `/<page>/posts/[slug/]<id>`, a group post or `story_fbid`. */
+function canonicalPostId(url: URL): string | undefined {
+  const path =
+    /^\/[^/]+\/posts\/(?:[^/]+\/)?(\d+)\/?$/.exec(url.pathname) ??
+    /^\/groups\/[^/]+\/(?:permalink|posts)\/(\d+)\/?$/.exec(url.pathname)
+  if (path) return path[1]
+  const story = url.searchParams.get('story_fbid')
+  return /^\/(?:permalink|story)\.php$/.test(url.pathname) && story && /^\d+$/.test(story) ? story : undefined
+}
+
 function pfbidStory(html: string, found: JsonObject[], target: SocialPostTarget): JsonObject | undefined {
   if (!target.id.startsWith('pfbid') || !target.profile || !/^\d+$/.test(target.profile)) return undefined
   const url = canonicalFacebookUrl(html)
   if (!url) return undefined
-  const lastSegment = url.pathname.split('/').filter(Boolean).at(-1)
-  if (!lastSegment || !/^\d+$/.test(lastSegment)) return undefined
+  const postId = canonicalPostId(url)
+  if (!postId) return undefined
   return found.find(
-    (item) => item.post_id === lastSegment && array(item.actors).some((actor) => object(actor).id === target.profile)
+    (item) => item.post_id === postId && array(item.actors).some((actor) => object(actor).id === target.profile)
   )
 }
 

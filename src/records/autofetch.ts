@@ -95,8 +95,6 @@ export function recordSocialLookup(
   parent: SocialLookupParent,
   data: {
     ordinal?: number
-    target?: SocialPostTarget
-    platform?: SocialPlatform
     started: Date
     ended: Date
     lookup?: SocialPostLookup
@@ -108,7 +106,7 @@ export function recordSocialLookup(
     videoSkip?: MediaSkipReason
     downloadSkip?: MediaSkipReason
     emptyReason?: 'owner_mismatch' | 'operation_excluded' | 'preview_only' | 'no_media'
-  }
+  } & ({ target: SocialPostTarget; platform?: undefined } | { target?: undefined; platform: SocialPlatform })
 ): void {
   const {
     ordinal = 0,
@@ -125,7 +123,7 @@ export function recordSocialLookup(
     downloadSkip,
     emptyReason
   } = data
-  const platform = target ? target.platform : data.platform!
+  const platform = target ? target.platform : data.platform
   const runId = 'runId' in parent ? parent.runId : null
   const turnId = 'turnId' in parent ? parent.turnId : null
   const toolCallId = 'toolCallId' in parent ? parent.toolCallId : null

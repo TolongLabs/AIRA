@@ -115,7 +115,10 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal, onAbort: T): Pro
 }
 
 export class SocialPostViewer {
-  private readonly cache = new Map<string, { post: SocialPost; missing: PostField[]; expiresAt: number }>()
+  private readonly cache = new Map<
+    string,
+    { post: SocialPost; missing: PostField[]; gated: boolean; expiresAt: number }
+  >()
   private readonly pending = new PendingRequests<{ result: ReadResult; trace?: SocialLookupTrace }>()
   private readonly shareCache = new Map<string, { target: SocialPostTarget; expiresAt: number }>()
   private readonly pds: BlueskyPdsDirectory
@@ -160,7 +163,7 @@ export class SocialPostViewer {
     const cached = this.getCached(target.lookupKey)
     // The cache key ignores timestamps, so the cached post's target may carry another link's `t=`.
     if (cached) {
-      observe?.({ reason: 'cache_hit', attempts: [] })
+      observe?.({ reason: cached.gated ? 'gated' : 'cache_hit', attempts: [] })
       return found(cached.post, cached.missing, target)
     }
     if (signal?.aborted) return failure(target.platform, 'timeout')
@@ -269,7 +272,7 @@ export class SocialPostViewer {
       if (requested.needsRedirect) {
         const cached = this.getCached(resolved.lookupKey)
         if (cached) {
-          observe?.({ ...resolution, attempts: [], reason: 'cache_hit' })
+          observe?.({ ...resolution, attempts: [], reason: cached.gated ? 'gated' : 'cache_hit' })
           return { status: 'found', post: cached.post, missing: cached.missing }
         }
       }
@@ -306,8 +309,8 @@ export class SocialPostViewer {
           ...(resolvedCanonical ? { canonicalUrl: resolvedCanonical } : {})
         }
       }
-      this.logLookup(requested.platform, outcome.status, outcome.attempts)
-      this.setCached(resolved.lookupKey, outcome.post, outcome.missing)
+      this.logLookup(requested.platform, outcome.missing.length > 0 ? 'partial' : outcome.status, outcome.attempts)
+      this.setCached(resolved.lookupKey, outcome.post, outcome.missing, gated)
       return { status: 'found', post: outcome.post, missing: outcome.missing }
     } catch {
       const reason = controller.signal.aborted ? 'timeout' : 'network_error'
@@ -323,7 +326,7 @@ export class SocialPostViewer {
     }
   }
 
-  private getCached(key: string): { post: SocialPost; missing: PostField[] } | null {
+  private getCached(key: string): { post: SocialPost; missing: PostField[]; gated: boolean } | null {
     const entry = this.cache.get(key)
     if (!entry) return null
     if (entry.expiresAt <= this.now()) {
@@ -335,10 +338,10 @@ export class SocialPostViewer {
     return entry
   }
 
-  private setCached(key: string, post: SocialPost, missing: PostField[]): void {
+  private setCached(key: string, post: SocialPost, missing: PostField[], gated = false): void {
     if (this.settings.cacheTtlMs === 0) return
     this.cache.delete(key)
-    this.cache.set(key, { post, missing, expiresAt: this.now() + this.settings.cacheTtlMs })
+    this.cache.set(key, { post, missing, gated, expiresAt: this.now() + this.settings.cacheTtlMs })
     while (this.cache.size > this.settings.maxCacheEntries) {
       const oldest = this.cache.keys().next().value
       if (oldest === undefined) break
