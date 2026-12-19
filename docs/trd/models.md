@@ -107,12 +107,12 @@ decisions: depth comes from the prompt ([Reply Depth](prompt-engine.md#reply-dep
 **Choosing the route**, in priority order (`decideDepth`, `src/prompt/situation.ts`):
 
 1. `/think` with `features.think` on: `deep`, source `think`.
-2. `features.autoEffort` off for the chat, or `judge.situational` not `on`: `normal`, source `default`. The judge
-   answer is still recorded.
+2. `features.autoEffort` off for the chat, or `judge.situational` is `shadow`: `normal`, source `default`. The
+   judge answer is still recorded. With `off`, no judge answer exists, so only steps 1 and 3 can raise the route.
 3. An explicit `comprehensive` or `careful` request: `deep`, source `explicit`.
 4. The judge answers `demanding` at or above `judge.effortMinProbability`: `deep`, source `judge`.
 5. The judge answers `routine` at or above that threshold, the coverage is `reaction` and the turn has no intake
-   media: `light`, source `judge`.
+   media of any kind, an image included: `light`, source `judge`. Steps 4 and 5 need `judge.situational` `on`.
 6. Otherwise `normal`, source `default`.
 
 `light` is for reactions only. The judge runs before the model decides to search, and at low effort a model is more
