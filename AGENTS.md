@@ -40,3 +40,5 @@ These documents are too large to import into every session. Open each one when i
   stands. Read it before you change a requirement or its status.
 - [`docs/decisions/README.md`](docs/decisions/README.md) — the index of architecture and design decisions. Read it
   before you reverse a decision or publish a new one.
+- [`docs/references/repo-setup.md`](docs/references/repo-setup.md) — the one-time repository settings and the `main`
+  ruleset. Read it before you change either.
