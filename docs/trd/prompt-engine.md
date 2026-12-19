@@ -306,6 +306,10 @@ changing; the model may use one, or two when flustered or excited, and none in a
 wrapped in round brackets, holds at most 20 characters inside them, and has no two ASCII letters or digits in a
 row, so code can tell a face from a bracketed word. The validator checks each face.
 
+Faces used in the chat's last three assistant replies leave the pool for this reply, so one face cannot become a
+habit through the window. When that empties the pool, the whole pool is offered. The cleaning chain then holds the
+reply to the offer: see step 6 of the [Cleaning Chain](#cleaning-chain).
+
 **Beats.** A pack lists `beats`, each a name and one line of guidance, such as a roleplay action in italics or a
 dramatic overreaction. A mood gives each beat it allows odds between 0 and 1. Code rolls each beat once per reply
 with the turn's seed, and a drawn beat adds its line to block 6. In an earlier Haiku evaluation, leaving beats to
@@ -326,7 +330,11 @@ record.
 5. Repair list formatting. Then turn a single line break between two prose lines into a blank line, when both lines
    hold at least 30 characters, neither is indented, and the first ends with `.`, `!`, `?`, `~` or `)`. Lists and their
    indented continuations, quotes, bare link lines (`http`, `https` or `www.`, any case) and code are untouched.
-6. Guard faces: inside a face, `*`, `_`, `~` and `` ` `` become their full-width forms (`＊ ＿ ～ ｀`), so
+6. Hold faces to the offer. A face in the reply that this turn did not offer is replaced by the first offered face
+   not already in the reply; with none left, it is removed with the space before it. A face here is any face of the
+   bound pack, matched longest first, or a bracketed run of at most 20 characters that holds a character outside
+   ASCII and no two ASCII letters or digits in a row. A turn offered no faces keeps none. Code spans
+   and code blocks are untouched. Then guard faces: inside a face, `*`, `_`, `~` and `` ` `` become their full-width forms (`＊ ＿ ～ ｀`), so
    WhatsApp and the gateway's Markdown conversion never read them as formatting. WhatsApp has no escape character.
 7. Check for 12 or more consecutive words from the harness rules or optional private instructions. A hit replaces
    the reply with the pack's fallback line. Identity and speech rules are not leak-check inputs.
