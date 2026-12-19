@@ -269,6 +269,37 @@ describe('context chaining', () => {
     expect(userText).toMatch(/member \d+: quiet one/)
   })
 
+  it('keeps a stored display name when a context POST sends a whitespace-only name', async () => {
+    const model = queueModel([{ text: 'ok' }])
+    const { app, baseUrl, chatId } = await startApp(model)
+    enableChaining(app.storage, chatId)
+    const storedName = (waId: string) =>
+      app.storage.read((db) => db.prepare('SELECT display_name FROM identity WHERE wa_id = ?').pluck().get(waId)) as
+        string | null
+
+    const first = await postContext(baseUrl, {
+      chat: CHAT,
+      sender: ALI,
+      mid: 'w-1',
+      name: 'Ali',
+      text: 'first',
+      addressed: false
+    })
+    expect(await first.json()).toEqual({ accepted: true })
+    expect(storedName(ALI)).toBe('Ali')
+
+    const blank = await postContext(baseUrl, {
+      chat: CHAT,
+      sender: ALI,
+      mid: 'w-2',
+      name: '   ',
+      text: 'second',
+      addressed: false
+    })
+    expect(await blank.json()).toEqual({ accepted: true })
+    expect(storedName(ALI)).toBe('Ali')
+  })
+
   it('keeps a joined emoji whole in a window label after a stray stores the name', async () => {
     const model = queueModel([{ text: 'ok' }])
     const { app, baseUrl, gateway, chatId } = await startApp(model)
