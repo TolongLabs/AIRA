@@ -52055,14 +52055,14 @@
       "source_location": "L17"
     },
     {
-      "id": "src_social_instagram_metatagcontent",
-      "label": "metaTagContent()",
+      "id": "src_social_instagram_metatags",
+      "label": "metaTags()",
       "_callable": true,
       "_origin": "ast",
       "community": 5,
       "community_name": "parsers.ts",
       "file_type": "code",
-      "norm_label": "metatagcontent()",
+      "norm_label": "metatags()",
       "source_file": "src/social/instagram.ts",
       "source_location": "L9"
     },
@@ -52088,7 +52088,7 @@
       "file_type": "code",
       "norm_label": "parseinstagrampage()",
       "source_file": "src/social/instagram.ts",
-      "source_location": "L92"
+      "source_location": "L93"
     },
     {
       "id": "src_social_instagram_parseinstagrampageresult",
@@ -52100,7 +52100,7 @@
       "file_type": "code",
       "norm_label": "parseinstagrampageresult()",
       "source_file": "src/social/instagram.ts",
-      "source_location": "L74"
+      "source_location": "L75"
     },
     {
       "id": "src_social_instagram_polarismedia",
@@ -80841,7 +80841,7 @@
       "node_kind": "heading",
       "norm_label": "consequences",
       "source_file": "docs/decisions/0217-read-page-heads-with-a-standard-html-parser.md",
-      "source_location": "L21"
+      "source_location": "L22"
     },
     {
       "id": "docs_decisions_0217_read_page_heads_with_a_standard_html_parser_decision",
@@ -80865,7 +80865,7 @@
       "node_kind": "heading",
       "norm_label": "rationale",
       "source_file": "docs/decisions/0217-read-page-heads-with-a-standard-html-parser.md",
-      "source_location": "L12"
+      "source_location": "L13"
     },
     {
       "id": "docs_decisions_0217_read_page_heads_with_a_standard_html_parser_source",
@@ -80877,7 +80877,7 @@
       "node_kind": "heading",
       "norm_label": "source",
       "source_file": "docs/decisions/0217-read-page-heads-with-a-standard-html-parser.md",
-      "source_location": "L27"
+      "source_location": "L28"
     },
     {
       "id": "docs_trd_records_child_records",
@@ -161457,7 +161457,7 @@
       "weight": 1.0
     },
     {
-      "source": "src_social_instagram_metatagcontent",
+      "source": "src_social_instagram_metatags",
       "target": "src_social_meta_headtags",
       "relation": "calls",
       "_origin": "ast",
@@ -161470,7 +161470,7 @@
     },
     {
       "source": "src_social_instagram_parsegatedmetadata",
-      "target": "src_social_instagram_metatagcontent",
+      "target": "src_social_instagram_metatags",
       "relation": "calls",
       "_origin": "ast",
       "confidence": "EXTRACTED",
@@ -161489,7 +161489,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/social/instagram.ts",
-      "source_location": "L42",
+      "source_location": "L43",
       "weight": 1.0
     },
     {
@@ -161501,7 +161501,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/social/instagram.ts",
-      "source_location": "L60",
+      "source_location": "L61",
       "weight": 1.0
     },
     {
@@ -161513,7 +161513,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/social/instagram.ts",
-      "source_location": "L65",
+      "source_location": "L66",
       "weight": 1.0
     },
     {
@@ -161525,7 +161525,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/social/instagram.ts",
-      "source_location": "L69",
+      "source_location": "L70",
       "weight": 1.0
     },
     {
@@ -161537,7 +161537,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/social/instagram.ts",
-      "source_location": "L93",
+      "source_location": "L94",
       "weight": 1.0
     },
     {
@@ -161549,7 +161549,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/social/instagram.ts",
-      "source_location": "L79",
+      "source_location": "L80",
       "weight": 1.0
     },
     {
@@ -161561,7 +161561,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/social/instagram.ts",
-      "source_location": "L81",
+      "source_location": "L82",
       "weight": 1.0
     },
     {
@@ -161573,7 +161573,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/social/instagram.ts",
-      "source_location": "L82",
+      "source_location": "L83",
       "weight": 1.0
     },
     {
@@ -161585,7 +161585,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/social/instagram.ts",
-      "source_location": "L83",
+      "source_location": "L84",
       "weight": 1.0
     },
     {
@@ -161597,7 +161597,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "src/social/instagram.ts",
-      "source_location": "L87",
+      "source_location": "L88",
       "weight": 1.0
     },
     {
@@ -333388,7 +333388,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/decisions/0217-read-page-heads-with-a-standard-html-parser.md",
-      "source_location": "L12",
+      "source_location": "L13",
       "weight": 1.0
     },
     {
@@ -333399,7 +333399,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/decisions/0217-read-page-heads-with-a-standard-html-parser.md",
-      "source_location": "L21",
+      "source_location": "L22",
       "weight": 1.0
     },
     {
@@ -333410,7 +333410,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/decisions/0217-read-page-heads-with-a-standard-html-parser.md",
-      "source_location": "L27",
+      "source_location": "L28",
       "weight": 1.0
     },
     {
@@ -366245,12 +366245,12 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "src/social/instagram.ts",
-      "source_location": "L74",
+      "source_location": "L75",
       "weight": 1.0
     },
     {
       "source": "src_social_instagram",
-      "target": "src_social_instagram_metatagcontent",
+      "target": "src_social_instagram_metatags",
       "relation": "contains",
       "_origin": "ast",
       "confidence": "EXTRACTED",
@@ -366267,7 +366267,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "src/social/instagram.ts",
-      "source_location": "L92",
+      "source_location": "L93",
       "weight": 1.0
     },
     {
@@ -401930,7 +401930,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/decisions/0217-read-page-heads-with-a-standard-html-parser.md",
-      "source_location": "L19",
+      "source_location": "L20",
       "weight": 1.0
     },
     {
@@ -412795,5 +412795,5 @@
     }
   ],
   "hyperedges": [],
-  "built_at_commit": "cf467f3b7fb89d0f6a32a014bd56c9b05cef890c"
+  "built_at_commit": "d56a229b630035a2b851b0cc7a951dec12ed636e"
 }
