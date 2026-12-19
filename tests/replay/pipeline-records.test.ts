@@ -471,12 +471,7 @@ describe('situational depth record columns', () => {
   const DEPTH_COLUMNS = `coverage, coverage_source, coverage_p, judge_coverage, reasoning, reasoning_p,
     effort_route, effort_source, situation, situational_applied, format_request, format_outcome`
 
-  function setupDepth(options: {
-    mode: 'off' | 'shadow' | 'on'
-    autoChat: boolean
-    autoEffort: boolean
-    reply: string
-  }) {
+  function setupDepth(options: { mode: 'off' | 'on'; autoChat: boolean; autoEffort: boolean; reply: string }) {
     const storage = tmpStorage()
     const config = testConfig((draft) => {
       draft.judge.situational = options.mode
@@ -566,18 +561,18 @@ describe('situational depth record columns', () => {
     })
   })
 
-  it('shadow: answers recorded, situational_applied stays 0 in an auto chat', async () => {
+  it('on: answers recorded, situational_applied stays 0 in a chat that has not opted in', async () => {
     const core = setupDepth({
-      mode: 'shadow',
-      autoChat: true,
-      autoEffort: true,
+      mode: 'on',
+      autoChat: false,
+      autoEffort: false,
       reply: 'RAG fetches sources first. It then answers from them.'
     })
-    await core.turns.handle({ ...request('depth-shadow'), text: 'in 2 sentences, what is RAG' })
+    await core.turns.handle({ ...request('depth-not-opted-in'), text: 'in 2 sentences, what is RAG' })
     expect(core.judgeCalls[0]?.situational).toBe(true)
     expect(depthRow(core.storage)).toEqual({
       coverage: 'answer',
-      coverage_source: 'explicit',
+      coverage_source: 'override',
       coverage_p: null,
       judge_coverage: 'answer',
       reasoning: 'demanding',

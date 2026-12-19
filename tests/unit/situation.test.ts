@@ -287,14 +287,12 @@ describe('decideDepth coverage: the read and watched floor', () => {
 })
 
 describe('decideDepth coverage: modes', () => {
-  it('records but never applies in shadow mode', () => {
-    const fromJudge = decide({ mode: 'shadow', answers: { coverage: judged('explanation', 0.9) } })
+  it('records but does not apply in on mode for a chat that has not opted in', () => {
+    const fromJudge = decide({ replyLength: 'default', answers: { coverage: judged('explanation', 0.9) } })
     expect(fromJudge.coverage).toBe('explanation')
-    expect(fromJudge.coverageSource).toBe('judge')
+    expect(fromJudge.coverageSource).toBe('override')
+    expect(fromJudge.judgeCoverage).toBe('explanation')
     expect(fromJudge.applied).toBe(false)
-    const fromExplicit = decide({ mode: 'shadow', request: request({ depth: 'comprehensive' }) })
-    expect(fromExplicit.coverage).toBe('comprehensive')
-    expect(fromExplicit.applied).toBe(false)
   })
 
   it('applies explicit and rules coverage in off mode for an auto chat, but not judge coverage', () => {
@@ -332,14 +330,6 @@ describe('decideDepth effort: priority', () => {
     expect(decision.effortSource).toBe('default')
     expect(decision.reasoning).toBe('demanding')
     expect(decision.reasoningP).toBe(0.99)
-  })
-
-  it('gives normal in shadow mode even for an explicit or demanding turn', () => {
-    const explicit = decide({ mode: 'shadow', request: request({ depth: 'comprehensive', careful: true }) })
-    expect(explicit.effortRoute).toBe('normal')
-    expect(explicit.effortSource).toBe('default')
-    const demanding = decide({ mode: 'shadow', answers: { reasoning: reasoning('demanding', 0.99) } })
-    expect(demanding.effortRoute).toBe('normal')
   })
 
   it.each([{ depth: 'comprehensive' as const }, { reason: 'detail' }, { careful: true }])(

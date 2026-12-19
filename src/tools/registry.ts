@@ -52,7 +52,7 @@ export interface ExternalTool {
 
 export interface RegistryDeps {
   storage: Storage
-  config: { tools: { defaultTimeoutMs: number }; judge?: { situational?: 'off' | 'shadow' | 'on' } }
+  config: { tools: { defaultTimeoutMs: number }; judge?: { situational?: 'off' | 'on' } }
   logger: Logger
   redactor: Redactor
   now?: () => Date
