@@ -1,7 +1,8 @@
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { loadPack, type Pack, PackError } from '../../src/character/loader.js'
+import { loadPack, type Mood, type Pack, PackError } from '../../src/character/loader.js'
+import { moodsSchema } from '../../src/character/schema.js'
 import { readWebpInfo, stickerFault } from '../../src/character/webp.js'
 import { pickSticker, withStickers } from '../../src/prompt/stickers.js'
 import { createTurnSources } from '../../src/turn/sources.js'
@@ -107,6 +108,31 @@ describe('loadPack sticker validation', () => {
     expect(pack.moods.get('neutral')?.stickers).toEqual(['wave.webp'])
   })
 
+  it('carries stickerOdds from moods.yml and rejects odds above 1 in the schema', () => {
+    const dir = copyExamplePackWithSticker(makeVp8x(512, 512))
+    const moodsPath = join(dir, 'moods.yml')
+    writeFileSync(
+      moodsPath,
+      readFileSync(moodsPath, 'utf8').replace(
+        '    stickers:\n      - wave.webp',
+        '    stickerOdds: 0.3\n    stickers:\n      - wave.webp'
+      )
+    )
+    expect(loadPack(dir, 'data').moods.get('neutral')?.stickerOdds).toBe(0.3)
+
+    const mood = { patterns: [], tone: 'Calm.', openers: [], endings: [], faces: [], stickers: [] }
+    const valid = moodsSchema.safeParse({
+      default: 'neutral',
+      moods: { neutral: { ...mood, stickerOdds: 0.3 } }
+    })
+    expect(valid.success).toBe(true)
+    const invalid = moodsSchema.safeParse({
+      default: 'neutral',
+      moods: { neutral: { ...mood, stickerOdds: 1.5 } }
+    })
+    expect(invalid.success).toBe(false)
+  })
+
   it('rejects a wrong-size or non-WebP sticker and names the mood and file', () => {
     const wrongSizeDir = copyExamplePackWithSticker(makeVp8(200, 200), 'small.webp')
     expect(() => loadPack(wrongSizeDir, 'data')).toThrow(PackError)
@@ -143,12 +169,16 @@ describe('pickSticker', () => {
 })
 
 describe('withStickers', () => {
-  function makePack(overrides: Partial<Pack> = {}, stickers = ['a.webp', 'b.webp']): Pack {
+  function makePack(
+    overrides: Partial<Pack> = {},
+    stickers = ['a.webp', 'b.webp'],
+    moodOverrides: Partial<Mood> = {}
+  ): Pack {
     const base = loadPack('characters/example', 'repository')
     const moods = new Map(base.moods)
     const neutral = moods.get('neutral')
     if (neutral) {
-      moods.set('neutral', { ...neutral, stickers })
+      moods.set('neutral', { ...neutral, ...moodOverrides, stickers })
     }
     return { ...base, source: 'data', moods, ...overrides }
   }
@@ -284,6 +314,59 @@ describe('withStickers', () => {
       makeInput({})
     )
     expect(empty).toEqual(emptyReply)
+  })
+
+  it('never sends a sticker when stickerOdds is 0 and does not write lastSticker', () => {
+    const storage = tmpStorage()
+    const normalReply: CleanedReply = { content: 'hello', bubbleCount: 1, steps: [] }
+    const oddsZero = withStickers(fakeCleaner(normalReply), {
+      storage,
+      hostDataDir: '/srv/data',
+      random: () => 0
+    }).clean(makeInput({ pack: makePack({}, ['a.webp', 'b.webp'], { stickerOdds: 0 }) }))
+    expect(oddsZero).toEqual(normalReply)
+
+    const next = withStickers(fakeCleaner(normalReply), {
+      storage,
+      hostDataDir: '/srv/data',
+      random: () => 0
+    }).clean(makeInput({}))
+    expect(next.stickerId).toBe('a.webp')
+  })
+
+  it('always sends a sticker when stickerOdds is 1 or missing', () => {
+    const normalReply: CleanedReply = { content: 'hello', bubbleCount: 1, steps: [] }
+    const oddsOne = withStickers(fakeCleaner(normalReply), {
+      storage: tmpStorage(),
+      hostDataDir: '/srv/data',
+      random: () => 0.999
+    }).clean(makeInput({ pack: makePack({}, ['a.webp', 'b.webp'], { stickerOdds: 1 }) }))
+    expect(oddsOne.stickerId).toBeDefined()
+
+    const missingOdds = withStickers(fakeCleaner(normalReply), {
+      storage: tmpStorage(),
+      hostDataDir: '/srv/data',
+      random: () => 0.999
+    }).clean(makeInput({ pack: makePack() }))
+    expect(missingOdds.stickerId).toBeDefined()
+  })
+
+  it('sends a sticker at stickerOdds 0.3 only when the roll is below it', () => {
+    const normalReply: CleanedReply = { content: 'hello', bubbleCount: 1, steps: [] }
+    const pack = makePack({}, ['a.webp', 'b.webp'], { stickerOdds: 0.3 })
+    const sent = withStickers(fakeCleaner(normalReply), {
+      storage: tmpStorage(),
+      hostDataDir: '/srv/data',
+      random: () => 0.2
+    }).clean(makeInput({ pack }))
+    expect(sent.stickerId).toBeDefined()
+
+    const skipped = withStickers(fakeCleaner(normalReply), {
+      storage: tmpStorage(),
+      hostDataDir: '/srv/data',
+      random: () => 0.5
+    }).clean(makeInput({ pack }))
+    expect(skipped).toEqual(normalReply)
   })
 
   it('isolates lastSticker state per chat and per character', () => {
