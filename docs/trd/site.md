@@ -110,8 +110,8 @@ one entry per role that has a model set (`main`, then `fallback`). Both roles ar
   a network error or any other status, and `unsupported` when there is nothing to check: the subscription
   transport, a role with no credential, or a provider such as `aira-router` with no check of its own. Anthropic is
   checked with `GET <baseUrl>/v1/models`; OpenRouter with `GET /api/v1/key`; any other OpenAI-compatible endpoint
-  with `GET <baseUrl>/models`, which some servers answer without checking the key. Redirects are not followed, so a key never reaches another host. The check is free: it
-  never calls a model.
+  with `GET <baseUrl>/models`, which some servers answer without checking the key. Redirects are not followed, so a key
+  never reaches another host. The check is free: it never calls a model.
 - `lastCall`: the newest `model_call` row of that role (`at`, `ok`, and its `failureKind` when it failed), or `null`.
 - `balance`: OpenRouter only. `remainingUsd` (credits less usage) comes from `GET /api/v1/credits`, which OpenRouter
   may refuse to a key that cannot manage the account; `keyLimitRemainingUsd` and `keyLimitReset` (an interval such as
