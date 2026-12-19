@@ -131,7 +131,7 @@ export function keepGroupMessage(
   })
   // A stray names its sender only with a name the gateway's own group prefix would accept, stored as is, so every
   // chat's window label stays what an addressed message gives (src/gateway/request.ts SENDER_NAME).
-  if (kept && !input.addressed && GATEWAY_NAME.test(input.name))
+  if (kept && !input.addressed && GATEWAY_NAME.test(input.name) && input.name.trim() !== '')
     setDisplayName(storage, input.sender, input.name.trim())
   return kept
 }
