@@ -300,6 +300,31 @@ describe('context chaining', () => {
     expect(storedName(ALI)).toBe('Ali')
   })
 
+  it('labels a member in a chaining-off group with the name a stray stored in a chaining-on group', async () => {
+    const model = queueModel([{ text: 'ok' }])
+    const { app, baseUrl, gateway, chatId } = await startApp(model)
+    enableChaining(app.storage, chatId)
+    const stray = await postContext(baseUrl, {
+      chat: CHAT,
+      sender: ALI,
+      mid: 'x-1',
+      name: 'Ali Stray',
+      text: 'first group chatter',
+      addressed: false
+    })
+    expect(await stray.json()).toEqual({ accepted: true })
+
+    const other = ensureChat(app.storage, { waId: GROUP_B, type: 'group' })
+    setChatStatus(app.storage, { chatId: other.chatId, status: 'active', actor: 'test' })
+    await gateway.send({ ...msg('x-2', 'hello from group two', ALI), chat: { waId: GROUP_B, kind: 'group' } })
+
+    expect(model.requests).toHaveLength(1)
+    const userText = JSON.stringify(model.requests[0]!.messages)
+    expect(userText).toContain('[Ali Stray] hello from group two')
+    expect(userText).not.toContain('<group_chat')
+    expect(userText).not.toContain('first group chatter')
+  })
+
   it('keeps a joined emoji whole in a window label after a stray stores the name', async () => {
     const model = queueModel([{ text: 'ok' }])
     const { app, baseUrl, gateway, chatId } = await startApp(model)
