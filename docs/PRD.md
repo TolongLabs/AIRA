@@ -13,7 +13,7 @@ Status: draft 0.1, 15 Nov 2026. Not yet approved by the owner.
 | Surfaces | WhatsApp DMs and small groups: mention, reply, free-response chats, and text slash commands |
 | Host     | One Linux machine on a private network, behind the Hermes Agent WhatsApp gateway            |
 | Scope    | The chatbot only. The owner's operations tools on the same machine are out of scope         |
-| Status   | 50 requirements: 28 Shipped, 20 Partial, 1 Planned, 1 Exists (faulty)                       |
+| Status   | 50 requirements: 27 Shipped, 21 Partial, 1 Planned, 1 Exists (faulty)                       |
 
 ## Problem
 
@@ -164,11 +164,11 @@ at this commit).
 
 ### Models
 
-| ID    | Requirement                                                                                                                                                                                                                                                                                                                                                                                                               | Status  |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| FR-32 | Choose the model transport in the root configuration file: an OpenAI-compatible API with a key, or the subscription command-line wrapper. The rest of the system behaves the same on both. The launch default is the faster one in a recorded benchmark; the API key is the default until that benchmark exists.                                                                                                          | Partial |
-| FR-33 | Retry transient model errors inside a turn deadline, then fall back to a second model on the same loop with the same prompt and tools. Stop at a monthly spend cap.                                                                                                                                                                                                                                                       | Shipped |
-| FR-45 | Think deeper on request. A message that starts with `/think` runs that one turn at a higher effort set per role, and the prefix is not sent to the model. A per-chat switch turns it on or off, and the turn record notes the raised effort. Code also picks the effort on its own (light, normal or deep) from the message and the turn, per chat behind a switch, once the situational depth evaluation passes (FR-50). | Shipped |
+| ID    | Requirement                                                                                                                                                                                                                                                                                                                                                                                                          | Status  |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| FR-32 | Choose the model transport in the root configuration file: an OpenAI-compatible API with a key, or the subscription command-line wrapper. The rest of the system behaves the same on both. The launch default is the faster one in a recorded benchmark; the API key is the default until that benchmark exists.                                                                                                     | Partial |
+| FR-33 | Retry transient model errors inside a turn deadline, then fall back to a second model on the same loop with the same prompt and tools. Stop at a monthly spend cap.                                                                                                                                                                                                                                                  | Shipped |
+| FR-45 | Choose thinking effort per turn. A per-chat switch, off by default: off, every turn on the main model and the fallback runs at the effort pinned at onboarding; on, code picks a light, normal or deep effort from the message and the turn, on both models, and the turn record notes the route and its source. The `/think` prefix is retired. On by default once the situational depth evaluation passes (FR-50). | Partial |
 
 ### Records And Test Harness
 

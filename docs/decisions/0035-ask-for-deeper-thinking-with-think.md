@@ -1,7 +1,7 @@
 # ADR-0035: Ask for Deeper Thinking With `/think`
 
 - **Date:** 2026-11-16
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0222](0222-retire-think-for-automatic-effort.md)
 - **Group:** [Architecture](README.md#architecture)
 
 ## Decision

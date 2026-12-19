@@ -79,7 +79,7 @@ Where the record came from.
 
 ## Architecture
 
-Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and social readers. 152 records, in ID order.
+Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and social readers. 153 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -117,7 +117,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 | ADR-0032 | 2026-11-16 | [Run Both Transports at the Main Model and Effort][ADR-0032]                            | Accepted                                                      |
 | ADR-0033 | 2026-11-16 | [Choose the Launch Models for Main and Fallback][ADR-0033]                              | Accepted                                                      |
 | ADR-0034 | 2026-11-16 | [Keep Provider Turn State for the Turn Only][ADR-0034]                                  | Accepted                                                      |
-| ADR-0035 | 2026-11-16 | [Ask for Deeper Thinking With `/think`][ADR-0035]                                       | Accepted                                                      |
+| ADR-0035 | 2026-11-16 | [Ask for Deeper Thinking With `/think`][ADR-0035]                                       | Superseded by [ADR-0222]                                      |
 | ADR-0036 | 2026-11-17 | [Run the Owner's Gateway Jobs as Routine Turns][ADR-0036]                               | Accepted                                                      |
 | ADR-0037 | 2026-11-17 | [Use Exa for Web Search][ADR-0037]                                                      | Accepted                                                      |
 | ADR-0038 | 2026-11-16 | [Offer Only the Named Tool for a Skill-Style Command][ADR-0038]                         | Accepted                                                      |
@@ -165,7 +165,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 | ADR-0080 | 2026-11-17 | [Name What Intake Read in the Footer][ADR-0080]                                         | Accepted                                                      |
 | ADR-0081 | 2026-11-17 | [Watch YouTube Links in Parallel Segments][ADR-0081]                                    | Accepted, partly superseded by [ADR-0189]                     |
 | ADR-0082 | 2026-11-17 | [Remove Config Keys That No Code Reads][ADR-0082]                                       | Accepted                                                      |
-| ADR-0083 | 2026-11-18 | [Set Deep Effort Levels for `/think`][ADR-0083]                                         | Accepted                                                      |
+| ADR-0083 | 2026-11-18 | [Set Deep Effort Levels for `/think`][ADR-0083]                                         | Superseded by [ADR-0222]                                      |
 | ADR-0084 | 2026-11-18 | [Follow One Redirect for Threads Short Links][ADR-0084]                                 | Accepted                                                      |
 | ADR-0085 | 2026-11-18 | [Keep Every Photo of a Post][ADR-0085]                                                  | Accepted                                                      |
 | ADR-0086 | 2026-11-18 | [Read Instagram Posts From Page Data Before yt-dlp][ADR-0086]                           | Accepted                                                      |
@@ -237,6 +237,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 | ADR-0219 | 2026-12-19 | [Show a Readable Post in Its Failure Notice][ADR-0219]                                  | Accepted                                                      |
 | ADR-0220 | 2026-12-19 | [Shape Replies Like a Person in the Chat][ADR-0220]                                     | Accepted                                                      |
 | ADR-0221 | 2026-12-19 | [Situational Reply Depth and Effort][ADR-0221]                                          | Accepted                                                      |
+| ADR-0222 | 2026-12-19 | [Retire /think for Automatic Effort][ADR-0222]                                          | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -268,6 +269,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 [ADR-0219]: 0219-show-a-readable-post-in-its-failure-notice.md
 [ADR-0220]: 0220-shape-replies-like-a-person-in-the-chat.md
 [ADR-0221]: 0221-situational-reply-depth-and-effort.md
+[ADR-0222]: 0222-retire-think-for-automatic-effort.md
 [ADR-0181]: 0181-recover-malformed-api-replies.md
 [ADR-0180]: 0180-fetch-only-verified-youtube-shorts.md
 [ADR-0001]: 0001-build-the-core-as-a-typescript-service-on-node-24.md

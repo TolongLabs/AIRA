@@ -38,7 +38,7 @@ One row in `turn`, opened at step 1 and closed at step 8.
 | `reasoning`           | TEXT    | `routine`, `ordinary`, `demanding`, NULL                       |
 | `reasoning_p`         | REAL    | Judge probability                                              |
 | `effort_route`        | TEXT    | `light`, `normal`, `deep`                                      |
-| `effort_source`       | TEXT    | `think`, `explicit`, `judge`, `default`                        |
+| `effort_source`       | TEXT    | `explicit`, `judge`, `default`                                 |
 | `situation`           | TEXT    | `chat`, `read`, `watched`, `lookup` (`lookup` is set at clean) |
 | `situational_applied` | INTEGER | 0 or 1                                                         |
 | `format_request`      | TEXT    | Short JSON of the parsed format kinds, NULL when none          |
