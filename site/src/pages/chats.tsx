@@ -1082,11 +1082,11 @@ function ChatRow({
                   )}
                   <SettingRow vm={vm} name="replyLength" label="Reply length" onClear={clear}>
                     <Segmented
-                      options={['short', 'default', 'long'] as const}
+                      options={['short', 'default', 'long', 'auto'] as const}
                       value={vm.settingValue('replyLength', 'default')}
                       disabled={busy}
                       onChange={(v) => void save('replyLength', v)}
-                      labels={{ short: 'Short', default: 'Default', long: 'Long' }}
+                      labels={{ short: 'Short', default: 'Default', long: 'Long', auto: 'Auto' }}
                     />
                   </SettingRow>
                   {!standalone && (
@@ -1354,6 +1354,17 @@ function ChatRow({
                             <FeatureTools tools={toolFeatures.find((feature) => feature.key === f.key)?.tools ?? []} />
                           </div>
                         </SettingRow>
+                        {f.key === 'features.think' && (
+                          <SettingRow vm={vm} name="features.autoEffort" label="Automatic effort" onClear={clear}>
+                            <Toggle
+                              checked={vm.settingValue('features.autoEffort', false)}
+                              disabled={busy}
+                              onChange={(v) => save('features.autoEffort', v)}
+                              label="Automatic effort"
+                              hint="Off: every turn runs at normal effort, apart from /think."
+                            />
+                          </SettingRow>
+                        )}
                         {f.key === 'features.reports' && (
                           <SettingRow
                             vm={vm}

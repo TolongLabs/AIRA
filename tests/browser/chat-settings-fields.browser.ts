@@ -131,6 +131,8 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
       await expect(panel.getByText('Reply length', { exact: true })).toBeVisible()
       await panel.getByRole('button', { name: 'Short' }).click()
       await expect(panel.getByRole('button', { name: 'Short' })).toHaveAttribute('aria-pressed', 'true')
+      await panel.getByRole('button', { name: 'Auto', exact: true }).click()
+      await expect(panel.getByRole('button', { name: 'Auto', exact: true })).toHaveAttribute('aria-pressed', 'true')
       await clear('Reply length')
 
       await expect(panel.getByRole('switch', { name: 'Send a sticker with replies' })).toBeVisible()
@@ -203,7 +205,7 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
       await tab('Reply').click()
       await expect(panel.getByLabel('Context size')).toHaveValue('40')
 
-      // Features tab: all fifteen toggles inventoried, with overrides and clears.
+      // Features tab: all sixteen toggles inventoried, with overrides and clears.
       await tab('Features').click()
       const features = [
         'Reminders',
@@ -212,6 +214,7 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
         'Send Web Photos',
         'Media watching',
         'Deeper thinking',
+        'Automatic effort',
         'Feedback',
         'Image identification',
         'Research',
@@ -239,6 +242,12 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
       await photoOverride('built-in default', true)
       await panel.getByRole('switch', { name: 'Reminders' }).click()
       await clear('Reminders')
+      const autoEffort = panel.getByRole('switch', { name: 'Automatic effort' })
+      await expect(autoEffort).not.toBeChecked()
+      await autoEffort.click()
+      await expect(autoEffort).toBeChecked()
+      await clear('Automatic effort')
+      await expect(autoEffort).not.toBeChecked()
       // Reports owns the default document format row while it stays on.
       await expect(panel.getByText('Default document format', { exact: true })).toBeVisible()
       await panel.getByRole('button', { name: 'Markdown' }).click()

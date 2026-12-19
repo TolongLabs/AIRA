@@ -24,6 +24,7 @@ import {
   reapExpiredLeases,
   releaseLeases
 } from '../../src/storage/leases.js'
+import { applyMigrations, readMigrations } from '../../src/storage/migrate.js'
 import { runRecovery } from '../../src/storage/recovery.js'
 import { latestSnapshot, pruneSnapshots, takeSnapshot } from '../../src/storage/snapshot.js'
 import { dataPaths, startStorage } from '../../src/storage/startup.js'
@@ -741,5 +742,58 @@ describe('start-up sequence', () => {
     } finally {
       second.storage.close()
     }
+  })
+})
+
+describe('situational depth migration', () => {
+  const DEPTH_COLUMNS: [string, string][] = [
+    ['coverage', 'TEXT'],
+    ['coverage_source', 'TEXT'],
+    ['coverage_p', 'REAL'],
+    ['judge_coverage', 'TEXT'],
+    ['reasoning', 'TEXT'],
+    ['reasoning_p', 'REAL'],
+    ['effort_route', 'TEXT'],
+    ['effort_source', 'TEXT'],
+    ['situation', 'TEXT'],
+    ['situational_applied', 'INTEGER'],
+    ['format_request', 'TEXT'],
+    ['format_outcome', 'TEXT']
+  ]
+
+  interface ColumnInfo {
+    name: string
+    type: string
+    notnull: number
+    dflt_value: string | null
+  }
+
+  function depthColumns(storage: Storage): ColumnInfo[] {
+    const names = DEPTH_COLUMNS.map(([name]) => name)
+    return storage.read((db) =>
+      (db.prepare('PRAGMA table_info(turn)').all() as ColumnInfo[]).filter((column) => names.includes(column.name))
+    )
+  }
+
+  it('a fresh database gets every depth column, nullable with no default', () => {
+    const storage = tmpStorage()
+    expect(depthColumns(storage)).toMatchObject(
+      DEPTH_COLUMNS.map(([name, type]) => ({ name, type, notnull: 0, dflt_value: null }))
+    )
+  })
+
+  it('a database at 0026 gains the depth columns from 0027 alone', () => {
+    const storage = tmpStorage({ migrate: false })
+    const migrations = readMigrations()
+    expect(migrations.at(-1)).toMatchObject({ version: 27, name: 'situational_depth' })
+    expect(
+      applyMigrations(
+        storage,
+        migrations.filter((migration) => migration.version <= 26)
+      )
+    ).toHaveLength(26)
+    expect(depthColumns(storage)).toEqual([])
+    expect(applyMigrations(storage)).toEqual([27])
+    expect(depthColumns(storage).map((column) => column.name)).toEqual(DEPTH_COLUMNS.map(([name]) => name))
   })
 })

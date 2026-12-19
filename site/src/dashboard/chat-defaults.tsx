@@ -1,6 +1,6 @@
 import { TimeField } from '@/dashboard/form-select'
 import { Loading } from '@/dashboard/loading'
-import { useContext, useEffect, useRef, useState } from 'react'
+import { Fragment, useContext, useEffect, useRef, useState } from 'react'
 import { Button, Card, Empty, Field, Input, Picker, Section, Segmented, Toggle } from '@/components/ui'
 import { dashboardHref } from '@/dashboard/navigation'
 import { authHeaders, requestToken } from '@/lib/api'
@@ -114,6 +114,7 @@ const FEATURE_DEFAULTS: Record<string, boolean> = {
   'features.photos': true,
   'features.media': true,
   'features.think': true,
+  'features.autoEffort': false,
   'features.feedback': false,
   'features.identify': false,
   'features.research': true,
@@ -548,7 +549,7 @@ function DefaultsForm({
     }
   }
 
-  const replyLength = oneOf(valueOf('replyLength'), ['short', 'default', 'long'] as const, 'default')
+  const replyLength = oneOf(valueOf('replyLength'), ['short', 'default', 'long', 'auto'] as const, 'default')
   const reportFormat = oneOf(valueOf('report.defaultFormat'), ['pdf', 'markdown'] as const, 'pdf')
   const commandsMax = oneOf(
     String(asInt(valueOf('commands.maxPerMessage'), 1)) as '1' | '2' | '3' | '4' | '5',
@@ -654,8 +655,8 @@ function DefaultsForm({
         <DefaultsRow label="Reply length" {...row('replyLength')} busy={busy} onClear={clear('replyLength')}>
           <SegmentedRow
             current={replyLength}
-            options={['short', 'default', 'long'] as const}
-            labels={{ short: 'Short', default: 'Default', long: 'Long' }}
+            options={['short', 'default', 'long', 'auto'] as const}
+            labels={{ short: 'Short', default: 'Default', long: 'Long', auto: 'Auto' }}
             busy={busy}
             onSave={(v) => void save('replyLength', v)()}
           />
@@ -932,15 +933,33 @@ function DefaultsForm({
 
       <Section title="Features">
         {CHAT_FEATURE_DEFINITIONS.filter((f) => !standalone || standaloneChatFeature(f.key, controls)).map((f) => (
-          <DefaultsRow key={f.key} label={f.label} {...row(f.key)} busy={busy} onClear={clear(f.key)}>
-            <ToggleRow
-              current={asBool(valueOf(f.key), FEATURE_DEFAULTS[f.key] ?? false)}
-              label={f.label}
-              hint={f.hint}
-              busy={busy}
-              onSave={(v) => void save(f.key, v)()}
-            />
-          </DefaultsRow>
+          <Fragment key={f.key}>
+            <DefaultsRow label={f.label} {...row(f.key)} busy={busy} onClear={clear(f.key)}>
+              <ToggleRow
+                current={asBool(valueOf(f.key), FEATURE_DEFAULTS[f.key] ?? false)}
+                label={f.label}
+                hint={f.hint}
+                busy={busy}
+                onSave={(v) => void save(f.key, v)()}
+              />
+            </DefaultsRow>
+            {f.key === 'features.think' && (
+              <DefaultsRow
+                label="Automatic effort"
+                {...row('features.autoEffort')}
+                busy={busy}
+                onClear={clear('features.autoEffort')}
+              >
+                <ToggleRow
+                  current={asBool(valueOf('features.autoEffort'), false)}
+                  label="Automatic effort"
+                  hint="Off: every turn runs at normal effort, apart from /think."
+                  busy={busy}
+                  onSave={(v) => void save('features.autoEffort', v)()}
+                />
+              </DefaultsRow>
+            )}
+          </Fragment>
         ))}
       </Section>
     </div>

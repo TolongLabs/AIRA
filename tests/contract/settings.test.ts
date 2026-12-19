@@ -51,6 +51,7 @@ describe('settings resolution', () => {
     expect(resolved['features.context']).toEqual({ value: true, level: 'default' })
     expect(resolved['features.contextChaining']).toEqual({ value: false, level: 'default' })
     expect(resolved['features.think']).toEqual({ value: true, level: 'default' })
+    expect(resolved['features.autoEffort']).toEqual({ value: false, level: 'default' })
     expect(resolved['context.maxMessages']).toEqual({ value: 40, level: 'default' })
     expect(resolved['context.chainMessages']).toEqual({ value: 20, level: 'default' })
     expect(resolved['memory.pageMessages']).toEqual({ value: 25, level: 'default' })

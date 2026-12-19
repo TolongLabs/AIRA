@@ -71,10 +71,25 @@ function listVal(value: unknown): string {
 /** One turn as plain text: a header, the stage durations, then model calls, tool calls and failures in time order. */
 export function formatTurn(view: TurnView): string {
   const t = view.turn
+  const depth: string[] = []
+  if (t['coverage'] !== null && t['coverage'] !== undefined) {
+    depth.push(`coverage=${val(t['coverage'])} (${val(t['coverage_source'])}, p=${val(t['coverage_p'])})`)
+  }
+  if (t['effort_route'] !== null && t['effort_route'] !== undefined) {
+    depth.push(`effort=${val(t['effort_route'])} (${val(t['effort_source'])})`)
+  }
+  if (t['situation'] !== null && t['situation'] !== undefined) depth.push(`situation=${val(t['situation'])}`)
+  if (t['situational_applied'] !== null && t['situational_applied'] !== undefined) {
+    depth.push(`applied=${t['situational_applied'] === 1}`)
+  }
+  if (t['format_outcome'] !== null && t['format_outcome'] !== undefined) {
+    depth.push(`format=${val(t['format_outcome'])}`)
+  }
   const lines = [
     `turn ${val(t['turn_id'])} ${val(t['kind'])} ${val(t['state'])} outcome=${val(t['outcome'])}${t['think'] === 1 ? ' think=true' : ''}`,
     `chat=${val(t['chat_id'])} sender=${val(t['sender_id'])} character=${val(t['character_id'])}`,
     `mood=${val(t['mood'])} (${val(t['mood_source'])})`,
+    ...(depth.length ? [`depth: ${depth.join(' ')}`] : []),
     `model: transport=${val(t['transport'])} role=${val(t['role'])} model=${val(t['model'])} attempts=${val(t['attempts'])} in=${val(t['input_tokens'])} out=${val(t['output_tokens'])} cached=${val(t['cached_tokens'])} cost=${val(t['cost_usd'])}`,
     `delivery: chars=${val(t['reply_chars'])} bubbles=${val(t['bubble_count'])} sticker=${val(t['sticker_id'])} attachments=${listVal(t['attachments'])} receipts=${listVal(t['receipts'])}`,
     `cleaning: ${listVal(t['cleaning_steps'])}`,
