@@ -110,7 +110,7 @@ export function renderWhatsApp(blocks: Block[]): string {
       case 'list': {
         const lines = block.items.map((item, idx) => {
           const text = renderInlines(item).replace(/\n+/g, ' ').trim()
-          return block.ordered ? `${idx + 1}. ${text}` : `- ${text}`
+          return block.ordered ? `${block.start + idx}. ${text}` : `- ${text}`
         })
         const cleaned = cleanNonCodeBlock(lines.join('\n'))
         if (cleaned.length > 0) rendered.push(cleaned)

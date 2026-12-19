@@ -11,7 +11,7 @@ export type Inline =
 export type Block =
   | { type: 'paragraph'; inlines: Inline[] }
   | { type: 'heading'; inlines: Inline[] }
-  | { type: 'list'; ordered: boolean; items: Inline[][] }
+  | { type: 'list'; ordered: boolean; start: number; items: Inline[][] }
   | { type: 'quote'; inlines: Inline[] }
   | { type: 'code'; text: string }
   | { type: 'table'; header: string[]; rows: string[][] }
@@ -22,7 +22,7 @@ const HEADING_RE = /^ {0,3}(#{1,6}) (.*)$/
 const HR_RE = /^ {0,3}(?:---+|\*\*\*+|___+)\s*$/
 const QUOTE_RE = /^ {0,3}> ?(.*)$/
 const BULLET_RE = new RegExp(`^ {0,3}[-*+${String.fromCodePoint(0x2022)}] (.*)$`)
-const ORDERED_RE = /^ {0,3}\d+[.)] (.*)$/
+const ORDERED_RE = /^ {0,3}(\d+)[.)] (.*)$/
 const NESTED_LIST_RE = new RegExp(`^(?: {2,}|\\t+)(?:[-*+${String.fromCodePoint(0x2022)}]|\\d+[.)]) (.*)$`)
 const CONTINUATION_RE = /^(?: {2,}|\t)(.+)$/
 const TABLE_SEP_RE = /^[|\-: ]+$/
@@ -297,7 +297,8 @@ export function parseBlocks(text: string): Block[] {
     const orderedMatch = ORDERED_RE.exec(line)
     if (bulletMatch || orderedMatch) {
       const ordered = Boolean(orderedMatch)
-      const rawItems: string[] = [bulletMatch ? bulletMatch[1]! : orderedMatch![1]!]
+      const start = orderedMatch ? Number(orderedMatch[1]) : 1
+      const rawItems: string[] = [bulletMatch ? bulletMatch[1]! : orderedMatch![2]!]
       i++
 
       while (i < lines.length) {
@@ -319,7 +320,7 @@ export function parseBlocks(text: string): Block[] {
           continue
         }
         if (sameOrdered) {
-          rawItems.push(sameOrdered[1]!)
+          rawItems.push(sameOrdered[2]!)
           i++
           continue
         }
@@ -338,7 +339,7 @@ export function parseBlocks(text: string): Block[] {
         break
       }
 
-      blocks.push({ type: 'list', ordered, items: rawItems.map((item) => parseInlines(item)) })
+      blocks.push({ type: 'list', ordered, start, items: rawItems.map((item) => parseInlines(item)) })
       continue
     }
 

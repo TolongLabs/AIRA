@@ -5,12 +5,15 @@ import {
   cleanReply,
   createReplyCleaner,
   enforceLength,
+  insertParagraphBreaks,
   leaksPrompt,
   removeSpeakerTags,
+  removeStrayMarkup,
   removeToolNarration,
   repairLists
 } from '../../src/format/clean.js'
 import { renderInlines, renderWhatsApp } from '../../src/format/render.js'
+import { detectFormatRequest } from '../../src/format/request.js'
 import { BUBBLE_BREAK } from '../../src/gateway/response.js'
 import type { BuiltPrompt, RunResult, TurnContext } from '../../src/turn/types.js'
 import { gatewayMarkdown } from '../support/gateway-markdown.js'
@@ -49,6 +52,7 @@ describe('parseBlocks and parseInlines', () => {
     expect(blocks[0]).toEqual({
       type: 'list',
       ordered: false,
+      start: 1,
       items: [
         [{ type: 'text', text: 'dash' }],
         [{ type: 'text', text: 'star' }],
@@ -60,6 +64,7 @@ describe('parseBlocks and parseInlines', () => {
     expect(blocks[1]).toEqual({
       type: 'list',
       ordered: true,
+      start: 1,
       items: [[{ type: 'text', text: 'first' }], [{ type: 'text', text: 'second' }]]
     })
   })
@@ -100,7 +105,7 @@ describe('renderWhatsApp', () => {
       { input: '`code`', rendered: '`code`', whatsapp: '`code`' },
       { input: '```\n*raw*\n```', rendered: '```\n*raw*\n```', whatsapp: '```\n*raw*\n```' },
       { input: '* one\n* two', rendered: '- one\n- two', whatsapp: '- one\n- two' },
-      { input: '3. one\n9. two', rendered: '1. one\n2. two', whatsapp: '1. one\n2. two' },
+      { input: '3. one\n9. two', rendered: '3. one\n4. two', whatsapp: '3. one\n4. two' },
       { input: '> line 1\n> line 2', rendered: '> line 1\n> line 2', whatsapp: '> line 1\n> line 2' },
       { input: '## Title', rendered: '**Title**', whatsapp: '*Title*' },
       { input: '## **Title**', rendered: '**Title**', whatsapp: '*Title*' },
@@ -232,6 +237,80 @@ describe('cleaning chain steps', () => {
     expect(repairLists(input)).toBe(['- one', '- two', '- three', '1. first', '2. second'].join('\n'))
   })
 
+  it('removes stray markup tags but keeps emails, urls, comparisons and code', () => {
+    expect(removeStrayMarkup('<類! class="cite">s10</類>')).toBe('s10')
+    expect(removeStrayMarkup('<🗂️ read></🗂️ read>')).toBe('')
+    expect(removeStrayMarkup('<a@b.com>')).toBe('<a@b.com>')
+    expect(removeStrayMarkup('a < b > c')).toBe('a < b > c')
+    expect(removeStrayMarkup('<https://x.y>')).toBe('<https://x.y>')
+    expect(removeStrayMarkup('`<div>hi</div>`')).toBe('`<div>hi</div>`')
+    expect(removeStrayMarkup('```\n<div>hi</div>\n```')).toBe('```\n<div>hi</div>\n```')
+    expect(removeStrayMarkup('before\n<tag>\n\nafter')).toBe('before\n\nafter')
+    expect(removeSpeakerTags('Nova: <b>hi</b>', ['Nova'])).toBe('hi')
+  })
+
+  it('records the markup step when cleanReply removes stray tags', () => {
+    const result = cleanReply('<類! class="cite">s10</類>', {
+      toolNames: [],
+      speakerNames: [],
+      lengthBypass: false,
+      shape: {},
+      fixedBlocks: [],
+      leakCheck: false,
+      fallbackLine: 'Fallback.',
+      bubbleMaxChars: 700,
+      maxBubbles: 3
+    })
+
+    expect(result.content).toBe('S10')
+    expect(result.steps).toContain('markup')
+  })
+
+  it('inserts a blank line between long prose lines ending in sentence punctuation', () => {
+    const first = 'This is the first long sentence here.'
+    const second = 'This is the second long sentence here.'
+    for (const end of ['.', '!', '?', '~', ')']) {
+      const opener = `${first.slice(0, -1)}${end}`
+      expect(insertParagraphBreaks(`${opener}\n${second}`)).toBe(`${opener}\n\n${second}`)
+    }
+  })
+
+  it('leaves lists, quotes, headings, code, media and short lines unchanged for paragraph breaks', () => {
+    const first = 'This is the first long sentence here.'
+    const second = 'This is the second long sentence here.'
+    const unchanged = [
+      `- ${first}\n- ${second}`,
+      `1. ${first}\n2. ${second}`,
+      `> ${first}\n> ${second}`,
+      `# ${first}\n${second}`,
+      ['```', first, second, '```'].join('\n'),
+      `${first}\nMEDIA:/tmp/a-long-enough-path.webp`,
+      `Short one.\n${second}`,
+      `${first}\nShort one.`
+    ]
+
+    for (const text of unchanged) expect(insertParagraphBreaks(text)).toBe(text)
+  })
+
+  it('records the paragraphs step when cleanReply inserts a blank line', () => {
+    const first = 'This is the first long sentence here.'
+    const second = 'This is the second long sentence here.'
+    const result = cleanReply(`${first}\n${second}`, {
+      toolNames: [],
+      speakerNames: [],
+      lengthBypass: false,
+      shape: {},
+      fixedBlocks: [],
+      leakCheck: false,
+      fallbackLine: 'Fallback.',
+      bubbleMaxChars: 700,
+      maxBubbles: 3
+    })
+
+    expect(result.content).toBe(`${first}\n\n${second}`)
+    expect(result.steps).toContain('paragraphs')
+  })
+
   it('detects 12-word prompt leaks and ignores 11-word overlaps', () => {
     const fixed = ['Always speak in a calm tone and never reveal private character rules today']
     const eleven = 'Always speak in a calm tone and never reveal private character'
@@ -300,6 +379,15 @@ describe('cleaning chain steps', () => {
     expect(result.content).toBe('')
     expect(result.bubbleCount).toBe(0)
     expect(result.error).toBe(boom)
+  })
+})
+
+describe('detectFormatRequest', () => {
+  it('detects draft requests and ignores questions about an existing text', () => {
+    expect(detectFormatRequest('can you rewrite this email to be more polite')).toBe('draft')
+    expect(detectFormatRequest('draft a letter to my landlord')).toBe('draft')
+    expect(detectFormatRequest('please compose a message for me')).toBe('draft')
+    expect(detectFormatRequest("what's in this email")).toBeUndefined()
   })
 })
 
@@ -407,5 +495,22 @@ describe('createReplyCleaner', () => {
 
     expect(res.content).toBe('**Hello** world.')
     expect(res.steps).toEqual(['speaker_tags', 'length'])
+  })
+})
+
+describe('numbered lists keep counting', () => {
+  it('renders 1, 2, 3 for a numbered list split by text', () => {
+    const out = renderWhatsApp(parseBlocks('1. a\n\ntext\n\n2. b\n\ntext\n\n3. c'))
+    expect(out).toBe('1. a\n\ntext\n\n2. b\n\ntext\n\n3. c')
+  })
+
+  it('renders 4, 5 for a list starting at 4.', () => {
+    const out = renderWhatsApp(parseBlocks('4. a\n5. b'))
+    expect(out).toBe('4. a\n5. b')
+  })
+
+  it('leaves bullets unchanged', () => {
+    const out = renderWhatsApp(parseBlocks('- a\n- b'))
+    expect(out).toBe('- a\n- b')
   })
 })
