@@ -370,7 +370,9 @@ are not read, and each one gets the unreadable note with the reason `off`. The t
   `line:unreadableMedia`. Its message names the kind of file and the reason (`src/turn/pipeline.ts`).
 - A YouTube URL initial attempt records `attempt: 1`; retry records `attempt: 2`. A queued attempt that
   never launches has no row. A recovered range retains both model-call rows but no partial failure row.
-  Each final missing range beside an answered one has one `coverage:partial` failure row.
+  Each final missing range beside an answered one has one `coverage:partial` failure row. Its message ends with one
+  fixed cause in brackets: `not_started`, `unavailable`, `timeout`, `cancelled`, `rate_limited`, `auth`, `refusal` or
+  `model_error`, chosen in that order, with no link, raw error or media text.
 - The URL-free `media.link_segments` event records `segments`, `answered`, `failed`, `attempts`, `retried`,
   `recovered`, `timedOut`, `cancelled`, `failureKinds` (bounded durable enum counts), `watchMs`,
   `watchBudgetMs`, `rateLimitStopped`, `plannedSeconds`, `answeredSeconds`, `clipped`, and `unknownLength`.
