@@ -17,6 +17,10 @@ export interface ReplyShape {
   faces: string[]
   /** The lines of the beats drawn for this reply. */
   beats: string[]
+  /** How many short paragraphs to write, drawn from the newest message's length. Undefined on a bypass. */
+  paragraphs?: number
+  /** Phrases recent replies already used, not to reuse. */
+  avoid: string[]
   seed: number
 }
 
@@ -50,6 +54,10 @@ export function drawShape(input: {
   lastOpener?: string
   lastEnding?: string
   bypassReason?: string
+  /** The newest pending message's text; its length draws the paragraph count. */
+  newestText: string
+  /** Phrases recent replies already used, carried into the shape for block 6. */
+  avoid: string[]
   seed: number
 }): ReplyShape {
   const mood = input.pack.moods.get(input.mood) ?? input.pack.moods.get(input.pack.defaultMood)
@@ -78,6 +86,17 @@ export function drawShape(input: {
   // Each beat the mood allows is rolled once, at its odds. Left to the prompt, beats were rare.
   const beats = (mood?.beats ?? []).filter((beat) => random() < beat.odds).map((beat) => beat.line)
 
+  // The paragraph count rolls on its own generator, so drawing it leaves the opener, ending, face and beat
+  // draws for a seed exactly as they were. A bypass leaves the count out.
+  let paragraphs: number | undefined
+  if (!lengthBypass) {
+    const roll = seededRandom(input.seed ^ 0x5bd1e995)()
+    const chars = input.newestText.length
+    if (chars < 40) paragraphs = roll < 0.7 ? 1 : 2
+    else if (chars < 200) paragraphs = roll < 0.2 ? 1 : roll < 0.85 ? 2 : 3
+    else paragraphs = roll < 0.4 ? 2 : 3
+  }
+
   return {
     length,
     maxChars,
@@ -87,6 +106,8 @@ export function drawShape(input: {
     ending,
     faces,
     beats,
+    paragraphs,
+    avoid: input.avoid,
     seed: input.seed
   }
 }
@@ -107,5 +128,16 @@ export function shapeText(shape: ReplyShape): string {
     )
   }
   for (const beat of shape.beats) lines.push(beat)
+  if (shape.paragraphs !== undefined) {
+    lines.push(
+      shape.paragraphs === 1
+        ? 'Write 1 short paragraph.'
+        : `Write ${shape.paragraphs} short paragraphs, with a blank line between them.`
+    )
+  }
+  if (shape.avoid.length > 0) {
+    const phrases = shape.avoid.map((phrase) => `"${phrase}"`).join(', ')
+    lines.push(`Your recent replies already used these; use something different: ${phrases}.`)
+  }
   return lines.join('\n')
 }

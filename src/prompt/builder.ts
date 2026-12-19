@@ -19,6 +19,45 @@ function windowName(name: string): string {
   return name.replace(/[[\]\n]/g, '')
 }
 
+/** The first three words of a reply, with a leading italic aside, faces and markup stripped first. */
+function openingWords(content: string): string {
+  let text = content.trim()
+  for (;;) {
+    const before = text
+    text = text.replace(/^_[^_\n]{2,60}_\s*/, '')
+    text = text.replace(/^\([^()\n]{1,20}\)\s*/, '')
+    text = text.replace(/^[*_~`>#]+\s*/, '')
+    if (text === before) break
+  }
+  text = text.replace(/\([^()\n]{1,20}\)/g, ' ')
+  text = text.replace(/[*_~`>]/g, '')
+  return text.split(/\s+/).filter(Boolean).slice(0, 3).join(' ')
+}
+
+/**
+ * Phrases the chat's last three assistant replies already used, not to reuse: each italic aside (`_…_`, 2 to 60
+ * characters on one line) and each reply's opening words. Deduped case-insensitively, at most 6.
+ */
+function avoidPhrases(window: TurnInput['window']): string[] {
+  const recent = window.filter((message) => message.role === 'assistant').slice(-3)
+  const seen = new Set<string>()
+  const phrases: string[] = []
+  const add = (phrase: string) => {
+    const text = phrase.trim()
+    const key = text.toLowerCase()
+    if (text === '' || seen.has(key)) return
+    seen.add(key)
+    phrases.push(text)
+  }
+  for (const message of recent) {
+    for (const match of message.content.matchAll(/_([^_\n]{2,60})_/g)) {
+      if (match[1] !== undefined) add(match[1])
+    }
+    add(openingWords(message.content))
+  }
+  return phrases.slice(0, 6)
+}
+
 /** What the model sees for a message with no text: a file sent with no caption. */
 const NO_TEXT = '(no text, only a file)'
 
@@ -263,6 +302,8 @@ export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilde
         lastOpener,
         lastEnding,
         bypassReason,
+        newestText: lastPending?.content ?? '',
+        avoid: avoidPhrases(input.window),
         seed
       })
 
