@@ -127,7 +127,14 @@ between Speech and Harness Rules; it is also stable and counts toward the prompt
 
 ![How one turn's prompt is built from pack, memory, window, mood and shape](../diagrams/prompt-build.svg)
 
-## Mood Detection
+## The Judge Request
+
+One hosted judge request per turn asks up to three `choice` questions together: the mood, the coverage and the
+reasoning (`createSystemOneTurnJudge`, `src/judge/systemone.ts`). It is the request AIRA already makes for mood, so
+the two new questions add no model call
+([ADR-0221](../decisions/0221-situational-reply-depth-and-effort.md)).
+
+### Mood Detection
 
 1. **Rules.** Code scores the newest three user messages against each mood's patterns. Newer messages weigh more:
    the newest weighs 3, the one before 2, the one before that 1. A tie keeps the earliest mood in the map. No
@@ -143,36 +150,133 @@ Only user messages are scored. AIRA's own replies never count. The mood itself i
 across turns is continuity, the last opener, ending and sticker, each keyed by chat and character so no style
 leaks across characters (`src/prompt/chat-state.ts`).
 
+### Coverage And Reasoning
+
+When `judge.situational` is `shadow` or `on`, the same request also asks two questions about the newest message. The
+judge receives, as untrusted data, the chat type (`group` or `private`), what was shared this turn (`video watched`,
+`post read`, `page read`, `image seen` or `none`), the earlier user messages and the newest message in the speaker's
+own words. It never sees the persona, the shape or AIRA's replies.
+
+**Coverage**: how much does the person who wrote the newest message want back?
+
+| Choice          | Criterion                                                                             |
+| --------------- | ------------------------------------------------------------------------------------- |
+| `reaction`      | A reaction, banter, greeting, thanks or passing remark that needs no information back |
+| `answer`        | A question or request that one direct answer settles, with a little context           |
+| `explanation`   | They want to understand how or why something works, or to compare options             |
+| `comprehensive` | They ask for the full picture: every part, the exceptions and examples                |
+
+**Reasoning**: how much careful thinking does a correct reply to the newest message need?
+
+| Choice      | Criterion                                                                                                    |
+| ----------- | ------------------------------------------------------------------------------------------------------------ |
+| `routine`   | Small talk, a reaction, or a fact anyone would know at once                                                  |
+| `ordinary`  | Normal questions and requests, including a lookup or a summary                                               |
+| `demanding` | Several dependent steps, numbers to work out, conflicting evidence, a decision that must be checked, or code |
+
+Message length, mood and list formatting are not criteria for reasoning. A failure, a timeout or a malformed answer
+returns no coverage and no reasoning; mood keeps its own fallback. The spend guard that stops the mood question from
+80% of the monthly budget stops these questions too. The model-seam judge stays mood-only, so without the hosted
+judge coverage and reasoning are always absent.
+
+## Reply Depth
+
+Pure code (`decideDepth`, `src/prompt/situation.ts`) turns the explicit request, the judge answers, the situation,
+the chat type and the settings into a coverage level and an effort route, each with its source. The effort route is
+described in [Models](models.md#effort-routes).
+
+![Flow of one turn through the situational depth decision](../diagrams/situational-depth.svg)
+
+**Coverage**, in priority order:
+
+1. A turn kind with its own shape (media notice, `/research` job, hand-over, command list): no coverage, source
+   `none`. Its existing overrides stay.
+2. `replyLength` is `short`, `default` or `long`: the length works as before. Coverage is recorded, not applied
+   (source `override`).
+3. An explicit request (source `explicit`): `comprehensive` or the `detail` reason gives `comprehensive`; `brief` or
+   a word or sentence limit gives `answer`, and the limit still binds; a table, steps, list, code or draft gives
+   `explanation` with the length lifted, as before.
+4. The judge at or above `judge.coverageMinProbability`: its choice, source `judge`. In a group, a judge-only
+   `comprehensive` is capped to `explanation`; only an explicit request unlocks it there.
+5. Otherwise `answer` when the newest message holds a question mark or a question word, else `reaction`. Source
+   `rules`.
+
+A turn with a read post, a read page or a watched video never goes below `answer`.
+
+**Modes** (`judge.situational`):
+
+- `off`: no new questions. Coverage and route come from the explicit request and the overrides only. A chat behaves
+  as before unless its `replyLength` is `auto`.
+- `shadow`: the questions are asked and every decision is recorded. Nothing is applied (`situational_applied = 0`).
+- `on`: coverage is applied in chats whose `replyLength` is `auto`, and the effort route in chats whose
+  `features.autoEffort` is on.
+
+### Situations
+
+A situation tells the model how to tell the answer. Code sets it from what happened in the turn; `/research` never
+sets it.
+
+| Situation | Detected                                                  | Guidance                                             |
+| --------- | --------------------------------------------------------- | ---------------------------------------------------- |
+| `chat`    | No intake media and no lookup                             | None                                                 |
+| `read`    | Intake read a post or a page                              | `prompts/situations/read.md`, in block 6             |
+| `watched` | Intake watched a video, a YouTube link or audio           | `prompts/situations/watched.md`, in block 6          |
+| `lookup`  | The model called `web_search`, `read_page` or `read_post` | `prompts/situations/lookup.md`, static in tool rules |
+
+The guidance is character-neutral. Read and lookup answers sum up rather than relay, lead with the main point or
+verdict, state looked-up facts without narrating the search and never fill in what the sources lack. A watched
+answer leads with the asked moment and its timestamp, or the gist and then the best moments, and says which part
+was watched when only part was. The lookup text sits in the tool rules so the prompt cache holds; `lookup` is
+recorded at clean time.
+
 ## Reply Shape
 
 Code draws the shape after the mood is known. The model receives it as block 6.
 
 | Element    | Drawn From                                                                         |
 | ---------- | ---------------------------------------------------------------------------------- |
-| Length     | The pack's default, unless a bypass applies                                        |
+| Length     | The coverage ceiling; else the pack's default, unless a bypass applies             |
 | Opener     | The mood's opener set, for about 1 reply in 3, never the one this chat saw last    |
 | Ending     | The mood's ending set, for about 1 reply in 4, never the one this chat saw last    |
 | Faces      | 4 distinct faces from the mood's faces and face groups, offered fresh each reply   |
 | Beats      | Each beat the mood lists, drawn at its odds; a drawn beat adds its line            |
-| Paragraphs | A count drawn from the newest message's length; none when a bypass applies         |
+| Paragraphs | Drawn from the coverage; else from the newest message's length; none on a bypass   |
 | Repeats    | Italic asides and the first three words of the chat's last 3 replies, not to reuse |
 
 **Lengths.** The limits count characters, not words: `short` 280, `default` 600, `long` 1,400. The pack's
-`defaultReplyLength` picks one.
+`defaultReplyLength` picks one when coverage is absent.
+
+**Coverage.** When coverage is applied, it replaces the length and the paragraph draw:
+
+| Coverage        | Ceiling (chars) | Paragraphs   | Block 6 guidance                                                                    |
+| --------------- | --------------- | ------------ | ----------------------------------------------------------------------------------- |
+| `reaction`      | 280             | 1            | A light moment: one natural line, two at most, explaining nothing                   |
+| `answer`        | 600             | 1 (0.7) or 2 | Answer directly first, then only the context they need                              |
+| `explanation`   | 1,400           | 2 (0.5) or 3 | Explain the why in plain words, with one concrete example, in the character's voice |
+| `comprehensive` | None            | None         | Cover each part asked about, with the exceptions and examples; short sections help  |
+
+The ceiling line says to stay under the ceiling and that shorter is fine; it never asks the model to fill it. The
+paragraph draw uses the paragraph seed, so the other draws do not change. An explicit list, table, code or draft
+request keeps its bypass. With no ceiling, the bubble rules still cap the reply.
 
 **Length bypass.** Code lifts the default length only in these cases. The bypass and its reason are written to the
 turn record.
 
-| Case                                                                                  | Detected                             | Limit               |
-| ------------------------------------------------------------------------------------- | ------------------------------------ | ------------------- |
-| An explicit request for detail or a form: table, steps, list, code, detail            | In the newest message, at build      | None                |
-| A request to draft or rewrite a message, email or letter                              | In the newest message, at build      | None                |
-| A research answer: the turn ran `web_search`, `read_page` or `read_post` successfully | From the turn's tool calls, at clean | `long`, 1,400 chars |
-| A command whose output is a list                                                      | From the command, at clean           | None                |
+| Case                                                                             | Detected                             | Limit               |
+| -------------------------------------------------------------------------------- | ------------------------------------ | ------------------- |
+| An explicit request for detail or a form: table, steps, list, code, detail       | In the newest message, at build      | None                |
+| A request to draft or rewrite a message, email or letter                         | In the newest message, at build      | None                |
+| A lookup with no coverage: the turn ran `web_search`, `read_page` or `read_post` | From the turn's tool calls, at clean | `long`, 1,400 chars |
+| A command whose output is a list                                                 | From the command, at clean           | None                |
 
 With no limit, the bubble rules below still cap the reply at `format.maxBubbles` bubbles.
 
-The `replyLength` chat setting wins when it is `short` or `long`; any other value uses the pack's default. The
+**Lookup floor.** With coverage applied, a successful lookup does not lift the limit to `long`. It raises a
+`reaction` ceiling to the `answer` ceiling, 600 characters, and never forces a longer reply. An explicit word or
+sentence limit stays binding after a lookup and over every ceiling.
+
+The `replyLength` chat setting wins when it is `short` or `long`; `auto` hands the length to coverage; `default` uses
+the pack's default. The
 request bypass is read from the newest pending message at build time and lifts the length with no limit. The
 research and command-list bypasses apply at clean time, from the turn's tool calls (`src/format/request.ts`,
 `src/format/clean.ts`).
@@ -209,7 +313,8 @@ record.
 2. Remove speaker name tags and leading indentation. Remove stray markup tags: a `<…>` or `</…>` of at most 60
    characters, delimiters included, whose first character after `<` or `</` is a letter or an emoji, and that holds no
    `@` and no `://`. Comparisons such as `x<5` and faces such as `(>_<)` stay.
-3. Apply an explicit format request, if code detected one. It wins over the shape.
+3. Apply an explicit format request, if code detected one. It wins over the shape. See
+   [Format Requests](#format-requests).
 4. Enforce the reply shape's length. A bypass skips this step.
 5. Repair list formatting. Then turn a single line break between two prose lines into a blank line, when both lines
    hold at least 30 characters, neither is indented, and the first ends with `.`, `!`, `?`, `~` or `)`. Lists and their
@@ -226,6 +331,33 @@ record.
     are passed over. This holds whatever a pack's speech rules say. A pack whose card sets `capitaliseBubbles: false`
     skips the step, and its replies keep the first letters the model wrote.
 11. Add the tool footer, below.
+
+### Format Requests
+
+Code reads an explicit format request from the speaker's own words in the newest message only: quoted replies,
+forwarded text, code spans and AIRA's labelled blocks are removed first (`parseFormatRequest`,
+`src/format/request.ts`). It reads English, Malay and Chinese.
+
+| Kind   | Examples                                                                                  |
+| ------ | ----------------------------------------------------------------------------------------- |
+| Reason | Table, steps, list, code, detail, draft, as in the length bypass                          |
+| List   | Bullets or numbered: point form, top N, rank, step by step                                |
+| Score  | A rating with a scale, such as "rate it out of 10"                                        |
+| Length | At most N words or N sentences, a one-liner                                               |
+| Depth  | `comprehensive` (in detail, break down, deep dive, `huraikan`, `详细`) or `brief` (tl;dr) |
+| Care   | Think carefully, double-check, verify, `fikir betul-betul`, `仔细想`                      |
+
+After the length step and the paragraph breaks, code checks the reply against the request (`enforceFormat`,
+`src/format/enforce.ts`):
+
+- A numbered list asked and bullets given are renumbered. A list asked and prose given is split on sentences when
+  there are 3 or more.
+- Over a word or sentence limit, the reply is cut at the last whole sentence inside it. When none fits, it is kept
+  and marked `unmet`.
+- A score asked with no `N/max` in the reply is marked `unmet`.
+
+The turn record stores the parsed kinds as `format_request` and the result as `format_outcome`: `met`, `repaired` or
+`unmet`.
 
 The chain never rewrites meaning. It removes, trims and re-marks. A reply it cannot repair is replaced by a pack
 line, and the failure is recorded.
@@ -381,15 +513,18 @@ The core decides the bubbles. The gateway only delivers them.
 
 ## Configuration
 
-| Key                        | Default             | Effect                                                                                                                                                        |
-| -------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `prompt.maxSystemTokens`   | 8000                | Ceiling enforced by the size test                                                                                                                             |
-| `judge.mood`               | `on`                | Allows the judge to override the rule mood                                                                                                                    |
-| `judge.moodMinProbability` | 0.3                 | Threshold for the override                                                                                                                                    |
-| `judge.timeoutMs`          | 1500                | Judge wait per turn, in ms                                                                                                                                    |
-| `format.bubbleMaxChars`    | 3800                | Split point for bubbles                                                                                                                                       |
-| `format.maxBubbles`        | 1                   | Most bubbles in one reply                                                                                                                                     |
-| `format.leakCheck`         | `on`                | Step 7 of the cleaning chain                                                                                                                                  |
-| `format.timeZone`          | `Asia/Kuala_Lumpur` | The time zone code uses when it writes a time in a reply, such as a due time in `/reminders`, and the local time with its offset that block 4 gives the model |
+| Key                            | Default             | Effect                                                                                                                                                        |
+| ------------------------------ | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prompt.maxSystemTokens`       | 8000                | Ceiling enforced by the size test                                                                                                                             |
+| `judge.mood`                   | `on`                | Allows the judge to override the rule mood                                                                                                                    |
+| `judge.moodMinProbability`     | 0.3                 | Threshold for the override                                                                                                                                    |
+| `judge.timeoutMs`              | 1500                | Judge wait per turn, in ms                                                                                                                                    |
+| `judge.situational`            | `off`               | `off`, `shadow` or `on`: ask and apply the coverage and reasoning questions ([Reply Depth](#reply-depth))                                                     |
+| `judge.coverageMinProbability` | 0.6                 | Least judge probability for a coverage choice                                                                                                                 |
+| `judge.effortMinProbability`   | 0.85                | Least judge probability for a `demanding` or `routine` reasoning choice                                                                                       |
+| `format.bubbleMaxChars`        | 3800                | Split point for bubbles                                                                                                                                       |
+| `format.maxBubbles`            | 1                   | Most bubbles in one reply                                                                                                                                     |
+| `format.leakCheck`             | `on`                | Step 7 of the cleaning chain                                                                                                                                  |
+| `format.timeZone`              | `Asia/Kuala_Lumpur` | The time zone code uses when it writes a time in a reply, such as a due time in `/reminders`, and the local time with its offset that block 4 gives the model |
 
 Per-chat switches for expressions and length are settings, not configuration. See [Data](data.md).
