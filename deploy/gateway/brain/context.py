@@ -81,7 +81,7 @@ def _build_payload(data, *, addressed: bool) -> dict | None:
             # A name longer than the gateway's group prefix allows is not sent at all, never cut, so the core stores
             # only names an addressed message could also carry.
             raw_name = str(data.get("senderName") or "")
-            name = raw_name.strip() if len(raw_name) <= MAX_NAME else ""
+            name = raw_name if len(raw_name) <= MAX_NAME else ""
 
         return {
             "chat": chat,
