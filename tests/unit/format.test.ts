@@ -388,6 +388,9 @@ describe('detectFormatRequest', () => {
     expect(detectFormatRequest('draft a letter to my landlord')).toBe('draft')
     expect(detectFormatRequest('please compose a message for me')).toBe('draft')
     expect(detectFormatRequest("what's in this email")).toBeUndefined()
+    expect(detectFormatRequest('Did you really write this email?')).toBeUndefined()
+    expect(detectFormatRequest('Please write a poem.\nEmail is down.')).toBeUndefined()
+    expect(detectFormatRequest('Please rewrite the following:\nEmail: Hello')).toBe('draft')
   })
 })
 
