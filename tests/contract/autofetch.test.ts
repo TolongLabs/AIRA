@@ -1569,6 +1569,34 @@ describe('transient failures and download reasons (ADR-0212)', () => {
     expect(await ask('https://x.com/u/status/5', { mid: 'm-5', addressed: false })).toEqual({ media: [] })
   })
 
+  it("shows a read post's line in its notice, capped, and no line for a failed lookup", async () => {
+    const env = setup()
+    const caption = `Line one about the MRT ${'x'.repeat(600)}`
+    env.viewer.lookup.mockImplementation(async (target, _signal, observe) => {
+      if (target.lookupKey === 'x:2') return { status: 'failed', platform: target.platform, reason: 'http_404' }
+      observe?.({ reason: 'gated', attempts: [{ readerId: 'instagram.page', ok: true, reason: 'gated', ms: 5 }] })
+      return {
+        status: 'found',
+        post: post(target, { authorName: 'Daily News', text: caption, attachments: [] }),
+        missing: ['media']
+      }
+    })
+    const notice = vi.fn(async (_request: { causes: string[]; posts?: string[] }) => 'explained')
+    const fetcher = createAutofetch({ ...env.options, notice })
+    await fetcher.fetch({
+      chat: env.waId,
+      text: 'https://x.com/u/status/1 https://x.com/u/status/2',
+      mid: 'p-1',
+      addressed: false
+    })
+    const request = notice.mock.calls[0]![0]
+    expect(request.causes).toHaveLength(2)
+    expect(request.posts).toHaveLength(1)
+    expect(request.posts![0]).toContain('@poster_one (Daily News)')
+    expect(request.posts![0]).toContain('"Line one about the MRT x')
+    expect(request.posts![0]).not.toContain('x'.repeat(500))
+  })
+
   it('chooses the cause from the raw failure reason', async () => {
     const env = setup()
     env.viewer.lookup.mockImplementation(async (target) => ({
