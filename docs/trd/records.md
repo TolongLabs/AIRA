@@ -24,6 +24,25 @@ One row in `turn`, opened at step 1 and closed at step 8.
 | Outcome  | `delivered`, `declined`, `muted`, `failed`, with the failure kind                                |
 | Delivery | Reply length, bubble count, sticker id, attachments, receipts                                    |
 | Cleaning | Which cleaning steps changed the text                                                            |
+| Depth    | Coverage, reasoning, effort route and situation, each with its source; the format request        |
+
+**Depth fields** (migration `0027_situational_depth.sql`). They are written in every `judge.situational` mode,
+`shadow` included ([Reply Depth](prompt-engine.md#reply-depth)).
+
+| Column                | Type    | Values                                                         |
+| --------------------- | ------- | -------------------------------------------------------------- |
+| `coverage`            | TEXT    | `reaction`, `answer`, `explanation`, `comprehensive`, NULL     |
+| `coverage_source`     | TEXT    | `explicit`, `judge`, `rules`, `override`, `none`               |
+| `coverage_p`          | REAL    | Judge probability, NULL when not from the judge                |
+| `judge_coverage`      | TEXT    | The judge's raw coverage choice, recorded in every mode        |
+| `reasoning`           | TEXT    | `routine`, `ordinary`, `demanding`, NULL                       |
+| `reasoning_p`         | REAL    | Judge probability                                              |
+| `effort_route`        | TEXT    | `light`, `normal`, `deep`                                      |
+| `effort_source`       | TEXT    | `think`, `explicit`, `judge`, `default`                        |
+| `situation`           | TEXT    | `chat`, `read`, `watched`, `lookup` (`lookup` is set at clean) |
+| `situational_applied` | INTEGER | 0 or 1                                                         |
+| `format_request`      | TEXT    | Short JSON of the parsed format kinds, NULL when none          |
+| `format_outcome`      | TEXT    | `met`, `repaired`, `unmet`, NULL                               |
 
 `arrived_at` is the oldest inbound arrival in the batch; `received_at` is when the turn opens. `queue_ms` spans
 arrival to turn open. `media_ms` measures intake reads and `tool_ms` sums tool call durations. These are parts of

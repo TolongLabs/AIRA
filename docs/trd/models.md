@@ -84,21 +84,55 @@ A role's `provider` decides the request shape. Both providers serve both roles.
 - The subscription runner passes `llm.main.effort` to the program as `--effort`, and `medium` when it is empty,
   which is Claude Haiku 5.5's own default.
 
-### Deeper Thinking
+### Effort Routes
 
-A member asks for one deeper turn by starting the message with `/think` (PRD FR-45).
+Each turn runs on one of three effort routes: `light`, `normal` or `deep`. Reply depth and effort are separate
+decisions: depth comes from the prompt ([Reply Depth](prompt-engine.md#reply-depth)), effort from the model request
+([ADR-0221](../decisions/0221-situational-reply-depth-and-effort.md)).
+
+| Route    | Main role (`llm.main`)               | Fallback role (`llm.fallback`)                    |
+| -------- | ------------------------------------ | ------------------------------------------------- |
+| `light`  | `lightEffort`, `low` in `config.yml` | `lightEffort`, empty until UAT proves `low` holds |
+| `normal` | `effort`                             | `effort`                                          |
+| `deep`   | `deepEffort`                         | `deepEffort`                                      |
+
+- An empty `lightEffort` or `deepEffort` means the role's normal `effort`, and that route reuses the normal client.
+  Each value is checked against its provider's list as `effort` is. Each role uses its own map, so a fallback keeps
+  the route and changes only the effort value.
+- Code sets the route once per turn, after the prompt is built and before the first model call. It holds through
+  retries and fallback. A turn with no route set runs `deep` when `/think` raised it, else `normal`.
+- The subscription runner passes the route's effort as `--effort`. The photo resolve phase keeps its own effort.
+  Memory, the judge and media keep their own settings.
+
+**Choosing the route**, in priority order (`decideDepth`, `src/prompt/situation.ts`):
+
+1. `/think` with `features.think` on: `deep`, source `think`.
+2. `features.autoEffort` off for the chat, or `judge.situational` not `on`: `normal`, source `default`. The judge
+   answer is still recorded.
+3. An explicit `comprehensive` or `careful` request: `deep`, source `explicit`.
+4. The judge answers `demanding` at or above `judge.effortMinProbability`: `deep`, source `judge`.
+5. The judge answers `routine` at or above that threshold, the coverage is `reaction` and the turn has no intake
+   media: `light`, source `judge`.
+6. Otherwise `normal`, source `default`.
+
+`light` is for reactions only. The judge runs before the model decides to search, and at low effort a model is more
+likely to skip a search or a check, so every `answer` and above runs at least `normal`. Automatic `deep` shares
+`deepEffort` with `/think`; keep it below `max` until an evaluation shows that `max` pays for itself.
+
+#### Deeper Thinking
+
+A member asks for one deeper turn by starting the message with `/think` (PRD FR-45). It is kept until the automatic
+route replaces it, and then removed in its own contract change.
 
 - **Prefix.** `/think` as the first word of the newest message, in any case, followed by a space or the end of the
   message. Code removes it before the text is stored or reaches the model. Anywhere else in a message it is ordinary
   text. It is not a tool command and is not listed by `/help` as one; `/help` names it in one line.
-- **Effort.** That turn runs the main role at `llm.main.deepEffort` (default `high`) and the fallback at
-  `llm.fallback.deepEffort` (default `max`), each checked against its provider's list as `effort` is. Empty means
-  the role's normal `effort`. The subscription runner passes `deepEffort` as `--effort`. Memory, the judge and media
-  keep their own settings.
+- **Effort.** That turn runs on the `deep` route: the main role at `llm.main.deepEffort` (default `high`) and the
+  fallback at `llm.fallback.deepEffort` (default `max`).
 - **Switch.** `features.think` (default on) turns the prefix on per chat. Off: the prefix is removed and the turn runs
   at normal effort, so the member's text still reads naturally.
-- **Record.** The turn record stores the effort each model call used and `think: true` when the prefix raised it.
-- Raising effort without the prefix, from reply-shape signals, is not built (FR-45 optional part).
+- **Record.** The turn record stores the effort each model call used, `think: true` when the prefix raised it, and
+  the route with its source (`effort_route`, `effort_source`).
 
 ### Turn State Of A Provider
 
@@ -323,6 +357,8 @@ credit, about one per call, not in dollars, so its prices are 0 and it does not 
 | `llm.<role>.provider`                                          | see above               | `anthropic` or `openai-compatible`, for `main` and `fallback`      |
 | `llm.<role>.model`, `baseUrl`                                  | see above               | The model id and its endpoint                                      |
 | `llm.<role>.effort`                                            | `medium`, `high`        | Effort for `main` and `fallback`. Empty: the model's default       |
+| `llm.<role>.deepEffort`                                        | `high`, `max`           | Effort on the `deep` route. Empty: the role's `effort`             |
+| `llm.<role>.lightEffort`                                       | empty                   | Effort on the `light` route. Empty: the role's `effort`            |
 | `llm.<role>.usdPerMTokIn`, `usdPerMTokOut`, `usdPerMTokCached` | see `config.yml`        | Prices for `main` and `fallback`, in US dollars per million tokens |
 
 Media settings are in [Media Pipelines](media-pipelines.md#configuration).
