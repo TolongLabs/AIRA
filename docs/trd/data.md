@@ -84,7 +84,7 @@ The primary key is `(level, scope, key)`. Deleting a row at a level restores inh
 | `freeResponse`                | Boolean                                                                                                                | `false`                 |
 | `allowedSenders`              | List of subject ids, or `all`                                                                                          | `all`                   |
 | `model`                       | Role override, or `inherit`                                                                                            | `inherit`               |
-| `replyLength`                 | `auto`, `short`, `default`, `long`; `auto` lets coverage decide ([Prompt Engine](prompt-engine.md#reply-depth))        | `default`               |
+| `replyLength`                 | `auto`, `short`, `default`, `long`; `auto` lets coverage decide ([Prompt Engine](prompt-engine.md#reply-depth))        | `auto`                  |
 | `expressions`                 | Boolean                                                                                                                | `true`                  |
 | `quietHours`                  | Start, end and time zone                                                                                               | Unset                   |
 | `muted`                       | Boolean, with who and when                                                                                             | `false`                 |
@@ -98,7 +98,7 @@ The primary key is `(level, scope, key)`. Deleting a row at a level restores inh
 | `photos.maxPerChatPerHour`    | Integer: photo preparations one chat may start in an hour                                                              | `30`                    |
 | `features.media`              | Boolean                                                                                                                | `true`                  |
 | `features.memory`             | Boolean: memory for this chat ([Memory](memory.md#per-chat-switch))                                                    | `true`                  |
-| `features.autoEffort`         | Boolean: off, the pinned effort; on, a route per turn ([Models](models.md#effort-routes))                              | `false`                 |
+| `features.autoEffort`         | Boolean: off, the pinned effort; on, a route per turn ([Models](models.md#effort-routes))                              | `true`                  |
 | `features.context`            | Boolean: replay the chat log as context ([Prompt Engine](prompt-engine.md#live-context))                               | `true`                  |
 | `context.maxMessages`         | Integer 0 to 100: chat-log messages replayed per turn                                                                  | `40`                    |
 | `context.since`               | ISO time or unset: chat-log messages before it are left out of the window                                              | Unset                   |
