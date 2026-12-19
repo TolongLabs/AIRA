@@ -87,7 +87,7 @@ export function decideDepth(input: {
   autoEffort: boolean
   /** Media notice, research job, hand-over or command list. */
   ownShape: boolean
-  mode: 'off' | 'shadow' | 'on'
+  mode: 'off' | 'on'
   thresholds: { coverage: number; effort: number }
   /** True when intake read any media this turn, an image included. Absent: none. `light` needs none. */
   hasMedia?: boolean
@@ -127,13 +127,13 @@ export function decideDepth(input: {
     : replyLength !== 'auto'
       ? 'override'
       : (step as 'explicit' | 'judge' | 'rules')
-  const applied = mode !== 'shadow' && replyLength === 'auto' && !ownShape
+  const applied = replyLength === 'auto' && !ownShape
 
   // Effort route, in priority order.
   let effortRoute: EffortRoute = 'normal'
   let effortSource: DepthDecision['effortSource'] = 'default'
   const reasoning = answers.reasoning
-  if (mode === 'shadow' || !autoEffort) {
+  if (!autoEffort) {
     effortRoute = 'normal'
     effortSource = 'default'
   } else if (request.depth === 'comprehensive' || request.reason === 'detail' || request.careful) {

@@ -92,7 +92,7 @@ export const configSchema = z.strictObject({
     model: z.string().default(''),
     mood: onOff,
     moodMinProbability: z.number().min(0).max(1),
-    situational: z.enum(['off', 'shadow', 'on']).default('off'),
+    situational: z.enum(['off', 'on']).default('off'),
     coverageMinProbability: z.number().min(0).max(1).default(0.65),
     effortMinProbability: z.number().min(0).max(1).default(0.85),
     memoryAdmit: z.number().min(0).max(1),

@@ -28,7 +28,7 @@ function registryWith(...names: string[]): ToolRegistry {
   return registryIn('on', ...names)
 }
 
-function registryIn(situational: 'off' | 'shadow' | 'on', ...names: string[]): ToolRegistry {
+function registryIn(situational: 'off' | 'on', ...names: string[]): ToolRegistry {
   const registry = createToolRegistry({
     storage: tmpStorage(),
     config: { tools: { defaultTimeoutMs: 1000 }, judge: { situational } },
@@ -94,8 +94,8 @@ describe('rulesText lookup guidance', () => {
     expect(text.endsWith(loadSituationText('lookup')!)).toBe(true)
   })
 
-  it('leaves the lookup text out unless situational depth is on, so off and shadow prompts stay as they were', () => {
-    for (const mode of ['off', 'shadow'] as const) {
+  it('leaves the lookup text out unless situational depth is on, so off prompts stay as they were', () => {
+    for (const mode of ['off'] as const) {
       expect(registryIn(mode, 'web_search').rulesText(context())).not.toContain(loadSituationText('lookup'))
     }
   })

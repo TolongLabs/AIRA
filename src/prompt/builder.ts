@@ -98,7 +98,7 @@ export interface PromptBuilderOptions {
       moodMinProbability: number
       timeoutMs: number
       /** Situational depth mode. Absent: `off`, as in the config schema default. */
-      situational?: 'off' | 'shadow' | 'on'
+      situational?: 'off' | 'on'
       coverageMinProbability?: number
       effortMinProbability?: number
     }

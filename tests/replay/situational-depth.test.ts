@@ -41,7 +41,9 @@ function judgeFor(
 }
 
 function setup(options: {
-  mode?: 'off' | 'shadow' | 'on'
+  mode?: 'off' | 'on'
+  /** False: the chat keeps replyLength default and automatic effort off. */
+  optedIn?: boolean
   judge: (input: TurnJudgeInput, signal: AbortSignal) => JudgeAnswer | Promise<JudgeAnswer>
   reply: string
   toolsOk?: string[]
@@ -72,8 +74,10 @@ function setup(options: {
   const chat = ensureChat(storage, { waId: CHAT, type: 'group' })
   setChatStatus(storage, { chatId: chat.chatId, status: 'active', actor: 'test' })
   setSetting(storage, { level: 'global', scope: '', key: 'character', value: 'example', actor: 'test' })
-  setSetting(storage, { level: 'chat', scope: chat.chatId, key: 'replyLength', value: 'auto', actor: 'test' })
-  setSetting(storage, { level: 'chat', scope: chat.chatId, key: 'features.autoEffort', value: true, actor: 'test' })
+  if (options.optedIn !== false) {
+    setSetting(storage, { level: 'chat', scope: chat.chatId, key: 'replyLength', value: 'auto', actor: 'test' })
+    setSetting(storage, { level: 'chat', scope: chat.chatId, key: 'features.autoEffort', value: true, actor: 'test' })
+  }
   const turns = createTurnService({
     storage,
     config,
@@ -389,9 +393,9 @@ describe('situational depth rows', () => {
     expect(shapeBlock).toContain('Stay under 1400 characters; shorter is fine.')
   })
 
-  it('shadow records the answers but changes no reply text', async () => {
+  it('on records the answers but changes no reply text in a chat that has not opted in', async () => {
     const core = setup({
-      mode: 'shadow',
+      optedIn: false,
       judge: judgeFor('explanation', 'ordinary'),
       reply: 'Mortgages spread the cost over many years.'
     })
