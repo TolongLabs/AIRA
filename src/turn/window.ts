@@ -104,16 +104,25 @@ interface Row {
 }
 
 /**
- * The newest messages of one chat, oldest first, no older than windowDays. A reply is placed after the messages
- * its turn answered, so a message that arrived while that turn ran comes after the reply.
+ * The newest messages of one chat, oldest first, no older than windowDays and no earlier than `since` when it is
+ * a valid date-time. A reply is placed after the messages its turn answered, so a message that arrived while that
+ * turn ran comes after the reply.
  */
 export function readWindow(
   storage: Storage,
   chatId: string,
-  limits: { windowDays: number; maxMessages: number; excludeAbandonedPortable?: boolean; throughMid?: string },
+  limits: {
+    windowDays: number
+    maxMessages: number
+    excludeAbandonedPortable?: boolean
+    throughMid?: string
+    since?: string
+  },
   now: () => Date = () => new Date()
 ): WindowMessage[] {
-  const cutoff = new Date(now().getTime() - limits.windowDays * 86_400_000).toISOString()
+  const windowCutoff = new Date(now().getTime() - limits.windowDays * 86_400_000)
+  const since = limits.since === undefined ? undefined : new Date(limits.since)
+  const cutoff = (since && !Number.isNaN(since.getTime()) && since > windowCutoff ? since : windowCutoff).toISOString()
   const rows = storage.read(
     (db) =>
       db
