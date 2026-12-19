@@ -18,7 +18,7 @@ const REQUESTS: [reason: string, pattern: RegExp][] = [
   ],
   [
     'draft',
-    /\b(?:draft|write|rewrite|redo|compose)\b[^\n]{0,40}?\b(?:e-mail|email|cover letter|letter|message|reply|post)\b/i
+    /(?<!\bdid\s+you\s+)(?<!\bwho\s+)\b(?:draft|write|rewrite|redo|compose)\b[\s\S]{0,40}?\b(?:e-mail|email|cover letter|letter|message|reply)\b/i
   ]
 ]
 

@@ -89,10 +89,12 @@ function renderTable(header: string[], rows: string[][]): string {
 /** Renders blocks in the form that survives the gateway's Markdown conversion. Blocks are separated by a blank line. */
 export function renderWhatsApp(blocks: Block[]): string {
   const rendered: string[] = []
+  let nextOrdered: number | undefined
 
   for (const block of blocks) {
     switch (block.type) {
       case 'code':
+        nextOrdered = undefined
         rendered.push(`\`\`\`\n${block.text}\n\`\`\``)
         break
       case 'paragraph': {
@@ -102,21 +104,26 @@ export function renderWhatsApp(blocks: Block[]): string {
         break
       }
       case 'heading': {
+        nextOrdered = undefined
         const inner = renderInlineList(block.inlines, { bold: true, italic: false }).replace(/\n+/g, ' ').trim()
         const cleaned = cleanNonCodeBlock(inner)
         if (cleaned.length > 0) rendered.push(`**${cleaned}**`)
         break
       }
       case 'list': {
+        if (!block.ordered) nextOrdered = undefined
+        const start = block.ordered && nextOrdered !== undefined ? Math.max(block.start, nextOrdered) : block.start
         const lines = block.items.map((item, idx) => {
           const text = renderInlines(item).replace(/\n+/g, ' ').trim()
-          return block.ordered ? `${block.start + idx}. ${text}` : `- ${text}`
+          return block.ordered ? `${start + idx}. ${text}` : `- ${text}`
         })
+        if (block.ordered) nextOrdered = start + block.items.length
         const cleaned = cleanNonCodeBlock(lines.join('\n'))
         if (cleaned.length > 0) rendered.push(cleaned)
         break
       }
       case 'quote': {
+        nextOrdered = undefined
         const lines = renderInlines(block.inlines)
           .split('\n')
           .map((line) => `> ${line}`.replace(/[ \t]+$/g, ''))
@@ -128,6 +135,7 @@ export function renderWhatsApp(blocks: Block[]): string {
         break
       }
       case 'table': {
+        nextOrdered = undefined
         const cleaned = cleanNonCodeBlock(renderTable(block.header, block.rows))
         if (cleaned.length > 0) rendered.push(cleaned)
         break
