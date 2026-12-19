@@ -12,7 +12,7 @@ import { detectMood, type MoodJudge } from './mood.js'
 import { withQuote } from './quote.js'
 import { newSeed } from './random.js'
 import { cleanSenderName } from './sender-name.js'
-import { detectLengthBypass, drawShape, shapeText } from './shape.js'
+import { detectLengthBypass, drawShape, type ReplyShape, shapeText } from './shape.js'
 
 /** A member name as a window label: brackets and line breaks removed, nothing else changed. */
 function windowName(name: string): string {
@@ -55,7 +55,9 @@ function avoidPhrases(window: TurnInput['window']): string[] {
   }
   for (const message of recent) {
     const content = message.photoReply ? photoHistoryText(forReplay(message.content)) : forReplay(message.content)
-    for (const match of content.matchAll(/(?<![\p{L}\p{N}_])_([^_\n]{2,60})_(?![\p{L}\p{N}_])/gu)) {
+    // Code spans are literal text, so an underscore inside one never marks an aside.
+    const prose = content.replace(/```[\s\S]*?```|`[^`\n]*`/g, ' ')
+    for (const match of prose.matchAll(/(?<![\p{L}\p{N}_])_([^_\n]{2,60})_(?![\p{L}\p{N}_])/gu)) {
       if (match[1] !== undefined) add(match[1])
     }
     add(openingWords(content))
@@ -328,16 +330,23 @@ export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilde
       const contextText = formatContextBlock(input, clock(), recalled, options.config.format?.timeZone ?? 'UTC')
       const toolRules = options.toolRules ? options.toolRules(input.context) : undefined
 
-      const system = buildSystemBlocks({
-        pack,
-        harnessRules: options.harnessRules,
-        toolRules,
-        context: contextText,
-        tone,
-        shape: shapeText(shape)
-      })
+      const blocksFor = (replyShape: ReplyShape) =>
+        buildSystemBlocks({
+          pack,
+          harnessRules: options.harnessRules,
+          toolRules,
+          context: contextText,
+          tone,
+          shape: shapeText(replyShape)
+        })
+      const tokensOf = (blocks: PromptBlock[]) => estimateTokens(blocks.map((block) => block.text).join('\n\n'))
+      let system = blocksFor(shape)
+      // The recent-phrases list is optional: it is dropped rather than push the prompt past its cap.
+      if (shape.avoid.length > 0 && tokensOf(system) > options.config.prompt.maxSystemTokens) {
+        system = blocksFor({ ...shape, avoid: [] })
+      }
 
-      const systemTokens = estimateTokens(system.map((block) => block.text).join('\n\n'))
+      const systemTokens = tokensOf(system)
       if (systemTokens > options.config.prompt.maxSystemTokens) {
         throw new Error(
           `prompt for pack ${pack.id} exceeds maxSystemTokens (${systemTokens} > ${options.config.prompt.maxSystemTokens})`
