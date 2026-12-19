@@ -36,6 +36,7 @@ export function selectReplySticker(input: { context: TurnContext; built: BuiltPr
   const key = { chatId: input.context.chat.chatId, characterId: pack.id, key: 'lastSticker' }
   const rawLast = getChatState(options.storage, key)
   const last = typeof rawLast === 'string' ? rawLast : undefined
+  if ((options.random ?? Math.random)() >= (mood.stickerOdds ?? 1)) return
   const file = pickSticker({ stickers: mood.stickers, last, random: options.random ?? Math.random })
   if (!file) return
   const mediaPath = stickerHostPath(options.hostDataDir, pack.id, file)

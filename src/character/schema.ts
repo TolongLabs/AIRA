@@ -89,6 +89,8 @@ const moodSchema = z.strictObject({
   faceGroups: z.array(z.string().regex(GROUP_KEY)).optional(),
   /** Odds of each beat per reply, by beat name. */
   beats: z.record(z.string().regex(GROUP_KEY), z.number().min(0).max(1)).optional(),
+  /** Chance a reply carries a sticker; missing means 1. */
+  stickerOdds: z.number().min(0).max(1).optional(),
   stickers: z.array(z.string().regex(STICKER_FILE))
 })
 

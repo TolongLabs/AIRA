@@ -21,6 +21,8 @@ export interface Mood {
   faces: string[]
   /** The beats this mood allows, with their odds per reply. */
   beats: { name: string; line: string; odds: number }[]
+  /** Chance a reply carries a sticker; undefined means 1. */
+  stickerOdds?: number
   stickers: string[]
 }
 
@@ -158,6 +160,7 @@ function compilePack(input: {
         endings: entry.endings,
         faces: [...new Set([...entry.faces, ...groupFaces])],
         beats,
+        stickerOdds: entry.stickerOdds,
         stickers: entry.stickers
       })
     }
