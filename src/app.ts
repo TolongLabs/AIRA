@@ -34,6 +34,7 @@ import {
   createSystemOneClient,
   createSystemOneMemoryJudge,
   createSystemOneMoodJudge,
+  createSystemOneTurnJudge,
   modelRecordContext
 } from './judge/systemone.js'
 import { createAutofetch } from './media/autofetch.js'
@@ -543,6 +544,8 @@ export async function createApp(options: AppOptions): Promise<App> {
     const moodJudge = standalone
       ? undefined
       : (options.judge ?? (hosted ? createSystemOneMoodJudge(hosted) : undefined))
+    // The one-call turn judge replaces the mood judge in the builder; an injected mood judge keeps today's path.
+    const turnJudge = standalone || options.judge ? undefined : hosted ? createSystemOneTurnJudge(hosted) : undefined
     const memoryJudge = standalone
       ? undefined
       : (options.memoryJudge ?? (hosted ? createSystemOneMemoryJudge(hosted) : undefined))
@@ -811,6 +814,8 @@ export async function createApp(options: AppOptions): Promise<App> {
       config,
       harnessRules,
       judge: moodJudge,
+      turnJudge,
+      situationalAllowed: () => spendState(storage, config.llm.monthlyBudgetUsd, now).backgroundAllowed,
       recall: (input) =>
         recallForTurn(storage, {
           chatId: input.context.chat.chatId,

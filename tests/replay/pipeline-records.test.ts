@@ -3,12 +3,14 @@ import { loadPacks, type Pack } from '../../src/character/loader.js'
 import { withAttachments } from '../../src/format/attachments.js'
 import { createReplyCleaner } from '../../src/format/clean.js'
 import type { GatewayRequest } from '../../src/gateway/request.js'
+import type { TurnJudge, TurnJudgeInput } from '../../src/judge/systemone.js'
 import { createApiRunner } from '../../src/models/api-runner.js'
 import { createBreaker } from '../../src/models/breaker.js'
 import { createRoutedClient } from '../../src/models/routed-client.js'
 import { createSubscriptionRunner } from '../../src/models/subscription-runner.js'
 import { createToolServer } from '../../src/models/tool-server.js'
 import { ModelError } from '../../src/models/types.js'
+import { createPromptBuilder } from '../../src/prompt/builder.js'
 import { withStickers } from '../../src/prompt/stickers.js'
 import { createLogger } from '../../src/records/logger.js'
 import { createRedactor } from '../../src/records/redact.js'
@@ -462,5 +464,157 @@ describe('attempt records and arrival latency', () => {
     expect(promptOf(1)).toContain('Trigger before since.')
     expect(promptOf(1)).not.toContain('Older row text.')
     expect(promptOf(1)).not.toContain('test reply')
+  })
+})
+
+describe('situational depth record columns', () => {
+  const DEPTH_COLUMNS = `coverage, coverage_source, coverage_p, judge_coverage, reasoning, reasoning_p,
+    effort_route, effort_source, situation, situational_applied, format_request, format_outcome`
+
+  function setupDepth(options: {
+    mode: 'off' | 'shadow' | 'on'
+    autoChat: boolean
+    autoEffort: boolean
+    reply: string
+  }) {
+    const storage = tmpStorage()
+    const config = testConfig((draft) => {
+      draft.judge.situational = options.mode
+      draft.judge.mood = 'on'
+      draft.turn.batchMs = 0
+    })
+    const judgeCalls: TurnJudgeInput[] = []
+    const turnJudge: TurnJudge = {
+      judge: async (input) => {
+        judgeCalls.push(input)
+        const answer: Awaited<ReturnType<TurnJudge['judge']>> = {}
+        if (input.moods?.[0]) answer.mood = { mood: input.moods[0].key, probability: 0.99 }
+        if (input.situational) {
+          answer.coverage = { value: 'answer', p: 0.95 }
+          answer.reasoning = { value: 'demanding', p: 0.9 }
+        }
+        return answer
+      }
+    }
+    const runner = scriptedRunner(() => options.reply)
+    const chatRow = ensureChat(storage, { waId: CHAT, type: 'group' })
+    setChatStatus(storage, { chatId: chatRow.chatId, status: 'active', actor: 'test' })
+    setSetting(storage, { level: 'global', scope: '', key: 'character', value: 'example', actor: 'test' })
+    if (options.autoChat)
+      setSetting(storage, { level: 'chat', scope: chatRow.chatId, key: 'replyLength', value: 'auto', actor: 'test' })
+    if (options.autoEffort)
+      setSetting(storage, {
+        level: 'chat',
+        scope: chatRow.chatId,
+        key: 'features.autoEffort',
+        value: true,
+        actor: 'test'
+      })
+    const turns = createTurnService({
+      storage,
+      config,
+      logger: createLogger({ module: 'test', level: 'debug', sink: () => {} }),
+      redactor: createRedactor(),
+      packs: () => loadPacks({ repositoryDir: 'characters', dataDir: '/tmp/aira-no-private-packs' }),
+      runner,
+      prompt: createPromptBuilder({
+        storage,
+        config,
+        harnessRules: 'test harness rules',
+        turnJudge,
+        newSeed: () => 42
+      }),
+      cleaner: createReplyCleaner(
+        config,
+        () => [],
+        () => [],
+        () => []
+      ),
+      alerter: {
+        raise() {
+          return false
+        }
+      }
+    })
+    return { storage, turns, runner, judgeCalls }
+  }
+
+  const depthRow = (storage: Storage) => rows<Record<string, unknown>>(storage, `SELECT ${DEPTH_COLUMNS} FROM turn`)[0]!
+
+  it('off: no situational questions, coverage source override, nothing applied', async () => {
+    const core = setupDepth({
+      mode: 'off',
+      autoChat: false,
+      autoEffort: true,
+      reply: 'Mortgages spread the cost over many years.'
+    })
+    await core.turns.handle({ ...request('depth-off'), text: 'explain mortgages please' })
+    expect(core.judgeCalls[0]?.situational).toBe(false)
+    expect(depthRow(core.storage)).toEqual({
+      coverage: 'reaction',
+      coverage_source: 'override',
+      coverage_p: null,
+      judge_coverage: null,
+      reasoning: null,
+      reasoning_p: null,
+      effort_route: 'normal',
+      effort_source: 'default',
+      situation: 'chat',
+      situational_applied: 0,
+      format_request: null,
+      format_outcome: null
+    })
+  })
+
+  it('shadow: answers recorded, situational_applied stays 0 in an auto chat', async () => {
+    const core = setupDepth({
+      mode: 'shadow',
+      autoChat: true,
+      autoEffort: true,
+      reply: 'RAG fetches sources first. It then answers from them.'
+    })
+    await core.turns.handle({ ...request('depth-shadow'), text: 'in 2 sentences, what is RAG' })
+    expect(core.judgeCalls[0]?.situational).toBe(true)
+    expect(depthRow(core.storage)).toEqual({
+      coverage: 'answer',
+      coverage_source: 'explicit',
+      coverage_p: null,
+      judge_coverage: 'answer',
+      reasoning: 'demanding',
+      reasoning_p: 0.9,
+      effort_route: 'normal',
+      effort_source: 'default',
+      situation: 'chat',
+      situational_applied: 0,
+      format_request: '{"length":{"unit":"sentences","max":2}}',
+      format_outcome: 'met'
+    })
+  })
+
+  it('on: applied in an auto chat with autoEffort, and the format repair is recorded', async () => {
+    const core = setupDepth({
+      mode: 'on',
+      autoChat: true,
+      autoEffort: true,
+      reply: 'RAG fetches sources first. It then answers from them. That keeps replies current.'
+    })
+    const reply = await core.turns.handle({ ...request('depth-on'), text: 'in 2 sentences, what is RAG' })
+    expect(core.judgeCalls[0]?.situational).toBe(true)
+    expect(depthRow(core.storage)).toEqual({
+      coverage: 'answer',
+      coverage_source: 'explicit',
+      coverage_p: null,
+      judge_coverage: 'answer',
+      reasoning: 'demanding',
+      reasoning_p: 0.9,
+      effort_route: 'deep',
+      effort_source: 'judge',
+      situation: 'chat',
+      situational_applied: 1,
+      format_request: '{"length":{"unit":"sentences","max":2}}',
+      format_outcome: 'repaired'
+    })
+    expect(reply.content.match(/[.!?]/g)).toHaveLength(2)
+    expect(core.runner.inputs[0]?.context.effortRoute).toBe('deep')
   })
 })

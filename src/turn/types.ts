@@ -94,6 +94,8 @@ export interface TurnInput {
   mediaNotice?: string[]
   /** The line of each read post a media notice explains, as untrusted text (ADR-0219). */
   mediaNoticePosts?: string[]
+  /** True when this turn carries its own shape (media notice, research job, hand-over): no situational coverage. */
+  ownShape?: boolean
 }
 
 /** Step 5. Prompt Engine implements it. */
@@ -241,6 +243,10 @@ export interface CleanedReply {
   attachments?: string[]
   /** The chosen source URLs and their original footer line, for optional short links. */
   footerSources?: { urls: string[]; line: string }
+  /** How the reply fared against an explicit format request (docs/trd/prompt-engine.md#format-requests). */
+  formatOutcome?: TurnRecordFields['formatOutcome']
+  /** `lookup` when a lookup tool succeeded this turn (docs/trd/prompt-engine.md#situations). */
+  situation?: TurnRecordFields['situation']
 }
 export interface ReplyCleaner {
   clean(input: {

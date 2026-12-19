@@ -1152,6 +1152,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           deps.alerter.raise('model_auth', { role: 'media' })
         }
       }
+      input.ownShape = Boolean(notice || researchRow || handover)
       built = await deps.prompt.build(input)
       if (notice) {
         built.shape = {
@@ -1175,6 +1176,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         const shape = built.system.find((block) => block.name === 'shape')
         if (shape) shape.text = 'Give only a one-line hand-over for the attached PDF report.'
       }
+      if (built.record.effortRoute !== undefined) context.effortRoute = built.record.effortRoute
       Object.assign(outcome.fields, built.record)
       stamp('built')
       if (commands.length > 0 && deps.commands) {
@@ -1519,6 +1521,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       stickerId: cleaned.stickerId,
       attachments: cleaned.attachments
     } satisfies TurnRecordFields)
+    if (cleaned.formatOutcome !== undefined) outcome.fields.formatOutcome = cleaned.formatOutcome
+    if (cleaned.situation !== undefined) outcome.fields.situation = cleaned.situation
     stamp('cleaned')
     if (cleaned.warnings) {
       for (const warning of cleaned.warnings) {

@@ -1,10 +1,29 @@
 import type { Pack } from '../character/loader.js'
-import { detectFormatRequest } from '../format/request.js'
+import { detectFormatRequest, type FormatRequest } from '../format/request.js'
 import { pick, seededRandom } from './random.js'
+import type { Coverage } from './situation.js'
 
 export const LENGTH_CHARS = { short: 280, default: 600, long: 1400 } as const
 /** How many faces a reply is offered, drawn fresh each time from the mood's pool. */
 export const FACE_LIMIT = 4
+
+/** The block 6 line for each judged coverage (docs/trd/prompt-engine.md#reply-depth). */
+export const COVERAGE_LINES: Record<Coverage, string> = {
+  reaction: 'A light moment. Reply in one natural line, two at most. Explain nothing.',
+  answer: 'Answer it directly first, then add only the context they need.',
+  explanation:
+    'They want to understand it. Explain the why in plain words, with one concrete example, in your own voice all the way through.',
+  comprehensive:
+    'They asked for the full picture. Cover each part they asked about, with the exceptions and examples that matter. Short sections or a list help on a phone.'
+}
+
+/** The character-card ceiling each coverage replaces the reply-length draw with; `comprehensive` has none. */
+const COVERAGE_CHARS: Record<Coverage, number | undefined> = {
+  reaction: 280,
+  answer: 600,
+  explanation: 1400,
+  comprehensive: undefined
+}
 
 export interface ReplyShape {
   length: 'short' | 'default' | 'long'
@@ -22,6 +41,12 @@ export interface ReplyShape {
   /** Phrases recent replies already used, not to reuse. */
   avoid: string[]
   seed: number
+  /** The applied situational coverage, when the depth decision was applied. The cleaner reads it. */
+  coverage?: Coverage
+  /** The explicit format request parsed from the newest message, when any kind was found. The cleaner reads it. */
+  formatRequest?: FormatRequest
+  /** The read or watched situation text appended to block 6, when the decision was applied. */
+  situationText?: string
 }
 
 /** The reason the default length is lifted, or undefined. */
@@ -59,11 +84,20 @@ export function drawShape(input: {
   /** Phrases recent replies already used, carried into the shape for block 6. */
   avoid: string[]
   seed: number
+  /** Applied situational coverage; replaces the length and paragraph draws. Absent: today's draws. */
+  coverage?: Coverage
+  /** The parsed explicit format request, when any kind was found. Carried for the cleaner. */
+  formatRequest?: FormatRequest
+  /** The read or watched situation text for block 6, when the decision was applied. */
+  situationText?: string
 }): ReplyShape {
   const mood = input.pack.moods.get(input.mood) ?? input.pack.moods.get(input.pack.defaultMood)
   const length = input.replyLength === 'default' ? input.pack.card.defaultReplyLength : input.replyLength
   const lengthBypass = input.bypassReason !== undefined
-  const maxChars = lengthBypass ? undefined : LENGTH_CHARS[length]
+  const coverage = input.coverage
+  // With coverage and no explicit bypass, the coverage ceiling replaces the reply-length ceiling.
+  let maxChars: number | undefined = lengthBypass ? undefined : LENGTH_CHARS[length]
+  if (!lengthBypass && coverage !== undefined) maxChars = COVERAGE_CHARS[coverage]
 
   const random = seededRandom(input.seed)
 
@@ -91,10 +125,17 @@ export function drawShape(input: {
   let paragraphs: number | undefined
   if (!lengthBypass) {
     const roll = seededRandom(input.seed ^ 0x5bd1e995)()
-    const chars = input.newestText.length
-    if (chars < 40) paragraphs = roll < 0.7 ? 1 : 2
-    else if (chars < 200) paragraphs = roll < 0.2 ? 1 : roll < 0.85 ? 2 : 3
-    else paragraphs = roll < 0.4 ? 2 : 3
+    if (coverage !== undefined) {
+      if (coverage === 'reaction') paragraphs = 1
+      else if (coverage === 'answer') paragraphs = roll < 0.7 ? 1 : 2
+      else if (coverage === 'explanation') paragraphs = roll < 0.5 ? 2 : 3
+      // comprehensive: no paragraph count.
+    } else {
+      const chars = input.newestText.length
+      if (chars < 40) paragraphs = roll < 0.7 ? 1 : 2
+      else if (chars < 200) paragraphs = roll < 0.2 ? 1 : roll < 0.85 ? 2 : 3
+      else paragraphs = roll < 0.4 ? 2 : 3
+    }
   }
 
   return {
@@ -108,7 +149,10 @@ export function drawShape(input: {
     beats,
     paragraphs,
     avoid: input.avoid,
-    seed: input.seed
+    seed: input.seed,
+    ...(coverage !== undefined ? { coverage } : {}),
+    ...(input.formatRequest !== undefined ? { formatRequest: input.formatRequest } : {}),
+    ...(input.situationText !== undefined ? { situationText: input.situationText } : {})
   }
 }
 
@@ -117,9 +161,14 @@ export function shapeText(shape: ReplyShape): string {
   const lines = [
     'Reply shape for this message:',
     shape.maxChars !== undefined
-      ? `Keep the reply under ${shape.maxChars} characters.`
+      ? shape.coverage !== undefined
+        ? `Stay under ${shape.maxChars} characters; shorter is fine.`
+        : `Keep the reply under ${shape.maxChars} characters.`
       : 'Use the length the answer needs.'
   ]
+  // An explicit bypass (a list, table, code, draft or detail request) keeps today's wording: its own request says how.
+  if (shape.coverage !== undefined && !shape.lengthBypass) lines.push(COVERAGE_LINES[shape.coverage])
+  if (shape.situationText !== undefined) lines.push(shape.situationText)
   if (shape.opener !== undefined) lines.push(`Open in the spirit of: "${shape.opener}"`)
   if (shape.ending !== undefined) lines.push(`Close in the spirit of: "${shape.ending}"`)
   if (shape.faces.length > 0) {

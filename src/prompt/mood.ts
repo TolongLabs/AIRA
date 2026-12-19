@@ -45,6 +45,23 @@ export interface MoodJudge {
   ): Promise<{ mood: string; probability: number }>
 }
 
+/**
+ * The judge's mood answer through the same acceptance as `detectMood`: a known mood at or above the threshold
+ * replaces the rule result, anything else (no answer, an unknown mood, too little confidence) keeps it.
+ */
+export function moodFromJudgeAnswer(
+  pack: Pack,
+  userTexts: string[],
+  answer: { mood: string; probability: number } | undefined,
+  minProbability: number
+): MoodResult {
+  const ruleResult = detectMoodByRules(pack, userTexts)
+  if (answer && pack.moods.has(answer.mood) && answer.probability >= minProbability) {
+    return { mood: answer.mood, source: 'judge' }
+  }
+  return ruleResult
+}
+
 /** The rule result, replaced by the judge's choice when the judge is confident enough. A judge failure keeps the rule result. */
 export async function detectMood(
   pack: Pack,
@@ -66,10 +83,8 @@ export async function detectMood(
 
   try {
     const result = await Promise.race([options.judge.judge({ moods, messages: userTexts }, controller.signal), timeout])
-    if (!controller.signal.aborted && pack.moods.has(result.mood) && result.probability >= options.minProbability) {
-      return { mood: result.mood, source: 'judge' }
-    }
-    return ruleResult
+    if (controller.signal.aborted) return ruleResult
+    return moodFromJudgeAnswer(pack, userTexts, result, options.minProbability)
   } catch {
     return ruleResult
   } finally {

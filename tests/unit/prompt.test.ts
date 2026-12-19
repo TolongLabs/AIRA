@@ -575,7 +575,14 @@ describe('prompt builder', () => {
       moodSource: 'default',
       shapeSeed: 5,
       lengthBypass: undefined,
-      systemTokens: estimateTokens(built.system.map((b) => b.text).join('\n\n'))
+      systemTokens: estimateTokens(built.system.map((b) => b.text).join('\n\n')),
+      // Situational depth is decided and recorded in every mode; with `off` and a non-auto length it is not applied.
+      coverage: 'reaction',
+      coverageSource: 'override',
+      effortRoute: 'normal',
+      effortSource: 'default',
+      situation: 'chat',
+      situationalApplied: false
     })
   })
 
