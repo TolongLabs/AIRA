@@ -64,6 +64,8 @@ function splitSegment(segment: string, offset: number): Span[] {
       const next = segment.charAt(i + 1)
       if (prev === '.' || next === '.') continue
       if (/\d/.test(prev) && /\d/.test(next)) continue
+      // A period inside a word, such as a domain or a file name, never ends a sentence.
+      if (/[\p{L}\p{N}]/u.test(next)) continue
       // A list marker such as "2." at the start of a line is not the end of a sentence.
       const lineStart = segment.lastIndexOf('\n', i - 1) + 1
       if (/^\s*\d{1,3}$/.test(segment.slice(lineStart, i))) continue

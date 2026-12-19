@@ -79,6 +79,18 @@ describe('enforceFormat lists', () => {
     })
   })
 
+  it('never ends a sentence inside a domain', () => {
+    expect(
+      enforceFormat(
+        'Visit example.com today. More information follows.',
+        req({ length: { unit: 'sentences', max: 1 } })
+      )
+    ).toEqual({
+      text: 'Visit example.com today.',
+      outcome: 'repaired'
+    })
+  })
+
   it('never takes a list marker for a sentence end', () => {
     const text = '1. First item.\n2. Second item.'
     expect(enforceFormat(text, req({ length: { unit: 'sentences', max: 1 } }))).toEqual({

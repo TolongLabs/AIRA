@@ -1153,9 +1153,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           deps.alerter.raise('model_auth', { role: 'media' })
         }
       }
-      input.ownShape = Boolean(
-        notice || researchRow || handover || commands.some((command) => LIST_COMMAND_TOOLS.has(command.tool))
-      )
+      input.ownShape = Boolean(notice || researchRow || handover || LIST_COMMAND_TOOLS.has(commands[0]?.tool ?? ''))
       built = await deps.prompt.build(input)
       if (notice) {
         built.shape = {
