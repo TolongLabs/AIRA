@@ -418,7 +418,7 @@ export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilde
         ownShape: input.ownShape ?? false,
         mode,
         thresholds: {
-          coverage: options.config.judge.coverageMinProbability ?? 0.6,
+          coverage: options.config.judge.coverageMinProbability ?? 0.65,
           effort: options.config.judge.effortMinProbability ?? 0.85
         }
       })
