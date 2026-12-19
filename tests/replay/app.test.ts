@@ -237,6 +237,8 @@ describe('the whole service', () => {
     const long = Array.from({ length: 30 }, (_, n) => `Sentence number ${n + 1} of a long answer.`).join(' ')
     const model = queueModel([{ text: long }])
     const { app, gateway } = await start(model)
+    // A fixed length, picked in the dashboard, instead of the automatic default.
+    setSetting(app.storage, { level: 'global', scope: '', key: 'replyLength', value: 'default', actor: 'test' })
 
     const short = await gateway.send(msg('m-1', 'how does it work?'))
     expect(short.content.length).toBeLessThanOrEqual(280)

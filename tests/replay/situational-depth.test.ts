@@ -74,10 +74,15 @@ function setup(options: {
   const chat = ensureChat(storage, { waId: CHAT, type: 'group' })
   setChatStatus(storage, { chatId: chat.chatId, status: 'active', actor: 'test' })
   setSetting(storage, { level: 'global', scope: '', key: 'character', value: 'example', actor: 'test' })
-  if (options.optedIn !== false) {
-    setSetting(storage, { level: 'chat', scope: chat.chatId, key: 'replyLength', value: 'auto', actor: 'test' })
-    setSetting(storage, { level: 'chat', scope: chat.chatId, key: 'features.autoEffort', value: true, actor: 'test' })
-  }
+  const optedIn = options.optedIn !== false
+  setSetting(storage, {
+    level: 'chat',
+    scope: chat.chatId,
+    key: 'replyLength',
+    value: optedIn ? 'auto' : 'default',
+    actor: 'test'
+  })
+  setSetting(storage, { level: 'chat', scope: chat.chatId, key: 'features.autoEffort', value: optedIn, actor: 'test' })
   const turns = createTurnService({
     storage,
     config,

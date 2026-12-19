@@ -495,16 +495,20 @@ describe('situational depth record columns', () => {
     const chatRow = ensureChat(storage, { waId: CHAT, type: 'group' })
     setChatStatus(storage, { chatId: chatRow.chatId, status: 'active', actor: 'test' })
     setSetting(storage, { level: 'global', scope: '', key: 'character', value: 'example', actor: 'test' })
-    if (options.autoChat)
-      setSetting(storage, { level: 'chat', scope: chatRow.chatId, key: 'replyLength', value: 'auto', actor: 'test' })
-    if (options.autoEffort)
-      setSetting(storage, {
-        level: 'chat',
-        scope: chatRow.chatId,
-        key: 'features.autoEffort',
-        value: true,
-        actor: 'test'
-      })
+    setSetting(storage, {
+      level: 'chat',
+      scope: chatRow.chatId,
+      key: 'replyLength',
+      value: options.autoChat ? 'auto' : 'default',
+      actor: 'test'
+    })
+    setSetting(storage, {
+      level: 'chat',
+      scope: chatRow.chatId,
+      key: 'features.autoEffort',
+      value: options.autoEffort,
+      actor: 'test'
+    })
     const turns = createTurnService({
       storage,
       config,
