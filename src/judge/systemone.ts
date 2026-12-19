@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { MemoryJudge } from '../memory/types.js'
 import { ModelError, type ModelFailureKind } from '../models/types.js'
 import type { MoodJudge } from '../prompt/mood.js'
+import type { Coverage, Judged, Reasoning, SituationalAnswers } from '../prompt/situation.js'
 
 // The judge model (docs/trd/models.md#roles): a hosted small model that answers typed questions about a text
 // with calibrated probabilities. It makes no text. Code decides on its numbers, and every caller has a timeout.
@@ -153,6 +154,104 @@ export function createSystemOneMoodJudge(client: SystemOneClient): MoodJudge {
       const answer = answers['mood']
       if (answer?.type !== 'choice') throw new ModelError('malformed', 'the judge gave no mood')
       return { mood: answer.choice, probability: answer.probabilities[answer.choice] ?? 0 }
+    }
+  }
+}
+
+export interface TurnJudgeInput {
+  moods?: { key: string; tone: string }[] // omitted: no mood question
+  messages: string[]
+  newest: string
+  chatType: 'group' | 'private'
+  shared: string // 'video watched' | 'post read' | 'page read' | 'image seen' | 'none'
+  situational: boolean // ask coverage and reasoning
+}
+
+export interface TurnJudge {
+  judge(
+    input: TurnJudgeInput,
+    signal: AbortSignal
+  ): Promise<{ mood?: { mood: string; probability: number } } & SituationalAnswers>
+}
+
+export const COVERAGE_QUESTION: JudgeQuestion = {
+  type: 'choice',
+  instructions: 'How much does the person who wrote the newest message want back?',
+  criteria: {
+    reaction: 'A reaction, banter, greeting, thanks or passing remark that needs no information back',
+    answer: 'A question or request that one direct answer settles, with a little context',
+    explanation: 'They want to understand how or why something works, or to compare options',
+    comprehensive: 'They ask for the full picture: every part, the exceptions and examples'
+  }
+}
+
+export const REASONING_QUESTION: JudgeQuestion = {
+  type: 'choice',
+  instructions: 'How much careful thinking does a correct reply to the newest message need?',
+  criteria: {
+    routine: 'Small talk, a reaction, or a fact anyone would know at once',
+    ordinary: 'Normal questions and requests, including a lookup or a summary',
+    demanding:
+      'Several dependent steps, numbers to work out, conflicting evidence, a decision that must be checked, or code'
+  }
+}
+
+const COVERAGE_VALUES: Coverage[] = ['reaction', 'answer', 'explanation', 'comprehensive']
+const REASONING_VALUES: Reasoning[] = ['routine', 'ordinary', 'demanding']
+
+/** The state for the turn judge, as untrusted data (docs/trd/prompt-engine.md#the-judge-request). */
+export function turnJudgeState(input: TurnJudgeInput): string {
+  return clip(
+    `Chat: ${input.chatType}\nShared this turn: ${input.shared}\nEarlier messages:\n${input.messages.join('\n')}\nNewest message:\n${input.newest}`
+  )
+}
+
+/** One choice answer, dropped when the choice is not an asked key or its probability is missing. */
+function judgedChoice<T extends string>(answer: JudgeAnswer | undefined, values: readonly T[]): Judged<T> | undefined {
+  if (answer?.type !== 'choice') return undefined
+  if (!values.includes(answer.choice as T)) return undefined
+  const p = answer.probabilities[answer.choice]
+  if (typeof p !== 'number') return undefined
+  return { value: answer.choice as T, p }
+}
+
+/**
+ * The turn judge: mood, coverage and reasoning in one request (docs/trd/prompt-engine.md#the-judge-request).
+ * A thrown error propagates, so the caller keeps its own fallbacks.
+ */
+export function createSystemOneTurnJudge(client: SystemOneClient): TurnJudge {
+  return {
+    async judge(input, signal) {
+      const questions: Record<string, JudgeQuestion> = {}
+      if (input.moods) {
+        questions['mood'] = {
+          type: 'choice',
+          instructions: 'Which of these moods fits the newest messages of this chat best?',
+          criteria: Object.fromEntries(input.moods.map((mood) => [mood.key, mood.tone]))
+        }
+      }
+      if (input.situational) {
+        questions['coverage'] = COVERAGE_QUESTION
+        questions['reasoning'] = REASONING_QUESTION
+      }
+      // Without the situational questions the state stays exactly what the mood judge has always read.
+      const state = input.situational ? turnJudgeState(input) : clip([...input.messages, input.newest].join('\n'))
+      const answers = await client.ask(state, questions, signal)
+      const result: { mood?: { mood: string; probability: number } } & SituationalAnswers = {}
+      const moodAnswer = answers['mood']
+      if (input.moods && moodAnswer?.type === 'choice') {
+        const p = moodAnswer.probabilities[moodAnswer.choice]
+        if (input.moods.some((mood) => mood.key === moodAnswer.choice) && typeof p === 'number') {
+          result.mood = { mood: moodAnswer.choice, probability: p }
+        }
+      }
+      if (input.situational) {
+        const coverage = judgedChoice(answers['coverage'], COVERAGE_VALUES)
+        if (coverage) result.coverage = coverage
+        const reasoning = judgedChoice(answers['reasoning'], REASONING_VALUES)
+        if (reasoning) result.reasoning = reasoning
+      }
+      return result
     }
   }
 }

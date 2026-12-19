@@ -1,8 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  COVERAGE_QUESTION,
   createSystemOneClient,
   createSystemOneMemoryJudge,
-  createSystemOneMoodJudge
+  createSystemOneMoodJudge,
+  createSystemOneTurnJudge,
+  REASONING_QUESTION,
+  type SystemOneClient,
+  turnJudgeState
 } from '../../src/judge/systemone.js'
 
 // The hosted judge, with recorded reply shapes only. No test calls the real service.
@@ -143,5 +148,162 @@ describe('the memory judge', () => {
       kind: 'transient'
     })
     await expect(memory.admit({ episode: 'e' }, signal())).rejects.toMatchObject({ kind: 'transient' })
+  })
+})
+
+describe('the turn judge', () => {
+  const moods = [
+    { key: 'neutral', tone: 'Calm.' },
+    { key: 'cheerful', tone: 'Warm.' }
+  ]
+  const input = {
+    moods,
+    messages: ['earlier one', 'earlier two'],
+    newest: 'what is happening?',
+    chatType: 'group' as const,
+    shared: 'post read',
+    situational: true
+  }
+  const choice = (value: string, probabilities: Record<string, number>) => ({
+    type: 'choice',
+    choice: value,
+    probabilities
+  })
+
+  function stubJudge(answers: Record<string, unknown>) {
+    const ask = vi.fn(async () => answers)
+    const judge = createSystemOneTurnJudge({ ask } as unknown as SystemOneClient)
+    return { ask, judge }
+  }
+
+  it('exports the coverage and reasoning questions with the contract wording', () => {
+    expect(COVERAGE_QUESTION).toEqual({
+      type: 'choice',
+      instructions: 'How much does the person who wrote the newest message want back?',
+      criteria: {
+        reaction: 'A reaction, banter, greeting, thanks or passing remark that needs no information back',
+        answer: 'A question or request that one direct answer settles, with a little context',
+        explanation: 'They want to understand how or why something works, or to compare options',
+        comprehensive: 'They ask for the full picture: every part, the exceptions and examples'
+      }
+    })
+    expect(REASONING_QUESTION).toEqual({
+      type: 'choice',
+      instructions: 'How much careful thinking does a correct reply to the newest message need?',
+      criteria: {
+        routine: 'Small talk, a reaction, or a fact anyone would know at once',
+        ordinary: 'Normal questions and requests, including a lookup or a summary',
+        demanding:
+          'Several dependent steps, numbers to work out, conflicting evidence, a decision that must be checked, or code'
+      }
+    })
+  })
+
+  it('builds the state from the chat type, what was shared, the earlier messages and the newest message', () => {
+    expect(turnJudgeState(input)).toBe(
+      'Chat: group\nShared this turn: post read\nEarlier messages:\nearlier one\nearlier two\nNewest message:\nwhat is happening?'
+    )
+    expect(turnJudgeState({ ...input, messages: [], shared: 'none' })).toBe(
+      'Chat: group\nShared this turn: none\nEarlier messages:\n\nNewest message:\nwhat is happening?'
+    )
+  })
+
+  it('clips a long state to its newest end', () => {
+    const state = turnJudgeState({ ...input, messages: ['x'.repeat(30_000)] })
+    expect(state.length).toBeLessThanOrEqual(24_000)
+    expect(state.endsWith('what is happening?')).toBe(true)
+  })
+
+  it('carries all three questions in one request and parses each answer', async () => {
+    const { send, client: judge } = client({
+      answers: {
+        mood: choice('cheerful', { cheerful: 0.7, neutral: 0.3 }),
+        coverage: choice('answer', { answer: 0.8, reaction: 0.2 }),
+        reasoning: choice('ordinary', { ordinary: 0.6, demanding: 0.4 })
+      }
+    })
+    const result = await createSystemOneTurnJudge(judge).judge(input, signal())
+    expect(result).toEqual({
+      mood: { mood: 'cheerful', probability: 0.7 },
+      coverage: { value: 'answer', p: 0.8 },
+      reasoning: { value: 'ordinary', p: 0.6 }
+    })
+    expect(send).toHaveBeenCalledTimes(1)
+    const body = JSON.parse((send.mock.calls[0]![1] as RequestInit).body as string)
+    expect(Object.keys(body.questions)).toEqual(['mood', 'coverage', 'reasoning'])
+    expect(body.questions.coverage).toEqual(COVERAGE_QUESTION)
+    expect(body.questions.reasoning).toEqual(REASONING_QUESTION)
+    expect(body.questions.mood.criteria).toEqual({ neutral: 'Calm.', cheerful: 'Warm.' })
+    expect(body.state).toBe(turnJudgeState(input))
+  })
+
+  it('sends only the mood question when situational is false', async () => {
+    const { send, client: judge } = client({ answers: { mood: choice('neutral', { neutral: 0.9 }) } })
+    const result = await createSystemOneTurnJudge(judge).judge({ ...input, situational: false }, signal())
+    expect(result).toEqual({ mood: { mood: 'neutral', probability: 0.9 } })
+    const body = JSON.parse((send.mock.calls[0]![1] as RequestInit).body as string)
+    expect(Object.keys(body.questions)).toEqual(['mood'])
+    expect(body.state).toBe([...input.messages, input.newest].join('\n'))
+  })
+
+  it('sends no mood question when moods are omitted', async () => {
+    const { send, client: judge } = client({
+      answers: { coverage: choice('reaction', { reaction: 0.9 }), reasoning: choice('routine', { routine: 0.9 }) }
+    })
+    const result = await createSystemOneTurnJudge(judge).judge({ ...input, moods: undefined }, signal())
+    expect(result).toEqual({ coverage: { value: 'reaction', p: 0.9 }, reasoning: { value: 'routine', p: 0.9 } })
+    const body = JSON.parse((send.mock.calls[0]![1] as RequestInit).body as string)
+    expect(Object.keys(body.questions)).toEqual(['coverage', 'reasoning'])
+  })
+
+  it('drops only coverage when its choice is not an asked key', async () => {
+    const { judge } = stubJudge({
+      mood: choice('cheerful', { cheerful: 0.7 }),
+      coverage: choice('bogus', { bogus: 0.9 }),
+      reasoning: choice('demanding', { demanding: 0.95 })
+    })
+    const result = await judge.judge(input, signal())
+    expect(result.coverage).toBeUndefined()
+    expect(result.mood).toEqual({ mood: 'cheerful', probability: 0.7 })
+    expect(result.reasoning).toEqual({ value: 'demanding', p: 0.95 })
+  })
+
+  it('drops only coverage when its probability is missing', async () => {
+    const { judge } = stubJudge({
+      mood: choice('neutral', { neutral: 0.8 }),
+      coverage: choice('answer', {}),
+      reasoning: choice('routine', { routine: 0.9 })
+    })
+    const result = await judge.judge(input, signal())
+    expect(result.coverage).toBeUndefined()
+    expect(result.reasoning).toEqual({ value: 'routine', p: 0.9 })
+  })
+
+  it('drops only reasoning when its choice is not an asked key, and leaves mood absent when it is missing', async () => {
+    const { judge } = stubJudge({
+      coverage: choice('explanation', { explanation: 0.75 }),
+      reasoning: choice('bogus', { bogus: 0.9 })
+    })
+    const result = await judge.judge(input, signal())
+    expect(result.mood).toBeUndefined()
+    expect(result.reasoning).toBeUndefined()
+    expect(result.coverage).toEqual({ value: 'explanation', p: 0.75 })
+  })
+
+  it('drops only mood when its choice is not one of the pack moods', async () => {
+    const { judge } = stubJudge({
+      mood: choice('bogus', { bogus: 0.9 }),
+      coverage: choice('answer', { answer: 0.8 }),
+      reasoning: choice('ordinary', { ordinary: 0.7 })
+    })
+    const result = await judge.judge(input, signal())
+    expect(result.mood).toBeUndefined()
+    expect(result.coverage).toEqual({ value: 'answer', p: 0.8 })
+    expect(result.reasoning).toEqual({ value: 'ordinary', p: 0.7 })
+  })
+
+  it('rejects when the transport fails, so the caller keeps its fallbacks', async () => {
+    const { client: judge } = client({ error: 'down' }, 500)
+    await expect(createSystemOneTurnJudge(judge).judge(input, signal())).rejects.toMatchObject({ kind: 'transient' })
   })
 })
