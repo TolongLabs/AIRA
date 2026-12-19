@@ -1,6 +1,17 @@
 // Detects an explicit request for a form or for detail in a user's message (docs/trd/prompt-engine.md).
 // Such a request wins over the default reply shape and the default length (PRD FR-17).
 
+/** An explicit format request parsed from the speaker's own words (docs/trd/prompt-engine.md#format-requests). */
+export interface FormatRequest {
+  /** The existing bypass reason: table, steps, list, code, detail, draft. */
+  reason?: string
+  list: 'bullets' | 'numbered' | null
+  score: { max: number } | null
+  length: { unit: 'words' | 'sentences'; max: number } | null
+  depth: 'comprehensive' | 'brief' | null
+  careful: boolean
+}
+
 const REQUESTS: [reason: string, pattern: RegExp][] = [
   ['table', /\b(?:as|in|into) (?:a |one )?table\b|\btabulate\b/i],
   ['steps', /\bstep[- ]by[- ]step\b|\b(?:numbered|ordered) (?:list|steps)\b|\bwalk me through\b/i],
