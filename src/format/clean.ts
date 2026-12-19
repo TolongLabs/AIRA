@@ -720,6 +720,7 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
       current = options.fallbackLine
       replacedBy = 'fallback'
       steps.push('leak')
+      formatOutcome = undefined
     }
 
     // A reply that steps out of its role is not rendered: the pipeline regenerates it once, or sends the pack's line.
@@ -732,7 +733,6 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
           bubbleCount: 0,
           steps,
           fourthWall: broke,
-          ...(formatOutcome !== undefined ? { formatOutcome } : {}),
           ...(cleanSituation !== undefined ? { situation: cleanSituation } : {})
         }
       }
@@ -812,7 +812,6 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
       bubbleCount: 0,
       steps,
       error,
-      ...(formatOutcome !== undefined ? { formatOutcome } : {}),
       ...(cleanSituation !== undefined ? { situation: cleanSituation } : {})
     }
   }

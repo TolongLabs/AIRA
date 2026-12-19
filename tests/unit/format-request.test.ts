@@ -183,6 +183,22 @@ describe('parseFormatRequest negated detail', () => {
     expect(parseFormatRequest('> explain in detail\nlol').reason).toBeUndefined()
   })
 
+  it.each([
+    ['dont summarize it', 'detail'],
+    ["don't summarise it", 'detail'],
+    ['put it in a table', 'table'],
+    ['walk me through it', 'steps']
+  ])('"%s" keeps the legacy reason %s', (text, reason) => {
+    expect(parseFormatRequest(text).reason).toBe(reason)
+  })
+
+  it.each(['Do not put it in a table', 'Do not give me the code', 'Do not explain step by step'])(
+    '"%s" lifts nothing',
+    (text) => {
+      expect(parseFormatRequest(text).reason).toBeUndefined()
+    }
+  )
+
   it.each(['rate my plan', 'please rate this', 'can you rate it'])('"%s" still asks for a score', (text) => {
     expect(parseFormatRequest(text).score).toEqual({ max: 10 })
   })

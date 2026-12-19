@@ -413,7 +413,7 @@ const COMPREHENSIVE_RULES: RegExp[] = [
   /\bbreak\s+(?:it\s+|this\s+|that\s+)?down\b/i,
   /\belaborate(?:\s+on)?\b/i,
   /\bgo\s+deeper\b/i,
-  /\bdo\s*n't\s+(?:just\s+)?summari[sz]e\b/i,
+  /\bdo\s*n'?t\s+(?:just\s+)?summari[sz]e\b/i,
   /\b(?:explain|describe|tell|answer|cover|details?|detail)[^.]{0,30}\bfully\b|\bfully\s+(?:explain|describe|answer|cover)\b/i,
   /\bsecara\s+terperinci\b/i,
   /\bhuraikan\b/i,
@@ -464,14 +464,20 @@ const CAREFUL_RULES: RegExp[] = [
   /认真想/
 ]
 
+/** True when the legacy pattern for `reason` matches only where a negation a few words back cancels it. */
+function legacyNegated(text: string, reason: string): boolean {
+  const pattern = REQUESTS.find(([name]) => name === reason)?.[1]
+  if (pattern === undefined) return false
+  return findCue(text, [pattern], false) === -1
+}
+
 /** Every explicit format kind in the speaker's own words (docs/trd/prompt-engine.md#format-requests). */
 export function parseFormatRequest(text: string): FormatRequest {
   const words = speakerWords(text)
   const legacy = detectFormatRequest(words)
   const depth = detectDepth(words)
-  // The legacy detail pattern has no negation check: "do not explain in detail" matches it. The depth parse does,
-  // so a detail reason stands only when the depth parse also reads a request for the full picture.
-  const reason = legacy === 'detail' && depth !== 'comprehensive' ? undefined : legacy
+  // The legacy patterns have no negation check: "do not put it in a table" matches one. A negated match lifts nothing.
+  const reason = legacy !== undefined && legacyNegated(words, legacy) ? undefined : legacy
   return {
     ...(reason !== undefined ? { reason } : {}),
     list: detectList(words),

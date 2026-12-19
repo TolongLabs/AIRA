@@ -149,6 +149,7 @@ export function decideForItem(
     autoEffort: true,
     think: false,
     ownShape: false,
+    hasMedia: item.shared !== 'none',
     mode: 'on',
     thresholds
   })

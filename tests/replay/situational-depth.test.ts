@@ -519,6 +519,20 @@ describe('cleaning with coverage', () => {
     expect(result.steps).not.toContain('format')
   })
 
+  it('records no format outcome when a pack line replaced the reply', () => {
+    const request = parseFormatRequest('in one sentence')
+    const leaked = 'alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november.'
+    const result = cleanReply(`${leaked} Second sentence here.`, {
+      ...base,
+      toolsOk: [],
+      leakCheck: true,
+      fixedBlocks: [leaked],
+      shape: { maxChars: 600, coverage: 'answer', formatRequest: request }
+    })
+    expect(result.replacedBy).toBe('fallback')
+    expect(result.formatOutcome).toBeUndefined()
+  })
+
   it('does not record a research delivery as a lookup this turn ran', () => {
     const result = cleanReply('The summary.', { ...base, syntheticTools: true, shape: { maxChars: 1400 } })
     expect(result.situation).toBeUndefined()
