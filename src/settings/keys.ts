@@ -80,7 +80,7 @@ export const SETTING_KEYS: Record<string, SettingDefinition> = {
   },
   replyLength: {
     schema: z.enum(['auto', 'short', 'default', 'long']),
-    default: 'default'
+    default: 'auto'
   },
   expressions: {
     schema: z.boolean(),
@@ -117,7 +117,7 @@ export const SETTING_KEYS: Record<string, SettingDefinition> = {
   'features.identify': { schema: z.boolean(), default: false },
   'features.photos': { schema: z.boolean(), default: true },
   'features.media': { schema: z.boolean(), default: true },
-  'features.autoEffort': { schema: z.boolean(), default: false },
+  'features.autoEffort': { schema: z.boolean(), default: true },
   'features.voice': { schema: z.boolean(), default: false },
   'features.lessons': { schema: z.boolean(), default: false },
   'features.research': { schema: z.boolean(), default: true },

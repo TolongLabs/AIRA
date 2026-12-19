@@ -112,21 +112,21 @@ describe('turn depth record', () => {
 })
 
 describe('depth settings', () => {
-  it('replyLength accepts auto and still defaults to default', () => {
+  it('replyLength defaults to auto and accepts a fixed length', () => {
     const storage = tmpStorage()
-    expect(resolveSetting(storage, chat, 'replyLength')).toEqual({ value: 'default', level: 'default' })
-    setSetting(storage, { level: 'global', scope: '', key: 'replyLength', value: 'auto', actor: 'test' })
-    expect(resolveSetting(storage, chat, 'replyLength')).toEqual({ value: 'auto', level: 'global' })
+    expect(resolveSetting(storage, chat, 'replyLength')).toEqual({ value: 'auto', level: 'default' })
+    setSetting(storage, { level: 'global', scope: '', key: 'replyLength', value: 'long', actor: 'test' })
+    expect(resolveSetting(storage, chat, 'replyLength')).toEqual({ value: 'long', level: 'global' })
     expect(() =>
       setSetting(storage, { level: 'global', scope: '', key: 'replyLength', value: 'longer', actor: 'test' })
     ).toThrow(SettingError)
   })
 
-  it('features.autoEffort defaults to false and accepts booleans', () => {
+  it('features.autoEffort defaults to true and accepts booleans', () => {
     const storage = tmpStorage()
-    expect(resolveSetting(storage, chat, 'features.autoEffort')).toEqual({ value: false, level: 'default' })
-    setSetting(storage, { level: 'global', scope: '', key: 'features.autoEffort', value: true, actor: 'test' })
-    expect(resolveSetting(storage, chat, 'features.autoEffort')).toEqual({ value: true, level: 'global' })
+    expect(resolveSetting(storage, chat, 'features.autoEffort')).toEqual({ value: true, level: 'default' })
+    setSetting(storage, { level: 'global', scope: '', key: 'features.autoEffort', value: false, actor: 'test' })
+    expect(resolveSetting(storage, chat, 'features.autoEffort')).toEqual({ value: false, level: 'global' })
     expect(() =>
       setSetting(storage, { level: 'global', scope: '', key: 'features.autoEffort', value: 'yes', actor: 'test' })
     ).toThrow(SettingError)

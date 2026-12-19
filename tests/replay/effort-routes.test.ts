@@ -368,7 +368,7 @@ describe('effort routes', () => {
     expect(config.llm.main.lightEffort).toBe('')
     expect(config.llm.fallback.lightEffort).toBe('')
     expect(config.judge).toMatchObject({
-      situational: 'off',
+      situational: 'on',
       coverageMinProbability: 0.65,
       effortMinProbability: 0.85
     })

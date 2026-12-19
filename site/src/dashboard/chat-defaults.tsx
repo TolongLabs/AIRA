@@ -113,7 +113,7 @@ const FEATURE_DEFAULTS: Record<string, boolean> = {
   'features.social': true,
   'features.photos': true,
   'features.media': true,
-  'features.autoEffort': false,
+  'features.autoEffort': true,
   'features.feedback': false,
   'features.identify': false,
   'features.research': true,
@@ -548,7 +548,7 @@ function DefaultsForm({
     }
   }
 
-  const replyLength = oneOf(valueOf('replyLength'), ['short', 'default', 'long', 'auto'] as const, 'default')
+  const replyLength = oneOf(valueOf('replyLength'), ['auto', 'short', 'default', 'long'] as const, 'auto')
   const reportFormat = oneOf(valueOf('report.defaultFormat'), ['pdf', 'markdown'] as const, 'pdf')
   const commandsMax = oneOf(
     String(asInt(valueOf('commands.maxPerMessage'), 1)) as '1' | '2' | '3' | '4' | '5',
@@ -654,7 +654,7 @@ function DefaultsForm({
         <DefaultsRow label="Reply length" {...row('replyLength')} busy={busy} onClear={clear('replyLength')}>
           <SegmentedRow
             current={replyLength}
-            options={['short', 'default', 'long', 'auto'] as const}
+            options={['auto', 'short', 'default', 'long'] as const}
             labels={{ short: 'Short', default: 'Default', long: 'Long', auto: 'Auto' }}
             busy={busy}
             onSave={(v) => void save('replyLength', v)()}

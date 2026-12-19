@@ -1082,8 +1082,8 @@ function ChatRow({
                   )}
                   <SettingRow vm={vm} name="replyLength" label="Reply length" onClear={clear}>
                     <Segmented
-                      options={['short', 'default', 'long', 'auto'] as const}
-                      value={vm.settingValue('replyLength', 'default')}
+                      options={['auto', 'short', 'default', 'long'] as const}
+                      value={vm.settingValue('replyLength', 'auto')}
                       disabled={busy}
                       onChange={(v) => void save('replyLength', v)}
                       labels={{ short: 'Short', default: 'Default', long: 'Long', auto: 'Auto' }}
