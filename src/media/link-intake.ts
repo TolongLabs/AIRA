@@ -68,12 +68,28 @@ export interface LinkTried {
   failed: boolean
 }
 
+export type SegmentFailureCause =
+  'not_started' | 'unavailable' | 'timeout' | 'cancelled' | 'rate_limited' | 'auth' | 'refusal' | 'model_error'
+
+/** The fixed cause recorded for a final missing segment, chosen in the order above; no raw error or media text. */
+export function segmentFailureCause(outcome: MediaOutcome | undefined): SegmentFailureCause {
+  if (!outcome) return 'not_started'
+  if (outcome.ok) return 'model_error'
+  if (outcome.reason === 'unavailable') return 'unavailable'
+  if (outcome.failureDetail?.type === 'timeout') return 'timeout'
+  if (outcome.failureDetail?.type === 'abort') return 'cancelled'
+  if (outcome.failureKind === 'rate_limit') return 'rate_limited'
+  if (outcome.failureKind === 'auth') return 'auth'
+  if (outcome.failureKind === 'refusal') return 'refusal'
+  return 'model_error'
+}
+
 export interface LinkReadResult {
   readings: { kind: MediaKind; reading: MediaReading }[]
   links?: LinkReading[]
   /** `cause` is the plain reason a post link failed, for the character (src/media/failure-cause.ts). */
   unreadable: { kind: string; reason: MediaUnreadable; cause?: string }[]
-  partial?: { kind: string; reason: MediaUnreadable }[]
+  partial?: { kind: string; reason: MediaUnreadable; cause: SegmentFailureCause }[]
   tried?: LinkTried[]
   calls: ModelCallRecord[]
 }
@@ -431,7 +447,7 @@ export function createLinkReader(options: LinkReaderOptions): LinkReader {
           }
 
           const segmentReadings: (MediaReading | undefined)[] = []
-          const partial: { kind: string; reason: MediaUnreadable }[] = []
+          const partial: { kind: string; reason: MediaUnreadable; cause: SegmentFailureCause }[] = []
           let hasUnavailable = false
           let unresolvedRateLimit = false
           let plannedSeconds = 0
@@ -451,7 +467,8 @@ export function createLinkReader(options: LinkReaderOptions): LinkReader {
               if (outcome?.failureKind === 'rate_limit') unresolvedRateLimit = true
               partial.push({
                 kind: `YouTube video part ${i + 1} (${formatClock(segment.startSec)}–${formatClock(segment.endSec)})`,
-                reason
+                reason,
+                cause: segmentFailureCause(outcome)
               })
               segmentReadings.push(undefined)
             }
