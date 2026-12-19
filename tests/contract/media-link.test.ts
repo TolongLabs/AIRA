@@ -8,9 +8,14 @@ import {
   type MediaWatcher,
   toGenerateContentUrlBody
 } from '../../src/media/gemini-watcher.js'
-import { readMediaUrl } from '../../src/media/intake.js'
+import { type MediaOutcome, readMediaUrl } from '../../src/media/intake.js'
 import { DEFAULT_MEDIA_LIMITS } from '../../src/media/limits.js'
-import { createLinkReader, type LinkPostViewer, type LinkTarget } from '../../src/media/link-intake.js'
+import {
+  createLinkReader,
+  type LinkPostViewer,
+  type LinkTarget,
+  segmentFailureCause
+} from '../../src/media/link-intake.js'
 import { formatClock, mergeLinkReadings } from '../../src/media/link-segments.js'
 import { createTurnMedia, mediaPromptText } from '../../src/media/turn-media.js'
 import { ModelError } from '../../src/models/types.js'
@@ -253,6 +258,31 @@ describe('gemini-watcher watchUrl and readMediaUrl', () => {
       reason: 'unreadable',
       failureKind: 'rate_limit'
     })
+  })
+})
+
+describe('segmentFailureCause', () => {
+  const failed = (extra: Partial<Extract<MediaOutcome, { ok: false }>> = {}): MediaOutcome => ({
+    ok: false,
+    reason: 'unreadable',
+    durationMs: 0,
+    ...extra
+  })
+
+  it('maps each final segment outcome to its one fixed cause, first match wins', () => {
+    expect(segmentFailureCause(undefined)).toBe('not_started')
+    expect(
+      segmentFailureCause(
+        failed({ reason: 'unavailable', failureDetail: { type: 'timeout' }, failureKind: 'rate_limit' })
+      )
+    ).toBe('unavailable')
+    expect(segmentFailureCause(failed({ failureDetail: { type: 'timeout' }, failureKind: 'auth' }))).toBe('timeout')
+    expect(segmentFailureCause(failed({ failureDetail: { type: 'abort' } }))).toBe('cancelled')
+    expect(segmentFailureCause(failed({ failureKind: 'rate_limit' }))).toBe('rate_limited')
+    expect(segmentFailureCause(failed({ failureKind: 'auth' }))).toBe('auth')
+    expect(segmentFailureCause(failed({ failureKind: 'refusal' }))).toBe('refusal')
+    expect(segmentFailureCause(failed({ failureKind: 'transient' }))).toBe('model_error')
+    expect(segmentFailureCause(failed())).toBe('model_error')
   })
 })
 
@@ -617,7 +647,9 @@ describe('createLinkReader', () => {
 
     const res = await reader.read(['https://www.youtube.com/watch?v=partial1'], 5000, { media: true, social: true })
     expect(res.unreadable).toEqual([])
-    expect(res.partial).toEqual([{ kind: 'YouTube video part 3 (4:00–7:00)', reason: 'unreadable' }])
+    expect(res.partial).toEqual([
+      { kind: 'YouTube video part 3 (4:00–7:00)', reason: 'unreadable', cause: 'rate_limited' }
+    ])
     expect(res.links?.[0]?.reading?.description).toBe(
       'Not watched: 4:00–7:00. [0:00–1:00] Seg 0. [1:00–4:00] Seg 60. [7:00–10:00] Seg 420.'
     )
@@ -670,7 +702,7 @@ describe('createLinkReader', () => {
     const res = await reader.read(['https://www.youtube.com/watch?v=watchcap'], 5000, { media: true, social: true })
     expect(segment4AbortedAt).toBeGreaterThanOrEqual(35)
     expect(segment4AbortedAt).toBeLessThan(200)
-    expect(res.partial).toEqual([{ kind: 'YouTube video part 4 (7:00–10:00)', reason: 'unreadable' }])
+    expect(res.partial).toEqual([{ kind: 'YouTube video part 4 (7:00–10:00)', reason: 'unreadable', cause: 'timeout' }])
     expect(res.calls[3]).toMatchObject({ role: 'media', failureKind: 'transient' })
     expect(res.links?.[0]?.reading?.description).toContain('Not watched: 7:00–10:00.')
   })
@@ -1400,7 +1432,9 @@ describe('bounded YouTube recovery contract', () => {
     const f = fixture([[success()], [success(15000)], [success()], [success()]], { watchMs: 12000 })
     const { result, elapsed, stats } = await f.run()
     expect(elapsed).toBe(12000)
-    expect(result.partial).toEqual([{ kind: 'YouTube video part 2 (13:55–16:55)', reason: 'unreadable' }])
+    expect(result.partial).toEqual([
+      { kind: 'YouTube video part 2 (13:55–16:55)', reason: 'unreadable', cause: 'timeout' }
+    ])
     expect(f.calls).toHaveLength(4)
     expect(stats).toMatchObject({ watchBudgetMs: 12000, timedOut: 1, retried: 0 })
   })
@@ -1465,8 +1499,8 @@ describe('bounded YouTube recovery contract', () => {
     const { result, stats } = await f.run()
     expect(f.calls.filter((c) => c.attempt === 2).map((c) => c.ordinal)).toEqual([1, 2])
     expect(result.partial).toEqual([
-      { kind: 'YouTube video part 2 (13:55–16:55)', reason: 'unreadable' },
-      { kind: 'YouTube video part 4 (19:55–22:55)', reason: 'unreadable' }
+      { kind: 'YouTube video part 2 (13:55–16:55)', reason: 'unreadable', cause: 'model_error' },
+      { kind: 'YouTube video part 4 (19:55–22:55)', reason: 'unreadable', cause: 'model_error' }
     ])
     expect(result.links?.[0]?.reading?.description).toContain('Not watched: 13:55–16:55, 19:55–22:55.')
     expect(stats).toMatchObject({ attempts: 6, retried: 2, recovered: 1, failed: 2, answeredSeconds: 240 })
@@ -1618,7 +1652,9 @@ describe('bounded YouTube recovery contract', () => {
     const f = fixture([[success()], [{ stubborn: true }], [success()], [success()]], { watchMs: 4000 })
     const { result, elapsed, stats } = await f.run()
     expect(elapsed).toBe(4000)
-    expect(result.partial).toEqual([{ kind: 'YouTube video part 2 (13:55–16:55)', reason: 'unreadable' }])
+    expect(result.partial).toEqual([
+      { kind: 'YouTube video part 2 (13:55–16:55)', reason: 'unreadable', cause: 'timeout' }
+    ])
     expect(f.calls).toHaveLength(4)
     expect(stats).toMatchObject({ attempts: 4, retried: 0, timedOut: 1, cancelled: 0, answered: 3, watchMs: 4000 })
   })
@@ -1668,7 +1704,9 @@ describe('bounded YouTube recovery contract', () => {
     const result = await pending
     expect(result.links?.[0]?.reading?.description).toContain('Earlier')
     expect(result.links?.[0]?.reading?.description).not.toContain('Too late')
-    expect(result.partial).toEqual([{ kind: 'YouTube video part 2 (13:55–16:55)', reason: 'unreadable' }])
+    expect(result.partial).toEqual([
+      { kind: 'YouTube video part 2 (13:55–16:55)', reason: 'unreadable', cause: 'timeout' }
+    ])
     expect(result.calls[1]?.failureKind).toBe('transient')
     expect(vi.getTimerCount()).toBe(0)
   })
@@ -2397,7 +2435,12 @@ describe('turn pipeline link intake and media switch', () => {
         )
         expect(failures).toEqual(
           unrecovered
-            ? [{ handled_by: 'coverage:partial', message: 'YouTube video part 3 (16:55–19:55): unreadable' }]
+            ? [
+                {
+                  handled_by: 'coverage:partial',
+                  message: 'YouTube video part 3 (16:55–19:55): unreadable (model_error)'
+                }
+              ]
             : []
         )
         expect(capturedMedia[0]).toContain('EVIDENCE_775')
@@ -2451,7 +2494,7 @@ describe('turn pipeline link intake and media switch', () => {
         stage: 'media',
         kind: 'media_unreadable',
         handled_by: 'coverage:partial',
-        message: 'YouTube video part 3 (4:00–7:00): unreadable'
+        message: 'YouTube video part 3 (4:00–7:00): unreadable (rate_limited)'
       }
     ])
     expect(logs).toContainEqual(

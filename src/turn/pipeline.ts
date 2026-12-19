@@ -1140,7 +1140,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           outcome.failures.push({
             stage: 'media',
             kind: 'media_unreadable',
-            error: new Error(`${item.kind}: ${item.reason}`),
+            error: new Error(`${item.kind}: ${item.reason}${item.cause ? ` (${item.cause})` : ''}`),
             handledBy: 'coverage:partial'
           })
         }

@@ -8,7 +8,13 @@ import { type GatewayDir, type LoadedFile, loadGatewayFile, type MediaUnreadable
 import type { MediaReading, MediaWatcher } from './gemini-watcher.js'
 import { mediaBlock, readMedia, sanitizeMediaText } from './intake.js'
 import { type MediaKind, type MediaLimits, mediaKindOf } from './limits.js'
-import { type LinkAllow, type LinkReader, type LinkReading, type LinkTried } from './link-intake.js'
+import {
+  type LinkAllow,
+  type LinkReader,
+  type LinkReading,
+  type LinkTried,
+  type SegmentFailureCause
+} from './link-intake.js'
 import { clipLinkText, LINK_TRANSCRIPT_PREFIX, linkEvidenceReserve, renderLinkEvidence } from './link-segments.js'
 
 // The media of one turn: which files are read, the reading of each, and the text for prompt block 4
@@ -25,7 +31,7 @@ export interface TurnMediaResult {
   readings: { kind: MediaKind; reading: MediaReading }[]
   links?: LinkReading[]
   unreadable: { kind: string; reason: MediaUnreadable; error?: unknown; cause?: string }[]
-  partial?: { kind: string; reason: MediaUnreadable }[]
+  partial?: { kind: string; reason: MediaUnreadable; cause?: SegmentFailureCause }[]
   /** Social addresses intake opened this turn, with whether reading them failed. */
   tried?: LinkTried[]
   /** One row for each request to the media model, for the model_call table. */
