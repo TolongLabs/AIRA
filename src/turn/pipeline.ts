@@ -569,6 +569,9 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         ? rawMaxMessages
         : 40
     const maxMessages = deps.maxWindowMessages ?? chatMaxMessages
+    const rawSince = settings['context.since']?.value
+    const since =
+      typeof rawSince === 'string' && rawSince !== '' && !Number.isNaN(Date.parse(rawSince)) ? rawSince : undefined
     const readLimit = !contextOn || maxMessages === 0 ? Math.max(batch.length, 100) : maxMessages
     const window = newest.portableReminder
       ? readPortableReminderWindow(storage, chat.chatId, turnId, newest.mid)
@@ -579,6 +582,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
             windowDays: config.records.windowDays,
             maxMessages: readLimit,
             excludeAbandonedPortable: deps.mayRunPortableReminder !== undefined,
+            ...(since ? { since } : {}),
             ...(newest.photoBinding ? { throughMid: newest.mid } : {})
           },
           now
