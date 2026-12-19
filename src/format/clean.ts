@@ -1,9 +1,11 @@
 import type { LineKind } from '../character/schema.js'
+import type { Coverage, Situation } from '../prompt/situation.js'
 import type { SourceUse } from '../tools/registry.js'
 import { sourceKey, type TurnSources } from '../turn/sources.js'
 import type { CleanedReply, ReplyCleaner } from '../turn/types.js'
 import { parseBlocks } from './blocks.js'
 import { joinContent, splitBubbles } from './bubbles.js'
+import { enforceFormat, type FormatOutcome } from './enforce.js'
 import {
   buildFooter,
   CODE_REPLY_NOTE_LINE,
@@ -17,11 +19,16 @@ import {
 import { fourthWallBreak } from './fourth-wall.js'
 import { type PhotoReplyOutcome, photoFactualText, photoNotice, photoNoticeLanguage } from './photo-reply.js'
 import { renderWhatsApp } from './render.js'
+import type { FormatRequest } from './request.js'
 
 // Seven-step reply cleaning chain (docs/trd/prompt-engine.md#cleaning-chain).
 
 export interface ReplyShapeLimits {
   maxChars?: number
+  /** Applied situational coverage: a lookup then only floors the ceiling (docs/trd/prompt-engine.md#reply-depth). */
+  coverage?: Coverage
+  /** The explicit format request parsed at build, when any kind was found. */
+  formatRequest?: FormatRequest
 }
 
 export interface CleanOptions {
@@ -560,6 +567,10 @@ export interface CleanerWarning {
 export interface CleanReplyResult extends CleanedReply {
   error?: unknown
   warnings?: CleanerWarning[]
+  /** How the reply fared against the explicit format request, when one was checked. */
+  formatOutcome?: FormatOutcome
+  /** `lookup` when a lookup tool succeeded this turn; the record's situation then reads `lookup`. */
+  situation?: Situation
 }
 
 function footerUrls(uses: readonly (string | SourceUse)[], marked: readonly string[]): string[] {
@@ -597,6 +608,8 @@ function footerUrls(uses: readonly (string | SourceUse)[], marked: readonly stri
 /** Runs all seven steps of the cleaning chain, then splits into bubbles. */
 export function cleanReply(text: string, options: CleanOptions): CleanReplyResult {
   const steps: string[] = []
+  let formatOutcome: FormatOutcome | undefined
+  let cleanSituation: Situation | undefined
   try {
     let current = options.photoOutcome ? photoFactualText(text) : text
     let notice =
@@ -641,13 +654,22 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
       ? allTools.filter((tool) => tool !== 'send_photo' && tool !== 'photo_identification_lookup')
       : allTools.filter((tool) => tool !== 'photo_identification_lookup')
     const listCommand = options.commandTool !== undefined && LIST_COMMAND_TOOLS.has(options.commandTool)
+    if (toolsOk.some((tool) => RESEARCH_TOOLS.has(tool))) cleanSituation = 'lookup'
     let maxChars = options.shape.maxChars
     if (listCommand) {
       maxChars = undefined
       steps.push('bypass_command_list')
     } else if (maxChars !== undefined && toolsOk.some((tool) => RESEARCH_TOOLS.has(tool))) {
-      if (maxChars < RESEARCH_MAX_CHARS) steps.push('bypass_research')
-      maxChars = Math.max(maxChars, RESEARCH_MAX_CHARS)
+      if (options.shape.coverage !== undefined) {
+        // With applied coverage a lookup only floors the ceiling at the answer size, never lifts it to research size.
+        if (maxChars < 600) {
+          maxChars = 600
+          steps.push('floor_lookup')
+        }
+      } else {
+        if (maxChars < RESEARCH_MAX_CHARS) steps.push('bypass_research')
+        maxChars = Math.max(maxChars, RESEARCH_MAX_CHARS)
+      }
     }
     if (!options.lengthBypass && maxChars !== undefined) {
       const afterLength = enforceLength(current, maxChars)
@@ -669,6 +691,16 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
       current = afterParagraphs
     }
 
+    if (options.shape.formatRequest !== undefined) {
+      const enforced = enforceFormat(current, options.shape.formatRequest)
+      if (enforced.outcome !== undefined) formatOutcome = enforced.outcome
+      // Only an applied decision may change the text; otherwise the outcome is recorded and the text stands.
+      if (options.shape.coverage !== undefined && enforced.text !== current) {
+        steps.push('format')
+        current = enforced.text
+      }
+    }
+
     const afterFaces = guardFaces(current)
     if (afterFaces !== current) {
       steps.push('faces')
@@ -687,7 +719,14 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
       const broke = fourthWallBreak(current, options.toolNames)
       if (broke !== undefined) {
         steps.push('fourth_wall')
-        return { content: '', bubbleCount: 0, steps, fourthWall: broke }
+        return {
+          content: '',
+          bubbleCount: 0,
+          steps,
+          fourthWall: broke,
+          ...(formatOutcome !== undefined ? { formatOutcome } : {}),
+          ...(cleanSituation !== undefined ? { situation: cleanSituation } : {})
+        }
       }
     }
 
@@ -704,6 +743,8 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
         bubbleCount: 0,
         steps,
         ...(replacedBy ? { replacedBy } : {}),
+        ...(formatOutcome !== undefined ? { formatOutcome } : {}),
+        ...(cleanSituation !== undefined ? { situation: cleanSituation } : {}),
         ...(options.media ? { attachments: options.media } : {})
       }
     }
@@ -753,10 +794,19 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
         : {}),
       steps,
       ...(replacedBy ? { replacedBy } : {}),
+      ...(formatOutcome !== undefined ? { formatOutcome } : {}),
+      ...(cleanSituation !== undefined ? { situation: cleanSituation } : {}),
       ...(options.media ? { attachments: options.media } : {})
     }
   } catch (error) {
-    return { content: '', bubbleCount: 0, steps, error }
+    return {
+      content: '',
+      bubbleCount: 0,
+      steps,
+      error,
+      ...(formatOutcome !== undefined ? { formatOutcome } : {}),
+      ...(cleanSituation !== undefined ? { situation: cleanSituation } : {})
+    }
   }
 }
 
@@ -779,6 +829,17 @@ export function createReplyCleaner(
           typeof built.shape === 'object' && built.shape !== null ? (built.shape as Record<string, unknown>) : undefined
         const maxChars = typeof shapeObj?.maxChars === 'number' ? shapeObj.maxChars : undefined
         const lengthBypass = typeof shapeObj?.lengthBypass === 'boolean' ? shapeObj.lengthBypass : false
+        const coverage =
+          shapeObj?.coverage === 'reaction' ||
+          shapeObj?.coverage === 'answer' ||
+          shapeObj?.coverage === 'explanation' ||
+          shapeObj?.coverage === 'comprehensive'
+            ? shapeObj.coverage
+            : undefined
+        const formatRequest =
+          typeof shapeObj?.formatRequest === 'object' && shapeObj.formatRequest !== null
+            ? (shapeObj.formatRequest as FormatRequest)
+            : undefined
         const fixedBlocks = built.system
           .filter((block) => block.name === 'private' || block.name === 'harness')
           .map((block) => block.text)
@@ -809,7 +870,11 @@ export function createReplyCleaner(
           toolNames: toolNames ? toolNames() : [],
           speakerNames: [context.character.card.displayName, context.character.card.id],
           lengthBypass,
-          shape: { maxChars },
+          shape: {
+            maxChars,
+            ...(coverage !== undefined ? { coverage } : {}),
+            ...(formatRequest !== undefined ? { formatRequest } : {})
+          },
           fixedBlocks,
           leakCheck: config.format.leakCheck === 'on',
           fallbackLine: context.character.lines.fallback,

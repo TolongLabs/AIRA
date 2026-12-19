@@ -2,17 +2,21 @@ import { readFileSync } from 'node:fs'
 import type { Pack } from '../character/loader.js'
 import { CODE_REPLY_NOTE, forReplay, photoHistoryNote } from '../format/footer.js'
 import { photoHistoryText } from '../format/photo-reply.js'
+import { type FormatRequest, parseFormatRequest, speakerWords } from '../format/request.js'
+import type { TurnJudge, TurnJudgeInput } from '../judge/systemone.js'
 import type { ModelMessage, PromptBlock } from '../models/types.js'
 import { displayNames } from '../settings/chats.js'
 import { sanitizeMediaText } from '../social/format.js'
 import type { Storage } from '../storage/database.js'
 import type { PromptBuilder, TurnContext, TurnInput } from '../turn/types.js'
 import { getChatState, setChatState } from './chat-state.js'
-import { detectMood, type MoodJudge } from './mood.js'
+import { detectMood, type MoodJudge, type MoodResult, moodFromJudgeAnswer } from './mood.js'
 import { withQuote } from './quote.js'
 import { newSeed } from './random.js'
 import { cleanSenderName } from './sender-name.js'
 import { detectLengthBypass, drawShape, type ReplyShape, shapeText } from './shape.js'
+import { decideDepth, type SituationalAnswers, sharedOf, situationOf } from './situation.js'
+import { loadSituationText } from './situation-text.js'
 
 /** A member name as a window label: brackets and line breaks removed, nothing else changed. */
 function windowName(name: string): string {
@@ -89,13 +93,25 @@ export interface PromptBuilderOptions {
   storage: Storage
   config: {
     prompt: { maxSystemTokens: number }
-    judge: { mood: 'on' | 'off'; moodMinProbability: number; timeoutMs: number }
+    judge: {
+      mood: 'on' | 'off'
+      moodMinProbability: number
+      timeoutMs: number
+      /** Situational depth mode. Absent: `off`, as in the config schema default. */
+      situational?: 'off' | 'shadow' | 'on'
+      coverageMinProbability?: number
+      effortMinProbability?: number
+    }
     /** The deployment time zone. Absent: UTC. */
     format?: { timeZone: string }
   }
   /** The text of prompts/harness.md. */
   harnessRules: string
   judge?: MoodJudge
+  /** The one-call turn judge (mood plus situational questions). When present it replaces `judge` for mood too. */
+  turnJudge?: TurnJudge
+  /** False at the 80% spend guard: the situational questions are not asked this turn. */
+  situationalAllowed?: () => boolean
   /** Recalled memory for this turn, already limited to this chat. Memory supplies it later. */
   recall?: (input: TurnInput) => string[]
   /** Text about the tools offered, generated from the registry. Tools supplies it later. */
@@ -266,6 +282,41 @@ function formatMessages(input: TurnInput, names: Map<string, string> = new Map()
   return messages
 }
 
+/** Only the kinds present, as stored in the turn record; undefined when no kind was found. */
+function compactFormatRequest(request: FormatRequest): Record<string, unknown> | undefined {
+  const compact: Record<string, unknown> = {}
+  if (request.reason !== undefined) compact['reason'] = request.reason
+  if (request.list !== null) compact['list'] = request.list
+  if (request.score !== null) compact['score'] = request.score
+  if (request.length !== null) compact['length'] = request.length
+  if (request.depth !== null) compact['depth'] = request.depth
+  if (request.careful) compact['careful'] = true
+  return Object.keys(compact).length > 0 ? compact : undefined
+}
+
+/** One turn-judge call under the judge timeout; a throw or a timeout gives no answers, so the fallbacks run. */
+async function askTurnJudge(
+  turnJudge: TurnJudge,
+  input: TurnJudgeInput,
+  timeoutMs: number
+): Promise<Awaited<ReturnType<TurnJudge['judge']>> | undefined> {
+  const controller = new AbortController()
+  let timer: NodeJS.Timeout | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort()
+      reject(new Error('turn judge timed out'))
+    }, timeoutMs)
+  })
+  try {
+    return await Promise.race([turnJudge.judge(input, controller.signal), timeout])
+  } catch {
+    return undefined
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilder {
   const generateSeed = options.newSeed ?? newSeed
   const clock = options.now ?? (() => new Date())
@@ -275,15 +326,59 @@ export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilde
       const pack = input.context.character
       const userTexts = input.window.filter((m) => m.role === 'user').map((m) => m.content)
 
-      const judge = options.config.judge.mood === 'on' ? options.judge : undefined
-      const moodResult = await detectMood(pack, userTexts, {
-        judge,
-        minProbability: options.config.judge.moodMinProbability,
-        timeoutMs: options.config.judge.timeoutMs
-      })
-
       const lastPending = input.pending[input.pending.length - 1]
-      const bypassReason = detectLengthBypass({ userText: lastPending?.content ?? '' })
+      const newestContent = lastPending?.content ?? ''
+      const mode = options.config.judge.situational ?? 'off'
+
+      let moodResult: MoodResult
+      let answers: SituationalAnswers = {}
+      if (options.turnJudge) {
+        const askMood = options.config.judge.mood === 'on'
+        const askSituational = mode !== 'off' && options.situationalAllowed?.() !== false
+        let judgeAnswer: Awaited<ReturnType<TurnJudge['judge']>> | undefined
+        if (askMood || askSituational) {
+          const newestIndex = lastPending ? input.window.lastIndexOf(lastPending) : -1
+          const windowUsers = input.window.filter((message) => message.role === 'user')
+          const earlier =
+            newestIndex >= 0
+              ? input.window
+                  .slice(0, newestIndex)
+                  .filter((message) => message.role === 'user')
+                  .map((message) => message.content)
+              : lastPending
+                ? windowUsers.slice(0, -1).map((message) => message.content)
+                : windowUsers.map((message) => message.content)
+          judgeAnswer = await askTurnJudge(
+            options.turnJudge,
+            {
+              ...(askMood
+                ? { moods: [...pack.moods.values()].map((mood) => ({ key: mood.key, tone: mood.tone })) }
+                : {}),
+              messages: earlier,
+              // Mood alone reads the same text it always has; the situational state uses the speaker's own words.
+              newest: askSituational ? speakerWords(newestContent) : newestContent,
+              chatType: input.context.chat.type === 'group' ? 'group' : 'private',
+              shared: sharedOf(input.context.intakeKinds),
+              situational: askSituational
+            },
+            options.config.judge.timeoutMs
+          )
+        }
+        moodResult = moodFromJudgeAnswer(pack, userTexts, judgeAnswer?.mood, options.config.judge.moodMinProbability)
+        if (judgeAnswer) {
+          if (judgeAnswer.coverage) answers = { ...answers, coverage: judgeAnswer.coverage }
+          if (judgeAnswer.reasoning) answers = { ...answers, reasoning: judgeAnswer.reasoning }
+        }
+      } else {
+        const judge = options.config.judge.mood === 'on' ? options.judge : undefined
+        moodResult = await detectMood(pack, userTexts, {
+          judge,
+          minProbability: options.config.judge.moodMinProbability,
+          timeoutMs: options.config.judge.timeoutMs
+        })
+      }
+
+      const bypassReason = detectLengthBypass({ userText: newestContent })
 
       const seed = generateSeed()
       const rawLastOpener = getChatState(options.storage, {
@@ -300,7 +395,33 @@ export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilde
       const lastEnding = typeof rawLastEnding === 'string' ? rawLastEnding : undefined
 
       const rawReplyLength = input.context.settings['replyLength']?.value
+      const decisionReplyLength =
+        rawReplyLength === 'auto' ||
+        rawReplyLength === 'short' ||
+        rawReplyLength === 'default' ||
+        rawReplyLength === 'long'
+          ? rawReplyLength
+          : 'default'
       const replyLength = rawReplyLength === 'short' || rawReplyLength === 'long' ? rawReplyLength : 'default'
+
+      const formatRequest = parseFormatRequest(newestContent)
+      const compactRequest = compactFormatRequest(formatRequest)
+      const decision = decideDepth({
+        request: formatRequest,
+        answers,
+        situation: situationOf(input.context.intakeKinds),
+        chatType: input.context.chat.type === 'group' ? 'group' : 'private',
+        newestText: speakerWords(newestContent),
+        replyLength: decisionReplyLength,
+        autoEffort: input.context.settings['features.autoEffort']?.value === true,
+        think: Boolean(input.context.think),
+        ownShape: input.ownShape ?? false,
+        mode,
+        thresholds: {
+          coverage: options.config.judge.coverageMinProbability ?? 0.6,
+          effort: options.config.judge.effortMinProbability ?? 0.85
+        }
+      })
 
       const shape = drawShape({
         pack,
@@ -309,9 +430,12 @@ export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilde
         lastOpener,
         lastEnding,
         bypassReason,
-        newestText: lastPending?.content ?? '',
+        newestText: newestContent,
         avoid: avoidPhrases(input.window),
-        seed
+        seed,
+        ...(decision.applied && decision.coverage ? { coverage: decision.coverage } : {}),
+        ...(compactRequest ? { formatRequest } : {}),
+        ...(decision.applied ? { situationText: loadSituationText(decision.situation) } : {})
       })
 
       for (const [key, value] of [
@@ -371,7 +495,18 @@ export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilde
           moodSource: moodResult.source,
           shapeSeed: seed,
           lengthBypass: bypassReason,
-          systemTokens
+          systemTokens,
+          ...(decision.coverage !== undefined ? { coverage: decision.coverage } : {}),
+          coverageSource: decision.coverageSource,
+          ...(decision.coverageP !== undefined ? { coverageP: decision.coverageP } : {}),
+          ...(decision.judgeCoverage !== undefined ? { judgeCoverage: decision.judgeCoverage } : {}),
+          ...(decision.reasoning !== undefined ? { reasoning: decision.reasoning } : {}),
+          ...(decision.reasoningP !== undefined ? { reasoningP: decision.reasoningP } : {}),
+          effortRoute: decision.effortRoute,
+          effortSource: decision.effortSource,
+          situation: decision.situation,
+          situationalApplied: decision.applied,
+          ...(compactRequest ? { formatRequest: JSON.stringify(compactRequest) } : {})
         },
         shape
       }
