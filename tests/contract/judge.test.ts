@@ -256,7 +256,7 @@ describe('the turn judge', () => {
     expect(Object.keys(body.questions)).toEqual(['coverage', 'reasoning'])
   })
 
-  it('drops only coverage when its choice is not an asked key', async () => {
+  it('drops coverage and reasoning when the coverage choice is not an asked key, and keeps mood', async () => {
     const { judge } = stubJudge({
       mood: choice('cheerful', { cheerful: 0.7 }),
       coverage: choice('bogus', { bogus: 0.9 }),
@@ -265,10 +265,10 @@ describe('the turn judge', () => {
     const result = await judge.judge(input, signal())
     expect(result.coverage).toBeUndefined()
     expect(result.mood).toEqual({ mood: 'cheerful', probability: 0.7 })
-    expect(result.reasoning).toEqual({ value: 'demanding', p: 0.95 })
+    expect(result.reasoning).toBeUndefined()
   })
 
-  it('drops only coverage when its probability is missing', async () => {
+  it('drops both situational answers when the coverage probability is missing', async () => {
     const { judge } = stubJudge({
       mood: choice('neutral', { neutral: 0.8 }),
       coverage: choice('answer', {}),
@@ -276,10 +276,10 @@ describe('the turn judge', () => {
     })
     const result = await judge.judge(input, signal())
     expect(result.coverage).toBeUndefined()
-    expect(result.reasoning).toEqual({ value: 'routine', p: 0.9 })
+    expect(result.reasoning).toBeUndefined()
   })
 
-  it('drops only reasoning when its choice is not an asked key, and leaves mood absent when it is missing', async () => {
+  it('drops both situational answers when the reasoning choice is not an asked key, and leaves mood absent when it is missing', async () => {
     const { judge } = stubJudge({
       coverage: choice('explanation', { explanation: 0.75 }),
       reasoning: choice('bogus', { bogus: 0.9 })
@@ -287,7 +287,7 @@ describe('the turn judge', () => {
     const result = await judge.judge(input, signal())
     expect(result.mood).toBeUndefined()
     expect(result.reasoning).toBeUndefined()
-    expect(result.coverage).toEqual({ value: 'explanation', p: 0.75 })
+    expect(result.coverage).toBeUndefined()
   })
 
   it('drops only mood when its choice is not one of the pack moods', async () => {

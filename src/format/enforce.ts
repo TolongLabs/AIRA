@@ -5,7 +5,11 @@ import type { FormatRequest } from './request.js'
 
 export type FormatOutcome = 'met' | 'repaired' | 'unmet'
 
+/** Prose becomes a list only from 3 sentences; a list the model already wrote counts from 2 items. */
 const MIN_LIST_ITEMS = 3
+const MIN_EXISTING_ITEMS = 2
+/** Words a period follows without ending the sentence, even before a lowercase word. */
+const ABBREVIATIONS = new Set(['e.g', 'i.e', 'etc', 'vs', 'mr', 'mrs', 'ms', 'dr', 'st', 'approx', 'a.m', 'p.m', 'cf'])
 const MIN_LIST_SHARE = 0.5
 
 const BULLET_LINE = /^\s*[-*•]\s+\S/
@@ -60,6 +64,9 @@ function splitSegment(segment: string, offset: number): Span[] {
       const next = segment.charAt(i + 1)
       if (prev === '.' || next === '.') continue
       if (/\d/.test(prev) && /\d/.test(next)) continue
+      // A list marker such as "2." at the start of a line is not the end of a sentence.
+      const lineStart = segment.lastIndexOf('\n', i - 1) + 1
+      if (/^\s*\d{1,3}$/.test(segment.slice(lineStart, i))) continue
     }
 
     let end = i + 1
@@ -76,9 +83,13 @@ function splitSegment(segment: string, offset: number): Span[] {
 
     const afterSpace = segment.slice(end).match(/^[^\S\n]*([\s\S])/)
     const afterChar = afterSpace?.[1]
-    if (afterChar !== undefined && /\p{Ll}/u.test(afterChar)) {
-      i = end - 1
-      continue
+    // A lowercase word after a period continues the sentence only after an abbreviation or a single letter.
+    if (afterChar !== undefined && /\p{Ll}/u.test(afterChar) && ch === '.') {
+      const token = (segment.slice(0, i).match(/([A-Za-z.]+)$/)?.[1] ?? '').toLowerCase()
+      if (token.length === 1 || ABBREVIATIONS.has(token)) {
+        i = end - 1
+        continue
+      }
     }
 
     if (start < end) spans.push({ text: segment.slice(start, end), start: offset + start, end: offset + end })
@@ -134,7 +145,7 @@ function countSentences(text: string): number {
 
 function checkList(text: string, linePattern: RegExp): boolean {
   const lines = text.split('\n')
-  if (lines.filter((line) => linePattern.test(line)).length < MIN_LIST_ITEMS) return false
+  if (lines.filter((line) => linePattern.test(line)).length < MIN_EXISTING_ITEMS) return false
 
   let itemWords = 0
   let totalWords = 0
@@ -202,7 +213,7 @@ function rebuildFromProse(text: string, list: 'bullets' | 'numbered'): string | 
 
 function renumberBullets(text: string): string | null {
   const lines = text.split('\n')
-  if (lines.filter((line) => BULLET_LINE.test(line)).length < MIN_LIST_ITEMS) return null
+  if (lines.filter((line) => BULLET_LINE.test(line)).length < MIN_EXISTING_ITEMS) return null
 
   let n = 0
   return lines

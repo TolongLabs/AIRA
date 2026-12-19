@@ -52,7 +52,7 @@ export interface ExternalTool {
 
 export interface RegistryDeps {
   storage: Storage
-  config: { tools: { defaultTimeoutMs: number } }
+  config: { tools: { defaultTimeoutMs: number }; judge?: { situational?: 'off' | 'shadow' | 'on' } }
   logger: Logger
   redactor: Redactor
   now?: () => Date
@@ -1071,8 +1071,11 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
       if (items.length === 0) return 'Tools: none available this turn.'
       const lines = ['Tools:', ...items.map((item) => `- ${item.name}: ${item.description}`)]
       // Lookup guidance is static text (docs/trd/prompt-engine.md#situations): appended once when a lookup tool is
-      // offered, so the tool rules do not vary per turn and the prompt cache holds.
-      if (items.some((item) => item.name === 'web_search' || item.name === 'read_page' || item.name === 'read_post')) {
+      // offered and situational depth is on, so the tool rules do not vary per turn and the prompt cache holds.
+      if (
+        deps.config.judge?.situational === 'on' &&
+        items.some((item) => item.name === 'web_search' || item.name === 'read_page' || item.name === 'read_post')
+      ) {
         const lookup = loadSituationText('lookup')
         if (lookup !== undefined) lines.push(lookup)
       }

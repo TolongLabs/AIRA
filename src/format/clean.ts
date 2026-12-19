@@ -32,6 +32,8 @@ export interface ReplyShapeLimits {
 }
 
 export interface CleanOptions {
+  /** True when `toolsOk` names a research delivery's sources rather than tools this turn ran. */
+  syntheticTools?: boolean
   /** Tool names from the registry, for step 1. */
   toolNames: string[]
   /** Speaker names to strip in step 2: the character's display name and id. */
@@ -654,7 +656,8 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
       ? allTools.filter((tool) => tool !== 'send_photo' && tool !== 'photo_identification_lookup')
       : allTools.filter((tool) => tool !== 'photo_identification_lookup')
     const listCommand = options.commandTool !== undefined && LIST_COMMAND_TOOLS.has(options.commandTool)
-    if (toolsOk.some((tool) => RESEARCH_TOOLS.has(tool))) cleanSituation = 'lookup'
+    // A research delivery's tools are footer entries, not lookups this turn ran.
+    if (!options.syntheticTools && toolsOk.some((tool) => RESEARCH_TOOLS.has(tool))) cleanSituation = 'lookup'
     let maxChars = options.shape.maxChars
     if (listCommand) {
       maxChars = undefined
@@ -691,13 +694,18 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
       current = afterParagraphs
     }
 
-    if (options.shape.formatRequest !== undefined) {
+    if (options.shape.formatRequest !== undefined && !listCommand) {
       const enforced = enforceFormat(current, options.shape.formatRequest)
-      if (enforced.outcome !== undefined) formatOutcome = enforced.outcome
-      // Only an applied decision may change the text; otherwise the outcome is recorded and the text stands.
-      if (options.shape.coverage !== undefined && enforced.text !== current) {
-        steps.push('format')
-        current = enforced.text
+      // Only an applied decision may change the text. Otherwise the text stands, and the outcome recorded is that of
+      // the text sent: a repair that was not applied leaves it unmet.
+      if (options.shape.coverage !== undefined) {
+        formatOutcome = enforced.outcome
+        if (enforced.text !== current) {
+          steps.push('format')
+          current = enforced.text
+        }
+      } else if (enforced.outcome !== undefined) {
+        formatOutcome = enforced.outcome === 'repaired' ? 'unmet' : enforced.outcome
       }
     }
 
@@ -882,6 +890,7 @@ export function createReplyCleaner(
           bubbleMaxChars: config.format.bubbleMaxChars,
           maxBubbles: config.format.maxBubbles,
           // A direct command runs no model and gets no footer.
+          ...(context.delivery?.kind === 'research' ? { syntheticTools: true } : {}),
           toolsOk: directCommand
             ? []
             : context.delivery?.kind === 'research'

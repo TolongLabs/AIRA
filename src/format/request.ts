@@ -232,8 +232,10 @@ const RATE_WORD_MS = /\b(?:markah|skor)\b/i
 const RATE_WORD_ZH = /打分|评分|分数/
 const HOW_ADJ =
   /\bhow\s+(?!(?:many|much|do|does|did|can|could|would|should|will|shall|is|are|was|were|have|has|had|come|about|long|often|far)\b)[a-z]+\b/i
+// A bare "rate this" counts only as a request: at the start of a sentence or after a polite or asking lead-in, so
+// "the exchange rate this week" is not a score request.
 const RATE_NO_SCALE =
-  /\b(?:rate|grade|score)\s+(?:him|her|them|it|me|this|that|my|your|his|these|those|the|us|[a-z][\w-]{0,24}['’]s)\b/i
+  /(?:^|[.!?,]\s*|\b(?:please|pls|can\s+you|could\s+you|would\s+you|you|and|now|then)\s+)(?:rate|grade|score)\s+(?:him|her|them|it|me|this|that|my|your|his|these|those|the|us|[a-z][\w-]{0,24}['’]s)\b/i
 
 const SCALE_PATTERNS: RegExp[] = [
   /\bout\s+of\s+(\d{1,3})\b/gi,
@@ -395,6 +397,7 @@ function detectLength(text: string): FormatRequest['length'] {
 }
 
 const COMPREHENSIVE_RULES: RegExp[] = [
+  /\bdo\s*n'?t\s+shorten\b/i,
   /^\s*(?:still\s+|too\s+|way\s+too\s+)short\b|\bwhy\s+(?:is\s+(?:it|this)\s+)?(?:still\s+)?(?:so\s+|too\s+)?short\b|\b(?:it'?s|its|that'?s|reply\s+is|answer\s+is)\s+(?:still\s+)?too\s+short\b/im,
   /\b(?:make\s+it|write\s+it|be|go)\s+longer\b/i,
   /\b(?:explain|tell\s+me|say)\s+more\b/i,
@@ -464,13 +467,17 @@ const CAREFUL_RULES: RegExp[] = [
 /** Every explicit format kind in the speaker's own words (docs/trd/prompt-engine.md#format-requests). */
 export function parseFormatRequest(text: string): FormatRequest {
   const words = speakerWords(text)
-  const reason = detectFormatRequest(words)
+  const legacy = detectFormatRequest(words)
+  const depth = detectDepth(words)
+  // The legacy detail pattern has no negation check: "do not explain in detail" matches it. The depth parse does,
+  // so a detail reason stands only when the depth parse also reads a request for the full picture.
+  const reason = legacy === 'detail' && depth !== 'comprehensive' ? undefined : legacy
   return {
     ...(reason !== undefined ? { reason } : {}),
     list: detectList(words),
     score: detectScore(words),
     length: detectLength(words),
-    depth: detectDepth(words),
+    depth,
     careful: findCue(words, CAREFUL_RULES) >= 0
   }
 }

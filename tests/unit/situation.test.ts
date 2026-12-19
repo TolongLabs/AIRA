@@ -452,6 +452,14 @@ describe('decideDepth effort: light is for confident routine reactions only', ()
     expect(decide({ situation: 'watched', answers: lightAnswers }).effortRoute).toBe('normal')
   })
 
+  // An image keeps the situation `chat`; dropping the media condition would give light here.
+  it('does not give light when intake read any media, an image included', () => {
+    expect(decide({ answers: lightAnswers }).effortRoute).toBe('light')
+    const decision = decide({ hasMedia: true, answers: lightAnswers })
+    expect(decision.situation).toBe('chat')
+    expect(decision.effortRoute).toBe('normal')
+  })
+
   // Dropping the mode condition would give light here.
   it('does not give light when the mode is off', () => {
     const decision = decide({ mode: 'off', answers: lightAnswers })

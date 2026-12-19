@@ -25,9 +25,13 @@ function tool(name: string): ToolDefinition<{ q: string }> {
 }
 
 function registryWith(...names: string[]): ToolRegistry {
+  return registryIn('on', ...names)
+}
+
+function registryIn(situational: 'off' | 'shadow' | 'on', ...names: string[]): ToolRegistry {
   const registry = createToolRegistry({
     storage: tmpStorage(),
-    config: { tools: { defaultTimeoutMs: 1000 } },
+    config: { tools: { defaultTimeoutMs: 1000 }, judge: { situational } },
     logger: createLogger({ level: 'info', module: 'test', sink: () => {} }),
     redactor: createRedactor()
   })
@@ -88,6 +92,12 @@ describe('rulesText lookup guidance', () => {
   it('appends the lookup text when only one lookup tool is offered', () => {
     const text = registryWith('read_page').rulesText(context())
     expect(text.endsWith(loadSituationText('lookup')!)).toBe(true)
+  })
+
+  it('leaves the lookup text out unless situational depth is on, so off and shadow prompts stay as they were', () => {
+    for (const mode of ['off', 'shadow'] as const) {
+      expect(registryIn(mode, 'web_search').rulesText(context())).not.toContain(loadSituationText('lookup'))
+    }
   })
 
   it('leaves the lookup text out when no lookup tool is offered', () => {

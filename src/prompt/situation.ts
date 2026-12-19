@@ -90,6 +90,8 @@ export function decideDepth(input: {
   ownShape: boolean
   mode: 'off' | 'shadow' | 'on'
   thresholds: { coverage: number; effort: number }
+  /** True when intake read any media this turn, an image included. Absent: none. `light` needs none. */
+  hasMedia?: boolean
 }): DepthDecision {
   const { request, answers, situation, chatType, newestText, replyLength, autoEffort, think, ownShape, mode } = input
   const { coverage: coverageThreshold, effort: effortThreshold } = input.thresholds
@@ -149,7 +151,8 @@ export function decideDepth(input: {
     reasoning?.value === 'routine' &&
     reasoning.p >= effortThreshold &&
     value === 'reaction' &&
-    situation === 'chat'
+    situation === 'chat' &&
+    !input.hasMedia
   ) {
     effortRoute = 'light'
     effortSource = 'judge'

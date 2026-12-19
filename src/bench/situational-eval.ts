@@ -314,7 +314,7 @@ export interface GateResult {
   /** Stable slug for the gate. */
   name: string
   label: string
-  /** The measured value; null when no item qualifies (printed `n/a`, never a failure). */
+  /** The measured value; null when no item qualifies (printed `n/a`: no evidence, so the run does not pass). */
   value: number | null
   numerator: number
   denominator: number
@@ -430,6 +430,7 @@ export function summarizeSituationalEval(
     coverageSweep: coverageSweep(items, answers),
     effortSweep: effortSweep(items, answers),
     gates,
-    passed: gates.every((result) => result.status !== 'fail')
+    // Every gate needs evidence: a measure with no qualifying items leaves the evaluation incomplete, not passed.
+    passed: gates.every((result) => result.status === 'pass')
   }
 }

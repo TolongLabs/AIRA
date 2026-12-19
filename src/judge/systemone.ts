@@ -246,10 +246,13 @@ export function createSystemOneTurnJudge(client: SystemOneClient): TurnJudge {
         }
       }
       if (input.situational) {
+        // A malformed answer to either question drops both (docs/trd/prompt-engine.md#coverage-and-reasoning).
         const coverage = judgedChoice(answers['coverage'], COVERAGE_VALUES)
-        if (coverage) result.coverage = coverage
         const reasoning = judgedChoice(answers['reasoning'], REASONING_VALUES)
-        if (reasoning) result.reasoning = reasoning
+        if (coverage && reasoning) {
+          result.coverage = coverage
+          result.reasoning = reasoning
+        }
       }
       return result
     }

@@ -71,9 +71,33 @@ describe('enforceFormat lists', () => {
     expect(enforceFormat(text, req({ list: 'bullets' }))).toEqual({ text, outcome: 'unmet' })
   })
 
-  it('cannot renumber two bullets', () => {
+  it('renumbers two bullets, as asked for a top 2', () => {
     const text = '- alpha one\n- beta two'
-    expect(enforceFormat(text, req({ list: 'numbered' }))).toEqual({ text, outcome: 'unmet' })
+    expect(enforceFormat(text, req({ list: 'numbered' }))).toEqual({
+      text: '1. alpha one\n2. beta two',
+      outcome: 'repaired'
+    })
+  })
+
+  it('never takes a list marker for a sentence end', () => {
+    const text = '1. First item.\n2. Second item.'
+    expect(enforceFormat(text, req({ length: { unit: 'sentences', max: 1 } }))).toEqual({
+      text: '1. First item.',
+      outcome: 'repaired'
+    })
+  })
+
+  it('ends a sentence before a lowercase word, but not after an abbreviation', () => {
+    expect(enforceFormat('yes it is. here is more.', req({ length: { unit: 'words', max: 3 } }))).toEqual({
+      text: 'yes it is.',
+      outcome: 'repaired'
+    })
+    expect(
+      enforceFormat('Use e.g. apples here. More text follows now.', req({ length: { unit: 'sentences', max: 1 } }))
+    ).toEqual({
+      text: 'Use e.g. apples here.',
+      outcome: 'repaired'
+    })
   })
 
   it('fails a list that does not carry the words', () => {

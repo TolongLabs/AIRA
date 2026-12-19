@@ -416,6 +416,7 @@ export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilde
         autoEffort: input.context.settings['features.autoEffort']?.value === true,
         think: Boolean(input.context.think),
         ownShape: input.ownShape ?? false,
+        hasMedia: (input.context.intakeKinds?.length ?? 0) > 0,
         mode,
         thresholds: {
           coverage: options.config.judge.coverageMinProbability ?? 0.65,
@@ -423,13 +424,23 @@ export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilde
         }
       })
 
+      // An applied decision reads the speaker's own words only: a quoted or negated request lifts nothing, and a
+      // parsed list lifts the ceiling as the legacy list reason does. Otherwise the legacy bypass stands unchanged.
+      const appliedBypass =
+        formatRequest.reason !== undefined
+          ? `format:${formatRequest.reason}`
+          : formatRequest.list !== null
+            ? 'format:list'
+            : undefined
+      const shapeBypass = decision.applied && decision.coverage ? appliedBypass : bypassReason
+
       const shape = drawShape({
         pack,
         mood: moodResult.mood,
         replyLength,
         lastOpener,
         lastEnding,
-        bypassReason,
+        bypassReason: shapeBypass,
         newestText: newestContent,
         avoid: avoidPhrases(input.window),
         seed,
@@ -494,7 +505,7 @@ export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilde
           mood: moodResult.mood,
           moodSource: moodResult.source,
           shapeSeed: seed,
-          lengthBypass: bypassReason,
+          lengthBypass: shapeBypass,
           systemTokens,
           ...(decision.coverage !== undefined ? { coverage: decision.coverage } : {}),
           coverageSource: decision.coverageSource,
