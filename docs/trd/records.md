@@ -26,8 +26,8 @@ One row in `turn`, opened at step 1 and closed at step 8.
 | Cleaning | Which cleaning steps changed the text                                                            |
 | Depth    | Coverage, reasoning, effort route and situation, each with its source; the format request        |
 
-**Depth fields** (migration `0027_situational_depth.sql`). They are written in every `judge.situational` mode,
-`shadow` included ([Reply Depth](prompt-engine.md#reply-depth)).
+**Depth fields** (migration `0027_situational_depth.sql`). They are written in every `judge.situational` mode
+([Reply Depth](prompt-engine.md#reply-depth)).
 
 | Column                | Type    | Values                                                         |
 | --------------------- | ------- | -------------------------------------------------------------- |

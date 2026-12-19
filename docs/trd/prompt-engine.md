@@ -152,7 +152,7 @@ leaks across characters (`src/prompt/chat-state.ts`).
 
 ### Coverage And Reasoning
 
-When `judge.situational` is `shadow` or `on`, the same request also asks two questions about the newest message. The
+When `judge.situational` is `on`, the same request also asks two questions about the newest message. The
 judge receives, as untrusted data, the chat type (`group` or `private`), what was shared this turn (`video watched`,
 `post read`, `page read`, `image seen` or `none`), the earlier user messages and the newest message in the speaker's
 own words. It never sees the persona, the shape or AIRA's replies.
@@ -207,11 +207,13 @@ A turn with a read post, a read page or a watched video never goes below `answer
 
 - `off`: no new questions. Coverage and route come from the explicit request and the overrides only. A chat behaves
   as before unless its `replyLength` is `auto`.
-- `shadow`: the questions are asked and every decision is recorded. Nothing is applied (`situational_applied = 0`).
-  The mood question shares that request, whose state also names the chat type and what was shared, so a mood can
-  differ from `off`; Phase B measures the reply length distribution for it.
-- `on`: coverage is applied in chats whose `replyLength` is `auto`, and the effort route in chats whose
-  `features.autoEffort` is on.
+- `on`: the questions are asked and every decision is recorded. Coverage is applied in chats whose `replyLength` is
+  `auto`, and the effort route in chats whose `features.autoEffort` is on. In other chats the decision is recorded
+  and not applied (`situational_applied = 0`). The mood question shares the request, whose state also names the chat
+  type and what was shared.
+
+There is no shadow mode ([ADR-0223](../decisions/0223-drop-the-situational-shadow-mode.md)): a deployment is `off` or
+`on`, and the per-chat settings decide where it applies.
 
 ### Situations
 
@@ -229,7 +231,7 @@ The guidance is character-neutral. Read and lookup answers sum up rather than re
 verdict, state looked-up facts without narrating the search and never fill in what the sources lack. A watched
 answer leads with the asked moment and its timestamp, or the gist and then the best moments, and says which part
 was watched when only part was. The lookup text sits in the tool rules, for every chat once `judge.situational` is
-`on`, so it does not vary per turn and the prompt cache holds. In `off` and `shadow` the tool rules are unchanged.
+`on`, so it does not vary per turn and the prompt cache holds. In `off` the tool rules are unchanged.
 `lookup` is recorded at clean time, only for lookup tools the turn itself ran.
 
 ## Reply Shape
@@ -526,7 +528,7 @@ The core decides the bubbles. The gateway only delivers them.
 | `judge.mood`                   | `on`                | Allows the judge to override the rule mood                                                                                                                    |
 | `judge.moodMinProbability`     | 0.3                 | Threshold for the override                                                                                                                                    |
 | `judge.timeoutMs`              | 1500                | Judge wait per turn, in ms                                                                                                                                    |
-| `judge.situational`            | `off`               | `off`, `shadow` or `on`: ask and apply the coverage and reasoning questions ([Reply Depth](#reply-depth))                                                     |
+| `judge.situational`            | `off`               | `off` or `on`: ask the coverage and reasoning questions, and apply them per chat ([Reply Depth](#reply-depth))                                                |
 | `judge.coverageMinProbability` | 0.65                | Least judge probability for a coverage choice                                                                                                                 |
 | `judge.effortMinProbability`   | 0.85                | Least judge probability for a `demanding` or `routine` reasoning choice                                                                                       |
 | `format.bubbleMaxChars`        | 3800                | Split point for bubbles                                                                                                                                       |

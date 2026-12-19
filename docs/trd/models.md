@@ -108,8 +108,8 @@ decisions: depth comes from the prompt ([Reply Depth](prompt-engine.md#reply-dep
 
 **Choosing the route**, in priority order (`decideDepth`, `src/prompt/situation.ts`):
 
-1. `features.autoEffort` off for the chat, or `judge.situational` is `shadow`: `normal`, source `default`, so the
-   turn runs at the role's pinned `effort`, set at onboarding. The judge answer is still recorded. With `off`, no
+1. `features.autoEffort` off for the chat: `normal`, source `default`, so the turn runs at the role's pinned
+   `effort`, set at onboarding. The judge answer is still recorded. With `off`, no
    judge answer exists, so only step 2 can raise the route.
 2. An explicit `comprehensive` or `careful` request: `deep`, source `explicit`.
 3. The judge answers `demanding` at or above `judge.effortMinProbability`: `deep`, source `judge`.
