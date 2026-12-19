@@ -821,6 +821,10 @@ A member who shares a post and gets nothing back learns why, in the character's 
   instruction to tell the member briefly, in the character's own voice, why the post's media cannot be shared, without
   naming tools, code or how media is fetched. It offers no tools, its shape is short (at most 280 characters, one
   bubble), and it never saves memory. Mute and quiet hours apply. In a DM it runs the same way.
+- **A read post is shown.** When a counted link's lookup read the post (a gated post's partial read included), the
+  brief also carries that post's line, as the reply's media block shows it, inside a `<media untrusted="true">` block:
+  at most three posts, each text capped at 500 characters. The instruction lets the character say in a few words what
+  the post is about ([ADR-0219](../decisions/0219-show-a-readable-post-in-its-failure-notice.md)).
 - **Limits.** One notice per message, naming each cause once. At most one notice per chat every 2 minutes; a later
   failure in that window stays silent. The notice turn has 20 s, ending 1 s before the 60 s job deadline, and does not
   start with under 5 s left. Autofetch stops waiting for a notice at the job deadline, so a notice queued behind the
