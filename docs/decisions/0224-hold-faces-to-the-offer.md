@@ -19,7 +19,8 @@ offer.
 ## Consequences
 
 A reply can no longer carry a face from outside its mood. Bracketed text that is not a face (`(e.g.)`, `(2026)`,
-`(a)`) is left alone, because a non-pack face must hold a character outside ASCII.
+`(a)`) and bracketed words in any script (`(东京)`) are left alone, because a non-pack face must hold a symbol outside
+ASCII.
 
 ## Source
 
