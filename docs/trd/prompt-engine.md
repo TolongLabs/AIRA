@@ -19,7 +19,7 @@ Real character packs are private. They never enter the repository, the release i
 | File        | Holds                                                                                                                                                           | Required |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
 | `card.yml`  | Id, display name, aliases, languages, core identity, speech rules, private instructions, default reply length, bubble capitals switch, tool footer              | Yes      |
-| `moods.yml` | The mood list: key, detection rules, tone guidance, openers, endings, faces, beats; face groups and beat lines                                                  | Yes      |
+| `moods.yml` | The mood list: key, detection rules, tone guidance, openers, endings, faces, beats, sticker odds; face groups and beat lines                                    | Yes      |
 | `lines.yml` | Fixed lines for errors, limits, refusals, busy, slow, unreadable media, fallback and unavailable. Optional `feedback` and research lines get neutral fallbacks. | Yes      |
 | `stickers/` | Expression images per mood, already converted to WhatsApp sticker format                                                                                        | No       |
 
@@ -45,6 +45,10 @@ Real character packs are private. They never enter the repository, the release i
 
 The chat log is replayed to the model as the window: the chat's newest messages from the last `records.windowDays`
 days, at most `context.maxMessages` (default 40, 0 to 100), oldest first. Both values are per chat.
+
+- `context.since`, when set to a time, leaves every message before it out of the window. Nothing is deleted; memory
+  and the records still read the whole log. An owner sets it once when a chat's character changes, so the model does
+  not copy the old voice from the window ([ADR-0220](../decisions/0220-shape-replies-like-a-person-in-the-chat.md)).
 
 - `features.context` off: the window holds only the messages this turn answers. AIRA still answers, without the
   earlier conversation. Messages are still logged, because memory reads the log; memory is governed by
@@ -142,13 +146,15 @@ leaks across characters (`src/prompt/chat-state.ts`).
 
 Code draws the shape after the mood is known. The model receives it as block 6.
 
-| Element | Drawn From                                                                       |
-| ------- | -------------------------------------------------------------------------------- |
-| Length  | The pack's default, unless a bypass applies                                      |
-| Opener  | The mood's opener set, for about 1 reply in 3, never the one this chat saw last  |
-| Ending  | The mood's ending set, for about 1 reply in 4, never the one this chat saw last  |
-| Faces   | 4 distinct faces from the mood's faces and face groups, offered fresh each reply |
-| Beats   | Each beat the mood lists, drawn at its odds; a drawn beat adds its line          |
+| Element    | Drawn From                                                                         |
+| ---------- | ---------------------------------------------------------------------------------- |
+| Length     | The pack's default, unless a bypass applies                                        |
+| Opener     | The mood's opener set, for about 1 reply in 3, never the one this chat saw last    |
+| Ending     | The mood's ending set, for about 1 reply in 4, never the one this chat saw last    |
+| Faces      | 4 distinct faces from the mood's faces and face groups, offered fresh each reply   |
+| Beats      | Each beat the mood lists, drawn at its odds; a drawn beat adds its line            |
+| Paragraphs | A count drawn from the newest message's length; none when a bypass applies         |
+| Repeats    | Italic asides and the first three words of the chat's last 3 replies, not to reuse |
 
 **Lengths.** The limits count characters, not words: `short` 280, `default` 600, `long` 1,400. The pack's
 `defaultReplyLength` picks one.
@@ -159,6 +165,7 @@ turn record.
 | Case                                                                                  | Detected                             | Limit               |
 | ------------------------------------------------------------------------------------- | ------------------------------------ | ------------------- |
 | An explicit request for detail or a form: table, steps, list, code, detail            | In the newest message, at build      | None                |
+| A request to draft or rewrite a message, email or letter                              | In the newest message, at build      | None                |
 | A research answer: the turn ran `web_search`, `read_page` or `read_post` successfully | From the turn's tool calls, at clean | `long`, 1,400 chars |
 | A command whose output is a list                                                      | From the command, at clean           | None                |
 
@@ -168,6 +175,14 @@ The `replyLength` chat setting wins when it is `short` or `long`; any other valu
 request bypass is read from the newest pending message at build time and lifts the length with no limit. The
 research and command-list bypasses apply at clean time, from the turn's tool calls (`src/format/request.ts`,
 `src/format/clean.ts`).
+
+**Paragraphs.** Code draws how many short paragraphs the reply has from the length of the newest message's text:
+under 40 characters, 1 (odds 0.7) or 2 (0.3); under 200, 1 (0.2), 2 (0.65) or 3 (0.15); otherwise 2 (0.4) or 3 (0.6).
+Block 6 asks for that many paragraphs, each separated by a blank line. A length bypass leaves the count out.
+
+**Repeats.** Code reads the chat's last 3 assistant replies in the window and collects each italic aside (`_…_`) and
+the first three words of each reply. Block 6 lists at most 6 of them as phrases not to reuse
+([ADR-0220](../decisions/0220-shape-replies-like-a-person-in-the-chat.md)).
 
 Randomness uses a seeded generator. The seed is stored in the turn record so a replay draws the same shape.
 
@@ -188,10 +203,13 @@ Every reply passes through the same steps, in this order. Each step that changes
 record.
 
 1. Remove narrated tool calls and tool-call syntax.
-2. Remove speaker name tags and leading indentation.
+2. Remove speaker name tags and leading indentation. Remove stray markup tags: a `<…>` or `</…>` of at most 60
+   characters that holds no `@` and no `://`.
 3. Apply an explicit format request, if code detected one. It wins over the shape.
 4. Enforce the reply shape's length. A bypass skips this step.
-5. Repair list formatting.
+5. Repair list formatting. Then turn a single line break between two prose lines into a blank line, when both lines
+   hold at least 30 characters and the first ends with `.`, `!`, `?`, `~` or `)`. Lists, quotes, bare link lines and
+   code are untouched.
 6. Guard faces: inside a face, `*`, `_`, `~` and `` ` `` become their full-width forms (`＊ ＿ ～ ｀`), so
    WhatsApp and the gateway's Markdown conversion never read them as formatting. WhatsApp has no escape character.
 7. Check for 12 or more consecutive words from the harness rules or optional private instructions. A hit replaces
@@ -301,17 +319,18 @@ The gateway converts Markdown to WhatsApp markup on every outgoing message, afte
 `_x_`, `**x**` becomes `*x*`, `~~x~~` becomes `~x~`, `# x` becomes `*x*`, `[t](u)` becomes `t (u)`; code spans and
 code blocks are left alone. So the renderer writes the form that survives that step, never a single-asterisk bold.
 
-| Input                       | Renderer Writes                     | WhatsApp Shows |
-| --------------------------- | ----------------------------------- | -------------- |
-| Bold                        | `**bold**`                          | `*bold*`       |
-| Italic, strikethrough       | `_italic_`, `~strike~`              | The same       |
-| Inline code, code block     | `` `code` ``, triple-backtick block | The same       |
-| Bulleted and numbered lists | `- item`, `1. item`                 | The same       |
-| Block quote                 | `> quote`                           | The same       |
-| Heading                     | A `**bold**` line                   | A bold line    |
-| Table                       | A list, one row per item            | The same       |
-| Link with text              | The text, then the bare address     | The same       |
-| Anything else               | Plain text                          | The same       |
+| Input                       | Renderer Writes                         | WhatsApp Shows |
+| --------------------------- | --------------------------------------- | -------------- |
+| Bold                        | `**bold**`                              | `*bold*`       |
+| Italic, strikethrough       | `_italic_`, `~strike~`                  | The same       |
+| Inline code, code block     | `` `code` ``, triple-backtick block     | The same       |
+| Bulleted and numbered lists | `- item`, `1. item`                     | The same       |
+| Numbered list split by text | Numbering continues from its first item | The same       |
+| Block quote                 | `> quote`                               | The same       |
+| Heading                     | A `**bold**` line                       | A bold line    |
+| Table                       | A list, one row per item                | The same       |
+| Link with text              | The text, then the bare address         | The same       |
+| Anything else               | Plain text                              | The same       |
 
 The renderer is the only code that knows WhatsApp markup. Everything before it works on a neutral structure. A test
 runs the renderer's output through a copy of the gateway's conversion and checks what WhatsApp would show.
@@ -342,8 +361,8 @@ The core decides the bubbles. The gateway only delivers them.
   most 100,000 bytes still or 500,000 bytes animated. The loader rejects anything else (`src/character/webp.ts`).
 - Sticker load, selection, path and state-write errors are caught. The cleaned text goes out unchanged, with no
   sticker (`src/prompt/stickers.ts`).
-- After the reply is cleaned, code picks one sticker from the mood's set, not repeating the last one sent in this
-  chat. The model never sees or chooses it.
+- After the reply is cleaned, code rolls the mood's `stickerOdds` (0 to 1, default 1) and, when it hits, picks one
+  sticker from the mood's set, not repeating the last one sent in this chat. The model never sees or chooses it.
 - The sticker is sent as a second message after the text. A mood with no sticker, or a chat with expressions
   switched off, sends text only.
 - Ordinary legacy replies name the sticker as the last line of content:

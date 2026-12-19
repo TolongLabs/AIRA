@@ -101,6 +101,7 @@ The primary key is `(level, scope, key)`. Deleting a row at a level restores inh
 | `features.think`              | Boolean: `/think` runs one turn at deeper effort ([Models](models.md#deeper-thinking))                                 | `true`                  |
 | `features.context`            | Boolean: replay the chat log as context ([Prompt Engine](prompt-engine.md#live-context))                               | `true`                  |
 | `context.maxMessages`         | Integer 0 to 100: chat-log messages replayed per turn                                                                  | `40`                    |
+| `context.since`               | ISO time or unset: chat-log messages before it are left out of the window                                              | Unset                   |
 | `features.contextChaining`    | Boolean: a group turn also sees earlier messages not sent to AIRA ([Prompt Engine](prompt-engine.md#context-chaining)) | `false`                 |
 | `context.chainMessages`       | Integer 1 to 50: group messages before the trigger that chaining may use                                               | `20`                    |
 | `memory.pageMessages`         | Integer 5 to 50: messages that close a memory episode                                                                  | `25`                    |
