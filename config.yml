@@ -8,7 +8,7 @@ judge:
   mood: 'on' # Allows the judge to override the rule mood
   moodMinProbability: 0.3 # Threshold for the override
   situational: 'off' # Situational depth: off, shadow or on
-  coverageMinProbability: 0.6 # Threshold for a judge coverage decision
+  coverageMinProbability: 0.65 # Threshold for a judge coverage decision, from the Phase A sweep
   effortMinProbability: 0.85 # Threshold for a judge effort decision
   memoryAdmit: 0.5 # Admission threshold
   memoryVerify: 0.5 # Verification threshold

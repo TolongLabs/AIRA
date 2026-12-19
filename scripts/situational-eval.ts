@@ -3,7 +3,7 @@
 // confusion matrices, a threshold sweep and the Gate A measures. It writes no file and prints no message
 // text (only ids, labels, choices and probabilities), because the input holds real chat text.
 //
-//   bun scripts/situational-eval.ts --input turns.jsonl [--coverage 0.6] [--effort 0.85] [--model id] [--json]
+//   bun scripts/situational-eval.ts --input turns.jsonl [--coverage 0.65] [--effort 0.85] [--model id] [--json]
 //
 // Exit 0 when every gate passes, 1 when any gate fails, 2 on bad input, a bad threshold or a missing key.
 
@@ -14,7 +14,7 @@ import {
   parseSituationalEvalJsonl,
   REASONING_CHOICES,
   type SituationalEvalAnswer,
-  type SituationalEvalSummary, 
+  type SituationalEvalSummary,
   situationalAnswerFromJudge,
   summarizeSituationalEval
 } from '../src/bench/situational-eval.js'
@@ -36,7 +36,7 @@ try {
   const parsed = parseArgs({
     options: {
       input: { type: 'string' },
-      coverage: { type: 'string', default: '0.6' },
+      coverage: { type: 'string', default: '0.65' },
       effort: { type: 'string', default: '0.85' },
       model: { type: 'string' },
       json: { type: 'boolean', default: false }
@@ -44,11 +44,11 @@ try {
   })
   values = parsed.values
 } catch {
-  exit2('usage: situational-eval --input <file.jsonl> [--coverage 0.6] [--effort 0.85] [--model id] [--json]')
+  exit2('usage: situational-eval --input <file.jsonl> [--coverage 0.65] [--effort 0.85] [--model id] [--json]')
 }
 
 const threshold = (label: string, raw: string | undefined): number => {
-  const value = Number(raw ?? (label === 'coverage' ? '0.6' : '0.85'))
+  const value = Number(raw ?? (label === 'coverage' ? '0.65' : '0.85'))
   if (!Number.isFinite(value) || value < 0 || value > 1) exit2(`${label} threshold must be a number from 0 to 1`)
   return value
 }
@@ -56,7 +56,7 @@ const thresholds = { coverage: threshold('coverage', values.coverage), effort: t
 const model = values.model ?? 'jev-latest'
 
 if (!values.input)
-  exit2('usage: situational-eval --input <file.jsonl> [--coverage 0.6] [--effort 0.85] [--model id] [--json]')
+  exit2('usage: situational-eval --input <file.jsonl> [--coverage 0.65] [--effort 0.85] [--model id] [--json]')
 let text: string
 try {
   text = readFileSync(values.input, 'utf8')
