@@ -1,7 +1,7 @@
 # ADR-0083: Set Deep Effort Levels for `/think`
 
 - **Date:** 2026-11-18
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0222](0222-retire-think-for-automatic-effort.md)
 - **Group:** [Architecture](README.md#architecture)
 
 ## Decision

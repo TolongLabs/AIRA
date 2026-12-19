@@ -267,8 +267,7 @@ cleaning chain and the bubble splitter.
 - `/help` groups the commands this chat may use under plain headings, in this order: Memory, Reminders, Search and
   writing, Lessons, This chat. Each line shows the command, an italic hint of what to type after it when it takes
   text, and a plain one-line text written for members, never the description the model reads. A command with no
-  entry of its own falls back to the first sentence of its model description, under Other. `/think` closes the list
-  when the chat may use it.
+  entry of its own falls back to the first sentence of its model description, under Other.
 - `/list` says in plain words what AIRA can do in this chat: each member-facing feature that is on, with one line on how
   to use it, then one line naming the features that are off. A feature counts as on only when its switch is on and what
   it needs is here: for a feature with tools, at least one of them usable in this chat, and in every case the install's
