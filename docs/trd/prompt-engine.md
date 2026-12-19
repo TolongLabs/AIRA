@@ -175,7 +175,7 @@ own words. It never sees the persona, the shape or AIRA's replies.
 | `demanding` | Several dependent steps, numbers to work out, conflicting evidence, a decision that must be checked, or code |
 
 Message length, mood and list formatting are not criteria for reasoning. A failure, a timeout or a malformed answer
-returns no coverage and no reasoning; mood keeps its own fallback. The spend guard that stops the mood question from
+to either question returns no coverage and no reasoning; mood keeps its own fallback. The spend guard that stops the mood question from
 80% of the monthly budget stops these questions too. The model-seam judge stays mood-only, so without the hosted
 judge coverage and reasoning are always absent.
 
@@ -208,6 +208,8 @@ A turn with a read post, a read page or a watched video never goes below `answer
 - `off`: no new questions. Coverage and route come from the explicit request and the overrides only. A chat behaves
   as before unless its `replyLength` is `auto`.
 - `shadow`: the questions are asked and every decision is recorded. Nothing is applied (`situational_applied = 0`).
+  The mood question shares that request, whose state also names the chat type and what was shared, so a mood can
+  differ from `off`; Phase B measures the reply length distribution for it.
 - `on`: coverage is applied in chats whose `replyLength` is `auto`, and the effort route in chats whose
   `features.autoEffort` is on.
 
@@ -226,8 +228,9 @@ sets it.
 The guidance is character-neutral. Read and lookup answers sum up rather than relay, lead with the main point or
 verdict, state looked-up facts without narrating the search and never fill in what the sources lack. A watched
 answer leads with the asked moment and its timestamp, or the gist and then the best moments, and says which part
-was watched when only part was. The lookup text sits in the tool rules so the prompt cache holds; `lookup` is
-recorded at clean time.
+was watched when only part was. The lookup text sits in the tool rules, for every chat once `judge.situational` is
+`on`, so it does not vary per turn and the prompt cache holds. In `off` and `shadow` the tool rules are unchanged.
+`lookup` is recorded at clean time, only for lookup tools the turn itself ran.
 
 ## Reply Shape
 
@@ -257,7 +260,9 @@ Code draws the shape after the mood is known. The model receives it as block 6.
 
 The ceiling line says to stay under the ceiling and that shorter is fine; it never asks the model to fill it. The
 paragraph draw uses the paragraph seed, so the other draws do not change. An explicit list, table, code or draft
-request keeps its bypass. With no ceiling, the bubble rules still cap the reply.
+request keeps its bypass, and block 6 then carries no coverage line. An applied decision reads the bypass from the
+speaker's own words: a quoted or negated request lifts nothing, and a parsed list request lifts the ceiling as the
+list reason does. With no ceiling, the bubble rules still cap the reply.
 
 **Length bypass.** Code lifts the default length only in these cases. The bypass and its reason are written to the
 turn record.
@@ -356,7 +361,9 @@ After the length step and the paragraph breaks, code checks the reply against th
   and marked `unmet`.
 - A score asked with no `N/max` in the reply is marked `unmet`.
 
-The turn record stores the parsed kinds as `format_request` and the result as `format_outcome`: `met`, `repaired` or
+The check repairs the text only when the depth decision was applied. Otherwise the text stands and the outcome is
+that of the text sent, so a repair that was not applied records `unmet`. A command list is never checked. The turn
+record stores the parsed kinds as `format_request` and the result as `format_outcome`: `met`, `repaired` or
 `unmet`.
 
 The chain never rewrites meaning. It removes, trims and re-marks. A reply it cannot repair is replaced by a pack
