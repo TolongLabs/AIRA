@@ -174,6 +174,39 @@ describe('parseFormatRequest ignores quoted, forwarded and code text', () => {
   })
 })
 
+describe('parseFormatRequest follow-up requests', () => {
+  it.each([
+    ['Too short, where is the ending', 'comprehensive'],
+    ['why still short', 'comprehensive'],
+    ['make it longer please', 'comprehensive'],
+    ['ok explain more', 'comprehensive'],
+    ['more details on the second one', 'comprehensive'],
+    ['summarize', 'brief'],
+    ['summarize this video', 'brief'],
+    ['pls summarise the article', 'brief'],
+    ['Simplify further', 'brief'],
+    ['keep it short', 'brief']
+  ] as const)('"%s" asks for %s depth', (text, depth) => {
+    expect(parseFormatRequest(text).depth).toBe(depth)
+  })
+
+  it.each(['Search now make no mistakes', 'be accurate with the numbers', 'redo it without mistakes'])(
+    '"%s" asks for care',
+    (text) => {
+      expect(parseFormatRequest(text).careful).toBe(true)
+    }
+  )
+
+  it.each([
+    ['the movie was so short', { depth: 'comprehensive' }],
+    ["don't summarise it", { depth: 'brief' }],
+    ['I made no friends there', { careful: true }]
+  ] as const)('"%s" is not %j', (text, not) => {
+    const parsed = parseFormatRequest(text) as unknown as Record<string, unknown>
+    for (const [key, value] of Object.entries(not)) expect(parsed[key]).not.toBe(value)
+  })
+})
+
 describe('parseFormatRequest false positives', () => {
   it.each([
     ["I don't need detail", { depth: null }],

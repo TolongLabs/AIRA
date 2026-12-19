@@ -395,6 +395,10 @@ function detectLength(text: string): FormatRequest['length'] {
 }
 
 const COMPREHENSIVE_RULES: RegExp[] = [
+  /^\s*(?:still\s+|too\s+|way\s+too\s+)short\b|\bwhy\s+(?:is\s+(?:it|this)\s+)?(?:still\s+)?(?:so\s+|too\s+)?short\b|\b(?:it'?s|its|that'?s|reply\s+is|answer\s+is)\s+(?:still\s+)?too\s+short\b/im,
+  /\b(?:make\s+it|write\s+it|be|go)\s+longer\b/i,
+  /\b(?:explain|tell\s+me|say)\s+more\b/i,
+  /\bmore\s+details?\b/i,
   /\bin\s+(?:more\s+|full\s+|great\s+|much\s+)?detail\b/i,
   /\bcomprehensively\b/i,
   /\bfull\s+(?:explanation|answer|version|details?|picture)\b/i,
@@ -418,6 +422,10 @@ const COMPREHENSIVE_RULES: RegExp[] = [
 ]
 
 const BRIEF_RULES: RegExp[] = [
+  /^\s*(?:pls\s+|please\s+|can\s+you\s+|could\s+you\s+)?summari[sz]e\b/im,
+  /\bsummari[sz]e\s+(?:this|that|it|the)\b/i,
+  /\bsimplify\b/i,
+  /\b(?:make\s+it|keep\s+it)\s+(?:short|shorter|simple|simpler)\b/i,
   /(?:\bt\.?l\s*;?\s*d\.?r\.?\b|\btldr\b)/i,
   /\bbriefly\b/i,
   /\bin\s+short\b/i,
@@ -438,6 +446,9 @@ function detectDepth(text: string): FormatRequest['depth'] {
 }
 
 const CAREFUL_RULES: RegExp[] = [
+  /\bmake\s+no\s+mistakes?\b/i,
+  /\b(?:no|without)\s+mistakes?\b/i,
+  /\bbe\s+(?:accurate|precise|careful)\b/i,
   /\bthink\s+carefully\b/i,
   /\bdouble[- ]check\b/i,
   /\bstep\s+through\s+(?:it|this|that)\b/i,
