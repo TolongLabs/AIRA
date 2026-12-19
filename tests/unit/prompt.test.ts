@@ -829,6 +829,42 @@ describe('prompt builder', () => {
     expect(avoid).toContain('real aside')
   })
 
+  it('never reads an underscore inside a code span as an aside', async () => {
+    const builder = createPromptBuilder({
+      storage: tmpStorage(),
+      config: { prompt: { maxSystemTokens: 8000 }, judge: { mood: 'off', moodMinProbability: 0.3, timeoutMs: 1000 } },
+      harnessRules: 'Harness rules.',
+      newSeed: () => 1,
+      now: fixedNow
+    })
+    const window: TurnInput['window'] = [
+      { role: 'assistant', content: 'Set it with `_flag_` and restart.', at: '2026-01-02T03:00:00.000Z' },
+      { role: 'user', senderId: 's_alice', content: 'and then', at: '2026-01-02T03:01:00.000Z' }
+    ]
+    const built = await builder.build(makeTurnInput({ window }))
+    expect((built.shape as ReplyShape).avoid).not.toContain('flag')
+  })
+
+  it('drops the recent-phrases list rather than pass the system token cap', async () => {
+    const make = (maxSystemTokens: number) =>
+      createPromptBuilder({
+        storage: tmpStorage(),
+        config: { prompt: { maxSystemTokens }, judge: { mood: 'off', moodMinProbability: 0.3, timeoutMs: 1000 } },
+        harnessRules: 'Harness rules.',
+        newSeed: () => 1,
+        now: fixedNow
+      })
+    const user = { role: 'user' as const, senderId: 's_alice', content: 'and then', at: '2026-01-02T03:01:00.000Z' }
+    const plain = await make(8000).build(makeTurnInput({ window: [user] }))
+    const cap = estimateTokens(plain.system.map((block) => block.text).join('\n\n'))
+    const window: TurnInput['window'] = [
+      { role: 'assistant', content: '_waves shyly_ Oh hello there friend.', at: '2026-01-02T03:00:00.000Z' },
+      user
+    ]
+    const built = await make(cap).build(makeTurnInput({ window }))
+    expect(built.system.find((block) => block.name === 'shape')?.text).not.toContain('recent_phrases')
+  })
+
   it('drops a 120-character opening instead of cutting it to 40 characters', async () => {
     const builder = createPromptBuilder({
       storage: tmpStorage(),
