@@ -628,7 +628,9 @@ describe('effort routes', () => {
 
   it('the schema rejects a bad lightEffort for an anthropic role and carries the launch defaults', () => {
     const config = parseConfig(readFileSync('config.yml', 'utf8'))
-    expect(config.llm.main.lightEffort).toBe('low')
+    // The repository config leaves the new keys out so an older image can roll back onto it: defaults apply.
+    expect(readFileSync('config.yml', 'utf8')).not.toMatch(/lightEffort|situational|coverageMinProbability/)
+    expect(config.llm.main.lightEffort).toBe('')
     expect(config.llm.fallback.lightEffort).toBe('')
     expect(config.judge).toMatchObject({
       situational: 'off',
@@ -643,7 +645,9 @@ describe('effort routes', () => {
     expect(withMain({ lightEffort: 'low' }).success).toBe(true)
     expect(withMain({ provider: 'openai-compatible', lightEffort: 'none' }).success).toBe(true)
     expect(() =>
-      parseConfig(readFileSync('config.yml', 'utf8').replace("lightEffort: 'low'", "lightEffort: 'bad'"))
+      parseConfig(
+        readFileSync('config.yml', 'utf8').replace("deepEffort: 'high'", "deepEffort: 'high'\n    lightEffort: 'bad'")
+      )
     ).toThrow(/lightEffort/)
   })
 })

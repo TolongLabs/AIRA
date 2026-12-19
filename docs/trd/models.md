@@ -90,13 +90,15 @@ Each turn runs on one of three effort routes: `light`, `normal` or `deep`. Reply
 decisions: depth comes from the prompt ([Reply Depth](prompt-engine.md#reply-depth)), effort from the model request
 ([ADR-0221](../decisions/0221-situational-reply-depth-and-effort.md)).
 
-| Route    | Main role (`llm.main`)               | Fallback role (`llm.fallback`)                    |
-| -------- | ------------------------------------ | ------------------------------------------------- |
-| `light`  | `lightEffort`, `low` in `config.yml` | `lightEffort`, empty until UAT proves `low` holds |
-| `normal` | `effort`                             | `effort`                                          |
-| `deep`   | `deepEffort`                         | `deepEffort`                                      |
+| Route    | Main role (`llm.main`)           | Fallback role (`llm.fallback`)                    |
+| -------- | -------------------------------- | ------------------------------------------------- |
+| `light`  | `lightEffort`, `low` on the host | `lightEffort`, empty until UAT proves `low` holds |
+| `normal` | `effort`                         | `effort`                                          |
+| `deep`   | `deepEffort`                     | `deepEffort`                                      |
 
 - An empty `lightEffort` or `deepEffort` means the role's normal `effort`, and that route reuses the normal client.
+  The repository `config.yml` leaves the new keys out, so an older image can still start on it during a rollback;
+  the schema defaults apply, and a host sets `lightEffort` itself.
   Each value is checked against its provider's list as `effort` is. Each role uses its own map, so a fallback keeps
   the route and changes only the effort value.
 - Code sets the route once per turn, after the prompt is built and before the first model call. It holds through
