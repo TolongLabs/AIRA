@@ -514,3 +514,52 @@ describe('numbered lists keep counting', () => {
     expect(out).toBe('- a\n- b')
   })
 })
+
+describe('cleaning and rendering edge cases (#548 review)', () => {
+  it('keeps comparisons and faces while removing stray tags', () => {
+    expect(removeStrayMarkup('x<5 and y>2')).toBe('x<5 and y>2')
+    expect(removeStrayMarkup('(>_<) (>_<)')).toBe('(>_<) (>_<)')
+    expect(removeStrayMarkup('<類! class="cite">s10</類>')).toBe('s10')
+    expect(removeStrayMarkup('<🗂️ read></🗂️ read>')).toBe('')
+    const longTag = `<${'a'.repeat(59)}>`
+    expect(removeStrayMarkup(longTag)).toBe(longTag)
+  })
+
+  it('never inserts paragraph breaks around indented lines or bare link lines', () => {
+    const indented = '- Item\n  This line continues the first item.\n  This line is also part of the item.'
+    expect(insertParagraphBreaks(indented)).toBe(indented)
+    const first = 'This is the first long sentence here.'
+    expect(insertParagraphBreaks(`${first}\n  This line continues the first item.`)).toBe(
+      `${first}\n  This line continues the first item.`
+    )
+    for (const link of [
+      'WWW.EXAMPLE.TEST/some/long/path/here',
+      'HTTPS://example.test/some/long/path',
+      'www.example.test/some/long/path'
+    ]) {
+      expect(insertParagraphBreaks(`${first}\n${link}`)).toBe(`${first}\n${link}`)
+      expect(insertParagraphBreaks(`${link}.\n${first}`)).toBe(`${link}.\n${first}`)
+    }
+  })
+
+  it('detects draft requests without matching authorship questions or posts', () => {
+    expect(detectFormatRequest('Did you write this email?')).toBeUndefined()
+    expect(detectFormatRequest('who wrote this letter')).toBeUndefined()
+    expect(detectFormatRequest('can you rewrite this email')).toBe('draft')
+    expect(detectFormatRequest('draft a letter to my landlord')).toBe('draft')
+    expect(detectFormatRequest('Please rewrite the following:\nEmail: Hello')).toBe('draft')
+    expect(detectFormatRequest('rewrite this post')).toBeUndefined()
+    expect(detectFormatRequest('draft a post about tea')).toBeUndefined()
+  })
+
+  it('continues numbering across paragraphs but resets after bullets and headings', () => {
+    expect(renderWhatsApp(parseBlocks('1. A\n\nExplanation\n\n1. B\n\nMore\n\n1. C'))).toBe(
+      '1. A\n\nExplanation\n\n2. B\n\nMore\n\n3. C'
+    )
+    expect(renderWhatsApp(parseBlocks('1. A\n2. B\n\ntext\n\n1. C'))).toBe('1. A\n2. B\n\ntext\n\n3. C')
+    expect(renderWhatsApp(parseBlocks('1. A\n\ntext\n\n5. B'))).toBe('1. A\n\ntext\n\n5. B')
+    expect(renderWhatsApp(parseBlocks('1. A\n\n- bullet\n\n1. B'))).toBe('1. A\n\n- bullet\n\n1. B')
+    expect(renderWhatsApp(parseBlocks('1. A\n\n## Head\n\n1. B'))).toBe('1. A\n\n**Head**\n\n1. B')
+    expect(renderWhatsApp(parseBlocks('3. one\n9. two'))).toBe('3. one\n4. two')
+  })
+})

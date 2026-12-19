@@ -160,11 +160,14 @@ export function removeToolNarration(text: string, toolNames: string[]): string {
 
 /**
  * Step 2 (markup): Remove stray markup tags outside code spans and fenced code, then collapse the blank lines
- * they leave to at most one. A tag holds no `@` and no `://`, so addresses and autolinks survive.
+ * they leave to at most one. A tag is at most 60 characters, holds no `@` and no `://`, and starts with a letter
+ * or an emoji after `<` or `</`, so addresses, autolinks, comparisons and faces survive.
  */
 export function removeStrayMarkup(text: string): string {
   const stripTagged = (prose: string) =>
-    prose.replace(/<\/?[^\s<>][^<>\n]{0,58}>/g, (tag) => (tag.includes('@') || tag.includes('://') ? tag : ''))
+    prose.replace(/<\/?[\p{L}\p{Extended_Pictographic}][^<>\n]{0,58}>/gu, (tag) =>
+      tag.length <= 60 && !tag.includes('@') && !tag.includes('://') ? '' : tag
+    )
 
   const lines = text.split('\n')
   const stripped: string[] = []
@@ -438,8 +441,9 @@ function repairListsOnly(text: string): string {
 
 /**
  * Step 5 (paragraphs): Turn a single line break between two prose lines into a blank line, when both lines hold
- * at least 30 characters and the first ends with `.`, `!`, `?`, `~` or `)`. List items, quote lines, headings,
- * code lines and `MEDIA:` lines are never touched.
+ * at least 30 characters, neither is indented, and the first ends with `.`, `!`, `?`, `~` or `)`. List items and
+ * their indented continuations, quote lines, bare link lines, headings, code lines and `MEDIA:` lines are never
+ * touched.
  */
 export function insertParagraphBreaks(text: string): string {
   const lines = text.split('\n')
@@ -459,11 +463,12 @@ export function insertParagraphBreaks(text: string): string {
 
   const isProse = (line: string) =>
     line.length >= 30 &&
+    !/^[ \t]/.test(line) &&
     !ANY_BULLET_LINE_RE.test(line) &&
     !ANY_ORDERED_LINE_RE.test(line) &&
     !/^\s*>/.test(line) &&
     !/^\s*#/.test(line) &&
-    !/^\s*https?:\/\//.test(line) &&
+    !/^\s*(?:https?:\/\/|www\.)/i.test(line) &&
     !line.trimStart().startsWith('MEDIA:')
 
   const out: string[] = []
