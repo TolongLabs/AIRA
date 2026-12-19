@@ -226,12 +226,12 @@ export function createModelStatus(deps: ModelStatusDeps): { get(refresh: boolean
             const key = env[def.keyName]
             let cachedResult: CachedCheck | undefined
             let check: ModelRoleStatus['check']
-            if (def.subscription || !key || !checkable(def.target, def.subscription)) {
+            if (def.subscription || !checkable(def.target, def.subscription) || !key) {
               const detail = def.subscription
                 ? 'Subscription transport has no key to check'
-                : !key
-                  ? 'No API key here'
-                  : 'Not checked for this provider'
+                : !checkable(def.target, def.subscription)
+                  ? 'Not checked for this provider'
+                  : 'No API key here'
               check = { state: 'unsupported', checkedAt: new Date(now()).toISOString(), detail }
             } else {
               cachedResult = await checked(def, key, refresh)
