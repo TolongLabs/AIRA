@@ -335,6 +335,52 @@ describe('reply shape and length bypass', () => {
     expect(new Set(shape.faces).size).toBe(shape.faces.length)
   })
 
+  it('leaves faces used in recent replies out of the offer', () => {
+    const facePack = makePackWithFaces(['(￣ー￣)', '(⊙＿⊙)', '(・ω・)', '(>_<)', '(¬‿¬)', '(@_@)'])
+    for (let seed = 1; seed <= 50; seed++) {
+      const shape = drawShape({
+        pack: facePack,
+        mood: 'neutral',
+        replyLength: 'default',
+        newestText: 'hello',
+        avoid: [],
+        recentFaces: ['(￣ー￣)'],
+        seed
+      })
+      expect(shape.faces).not.toContain('(￣ー￣)')
+      expect(shape.faces).toHaveLength(FACE_LIMIT)
+    }
+  })
+
+  it('offers the whole pool when every face was used recently', () => {
+    const faces = ['(￣ー￣)', '(⊙＿⊙)']
+    const shape = drawShape({
+      pack: makePackWithFaces(faces),
+      mood: 'neutral',
+      replyLength: 'default',
+      newestText: 'hello',
+      avoid: [],
+      recentFaces: faces,
+      seed: 9
+    })
+    expect(new Set(shape.faces)).toEqual(new Set(faces))
+  })
+
+  it('draws the same faces for a seed when recentFaces is empty as when it is absent', () => {
+    const facePack = makePackWithFaces(['(￣ー￣)', '(⊙＿⊙)', '(・ω・)', '(>_<)', '(¬‿¬)'])
+    for (let seed = 1; seed <= 50; seed++) {
+      const base = {
+        pack: facePack,
+        mood: 'neutral',
+        replyLength: 'default' as const,
+        newestText: 'hello',
+        avoid: [] as string[],
+        seed
+      }
+      expect(drawShape({ ...base, recentFaces: [] }).faces).toEqual(drawShape(base).faces)
+    }
+  })
+
   it('uses the setting length when short or long, else the card default', () => {
     const base = { pack, mood: 'neutral', newestText: 'hello', avoid: [], seed: 1 }
     expect(drawShape({ ...base, replyLength: 'long' }).maxChars).toBe(LENGTH_CHARS.long)
@@ -850,6 +896,26 @@ describe('prompt builder', () => {
     ]
     const built = await builder.build(makeTurnInput({ window }))
     expect((built.shape as ReplyShape).avoid).not.toContain('flag')
+  })
+
+  it('does not offer a face the last three assistant replies used', async () => {
+    const builder = createPromptBuilder({
+      storage: tmpStorage(),
+      config: { prompt: { maxSystemTokens: 8000 }, judge: { mood: 'off', moodMinProbability: 0.3, timeoutMs: 1000 } },
+      harnessRules: 'Harness rules.',
+      newSeed: () => 1,
+      now: fixedNow
+    })
+    const pack = makePackWithFaces(['(￣ー￣)', '(⊙＿⊙)', '(・ω・)', '(>_<)', '(¬‿¬)', '(@_@)'])
+    const window: TurnInput['window'] = [
+      { role: 'assistant', content: '(￣ー￣) first reply here', at: '2026-01-02T03:00:00.000Z' },
+      { role: 'user', senderId: 's_alice', content: 'hi', at: '2026-01-02T03:01:00.000Z' },
+      { role: 'assistant', content: 'second reply (￣ー￣) again', at: '2026-01-02T03:02:00.000Z' },
+      { role: 'assistant', content: 'third reply (￣ー￣) yet again', at: '2026-01-02T03:03:00.000Z' },
+      { role: 'user', senderId: 's_alice', content: 'once more', at: '2026-01-02T03:04:00.000Z' }
+    ]
+    const built = await builder.build(makeTurnInput({ pack, window }))
+    expect((built.shape as ReplyShape).faces).not.toContain('(￣ー￣)')
   })
 
   it('drops the recent-phrases list rather than pass the system token cap', async () => {
