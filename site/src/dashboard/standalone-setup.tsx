@@ -570,7 +570,7 @@ function RoleForm({
             spellCheck={false}
           />
         </Field>
-        <Field htmlFor={id + '-deep'} label="Deep effort" hint="Effort on a /think turn">
+        <Field htmlFor={id + '-deep'} label="Deep effort" hint="Effort on a deep turn, when automatic effort is on">
           <Input
             id={id + '-deep'}
             value={draft.deepEffort}

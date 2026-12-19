@@ -280,8 +280,6 @@ export interface TurnService {
 
 /** A message that holds a slash command anywhere, by the parser's own shape. An unknown name runs alone too. */
 const COMMAND_TEXT = /(?:^|[ \t\r\n])\/[a-z][a-z0-9]*(?=$|\s|[.,!?;:](?=\s|$))/i
-/** Leading `/think` prefix (docs/trd/models.md#deeper-thinking). First word only, any case. */
-const THINK_PREFIX = /^\s*\/think(?:\s+|$)/i
 
 /** Only the already-verified raw self mention may be stripped from the normalized stored text. */
 function admittedActionText(text: string, packName: string, hash: string): string | null {
@@ -290,10 +288,7 @@ function admittedActionText(text: string, packName: string, hash: string): strin
   if (!text.trimStart().startsWith(label)) return null
   const tail = text.trimStart().slice(label.length)
   if (!/^[\s,:]/u.test(tail)) return null
-  const addressed = tail
-    .replace(/^[\s,:]+/u, '')
-    .replace(THINK_PREFIX, '')
-    .trim()
+  const addressed = tail.replace(/^[\s,:]+/u, '').trim()
   return authoredHash(addressed) === hash ? addressed : null
 }
 
@@ -303,8 +298,6 @@ interface Waiter {
   scheduled?: DeliveryKind
   /** The text starts with a slash command. Such a message is never merged with another one. */
   command?: boolean
-  /** True when `/think` stood first and `features.think` is enabled for the chat. */
-  think?: boolean
   /** The files the gateway saved for this message. Kept in memory: a restart answers from the text alone. */
   attachments?: TurnAttachment[]
   typedRouteId?: string
@@ -467,7 +460,6 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       outcome.fields.outcome = 'failed'
       return outcome
     }
-    const think = batch.some((waiter) => waiter.think === true) && settings['features.think']?.value !== false
     const delivery: DeliveryKind = newest.scheduled ?? { kind: 'reply' }
     const notice = delivery.kind === 'media_notice' ? delivery.causes : undefined
     const noticePosts = delivery.kind === 'media_notice' ? delivery.posts : undefined
@@ -504,8 +496,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       ...(deps.nativePhotos ? { nativePhotoMode: true } : {}),
       sources: createTurnSources(),
       ...(typedRouteId ? { typedRouteId } : {}),
-      ...(newest.portableReminder ? { portableReminder: true } : {}),
-      ...(think ? { think: true } : {})
+      ...(newest.portableReminder ? { portableReminder: true } : {})
     }
     outcome.context = context
     outcome.fields.characterId = pack.id
@@ -893,7 +884,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
               ...photoDecisionPrompt(scoped),
               tools: [],
               forcedTool: PHOTO_DECISION_TOOL,
-              context: { ...context, deadline: resolverDeadline, think: false },
+              context: { ...context, deadline: resolverDeadline },
               signal: abort.signal,
               maxToolCalls,
               sharedBudget: budget,
@@ -1016,7 +1007,6 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       run = codeRun(result.text, result.receipts)
       Object.assign(outcome.fields, built.record, { receipts: result.receipts } satisfies TurnRecordFields)
     } else {
-      if (think) outcome.fields.think = true
       // The files members sent, and at most one supported link, are read before the model runs. A failure never ends
       // the turn: the prompt carries a note, and the failure is recorded.
       const mediaOn =
@@ -2063,20 +2053,16 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
   }
 
   function normalizedText(text: string, packName?: string) {
-    const think = THINK_PREFIX.exec(text)
-    const stripped = think ? text.slice(think[0].length) : text
+    const stripped = text
     const selfIds = new Set((config.gateway?.selfIds ?? []).map((id) => id.replace(/@.*$/, '')))
     const replaceMentions = (value: string) =>
       rewriteMentions(storage, value, { selfIds: config.gateway?.selfIds, packName })
     let action = stripped
     const addressed = /^\s*@(\d{6,20})\b[\s,:]+/u.exec(action)
     if (addressed && selfIds.has(addressed[1]!)) action = action.slice(addressed[0].length)
-    const actionThink = THINK_PREFIX.exec(action)
-    if (actionThink) action = action.slice(actionThink[0].length)
     return {
       text: replaceMentions(stripped),
-      actionText: replaceMentions(action).trim(),
-      think: think !== null || actionThink !== null
+      actionText: replaceMentions(action).trim()
     }
   }
 
@@ -2109,7 +2095,6 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     void admit(chat, binding, undefined, () => {}, {
       photoBinding: binding,
       command: true,
-      think: request.think,
       typedRouteId: binding.routeId
     })
       .catch(() => logger.warn('photo.owned_turn_failed', { kind: 'turn' }))
@@ -2194,7 +2179,6 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           deadline: new Date(deadline).toISOString(),
           text: normalized.text,
           actionText: normalized.actionText,
-          think: normalized.think && settings['features.think']?.value !== false,
           ...(normalizedQuote ? { quote: normalizedQuote } : {})
         }
       : {
@@ -2282,7 +2266,6 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       {
         attachments: request.attachments,
         command: COMMAND_TEXT.test(request.text) || offerAnswer(request.text) !== undefined,
-        think: normalized.think && settings['features.think']?.value !== false,
         typedRouteId: request.typedRouteId
       }
     )
@@ -2301,7 +2284,6 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       afterNew,
       attachments,
       command,
-      think,
       typedRouteId,
       portableReminder,
       photoBinding
@@ -2309,7 +2291,6 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       afterNew?: () => void
       attachments?: TurnAttachment[] | undefined
       command?: boolean
-      think?: boolean
       typedRouteId?: string | undefined
       portableReminder?: ReminderScope
       photoBinding?: PhotoBinding
@@ -2351,7 +2332,6 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         senderId: key.senderId,
         ...(scheduled ? { scheduled } : {}),
         ...(command ? { command } : {}),
-        ...(think ? { think } : {}),
         ...(typedRouteId ? { typedRouteId } : {}),
         ...(portableReminder ? { portableReminder } : {}),
         ...(photoBinding ? { photoBinding } : {}),

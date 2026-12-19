@@ -51,9 +51,7 @@ export interface TurnContext {
   intakeTriedSocialUrls?: { url: string; failed: boolean }[]
   /** Text of the message(s) this turn answers, supplied by code. */
   messageText?: string
-  /** True when `/think` raised effort for this turn. */
-  think?: boolean
-  /** The effort route set once for this turn (docs/trd/models.md#effort-routes). Absent: derived from `think`. */
+  /** The effort route set once for this turn (docs/trd/models.md#effort-routes). Absent: `normal`. */
   effortRoute?: EffortRoute
   /** Pictures identify_image may look up, in index order (docs/trd/tools.md#reverse-image-hints). */
   images?: TurnImage[]

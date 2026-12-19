@@ -28,7 +28,6 @@ function decide(overrides: Partial<DecideInput> = {}) {
     newestText: 'lol same',
     replyLength: 'auto',
     autoEffort: true,
-    think: false,
     ownShape: false,
     mode: 'on',
     thresholds: { coverage: 0.6, effort: 0.85 },
@@ -313,16 +312,14 @@ describe('decideDepth coverage: modes', () => {
 })
 
 describe('decideDepth effort: priority', () => {
-  it('gives deep for /think above every other step', () => {
+  it('runs the pinned effort when autoEffort is off, whatever the request or judge say', () => {
     const decision = decide({
-      think: true,
       autoEffort: false,
-      mode: 'shadow',
-      request: request({ depth: 'comprehensive' }),
-      answers: { reasoning: reasoning('routine', 0.99), coverage: judged('reaction', 0.99) }
+      request: request({ depth: 'comprehensive', careful: true }),
+      answers: { reasoning: reasoning('demanding', 0.99), coverage: judged('comprehensive', 0.99) }
     })
-    expect(decision.effortRoute).toBe('deep')
-    expect(decision.effortSource).toBe('think')
+    expect(decision.effortRoute).toBe('normal')
+    expect(decision.effortSource).toBe('default')
   })
 
   it('gives normal when autoEffort is off, and still records the judge reasoning', () => {

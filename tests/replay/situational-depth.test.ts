@@ -266,7 +266,7 @@ const ROWS: RowCase[] = [
       'Dear landlord, I am writing about the leak under the kitchen sink. It started last week and is getting worse. Could a plumber visit this week? Thank you for your help.'
   },
   {
-    name: 'row 17: /think arithmetic',
+    name: 'row 17: a leading /think is ordinary text; the judge picks the route',
     text: "/think what's 17 x 24",
     coverage: 'answer',
     route: 'deep',

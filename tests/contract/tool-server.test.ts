@@ -192,7 +192,7 @@ describe('subscription resolver without network', () => {
       sharedBudget,
       signal,
       phase: 'photo-resolve' as const,
-      context: { turnId: 'fixture', deadline: Date.now() + 5000, think: true } as TurnContext,
+      context: { turnId: 'fixture', deadline: Date.now() + 5000, effortRoute: 'deep' } as TurnContext,
       validateResolutionText: (text: string) => JSON.parse(text).selected === 'fixture'
     }
     return { runner, input, sharedBudget, fetchMock, toolServer }

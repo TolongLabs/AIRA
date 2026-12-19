@@ -66,7 +66,6 @@ const FEATURES: readonly { key: string; label: string; text: string; tools?: tru
   },
   { key: 'features.research', label: 'Research', text: '/research gets you a longer report.', tools: true },
   { key: 'features.reports', label: 'Documents', text: '/doc writes a long answer as a document.', tools: true },
-  { key: 'features.think', label: 'Deeper thinking', text: 'Start a message with /think for a more careful answer.' },
   { key: 'features.voice', label: 'Voice notes', text: 'I reply with voice notes.' },
   {
     key: 'features.contextChaining',
@@ -129,11 +128,7 @@ export function helpTool(
       const rawMax = context.settings['commands.maxPerMessage']?.value
       const maxPerMessage =
         typeof rawMax === 'number' && Number.isInteger(rawMax) && rawMax >= 1 ? Math.min(rawMax, 5) : 1
-      const think = context.settings['features.think']?.value !== false
-      return {
-        ok: true,
-        data: { commands, ...(maxPerMessage > 1 ? { maxPerMessage } : {}), ...(think ? { think: true } : {}) }
-      }
+      return { ok: true, data: { commands, ...(maxPerMessage > 1 ? { maxPerMessage } : {}) } }
     }
   }
 }

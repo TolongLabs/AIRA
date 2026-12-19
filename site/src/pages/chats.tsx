@@ -1354,17 +1354,6 @@ function ChatRow({
                             <FeatureTools tools={toolFeatures.find((feature) => feature.key === f.key)?.tools ?? []} />
                           </div>
                         </SettingRow>
-                        {f.key === 'features.think' && (
-                          <SettingRow vm={vm} name="features.autoEffort" label="Automatic effort" onClear={clear}>
-                            <Toggle
-                              checked={vm.settingValue('features.autoEffort', false)}
-                              disabled={busy}
-                              onChange={(v) => save('features.autoEffort', v)}
-                              label="Automatic effort"
-                              hint="Off: every turn runs at normal effort, apart from /think."
-                            />
-                          </SettingRow>
-                        )}
                         {f.key === 'features.reports' && (
                           <SettingRow
                             vm={vm}

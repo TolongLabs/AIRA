@@ -361,7 +361,7 @@ export function createApiRunner(options: ApiRunnerOptions): TurnRunner {
       const calls: ModelCallRecord[] = []
       const now = options.now ?? (() => new Date())
       // Read once per turn, so retries and the fallback keep the same route (docs/trd/models.md#effort-routes).
-      const effortRoute = context.effortRoute ?? (context.think ? 'deep' : 'normal')
+      const effortRoute = context.effortRoute ?? 'normal'
       if (phase) {
         const remaining = context.deadline - now().getTime()
         if (!Number.isFinite(remaining) || remaining <= 0 || signal.aborted)

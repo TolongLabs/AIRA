@@ -15,8 +15,7 @@ describe('direct command answers', () => {
           { command: '/remember', group: 'Memory', hint: 'something', description: 'Saves something about you.' },
           { command: '/help', group: 'This chat', description: 'Shows this list.' }
         ],
-        maxPerMessage: 2,
-        think: true
+        maxPerMessage: 2
       }),
       tz
     )
@@ -33,8 +32,7 @@ describe('direct command answers', () => {
         '**This chat**',
         '- **/help**: Shows this list.',
         '',
-        'You can use up to 2 commands in one message.',
-        'Start a message with /think for a more careful answer.'
+        'You can use up to 2 commands in one message.'
       ].join('\n')
     )
     expect(renderDirect('help', ok({ commands: [] }), tz)).toBe('No commands are switched on in this chat.')

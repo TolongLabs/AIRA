@@ -26,9 +26,9 @@ export const CHAT_FEATURE_DEFINITIONS: readonly ChatFeatureDefinition[] = [
   },
   { key: 'features.media', label: 'Media watching', hint: 'Off: pictures, audio and video are not read.' },
   {
-    key: 'features.think',
-    label: 'Deeper thinking',
-    hint: 'Off: /think is removed and the turn runs at normal effort.'
+    key: 'features.autoEffort',
+    label: 'Automatic effort',
+    hint: 'Off: every reply uses the effort set at onboarding. On: effort follows each message, on the fallback too.'
   },
   { key: 'features.feedback', label: 'Feedback', hint: 'Allow feedback reports from this chat.' },
   { key: 'features.identify', label: 'Image identification', hint: 'Allow the identification tool in this chat.' },
@@ -51,7 +51,7 @@ export const CHAT_FEATURE_DEFINITIONS: readonly ChatFeatureDefinition[] = [
 
 // Standalone enables text features and explicitly negotiated portable operations.
 export const standaloneChatFeature = (key: string, controls: StandaloneControls) =>
-  ['features.search', 'features.social', 'features.think'].includes(key) ||
+  ['features.search', 'features.social', 'features.autoEffort'].includes(key) ||
   (key === 'features.reports' && controls.reportDocuments) ||
   (key === 'features.media' && controls.inboundMedia) ||
   (key === 'features.photos' && controls.outboundPhotos) ||

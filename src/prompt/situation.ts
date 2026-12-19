@@ -22,7 +22,7 @@ export interface DepthDecision {
   reasoning?: Reasoning
   reasoningP?: number
   effortRoute: EffortRoute
-  effortSource: 'think' | 'explicit' | 'judge' | 'default'
+  effortSource: 'explicit' | 'judge' | 'default'
   situation: Situation
   applied: boolean
 }
@@ -85,7 +85,6 @@ export function decideDepth(input: {
   newestText: string
   replyLength: 'auto' | 'short' | 'default' | 'long'
   autoEffort: boolean
-  think: boolean
   /** Media notice, research job, hand-over or command list. */
   ownShape: boolean
   mode: 'off' | 'shadow' | 'on'
@@ -93,7 +92,7 @@ export function decideDepth(input: {
   /** True when intake read any media this turn, an image included. Absent: none. `light` needs none. */
   hasMedia?: boolean
 }): DepthDecision {
-  const { request, answers, situation, chatType, newestText, replyLength, autoEffort, think, ownShape, mode } = input
+  const { request, answers, situation, chatType, newestText, replyLength, autoEffort, ownShape, mode } = input
   const { coverage: coverageThreshold, effort: effortThreshold } = input.thresholds
 
   // Coverage, through the explicit, judge and rules steps (never set for a turn with its own shape).
@@ -134,10 +133,7 @@ export function decideDepth(input: {
   let effortRoute: EffortRoute = 'normal'
   let effortSource: DepthDecision['effortSource'] = 'default'
   const reasoning = answers.reasoning
-  if (think) {
-    effortRoute = 'deep'
-    effortSource = 'think'
-  } else if (mode === 'shadow' || !autoEffort) {
+  if (mode === 'shadow' || !autoEffort) {
     effortRoute = 'normal'
     effortSource = 'default'
   } else if (request.depth === 'comprehensive' || request.reason === 'detail' || request.careful) {

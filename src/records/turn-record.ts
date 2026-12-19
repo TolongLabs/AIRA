@@ -63,7 +63,7 @@ export interface TurnRecordFields {
   cleaningSteps?: string[]
   /** Which chain limit ended the tool chain, if one did. */
   chainLimit?: 'calls' | 'time'
-  /** True when `/think` raised effort for this turn. */
+  /** True when the retired `/think` prefix raised effort. Old rows only; new turns never write it. */
   think?: boolean
   /** Situational depth decision for this turn (docs/trd/records.md#turn-record). */
   coverage?: Coverage

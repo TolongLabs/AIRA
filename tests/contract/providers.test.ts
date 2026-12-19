@@ -528,7 +528,7 @@ describe('the subscription runner', () => {
     ])
   })
 
-  it('passes deepEffort on a think turn and falls back to normal effort when deepEffort is empty', async () => {
+  it('passes deepEffort on the deep route and falls back to normal effort when deepEffort is empty', async () => {
     const payloads: Record<string, unknown>[] = []
     const fakeFetch = (async (_url: string, init: RequestInit) => {
       payloads.push(JSON.parse(String(init.body)))
@@ -537,7 +537,7 @@ describe('the subscription runner', () => {
     const toolServer = {
       open: () => ({ token: 'ab'.repeat(16), end: () => {} })
     } as unknown as Parameters<typeof createSubscriptionRunner>[0]['toolServer']
-    for (const [effort, deepEffort, think] of [
+    for (const [effort, deepEffort, deep] of [
       ['medium', 'high', false],
       ['medium', 'high', true],
       ['low', '', true]
@@ -558,7 +558,7 @@ describe('the subscription runner', () => {
           system: [{ name: 'core', text: 'x' }],
           messages: [{ role: 'user', content: 'hi' }],
           tools: [],
-          context: { turnId: 't', chat: { chatId: 'c_test' }, ...(think ? { think: true } : {}) } as TurnContext,
+          context: { turnId: 't', chat: { chatId: 'c_test' }, ...(deep ? { effortRoute: 'deep' } : {}) } as TurnContext,
           signal: new AbortController().signal
         })
         .catch(() => undefined)

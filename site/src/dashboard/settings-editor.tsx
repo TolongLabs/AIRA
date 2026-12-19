@@ -292,7 +292,7 @@ export function ModelEditor({
                           {
                             model: 'Model ID',
                             effort: 'Normal effort',
-                            deepEffort: '/think effort',
+                            deepEffort: 'Deep effort',
                             baseUrl: 'API endpoint'
                           } as Record<string, string>
                         )[k]

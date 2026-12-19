@@ -2386,10 +2386,10 @@ describe('native photo route through installed core seams', () => {
     f.counters(event.mid, ['send_photo', 'web_search', 'read_page'], 4)
   }, 20000)
 
-  it('preserves /think and strips a verified leading self mention before photo authorization', async () => {
+  it('strips a verified leading self mention before photo authorization', async () => {
     const f = await fixture()
     const text = 'Can you show me a photo of Driver Kestrel?'
-    const image = await prepare(f, authored('think', `@0000000 /think ${text}`))
+    const image = await prepare(f, authored('think', `@0000000 ${text}`))
     await f.dispatch('think', image)
     expect(await f.finalText('think')).toContain('synthetic driver')
     assertPortrait(f)
@@ -2402,8 +2402,8 @@ describe('native photo route through installed core seams', () => {
         )
         .get(f.chatId, 'think')
     )
-    expect(stored).toMatchObject({ content: expect.stringContaining(text), think: 1, ingressThink: 1 })
-    // Durable dialogue may retain the display label and /think; the action prompt must omit both.
+    expect(stored).toMatchObject({ content: expect.stringContaining(text), think: 0, ingressThink: 0 })
+    // Durable dialogue may retain the display label; the action prompt must omit it.
     expect(JSON.stringify(stored)).not.toContain('0000000')
     expect(f.modelRequests[0]?.toolChoice).toEqual({ name: 'photo_decision' })
     expect(f.modelRequests.filter((r) => !r.toolChoice)).toHaveLength(1)

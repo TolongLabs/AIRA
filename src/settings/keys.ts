@@ -118,7 +118,6 @@ export const SETTING_KEYS: Record<string, SettingDefinition> = {
   'features.photos': { schema: z.boolean(), default: true },
   'features.media': { schema: z.boolean(), default: true },
   'features.autoEffort': { schema: z.boolean(), default: false },
-  'features.think': { schema: z.boolean(), default: true },
   'features.voice': { schema: z.boolean(), default: false },
   'features.lessons': { schema: z.boolean(), default: false },
   'features.research': { schema: z.boolean(), default: true },
