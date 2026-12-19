@@ -369,6 +369,26 @@ describe('withStickers', () => {
     expect(skipped).toEqual(normalReply)
   })
 
+  it('sends no sticker when the roll is exactly stickerOdds, and leaves lastSticker unchanged', () => {
+    const storage = tmpStorage()
+    const normalReply: CleanedReply = { content: 'hello', bubbleCount: 1, steps: [] }
+    const pack = makePack({}, ['a.webp', 'b.webp'], { stickerOdds: 0.3 })
+    let roll = 0.2
+    const cleaner = withStickers(fakeCleaner(normalReply), {
+      storage,
+      hostDataDir: '/srv/data',
+      random: () => roll
+    })
+
+    expect(cleaner.clean(makeInput({ pack })).stickerId).toBe('a.webp')
+
+    roll = 0.3
+    expect(cleaner.clean(makeInput({ pack }))).toEqual(normalReply)
+
+    roll = 0.2
+    expect(cleaner.clean(makeInput({ pack })).stickerId).toBe('b.webp')
+  })
+
   it('isolates lastSticker state per chat and per character', () => {
     const storage = tmpStorage()
     const cleaner = withStickers(fakeCleaner({ content: 'hello', bubbleCount: 1, steps: [] }), {

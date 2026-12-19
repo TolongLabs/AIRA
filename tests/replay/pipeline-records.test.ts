@@ -441,4 +441,26 @@ describe('attempt records and arrival latency', () => {
     const retried = await core.turns.handle(request('no-pack-retry'))
     expect(retried.content).toBe('recovered reply')
   })
+
+  it('leaves rows before context.since out of the prompt but keeps a trigger older than since', async () => {
+    const runner = scriptedRunner(() => 'test reply')
+    const core = setup(runner)
+    await core.turns.handle({ ...request('before-since-old'), text: 'Older row text.' })
+    const { chatId } = ensureChat(core.storage, { waId: CHAT, type: 'group' })
+    setSetting(core.storage, {
+      level: 'chat',
+      scope: chatId,
+      key: 'context.since',
+      value: '2100-01-01T00:00:00.000Z',
+      actor: 'test'
+    })
+    await core.turns.handle({ ...request('before-since-trigger'), text: 'Trigger before since.' })
+
+    const promptOf = (call: number) =>
+      runner.inputs[call]?.messages.map((message) => message.content).join('\n\n') ?? ''
+    expect(promptOf(0)).toContain('Older row text.')
+    expect(promptOf(1)).toContain('Trigger before since.')
+    expect(promptOf(1)).not.toContain('Older row text.')
+    expect(promptOf(1)).not.toContain('test reply')
+  })
 })
