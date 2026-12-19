@@ -83,6 +83,8 @@ export function drawShape(input: {
   newestText: string
   /** Phrases recent replies already used, carried into the shape for block 6. */
   avoid: string[]
+  /** Faces used in the chat's last three assistant replies; they leave this reply's face pool. */
+  recentFaces?: string[]
   seed: number
   /** Applied situational coverage; replaces the length and paragraph draws. Absent: today's draws. */
   coverage?: Coverage
@@ -108,7 +110,14 @@ export function drawShape(input: {
 
   const faces: string[] = []
   if (mood && mood.faces.length > 0) {
-    const pool = [...new Set(mood.faces)]
+    const whole = [...new Set(mood.faces)]
+    // Faces the last three replies used leave the pool, unless that would empty it.
+    let pool = whole
+    if (input.recentFaces !== undefined && input.recentFaces.length > 0) {
+      const recent = new Set(input.recentFaces)
+      const fresh = whole.filter((face) => !recent.has(face))
+      if (fresh.length > 0) pool = fresh
+    }
     const count = Math.min(FACE_LIMIT, pool.length)
     for (let i = 0; i < count; i++) {
       const index = Math.floor(random() * pool.length)

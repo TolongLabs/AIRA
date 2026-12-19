@@ -5,6 +5,7 @@ import {
   cleanReply,
   createReplyCleaner,
   enforceLength,
+  holdFaces,
   insertParagraphBreaks,
   leaksPrompt,
   removeSpeakerTags,
@@ -382,6 +383,73 @@ describe('cleaning chain steps', () => {
   })
 })
 
+describe('holdFaces', () => {
+  const known = ['(￣ー￣)', '(⊙＿⊙)', '(・ω・)', '(¬‿¬)']
+
+  it('replaces an off-offer known face with the first offered face not already in the reply', () => {
+    expect(holdFaces('hi (￣ー￣) there (⊙＿⊙)', ['(⊙＿⊙)', '(・ω・)'], known)).toBe('hi (・ω・) there (⊙＿⊙)')
+  })
+
+  it('replaces the first off-offer face and removes the second with its space when one offered face is left', () => {
+    expect(holdFaces('a (￣ー￣) b (¬‿¬) c', ['(⊙＿⊙)'], known)).toBe('a (⊙＿⊙) b c')
+  })
+
+  it('keeps an offered face and matches a known face carrying characters after its bracket whole', () => {
+    expect(holdFaces('hi (⊙＿⊙)', ['(⊙＿⊙)'], known)).toBe('hi (⊙＿⊙)')
+    const withTail = ['(￣ー￣)ｂ', '(￣ー￣)', '(⊙＿⊙)']
+    expect(holdFaces('hi (￣ー￣)ｂ ok', ['(⊙＿⊙)'], withTail)).toBe('hi (⊙＿⊙) ok')
+    expect(holdFaces('hi (￣ー￣)ｂ ok', ['(￣ー￣)ｂ'], withTail)).toBe('hi (￣ー￣)ｂ ok')
+  })
+
+  it('replaces a bracketed face that is not in the pack when it is off-offer', () => {
+    expect(holdFaces('wow (⊙＿⊙) ok', ['(・ω・)'], [])).toBe('wow (・ω・) ok')
+  })
+
+  it('leaves bracketed text that is not a face, and faces in code, untouched', () => {
+    const plain = '(e.g.) (2026) (a) (see above) (东京) (东京、大阪) (x^2) end'
+    expect(holdFaces(plain, ['(⊙＿⊙)'], known)).toBe(plain)
+    expect(holdFaces('look `(￣ー￣)` gone (￣ー￣) done', ['(⊙＿⊙)'], known)).toBe('look `(￣ー￣)` gone (⊙＿⊙) done')
+    expect(holdFaces('```\n(￣ー￣)\n```\ntext (￣ー￣)', ['(⊙＿⊙)'], known)).toBe('```\n(￣ー￣)\n```\ntext (⊙＿⊙)')
+  })
+
+  it('removes every face with its preceding space when the offer is empty', () => {
+    expect(holdFaces('hi (￣ー￣) there', [], known)).toBe('hi there')
+  })
+
+  it('records holdFaces in the cleaning chain when faces are held to the offer', () => {
+    const result = cleanReply('Hi (￣ー￣) there', {
+      toolNames: [],
+      speakerNames: [],
+      lengthBypass: false,
+      shape: {},
+      faces: { offered: ['(⊙＿⊙)'], known },
+      fixedBlocks: [],
+      leakCheck: false,
+      fallbackLine: 'Fallback.',
+      bubbleMaxChars: 700,
+      maxBubbles: 3
+    })
+    expect(result.content).toBe('Hi (⊙＿⊙) there')
+    expect(result.steps).toContain('holdFaces')
+  })
+
+  it('leaves the reply unchanged when no faces are passed, as before', () => {
+    const result = cleanReply('Hi (￣ー￣) there', {
+      toolNames: [],
+      speakerNames: [],
+      lengthBypass: false,
+      shape: {},
+      fixedBlocks: [],
+      leakCheck: false,
+      fallbackLine: 'Fallback.',
+      bubbleMaxChars: 700,
+      maxBubbles: 3
+    })
+    expect(result.content).toBe('Hi (￣ー￣) there')
+    expect(result.steps).not.toContain('holdFaces')
+  })
+})
+
 describe('detectFormatRequest', () => {
   it('detects draft requests and ignores questions about an existing text', () => {
     expect(detectFormatRequest('can you rewrite this email to be more polite')).toBe('draft')
@@ -498,6 +566,30 @@ describe('createReplyCleaner', () => {
 
     expect(res.content).toBe('**Hello** world.')
     expect(res.steps).toEqual(['speaker_tags', 'length'])
+  })
+
+  it('holds faces to the built shape offer, except for a direct command', () => {
+    const cleaner = createReplyCleaner({ format: { bubbleMaxChars: 700, maxBubbles: 3, leakCheck: 'on' } })
+    const context = {
+      character: {
+        card: { id: 'example', displayName: 'Example' },
+        lines: { fallback: 'Try again.' },
+        moods: new Map([['neutral', { faces: ['(￣ー￣)', '(⊙＿⊙)'] }]])
+      }
+    } as unknown as TurnContext
+    const built: BuiltPrompt = {
+      system: [],
+      messages: [],
+      record: {},
+      shape: { faces: ['(⊙＿⊙)'] }
+    }
+    expect(cleaner.clean({ text: 'Hi (￣ー￣) there', context, built, run: {} as RunResult }).content).toBe(
+      'Hi (⊙＿⊙) there'
+    )
+    const directBuilt: BuiltPrompt = { ...built, record: { lengthBypass: 'command_list' } }
+    expect(
+      cleaner.clean({ text: 'Hi (￣ー￣) there', context, built: directBuilt, run: {} as RunResult }).content
+    ).toBe('Hi (￣ー￣) there')
   })
 })
 

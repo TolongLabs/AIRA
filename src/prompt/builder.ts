@@ -69,6 +69,24 @@ function avoidPhrases(window: TurnInput['window']): string[] {
   return phrases.slice(0, 6)
 }
 
+/**
+ * Faces of the bound pack's full pool (every mood's faces, which already include its groups) that the chat's last
+ * three assistant replies used, matched as exact substrings of the replayed text `avoidPhrases` reads. They leave
+ * the next reply's face offer, so one face cannot become a habit through the window.
+ */
+function recentFaces(window: TurnInput['window'], pack: Pack): string[] {
+  const pool = [...new Set([...pack.moods.values()].flatMap((mood) => mood.faces))]
+  const recent = window.filter((message) => message.role === 'assistant').slice(-3)
+  const used: string[] = []
+  for (const message of recent) {
+    const content = message.photoReply ? photoHistoryText(forReplay(message.content)) : forReplay(message.content)
+    for (const face of pool) {
+      if (content.includes(face) && !used.includes(face)) used.push(face)
+    }
+  }
+  return used
+}
+
 /** What the model sees for a message with no text: a file sent with no caption. */
 const NO_TEXT = '(no text, only a file)'
 
@@ -442,6 +460,7 @@ export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilde
         bypassReason: shapeBypass,
         newestText: newestContent,
         avoid: avoidPhrases(input.window),
+        recentFaces: recentFaces(input.window, pack),
         seed,
         ...(decision.applied && decision.coverage ? { coverage: decision.coverage } : {}),
         ...(compactRequest ? { formatRequest } : {}),

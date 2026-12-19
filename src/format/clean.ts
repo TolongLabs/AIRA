@@ -41,6 +41,8 @@ export interface CleanOptions {
   /** True when code detected an explicit format request, or a length bypass applies. Step 4 is skipped. */
   lengthBypass: boolean
   shape: ReplyShapeLimits
+  /** This turn's face offer and the pack's full face pool, for step 6. Absent: no face is held to the offer. */
+  faces?: { offered: string[]; known: string[] }
   /** The harness and private prompt blocks, for the leak check. */
   fixedBlocks: string[]
   leakCheck: boolean
@@ -513,6 +515,81 @@ function extractWords(text: string): string[] {
 
 const FULL_WIDTH: Readonly<Record<string, string>> = { '*': '＊', _: '＿', '~': '～', '`': '｀' }
 
+/** Run `transform` on the parts of `value` outside what `pattern` captures; the captures pass through unchanged. */
+function outside(value: string, pattern: RegExp, transform: (prose: string) => string): string {
+  return value
+    .split(pattern)
+    .map((part, i) => (i % 2 === 1 ? part : transform(part)))
+    .join('')
+}
+
+/**
+ * Step 6: hold a reply to this turn's face offer. A face is any face of the bound pack, matched longest first (a
+ * known face may carry characters after its closing bracket), or a bracketed run of 1 to 20 characters holding a
+ * symbol outside ASCII and no two ASCII letters or digits in a row, so `(e.g.)`, `(2026)`, `(a)`, `(see above)`
+ * and a bracketed word such as `(东京)` are not faces. An offered face stays; any other face becomes the first offered face not already
+ * in the reply, and is removed with one preceding space when none is left. Code spans and fenced blocks are
+ * untouched.
+ */
+export function holdFaces(text: string, offered: string[], known: string[]): string {
+  const offer = [...new Set(offered.filter((face) => face.length > 0))]
+  const offeredSet = new Set(offer)
+  const pool = [...new Set(known.filter((face) => face.length > 0))].sort((a, b) => b.length - a.length)
+  const used = new Set<string>()
+
+  const isBracketFace = (inner: string) =>
+    [...inner].some((ch) => ch.charCodeAt(0) > 0x7f && /\p{S}/u.test(ch)) && !/[A-Za-z0-9]{2}/.test(inner)
+
+  const hold = (prose: string): string => {
+    let out = ''
+    let index = 0
+    while (index < prose.length) {
+      let start = -1
+      let length = 0
+      for (const face of pool) {
+        const at = prose.indexOf(face, index)
+        if (at === -1) continue
+        if (start === -1 || at < start || (at === start && face.length > length)) {
+          start = at
+          length = face.length
+        }
+      }
+      const generic = /\(([^()\n]{1,20})\)/g
+      generic.lastIndex = index
+      let match = generic.exec(prose)
+      while (match !== null && !isBracketFace(match[1]!)) match = generic.exec(prose)
+      if (
+        match !== null &&
+        (start === -1 || match.index < start || (match.index === start && match[0].length > length))
+      ) {
+        start = match.index
+        length = match[0].length
+      }
+      if (start === -1) {
+        out += prose.slice(index)
+        break
+      }
+      out += prose.slice(index, start)
+      const face = prose.slice(start, start + length)
+      if (offeredSet.has(face)) {
+        out += face
+      } else {
+        const replacement = offer.find((candidate) => !used.has(candidate) && !text.includes(candidate))
+        if (replacement !== undefined) {
+          used.add(replacement)
+          out += replacement
+        } else if (out.endsWith(' ')) {
+          out = out.slice(0, -1)
+        }
+      }
+      index = start + length
+    }
+    return out
+  }
+
+  return outside(text, /(```[\s\S]*?```)/, (prose) => outside(prose, /(`[^`\n]+`)/, hold))
+}
+
 /**
  * Step 6: inside a kaomoji, markdown characters become their full-width forms, so neither WhatsApp nor the
  * gateway's Markdown conversion reads them as formatting. WhatsApp has no escape character. Code is left alone.
@@ -531,11 +608,6 @@ export function guardFaces(text: string): string {
     prose.replace(/\(([^()\n`]{0,12})`([^()\n`]{0,12})\)/g, (face, before: string, after: string) =>
       /[A-Za-z0-9]{2}/.test(before + after) ? face : `(${before}｀${after})`
     )
-  const outside = (value: string, pattern: RegExp, transform: (prose: string) => string) =>
-    value
-      .split(pattern)
-      .map((part, i) => (i % 2 === 1 ? part : transform(part)))
-      .join('')
   return outside(text, /(```[\s\S]*?```)/, (prose) => outside(faceTicks(prose), /(`[^`\n]+`)/, guard))
 }
 
@@ -709,6 +781,14 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
       }
     }
 
+    if (options.faces !== undefined) {
+      const held = holdFaces(current, options.faces.offered, options.faces.known)
+      if (held !== current) {
+        steps.push('holdFaces')
+        current = held
+      }
+    }
+
     const afterFaces = guardFaces(current)
     if (afterFaces !== current) {
       steps.push('faces')
@@ -847,6 +927,13 @@ export function createReplyCleaner(
           typeof shapeObj?.formatRequest === 'object' && shapeObj.formatRequest !== null
             ? (shapeObj.formatRequest as FormatRequest)
             : undefined
+        const offeredFaces = Array.isArray(shapeObj?.faces)
+          ? shapeObj.faces.filter((face): face is string => typeof face === 'string')
+          : undefined
+        const knownFaces =
+          context.character.moods instanceof Map
+            ? [...new Set([...context.character.moods.values()].flatMap((mood) => mood.faces))]
+            : []
         const fixedBlocks = built.system
           .filter((block) => block.name === 'private' || block.name === 'harness')
           .map((block) => block.text)
@@ -882,6 +969,10 @@ export function createReplyCleaner(
             ...(coverage !== undefined ? { coverage } : {}),
             ...(formatRequest !== undefined ? { formatRequest } : {})
           },
+          // A direct command runs no model, so it passes no faces and nothing is held.
+          ...(!directCommand && offeredFaces !== undefined
+            ? { faces: { offered: offeredFaces, known: knownFaces } }
+            : {}),
           fixedBlocks,
           leakCheck: config.format.leakCheck === 'on',
           fallbackLine: context.character.lines.fallback,
