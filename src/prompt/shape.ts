@@ -136,8 +136,11 @@ export function shapeText(shape: ReplyShape): string {
     )
   }
   if (shape.avoid.length > 0) {
-    const phrases = shape.avoid.map((phrase) => `"${phrase}"`).join(', ')
-    lines.push(`Your recent replies already used these; use something different: ${phrases}.`)
+    // A past reply can echo member or tool text, so the phrases stay labelled data, never instruction text.
+    lines.push('Your recent replies already used the phrases below; use fresh wording.')
+    lines.push('<recent_phrases untrusted="true">')
+    for (const phrase of shape.avoid) lines.push(phrase.replace(/[<>]/g, ''))
+    lines.push('</recent_phrases>')
   }
   return lines.join('\n')
 }
