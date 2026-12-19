@@ -12,7 +12,16 @@ import {
 import { getChatState, setChatState } from '../../src/prompt/chat-state.js'
 import { createModelMoodJudge, detectMood, detectMoodByRules, type MoodJudge } from '../../src/prompt/mood.js'
 import { pick, seededRandom } from '../../src/prompt/random.js'
-import { detectLengthBypass, drawShape, FACE_LIMIT, LENGTH_CHARS, shapeText } from '../../src/prompt/shape.js'
+import {
+  detectLengthBypass,
+  drawShape,
+  ENDING_RATE,
+  FACE_LIMIT,
+  LENGTH_CHARS,
+  OPENER_RATE,
+  type ReplyShape,
+  shapeText
+} from '../../src/prompt/shape.js'
 import { ensureSubject, setDisplayName } from '../../src/settings/chats.js'
 import { createTurnSources } from '../../src/turn/sources.js'
 import type { TurnInput } from '../../src/turn/types.js'
@@ -259,8 +268,22 @@ describe('reply shape and length bypass', () => {
   const pack = examplePack()
 
   it('is deterministic for the same seed', () => {
-    const a = drawShape({ pack, mood: 'neutral', replyLength: 'default', seed: 123 })
-    const b = drawShape({ pack, mood: 'neutral', replyLength: 'default', seed: 123 })
+    const a = drawShape({
+      pack,
+      mood: 'neutral',
+      replyLength: 'default',
+      newestText: 'hello',
+      avoid: [],
+      seed: 123
+    })
+    const b = drawShape({
+      pack,
+      mood: 'neutral',
+      replyLength: 'default',
+      newestText: 'hello',
+      avoid: [],
+      seed: 123
+    })
     expect(a).toEqual(b)
   })
 
@@ -269,7 +292,15 @@ describe('reply shape and length bypass', () => {
     expect(openers.length).toBeGreaterThan(1)
     const lastOpener = openers[0]
     for (let seed = 0; seed < 50; seed++) {
-      const shape = drawShape({ pack, mood: 'neutral', replyLength: 'default', lastOpener, seed })
+      const shape = drawShape({
+        pack,
+        mood: 'neutral',
+        replyLength: 'default',
+        lastOpener,
+        newestText: 'hello',
+        avoid: [],
+        seed
+      })
       expect(shape.opener).not.toBe(lastOpener)
     }
   })
@@ -282,6 +313,8 @@ describe('reply shape and length bypass', () => {
         mood: 'neutral',
         replyLength: 'default',
         lastOpener: 'Only opener.',
+        newestText: 'hello',
+        avoid: [],
         seed
       })
       expect(shape.opener).toBeUndefined()
@@ -290,20 +323,34 @@ describe('reply shape and length bypass', () => {
 
   it('draws at most FACE_LIMIT distinct faces', () => {
     const facePack = makePackWithFaces([':)', ':D', ';)', ':P'])
-    const shape = drawShape({ pack: facePack, mood: 'neutral', replyLength: 'default', seed: 9 })
+    const shape = drawShape({
+      pack: facePack,
+      mood: 'neutral',
+      replyLength: 'default',
+      newestText: 'hello',
+      avoid: [],
+      seed: 9
+    })
     expect(shape.faces.length).toBeLessThanOrEqual(FACE_LIMIT)
     expect(new Set(shape.faces).size).toBe(shape.faces.length)
   })
 
   it('uses the setting length when short or long, else the card default', () => {
-    expect(drawShape({ pack, mood: 'neutral', replyLength: 'long', seed: 1 }).maxChars).toBe(LENGTH_CHARS.long)
-    expect(drawShape({ pack, mood: 'neutral', replyLength: 'default', seed: 1 }).maxChars).toBe(
-      LENGTH_CHARS[pack.card.defaultReplyLength]
-    )
+    const base = { pack, mood: 'neutral', newestText: 'hello', avoid: [], seed: 1 }
+    expect(drawShape({ ...base, replyLength: 'long' }).maxChars).toBe(LENGTH_CHARS.long)
+    expect(drawShape({ ...base, replyLength: 'default' }).maxChars).toBe(LENGTH_CHARS[pack.card.defaultReplyLength])
   })
 
   it('lifts maxChars and records the reason when a bypass applies', () => {
-    const shape = drawShape({ pack, mood: 'neutral', replyLength: 'short', bypassReason: 'format:list', seed: 1 })
+    const shape = drawShape({
+      pack,
+      mood: 'neutral',
+      replyLength: 'short',
+      bypassReason: 'format:list',
+      newestText: 'hello',
+      avoid: [],
+      seed: 1
+    })
     expect(shape.lengthBypass).toBe(true)
     expect(shape.bypassReason).toBe('format:list')
     expect(shape.maxChars).toBeUndefined()
@@ -321,7 +368,14 @@ describe('reply shape and length bypass', () => {
         { name: 'never', line: '- Do the never beat.', odds: 0 }
       ]
     })
-    const shape = drawShape({ pack: { ...base, moods }, mood: 'neutral', replyLength: 'default', seed: 5 })
+    const shape = drawShape({
+      pack: { ...base, moods },
+      mood: 'neutral',
+      replyLength: 'default',
+      newestText: 'hello',
+      avoid: [],
+      seed: 5
+    })
     expect(shape.beats).toEqual(['- Do the always beat.'])
     expect(shapeText(shape)).toContain('- Do the always beat.')
     expect(shapeText(shape)).not.toContain('never beat')
@@ -330,7 +384,14 @@ describe('reply shape and length bypass', () => {
   it('shapeText includes header, length, opener, ending and faces lines', () => {
     const facePack = makePackWithFaces([':)', ':D'])
     const shapes = Array.from({ length: 200 }, (_, i) =>
-      drawShape({ pack: facePack, mood: 'neutral', replyLength: 'short', seed: i + 1 })
+      drawShape({
+        pack: facePack,
+        mood: 'neutral',
+        replyLength: 'short',
+        newestText: 'hello',
+        avoid: [],
+        seed: i + 1
+      })
     )
     const both = shapes.find((shape) => shape.opener !== undefined && shape.ending !== undefined)
     expect(both).toBeDefined()
@@ -354,6 +415,81 @@ describe('reply shape and length bypass', () => {
     expect(detectLengthBypass({ userText: 'hello', usedResearchTool: true })).toBe('research')
     expect(detectLengthBypass({ userText: 'hello', commandListsOutput: true })).toBe('command_list')
     expect(detectLengthBypass({ userText: 'hello' })).toBeUndefined()
+  })
+
+  it('draws the paragraph count at the odds for the newest message length', () => {
+    const share = (newestText: string, paragraphs: number) => {
+      let hits = 0
+      for (let seed = 0; seed < 1000; seed++) {
+        const shape = drawShape({ pack, mood: 'neutral', replyLength: 'default', newestText, avoid: [], seed })
+        if (shape.paragraphs === paragraphs) hits++
+      }
+      return hits / 1000
+    }
+    const withinFivePoints = (actual: number, expected: number) => {
+      expect(actual).toBeGreaterThanOrEqual(expected - 0.05)
+      expect(actual).toBeLessThanOrEqual(expected + 0.05)
+    }
+    withinFivePoints(share('x'.repeat(39), 1), 0.7)
+    withinFivePoints(share('x'.repeat(39), 2), 0.3)
+    withinFivePoints(share('x'.repeat(100), 1), 0.2)
+    withinFivePoints(share('x'.repeat(100), 2), 0.65)
+    withinFivePoints(share('x'.repeat(100), 3), 0.15)
+    withinFivePoints(share('x'.repeat(200), 2), 0.4)
+    withinFivePoints(share('x'.repeat(200), 3), 0.6)
+    // The buckets are exclusive: under 40 never reaches 3, 200 and over never drops to 1, and exactly 40
+    // already belongs to the middle bucket.
+    expect(share('x'.repeat(39), 3)).toBe(0)
+    expect(share('x'.repeat(200), 1)).toBe(0)
+    expect(share('x'.repeat(40), 3)).toBeGreaterThan(0)
+  })
+
+  it('leaves the paragraph count out when a bypass applies', () => {
+    const base = {
+      pack,
+      mood: 'neutral',
+      replyLength: 'default' as const,
+      newestText: 'x'.repeat(300),
+      avoid: [],
+      seed: 3
+    }
+    const bypassed = drawShape({ ...base, bypassReason: 'format:list' })
+    expect(bypassed.paragraphs).toBeUndefined()
+    expect(shapeText(bypassed)).not.toContain('short paragraph')
+    expect(drawShape(base).paragraphs).toBeDefined()
+  })
+
+  it('keeps the seeded opener, ending, faces and beats unchanged when a paragraph count is drawn', () => {
+    const facePack = makePackWithFaces([':)', ':D', ';)', ':P', ':O'])
+    for (let seed = 1; seed <= 500; seed++) {
+      const base = { pack: facePack, mood: 'neutral', replyLength: 'default' as const, avoid: [], seed }
+      const counted = drawShape({ ...base, newestText: 'x'.repeat(300) })
+      const uncounted = drawShape({ ...base, newestText: 'x'.repeat(300), bypassReason: 'format:list' })
+      expect(counted.paragraphs).toBeDefined()
+      expect(uncounted.paragraphs).toBeUndefined()
+      expect(counted.opener).toBe(uncounted.opener)
+      expect(counted.ending).toBe(uncounted.ending)
+      expect(counted.faces).toEqual(uncounted.faces)
+      expect(counted.beats).toEqual(uncounted.beats)
+    }
+  })
+  it('shapeText renders the paragraph count and the phrases not to reuse', () => {
+    const base = drawShape({
+      pack,
+      mood: 'neutral',
+      replyLength: 'default',
+      newestText: 'hello',
+      avoid: [],
+      seed: 1
+    })
+    expect(shapeText({ ...base, paragraphs: 1, avoid: [] })).toContain('Write 1 short paragraph.')
+    const text = shapeText({ ...base, paragraphs: 2, avoid: ['waves shyly', 'Oh hello there'] })
+    expect(text).toContain('Write 2 short paragraphs, with a blank line between them.')
+    expect(text).toContain(
+      'Your recent replies already used these; use something different: "waves shyly", "Oh hello there".'
+    )
+    expect(shapeText({ ...base, paragraphs: 2, avoid: [] })).not.toContain('already used these')
+    expect(shapeText({ ...base, paragraphs: undefined, avoid: [] })).not.toContain('short paragraph')
   })
 })
 
@@ -550,6 +686,75 @@ describe('prompt builder', () => {
     })
 
     await expect(builder.build(makeTurnInput({}))).rejects.toThrow(/example.*10/)
+  })
+
+  it('lists the italic asides and openings of the last three assistant replies not to reuse', async () => {
+    const builder = createPromptBuilder({
+      storage: tmpStorage(),
+      config: { prompt: { maxSystemTokens: 8000 }, judge: { mood: 'off', moodMinProbability: 0.3, timeoutMs: 1000 } },
+      harnessRules: 'Harness rules.',
+      newSeed: () => 1,
+      now: fixedNow
+    })
+    const window: TurnInput['window'] = [
+      { role: 'assistant', content: '_old aside here_ Ancient opening words linger', at: '2026-01-02T03:00:00.000Z' },
+      { role: 'user', senderId: 's_alice', content: 'hi', at: '2026-01-02T03:01:00.000Z' },
+      { role: 'assistant', content: '_waves shyly_ Oh hello there friend', at: '2026-01-02T03:02:00.000Z' },
+      {
+        role: 'assistant',
+        content: 'Well actually hold on _thinking out loud_ more words follow',
+        at: '2026-01-02T03:03:00.000Z'
+      },
+      { role: 'assistant', content: '(˶ᵔᵕᵔ˶) **Bold** opening words here', at: '2026-01-02T03:04:00.000Z' },
+      { role: 'user', senderId: 's_alice', content: 'again please', at: '2026-01-02T03:05:00.000Z' }
+    ]
+    const built = await builder.build(makeTurnInput({ window }))
+    expect((built.shape as ReplyShape).avoid).toContain('waves shyly')
+    expect((built.shape as ReplyShape).avoid).toContain('Oh hello there')
+    expect((built.shape as ReplyShape).avoid).toContain('thinking out loud')
+    expect((built.shape as ReplyShape).avoid).toContain('Well actually hold')
+    expect((built.shape as ReplyShape).avoid).toContain('Bold opening words')
+    expect((built.shape as ReplyShape).avoid).not.toContain('old aside here')
+    expect((built.shape as ReplyShape).avoid).not.toContain('Ancient opening words')
+    expect((built.shape as ReplyShape).avoid.length).toBeLessThanOrEqual(6)
+    const shapeBlock = built.system.find((block) => block.name === 'shape')?.text ?? ''
+    expect(shapeBlock).toContain('Your recent replies already used these; use something different: "waves shyly"')
+  })
+
+  it('caps the phrases not to reuse at 6 and dedupes them case-insensitively', async () => {
+    const builder = createPromptBuilder({
+      storage: tmpStorage(),
+      config: { prompt: { maxSystemTokens: 8000 }, judge: { mood: 'off', moodMinProbability: 0.3, timeoutMs: 1000 } },
+      harnessRules: 'Harness rules.',
+      newSeed: () => 1,
+      now: fixedNow
+    })
+    const window: TurnInput['window'] = [
+      {
+        role: 'assistant',
+        content: '_One aside_ Same opening phrase here _second aside_ trailing words',
+        at: '2026-01-02T03:00:00.000Z'
+      },
+      {
+        role: 'assistant',
+        content: '_one ASIDE_ same OPENING phrase here _third aside_ _fourth aside_',
+        at: '2026-01-02T03:01:00.000Z'
+      },
+      {
+        role: 'assistant',
+        content: '_fifth aside_ Brand new opening line _sixth aside_',
+        at: '2026-01-02T03:02:00.000Z'
+      },
+      { role: 'user', senderId: 's_alice', content: 'one more time', at: '2026-01-02T03:03:00.000Z' }
+    ]
+    const built = await builder.build(makeTurnInput({ window }))
+    expect((built.shape as ReplyShape).avoid).toHaveLength(6)
+    expect((built.shape as ReplyShape).avoid.filter((phrase) => phrase.toLowerCase() === 'one aside')).toHaveLength(1)
+    expect(
+      (built.shape as ReplyShape).avoid.filter((phrase) => phrase.toLowerCase() === 'same opening phrase')
+    ).toHaveLength(1)
+    expect((built.shape as ReplyShape).avoid).not.toContain('sixth aside')
+    expect((built.shape as ReplyShape).avoid).not.toContain('Brand new opening')
   })
 })
 
