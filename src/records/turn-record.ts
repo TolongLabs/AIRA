@@ -1,3 +1,4 @@
+import type { Coverage, DepthDecision, EffortRoute, Reasoning, Situation } from '../prompt/situation.js'
 import { type Db, isoNow } from '../storage/database.js'
 import { insertFailure } from '../storage/failures.js'
 import type { PhotoPreparationFailure, PhotoProviderDiagnostics } from '../turn/photo-resolution-types.js'
@@ -64,6 +65,19 @@ export interface TurnRecordFields {
   chainLimit?: 'calls' | 'time'
   /** True when `/think` raised effort for this turn. */
   think?: boolean
+  /** Situational depth decision for this turn (docs/trd/records.md#turn-record). */
+  coverage?: Coverage
+  coverageSource?: DepthDecision['coverageSource']
+  coverageP?: number
+  judgeCoverage?: Coverage
+  reasoning?: Reasoning
+  reasoningP?: number
+  effortRoute?: EffortRoute
+  effortSource?: DepthDecision['effortSource']
+  situation?: Situation
+  situationalApplied?: boolean
+  formatRequest?: string
+  formatOutcome?: 'met' | 'repaired' | 'unmet'
 }
 
 const FIELD_COLUMN: Record<keyof TurnRecordFields, string> = {
@@ -97,7 +111,19 @@ const FIELD_COLUMN: Record<keyof TurnRecordFields, string> = {
   receipts: 'receipts',
   cleaningSteps: 'cleaning_steps',
   chainLimit: 'chain_limit',
-  think: 'think'
+  think: 'think',
+  coverage: 'coverage',
+  coverageSource: 'coverage_source',
+  coverageP: 'coverage_p',
+  judgeCoverage: 'judge_coverage',
+  reasoning: 'reasoning',
+  reasoningP: 'reasoning_p',
+  effortRoute: 'effort_route',
+  effortSource: 'effort_source',
+  situation: 'situation',
+  situationalApplied: 'situational_applied',
+  formatRequest: 'format_request',
+  formatOutcome: 'format_outcome'
 }
 
 const JSON_FIELDS = new Set<keyof TurnRecordFields>(['recalledIds', 'attachments', 'receipts', 'cleaningSteps'])

@@ -79,7 +79,7 @@ export const SETTING_KEYS: Record<string, SettingDefinition> = {
     default: 'inherit'
   },
   replyLength: {
-    schema: z.enum(['short', 'default', 'long']),
+    schema: z.enum(['auto', 'short', 'default', 'long']),
     default: 'default'
   },
   expressions: {
@@ -117,6 +117,7 @@ export const SETTING_KEYS: Record<string, SettingDefinition> = {
   'features.identify': { schema: z.boolean(), default: false },
   'features.photos': { schema: z.boolean(), default: true },
   'features.media': { schema: z.boolean(), default: true },
+  'features.autoEffort': { schema: z.boolean(), default: false },
   'features.think': { schema: z.boolean(), default: true },
   'features.voice': { schema: z.boolean(), default: false },
   'features.lessons': { schema: z.boolean(), default: false },
