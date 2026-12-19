@@ -2,6 +2,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import type { LlmRequest, LlmResponse, RunAsyncToolRequest } from '@google/adk'
 import { BaseLlm, type BaseLlmConnection, BaseTool, InMemoryRunner, LlmAgent } from '@google/adk'
 import type { Content, FunctionDeclaration } from '@google/genai'
+import type { EffortRoute } from '../prompt/situation.js'
 import { createLogger, type Logger } from '../records/logger.js'
 import { outcomePayload } from '../tools/outcomes.js'
 import type { ModelCallRecord, OfferedTool, PhotoRunPhase, ReplyTarget, RunResult, TurnRunner } from '../turn/types.js'
@@ -29,7 +30,8 @@ export interface ApiRunnerOptions {
   clientFor: (
     onCall: (record: ModelCallRecord) => void,
     onSpendError: ((error: unknown) => void) | undefined,
-    think: boolean,
+    /** The turn's effort route, read once per turn (docs/trd/models.md#effort-routes). */
+    effortRoute: EffortRoute,
     /** A regeneration's route, the model that gave the first reply. Absent: the normal routing. */
     route: ReplyRoute | undefined,
     deadline: number,
@@ -358,6 +360,8 @@ export function createApiRunner(options: ApiRunnerOptions): TurnRunner {
         throw new ModelError('transient', 'the reply route is not configured')
       const calls: ModelCallRecord[] = []
       const now = options.now ?? (() => new Date())
+      // Read once per turn, so retries and the fallback keep the same route (docs/trd/models.md#effort-routes).
+      const effortRoute = context.effortRoute ?? (context.think ? 'deep' : 'normal')
       if (phase) {
         const remaining = context.deadline - now().getTime()
         if (!Number.isFinite(remaining) || remaining <= 0 || signal.aborted)
@@ -370,7 +374,7 @@ export function createApiRunner(options: ApiRunnerOptions): TurnRunner {
           onCall?.(record)
         },
         onSpendError,
-        phase !== 'photo-resolve' && Boolean(context.think),
+        phase === 'photo-resolve' ? 'normal' : effortRoute,
         routeOf(replyTarget),
         context.deadline,
         sharedBudget && phase ? () => reserveModelAttempt(sharedBudget, phase) : undefined,

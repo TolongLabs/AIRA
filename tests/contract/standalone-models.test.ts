@@ -47,7 +47,7 @@ describe('standalone model revision authority', () => {
     const boot = store.beginBoot()
     expect(boot).toMatchObject({ revision, claimed: true, configured: true })
     expect(boot.env.LLM_API_KEY).toBe(key)
-    expect(boot.config.llm.main).toEqual(main)
+    expect(boot.config.llm.main).toEqual({ ...main, lightEffort: '' })
     expect(store.snapshot().appliedRevision).toBeNull()
     expect(store.snapshot().activation).toBe('starting')
     store.completeActivation(revision)

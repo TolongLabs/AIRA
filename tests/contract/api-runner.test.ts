@@ -88,8 +88,8 @@ describe('the API runner', () => {
       factualModelReserve: 1
     })
     const runner = createApiRunner({
-      clientFor: (_record, _error, think) => {
-        expect(think).toBe(false)
+      clientFor: (_record, _error, effortRoute) => {
+        expect(effortRoute).toBe('normal')
         return model
       },
       model: 'main-model',

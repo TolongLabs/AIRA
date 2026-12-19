@@ -1,3 +1,4 @@
+import type { EffortRoute } from '../prompt/situation.js'
 import type { Logger } from '../records/logger.js'
 import type { ModelCallRecord, ReplyTarget, RunResult, TurnRunner } from '../turn/types.js'
 import type { Breaker } from './breaker.js'
@@ -14,7 +15,9 @@ export interface SubscriptionRunnerOptions {
   model: string
   /** Empty: `medium`, Claude Haiku 5.5's own default (docs/trd/models.md#run-request). */
   effort: string
-  /** Effort on a `/think` turn. Empty means normal `effort`. */
+  /** Effort on the light route. Empty or absent means normal `effort`. */
+  lightEffort?: string
+  /** Effort on the deep route, including a `/think` turn. Empty means normal `effort`. */
   deepEffort?: string
   /** The shared secret of the core and the host runner service. */
   role?: 'main' | 'fallback'
@@ -228,12 +231,16 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
       let rawText = ''
       let lastResult: RunnerResultLine | undefined
       let confirmed = !phase
+      // The route is set once per turn and carried through fallback (docs/trd/models.md#effort-routes).
+      const effortRoute: EffortRoute = input.context.effortRoute ?? (input.context.think ? 'deep' : 'normal')
       const rawEffort =
         phase === 'photo-resolve'
           ? 'low'
-          : input.context.think && options.deepEffort
-            ? options.deepEffort
-            : options.effort
+          : effortRoute === 'light'
+            ? options.lightEffort || options.effort
+            : effortRoute === 'deep'
+              ? options.deepEffort || options.effort
+              : options.effort
       const effort = rawEffort === '' ? 'medium' : rawEffort
 
       try {
