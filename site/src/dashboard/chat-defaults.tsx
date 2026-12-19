@@ -1,6 +1,6 @@
 import { TimeField } from '@/dashboard/form-select'
 import { Loading } from '@/dashboard/loading'
-import { Fragment, useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { Button, Card, Empty, Field, Input, Picker, Section, Segmented, Toggle } from '@/components/ui'
 import { dashboardHref } from '@/dashboard/navigation'
 import { authHeaders, requestToken } from '@/lib/api'
@@ -113,7 +113,6 @@ const FEATURE_DEFAULTS: Record<string, boolean> = {
   'features.social': true,
   'features.photos': true,
   'features.media': true,
-  'features.think': true,
   'features.autoEffort': false,
   'features.feedback': false,
   'features.identify': false,
@@ -933,33 +932,15 @@ function DefaultsForm({
 
       <Section title="Features">
         {CHAT_FEATURE_DEFINITIONS.filter((f) => !standalone || standaloneChatFeature(f.key, controls)).map((f) => (
-          <Fragment key={f.key}>
-            <DefaultsRow label={f.label} {...row(f.key)} busy={busy} onClear={clear(f.key)}>
-              <ToggleRow
-                current={asBool(valueOf(f.key), FEATURE_DEFAULTS[f.key] ?? false)}
-                label={f.label}
-                hint={f.hint}
-                busy={busy}
-                onSave={(v) => void save(f.key, v)()}
-              />
-            </DefaultsRow>
-            {f.key === 'features.think' && (
-              <DefaultsRow
-                label="Automatic effort"
-                {...row('features.autoEffort')}
-                busy={busy}
-                onClear={clear('features.autoEffort')}
-              >
-                <ToggleRow
-                  current={asBool(valueOf('features.autoEffort'), false)}
-                  label="Automatic effort"
-                  hint="Off: every turn runs at normal effort, apart from /think."
-                  busy={busy}
-                  onSave={(v) => void save('features.autoEffort', v)()}
-                />
-              </DefaultsRow>
-            )}
-          </Fragment>
+          <DefaultsRow key={f.key} label={f.label} {...row(f.key)} busy={busy} onClear={clear(f.key)}>
+            <ToggleRow
+              current={asBool(valueOf(f.key), FEATURE_DEFAULTS[f.key] ?? false)}
+              label={f.label}
+              hint={f.hint}
+              busy={busy}
+              onSave={(v) => void save(f.key, v)()}
+            />
+          </DefaultsRow>
         ))}
       </Section>
     </div>

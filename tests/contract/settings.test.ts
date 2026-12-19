@@ -50,7 +50,7 @@ describe('settings resolution', () => {
     expect(resolved['features.memory']).toEqual({ value: true, level: 'default' })
     expect(resolved['features.context']).toEqual({ value: true, level: 'default' })
     expect(resolved['features.contextChaining']).toEqual({ value: false, level: 'default' })
-    expect(resolved['features.think']).toEqual({ value: true, level: 'default' })
+    expect(resolved).not.toHaveProperty('features.think')
     expect(resolved['features.autoEffort']).toEqual({ value: false, level: 'default' })
     expect(resolved['context.maxMessages']).toEqual({ value: 40, level: 'default' })
     expect(resolved['context.chainMessages']).toEqual({ value: 20, level: 'default' })
@@ -59,9 +59,9 @@ describe('settings resolution', () => {
     expect(resolved['report.defaultFormat']).toEqual({ value: 'pdf', level: 'default' })
   })
 
-  it('accepts only boolean values for the memory and think switches', () => {
+  it('accepts only boolean values for the memory and effort switches', () => {
     const storage = tmpStorage()
-    for (const key of ['features.memory', 'features.think', 'features.contextChaining']) {
+    for (const key of ['features.memory', 'features.autoEffort', 'features.contextChaining']) {
       for (const value of ['false', 0, 1, null, {}]) {
         expect(() => setSetting(storage, { level: 'global', scope: '', key, value, actor: 'test' })).toThrow(
           SettingError

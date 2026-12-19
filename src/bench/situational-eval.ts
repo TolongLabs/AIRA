@@ -128,7 +128,7 @@ function answerById(answers: readonly SituationalEvalAnswer[]): Map<string, Situ
 
 /**
  * The production decision for one item: `decideDepth` on, in auto reply length, with automatic
- * effort, no `/think` and no shape of its own, exactly as a live turn would decide.
+ * effort and no shape of its own, exactly as a live turn would decide.
  */
 export function decideForItem(
   item: SituationalEvalItem,
@@ -147,7 +147,6 @@ export function decideForItem(
     newestText: item.newest,
     replyLength: 'auto',
     autoEffort: true,
-    think: false,
     ownShape: false,
     hasMedia: item.shared !== 'none',
     mode: 'on',

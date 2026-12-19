@@ -213,7 +213,6 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
         'Social posts',
         'Send Web Photos',
         'Media watching',
-        'Deeper thinking',
         'Automatic effort',
         'Feedback',
         'Image identification',

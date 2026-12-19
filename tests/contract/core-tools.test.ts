@@ -852,7 +852,7 @@ describe('core tools', () => {
     const helpRes = await registry.call('help', {}, ctx, { callId: 'c-help', source: 'command' })
     expect(helpRes.ok).toBe(true)
     if (helpRes.ok) {
-      const data = helpRes.data as { commands: { command: string; group: string; hint?: string }[]; think?: boolean }
+      const data = helpRes.data as { commands: { command: string; group: string; hint?: string }[] }
       const cmds = data.commands.map((c) => c.command)
       // Grouped for members, in a fixed order within each group, with a hint for commands that take text.
       const memory = data.commands.filter((c) => c.group === 'Memory').map((c) => c.command)
@@ -868,7 +868,7 @@ describe('core tools', () => {
       expect(cmds).toContain('/doc')
       expect(cmds).not.toContain('/report')
       expect(cmds).not.toContain('/think')
-      expect(data.think).toBe(true)
+      expect(data).not.toHaveProperty('think')
     }
 
     const listRes = await registry.call('list', {}, ctx, { callId: 'c-list-tools', source: 'command' })

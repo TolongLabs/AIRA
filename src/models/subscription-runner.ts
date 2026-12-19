@@ -17,7 +17,7 @@ export interface SubscriptionRunnerOptions {
   effort: string
   /** Effort on the light route. Empty or absent means normal `effort`. */
   lightEffort?: string
-  /** Effort on the deep route, including a `/think` turn. Empty means normal `effort`. */
+  /** Effort on the deep route. Empty means normal `effort`. */
   deepEffort?: string
   /** The shared secret of the core and the host runner service. */
   role?: 'main' | 'fallback'
@@ -232,7 +232,7 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
       let lastResult: RunnerResultLine | undefined
       let confirmed = !phase
       // The route is set once per turn and carried through fallback (docs/trd/models.md#effort-routes).
-      const effortRoute: EffortRoute = input.context.effortRoute ?? (input.context.think ? 'deep' : 'normal')
+      const effortRoute: EffortRoute = input.context.effortRoute ?? 'normal'
       const rawEffort =
         phase === 'photo-resolve'
           ? 'low'

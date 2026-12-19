@@ -79,7 +79,7 @@ function ModelCard({
       <dl>
         <dt>Normal effort</dt>
         <dd>{model.effort}</dd>
-        <dt>/think effort</dt>
+        <dt>Deep effort</dt>
         <dd>{model.deepEffort}</dd>
         <dt>Endpoint origin</dt>
         <dd>{model.endpoint}</dd>

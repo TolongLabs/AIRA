@@ -21,7 +21,7 @@ const modelTarget = (deepEffortDefault: string) =>
     effort: z.string().default(''),
     // Effort on the light route (docs/trd/models.md#effort-routes). Empty: the role's normal effort.
     lightEffort: z.string().default(''),
-    // Effort on the deep route, including a `/think` turn (docs/trd/models.md#effort-routes). Empty: normal effort.
+    // Effort on the deep route (docs/trd/models.md#effort-routes). Empty: normal effort.
     deepEffort: z.string().default(deepEffortDefault),
     // US dollars per million tokens. Used for the spend cap when the provider's response reports no cost.
     usdPerMTokIn: price,

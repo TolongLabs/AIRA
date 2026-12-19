@@ -414,7 +414,6 @@ export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilde
         newestText: speakerWords(newestContent),
         replyLength: decisionReplyLength,
         autoEffort: input.context.settings['features.autoEffort']?.value === true,
-        think: Boolean(input.context.think),
         ownShape: input.ownShape ?? false,
         hasMedia: (input.context.intakeKinds?.length ?? 0) > 0,
         mode,

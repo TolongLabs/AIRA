@@ -78,9 +78,8 @@ export function renderDirect(
   if ((tool === 'research_start' || tool === 'report_pdf') && typeof data['text'] === 'string') return data['text']
   if (tool === 'help' && Array.isArray(data['commands'])) {
     const rows = data['commands'] as { command: string; group?: string; hint?: string; description?: string }[]
-    if (rows.length === 0 && data['think'] !== true) return 'No commands are switched on in this chat.'
+    if (rows.length === 0) return 'No commands are switched on in this chat.'
     const lines = ['**Commands you can use here**']
-    if (rows.length === 0) lines.push('', 'No commands are switched on in this chat.')
     for (const group of HELP_GROUPS) {
       const inGroup = rows.filter((row) => (row.group ?? 'Other') === group)
       if (inGroup.length === 0) continue
@@ -93,7 +92,6 @@ export function renderDirect(
     const tips: string[] = []
     const max = data['maxPerMessage']
     if (typeof max === 'number' && max > 1) tips.push(`You can use up to ${max} commands in one message.`)
-    if (data['think'] === true) tips.push('Start a message with /think for a more careful answer.')
     if (tips.length > 0) lines.push('', ...tips)
     return lines.join('\n')
   }

@@ -38,7 +38,6 @@ export type PhotoDecision =
       deadline: string
       text: string
       actionText?: string
-      think?: boolean
       intent?: 'positive' | 'ambiguous'
       quote?: PhotoQuote
     }
@@ -100,7 +99,8 @@ export function admitPhotoIngress(
           ? null
           : authoredHash(decision.authoredText),
       decision.actionText === undefined ? null : authoredHash(decision.actionText),
-      Number(owned && !!decision.think),
+      // The think column is kept for old rows; /think is retired (docs/decisions/0222-retire-think-for-automatic-effort.md).
+      0,
       owned ? (decision.intent ?? 'positive') : null,
       owned ? (decision.intent === 'ambiguous' ? 'candidate' : 'fast_path') : null,
       owned ? 'pending' : null,
@@ -250,7 +250,6 @@ export function authoredHash(text: string): string {
 export interface StoredPhotoRequest {
   origin: PhotoOrigin
   deadline: string
-  think: boolean
   forgetEpoch: number
   actionHash: string | null
   resolutionPlan: PhotoResolutionPlan | null
@@ -261,7 +260,7 @@ export interface StoredPhotoRequest {
 export function readPhotoRequest(db: Db, input: PhotoBinding): StoredPhotoRequest | undefined {
   const row = db
     .prepare(
-      `SELECT origin,deadline,think,forget_epoch,action_hash,subject,depiction,subject_evidence,
+      `SELECT origin,deadline,forget_epoch,action_hash,subject,depiction,subject_evidence,
        resolution_state,resolution_plan,resolution_source,requested_count FROM web_photo_ingress
      WHERE chat_id=? AND inbound_mid=? AND sender_id=? AND route_id=? AND disposition='owned'`
     )
@@ -269,7 +268,6 @@ export function readPhotoRequest(db: Db, input: PhotoBinding): StoredPhotoReques
     | {
         origin: PhotoOrigin
         deadline: string
-        think: number
         forget_epoch: number
         action_hash: string | null
         subject: string | null
@@ -307,7 +305,6 @@ export function readPhotoRequest(db: Db, input: PhotoBinding): StoredPhotoReques
   return {
     origin: row.origin,
     deadline: row.deadline,
-    think: row.think === 1,
     forgetEpoch: row.forget_epoch,
     actionHash: row.action_hash,
     resolutionPlan: plan,
