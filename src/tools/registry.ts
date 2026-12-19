@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
+import { loadSituationText } from '../prompt/situation-text.js'
 import { recordSocialLookup } from '../records/autofetch.js'
 import type { Logger } from '../records/logger.js'
 import type { Redactor } from '../records/redact.js'
@@ -1068,7 +1069,14 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
         ...offeredExternals(context).map((ext) => ({ name: wireName(ext.name), description: ext.description }))
       ]
       if (items.length === 0) return 'Tools: none available this turn.'
-      return ['Tools:', ...items.map((item) => `- ${item.name}: ${item.description}`)].join('\n')
+      const lines = ['Tools:', ...items.map((item) => `- ${item.name}: ${item.description}`)]
+      // Lookup guidance is static text (docs/trd/prompt-engine.md#situations): appended once when a lookup tool is
+      // offered, so the tool rules do not vary per turn and the prompt cache holds.
+      if (items.some((item) => item.name === 'web_search' || item.name === 'read_page' || item.name === 'read_post')) {
+        const lookup = loadSituationText('lookup')
+        if (lookup !== undefined) lines.push(lookup)
+      }
+      return lines.join('\n')
     }
   }
 
