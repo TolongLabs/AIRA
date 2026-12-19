@@ -582,7 +582,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
             windowDays: config.records.windowDays,
             maxMessages: readLimit,
             excludeAbandonedPortable: deps.mayRunPortableReminder !== undefined,
-            ...(since ? { since } : {}),
+            ...(since ? { since, turnId } : {}),
             ...(newest.photoBinding ? { throughMid: newest.mid } : {})
           },
           now

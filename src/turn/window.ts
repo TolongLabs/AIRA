@@ -105,7 +105,7 @@ interface Row {
 
 /**
  * The newest messages of one chat, oldest first, no older than windowDays and no earlier than `since` when it is
- * a valid date-time. A reply is placed after the messages its turn answered, so a message that arrived while that
+ * a valid date-time; the user messages of `turnId` stay whatever `since` says. A reply is placed after the messages its turn answered, so a message that arrived while that
  * turn ran comes after the reply.
  */
 export function readWindow(
@@ -117,12 +117,15 @@ export function readWindow(
     excludeAbandonedPortable?: boolean
     throughMid?: string
     since?: string
+    /** The turn being built: its own messages are never left out by `since`. */
+    turnId?: string
   },
   now: () => Date = () => new Date()
 ): WindowMessage[] {
   const windowCutoff = new Date(now().getTime() - limits.windowDays * 86_400_000)
   const since = limits.since === undefined ? undefined : new Date(limits.since)
   const cutoff = (since && !Number.isNaN(since.getTime()) && since > windowCutoff ? since : windowCutoff).toISOString()
+  const ageCutoff = windowCutoff.toISOString()
   const rows = storage.read(
     (db) =>
       db
@@ -148,7 +151,7 @@ export function readWindow(
                message.id) + 0.5
              ELSE message.id END AS position
            FROM session_message AS message
-           WHERE chat_id = ? AND created_at >= ?
+           WHERE chat_id = ? AND created_at >= ? AND (created_at >= ? OR message.turn_id = ?)
              AND ${PORTABLE_HISTORY_VISIBLE}
              AND NOT (message.role = 'user' AND message.mid LIKE 'notice-%' AND NOT EXISTS (
                SELECT 1 FROM turn t WHERE t.turn_id = message.turn_id AND t.state IN ('running', 'delivered')))
@@ -157,7 +160,9 @@ export function readWindow(
         )
         .all(
           chatId,
+          ageCutoff,
           cutoff,
+          limits.turnId ?? '',
           ...portableHistoryArgs(limits.excludeAbandonedPortable ?? false),
           limits.throughMid ?? null,
           limits.throughMid ?? null,
