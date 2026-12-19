@@ -15,6 +15,10 @@ const REQUESTS: [reason: string, pattern: RegExp][] = [
   [
     'detail',
     /\bin (?:more |full |great )?detail\b|\b(?:explain|describe|tell me)(?: it| this| that)? (?:fully|thoroughly|in depth|in full)\b|\bfull (?:explanation|answer|version)\b|\b(?:elaborate|go deeper)\b|\bdon'?t (?:shorten|summari[sz]e)\b/i
+  ],
+  [
+    'draft',
+    /\b(?:draft|write|rewrite|redo|compose)\b[^\n]{0,40}?\b(?:e-mail|email|cover letter|letter|message|reply|post)\b/i
   ]
 ]
 

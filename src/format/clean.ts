@@ -158,8 +158,62 @@ export function removeToolNarration(text: string, toolNames: string[]): string {
   return out.replace(/\n{3,}/g, '\n\n').trim()
 }
 
+/**
+ * Step 2 (markup): Remove stray markup tags outside code spans and fenced code, then collapse the blank lines
+ * they leave to at most one. A tag holds no `@` and no `://`, so addresses and autolinks survive.
+ */
+export function removeStrayMarkup(text: string): string {
+  const stripTagged = (prose: string) =>
+    prose.replace(/<\/?[^\s<>][^<>\n]{0,58}>/g, (tag) => (tag.includes('@') || tag.includes('://') ? tag : ''))
+
+  const lines = text.split('\n')
+  const stripped: string[] = []
+  let inFence = false
+  let changed = false
+
+  for (const line of lines) {
+    if (inFence) {
+      stripped.push(line)
+      if (FENCE_END_RE.test(line)) inFence = false
+      continue
+    }
+    if (FENCE_START_RE.test(line)) {
+      inFence = true
+      stripped.push(line)
+      continue
+    }
+    const withoutTags = line
+      .split(/(`[^`\n]+`)/g)
+      .map((part, i) => (i % 2 === 1 ? part : stripTagged(part)))
+      .join('')
+    if (withoutTags !== line) changed = true
+    stripped.push(withoutTags)
+  }
+
+  if (!changed) return text
+
+  const collapsed: string[] = []
+  inFence = false
+  for (const line of stripped) {
+    if (inFence) {
+      collapsed.push(line)
+      if (FENCE_END_RE.test(line)) inFence = false
+      continue
+    }
+    if (FENCE_START_RE.test(line)) {
+      inFence = true
+      collapsed.push(line)
+      continue
+    }
+    if (line.trim() === '' && collapsed[collapsed.length - 1]?.trim() === '') continue
+    collapsed.push(line)
+  }
+
+  return collapsed.join('\n')
+}
+
 /** Step 2: Remove speaker name tags and leading indentation. */
-export function removeSpeakerTags(text: string, speakerNames: string[]): string {
+function removeSpeakerTagsOnly(text: string, speakerNames: string[]): string {
   const names = [...speakerNames, 'Assistant', 'AI'].filter((n) => n.length > 0).map(escapeRegex)
   const tagRe =
     names.length > 0
@@ -212,6 +266,14 @@ export function removeSpeakerTags(text: string, speakerNames: string[]): string 
   }
 
   return out.join('\n')
+}
+
+/**
+ * Step 2 in full: speaker tags, then stray markup. The cleaning chain logs the two sub-steps separately, so it
+ * calls `removeSpeakerTagsOnly` and `removeStrayMarkup` itself.
+ */
+export function removeSpeakerTags(text: string, speakerNames: string[]): string {
+  return removeStrayMarkup(removeSpeakerTagsOnly(text, speakerNames))
 }
 
 interface FenceSpan {
@@ -305,7 +367,7 @@ function listKind(line: string): 'bullet' | 'ordered' | undefined {
 }
 
 /** Step 5: Repair list formatting outside fenced code blocks. */
-export function repairLists(text: string): string {
+function repairListsOnly(text: string): string {
   const lines = text.split('\n')
   const normalized: string[] = []
   let inFence = false
@@ -372,6 +434,63 @@ export function repairLists(text: string): string {
   }
 
   return result.join('\n')
+}
+
+/**
+ * Step 5 (paragraphs): Turn a single line break between two prose lines into a blank line, when both lines hold
+ * at least 30 characters and the first ends with `.`, `!`, `?`, `~` or `)`. List items, quote lines, headings,
+ * code lines and `MEDIA:` lines are never touched.
+ */
+export function insertParagraphBreaks(text: string): string {
+  const lines = text.split('\n')
+  const fenced: boolean[] = []
+  let inFence = false
+  for (const line of lines) {
+    if (!inFence && FENCE_START_RE.test(line)) {
+      fenced.push(true)
+      inFence = true
+    } else if (inFence) {
+      fenced.push(true)
+      if (FENCE_END_RE.test(line)) inFence = false
+    } else {
+      fenced.push(false)
+    }
+  }
+
+  const isProse = (line: string) =>
+    line.length >= 30 &&
+    !ANY_BULLET_LINE_RE.test(line) &&
+    !ANY_ORDERED_LINE_RE.test(line) &&
+    !/^\s*>/.test(line) &&
+    !/^\s*#/.test(line) &&
+    !/^\s*https?:\/\//.test(line) &&
+    !line.trimStart().startsWith('MEDIA:')
+
+  const out: string[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    out.push(line)
+    const next = lines[i + 1]
+    if (
+      next !== undefined &&
+      !fenced[i] &&
+      !fenced[i + 1] &&
+      isProse(line) &&
+      isProse(next) &&
+      /[.!?~)]\s*$/.test(line)
+    ) {
+      out.push('')
+    }
+  }
+  return out.join('\n')
+}
+
+/**
+ * Step 5 in full: repair lists, then insert paragraph breaks. The cleaning chain logs the two sub-steps
+ * separately, so it calls `repairListsOnly` and `insertParagraphBreaks` itself.
+ */
+export function repairLists(text: string): string {
+  return insertParagraphBreaks(repairListsOnly(text))
 }
 
 function extractWords(text: string): string[] {
@@ -489,10 +608,16 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
       current = afterTool
     }
 
-    const afterSpeaker = removeSpeakerTags(current, options.speakerNames)
+    const afterSpeaker = removeSpeakerTagsOnly(current, options.speakerNames)
     if (afterSpeaker !== current) {
       steps.push('speaker_tags')
       current = afterSpeaker
+    }
+
+    const afterMarkup = removeStrayMarkup(current)
+    if (afterMarkup !== current) {
+      steps.push('markup')
+      current = afterMarkup
     }
 
     const marked: string[] = []
@@ -527,10 +652,16 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
       }
     }
 
-    const afterLists = repairLists(current)
+    const afterLists = repairListsOnly(current)
     if (afterLists !== current) {
       steps.push('lists')
       current = afterLists
+    }
+
+    const afterParagraphs = insertParagraphBreaks(current)
+    if (afterParagraphs !== current) {
+      steps.push('paragraphs')
+      current = afterParagraphs
     }
 
     const afterFaces = guardFaces(current)
