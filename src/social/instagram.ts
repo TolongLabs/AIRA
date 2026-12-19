@@ -6,13 +6,13 @@ import { parseOfficialSocialPostUrl, type SocialPostTarget } from './urls.js'
 export type InstagramPageResult =
   { status: 'post'; post: SocialPost } | { status: 'gated'; post?: SocialPost } | { status: 'none' }
 
-function metaTagContent(html: string, name: string): string | null {
-  const target = name.toLowerCase()
+function metaTags(html: string): Map<string, string> {
+  const tags = new Map<string, string>()
   for (const attrs of headTags(html, 'meta')) {
     const prop = (attrs.property ?? attrs.name ?? '').toLowerCase()
-    if (prop === target && attrs.content !== undefined) return attrs.content
+    if (prop && attrs.content !== undefined && !tags.has(prop)) tags.set(prop, attrs.content)
   }
-  return null
+  return tags
 }
 
 /**
@@ -38,7 +38,8 @@ function parseGatedMetadata(
   gated: JsonObject,
   maxTextChars: number
 ): SocialPost | undefined {
-  const ogUrl = metaTagContent(html, 'og:url')
+  const meta = metaTags(html)
+  const ogUrl = meta.get('og:url')
   const parsedUrl = ogUrl ? parseOfficialSocialPostUrl(ogUrl) : null
   if (parsedUrl?.platform !== 'instagram' || parsedUrl.needsRedirect || parsedUrl.lookupKey !== target.lookupKey) {
     return undefined
@@ -47,7 +48,7 @@ function parseGatedMetadata(
   const handleMatch = new URL(ogUrl!).pathname.match(/^\/([\w.]+)\/(?:p|reels?)\/[\w-]+\/?$/i)
   const authorHandle = handleMatch && handleMatch[1]?.toLowerCase() !== 'share' ? handleMatch[1]! : ''
 
-  const ogTitle = metaTagContent(html, 'og:title') ?? ''
+  const ogTitle = meta.get('og:title') ?? ''
   const sep = ' on Instagram: '
   const sepIndex = ogTitle.indexOf(sep)
   const authorName = sepIndex >= 0 ? ogTitle.slice(0, sepIndex).trim() : ''

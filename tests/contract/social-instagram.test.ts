@@ -383,6 +383,18 @@ describe('gated Instagram posts', () => {
     expect(trace?.reason).toBe('gated')
   })
 
+  it('still yields author handle, author name and caption for a gated post', () => {
+    const html = `<html><head>
+      <meta property="og:url" content="https://www.instagram.com/gated.user/reel/DGate00001/">
+      <meta property="og:title" content="Gated User on Instagram: &quot;A gated caption&quot;">
+    </head>${gatedBlock('XIGPolarisImageMedia')}</html>`
+
+    expect(parseInstagramPageResult(html, reelTarget, 1500)).toMatchObject({
+      status: 'gated',
+      post: { authorHandle: 'gated.user', authorName: 'Gated User', text: 'A gated caption' }
+    })
+  })
+
   it('reports gated when metadata gives neither caption nor author', async () => {
     const html = `<html>${gatedBlock('XIGPolarisImageMedia')}</html>`
     expect(parseInstagramPageResult(html, reelTarget, 1500)).toEqual({ status: 'gated' })
