@@ -29,7 +29,14 @@ directly. Edit this file, never `CLAUDE.md` or `GEMINI.md`, which are symlinks t
 
 ## Project Documents
 
-- @docs/PRD.md — the product requirements: what AIRA must do, for whom, and how far each requirement stands.
 - @docs/TRD.md — the technical design: architecture, contracts, cost control, and testing.
 - @docs/CONVENTIONS.md — the project conventions for code, naming, tooling, and layout.
-- @docs/decisions/README.md — architecture and design decisions, with context and rationale.
+
+## Read When Needed
+
+These documents are too large to import into every session. Open each one when its task comes up.
+
+- [`docs/PRD.md`](docs/PRD.md) — the product requirements: what AIRA must do, for whom, and how far each requirement
+  stands. Read it before you change a requirement or its status.
+- [`docs/decisions/README.md`](docs/decisions/README.md) — the index of architecture and design decisions. Read it
+  before you reverse a decision or publish a new one.
