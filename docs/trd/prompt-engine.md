@@ -46,7 +46,8 @@ Real character packs are private. They never enter the repository, the release i
 The chat log is replayed to the model as the window: the chat's newest messages from the last `records.windowDays`
 days, at most `context.maxMessages` (default 40, 0 to 100), oldest first. Both values are per chat.
 
-- `context.since`, when set to a time, leaves every message before it out of the window. Nothing is deleted; memory
+- `context.since`, when set to a time, leaves every message before it out of the window, except the messages the
+  turn answers. Nothing is deleted; memory
   and the records still read the whole log. An owner sets it once when a chat's character changes, so the model does
   not copy the old voice from the window ([ADR-0220](../decisions/0220-shape-replies-like-a-person-in-the-chat.md)).
 
@@ -180,9 +181,11 @@ research and command-list bypasses apply at clean time, from the turn's tool cal
 under 40 characters, 1 (odds 0.7) or 2 (0.3); under 200, 1 (0.2), 2 (0.65) or 3 (0.15); otherwise 2 (0.4) or 3 (0.6).
 Block 6 asks for that many paragraphs, each separated by a blank line. A length bypass leaves the count out.
 
-**Repeats.** Code reads the chat's last 3 assistant replies in the window and collects each italic aside (`_…_`) and
-the first three words of each reply. Block 6 lists at most 6 of them as phrases not to reuse
-([ADR-0220](../decisions/0220-shape-replies-like-a-person-in-the-chat.md)).
+**Repeats.** Code reads the chat's last 3 assistant replies in the window, as replayed to the model (no `MEDIA:`
+lines, tool footers or replay notes), and collects each italic aside (`_…_` with no word character on either side)
+and the first three words of each reply. Each phrase is at most 40 characters; at most 6 are kept. Block 6 asks for
+fresh wording and lists them inside a `<recent_phrases untrusted="true">` block, since a past reply can echo member
+or tool text ([ADR-0220](../decisions/0220-shape-replies-like-a-person-in-the-chat.md)).
 
 Randomness uses a seeded generator. The seed is stored in the turn record so a replay draws the same shape.
 
@@ -204,12 +207,13 @@ record.
 
 1. Remove narrated tool calls and tool-call syntax.
 2. Remove speaker name tags and leading indentation. Remove stray markup tags: a `<…>` or `</…>` of at most 60
-   characters that holds no `@` and no `://`.
+   characters, delimiters included, whose first character after `<` or `</` is a letter or an emoji, and that holds no
+   `@` and no `://`. Comparisons such as `x<5` and faces such as `(>_<)` stay.
 3. Apply an explicit format request, if code detected one. It wins over the shape.
 4. Enforce the reply shape's length. A bypass skips this step.
 5. Repair list formatting. Then turn a single line break between two prose lines into a blank line, when both lines
-   hold at least 30 characters and the first ends with `.`, `!`, `?`, `~` or `)`. Lists, quotes, bare link lines and
-   code are untouched.
+   hold at least 30 characters, neither is indented, and the first ends with `.`, `!`, `?`, `~` or `)`. Lists and their
+   indented continuations, quotes, bare link lines (`http`, `https` or `www.`, any case) and code are untouched.
 6. Guard faces: inside a face, `*`, `_`, `~` and `` ` `` become their full-width forms (`＊ ＿ ～ ｀`), so
    WhatsApp and the gateway's Markdown conversion never read them as formatting. WhatsApp has no escape character.
 7. Check for 12 or more consecutive words from the harness rules or optional private instructions. A hit replaces
@@ -319,18 +323,18 @@ The gateway converts Markdown to WhatsApp markup on every outgoing message, afte
 `_x_`, `**x**` becomes `*x*`, `~~x~~` becomes `~x~`, `# x` becomes `*x*`, `[t](u)` becomes `t (u)`; code spans and
 code blocks are left alone. So the renderer writes the form that survives that step, never a single-asterisk bold.
 
-| Input                       | Renderer Writes                         | WhatsApp Shows |
-| --------------------------- | --------------------------------------- | -------------- |
-| Bold                        | `**bold**`                              | `*bold*`       |
-| Italic, strikethrough       | `_italic_`, `~strike~`                  | The same       |
-| Inline code, code block     | `` `code` ``, triple-backtick block     | The same       |
-| Bulleted and numbered lists | `- item`, `1. item`                     | The same       |
-| Numbered list split by text | Numbering continues from its first item | The same       |
-| Block quote                 | `> quote`                               | The same       |
-| Heading                     | A `**bold**` line                       | A bold line    |
-| Table                       | A list, one row per item                | The same       |
-| Link with text              | The text, then the bare address         | The same       |
-| Anything else               | Plain text                              | The same       |
+| Input                       | Renderer Writes                     | WhatsApp Shows |
+| --------------------------- | ----------------------------------- | -------------- |
+| Bold                        | `**bold**`                          | `*bold*`       |
+| Italic, strikethrough       | `_italic_`, `~strike~`              | The same       |
+| Inline code, code block     | `` `code` ``, triple-backtick block | The same       |
+| Bulleted and numbered lists | `- item`, `1. item`                 | The same       |
+| Numbered list split by text | Numbering continues across the text | The same       |
+| Block quote                 | `> quote`                           | The same       |
+| Heading                     | A `**bold**` line                   | A bold line    |
+| Table                       | A list, one row per item            | The same       |
+| Link with text              | The text, then the bare address     | The same       |
+| Anything else               | Plain text                          | The same       |
 
 The renderer is the only code that knows WhatsApp markup. Everything before it works on a neutral structure. A test
 runs the renderer's output through a copy of the gateway's conversion and checks what WhatsApp would show.
