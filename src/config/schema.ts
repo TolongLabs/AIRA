@@ -19,7 +19,9 @@ const modelTarget = (deepEffortDefault: string) =>
     baseUrl: z.string(),
     // Sent per provider (docs/trd/models.md#providers-and-effort). Empty: the model's own default.
     effort: z.string().default(''),
-    // Effort on a `/think` turn (docs/trd/models.md#deeper-thinking). Empty: the role's normal effort.
+    // Effort on the light route (docs/trd/models.md#effort-routes). Empty: the role's normal effort.
+    lightEffort: z.string().default(''),
+    // Effort on the deep route, including a `/think` turn (docs/trd/models.md#effort-routes). Empty: normal effort.
     deepEffort: z.string().default(deepEffortDefault),
     // US dollars per million tokens. Used for the spend cap when the provider's response reports no cost.
     usdPerMTokIn: price,
@@ -90,6 +92,9 @@ export const configSchema = z.strictObject({
     model: z.string().default(''),
     mood: onOff,
     moodMinProbability: z.number().min(0).max(1),
+    situational: z.enum(['off', 'shadow', 'on']).default('off'),
+    coverageMinProbability: z.number().min(0).max(1).default(0.6),
+    effortMinProbability: z.number().min(0).max(1).default(0.85),
     memoryAdmit: z.number().min(0).max(1),
     memoryVerify: z.number().min(0).max(1),
     timeoutMs: ms.default(1500)
@@ -249,7 +254,7 @@ export const configSchema = z.strictObject({
         const claude =
           target.provider === 'anthropic' ||
           (role === 'main' ? llm.transport : llm.fallbackTransport) === 'subscription'
-        for (const field of ['effort', 'deepEffort'] as const) {
+        for (const field of ['effort', 'lightEffort', 'deepEffort'] as const) {
           if (claude && !claudeEffort(target[field])) {
             context.addIssue({
               code: 'custom',

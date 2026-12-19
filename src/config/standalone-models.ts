@@ -146,6 +146,7 @@ const disabled: Config['llm']['main'] = {
   model: '',
   baseUrl: '',
   effort: '',
+  lightEffort: '',
   deepEffort: '',
   usdPerMTokIn: 0,
   usdPerMTokOut: 0,

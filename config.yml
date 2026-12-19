@@ -7,6 +7,9 @@ judge:
   model: 'jev-latest' # TypeSafe's Jev, release of 22 Oct 2026. Empty: no judge, so memory admits nothing
   mood: 'on' # Allows the judge to override the rule mood
   moodMinProbability: 0.3 # Threshold for the override
+  situational: 'off' # Situational depth: off, shadow or on
+  coverageMinProbability: 0.6 # Threshold for a judge coverage decision
+  effortMinProbability: 0.85 # Threshold for a judge effort decision
   memoryAdmit: 0.5 # Admission threshold
   memoryVerify: 0.5 # Verification threshold
 
@@ -82,6 +85,7 @@ llm:
     model: 'claude-haiku-5-5' # Launch model until the benchmark in #28
     baseUrl: 'https://api.anthropic.com' # Main model endpoint URL
     effort: 'medium' # low, medium, high, xhigh or max. Empty: the model's default
+    lightEffort: 'low' # Effort on the light route. Empty: the role's normal effort
     deepEffort: 'high' # Effort on a /think turn. Empty: the role's normal effort
     usdPerMTokIn: 0.1 # Price of input tokens, used when the provider reports no cost
     usdPerMTokOut: 0.5 # Price of output tokens
@@ -91,6 +95,7 @@ llm:
     model: 'deepseek-ai/DeepSeek-V4.1-Flash-1017' # On ModelScope, about one credit per call
     baseUrl: 'https://api-inference.modelscope.ai/v1' # The key works on the .ai endpoint only
     effort: 'high' # Sent as reasoning_effort: none (thinking off), low, high or max
+    lightEffort: '' # Effort on the light route. Empty: normal effort, until UAT proves low
     deepEffort: 'max' # Effort on a /think turn. Empty: the role's normal effort
     usdPerMTokIn: 0 # Paid in ModelScope credit, not dollars, so not in the spend cap
     usdPerMTokOut: 0 # Price of output tokens

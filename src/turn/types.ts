@@ -2,6 +2,7 @@ import type { Pack } from '../character/loader.js'
 import type { LineKind } from '../character/schema.js'
 import type { Attachment } from '../gateway/request.js'
 import type { ModelFailureKind, ModelMessage, ModelUsage, PromptBlock, ToolSchema } from '../models/types.js'
+import type { EffortRoute } from '../prompt/situation.js'
 import type { TurnRecordFields } from '../records/turn-record.js'
 import type { Chat } from '../settings/chats.js'
 import type { Resolved } from '../settings/settings.js'
@@ -52,6 +53,8 @@ export interface TurnContext {
   messageText?: string
   /** True when `/think` raised effort for this turn. */
   think?: boolean
+  /** The effort route set once for this turn (docs/trd/models.md#effort-routes). Absent: derived from `think`. */
+  effortRoute?: EffortRoute
   /** Pictures identify_image may look up, in index order (docs/trd/tools.md#reverse-image-hints). */
   images?: TurnImage[]
 }

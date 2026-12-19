@@ -39,6 +39,7 @@ const target = {
   baseUrl: 'origin',
   effort: 'value',
   deepEffort: 'value',
+  lightEffort: 'value',
   usdPerMTokIn: 'value',
   usdPerMTokOut: 'value',
   usdPerMTokCached: 'value'
@@ -52,6 +53,9 @@ const fields = {
     model: 'value',
     mood: 'value',
     moodMinProbability: 'value',
+    situational: 'value',
+    coverageMinProbability: 'value',
+    effortMinProbability: 'value',
     memoryAdmit: 'value',
     memoryVerify: 'value',
     timeoutMs: 'value'

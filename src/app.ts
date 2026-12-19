@@ -343,7 +343,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     const subscription = config.llm.transport === 'subscription'
     const wrapperFallback = config.llm.fallbackTransport === 'subscription'
     type Target = { client: ModelClient; model: string; effort: string }
-    type RoleTargets = { normal: Target; deep: Target; resolver: Target }
+    type RoleTargets = { normal: Target; light: Target; deep: Target; resolver: Target }
     const buildRole = (
       targetConfig: Config['llm']['main'],
       key: string | undefined,
@@ -359,6 +359,11 @@ export async function createApp(options: AppOptions): Promise<App> {
         env.AIRA_OWNER_API_SOCKET
       )
       if (!normalClient) return undefined
+      const lightEffort = targetConfig.lightEffort || targetConfig.effort
+      const lightClient =
+        override || lightEffort === targetConfig.effort
+          ? normalClient
+          : (modelClient(targetConfig, key, role, undefined, lightEffort, env.AIRA_OWNER_API_SOCKET) as ModelClient)
       const deepEffort = targetConfig.deepEffort !== '' ? targetConfig.deepEffort : targetConfig.effort
       const deepClient =
         override || deepEffort === targetConfig.effort
@@ -378,6 +383,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       return {
         resolver: { client: resolverClient, model: targetConfig.model, effort: resolverEffort },
         normal: { client: normalClient, model: targetConfig.model, effort: targetConfig.effort },
+        light: { client: lightClient, model: targetConfig.model, effort: lightEffort },
         deep: { client: deepClient, model: targetConfig.model, effort: deepEffort }
       }
     }
@@ -411,7 +417,7 @@ export async function createApp(options: AppOptions): Promise<App> {
         clientFor: (
           onCall,
           onSpendError,
-          think,
+          effort,
           route,
           deadline,
           beforeRetry,
@@ -420,14 +426,8 @@ export async function createApp(options: AppOptions): Promise<App> {
           forcedTool
         ) =>
           createRoutedClient({
-            main: phase === 'photo-resolve' ? first.resolver : think ? first.deep : first.normal,
-            fallback: second
-              ? phase === 'photo-resolve'
-                ? second.resolver
-                : think
-                  ? second.deep
-                  : second.normal
-              : undefined,
+            main: phase === 'photo-resolve' ? first.resolver : first[effort],
+            fallback: second ? (phase === 'photo-resolve' ? second.resolver : second[effort]) : undefined,
             phase,
             validateResolutionText,
             forcedTool,
@@ -489,6 +489,7 @@ export async function createApp(options: AppOptions): Promise<App> {
         subscription: config.llm.subscription,
         model: config.llm[wrapperRole].model,
         effort: config.llm[wrapperRole].effort,
+        lightEffort: config.llm[wrapperRole].lightEffort,
         deepEffort: config.llm[wrapperRole].deepEffort,
         runnerToken,
         toolServer,
