@@ -187,7 +187,23 @@ describe('model status live check', () => {
       () => respond(200)
     )
     const result = await status.get(false)
-    expect(result.roles[0]?.check.state).toBe('unsupported')
+    expect(result.roles[0]?.check).toMatchObject({
+      state: 'unsupported',
+      detail: 'Subscription transport has no key to check'
+    })
+    expect(calls).toEqual([])
+  })
+
+  it('reports the provider detail for an aira-router role with no key', async () => {
+    const { status, calls } = setup(
+      (config) => {
+        config.llm.main = { ...config.llm.main, provider: 'aira-router' }
+      },
+      {},
+      () => respond(200)
+    )
+    const result = await status.get(false)
+    expect(result.roles[0]?.check).toMatchObject({ state: 'unsupported', detail: 'Not checked for this provider' })
     expect(calls).toEqual([])
   })
 })
