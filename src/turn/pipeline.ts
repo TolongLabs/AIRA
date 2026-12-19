@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { PackSet } from '../character/loader.js'
 import type { LineKind } from '../character/schema.js'
 import type { Config } from '../config/schema.js'
+import { LIST_COMMAND_TOOLS } from '../format/footer.js'
 import { identityClaim } from '../format/fourth-wall.js'
 import { photoCountReply, photoFactualText, photoNoticeLanguage, withPhotoNotSentLine } from '../format/photo-reply.js'
 import { portableReminderMid, type ReminderOccurrence, type ReminderScope } from '../gateway/reminder-scope.js'
@@ -1152,7 +1153,9 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           deps.alerter.raise('model_auth', { role: 'media' })
         }
       }
-      input.ownShape = Boolean(notice || researchRow || handover)
+      input.ownShape = Boolean(
+        notice || researchRow || handover || commands.some((command) => LIST_COMMAND_TOOLS.has(command.tool))
+      )
       built = await deps.prompt.build(input)
       if (notice) {
         built.shape = {

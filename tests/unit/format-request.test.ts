@@ -174,6 +174,20 @@ describe('parseFormatRequest ignores quoted, forwarded and code text', () => {
   })
 })
 
+describe('parseFormatRequest negated detail', () => {
+  it('drops a negated legacy detail reason but keeps a real one', () => {
+    expect(parseFormatRequest('Do not explain in detail').reason).toBeUndefined()
+    expect(parseFormatRequest('Do not explain in detail').depth).toBeNull()
+    expect(parseFormatRequest('explain it in detail').reason).toBe('detail')
+    expect(parseFormatRequest("don't shorten it").reason).toBe('detail')
+    expect(parseFormatRequest('> explain in detail\nlol').reason).toBeUndefined()
+  })
+
+  it.each(['rate my plan', 'please rate this', 'can you rate it'])('"%s" still asks for a score', (text) => {
+    expect(parseFormatRequest(text).score).toEqual({ max: 10 })
+  })
+})
+
 describe('parseFormatRequest follow-up requests', () => {
   it.each([
     ['Too short, where is the ending', 'comprehensive'],
@@ -231,6 +245,8 @@ describe('parseFormatRequest false positives', () => {
     ['the exchange rate is awful', { score: null }],
     ['out of 10 people only 3 came', { score: null }],
     ['make sure you come tomorrow lol', { careful: false }],
+    ['What is the exchange rate this week?', { score: null }],
+    ['the score this season is awful', { score: null }],
     ['how many out of 10 like it?', { score: null }],
     ['her score is 8/10', { score: null }],
     ['I will never rate it out of 10', { score: null }],

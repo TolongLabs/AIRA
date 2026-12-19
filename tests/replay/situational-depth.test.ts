@@ -137,6 +137,16 @@ interface RowCase {
 
 const ROWS: RowCase[] = [
   {
+    // An applied decision reads only the speaker's own words: a quoted request lifts nothing.
+    name: 'quoted detail request lifts nothing',
+    text: '> explain in detail\nlol',
+    coverage: 'reaction',
+    route: 'light',
+    ceiling: 'Stay under 280 characters; shorter is fine.',
+    coverageLine: 'reaction',
+    reply: 'Ha, fair.'
+  },
+  {
     name: 'row 1: lol same',
     text: 'lol same',
     coverage: 'reaction',
@@ -222,8 +232,8 @@ const ROWS: RowCase[] = [
     text: 'give me 5 bullet points on better sleep',
     coverage: 'explanation',
     route: 'normal',
-    ceiling: 'Stay under 1400 characters; shorter is fine.',
-    coverageLine: 'explanation',
+    // A parsed list lifts the ceiling, as the legacy list reason does.
+    ceiling: 'Use the length the answer needs.',
     reply:
       '- Keep a fixed wake time\n- Get daylight early\n- No caffeine after noon\n- Cool the room\n- Screens off an hour before bed',
     formatOutcome: 'met'
@@ -499,6 +509,31 @@ describe('cleaning with coverage', () => {
     expect(long.steps).toContain('floor_lookup')
     expect(long.content.length).toBeLessThanOrEqual(600)
     expect(long.content.length).toBeGreaterThan(280)
+  })
+
+  it('records the outcome of the text sent when the decision was not applied', () => {
+    const request = parseFormatRequest('in one sentence please')
+    const result = cleanReply('Yes. No.', { ...base, toolsOk: [], shape: { maxChars: 600, formatRequest: request } })
+    expect(result.content).toBe('Yes. No.')
+    expect(result.formatOutcome).toBe('unmet')
+    expect(result.steps).not.toContain('format')
+  })
+
+  it('does not record a research delivery as a lookup this turn ran', () => {
+    const result = cleanReply('The summary.', { ...base, syntheticTools: true, shape: { maxChars: 1400 } })
+    expect(result.situation).toBeUndefined()
+  })
+
+  it('leaves a command list unrepaired', () => {
+    const request = parseFormatRequest('in one sentence')
+    const result = cleanReply('First reminder. Second reminder.', {
+      ...base,
+      toolsOk: [],
+      commandTool: 'reminder_list',
+      shape: { maxChars: 600, coverage: 'answer', formatRequest: request }
+    })
+    expect(result.content).toContain('Second reminder.')
+    expect(result.formatOutcome).toBeUndefined()
   })
 
   it('an explicit word limit stays binding after a lookup', () => {

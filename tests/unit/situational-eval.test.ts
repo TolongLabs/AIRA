@@ -11,7 +11,7 @@ import {
   reasoningConfusion,
   type SituationalEvalAnswer,
   type SituationalEvalItem,
-  type SituationalThresholds, 
+  type SituationalThresholds,
   situationalAnswerFromJudge,
   situationForShared,
   summarizeSituationalEval
@@ -325,11 +325,11 @@ describe('situational eval gates', () => {
     })
   })
 
-  it('is n/a, and never fails, when no item qualifies', () => {
+  it('is n/a when no item qualifies, and the run then does not pass', () => {
     const gates = evaluateGates([], [], thresholds)
     expect(gates).toHaveLength(8)
     expect(gates.every((result) => result.status === 'n/a' && result.value === null)).toBe(true)
-    expect(summarizeSituationalEval([], [], thresholds).passed).toBe(true)
+    expect(summarizeSituationalEval([], [], thresholds).passed).toBe(false)
 
     // Items without an explicit label qualify for neither explicit gate.
     const unlabelled = evaluateGates([makeItem()], [], thresholds)
