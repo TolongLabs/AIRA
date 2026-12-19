@@ -193,6 +193,8 @@ export interface MediaNoticeRequest {
   text: string
   /** One plain cause per failed link (src/media/failure-cause.ts). */
   causes: string[]
+  /** The line of each counted post that was read, as untrusted text (ADR-0219). */
+  posts?: string[]
   /** When the autofetch job that asks must answer, in epoch ms. The notice turn ends by then. */
   deadlineAt?: number
 }
@@ -467,6 +469,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     const think = batch.some((waiter) => waiter.think === true) && settings['features.think']?.value !== false
     const delivery: DeliveryKind = newest.scheduled ?? { kind: 'reply' }
     const notice = delivery.kind === 'media_notice' ? delivery.causes : undefined
+    const noticePosts = delivery.kind === 'media_notice' ? delivery.posts : undefined
     const typedRouteId =
       newest.photoBinding?.routeId ??
       (newest.typedRouteId && batch.every((waiter) => waiter.typedRouteId === newest.typedRouteId)
@@ -615,7 +618,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       window: !contextOn || maxMessages === 0 ? pending : trimmed,
       pending,
       ...(groupChat.length > 0 ? { groupChat } : {}),
-      ...(notice ? { mediaNotice: notice } : {})
+      ...(notice ? { mediaNotice: notice } : {}),
+      ...(noticePosts && noticePosts.length > 0 ? { mediaNoticePosts: noticePosts } : {})
     }
     outcome.fields.windowSize = input.window.length
     outcome.diagnostics = { request: input.pending.map((message) => message.content).join('\n\n') }
@@ -2416,6 +2420,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     if (chat?.status !== 'active') return null
     const causes = [...new Set(request.causes.filter((cause) => cause.trim() !== ''))].slice(0, 3)
     if (causes.length === 0) return null
+    const posts = (request.posts ?? []).filter((line) => line.trim() !== '').slice(0, 3)
     // A notice not started is recorded in the log with its reason; one started leaves a turn row.
     const skipped = (reason: string) => {
       logger.info('media_notice.skipped', { chatId: chat.chatId, reason })
@@ -2438,7 +2443,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     const reply = await admit(
       chat,
       { chatId: chat.chatId, mid, senderId: ROUTINE_SENDER },
-      { kind: 'media_notice', causes, deadlineAt },
+      { kind: 'media_notice', causes, ...(posts.length > 0 ? { posts } : {}), deadlineAt },
       (db) => {
         storeUserMessage(
           db,

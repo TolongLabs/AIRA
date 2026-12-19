@@ -13,6 +13,7 @@ import type { Logger } from '../records/logger.js'
 import { endJobRun, startJobRun } from '../records/turn-record.js'
 import { getChatByWaId } from '../settings/chats.js'
 import { platformSwitchOn, resolveSettings } from '../settings/settings.js'
+import { formatSocialPostLine } from '../social/format.js'
 import { mirrorVideoRangeBytes } from '../social/mirror-readers.js'
 import { groupOperations, type SocialMirrorSettings } from '../social/readers.js'
 import type { SocialLookupTrace, SocialPost, SocialPostLookup } from '../social/types.js'
@@ -138,9 +139,15 @@ export interface AutofetchOptions {
     mid: string
     text: string
     causes: string[]
+    /** The line of each counted post that was read, as the reply's media block shows it (ADR-0219). */
+    posts?: string[]
     deadlineAt: number
   }) => Promise<string | null>
 }
+
+/** At most this many read posts, each text capped, reach a failure notice (docs/trd/media-pipelines.md#failure-notice). */
+const NOTICE_MAX_POSTS = 3
+const NOTICE_POST_TEXT_CHARS = 500
 
 /** One notice per chat in this window, so a burst of failed links is explained once. */
 export const AUTOFETCH_NOTICE_WINDOW_MS = 2 * 60_000
@@ -484,7 +491,7 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
     input: AutofetchInput,
     chatId: string,
     inGroup: boolean,
-    found: { causes: string[]; unseen: string[] },
+    found: { causes: string[]; unseen: string[]; posts: string[]; unseenPosts: string[] },
     deadlineAt: number
   ): Promise<string | undefined> {
     if (!options.notice || typeof input.addressed !== 'boolean' || !input.mid) return undefined
@@ -493,6 +500,7 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
     if (!unaddressedGroup && input.addressed === false) return undefined
     const causes = unaddressedGroup ? found.causes : found.unseen
     if (causes.length === 0) return undefined
+    const posts = (unaddressedGroup ? found.posts : found.unseenPosts).slice(0, NOTICE_MAX_POSTS)
     const skipped = (reason: string) => {
       options.logger?.info('autofetch.notice_skipped', { reason })
       return undefined
@@ -505,7 +513,14 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
       // The notice may queue behind the chat's turns: the media never waits past the job's deadline for it.
       let timer: NodeJS.Timeout | undefined
       const text = await Promise.race([
-        options.notice({ chatWaId: input.chat, mid: input.mid, text: input.text, causes, deadlineAt }),
+        options.notice({
+          chatWaId: input.chat,
+          mid: input.mid,
+          text: input.text,
+          causes,
+          ...(posts.length > 0 ? { posts } : {}),
+          deadlineAt
+        }),
         new Promise<null>((resolve) => {
           timer = setTimeout(() => resolve(null), remaining)
           timer.unref()
@@ -542,6 +557,9 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
       // Every cause, and those a normal reply to the same message cannot see (docs/trd/media-pipelines.md#failure-notice).
       const causes: string[] = []
       const unseen: string[] = []
+      // The line of each counted post that was read, such as a gated post's author and caption (ADR-0219).
+      const posts: string[] = []
+      const unseenPosts: string[] = []
       // The link a normal reply to this message reads, if any: it learns only why that link's lookup failed.
       const replyKey = replyLinkKey([input.text], (url) => findLinkTarget([url]), allowed.replyAllow)
       try {
@@ -613,7 +631,13 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
             )
             const cause = saved.length === 0 ? causeFor(reason) : null
             if (cause && !causes.includes(cause)) causes.push(cause)
-            if (cause && !(turnsLink && lookup?.status === 'failed') && !unseen.includes(cause)) unseen.push(cause)
+            const seen = turnsLink && lookup?.status === 'failed'
+            if (cause && !seen && !unseen.includes(cause)) unseen.push(cause)
+            if (cause && lookup?.status === 'found') {
+              const line = formatSocialPostLine(lookup.post, NOTICE_POST_TEXT_CHARS)
+              posts.push(line)
+              if (!turnsLink) unseenPosts.push(line)
+            }
           } catch {
             options.logger?.warn('autofetch.record_failed', { phase: 'lookup' })
           }
@@ -654,7 +678,13 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
         }
         options.logger?.info('autofetch.done', counts)
       }
-      const notice = await noticeFor(input, chatId, allowed.inGroup, { causes, unseen }, jobDeadline)
+      const notice = await noticeFor(
+        input,
+        chatId,
+        allowed.inGroup,
+        { causes, unseen, posts, unseenPosts },
+        jobDeadline
+      )
       return { media, ...(deliveryKey ? { deliveryKey } : {}), ...(notice ? { notice } : {}) }
     },
     claim(key) {

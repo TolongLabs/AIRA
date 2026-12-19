@@ -12,7 +12,7 @@ export type DeliveryKind =
   | { kind: 'proactive' }
   | { kind: 'routine' }
   /** A short explanation of why a shared post's media was not sent. Mute and quiet hours apply. */
-  | { kind: 'media_notice'; causes: string[]; deadlineAt: number }
+  | { kind: 'media_notice'; causes: string[]; posts?: string[]; deadlineAt: number }
 
 export interface DeliverySettings {
   /** The resolved `muted` setting: false, or who muted and when. */

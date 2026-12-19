@@ -89,6 +89,8 @@ export interface TurnInput {
   groupChat?: { senderId: string; content: string; at: string }[]
   /** Why a shared post's media was not sent, one plain cause each. Present only on a media notice turn. */
   mediaNotice?: string[]
+  /** The line of each read post a media notice explains, as untrusted text (ADR-0219). */
+  mediaNoticePosts?: string[]
 }
 
 /** Step 5. Prompt Engine implements it. */
