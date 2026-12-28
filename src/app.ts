@@ -203,6 +203,11 @@ function modelClient(
 export async function createApp(options: AppOptions): Promise<App> {
   const installationMode = installationModeFromEnv(options.env)
   const standalone = installationMode === 'standalone'
+  if (options.config.agents.enabled === 'on') {
+    if (standalone) throw new ConfigError('Agents require the legacy gateway.')
+    if (options.config.gateway.requireToken !== 'on') throw new ConfigError('Agents require gateway.requireToken on.')
+    if (!options.config.agents.publicUrl) throw new ConfigError('Agents require an HTTPS agents.publicUrl.')
+  }
   if (standalone) requireDeployable(options.config, installationMode)
   const standaloneModels = standalone
     ? createStandaloneModelStore(options.config.storage.path, options.config)
