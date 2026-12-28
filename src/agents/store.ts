@@ -76,6 +76,14 @@ function label(value: string): string {
   return name
 }
 
+export function checkInLabels(input: { name: string; project: string }) {
+  const name = label(input.name)
+  const project = label(input.project)
+  if (/(^|\/)\.{0,2}(\/|$)/.test(name) || project.includes('/') || project === '.' || project === '..')
+    throw new AgentError('name_invalid', 'Use a plain name and a project folder without a path.')
+  return { name, project }
+}
+
 export function createStore(runtime: AgentRuntime, endAccess: EndAccess): Store {
   return {
     session,
@@ -131,13 +139,9 @@ export function createStore(runtime: AgentRuntime, endAccess: EndAccess): Store 
       )
     },
     checkIn(db, connectionId, input) {
-      const name = label(input.name)
-      const project = label(input.project)
+      const { name, project } = checkInLabels(input)
       if (!/^[A-Za-z0-9._:-]{8,128}$/.test(input.clientSessionId)) {
         throw new AgentError('session_mismatch', 'Use this session’s own id.')
-      }
-      if (project.includes('/') || project === '.' || project === '..') {
-        throw new AgentError('name_invalid', 'Use a project folder name without a path.')
       }
       if (
         !db

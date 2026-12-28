@@ -1,6 +1,11 @@
 import type { Db } from '../storage/database.js'
 import type { AgentRuntime, Membership } from './types.js'
 
+export function displayLabel(label: string | null) {
+  const value = label?.trim()
+  return value && !/@|(?:\p{Nd}[\s()+.-]*){7}|\p{C}/u.test(value) ? value : null
+}
+
 export function allowedDm(runtime: AgentRuntime, db: Db, subject: string): string | null {
   const dm = db
     .prepare<[string], { chat_id: string }>(

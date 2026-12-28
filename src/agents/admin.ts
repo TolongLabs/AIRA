@@ -1,11 +1,12 @@
 import { setSetting } from '../settings/settings.js'
 import type { Db } from '../storage/database.js'
+import { displayLabel } from './membership.js'
 import { AgentError, type AgentRuntime, type AgentsAdmin, type EndAccess } from './types.js'
 
 // Keep the selected DM stable when the same subject has several identities.
 const candidates = `
   WITH active AS (
-    SELECT i.subject_id, c.chat_id, c.label, c.wa_id,
+    SELECT i.subject_id, c.chat_id, coalesce(nullif(trim(c.label),''),i.display_name) AS label, c.wa_id,
       row_number() OVER (PARTITION BY i.subject_id ORDER BY
         c.chat_id IS p.dm_chat_id DESC, c.created_at, c.chat_id) AS priority
     FROM identity i JOIN chat c USING(wa_id)
@@ -45,7 +46,7 @@ function listPeople(db: Db) {
     .all()
   return rows.map(({ label, allowed, conflicted, ...counts }) => ({
     ...counts,
-    name: label && !/@|(?:\d[\s()+.-]*){7}/.test(label) ? label : 'Unnamed person',
+    name: displayLabel(label) ?? 'Unnamed person',
     allowed: !!allowed,
     conflicted: !!conflicted
   }))

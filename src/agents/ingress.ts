@@ -57,8 +57,6 @@ function decide(
     })
     return true
   }
-  if (actor.provenance !== 'authored')
-    return answer('trouble', actor.provenance === 'transcript' ? 'text_only' : 'type')
   const quoted = event.quotedMid
     ? db
         .prepare<[string, string], Quote>(
@@ -69,12 +67,15 @@ function decide(
   if (event.quotedMid && !quoted) return answer('gone')
   if (quoted && quoted.for_subject_id !== actor.subjectId)
     return actor.chatType === 'group' && !event.mentionsBot ? false : answer('notOwner')
+  if (actor.provenance !== 'authored')
+    return answer('trouble', actor.provenance === 'transcript' ? 'text_only' : 'type')
   if (actor.chatType === 'dm' && known && allowedDm(runtime, db, actor.subjectId) !== actor.chatId) return false
   if (!quoted || (!quoted.session_id && ['connect', 'connected', 'slash', 'cancelled'].includes(quoted.moment))) {
     if (options.commands(db, actor, event)) return true
   }
   if (quoted && !quoted.session_id) return answer('gone')
-  if (!known) return answer('notAllowed')
+  // An unverified speaker cannot use a send code. Give the same refusal for a real or invented code.
+  if (!known) return answer(/^(send|cancel)\s+[a-z]\d$/i.test(event.text.trim()) ? 'notOwner' : 'notAllowed')
   if (quoted && !event.text.trim()) return answer('trouble', 'text_only')
   if (quoted && event.text.length > 1000) return answer('trouble', 'long')
   const result = options.reply(db, actor, event)

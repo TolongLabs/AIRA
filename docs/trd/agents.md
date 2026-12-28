@@ -47,7 +47,8 @@ Require a machine name and consent. Show a four-character random code containing
 type `link CODE` and `yes CODE` in their DM within ten minutes. Bind the claim to that person. Five wrong claims in
 an hour block further claims for an hour. Show the approver before Finish. Issue a one-use 60-second grant, bound to
 client, redirect, verifier and resource. A reused grant ends its connection. Each login creates a fresh connection,
-adding a suffix for duplicate machine and app names. Nothing is inherited.
+adding a suffix for duplicate machine and app names. Nothing is inherited. Use the DM label or a verified
+identity's display name for an empty label. Never show a phone number or a native id as an approver.
 
 Keep only hashes of 32-byte secrets. Access lasts one hour. Refresh lasts 60 days from use. Derive the next refresh
 with HMAC under a private key so concurrent refreshes within 120 seconds agree. Later reuse ends the connection.
@@ -72,7 +73,8 @@ already displayed on that share. Recheck the share and the owner's membership at
 
 The five tools are `check_in`, `report`, `ask_user`, `get_messages` and `send_file`. Serve both MCP eras through the
 stateless SDK handler. Every successful call can carry the oldest ten waiting messages as structured content and
-equivalent JSON text. Errors have a code and no messages. A repeated operation id returns just its first result, even across report and question calls.
+equivalent JSON text. Errors have a code and no messages. A repeated operation id returns just its first result,
+even across report and question calls.
 A report closes open questions on success. Limit questions to three open per session, waiting messages to 20,
 finished cards to six per session per hour and all cards to 30 per person per hour. Excess reports update the list.
 
@@ -95,6 +97,9 @@ Preparing a message, file or next group result creates a draft. Return `NO_REPLY
 memory. The owner must type `send K7` or `cancel K7` in the same chat after draft creation within ten minutes.
 Check any quoted id against that card. Never reuse a code for a person within a day. Limit drafts to 100 per day.
 Only the next finished or failed result consumes a confirmed group post. It lapses after a day.
+On both transports a successful preparation ends the turn. Admit no later tool, answer or correction.
+Return the last three real problems to that speaker in a DM, with only the code, time and known disconnect cause.
+In groups return only `off_here` or `ask_in_dm`. Record no user text in diagnostics or the problem history.
 
 A quoted answer goes to that session. Editing a confirmation replaces the draft. Only a quoted result, failure or
 question starting with “explain this” may consume the text. Take it atomically, make one API-only, tool-free request
@@ -112,6 +117,8 @@ autofetch. Provision atomically in warn mode. Read only an owned private key in 
 use the existing gateway environment variable `AIRA_HOST_DATA_DIR` as their root. The deployment probe, simulator and
 bench use the key of their own scratch store. Log a missing credential with the matched route, never the header.
 Check the bearer before reading bodies. Always authenticate the six POST routes under `/v1/aira/agents/`.
+At shutdown refuse new claims, end waits and accept authenticated acknowledgements for outstanding deliveries
+within the existing shutdown grace period. Close immediately when drained.
 
 | Route   | Purpose                                                                                                   |
 | ------- | --------------------------------------------------------------------------------------------------------- |
@@ -128,7 +135,7 @@ a possible agent quote to the window, autofetch or group context. Preserve ordin
 claiming. Poll every second. Hold a failed lookup for up to 30 seconds, then use the chat's outage line.
 Journal only ids and times. Delete temporary files at startup and after sending.
 
-### Adapter installation
+### Adapter Installation
 
 Keep the listener off during installation. With the selected gateway stopped, preserve its helper, journal and
 seven reviewed files. Use a staged copy of the reviewed gateway and the release's `deploy/gateway` directory.
@@ -172,7 +179,8 @@ JPG. Discard partial bytes, allow up to three attempts and never serve the file.
 ## Privacy
 
 Each accepted adapter event records its internal ids, time, input character count and outcome in one command turn.
-SQLite holds metadata only. Keep text and uploads in `/data/agents/{text,files}` with directory mode 0700 and files 0600. Fsync before publishing. Use a single copy per text. Expire instructions after 23 hours. Check text deadlines
+SQLite holds metadata only. Keep text and uploads in `/data/agents/{text,files}` with directory mode 0700 and files 0600.
+Fsync before publishing. Use a single copy per text. Expire instructions after 23 hours. Check text deadlines
 on every read and claim. Sweep before serving and every minute using the earlier of wall and elapsed deadlines at
 23 hours 50 minutes. Explanations inherit the source deadline. Delete orphan and future-dated files at startup.
 Delete uploads on settlement or within an hour. Limit each person to 400 texts and 15 MiB of files. Stop at 200 MiB

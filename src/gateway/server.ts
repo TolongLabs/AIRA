@@ -556,6 +556,7 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
       const handle = options.agentsGateway
       response.setHeader('cache-control', 'no-store')
       if (!gatewayAuthorized(request.headers.authorization, options.legacyAuth?.token)) {
+        log.warn('gateway.token_missing', { route: path })
         response.setHeader('connection', 'close')
         json(response, 401, { error: { code: 'gateway_auth_required' } })
       } else if (!options.ready() || !handle) {

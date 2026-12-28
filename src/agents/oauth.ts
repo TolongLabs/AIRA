@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { Db } from '../storage/database.js'
 import { type Client, createClients, matches, OAuthError, requireValid, saveClient } from './clients.js'
 import { consentPage, page, waitingPage } from './connect-page.js'
+import { allowedDm, displayLabel } from './membership.js'
 import type { AgentRuntime, ClientApp, EndAccess, Login } from './types.js'
 
 const minute = 60000
@@ -144,16 +145,14 @@ function linkCode(db: Db) {
   }
 }
 
-function person(runtime: AgentRuntime, db: Db, subject: string | null) {
-  const row = db
-    .prepare<[string | null], { dm_chat_id: string; label: string }>(
-      `
-    SELECT p.dm_chat_id,c.label FROM agent_person p JOIN chat c ON c.chat_id=p.dm_chat_id
-    WHERE p.subject_id=? AND p.state='allowed' AND c.type='dm'
-    AND NOT EXISTS (SELECT 1 FROM agent_alias WHERE wa_id=c.wa_id AND conflicted=1)`
-    )
-    .get(subject)
-  return row && runtime.enabledHere(row.dm_chat_id) ? row : null
+function approver(runtime: AgentRuntime, db: Db, subject: string | null) {
+  const dm = subject && allowedDm(runtime, db, subject)
+  if (!dm) return null
+  return displayLabel(
+    db.prepare<[string], string | null>(`SELECT NULLIF(COALESCE(NULLIF(trim(c.label),''),trim(i.display_name)),c.wa_id)
+        FROM chat c JOIN identity i USING(wa_id) WHERE c.chat_id=?`).pluck().get(dm) ??
+      null
+  )
 }
 
 function machineName(db: Db, subject: string, machine: string, app: ClientApp) {
@@ -206,7 +205,7 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
   function link(subject: string, code: string) {
     const now = runtime.now().getTime()
     return storage.tx((db) => {
-      if (!person(runtime, db, subject)) return null
+      if (!allowedDm(runtime, db, subject)) return null
       const misses = db
         .prepare<[string, string], { kind: string; total: number }>(
           `
@@ -240,7 +239,7 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
 
   function answer(subject: string, code: string, yes: boolean) {
     return storage.tx((db) => {
-      if (!person(runtime, db, subject)) return false
+      if (!allowedDm(runtime, db, subject)) return false
       return (
         db
           .prepare(
@@ -345,8 +344,8 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
       if (login.state === 'coded') return { status: 'waiting' }
       if (login.state === 'denied' || login.state === 'claimed') return { status: login.state }
       if (login.state !== 'approved') return { status: 'expired' }
-      const name = person(runtime, db, login.subject_id)?.label.trim()
-      if (!name || /@|\d{7,}/.test(name)) return { status: 'denied' }
+      const name = approver(runtime, db, login.subject_id)
+      if (!name) return { status: 'denied' }
       return { status: 'approved', name, csrf: mac('finish:' + id + ':' + cookie + ':' + name) }
     })
   }
@@ -362,7 +361,7 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
         )
         .get(id, hash(cookie), iso(now), resource())
       requireValid(login)
-      const name = person(runtime, db, login.subject_id)?.label.trim()
+      const name = approver(runtime, db, login.subject_id)
       requireValid(name && equal(mac('finish:' + id + ':' + cookie + ':' + name), params.get('csrf') ?? ''))
       const code = secret()
       db.prepare(
@@ -419,7 +418,7 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
         requireValid(row && row.kind === 'refresh' && row.client_id === client, 'invalid_grant')
         if (row.replaced_at && now >= Date.parse(row.replaced_at) + 120000) return { reuse: row.connection_id }
         requireValid(
-          (row.replaced_at || row.expires_at > iso(now)) && person(runtime, db, row.subject_id),
+          (row.replaced_at || row.expires_at > iso(now)) && allowedDm(runtime, db, row.subject_id),
           'invalid_grant'
         )
         const next = 'art_' + mac(raw)
@@ -453,7 +452,7 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
         login.state === 'issued' &&
           login.expires_at > iso(now) &&
           login.subject_id &&
-          person(runtime, db, login.subject_id),
+          allowedDm(runtime, db, login.subject_id),
         'invalid_grant'
       )
       const connection = 'conn_' + randomBytes(16).toString('hex')
@@ -565,7 +564,7 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
         if (
           row?.kind !== 'access' ||
           row.expires_at <= runtime.now().toISOString() ||
-          !person(runtime, db, row.subject_id)
+          !allowedDm(runtime, db, row.subject_id)
         )
           return null
         return { door: 'mcp' as const, connectionId: row.connection_id, subjectId: row.subject_id, app: row.app }
