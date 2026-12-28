@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { AGENT_MOMENTS, type AgentMoment } from '../agents/types.js'
 
 export const PACK_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/
 export const MOOD_KEY = /^[a-z][a-z0-9_]{0,31}$/
@@ -109,10 +110,26 @@ const lineValue = z
   .max(300)
   .refine((s) => !/[\r\n]/.test(s), { message: 'must not contain a line break' })
 
+const NO_SLOT = new Set(['confirm', 'groupNext', 'connect', 'connected', 'cancelled', 'notAllowed', 'gone', 'trouble'])
+const agentLine = lineValue
+  .max(160)
+  .refine((s) => s.trim().length > 0 && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(s), 'must be one nonblank line')
+  .refine((s) => !/[{}]/.test(s.replace('{session}', '')), 'only one {session} slot is allowed')
+const agentVariants = (moment: AgentMoment) =>
+  z
+    .array(NO_SLOT.has(moment) ? agentLine.refine((s) => !s.includes('{session}'), 'no slot allowed') : agentLine)
+    .min(1)
+    .max(5)
+const agentShape = Object.fromEntries(AGENT_MOMENTS.map((key) => [key, agentVariants(key)])) as Record<
+  AgentMoment,
+  ReturnType<typeof agentVariants>
+>
+
 const lineShape = Object.fromEntries(LINE_KINDS.map((kind) => [kind, lineValue])) as Record<LineKind, typeof lineValue>
 
 export const linesSchema = z.strictObject({
   ...lineShape,
+  agents: z.strictObject(agentShape).optional(),
   feedback: lineValue.optional(),
   researchStarted: lineValue.optional(),
   researchTopic: lineValue.optional(),

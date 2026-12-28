@@ -12,3 +12,20 @@ researchTopic: 'Send /research followed by the topic to research.'
 researchBusy: 'Research is already in progress in this chat.'
 researchFailed: 'This research job could not finish.'
 offerPdf: 'Reply yes if you would like a PDF report of these findings.'
+agents:
+  finished: ['{session} has finished.', 'Good news: {session} is done.']
+  question: ['{session} has a question for you.', '{session} needs a word with you.']
+  failed: ['{session} ran into a problem.', '{session} had to stop.']
+  confirm: ['Is this the right session?', 'Shall I go ahead with this one?']
+  saved: ['Saved for {session}.', 'I will hold this for {session}.']
+  pickedUp: ['{session} has your message.', '{session} took your message.']
+  expired: ['{session} never picked up your message.']
+  groupNext: ['I will post the next result here.']
+  notOwner: ['Only its owner can instruct {session}.']
+  file: ['Here is the file from {session}.']
+  connect: ['Someone wants to connect an agent to you.']
+  connected: ['You are connected.']
+  cancelled: ['All right, I dropped it.']
+  notAllowed: ['I cannot connect agents for you yet.']
+  gone: ['I no longer have that.']
+  trouble: ['That did not go through.']

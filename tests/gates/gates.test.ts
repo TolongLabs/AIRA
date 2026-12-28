@@ -21,7 +21,12 @@ describe('Persona Purity', () => {
     for (const pack of packs.values()) {
       // The shipped example pack is named after the word "example", which code may use. Any other name may not appear.
       if (pack.id !== 'example') phrases.add(pack.card.displayName)
-      for (const line of Object.values(pack.lines)) phrases.add(line)
+      for (const line of Object.values(pack.lines)) {
+        if (typeof line === 'string') phrases.add(line)
+        else if (line) {
+          for (const variants of Object.values(line)) for (const variant of variants) phrases.add(variant)
+        }
+      }
       for (const mood of pack.moods.values()) {
         for (const phrase of [...mood.openers, ...mood.endings]) if (phrase.length >= 12) phrases.add(phrase)
       }
