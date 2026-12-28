@@ -236,6 +236,69 @@ describe('reads open only what the turn has seen', () => {
     expect(fakes.pages).toEqual([])
   })
 
+  it('lets read_post use the chosen social result without automatically opening other results', async () => {
+    const url = 'https://x.com/i/status/9'
+    const { registry, makeCtx, fakes } = setup({
+      socialSearch: async () => [
+        { url: 'https://x.com/i/status/8', snippet: 'other' },
+        { url, snippet: 'chosen' }
+      ]
+    })
+    const ctx = makeCtx()
+    expect(await call(registry, 'social_search', { platform: 'x', query: 'sunrise' }, ctx, 'discover')).toMatchObject({
+      ok: true,
+      data: { untrusted: true, results: [{ source: 's1' }, { source: 's2', url }] }
+    })
+    expect(fakes.posts).toEqual([])
+    expect(await call(registry, 'read_post', { source: 's2' }, ctx, 'read')).toMatchObject({ ok: true })
+    expect(fakes.posts).toEqual([url])
+    expect(fakes.pages).toEqual([])
+    expect(await call(registry, 'read_post', { source: 's2' }, makeCtx(), 'later')).toMatchObject({
+      code: 'unseen_link'
+    })
+  })
+
+  it.each(['features.search', 'features.social', 'social.platforms.tiktok'])(
+    'blocks discovery before any request when %s is off',
+    async (key) => {
+      let calls = 0
+      const { registry, storage, makeCtx } = setup({
+        socialSearch: async () => {
+          calls++
+          return []
+        }
+      })
+      const ctx = makeCtx()
+      setSetting(storage, { level: 'chat', scope: ctx.chat.chatId, key, value: false, actor: 'test' })
+      ctx.settings = resolveSettings(storage, ctx.chat)
+      expect(
+        await call(registry, 'social_search', { platform: 'tiktok', query: 'street food' }, ctx, 'disabled')
+      ).toMatchObject({ ok: false, kind: 'refused' })
+      expect(calls).toBe(0)
+    }
+  )
+
+  it('rejects private identifiers and arbitrary routes before discovery', async () => {
+    let calls = 0
+    const { registry, makeCtx } = setup({
+      socialSearch: async () => {
+        calls++
+        return []
+      }
+    })
+    const ctx = makeCtx()
+    for (const [index, args] of [
+      { platform: 'tiktok', query: 'https://example.com' },
+      { platform: 'x', query: 'example@test.invalid' },
+      { platform: 'x', query: 'a\nb' },
+      { platform: 'treg.web.search', query: 'news' },
+      { platform: 'instagram', query: 'places', endpoint: 'paid' }
+    ].entries()) {
+      expect(await call(registry, 'social_search', args, ctx, 'unsafe-' + index)).toMatchObject({ ok: false })
+    }
+    expect(calls).toBe(0)
+  })
+
   it('opens a link a web search returned, and the footer names it as found and read', async () => {
     const { registry, fakes, makeCtx } = setup()
     const ctx = makeCtx()

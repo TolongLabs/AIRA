@@ -282,6 +282,7 @@ export const configSchema = z.strictObject({
   }),
   social: z
     .strictObject({
+      discovery: z.enum(['off', 'treg']).default('off'),
       mirrors: z
         .strictObject({
           tiktok: z.enum(['off', 'read', 'read_and_group']).default('off'),

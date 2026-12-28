@@ -19,6 +19,21 @@ const base: CleanOptions = {
   maxBubbles: 3
 }
 
+describe('social search links', () => {
+  it('keeps only the marked post link, exactly once even with the footer off', () => {
+    const turnSources = createTurnSources()
+    const urls = ['https://x.com/i/status/11', 'https://x.com/i/status/112']
+    const sources = urls.map((url) => {
+      turnSources.add(url, 'search:find')
+      return { url, kind: 'social' as const, lookup: 'search:find' as const }
+    })
+    const options = { ...base, turnSources, sources, toolsOk: ['social_search'], footerOff: true }
+    expect(cleanReply('Second [s2]', options).content).toBe('Second\n\n' + urls[1])
+    expect(cleanReply('Here ' + urls[1] + ' [s2]', options).content).toBe('Here ' + urls[1])
+    expect(cleanReply('Both ' + urls[1], options).content).toBe('Both ' + urls[1] + '\n\n' + urls[0])
+  })
+})
+
 describe('buildFooter', () => {
   it('lists tools once, in call order, in italics, with at most three labels and a count', () => {
     expect(buildFooter([])).toBeUndefined()

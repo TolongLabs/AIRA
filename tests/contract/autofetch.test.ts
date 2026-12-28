@@ -28,6 +28,7 @@ import type { SocialLookupTrace, SocialPost, SocialPostLookup } from '../../src/
 import { findLinkTarget, parseOfficialSocialPostUrl, type SocialPostTarget } from '../../src/social/urls.js'
 import { SocialPostViewer } from '../../src/social/viewer.js'
 import type { Storage } from '../../src/storage/database.js'
+import { createTregSearch } from '../../src/tools/treg.js'
 import type { TurnService } from '../../src/turn/pipeline.js'
 import { socialUrlPairs } from '../support/social-url-pairs.js'
 import { tmpDir, tmpStorage } from '../support/tmp.js'
@@ -164,6 +165,28 @@ function testMediaBytes(kind: 'jpg' | 'png' | 'mp4', url: string): Buffer {
 }
 
 describe('autofetch', () => {
+  it('accepts a pasted discovery link and sends only the media verified by the existing reader', async () => {
+    const video = { url: 'https://v16m.tiktokcdn.com/clip.mp4', bytes: null, headers: null, hasAudio: true }
+    const env = setup({
+      mirrors: { tiktok: 'read_and_group' },
+      posts: { 'tiktok:123': { video, videoCount: 1, durationSec: 42 } }
+    })
+    const search = createTregSearch('test-token', async () =>
+      Response.json({
+        output: { videos: [{ author: 'example', id: '123', caption: 'clip', cover: 'https://cdn.test/thumb.png' }] }
+      })
+    )
+    const [post] = await search('tiktok', 'clip', new AbortController().signal)
+    expect(env.lookups).toEqual([])
+    const off = setup({ on: false })
+    expect(await off.autofetch.fetch({ chat: off.waId, text: post!.url })).toEqual([])
+    expect(off.lookups).toEqual([])
+    const media = await env.autofetch.fetch({ chat: env.waId, text: post!.url })
+    expect(media.map((item) => item.kind)).toEqual(['video'])
+    expect(env.lookups).toEqual(['tiktok:123'])
+    expect(env.downloads).toEqual([video.url])
+  })
+
   it.each(Object.entries(socialUrlPairs))(
     'routes %s messages into watching and permitted DM deliveries',
     async (platform, [alias, canonical]) => {

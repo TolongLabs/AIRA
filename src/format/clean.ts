@@ -1,5 +1,6 @@
 import type { LineKind } from '../character/schema.js'
 import type { Coverage, Situation } from '../prompt/situation.js'
+import { linkUrls } from '../social/urls.js'
 import type { SourceUse } from '../tools/registry.js'
 import { sourceKey, type TurnSources } from '../turn/sources.js'
 import type { CleanedReply, ReplyCleaner } from '../turn/types.js'
@@ -838,6 +839,12 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
     }
 
     const selectedUrls = footerUrls(options.sources ?? [], marked)
+    // A domain or short link cannot be pasted back into autofetch. Keep selected post addresses in the body.
+    const postLinks = replacedBy
+      ? []
+      : selectedUrls.filter((url) =>
+          options.sources?.some((use) => typeof use !== 'string' && use.kind === 'social' && use.url === url)
+        )
     const footerFor = (tools: string[]) =>
       replacedBy || options.footerOff
         ? undefined
@@ -859,12 +866,17 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
     const { bubbles, trimmed } = splitBubbles(current, {
       maxChars: options.bubbleMaxChars,
       maxBubbles: options.maxBubbles,
-      reserveChars
+      reserveChars: reserveChars + postLinks.reduce((size, url) => size + url.length + 2, 0)
     })
     if (trimmed) steps.push('bubbles_trimmed')
 
     const capitalised = options.capitals === false ? bubbles : bubbles.map(capitaliseParagraphs)
     if (capitalised.some((bubble, i) => bubble !== bubbles[i])) steps.push('capitals')
+    if (postLinks.length && capitalised.length) {
+      const written = new Set(capitalised.flatMap(linkUrls))
+      const missing = postLinks.filter((url) => !written.has(url))
+      if (missing.length) capitalised[capitalised.length - 1] += '\n\n' + missing.join('\n')
+    }
     if (notice) {
       if (capitalised.length === 0) capitalised.push(notice)
       else capitalised[capitalised.length - 1] += `\n\n${notice}`

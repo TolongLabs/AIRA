@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
+import { RESEARCH_TOOLS } from '../format/footer.js'
 import { loadSituationText } from '../prompt/situation-text.js'
 import { recordSocialLookup } from '../records/autofetch.js'
 import type { Logger } from '../records/logger.js'
@@ -62,7 +63,7 @@ export interface RegistryDeps {
 export interface SourceUse {
   url: string
   lookup: SourceLookup
-  kind: 'read' | 'found'
+  kind: 'read' | 'found' | 'social'
 }
 
 export interface CommandEntry {
@@ -614,14 +615,14 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
       if (seen === undefined) return
       const url = (data as { url?: string })?.url ?? seen.url
       uses.push({ url, lookup: seen.lookup, kind: 'read' })
-    } else if (name === 'web_search') {
+    } else if (name === 'web_search' || name === 'social_search') {
       const lookup = searchLookup(callId)
       const search = data as { results?: { url?: unknown }[]; brief?: { passages: { url: string }[] } }
       const results = search?.results ?? search?.brief?.passages ?? []
       for (const result of results) {
         if (typeof result.url !== 'string') continue
         context.sources.add(result.url, lookup)
-        uses.push({ url: result.url, lookup, kind: 'found' })
+        uses.push({ url: result.url, lookup, kind: name === 'social_search' ? 'social' : 'found' })
       }
     } else return
     byCall.set(callId, uses)
@@ -846,7 +847,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     reserved: boolean
   ): Promise<ToolResult> => {
     const startedAt = now()
-    if (name === 'web_search' || name === 'read_page' || name === 'read_post') {
+    if (RESEARCH_TOOLS.has(name)) {
       const byCall = footer.get(context.turnId) ?? new Map<string, SourceUse[]>()
       if (!byCall.has(call.callId)) byCall.set(call.callId, [])
       footer.set(context.turnId, byCall)
@@ -1072,10 +1073,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
       const lines = ['Tools:', ...items.map((item) => `- ${item.name}: ${item.description}`)]
       // Lookup guidance is static text (docs/trd/prompt-engine.md#situations): appended once when a lookup tool is
       // offered and situational depth is on, so the tool rules do not vary per turn and the prompt cache holds.
-      if (
-        deps.config.judge?.situational === 'on' &&
-        items.some((item) => item.name === 'web_search' || item.name === 'read_page' || item.name === 'read_post')
-      ) {
+      if (deps.config.judge?.situational === 'on' && items.some((item) => RESEARCH_TOOLS.has(item.name))) {
         const lookup = loadSituationText('lookup')
         if (lookup !== undefined) lines.push(lookup)
       }

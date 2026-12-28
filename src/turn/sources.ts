@@ -3,10 +3,10 @@ import { linkUrls, readPolicyTarget } from '../social/urls.js'
 // The URLs one turn has seen (docs/trd/tools.md#turn-sources). read_page and read_post open only these, and a page
 // or post read ends the turn's state changes. Built fresh at step 2 of each turn, and gone with it.
 
-/** How a URL first reached the turn. Each web search keeps its own call id (`search:<callId>`). */
+/** How a URL first reached the turn. Each search keeps its own call id (`search:<callId>`). */
 export type SourceLookup = 'message' | 'quote' | 'intake' | 'canonical' | `search:${string}`
 
-/** The lookup tag for one web_search call. */
+/** The lookup tag for one web or social search call. */
 export function searchLookup(callId: string): SourceLookup {
   return `search:${callId}`
 }

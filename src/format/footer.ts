@@ -4,7 +4,7 @@ import { BUBBLE_BREAK } from '../gateway/response.js'
 import { LENGTH_CHARS } from '../prompt/shape.js'
 
 /** Tools whose successful call makes the turn a research answer (docs/trd/prompt-engine.md#reply-shape). */
-export const RESEARCH_TOOLS: ReadonlySet<string> = new Set(['web_search', 'read_page', 'read_post'])
+export const RESEARCH_TOOLS: ReadonlySet<string> = new Set(['web_search', 'social_search', 'read_page', 'read_post'])
 
 /** Skill-style commands whose answer is a list, so the length limit is lifted. */
 export const LIST_COMMAND_TOOLS: ReadonlySet<string> = new Set(['recall', 'history_search', 'reminder_list'])
@@ -29,6 +29,7 @@ export const DEFAULT_TOOL_LABELS: Readonly<Record<string, string>> = {
   history_search: 'searched the chat',
   lingo_note: 'saved a word',
   web_search: 'searched the web',
+  social_search: 'searched social posts',
   read_page: 'read a page',
   read_post: 'read a post',
   send_photo: 'sent a photo',

@@ -122,6 +122,7 @@ media:
 
 # Owned by docs/trd/reliability.md
 social:
+  discovery: 'off' # Set to treg with TREG_TOKEN for free social search (docs/trd/tools.md)
   mirrors:
     tiktok: off
     reddit: off

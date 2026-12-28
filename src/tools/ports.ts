@@ -63,6 +63,15 @@ export interface PhotoSearchPort {
   }>
 }
 
+export const DISCOVERY_PLATFORMS = ['x', 'reddit', 'tiktok', 'instagram', 'bilibili', 'threads'] as const
+export type DiscoveryPlatform = (typeof DISCOVERY_PLATFORMS)[number]
+
+export type SocialSearchPort = (
+  platform: DiscoveryPlatform,
+  query: string,
+  signal: AbortSignal
+) => Promise<{ url: string; snippet: string }[]>
+
 export interface SearchPort {
   search(query: string, signal: AbortSignal): Promise<{ title: string; url: string; snippet: string }[]>
   depthSearch?(query: string, signal: AbortSignal): ReturnType<SearchPort['search']>
@@ -107,6 +116,7 @@ export interface ToolPorts {
   noteRenderer?: NoteRenderer
   reportFormat?: ReportFormat
   memory?: MemoryPort
+  socialSearch?: SocialSearchPort
   search?: SearchPort
   photoSearch?: PhotoSearchPort
   lyrics?: LyricsPort
@@ -284,7 +294,7 @@ function trimPageText(text: string, preserveLines: boolean, maxChars: number): s
   return normalized.trim().slice(0, maxChars)
 }
 
-async function readBodyLimited(res: Response, maxBytes: number): Promise<Buffer> {
+export async function readBodyLimited(res: Response, maxBytes: number): Promise<Buffer> {
   const lenHeader = res.headers.get('content-length')
   if (lenHeader !== null) {
     const parsedLen = Number(lenHeader)
