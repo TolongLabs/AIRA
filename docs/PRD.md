@@ -209,8 +209,8 @@ at this commit).
 
 ## Non-Goals
 
-- The owner's operations tools: market alerts, news digest, starting coding sessions and handling their permission prompts, and file sending.
-  They keep working as they do today. Their pages on the owner site keep their function when the site is revamped.
+- Changing the owner's market alerts, news digest or file sending. Their pages keep working during the site revamp.
+- Starting an agent on someone's computer or handling its permission prompts. Agents MCP reaches open sessions only.
 - Replacing or upgrading Hermes Agent. It stays as the WhatsApp transport at its pinned version. Measured on
   15 Nov 2026: 55 of its 67 local patches fail against current upstream, and upstream ships the same WhatsApp library.
 - A second chat platform.

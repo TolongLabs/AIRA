@@ -344,8 +344,7 @@ Market list replacements carry the field values seen by the editor. A conflictin
 Per-chat watchlist edits check the returned scope and render the stored tickers and inheritance flag.
 A successful market edit returns a `markets` object with the persisted watchlist and alerts arrays.
 The client rejects an incomplete acknowledgement. The core writes the same markets file read by the owner tools. Digest changes preserve the other recipients
-and hours. Notice routes store the gateway's prefixed WhatsApp target. Core lookups accept both that form
-and older bare targets. A refused write retains its draft. Service actions check the resulting unit state.
+and hours. A refused write retains its draft. Service actions check the resulting unit state.
 A lost upload acknowledgement requires checking recent sends before retrying.
 
 Arming an alert for the default destination preserves rules for individual chats, including gateway IDs saved by the core.
