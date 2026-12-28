@@ -1,0 +1,278 @@
+import { describe, expect, it } from 'vitest'
+import {
+  type CardOptions,
+  renderCard,
+  renderHelp,
+  renderList,
+  renderSlash,
+  type SlashInput,
+  selectLine
+} from '../../src/agents/render.js'
+import { AGENT_MOMENTS, type AgentMoment, type SessionRow } from '../../src/agents/types.js'
+
+const machine = 'mac-laptop'
+const session = 'game map'
+const line = 'A note.'
+const now = new Date('2026-01-01T12:00:00Z')
+const groups = [
+  { chatId: 'build', name: 'Build group' },
+  { chatId: 'friends', name: 'Friends group' }
+]
+function row(name: string, state: SessionRow['state'], minutes: number): SessionRow {
+  return {
+    id: name,
+    connectionId: 'fixture',
+    subjectId: 'owner',
+    machine,
+    app: 'claude-code',
+    name,
+    project: 'sample',
+    state,
+    statusOnly: false,
+    lastSeenAt: new Date(now.getTime() - minutes * 60000).toISOString(),
+    shares: []
+  }
+}
+
+describe('agent cards', () => {
+  const cards: Record<AgentMoment, [Omit<CardOptions, 'moment'>, string]> = {
+    finished: [
+      {
+        line: "Hmph. {session} is finished. You're welcome.",
+        session,
+        machine,
+        quote: 'Added three new areas and fixed the loading bug. All tests pass.'
+      },
+      "Hmph. game map is finished. You're welcome.\n\n*game map* · ✅ Done · `mac-laptop`\n> Added three new areas and fixed the loading bug. All tests pass."
+    ],
+    question: [
+      { line, session, machine, quote: 'Which map?' },
+      'A note.\n\n*game map* · ❓ Needs You · `mac-laptop`\n> Which map?\n\nReply To This Message To Answer'
+    ],
+    failed: [
+      { line, session, machine, quote: 'Map missing.' },
+      'A note.\n\n*game map* · ⚠️ Stopped · `mac-laptop`\n> Map missing.'
+    ],
+    confirm: [
+      {
+        line,
+        session,
+        machine,
+        statusOnly: true,
+        quote: 'Send it',
+        code: 'K7',
+        target: { fileTo: 'here', group: 'Build group' },
+        quietMinutes: 120
+      },
+      'A note.\n\n*game map* · ✉️ Ready To Send · `mac-laptop`\n> Send it\n\nFile Will Be Posted In: Build group\nLast Seen 2h. It Waits Up To A Day\nReply `send K7` To Confirm'
+    ],
+    saved: [{ line, session, machine }, 'A note.\n\n*game map* · 📥 Waiting For Check-In'],
+    pickedUp: [{ line, session }, 'A note.\n\n*game map* · 📨 Picked Up'],
+    expired: [
+      { line, session, machine, quote: 'Try it' },
+      'A note.\n\n*game map* · ⏳ Expired · `mac-laptop`\n> Try it\n\nOpen That Session, Then Send It Again'
+    ],
+    groupNext: [{ line, session }, 'A note.\n\n*game map* · 📌 Next Result Posts Here'],
+    notOwner: [{ line: 'Leave {session} alone.', session }, 'Leave game map alone.'],
+    file: [{ line, session, machine, mentionName: 'You' }, '@You A note.\n\n*game map* · 📎 File Ready'],
+    connect: [
+      { line, machine, app: 'claude-code', code: '7K4P' },
+      'A note.\n\n🔗 Claude Code · `mac-laptop`\n\nReply `yes 7K4P` Only If You Started This On Your Computer Just Now'
+    ],
+    connected: [{ line, machine }, 'A note.\n\n🔗 Connected · `mac-laptop`\n\nPress Finish In Your Browser'],
+    cancelled: [{ line }, 'A note.\n\n✖️ Not Sent'],
+    notAllowed: [{ line }, 'A note.\n\nAsk The Person Who Runs This Bot'],
+    gone: [{ line }, 'A note.\n\nReply To Its Next Message Instead'],
+    trouble: [{ line, next: ['That Code Is Not Valid Now'] }, 'A note.\n\nThat Code Is Not Valid Now']
+  }
+  for (const moment of AGENT_MOMENTS)
+    it(moment, () => {
+      const [input, expected] = cards[moment]
+      expect(renderCard({ ...input, moment })).toBe(expected)
+    })
+
+  it('keeps group actions and instructions separate from incoming text', () => {
+    const input = { line, session, machine, group: true, code: 'K7', quote: 'Go', moment: 'confirm' } as const
+    const head = 'A note.\n\n*game map* · ✉️ Ready To Send\n> Go\n\n'
+    expect(renderCard(input)).toBe(head + 'Reply `send K7` To Confirm')
+    expect(renderCard({ ...input, target: { fileTo: 'dm' } })).toBe(
+      head + 'File Will Come To Our DM\nReply `send K7` To Confirm'
+    )
+    expect(renderCard({ ...input, target: { nextResultIn: 'Build group' } })).toBe(
+      head + 'Its Next Result Will Be Posted In: Build group\nReply `send K7` To Confirm'
+    )
+    expect(renderCard({ ...input, moment: 'question', statusOnly: true })).toBe(
+      'A note.\n\n*game map* · ❓ Needs You\n\nOpen It On Your Machine'
+    )
+    expect(renderCard({ ...input, mentionName: 'You', moment: 'finished' })).toBe(
+      '@You A note.\n\n*game map* · ✅ Done\n> Go'
+    )
+    expect(renderCard({ line, moment: 'cancelled', cancelledLogin: true })).toBe('A note.\n\n✖️ Not Connected')
+  })
+
+  it('quotes every line and breaks numeric tags after removing controls', () => {
+    const quote = '*Hi*\r\n@\u200b000\r@\u202e000\n\n> _ok_\u2028`x`\u2029@\u0000000'
+    expect(renderCard({ line, session, moment: 'failed', quote })).toBe(
+      'A note.\n\n*game map* · ⚠️ Stopped\n> *Hi*\n> @\u200b000\n> @\u200b000\n> \n> > _ok_\n> `x`\n> @\u200b000'
+    )
+    const long = renderCard({ line, session, moment: 'question', quote: '🍀'.repeat(3000) })
+    expect(long.length).toBeLessThanOrEqual(3900)
+    expect(long.endsWith('…\n\nReply To This Message To Answer')).toBe(true)
+  })
+
+  it('skips the previous variant whenever there is a choice', () => {
+    expect(selectLine(['one'], 0)).toBe(0)
+    expect(selectLine(['one', 'two'], 0)).toBe(1)
+    expect(selectLine(['one', 'two'], 1)).toBe(0)
+    expect([0, 2]).toContain(selectLine(['one', 'two', 'three'], 1))
+    expect([0, 1]).toContain(selectLine(['one', 'two'], null))
+  })
+})
+
+describe('session lists', () => {
+  const shared = { ...row(session, 'idle', 20), shares: [{ chatId: 'build', shownName: session }] }
+  it('renders the DM board', () => {
+    const sessions = [
+      row('client API', 'needs_you', 4),
+      row('payroll fix', 'working', 30),
+      shared,
+      { ...row('new post', 'working', 120), machine: 'hp-workstation', app: 'codex' as const }
+    ]
+    expect(
+      renderList({ sessions, now, groups, missed: [{ session: 'payroll fix', moment: 'pickedUp', time: '14:05' }] })
+    ).toBe(
+      [
+        '*Your Agents* · 1 Needs You',
+        '',
+        '`mac-laptop` · Claude Code',
+        '├ 1. *client API* · ❓ Needs You',
+        '├ 2. *payroll fix* · Working',
+        '└ 3. *game map* · Idle 20m → A',
+        '',
+        '`hp-workstation` · Codex',
+        '└ 4. *new post* · Last Seen 2h',
+        '',
+        '*Your Groups*',
+        '├ A. Build group',
+        '└ B. Friends group',
+        '',
+        '*Updates You Missed*',
+        '└ *payroll fix* · 📨 Picked Up 14:05',
+        '',
+        'Share One: `/dev share 3 to B`'
+      ].join('\n')
+    )
+  })
+  it('shows only current shared names in groups', () => {
+    const sessions = [{ ...shared, name: 'other map' }, row('hidden', 'working', 2)]
+    expect(renderList({ sessions, now, groups, groupId: 'build' })).toBe(
+      '*Your Sessions Here*\n└ 1. *game map* · Idle 20m'
+    )
+    expect(renderList({ sessions, now, groupId: 'friends' })).toBe('*No Sessions Shared Here*')
+    expect(renderList({ sessions: [], now })).toBe(
+      '*No Sessions Yet*\nOpen Your Agent And Ask It To Check In With AIRA'
+    )
+  })
+  it('keeps missed outcomes visible after the last session ends', () => {
+    const missed = [{ session: 'closed project', moment: 'expired' as const, time: '10:05' }]
+    expect(renderList({ sessions: [], now, missed })).toContain(
+      '*Updates You Missed*\n└ *closed project* · ⏳ Expired 10:05'
+    )
+    expect(renderList({ sessions: [], now, missed, groupId: 'build' })).toBe('*No Sessions Shared Here*')
+  })
+  it('numbers all 45 sessions continuously in both chats', () => {
+    const sessions = Array.from({ length: 45 }, (_, i) => ({
+      ...row('map ' + (i + 1), 'needs_you', 4320),
+      shares: [{ chatId: 'build', shownName: 'map ' + (i + 1) }]
+    }))
+    for (const [page, start, end] of [
+      [1, 1, 20],
+      [2, 21, 40],
+      [3, 41, 45]
+    ] as const) {
+      const rows = []
+      for (let i: number = start; i <= end; i++) rows.push(`${i === end ? '└' : '├'} ${i}. *map ${i}* · Last Seen 3d`)
+      const footer = `Page ${page} Of 3` + (page === 3 ? '' : ' · Next: `' + '/dev page ' + (page + 1) + '`')
+      expect(renderList({ sessions, now, page })).toBe(
+        ['*Your Agents*', '', '`mac-laptop` · Claude Code', ...rows, '', footer].join('\n')
+      )
+      expect(renderList({ sessions, now, page, groupId: 'build' })).toBe(
+        ['*Your Sessions Here*', ...rows, footer].join('\n')
+      )
+    }
+  })
+})
+
+describe('slash replies', () => {
+  it('shows command trees', () => {
+    expect(renderHelp()).toBe(
+      [
+        '*Your Agent Commands*',
+        '',
+        '*Sharing*',
+        '├ `/dev share 3 to A`',
+        '└ `/dev unshare 3 from A`',
+        '',
+        '*Texts*',
+        '└ `/dev status-only 3`',
+        '',
+        '*Your Data*',
+        '├ `/dev data`',
+        '└ `/dev forget 3`',
+        '',
+        '*Machines*',
+        '└ `/dev disconnect mac-laptop`'
+      ].join('\n')
+    )
+  })
+  const group = 'Build group'
+  const cases: [SlashInput, string][] = [
+    [
+      { kind: 'share', session, group },
+      '*Session Shared*\n├ Session: *game map*\n├ Group: Build group\n└ They See: Name And State'
+    ],
+    [{ kind: 'unshare', session, group }, '*Sharing Stopped*\n├ Session: *game map*\n└ Group: Build group'],
+    [
+      { kind: 'unshare', session, group, cancelled: 1 },
+      '*Sharing Stopped*\n├ Session: *game map*\n├ Cancelled: 1 Group Post\n└ Group: Build group'
+    ],
+    [
+      { kind: 'status-only', session, on: true },
+      '*Status Only Is On*\n├ Session: *game map*\n└ Texts: Not Sent Or Stored'
+    ],
+    [
+      { kind: 'status-only', session, on: false },
+      '*Status Only Is Off*\n├ Session: *game map*\n└ Texts: Sent And Stored'
+    ],
+    [
+      { kind: 'data', machines: [{ machine, waiting: 1 }] },
+      '*What I Store*\n\n`mac-laptop`\n├ Kept: Name, Project, State\n├ Waiting Messages: 1\n└ Agent Texts: Deleted Within 24 Hours\n\nDelete One: `/dev forget 3`'
+    ],
+    [
+      { kind: 'forget', session, waiting: 1 },
+      '*Session Forgotten*\n├ Session: *game map*\n├ Waiting Messages: 1 Deleted\n└ Backups: May Keep Its Name Until They Expire'
+    ],
+    [
+      { kind: 'disconnect', machine, agents: ['claude-code', 'codex'], sessions: 3, waiting: 1 },
+      '*Machine Disconnected*\n├ Machine: `mac-laptop`\n├ Agents: Claude Code, Codex\n├ Sessions Removed: 3\n└ Waiting Messages: 1 Deleted'
+    ],
+    [
+      { kind: 'setup', commands: ['sample add', 'sample start'] },
+      '*No Agents Connected*\nOn Your Computer, In One Project:\n`sample add`\n`sample start`'
+    ],
+    [{ kind: 'notAllowed' }, '*Not Available To You Yet*\nAsk The Person Who Runs This Bot'],
+    [{ kind: 'missing', item: 'Session', value: '9' }, '*No Session 9*\nSend `/dev` For The List'],
+    [{ kind: 'missing', item: 'Group', value: 'C' }, '*No Group C*\nSend `/dev` For The List'],
+    [{ kind: 'missing', item: 'Machine', value: 'x' }, '*No Machine "x"*\nSend `/dev` For The List'],
+    [{ kind: 'stale' }, '*That List Is Old*\nSend `/dev` Again, Then Use Its Numbers'],
+    [{ kind: 'left' }, '*Cannot Share There*\nReason: You Are Not In That Group Now'],
+    [{ kind: 'disabled' }, '*Cannot Share There*\nReason: Agents Are Off There'],
+    [{ kind: 'alreadyShared' }, '*Already Shared*'],
+    [{ kind: 'notShared' }, '*Was Not Shared*'],
+    [{ kind: 'invalid' }, '*I Did Not Get That*\nSee `/dev help`'],
+    [{ kind: 'fault' }, '*That Did Not Work*\nNothing Was Changed. Try Again In A Minute'],
+    [{ kind: 'dmOnly' }, '*Use That In Our DM*']
+  ]
+  for (const [index, [input, expected]] of cases.entries())
+    it(input.kind + ' ' + index, () => expect(renderSlash(input)).toBe(expected))
+})

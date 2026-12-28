@@ -1,0 +1,306 @@
+import type { AgentMoment, CardInput, ClientApp, SessionRow } from './types.js'
+
+const apps: Record<ClientApp, string> = {
+  'claude-code': 'Claude Code',
+  codex: 'Codex',
+  opencode: 'OpenCode',
+  unknown: 'Unknown'
+}
+
+export function selectLine(lines: string[], previous: number | null): number {
+  if (!lines.length) throw new RangeError('No agent lines')
+  if (lines.length === 1) return 0
+  if (previous === null || previous < 0 || previous >= lines.length) return Math.floor(Math.random() * lines.length)
+  const index = Math.floor(Math.random() * (lines.length - 1))
+  return index >= previous ? index + 1 : index
+}
+
+function plain(text: string): string {
+  return text.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu, '').replace(/@(?=\p{Nd})/gu, '@\u200b')
+}
+
+function code(value: string): string {
+  return '`' + plain(value) + '`'
+}
+
+const statuses: Record<AgentMoment, string> = {
+  finished: '✅ Done',
+  question: '❓ Needs You',
+  failed: '⚠️ Stopped',
+  confirm: '✉️ Ready To Send',
+  saved: '📥 Waiting For Check-In',
+  pickedUp: '📨 Picked Up',
+  expired: '⏳ Expired',
+  groupNext: '📌 Next Result Posts Here',
+  file: '📎 File Ready',
+  connect: '🔗 Agent',
+  connected: '🔗 Connected',
+  cancelled: '✖️ Not Sent',
+  notOwner: '',
+  notAllowed: '',
+  gone: '',
+  trouble: ''
+}
+
+export interface CardOptions extends CardInput {
+  /** Supply the shared session name in groups. mentionName also implies group delivery. */
+  group?: boolean
+  statusOnly?: boolean
+  app?: ClientApp
+  code?: string
+  target?: { fileTo: 'dm' } | { fileTo: 'here'; group: string } | { nextResultIn: string }
+  quietMinutes?: number
+  cancelledLogin?: boolean
+}
+
+function age(minutes: number): string {
+  if (minutes >= 1440) return `${Math.floor(minutes / 1440)}d`
+  if (minutes >= 60) return `${Math.floor(minutes / 60)}h`
+  return `${Math.floor(minutes)}m`
+}
+
+function steps(input: CardOptions): string[] {
+  if (input.next) return input.next.map(plain)
+  switch (input.moment) {
+    case 'question':
+      return ['Reply To This Message To Answer']
+    case 'confirm': {
+      const result: string[] = []
+      const target = input.target
+      if (target && 'nextResultIn' in target)
+        result.push(`Its Next Result Will Be Posted In: ${plain(target.nextResultIn)}`)
+      else if (target?.fileTo === 'here') result.push(`File Will Be Posted In: ${plain(target.group)}`)
+      else if (target) result.push('File Will Come To Our DM')
+      if (input.quietMinutes !== undefined && input.quietMinutes > 30)
+        result.push(`Last Seen ${age(input.quietMinutes)}. It Waits Up To A Day`)
+      if (input.code) result.push(`Reply ${code('send ' + input.code)} To Confirm`)
+      return result
+    }
+    case 'expired':
+      return ['Open That Session, Then Send It Again']
+    case 'connect':
+      return input.code ? [`Reply ${code('yes ' + input.code)} Only If You Started This On Your Computer Just Now`] : []
+    case 'connected':
+      return ['Press Finish In Your Browser']
+    case 'notAllowed':
+      return ['Ask The Person Who Runs This Bot']
+    case 'gone':
+      return ['Reply To Its Next Message Instead']
+    default:
+      return []
+  }
+}
+
+export function renderCard(input: CardOptions): string {
+  const { moment, machine, mentionName } = input
+  const session = plain(input.session ?? '')
+  const mention = mentionName ? `@${plain(mentionName).replace(/^@/, '')} ` : ''
+  const voice = mention + plain(input.line.replace('{session}', () => session))
+  let status = statuses[moment]
+  if (moment === 'connect' && input.app) status = `🔗 ${apps[input.app]}`
+  if (moment === 'cancelled' && input.cancelledLogin) status = '✖️ Not Connected'
+  if (status && input.status) status = plain(input.status)
+  const showMachine =
+    !input.group &&
+    !mentionName &&
+    ['finished', 'question', 'failed', 'confirm', 'expired', 'connect', 'connected'].includes(moment)
+  const header = status
+    ? [session && `*${session}*`, status, showMachine && machine && code(machine)].filter(Boolean).join(' · ')
+    : ''
+  const head = header ? `${voice}\n\n${header}` : voice
+  const result = ['finished', 'question', 'failed'].includes(moment)
+  const hidden = input.statusOnly && result
+  const next = hidden ? ['Open It On Your Machine'] : steps(input)
+  const tail = next.length ? '\n\n' + next.join('\n') : ''
+  const room = 3900 - head.length - tail.length
+  let quote = ''
+  if (room >= 3 && input.quote && ((!hidden && result) || moment === 'confirm' || moment === 'expired')) {
+    quote = input.quote
+      .split(/\r\n|[\r\n\u0085\u2028\u2029]/u)
+      .map((line) => '\n> ' + plain(line))
+      .join('')
+    if (quote.length > room) quote = quote.slice(0, room - 1).replace(/[\uD800-\uDBFF]$|\n>?$/u, '') + '…'
+  }
+  return (head + quote + tail).slice(0, 3900)
+}
+
+function tree(rows: string[]): string {
+  return rows.map((row, i) => (i === rows.length - 1 ? '└ ' : '├ ') + row).join('\n')
+}
+
+function section(title: string, rows: string[]): string {
+  return `*${title}*\n${tree(rows)}`
+}
+
+export function renderHelp(): string {
+  return [
+    '*Your Agent Commands*',
+    section('Sharing', ['/dev share 3 to A', '/dev unshare 3 from A'].map(code)),
+    section('Texts', [code('/dev status-only 3')]),
+    section('Your Data', ['/dev data', '/dev forget 3'].map(code)),
+    section('Machines', [code('/dev disconnect mac-laptop')])
+  ].join('\n\n')
+}
+
+export interface ListInput {
+  /** Snapshot order determines numbers and letters. */
+  sessions: readonly SessionRow[]
+  now: Date
+  page?: number
+  groupId?: string
+  groups?: readonly { chatId: string; name: string }[]
+  missed?: readonly { session: string; moment: AgentMoment; time: string }[]
+}
+
+function state(row: SessionRow, now: Date): string {
+  const minutes = Math.max(0, (now.getTime() - Date.parse(row.lastSeenAt)) / 60000)
+  if (minutes > 30) return 'Last Seen ' + age(minutes)
+  switch (row.state) {
+    case 'working':
+      return 'Working'
+    case 'needs_you':
+      return statuses.question
+    case 'failed':
+      return statuses.failed
+    case 'idle':
+      return 'Idle ' + age(minutes)
+  }
+}
+
+function letter(index: number): string {
+  return (index >= 26 ? letter(Math.floor(index / 26) - 1) : '') + String.fromCharCode(65 + (index % 26))
+}
+
+export function renderList({ sessions, now, page = 1, groupId, groups = [], missed = [] }: ListInput): string {
+  const group = groupId !== undefined
+  const rows = sessions.flatMap((row) => {
+    const name = group ? row.shares.find((s) => s.chatId === groupId)?.shownName : row.name
+    return name === undefined ? [] : [{ row, name: plain(name), label: state(row, now) }]
+  })
+  const updates = missed.length
+    ? section(
+        'Updates You Missed',
+        missed.map((m) => `*${plain(m.session)}* · ${statuses[m.moment]} ${plain(m.time)}`)
+      )
+    : undefined
+  if (!rows.length) {
+    if (group) return '*No Sessions Shared Here*'
+    return ['*No Sessions Yet*\nOpen Your Agent And Ask It To Check In With AIRA', updates].filter(Boolean).join('\n\n')
+  }
+  const start = (page - 1) * 20
+  const pages = Math.ceil(rows.length / 20)
+  if (!Number.isInteger(page) || page < 1 || page > pages) return renderSlash({ kind: 'invalid' })
+  const needs = rows.filter((row) => row.label === statuses.question).length
+  const parts = [group ? '*Your Sessions Here*' : '*Your Agents*' + (needs ? ` · ${needs} Needs You` : '')]
+  const blocks: { title: string; items: string[] }[] = []
+  let example: string | undefined
+  let firstAvailable: string | undefined
+  for (const [index, { row, name, label }] of rows.slice(start, start + 20).entries()) {
+    const number = start + index + 1
+    const title = group ? '' : `${code(row.machine)} · ${apps[row.app]}`
+    let block = blocks.at(-1)
+    if (block?.title !== title) {
+      block = { title, items: [] }
+      blocks.push(block)
+    }
+    const shared: string[] = []
+    if (!group) {
+      let available: string | undefined
+      for (const [i, { chatId }] of groups.entries()) {
+        if (row.shares.some((s) => s.chatId === chatId)) shared.push(letter(i))
+        else available ??= `/dev share ${number} to ${letter(i)}`
+      }
+      firstAvailable ??= available
+      if (shared.length) example ??= available
+    }
+    block.items.push(`${number}. *${name}* · ${label}` + (shared.length ? ' → ' + shared.join(', ') : ''))
+  }
+  for (const block of blocks) parts.push((block.title ? block.title + '\n' : '') + tree(block.items))
+  if (pages > 1)
+    parts.push(`Page ${page} Of ${pages}` + (page < pages ? ' · Next: ' + code(`/dev page ${page + 1}`) : ''))
+  if (group) return parts.join('\n')
+  if (groups.length)
+    parts.push(
+      section(
+        'Your Groups',
+        groups.map((g, i) => letter(i) + '. ' + plain(g.name))
+      )
+    )
+  if (updates) parts.push(updates)
+  example ??= firstAvailable
+  if (example) parts.push('Share One: ' + code(example))
+  return parts.join('\n\n')
+}
+
+const replies = {
+  notAllowed: '*Not Available To You Yet*\nAsk The Person Who Runs This Bot',
+  stale: '*That List Is Old*\nSend `/dev` Again, Then Use Its Numbers',
+  left: '*Cannot Share There*\nReason: You Are Not In That Group Now',
+  disabled: '*Cannot Share There*\nReason: Agents Are Off There',
+  alreadyShared: '*Already Shared*',
+  notShared: '*Was Not Shared*',
+  invalid: '*I Did Not Get That*\nSee `/dev help`',
+  fault: '*That Did Not Work*\nNothing Was Changed. Try Again In A Minute',
+  dmOnly: '*Use That In Our DM*'
+}
+
+export type SlashInput =
+  | { kind: keyof typeof replies }
+  | { kind: 'setup'; commands: [string, string] }
+  | { kind: 'missing'; item: 'Session' | 'Group' | 'Machine'; value: string }
+  | { kind: 'share' | 'unshare'; session: string; group: string; cancelled?: number }
+  | { kind: 'status-only'; session: string; on: boolean }
+  | { kind: 'data'; machines: { machine: string; waiting: number }[] }
+  | { kind: 'forget'; session: string; waiting: number }
+  | { kind: 'disconnect'; machine: string; agents: ClientApp[]; sessions: number; waiting: number }
+
+export function renderSlash(input: SlashInput): string {
+  const session = 'session' in input ? `Session: *${plain(input.session)}*` : ''
+  const deleted = 'waiting' in input ? `Waiting Messages: ${input.waiting} Deleted` : ''
+  switch (input.kind) {
+    case 'setup':
+      return ['*No Agents Connected*', 'On Your Computer, In One Project:', ...input.commands.map(code)].join('\n')
+    case 'missing': {
+      const name = plain(input.value)
+      return `*No ${input.item} ${input.item === 'Machine' ? `"${name}"` : name}*\nSend ${code('/dev')} For The List`
+    }
+    case 'share':
+      return section('Session Shared', [session, 'Group: ' + plain(input.group), 'They See: Name And State'])
+    case 'unshare': {
+      const rows = [session]
+      if (input.cancelled) rows.push(`Cancelled: ${input.cancelled} Group Post${input.cancelled === 1 ? '' : 's'}`)
+      return section('Sharing Stopped', [...rows, 'Group: ' + plain(input.group)])
+    }
+    case 'status-only':
+      return section(input.on ? 'Status Only Is On' : 'Status Only Is Off', [
+        session,
+        input.on ? 'Texts: Not Sent Or Stored' : 'Texts: Sent And Stored'
+      ])
+    case 'data':
+      return [
+        '*What I Store*',
+        ...input.machines.map(
+          (m) =>
+            code(m.machine) +
+            '\n' +
+            tree([
+              'Kept: Name, Project, State',
+              `Waiting Messages: ${m.waiting}`,
+              'Agent Texts: Deleted Within 24 Hours'
+            ])
+        ),
+        'Delete One: ' + code('/dev forget 3')
+      ].join('\n\n')
+    case 'forget':
+      return section('Session Forgotten', [session, deleted, 'Backups: May Keep Its Name Until They Expire'])
+    case 'disconnect':
+      return section('Machine Disconnected', [
+        'Machine: ' + code(input.machine),
+        'Agents: ' + input.agents.map((app) => apps[app]).join(', '),
+        `Sessions Removed: ${input.sessions}`,
+        deleted
+      ])
+    default:
+      return replies[input.kind]
+  }
+}

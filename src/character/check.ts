@@ -7,6 +7,7 @@ export interface PackCheck {
   id: string
   ok: boolean
   faults: string[]
+  warnings?: string[]
   promptTokens?: number
   ceiling: number
   moods: number
@@ -93,6 +94,18 @@ export function checkLoadedPack(pack: Pack, ceiling: number, harnessRules: strin
   }
 
   const promptTokens = maxPromptTokens(pack, harnessRules)
+  const warnings: string[] = []
+  for (const [moment, variants] of Object.entries<string[]>(pack.lines.agents ?? {})) {
+    for (const [index, line] of variants.entries()) {
+      if (
+        /\p{Nd}|https?:|www\.|\b[\w-]+\.[a-z]{2,}\b|\b(tests?|passed|failed|deployed|merged|pushed|compiled|built)\b/iu.test(
+          line
+        )
+      ) {
+        warnings.push(`lines.yml agents.${moment}[${index}] contains a digit, link or status word`)
+      }
+    }
+  }
   const faults: string[] = []
   if (promptTokens > ceiling) {
     faults.push('prompt over the ceiling')
@@ -101,6 +114,7 @@ export function checkLoadedPack(pack: Pack, ceiling: number, harnessRules: strin
   return {
     id: pack.id,
     ok: faults.length === 0,
+    warnings,
     faults,
     promptTokens,
     ceiling,
@@ -116,5 +130,6 @@ export function formatPackCheck(check: PackCheck): string {
   for (const fault of check.faults) {
     lines.push(`  ${fault}`)
   }
+  for (const warning of check.warnings ?? []) lines.push(`  warning: ${warning}`)
   return lines.join('\n')
 }

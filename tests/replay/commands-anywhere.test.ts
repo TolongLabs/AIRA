@@ -34,9 +34,7 @@ function queueClient(answers: Answer[]): ModelClient & { requests: ModelRequest[
 
 async function setupCore(answers: Answer[]) {
   const client = queueClient(answers)
-  // biome-ignore lint/style/useConst: assigned after the core starts, which needs the closures first
   let registry!: ToolRegistry
-  // biome-ignore lint/style/useConst: assigned after the core starts, which needs the closures first
   let router!: CommandRouter
   const core = await startTestCore({
     runner: createApiRunner({
