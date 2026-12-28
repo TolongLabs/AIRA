@@ -54,6 +54,8 @@ function chatExists(deps: SiteApiDeps, chatId: string): boolean {
   return deps.storage.read((db) => db.prepare('SELECT 1 FROM chat WHERE chat_id = ?').get(chatId) !== undefined)
 }
 
+class MissingAgentLines extends Error {}
+
 function writeSetting(deps: SiteApiDeps, body: unknown): RouteResult {
   const parsed = settingBody.safeParse(body)
   if (!parsed.success || !('value' in (body as object))) return { status: 400, body: { error: 'invalid_body' } }
@@ -71,18 +73,31 @@ function writeSetting(deps: SiteApiDeps, body: unknown): RouteResult {
     const result = deps.storage.tx((db) => {
       if (parsed.data.expectedRevision && scopeSnapshot(db, level, scope).revision !== parsed.data.expectedRevision)
         return 'conflict' as const
-      if (value === null) return unsetSetting(deps.storage, { level, scope, key, actor: SITE_ACTOR }, deps.now)
+      const checkLines = () => {
+        if (
+          (key === 'character' || key === 'features.agents') &&
+          !new ChatBindingPolicy(deps).canUseAgents(db, level, scope, key)
+        )
+          throw new MissingAgentLines()
+      }
+      if (value === null) {
+        const cleared = unsetSetting(deps.storage, { level, scope, key, actor: SITE_ACTOR }, deps.now)
+        if (cleared) checkLines()
+        return cleared
+      }
       const current = db
         .prepare('SELECT value FROM setting WHERE level=? AND scope=? AND key=?')
         .pluck()
         .get(level, scope, key)
       if (current === JSON.stringify(value)) return false
       setSetting(deps.storage, { level, scope, key, value, actor: SITE_ACTOR }, deps.now)
+      checkLines()
       return true
     })
     if (result === 'conflict') return { status: 409, body: { error: 'stale_revision' } }
     changed = result
   } catch (error) {
+    if (error instanceof MissingAgentLines) return { status: 400, body: { error: 'pack_lines_missing' } }
     if (error instanceof SettingError) return { status: 400, body: { error: 'invalid_setting' } }
     throw error
   }
@@ -158,6 +173,12 @@ export function dispatchWrite(deps: SiteApiDeps, method: string, path: string, b
   if (!parsed.ok) return parsed.result
   if (parsed.data.status === 'active' && !new ChatBindingPolicy(deps).canActivate(parsed.chatId)) {
     return { status: 400, body: { error: 'missing_character' } }
+  }
+  if (
+    parsed.data.status === 'active' &&
+    !deps.storage.read((db) => new ChatBindingPolicy(deps).canUseAgents(db, 'chat', parsed.chatId, 'character'))
+  ) {
+    return { status: 400, body: { error: 'pack_lines_missing' } }
   }
   const changed = setChatStatus(
     deps.storage,

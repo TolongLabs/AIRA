@@ -1,0 +1,24 @@
+import { z } from 'zod'
+import { AgentError, type AgentsAdmin } from '../agents/types.js'
+import type { RouteResult } from './routes.js'
+import { SITE_ACTOR } from './writes.js'
+
+const changes = z.strictObject({ change: z.enum(['allow', 'remove', 'disconnect', 'clear_conflict']) })
+
+/** The caller has already checked the host, origin and owner credential. */
+export function agentsRoute(admin: AgentsAdmin | undefined, path: string, method: string, body: unknown): RouteResult {
+  const person = /^\/api\/agents\/people\/(s_[A-Za-z0-9_-]{1,160})$/.exec(path)?.[1]
+  if (!admin || (!person && path !== '/api/agents')) return { status: 404, body: { error: 'not_found' } }
+  if (method !== (person ? 'PUT' : 'GET')) return { status: 405, body: { error: 'method_not_allowed' } }
+  if (person) {
+    const data = changes.safeParse(body)
+    if (!data.success) return { status: 400, body: { error: 'invalid_body' } }
+    try {
+      admin.setPerson(person, data.data.change, SITE_ACTOR)
+    } catch (error) {
+      if (!(error instanceof AgentError)) throw error
+      return { status: error.code === 'unknown_person' ? 404 : 400, body: { error: error.code } }
+    }
+  }
+  return { status: 200, body: { status: admin.status(), people: admin.people() } }
+}
