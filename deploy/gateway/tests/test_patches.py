@@ -4,10 +4,14 @@ import asyncio
 import importlib.util
 import io
 import json
+import logging
 import os
 import re
 import shutil
 import sys
+import subprocess
+import textwrap
+from types import SimpleNamespace
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -109,6 +113,102 @@ class ApplyTest(unittest.TestCase):
         ok, out = self.apply(patch(target="gateway/none.py"))
         self.assertFalse(ok)
         self.assertIn("TARGET MISSING", out)
+
+
+class AgentOverlayTests(unittest.IsolatedAsyncioTestCase):
+    async def test_raw_poll_isolates_canaries_before_offers_and_releases_empty_batches(self):
+        # Exercise the installed boundary without importing Hermes or starting transport.
+        namespace = dict(globals())
+        fetch = textwrap.indent(textwrap.dedent(patches.AGENTS_FIRST), "        ")
+        exec("class Adapter:\n" + patches.AGENTS_FALLBACK + """
+    async def poll(self, resp, context, autofetch, hermes):
+""" + fetch + """
+            context.append(msg_data)
+            autofetch.append(msg_data)
+            hermes.append(msg_data)
+""", namespace)
+        adapter = namespace["Adapter"]()
+
+        def message(body, chat="room", **extra):
+            return dict(body=body, chatId=chat, isGroup=chat != "direct", botIds=["bot@lid"], **extra)
+
+        held = [
+            message("x /dev canary"), message("/DEV! canary"),
+            message("canary", quotedMessageId="card", quotedParticipant="bot:4@lid"),
+            message("canary", "retired", quotedMessageId="card"),
+            message("send K7 @bot", mentionedIds=["bot@lid"]), message("cancel A1"),
+            *(message(word + " Q3XZ", "direct") for word in ("link", "yes", "no")),
+        ]
+        ordinary = [
+            message("fixture"), message("/help /dev"), message("link Q3XZ"),
+            message("no ABCD", "direct"), message("yes Q3XZ extra", "direct"),
+            message("send K7 @bot"), message("/dev", "retired"), message("/dev", "unknown"),
+            message("fixture", quotedMessageId="other", quotedParticipant="peer@lid"),
+        ]
+        batch = held + ordinary
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, HERMES_HOME=home):
+            path = Path(home) / "aira-agents-chats.json"
+            self.assertEqual(adapter._aira_offline(batch), batch)
+            path.write_text("invalid")
+            with self.assertLogs(namespace["__name__"], "WARNING"):
+                self.assertEqual(adapter._aira_offline([held[0], ordinary[0]]), ordinary[:1])
+            path.write_text(json.dumps([dict(id=chat, on=chat != "retired", outage="fixture")
+                                        for chat in ("room", "direct", "retired")]))
+            failing = SimpleNamespace(before_hermes=mock.AsyncMock(side_effect=RuntimeError("canary")))
+            for gateway in (None, SimpleNamespace(aira_agents=failing)):
+                sinks = ([], [], [])
+                with mock.patch.dict(sys.modules, {"gateway": gateway}), self.assertLogs(namespace["__name__"]) as log:
+                    await adapter.poll(SimpleNamespace(json=mock.AsyncMock(return_value=batch)), *sinks)
+                for sink in sinks:
+                    self.assertEqual(sink, ordinary)
+                self.assertNotIn("canary", str(log.output))
+                self.assertIn(f"Dropped {len(held)} ", str(log.output))
+            failing.before_hermes.assert_awaited_once()
+            release = mock.AsyncMock(return_value=ordinary[:1])
+            gateway = SimpleNamespace(aira_agents=SimpleNamespace(before_hermes=release))
+            with mock.patch.dict(sys.modules, {"gateway": gateway}):
+                sinks = ([], [], [])
+                await adapter.poll(SimpleNamespace(json=mock.AsyncMock(return_value=[])), *sinks)
+                release.assert_awaited_once_with(adapter, [])
+                self.assertEqual(sinks[-1], ordinary[:1])
+
+    async def test_worker_stops_before_transport_and_health_must_confirm_mentions(self):
+        namespace = dict(globals())
+        exec("async def stop(self):\n" + patches.AGENTS_CANCEL.split("        if self._bridge_process:")[0], namespace)
+        worker = asyncio.create_task(asyncio.sleep(60))
+        adapter = SimpleNamespace(_aira_agents=SimpleNamespace(worker=worker))
+        await namespace["stop"](adapter)
+        self.assertTrue(worker.cancelled())
+        overlay = next(p for p in patches.patches() if p["name"] == "agents-first")
+        for _, edit in overlay["edits"][-2:]:
+            for data, expected in (({}, False), ({"airaMentions": "true"}, False), ({"airaMentions": True}, True)):
+                exec(edit.splitlines()[1].strip(), dict(self=adapter, data=data))
+                self.assertIs(adapter._aira_bridge_mentions, expected)
+
+    def test_bridge_preserves_payload_and_options_without_mentions(self):
+        overlay = next(p for p in patches.patches() if p["name"] == "bridge-mentions")
+        before, after = overlay["edits"][0]
+        setup = """
+const messageStore = {}, chatId = "room";
+const buildTextSendPayload = options => ({content: {text: "fixture"}, options});
+const sendWithTimeout = (...args) => JSON.stringify(args);
+"""
+        script = """
+async function send(req) {
+  const {content: payload, options} = buildTextSendPayload({
+    replyTo: "quote",
+""" + before + """
+  return sent;
+}
+"""
+        code = setup + script + script.replace("function send(", "function patched(").replace(before, after) + """
+const original = await send({body: {}});
+if (original !== await patched({body: {}})) throw Error("ordinary payload changed");
+const expected = JSON.parse(original);
+expected[1].mentions = ["peer@lid"];
+if (JSON.stringify(expected) !== await patched({body: {mentions: ["peer@lid"]}})) throw Error("mention missing");
+"""
+        subprocess.run(["node", "--input-type=module", "-e", code], check=True)
 
 
 class RealPatchesTest(unittest.TestCase):

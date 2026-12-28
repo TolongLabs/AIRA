@@ -9,8 +9,9 @@ after the old script, on the same tree:
     deploy/gateway/patches.py --hermes-agent ~/.hermes-staging/hermes-agent
     deploy/gateway/patches.py --hermes-agent PATH --only sticker-media-type
 
-The dormant legacy-photo patch is opt-in (--only legacy-photo). Its pinned
-helper must already be present at gateway/aira_legacy_photo.py.
+The legacy-photo, agents-first and bridge-mentions patches are opt-in (--only NAME).
+Install all three for agent delivery. Only legacy-photo requires its pinned
+helper at gateway/aira_legacy_photo.py before patching.
 
 Rules, the same as the old script's:
 
@@ -663,6 +664,112 @@ def _ordinary_revision(photo):
                  syntax_by_target={**previous["syntax_by_target"], bridge: ["node", "--check", "{target}"]})
 
 
+# Keep this self-contained. Neither gateway helper may be importable during an outage.
+AGENTS_FALLBACK = r'''    @staticmethod
+    def _aira_offline(messages):
+        import json
+
+        try:
+            path = Path(os.environ.get("HERMES_HOME", "~/.hermes")).expanduser() / "aira-agents-chats.json"
+            rows = json.loads(path.read_text("utf-8"))
+            if not isinstance(rows, list):
+                raise ValueError
+            marks = {}
+            for row in rows:
+                if (not isinstance(row["id"], str) or not row["id"] or type(row["on"]) is not bool
+                        or not isinstance(row["outage"], str)):
+                    raise ValueError
+                marks[row["id"]] = row["on"]
+        except FileNotFoundError:
+            return messages
+        except Exception:
+            marks = None
+
+        _COMMAND = re.compile(r"(?:^|[ \t\r\n])/([A-Za-z][A-Za-z0-9]*)(?=$|\s|[.,!?;:](?=\s|$))")
+        login = re.compile(r"(?:link|yes|no)\s+(?=[a-z0-9]*[0-9])[a-z0-9]{4}", re.I | re.ASCII)
+        confirm = re.compile(r"(?:send|cancel)\s+[a-z][0-9]", re.I | re.ASCII)
+
+        def identities(values):
+            ids = set()
+            if isinstance(values, list):
+                for value in values:
+                    if isinstance(value, str) and len(value.strip()) <= 256:
+                        match = re.fullmatch(r"([A-Za-z0-9._+-]+)(?:[:@][0-9]+)?@(lid|s\.whatsapp\.net)", value.strip())
+                        if match:
+                            ids.add(f"{match[1]}@{match[2]}")
+            return ids
+
+        def _aira_maybe_agent(m):
+            chat = m.get("chatId") if isinstance(m, dict) else None
+            if not isinstance(chat, str) or (marks is not None and chat not in marks):
+                return False
+            bots = identities(m.get("botIds"))
+            participant = m.get("quotedParticipant")
+            if m.get("quotedMessageId") and (not participant or bots & identities([participant])):
+                return True
+            body = m.get("body")
+            if not isinstance(body, str) or (marks is not None and not marks[chat]):
+                return False
+            text = body.strip()
+            if m.get("isGroup") is True:
+                # Match the photo helper's verified address removal and stock projection.
+                cleaned = stock = body
+                mentioned = identities(m.get("mentionedIds"))
+                for bot in sorted(bots):
+                    bare = re.escape(bot.split("@", 1)[0])
+                    stock = re.sub(rf"@{bare}\b[,:\-]*\s*", "", stock)
+                    if bot in mentioned:
+                        cleaned = re.sub(rf"(?<!\S)@{bare}(?=$|\s|[,.!?;，。！？；]|[:\-](?=\s|$))[,:\-]*\s*", "", cleaned)
+                if cleaned.strip() and "@" not in cleaned and cleaned.strip() == stock.strip():
+                    text = cleaned.strip()
+            command = _COMMAND.search(text)
+            return bool((command and command[1].lower() == "dev") or confirm.fullmatch(text)
+                        or (m.get("isGroup") is False and login.fullmatch(text)))
+
+        ordinary = [m for m in messages if not _aira_maybe_agent(m)]
+        if len(ordinary) != len(messages):
+            logging.getLogger(__name__).warning("Dropped %d held agent events", len(messages) - len(ordinary))
+        return ordinary
+
+'''
+
+AGENTS_FETCH = '''                        messages = await resp.json()
+                        for msg_data in messages:
+'''
+AGENTS_FIRST = '''                        messages = await resp.json()
+                        # [aira] agents-first: before context, autofetch, batching and Hermes.
+                        try:
+                            from gateway import aira_agents as _agents
+                            messages = await _agents.before_hermes(self, messages)
+                        except Exception:
+                            messages = self._aira_offline(messages)
+                        for msg_data in messages:
+'''
+AGENTS_STOP = '''        if self._bridge_process:
+            try:
+                try:
+                    _terminate_bridge_process(self._bridge_process, force=False)
+'''
+AGENTS_CANCEL = '''        worker = getattr(getattr(self, "_aira_agents", None), "worker", None)
+        if worker is not None:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+        self._aira_bridge_mentions = False
+        if self._bridge_process:
+            # The worker has released the transport.
+            try:
+                try:
+                    _terminate_bridge_process(self._bridge_process, force=False)
+'''
+
+
+def _health_edit(indent, preceding):
+    prefix = " " * indent
+    start = prefix + "self._poll_task = asyncio.create_task(self._poll_messages())"
+    anchor = prefix + preceding + "\n"
+    return (anchor + start, anchor + prefix + 'self._aira_bridge_mentions = data.get("airaMentions") is True\n' + start)
+
+
 def patches() -> list[dict]:
     """Every patch, in the order it is applied. Paths are relative to the gateway tree."""
     py = ["{python}", "-m", "py_compile", "{target}"]
@@ -1290,6 +1397,47 @@ async def test_reply_prefix_still_injected_when_text_in_history():
             "why": "a group link that sent nothing was never explained, because the core could not tell whether the message addressed AIRA",
         },
         {
+            "name": "agents-first",
+            "target": ADAPTER,
+            "present": "[aira] agents-first:",
+            "edits": ((AGENTS_FETCH, AGENTS_FIRST),
+                      (AGENTS_STOP, AGENTS_CANCEL),
+                      ('    async def disconnect(self) -> None:\n',
+                       AGENTS_FALLBACK + '    async def disconnect(self) -> None:  # stop agent delivery too\n'),
+                      _health_edit(36, "self._http_session = aiohttp.ClientSession()"),
+                      _health_edit(12, "# Start message polling task")),
+            "syntax": py,
+            "tests": [],
+            "cwd": ".",
+            "opt_in": True,
+            "why": "agent messages must leave the raw poll before ordinary processing",
+        },
+        {
+            "name": "bridge-mentions",
+            "target": BRIDGE + "/bridge.js",
+            "present": "[aira] bridge-mentions:",
+            "edits": (("""        messageStore,
+      });
+      const sent = await sendWithTimeout(chatId, payload, options);
+""", """        messageStore,
+      });
+      // [aira] bridge-mentions: keep the original payload and quote options for ordinary sends.
+      if (Array.isArray(req.body.mentions)) payload.mentions = req.body.mentions;
+      const sent = await sendWithTimeout(chatId, payload, options);
+"""),
+                      ("""    scriptHash: SCRIPT_HASH,
+    sendReadReceipts: SEND_READ_RECEIPTS,
+""", """    scriptHash: SCRIPT_HASH,
+    airaMentions: true,
+    sendReadReceipts: SEND_READ_RECEIPTS,
+""")),
+            "syntax": node,
+            "tests": [],
+            "cwd": ".",
+            "opt_in": True,
+            "why": "native agent deliveries can mention the requester",
+        },
+        {
             "name": "legacy-photo",
             "target": ADAPTER,
             "targets": [ADAPTER] * 5 + [PHOTO_BRIDGE, PHOTO_RUNNER, PHOTO_RUNNER, PHOTO_BASE, PHOTO_BASE],
@@ -1327,6 +1475,27 @@ def is_applied(patch: dict, text: str) -> bool:
     return patch["absent"] not in text
 
 
+def photo_originals(files, photo=None):
+    """Undo only complete, byte-exact overlays before hashing the seven sources."""
+    originals = files.copy()
+    overlays = [p for p in patches() if p["name"] in ("context-from-core", "agents-first", "bridge-mentions")]
+    if photo is not None:
+        overlays.append(photo)
+    for overlay in overlays:
+        targets = overlay.get("targets") or [overlay["target"]] * len(overlay["edits"])
+        if not any(overlay["present"].encode() in originals[rel] for rel in targets):
+            continue
+        for rel, (before, after) in reversed(list(zip(targets, overlay["edits"]))):
+            if originals[rel].count(after.encode()) != 1:
+                raise ValueError("incomplete gateway overlay")
+            originals[rel] = originals[rel].replace(after.encode(), before.encode(), 1)
+    return originals
+
+
+def photo_hashes(files):
+    return tuple(hashlib.sha256(files[rel]).hexdigest() for rel in PHOTO_FILES)
+
+
 def _photo_source_supported(patch, tree, texts):
     """Compare the reviewed files, reconstructing originals only for a fully applied patch."""
     try:
@@ -1337,30 +1506,13 @@ def _photo_source_supported(patch, tree, texts):
         helper = tree / "gateway/aira_legacy_photo.py"
         if helper.resolve() != helper or helper.read_bytes() != Path(__file__).with_name("legacy_photo.py").read_bytes():
             return False
-        originals = dict(texts)
-        marked = [is_applied(patch, text) for text in texts.values()]
-        if any(marked):
-            if not all(marked):
-                return False
-            for rel, (find, replace) in reversed(list(zip(patch["targets"], patch["edits"]))):
-                if originals[rel].count(replace) != 1:
-                    return False
-                originals[rel] = originals[rel].replace(replace, find, 1)
-        # context-from-core is independent of the photo path, so an exact copy of it does not change the baseline.
-        context = next(p for p in patches() if p["name"] == "context-from-core")
-        if ADAPTER in originals and is_applied(context, originals[ADAPTER]):
-            find, replace = context["edits"][0]
-            if originals[ADAPTER].count(replace) != 1:
-                return False
-            originals[ADAPTER] = originals[ADAPTER].replace(replace, find, 1)
-        hashes = []
+        files = {}
         for rel in PHOTO_FILES:
             path = tree / rel
             if path.resolve() != path:
                 return False
-            raw = originals[rel].encode("utf-8") if rel in originals else path.read_bytes()
-            hashes.append(hashlib.sha256(raw).hexdigest())
-        return tuple(hashes) in PHOTO_BASELINES
+            files[rel] = texts[rel].encode("utf-8") if rel in texts else path.read_bytes()
+        return photo_hashes(photo_originals(files, patch)) in PHOTO_BASELINES
     except (OSError, subprocess.SubprocessError, ValueError):
         return False
 
@@ -1378,8 +1530,9 @@ def apply_patch(patch: dict, tree: Path, *, check_only: bool, python: str) -> bo
         if patch.get("photo_pin") and target.resolve() != target:
             print(f"  {name}: UNSUPPORTED (indirect source file)")
             return False
+    exact_bytes = patch.get("photo_pin") or name in ("agents-first", "bridge-mentions", "context-from-core")
     try:
-        texts = {rel: target.read_text(encoding="utf-8") if not patch.get("photo_pin")
+        texts = {rel: target.read_text(encoding="utf-8") if not exact_bytes
                  else target.read_bytes().decode("utf-8") for rel, target in files.items()}
     except (OSError, UnicodeError):
         print(f"  {name}: UNSUPPORTED (unreadable source)")
@@ -1396,6 +1549,11 @@ def apply_patch(patch: dict, tree: Path, *, check_only: bool, python: str) -> bo
         print(f"  {name}: UNSUPPORTED (source pin, reviewed files or helper differs)")
         return False
     if all(is_applied(patch, texts[rel]) for rel in unique_rels):
+        if name in ("agents-first", "bridge-mentions") and any(
+            texts[rel].count(after) != 1 for rel, (_, after) in zip(edit_targets, patch["edits"])
+        ):
+            print(f"  {name}: UNSUPPORTED (incomplete overlay)")
+            return False
         print(f"  {name}: already applied")
         return True
     print(f"  {name}: ABSENT ({patch['why']})")
