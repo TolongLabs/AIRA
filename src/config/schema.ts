@@ -132,6 +132,7 @@ export const configSchema = z.strictObject({
     .default({ marketsConfig: '', claudeProjectsDir: '', noticeRoutesFile: '', timeoutMs: 15000 }),
   search: z.strictObject({
     provider: z.string().min(1),
+    fallback: z.enum(['off', 'treg']).default('off'),
     pageMaxChars: count.default(12_000),
     depth: z
       .strictObject({
