@@ -55,6 +55,9 @@ describe('standalone owner authentication', () => {
     for (const path of [
       '/owner-api/core/health',
       '/api/health',
+      '/api/agents',
+      '/api/agents/people/s_fixture',
+      '/owner-api/core/agents',
       '/owner-api/core/chats',
       '/owner-api/core/pack/schema',
       '/owner-api/settings'
@@ -64,6 +67,17 @@ describe('standalone owner authentication', () => {
         expect(denied.status).toBe(401)
         expect(denied.headers.get('cache-control')).toBe('no-store')
       }
+    }
+
+    for (const path of ['/api/agents', '/owner-api/core/agents/people/s_fixture']) {
+      const denied = await fetch(url + path, {
+        method: 'PUT',
+        headers: { ...auth(token), origin: 'https://untrusted.invalid' }
+      })
+      expect(denied.status).toBe(403)
+      const hidden = await fetch(url + path, { method: 'PUT', headers: auth(token) })
+      expect(hidden.status).toBe(404)
+      expect(hidden.headers.get('cache-control')).toBe('no-store')
     }
 
     for (const path of ['pack/check', 'pack/try']) {

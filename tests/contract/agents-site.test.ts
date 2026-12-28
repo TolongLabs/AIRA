@@ -38,7 +38,7 @@ async function dashboard() {
   setChatStatus(storage, { chatId: chat.chatId, status: 'active', actor: 'fixture' })
   const id = ensureSubject(storage, chat.waId)
   const route = '/owner-api/core/agents'
-  return { ...f, storage, call, route, person: route + '/people/' + id, id, dm: chat.chatId }
+  return { ...f, base, storage, call, route, person: route + '/people/' + id, id, dm: chat.chatId }
 }
 
 it('reserves agent reads and writes for the owner prefix and records only each requested change', async () => {
@@ -134,4 +134,16 @@ it('uses only the agent admin type contract from the owner API', () => {
       expect(statement[2], file).toBe('../agents/types.js')
     }
   }
+})
+
+it('checks owner path and method before reading request bodies', async () => {
+  const { base, route, person } = await dashboard()
+  const put = (path: string) =>
+    fetch(base + path, { method: 'PUT', headers: { 'x-tolongai-token': owner }, body: 'bad' })
+  expect((await put(route)).status).toBe(405)
+  expect((await put(route + '/bad')).status).toBe(404)
+  expect((await put(route + '/people/invalid')).status).toBe(404)
+  expect((await put(person)).status).toBe(415)
+  expect((await put('/api/agents')).status).toBe(404)
+  expect((await put('/api/agents/people/s_fixture')).status).toBe(404)
 })

@@ -184,7 +184,8 @@ JPG. Discard partial bytes, allow up to three attempts and never serve the file.
 ## Privacy
 
 Each accepted adapter event records its internal ids, time, input character count and outcome in one command turn.
-SQLite holds metadata only. Keep text and uploads in `/data/agents/{text,files}` with directory mode 0700 and files 0600.
+SQLite holds metadata only. Keep text and uploads in `/data/agents/{text,files}` with directory mode 0700 and file
+mode 0600.
 Fsync before publishing. Use a single copy per text. Expire instructions after 23 hours. Check text deadlines
 on every read and claim. Sweep before serving and every minute using the earlier of wall and elapsed deadlines at
 23 hours 50 minutes. Explanations inherit the source deadline. Delete orphan and future-dated files at startup.
@@ -201,8 +202,8 @@ already mentioned in chat remain in its history. The bridge can retain its last 
 
 The Agents tab lives under Automations. Require owner sign-in for GET `/owner-api/core/agents` and PUT
 `/owner-api/core/agents/people/:subjectId`. The classic prefix returns 404. Show listener and adapter readiness,
-missing lines, people and counts only. Return `{status,people}` for both routes. Accept only a single `change` field with
-`allow`, `remove`, `disconnect` or `clear_conflict`. Audit each change. Allow enables the DM.
+missing lines, people and counts only. Return `{status,people}` for both routes. Accept a single `change` field
+with `allow`, `remove`, `disconnect` or `clear_conflict`. Audit each change. Allow enables the DM.
 Return 400 with `pack_lines_missing` for an incomplete pack, and 404 for an unknown subject. An inherited
 setting must pass the same pack check when an override is cleared or a chat becomes active.
 `features.agents` defaults to false. Reject enabling or binding a pack without complete lines. Alert on a silent
