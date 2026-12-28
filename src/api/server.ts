@@ -84,8 +84,7 @@ const entryAliases = new Map(
     '/app/graph.html': '/library/graph',
     '/app/markets.html': '/markets',
     '/app/settings.html': '/system/settings',
-    '/app/cron.html': '/automations/routines',
-    '/app/notices.html': '/automations/notices'
+    '/app/cron.html': '/automations/routines'
   })
 )
 
@@ -95,7 +94,7 @@ function dashboardPage(raw: string): boolean {
     if (/^\/library\/item\/[^/]{1,2048}$/.test(raw)) return true
     // Encoded characters are valid only inside opaque record IDs.
     if (path !== raw && !raw.startsWith('/automations/routines/')) return false
-    return /^\/(?:overview|chats(?:\/(?:files|defaults|c_[a-zA-Z0-9_-]+\/(?:settings|send)))?|characters(?:\/(?:new|import|simulator|[a-z0-9_-]+\/(?:edit|footer)))?|library(?:\/(?:graph|costs))?|automations(?:\/(?:routines(?:\/[a-zA-Z0-9_:.-]{1,160})?|notices))?|markets(?:\/(?:watchlist|alerts|news))?|system(?:\/(?:health|settings|appearance))?)$/.test(
+    return /^\/(?:overview|chats(?:\/(?:files|defaults|c_[a-zA-Z0-9_-]+\/(?:settings|send)))?|characters(?:\/(?:new|import|simulator|[a-z0-9_-]+\/(?:edit|footer)))?|library(?:\/(?:graph|costs))?|automations(?:\/routines(?:\/[a-zA-Z0-9_:.-]{1,160})?)?|markets(?:\/(?:watchlist|alerts|news))?|system(?:\/(?:health|settings|appearance))?)$/.test(
       path
     )
   } catch {
@@ -503,13 +502,17 @@ export function createSiteApiServer(options: SiteApiServerOptions): Server {
       json(response, 405, { error: 'method_not_allowed' })
       return
     }
-    if (options.siteDir && (options.dashboardEntry || options.installationMode === 'standalone')) {
-      const redirect = entryAliases.get(path)
+    if (options.siteDir) {
+      const dashboard = options.dashboardEntry || options.installationMode === 'standalone'
+      let redirect = dashboard ? entryAliases.get(path) : undefined
+      if (path === '/app/notices.html' || path === '/automations/notices')
+        redirect = dashboard ? '/automations/routines' : '/app/cron.html'
+      if (path === '/app/preview/automations/notices') redirect = '/app/preview/automations/routines'
       if (redirect) {
         response.writeHead(302, { location: redirect + query, 'cache-control': 'no-store' }).end()
         return
       }
-      if (dashboardPage(path)) path = '/app/preview.html'
+      if (dashboard && dashboardPage(path)) path = '/app/preview.html'
     }
     if (path === '/' && options.siteDir) {
       response.writeHead(302, { location: '/app/' }).end()

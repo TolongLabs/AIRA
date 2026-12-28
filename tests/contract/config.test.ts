@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
-import { ConfigError, loadConfig, parseConfig, requireDeployable } from '../../src/config/loader.js'
+import { ConfigError, IGNORED_OWNER_KEYS, loadConfig, parseConfig, requireDeployable } from '../../src/config/loader.js'
 import { createLogger } from '../../src/records/logger.js'
 
 const source = readFileSync('config.yml', 'utf8')
@@ -45,6 +45,22 @@ describe('config.yml', () => {
       'deploy.waitForIdleMs',
       'deploy.healthTimeoutMs'
     ])
+  })
+
+  it('drops both retired owner paths, warns once per key and keeps market settings', () => {
+    const keys = [...IGNORED_OWNER_KEYS]
+    expect(keys).toHaveLength(2)
+    const paths = keys.map((key) => `  ${key}: fixture-path`).join('\n')
+    const oldSource = source
+      .replace('owner:', `owner:\n${paths}`)
+      .replace("marketsConfig: ''", 'marketsConfig: fixture.yml')
+    const logs: Record<string, unknown>[] = []
+    const logger = createLogger({ level: 'debug', module: 'config', sink: (line) => logs.push(JSON.parse(line)) })
+    expect(parseConfig(oldSource, { logger }).owner).toEqual({ marketsConfig: 'fixture.yml', timeoutMs: 15000 })
+    expect(logs).toEqual(
+      keys.map((key) => expect.objectContaining({ level: 'warn', event: 'config.ignored_key', key: `owner.${key}` }))
+    )
+    expect(() => parseConfig(source.replace('owner:', 'owner:\n  extra: 1'))).toThrow(/owner/)
   })
 
   it('stops on a wrong type and names the key', () => {

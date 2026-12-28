@@ -3,7 +3,7 @@
  * The server only sees the path and query — a fragment never leaves the
  * browser — so only this router can own the mapping from a saved
  * `/app/*.html#…` URL to its canonical route. The server keeps serving the
- * nine legacy documents under `/app/` until cutover, and a legacy pathname
+ * remaining legacy documents under `/app/` until cutover, and a legacy pathname
  * is expected to redirect to its canonical path keeping the query (the
  * fragment survives that redirect in the browser). This translator therefore
  * accepts BOTH a legacy pathname and a canonical pathname carrying a legacy
@@ -30,8 +30,6 @@
  *   directory return state `?search=&status=&page=` rides along (chatHref).
  * - send (pages/send.tsx): no hash routing — the page IS the target picker —
  *   so a targetless `/app/send.html` resolves to `chats/files` with the query.
- * - notices (pages/notices.tsx): `?q=` filters routes; `#machines` is an
- *   in-page anchor and is kept as-is.
  * - routines (pages/cron.tsx): `?tab=archive`, `?q=`, and detail at
  *   `/automations/routines/:encodedId`; no hash routing.
  *
@@ -153,10 +151,9 @@ function pageKey(logical: string): string | null {
       return 'send'
     case '/app/cron.html':
     case '/automations/routines':
-      return 'routines'
     case '/app/notices.html':
     case '/automations/notices':
-      return 'notices'
+      return 'routines'
     default:
       break
   }
@@ -259,11 +256,7 @@ export function translateLegacyBookmark(source: LegacyBookmark, mount: string): 
       // picker, so every legacy send bookmark resolves there with the query.
       return made('chats/files', search, '')
     case 'routines':
-      return made('automations/routines', search, hash)
-    case 'notices':
-      // `#machines` is an in-page anchor; keep it so the machines table link
-      // still lands after the redirect.
-      return made('automations/notices', search, hash)
+      return made('automations/routines', search, hash === '#machines' ? '' : hash)
     default:
       return made('overview', search, hash)
   }

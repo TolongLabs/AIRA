@@ -1,7 +1,6 @@
 import { DashboardContext } from '../dashboard/context'
 import { useContext, useEffect, useRef, useState } from 'react'
 import {
-  Bell,
   LayoutDashboard,
   MessagesSquare,
   LineChart,
@@ -41,7 +40,6 @@ const NAV = [
   { href: '/app/chats.html', label: 'Chats', key: 'chats', icon: MessagesSquare },
   { href: '/app/send.html', label: 'Send', key: 'send', icon: Send },
   { href: '/app/cron.html', label: 'Cron', key: 'cron', icon: Clock },
-  { href: '/app/notices.html', label: 'Notices', key: 'notices', icon: Bell },
   { href: '/app/settings.html', label: 'Settings', key: 'settings', icon: Settings2 }
 ] as const
 

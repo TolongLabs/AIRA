@@ -36,12 +36,17 @@ it('switches the private entry with one flag, keeps old queries and protects bot
     'markets.html': '/markets',
     'settings.html': '/system/settings',
     'cron.html': '/automations/routines',
-    'notices.html': '/automations/notices'
+    'notices.html': '/automations/routines'
   }
   for (const [entry, expected] of Object.entries(bookmarks)) {
     const old = await fetch(origin + '/app/' + entry + '?q=fixture', { redirect: 'manual' })
     expect(old.status, entry).toBe(302)
     expect(old.headers.get('location'), entry).toBe(expected + '?q=fixture')
+  }
+  for (const mount of ['', '/app/preview']) {
+    const old = await fetch(origin + mount + '/automations/notices?q=fixture', { redirect: 'manual' })
+    expect(old.status).toBe(302)
+    expect(old.headers.get('location')).toBe(mount + '/automations/routines?q=fixture')
   }
   for (const route of ['/api/chats', '/owner-api/core/chats', '/owner-api/dashboard']) {
     const res = await fetch(origin + route)

@@ -131,8 +131,6 @@ function setup(overrides: Partial<ToolPorts> = {}, allTools = false) {
     registerLessonTools(registry, ports)
     registerOwnerTools(registry, {
       marketsConfig: 'markets.yml',
-      claudeProjectsDir: 'projects',
-      noticeRoutesFile: 'routes.json',
       timeoutMs: 500
     })
   }
@@ -577,15 +575,7 @@ describe('a page or post read withdraws state changes for the rest of the turn',
 
     const toolNames = registry.toolNames()
     expect(toolNames).toEqual(
-      expect.arrayContaining([
-        'read_page',
-        'read_post',
-        'note',
-        'identify_image',
-        'lyrics_search',
-        'market_quote',
-        'claude_sessions'
-      ])
+      expect.arrayContaining(['read_page', 'read_post', 'note', 'identify_image', 'lyrics_search', 'market_quote'])
     )
     for (const payload of [unseen!.content, afterRead!.content]) {
       const { outcome } = JSON.parse(payload) as { ok: false; outcome: string }

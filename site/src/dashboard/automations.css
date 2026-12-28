@@ -1,8 +1,7 @@
-/* Automations dashboard views: routines master-detail and session notices.
+/* Routines dashboard master-detail view.
  *
  * Dashboard-only. Every selector is scoped under .dashboard-shell so the
- * legacy MPA pages (cron.html, notices.html) are unaffected when this file
- * loads in their bundles. Uses the dashboard tokens from shell.css
+ * legacy page (cron.html) is unaffected. Uses the dashboard tokens from shell.css
  * (--glass, --tile, --active, --text, --edge) with legacy fallbacks, Outfit
  * for interface text, Unbounded for the view brand mark, and Geist Mono for
  * identifiers and raw schedules. */
@@ -168,43 +167,4 @@
   .dashboard-shell .automations-row {
     transition: none;
   }
-}
-
-.notices-board {
-  display: grid;
-  grid-template-columns: minmax(0, 53fr) minmax(0, 47fr);
-  gap: 16px;
-  align-items: stretch;
-}
-.notices-column {
-  display: grid;
-  gap: 16px;
-  min-width: 0;
-}
-.notices-column table {
-  overflow-wrap: anywhere;
-}
-@media (max-width: 760px) {
-  .notices-board {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.automations-wrap {
-  container-type: inline-size;
-}
-@container (max-width:680px) {
-  .notices-board {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .notices-column .min-w-56 {
-    min-width: min(14rem, 100%);
-  }
-}
-
-.notice-route-form {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
-}
-.notice-route-form .min-w-56 {
-  min-width: 0;
 }

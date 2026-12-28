@@ -45,7 +45,7 @@ export const CHAT_FEATURE_DEFINITIONS: readonly ChatFeatureDefinition[] = [
   {
     key: 'features.owner',
     label: 'Owner tools',
-    hint: "Markets and Claude Code sessions. For the owner's own chats."
+    hint: "Markets. For the owner's own chats."
   }
 ]
 

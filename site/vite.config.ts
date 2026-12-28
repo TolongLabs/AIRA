@@ -30,7 +30,6 @@ export default defineConfig({
         cron: resolve(__dirname, 'cron.html'),
         chats: resolve(__dirname, 'chats.html'),
         settings: resolve(__dirname, 'settings.html'),
-        notices: resolve(__dirname, 'notices.html'),
         send: resolve(__dirname, 'send.html')
       }
     }
