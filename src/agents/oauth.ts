@@ -282,7 +282,7 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
     return consentPage(nonce, client, request, mac('connect:' + id + ':' + cookie), id)
   }
 
-  function connect(req: IncomingMessage, params: URLSearchParams, address: string, nonce: string) {
+  function connect(req: IncomingMessage, params: URLSearchParams, address: string) {
     const { id, cookie } = browser(req, params)
     requireValid(equal(mac('connect:' + id + ':' + cookie), params.get('csrf') ?? ''))
     const parts = params.get('request')?.split('.')
@@ -327,7 +327,7 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
       )
       return code
     })
-    return waitingPage(nonce, id, code)
+    return { id, code }
   }
 
   function status(req: IncomingMessage, params: URLSearchParams) {
@@ -520,12 +520,16 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
         case 'GET /oauth/authorize':
           limit('authorize' + address, now, 60, hour)
           return send(200, await authorize(paramsFromQuery(), res, nonce), true)
-        case 'POST /oauth/connect':
-          return send(200, connect(req, unique(new URLSearchParams(await body(req, 4096))), address, nonce), true)
+        case 'POST /oauth/connect': {
+          const { id, code } = connect(req, unique(new URLSearchParams(await body(req, 4096))), address)
+          if (req.headers.accept === 'application/json') return send(200, { code })
+          return send(200, waitingPage(nonce, id, code), true)
+        }
         case 'GET /oauth/connect/status':
           return send(200, status(req, paramsFromQuery()))
         case 'POST /oauth/finish': {
           const location = finish(req, unique(new URLSearchParams(await body(req, 4096))))
+          if (req.headers.accept === 'application/json') return send(200, { location })
           runtime.log('agents.login', { route, status: 303 })
           res.writeHead(303, { ...headers, Location: location })
           res.end()
