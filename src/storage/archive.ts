@@ -32,7 +32,7 @@ function escapeSqlLiteral(value: string): string {
 }
 
 function assertNotVerbatim(table: string): void {
-  if (VERBATIM_TABLES.has(table)) {
+  if (table.startsWith('agent_') || VERBATIM_TABLES.has(table)) {
     throw new Error(`refusing to archive verbatim table ${table}`)
   }
 }

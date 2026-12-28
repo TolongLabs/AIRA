@@ -348,6 +348,26 @@ export const configSchema = z.strictObject({
       .array(z.strictObject({ id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), chat: z.string().min(1) }))
       .default([])
   }),
+  agents: z
+    .strictObject({
+      enabled: onOff.default('off'),
+      port: count.max(65535).default(9884),
+      publicUrl: z
+        .string()
+        .refine((value) => {
+          if (!value) return true
+          const url = URL.parse(value)
+          return url?.protocol === 'https:' && url.origin === value
+        }, 'expected a bare HTTPS origin')
+        .default(''),
+      clientIpHeader: z
+        .string()
+        .regex(/^[a-zA-Z0-9-]*$/)
+        .default(''),
+      maxFileBytes: count.max(5 * 1024 * 1024).default(5 * 1024 * 1024),
+      explainPerDay: count.default(20)
+    })
+    .prefault({}),
   storage: z
     .strictObject({
       path: z.string().min(1),
