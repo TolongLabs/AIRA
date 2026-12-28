@@ -1,4 +1,5 @@
 import { appendFileSync } from 'node:fs'
+import type { AgentAlert } from '../agents/types.js'
 import type { FailureKind } from '../records/kinds.js'
 import type { Logger } from '../records/logger.js'
 import type { Storage } from '../storage/database.js'
@@ -7,6 +8,7 @@ import { insertFailure } from '../storage/failures.js'
 // Operator alerts (docs/trd/reliability.md#operator-alerts): rate limited per kind.
 
 export type AlertKind =
+  | AgentAlert
   | 'binding_invalid'
   | 'pack_invalid'
   | 'model_auth'
@@ -52,7 +54,15 @@ export function createAlerter(options: {
                 ? 'config_invalid'
                 : kind === 'breaker_open'
                   ? 'rate_limit'
-                  : kind
+                  : kind === 'agents_key_reuse' || kind === 'agents_keys_reset'
+                    ? 'auth'
+                    : kind === 'agents_neutral_line'
+                      ? 'binding_invalid'
+                      : kind === 'agents_spool_overdue'
+                        ? 'storage_error'
+                        : kind === 'agents_delivery_stuck' || kind === 'agents_adapter_silent'
+                          ? 'transient'
+                          : kind
       options.storage?.tx((db) =>
         insertFailure(
           db,

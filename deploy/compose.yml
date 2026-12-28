@@ -7,6 +7,7 @@ services:
     # Longer than shutdown.graceMs in config.yml, so running turns can finish.
     stop_grace_period: 30s
     environment:
+      AIRA_AGENTS_CONTAINER: '1'
       AIRA_OWNER_API_SOCKET: /gateway/directory/owner-api.sock
     env_file: .env
     mem_limit: 1g
@@ -16,6 +17,8 @@ services:
     ports:
       # The gateway endpoint, loopback only. 9881 after cutover; a spare port while the old core still answers.
       - '127.0.0.1:${AIRA_PORT:-9881}:9881'
+      # Only a local TLS proxy can reach the optional agents listener.
+      - '127.0.0.1:${AIRA_AGENTS_PORT:-9884}:9884'
       # The site API, on the private-network address only (docs/trd/site.md#serving-the-api).
       - '${AIRA_SITE_BIND:-127.0.0.1}:${AIRA_SITE_PORT:-9890}:9890'
     volumes:

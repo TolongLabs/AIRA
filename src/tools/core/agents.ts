@@ -95,6 +95,9 @@ export function agentsPrepareTool(tools: AgentsTools): ToolDefinition<z.infer<ty
             ...(instruction !== undefined ? { instruction } : {})
           })
           if (result.status === 'which') throw new Which(result.options)
+          // The card owns this reply, even across a crash before the turn closes.
+          db.prepare("UPDATE turn SET source='agents' WHERE turn_id=?").run(context.turnId)
+          db.prepare('UPDATE session_message SET memory_skip=1 WHERE turn_id=?').run(context.turnId)
           const { draftId } = result
           return { data: { draftId }, receipt: { kind: 'agents.prepared', target: draftId } }
         })

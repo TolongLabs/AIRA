@@ -24,9 +24,17 @@ export interface RecoveryReport {
   files: SweepResult
 }
 
-/** Every running turn becomes interrupted, with a failure record that names the stage it reached. */
+/** A committed confirmation already owns the answer. All other running turns were interrupted. */
 export function interruptRunningTurns(storage: Storage, now: () => Date = () => new Date()): string[] {
   return storage.tx((db) => {
+    const at = isoNow(now)
+    db.prepare(
+      `UPDATE inbound_message SET state='dropped',closed_at=?
+      WHERE state='received' AND turn_id IN (SELECT turn_id FROM turn WHERE state='running' AND source='agents')`
+    ).run(at)
+    db.prepare(
+      "UPDATE turn SET state='declined',outcome='declined',ended_at=? WHERE state='running' AND source='agents'"
+    ).run(at)
     const running = db.prepare("SELECT turn_id, stage FROM turn WHERE state = 'running'").all() as {
       turn_id: string
       stage: string

@@ -19,6 +19,8 @@ import type { TurnSources } from './sources.js'
 export interface TurnContext {
   /** Session names exposed to this turn by a scoped lookup. */
   protectedNames?: string[]
+  /** Recheck the newest speaker against private agent bindings before each action. */
+  agentPerson?: () => string | null
   turnId: string
   chat: Chat
   /** The sender's subject id. */

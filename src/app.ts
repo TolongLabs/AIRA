@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
+import { integrateAgents } from './agents/integration.js'
 import { createSiteApiServer } from './api/server.js'
 import { pendingStudioPacks, recoverStudioPacks } from './api/studio-packs.js'
 import { loadPacks, type PackSet } from './character/loader.js'
@@ -720,6 +721,21 @@ export async function createApp(options: AppOptions): Promise<App> {
     })
     // No background model work while the standalone chatbot is inactive.
     if (!standalone) closers.push(worker.start(1000))
+    const agents = standalone
+      ? undefined
+      : integrateAgents({
+          storage,
+          root: paths.root,
+          now,
+          config,
+          logger,
+          alerter,
+          packs,
+          gatewayToken: legacyToken,
+          diskOk: () => started.diskGuard.state().level === 'ok',
+          api: mainRole?.normal
+        })
+    if (agents) closers.push(agents.close)
     registerCoreTools(
       registry,
       {
@@ -749,6 +765,7 @@ export async function createApp(options: AppOptions): Promise<App> {
         filesDir: paths.files
       },
       {
+        agents: agents?.tools,
         feedback: config.feedback,
         searchDepth: config.search.depth,
         standaloneTextOnly: standalone,
@@ -756,6 +773,7 @@ export async function createApp(options: AppOptions): Promise<App> {
           // Served only by the legacy gateway, the host owner service or tools standalone never registers.
           ...(standalone ? { unsupported: STANDALONE_UNLISTED } : {}),
           ready: (key, context) => {
+            if (key === 'features.agents') return !!agents?.tools
             // Research searches too: with no search key every job fails for want of sources.
             if (key === 'features.search' || key === 'features.research') return Boolean(search)
             // The photo search key serves only a native photo route; elsewhere send_photo needs image search.
@@ -828,6 +846,7 @@ export async function createApp(options: AppOptions): Promise<App> {
 
     const harnessRules = loadHarnessRules(options.harnessRulesPath)
     const prompt = createPromptBuilder({
+      agents: agents?.prompt,
       storage,
       config,
       harnessRules,
@@ -873,6 +892,7 @@ export async function createApp(options: AppOptions): Promise<App> {
 
     const footerLinks = createFooterLinks(config.links, env['LINKS_SECRET'])
     const turns = createTurnService({
+      agentPerson: agents?.person,
       contextChaining: !standalone,
       storage,
       research,
@@ -1224,6 +1244,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       resumeOwned: (binding) => turns.resumeOwnedPhoto?.(binding)
     })
     const server = createGatewayServer({
+      agentsGateway: agents?.gateway,
       ...(standalone ? {} : { legacyAuth: { mode: config.gateway.requireToken, token: legacyToken } }),
       turns,
       photoGateway,
@@ -1361,11 +1382,13 @@ export async function createApp(options: AppOptions): Promise<App> {
           throw error
         }
       },
-      listen: (port, host) =>
-        new Promise((resolve, reject) => {
+      listen: async (port, host) => {
+        await agents?.listen(env['AIRA_AGENTS_CONTAINER'] === '1' && host === '0.0.0.0')
+        return new Promise<AddressInfo>((resolve, reject) => {
           server.once('error', reject)
           server.listen(port, host, () => resolve(server.address() as AddressInfo))
-        }),
+        })
+      },
       listenSite: (port, host) =>
         new Promise((resolve, reject) => {
           siteServer.once('error', reject)
@@ -1376,7 +1399,7 @@ export async function createApp(options: AppOptions): Promise<App> {
         closed = true
         // Stop admitting turns, let running turns finish, then stop the rest.
         serviceReady = false
-        await turns.drain(config.shutdown.graceMs)
+        await Promise.all([turns.drain(config.shutdown.graceMs), agents?.close()])
         server.closeAllConnections()
         if (server.listening) await new Promise((resolve) => server.close(resolve))
         siteServer.closeAllConnections()

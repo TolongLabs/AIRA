@@ -43,6 +43,7 @@ export async function probeTurn(mode: InstallationMode = 'legacy') {
     const config = loadConfig('config.yml')
     if (mode === 'legacy') await verifyRunnerReachability(config.llm.transport, config.llm.subscription.runnerUrl)
     const legacyKey = mode === 'legacy' && config.gateway.requireToken !== 'off' ? gatewayToken(dir, 'warn') : undefined
+    config.agents.enabled = 'off'
     config.storage.path = dir
     config.gateway.hostDataDir = dir
     config.llm.transport = 'api'
