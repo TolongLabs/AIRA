@@ -1,9 +1,14 @@
 import { AgentError } from './types.js'
 
+interface LegacyWait {
+  id: string | number
+  cancel: () => void
+}
+
 /** One instance per listener. Keys are verified connection ids, never bearer secrets. */
 export class AgentLimits {
   private readonly calls = new Map<string, number[]>()
-  private readonly waits = new Map<string, Map<string, symbol>>()
+  private readonly waits = new Map<string, Map<string, { legacy?: LegacyWait }>>()
   private total = 0
   private sweepAt = 0
 
@@ -22,14 +27,21 @@ export class AgentLimits {
     return 0
   }
 
-  wait(key: string, session: string): () => void {
-    const sessions = this.waits.get(key) ?? new Map<string, symbol>()
+  cancel(key: string, id: string | number) {
+    const sessions = this.waits.get(key)
+    if (!sessions) return
+    // Legacy processes sharing a grant may reuse a request id. Wake all matches without consuming a message.
+    for (const { legacy } of sessions.values()) if (legacy?.id === id) legacy.cancel()
+  }
+
+  wait(key: string, session: string, legacy?: LegacyWait): () => void {
+    const sessions = this.waits.get(key) ?? new Map<string, { legacy?: LegacyWait }>()
     if (!sessions.has(session)) {
       if (sessions.size >= 10 || this.total >= 100) throw new AgentError('slow_down', 'Wait limit reached.', 1)
       this.total++
     }
     // The service wakes the previous waiter. Its finally must leave the replacement counted.
-    const slot = Symbol()
+    const slot = { legacy }
     sessions.set(session, slot)
     this.waits.set(key, sessions)
     return () => {
