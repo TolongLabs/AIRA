@@ -69,16 +69,29 @@ export function unlinkIfPresent(path: string): void {
   }
 }
 
-function bytesIn(dir: string): number {
+function bytesIn(dir: string, reservations = new Map<string, number>()): number {
   let bytes = 0
-  for (const name of readdirSync(dir)) bytes += lstatSync(join(dir, name)).size
+  for (const name of readdirSync(dir)) {
+    bytes += Math.max(lstatSync(join(dir, name)).size, reservations.get(name) ?? 0)
+    reservations.delete(name)
+  }
+  for (const size of reservations.values()) bytes += size
   return bytes
 }
 
 /** Also used by the upload writer before accepting bytes. */
 export function checkSpoolCapacity(runtime: AgentRuntime, size: number): void {
   const dir = join(runtime.root, 'agents')
-  if (!runtime.diskOk() || size + bytesIn(join(dir, 'text')) + bytesIn(join(dir, 'files')) > LIMIT) {
+  // Charge a grant when it is issued. During streaming, only the remainder is still reserved.
+  const grants = runtime.storage.read((db) =>
+    db
+      .prepare<[string], { file_id: string; bytes: number }>(
+        "SELECT file_id, bytes FROM agent_file WHERE state='uploading' OR (state='issued' AND upload_expires_at>?)"
+      )
+      .all(runtime.now().toISOString())
+  )
+  const reserved = new Map(grants.map((row) => [row.file_id, row.bytes]))
+  if (!runtime.diskOk() || size + bytesIn(join(dir, 'text')) + bytesIn(join(dir, 'files'), reserved) > LIMIT) {
     throw new AgentError('unavailable', 'Spool unavailable')
   }
 }
