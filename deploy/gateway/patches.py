@@ -10,8 +10,8 @@ after the old script, on the same tree:
     deploy/gateway/patches.py --hermes-agent PATH --only sticker-media-type
 
 The legacy-photo, agents-first and bridge-mentions patches are opt-in (--only NAME).
-Install all three for agent delivery. Only legacy-photo requires its pinned
-helper at gateway/aira_legacy_photo.py before patching.
+Install all three for agent delivery. Install the pinned gateway/aira_legacy_photo.py
+helper first and gateway/aira_agents.py before either agent patch.
 
 Rules, the same as the old script's:
 
@@ -1517,6 +1517,18 @@ def _photo_source_supported(patch, tree, texts):
         return False
 
 
+def _agent_source_supported(tree, texts):
+    """Require both reviewed helpers and a supported tree in either photo revision."""
+    helper = tree / "gateway/aira_agents.py"
+    try:
+        if helper.resolve() != helper or helper.read_bytes() != Path(__file__).with_name("aira_agents.py").read_bytes():
+            return False
+    except OSError:
+        return False
+    current = next(p for p in patches() if p["name"] == "legacy-photo")
+    return any(_photo_source_supported(photo, tree, texts) for photo in (current, current["previous"]))
+
+
 def apply_patch(patch: dict, tree: Path, *, check_only: bool, python: str) -> bool:
     """Applies one patch. True when it is in place afterwards."""
     name = patch["name"]
@@ -1545,6 +1557,9 @@ def apply_patch(patch: dict, tree: Path, *, check_only: bool, python: str) -> bo
         ):
             for rel, (before, after) in reversed(list(zip(previous["targets"], previous["edits"]))):
                 texts[rel] = texts[rel].replace(after, before, 1)
+    if name in ("agents-first", "bridge-mentions") and not _agent_source_supported(tree, texts):
+        print(f"  {name}: UNSUPPORTED (source pin, reviewed files or helper differs)")
+        return False
     if patch.get("photo_pin") and not _photo_source_supported(patch, tree, texts):
         print(f"  {name}: UNSUPPORTED (source pin, reviewed files or helper differs)")
         return False

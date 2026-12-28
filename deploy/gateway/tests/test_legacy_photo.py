@@ -91,11 +91,21 @@ class OwnerBaselineFixtureTests(unittest.TestCase):
                         return patches._photo_source_supported(revision, source, texts)
 
                     self.assertTrue(supported())
+                    installed = source / "gateway/aira_agents.py"
+
+                    def check_agent():
+                        return patches.apply_patch(registry["agents-first"], source, check_only=True, python="python3")
+
+                    installed.write_bytes(b"wrong revision")
+                    self.assertFalse(check_agent())
+                    installed.write_bytes((Path(patches.__file__).parent / "aira_agents.py").read_bytes())
+                    self.assertTrue(check_agent())
                     copy_owner_baseline(source, tree)
                     self.assertEqual({rel: (tree / rel).read_bytes() for rel in baseline}, baseline)
                     for rel, data in files.items():
                         (source / rel).write_bytes(data + b" ")
                         self.assertFalse(supported(), rel)
+                        self.assertFalse(check_agent(), rel)
                         with self.assertRaises(ValueError):
                             copy_owner_baseline(source, tree)
                         (source / rel).write_bytes(data)

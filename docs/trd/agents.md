@@ -121,6 +121,30 @@ a possible agent quote to the window, autofetch or group context. Preserve ordin
 claiming. Poll every second. Hold a failed lookup for up to 30 seconds, then use the chat's outage line.
 Journal only ids and times. Delete temporary files at startup and after sending.
 
+### Adapter installation
+
+Keep the listener off during installation. With the selected gateway stopped, preserve its helper, journal and
+seven reviewed files. Use a staged copy of the reviewed gateway and the release's `deploy/gateway` directory.
+Install `legacy_photo.py` as `gateway/aira_legacy_photo.py` and `aira_agents.py` as `gateway/aira_agents.py`.
+Both agent patches verify this exact pair, the Git pin and the complete seven-source tuple before any write.
+A complete current or previous photo overlay may be present. Apply the three opt-in patches individually.
+
+```sh
+for name in legacy-photo agents-first bridge-mentions
+do
+  python3 deploy/gateway/patches.py --hermes-agent "$STAGED_TREE" --only "$name" --python "$PYTHON" || exit 1
+done
+for name in legacy-photo agents-first bridge-mentions
+do
+  python3 deploy/gateway/patches.py --hermes-agent "$STAGED_TREE" --only "$name" --python "$PYTHON" --check || exit 1
+done
+```
+
+Run the [owner photo checks](deployment.md) on both baselines before installing the verified files. Verify the
+ordinary reply path, quoted replies, marks, outage text and mentions with synthetic data. A missing or failing
+helper after startup must still keep marked events from Hermes. Keep the filter and journal on rollback.
+Follow the [activation checklist](#activation) before enrolling anyone.
+
 ## Delivery
 
 Save the native id of a confirmed group-post request for a quoted reply when native mentions are unavailable.

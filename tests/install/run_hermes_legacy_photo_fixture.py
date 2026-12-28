@@ -90,6 +90,9 @@ def main():
             raise ValueError("select a fixture virtual environment with installed Hermes dependencies")
         env["PYTHONPATH"] = os.pathsep.join((str(tree), str(home / "scripts"), str(packages)))
         shutil.copyfile(ROOT / "deploy/gateway/legacy_photo.py", tree / "gateway/aira_legacy_photo.py")
+        shutil.copyfile(ROOT / "deploy/gateway/aira_agents.py", tree / "gateway/aira_agents.py")
+        run([str(python), "-S", "-c", "from gateway import aira_agents; assert callable(aira_agents.before_hermes)"],
+            tree, env)
         patch = [sys.executable, str(ROOT / "deploy/gateway/patches.py"), "--hermes-agent", str(tree),
                  "--only", "legacy-photo", "--python", str(python)]
         def apply_agents():
