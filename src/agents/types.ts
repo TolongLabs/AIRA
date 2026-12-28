@@ -127,7 +127,7 @@ export interface OutboxItem {
   moment: AgentMoment | 'slash' | 'explained'
   forSubject: string
   session?: string
-  /** The message or draft that the card shows. It is rendered at the claim. */
+  /** Message, draft, or original quoted id for a group refusal. Rendered at claim. */
   about?: string
   /** Only for a reply and an explanation. A group list has none: it is made at the claim. */
   text?: { body: string; deadline: Date }

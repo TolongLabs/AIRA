@@ -156,6 +156,22 @@ const troubleHints = new Map([
   ['unavailable', 'Try Again Later']
 ])
 
+// A refusal is addressed to the other speaker, never to the owner of the quoted session.
+function sharedCardName(runtime: AgentRuntime, db: Db, row: Row, now: Date) {
+  if (row.type !== 'group' || !row.about) return
+  const shared = db
+    .prepare<[string, string, string, string], { shown_name: string; for_subject_id: string }>(
+      `SELECT s.shown_name,n.for_subject_id FROM agent_native n
+       JOIN agent_share s USING(chat_id, session_id)
+       JOIN agent_member m ON m.chat_id=n.chat_id AND m.subject_id=n.for_subject_id
+       JOIN agent_group g ON g.chat_id=n.chat_id
+       WHERE n.chat_id=? AND n.native_mid=? AND s.created_at<=n.sent_at
+       AND g.checked_at>? AND g.checked_at<=?`
+    )
+    .get(row.chat_id, row.about, new Date(now.getTime() - 10000).toISOString(), now.toISOString())
+  if (shared && allowedDm(runtime, db, shared.for_subject_id)) return shared.shown_name
+}
+
 function render(runtime: AgentRuntime, options: Options, db: Db, row: Row, now: Date) {
   const { store, spool } = options
   const { moment, chat_id: chatId, for_subject_id: subjectId, delivery_id: id } = row
@@ -197,7 +213,7 @@ function render(runtime: AgentRuntime, options: Options, db: Db, row: Row, now: 
   const card: CardOptions = {
     moment,
     line: lines[variant]!,
-    session: name,
+    session: moment === 'notOwner' ? (sharedCardName(runtime, db, row, now) ?? 'this session') : name,
     group,
     machine: group ? undefined : session?.machine,
     statusOnly: session?.statusOnly
