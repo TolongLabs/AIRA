@@ -134,7 +134,14 @@ export function createIngress(runtime: AgentRuntime, options: Options): AgentsSe
         }
         if (slash)
           notice.text = { body: renderSlash({ kind: 'fault' }), deadline: new Date(+runtime.now() + TEXT_TTL_MS) }
-        if (error instanceof AgentError && error.code === 'not_owner') notice.moment = 'notOwner'
+        // The failed action rolled back. Keep only its diagnostic alongside the deduplicated receipt.
+        if (subject && error instanceof AgentError && (error.code === 'code_expired' || error.code === 'text_gone'))
+          db.prepare('INSERT INTO agent_event VALUES (?,?,?)').run(subject, error.code, at)
+        if (error instanceof AgentError) {
+          if (error.code === 'not_owner') notice.moment = 'notOwner'
+          if (error.code === 'text_gone') notice.moment = 'gone'
+          if (error.code === 'code_expired') notice.reason = 'code_expired'
+        }
         options.outbox.queue(db, notice)
       }
       const state = failed ? 'failed' : response ? 'delivered' : 'declined'
@@ -154,6 +161,8 @@ export function createIngress(runtime: AgentRuntime, options: Options): AgentsSe
     if (answer !== 'explained')
       storage.tx((db) => {
         if (allowedDm(runtime, db, subject) !== input.dmChatId) return
+        if (answer === 'gone')
+          db.prepare("INSERT INTO agent_event VALUES (?,'text_gone',?)").run(subject, runtime.now().toISOString())
         options.outbox.queue(db, {
           class: 'reply',
           chatId: input.dmChatId,

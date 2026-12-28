@@ -165,6 +165,7 @@ export function createCommands(runtime: AgentRuntime, options: Options) {
             ? card({ moment: 'connected', machine })
             : card({ moment: 'cancelled', cancelledLogin: true })
         }
+        db.prepare("INSERT INTO agent_event VALUES (?,'code_expired',?)").run(subjectId, now.toISOString())
       }
       return card({ moment: 'trouble', next: ['That Code Is Not Valid Now'] })
     }

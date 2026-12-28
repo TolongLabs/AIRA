@@ -29,6 +29,7 @@ interface Draft {
   want: 'message' | 'file' | 'group_post'
   target_chat_id: string
   created_at: string
+  expires_at: string
 }
 interface Card {
   session_id: string
@@ -209,7 +210,7 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
     const now = runtime.now()
     const at = now.toISOString()
     const text = source ? spool.read(source.draft_id, now) : event.text
-    requireValid(text)
+    if (!text) throw new AgentError('text_gone', 'Action unavailable.')
     const deadline = new Date((source ? Date.parse(source.created_at) : +now) + TEXT_TTL_MS)
     const expires = new Date(+now + 23 * 3600_000).toISOString()
     const id = 'message_' + randomUUID()
@@ -269,7 +270,8 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
         .get(actor.chatId, code, actor.subjectId, runtime.now().toISOString())
     )
       throw new AgentError('not_owner', 'Action unavailable.')
-    requireValid(row)
+    if (!row || row.expires_at <= runtime.now().toISOString())
+      throw new AgentError('code_expired', 'Action unavailable.')
     authority.check(db, actor, { do: 'confirm', draft: row.draft_id })
     if (cancel) {
       requireValid(store.move(db, 'draft', row.draft_id, 'open', 'cancelled'))

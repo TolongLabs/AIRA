@@ -159,7 +159,8 @@ export function createSessions(runtime: AgentRuntime, options: Options) {
               ? 'dm_and_group'
               : 'dm'
       const id = 'message_' + randomUUID()
-      if (!session.statusOnly && delivery !== 'list_only') {
+      if (session.statusOnly) db.prepare("INSERT INTO agent_event VALUES (?,'status_only',?)").run(subject, at)
+      else if (delivery !== 'list_only') {
         requireTextSlot(db, runtime, subject)
         spool.write(id, text, deadline)
       }

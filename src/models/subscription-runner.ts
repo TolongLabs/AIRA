@@ -1,3 +1,4 @@
+import { NO_REPLY } from '../gateway/response.js'
 import type { EffortRoute } from '../prompt/situation.js'
 import type { Logger } from '../records/logger.js'
 import type { ModelCallRecord, ReplyTarget, RunResult, TurnRunner } from '../turn/types.js'
@@ -385,6 +386,18 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
       const model = phase
         ? pinned?.model || options.model || initModel || 'subscription'
         : (initModel ?? (options.model || 'subscription'))
+      const finish = (call: ModelCallRecord, text: string): RunResult => ({
+        text: session.agentPrepared ? NO_REPLY : text,
+        usage: call.usage ?? { inputTokens: 0, outputTokens: 0, cachedTokens: 0 },
+        costUsd: call.costUsd ?? 0,
+        model,
+        role: options.role ?? 'main',
+        transport: 'subscription',
+        calls: [call],
+        toolMs: session.state.toolMs,
+        chainLimit: session.state.chainLimit,
+        receipts: [...session.state.receipts]
+      })
       if (!failure && lastResult) {
         const durationMs = Math.max(0, now().getTime() - startedAt.getTime())
         const usage = resultUsage(lastResult)
@@ -401,18 +414,7 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
           costUsd
         }
         input.onCall?.(call)
-        return {
-          text: phase === 'photo-prepare' ? '' : (lastResult.result as string),
-          usage,
-          costUsd,
-          model,
-          role: options.role ?? 'main',
-          transport: 'subscription',
-          calls: [call],
-          toolMs: session.state.toolMs,
-          chainLimit: session.state.chainLimit,
-          receipts: [...session.state.receipts]
-        }
+        return finish(call, phase === 'photo-prepare' ? '' : (lastResult.result as string))
       }
       failure ??= new ModelError('malformed', 'subscription runner returned no result')
 
@@ -435,12 +437,15 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
         attempt: 1,
         startedAt,
         durationMs: Math.max(0, now().getTime() - startedAt.getTime()),
-        ...(phase && lastResult?.usage ? { usage: resultUsage(lastResult) } : {}),
-        ...(phase && typeof lastResult?.total_cost_usd === 'number' ? { costUsd: lastResult.total_cost_usd } : {}),
+        ...((phase || session.agentPrepared) && lastResult?.usage ? { usage: resultUsage(lastResult) } : {}),
+        ...((phase || session.agentPrepared) && typeof lastResult?.total_cost_usd === 'number'
+          ? { costUsd: lastResult.total_cost_usd }
+          : {}),
         error: failure,
         failureKind: failure.kind
       }
       input.onCall?.(failedCall)
+      if (session.agentPrepared) return finish(failedCall, NO_REPLY)
       if (
         session.state.toolCalls > callsAtEntry ||
         (phase && !confirmed && !(phase === 'photo-resolve' && forcedTool)) ||

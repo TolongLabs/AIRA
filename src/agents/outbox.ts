@@ -148,6 +148,7 @@ function message(db: Db, row: Row, card: CardOptions, spool: Spool, now: Date,ti
 }
 
 const troubleHints = new Map([
+  ['code_expired', 'That Code Is Not Valid Now'],
   ['group_post_stopped', 'Result Could Not Be Posted In The Group'],
   ['group_file_stopped', 'File Could Not Be Posted In The Group'],
   ['type', 'Please Type It Yourself'],

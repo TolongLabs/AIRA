@@ -1,43 +1,10 @@
 import type { Db } from '../storage/database.js'
 import { allowedDm } from './membership.js'
+import { problems } from './problems.js'
 import type { Actor, AgentRuntime, AgentsService, Store } from './types.js'
 
 export function setupCommands(publicUrl: string): [string, string] {
   return [`claude mcp add --transport http aira ${publicUrl}/mcp`, 'claude mcp login aira']
-}
-
-const failures = [
-  'off_here',
-  'not_allowed',
-  'not_connected',
-  'disconnected',
-  'never_checked_in',
-  'expired',
-  'code_expired',
-  'text_gone',
-  'delivery_unknown',
-  'status_only'
-]
-
-function problems(db: Db, subjectId: string) {
-  const events = db
-    .prepare<string[], { code: string; at: string }>(
-      `SELECT kind AS code, at FROM agent_event
-     WHERE subject_id=? AND kind IN (${failures.map(() => '?').join(',')})
-     ORDER BY at DESC, rowid DESC LIMIT 3`
-    )
-    .all(subjectId, ...failures)
-  return events.map((event) => {
-    if (event.code !== 'disconnected') return event
-    // There is no connection id on events. Attribute only an unambiguous end at the same instant.
-    const end = db
-      .prepare<[string, string], { by: string }>(
-        `SELECT min(end_reason) AS "by" FROM agent_connection
-       WHERE subject_id=? AND ended_at=? HAVING count(DISTINCT end_reason)=1`
-      )
-      .get(subjectId, event.at)
-    return { ...event, ...end }
-  })
 }
 
 type Speaker = Exclude<Actor, { door: 'mcp' }>
@@ -98,7 +65,7 @@ export function createFacts(runtime: AgentRuntime, store: Store): Pick<AgentsSer
       return runtime.storage.read((db) => {
         if (actor.chatType === 'group') return topic === 'problem' ? { code: 'ask_in_dm' } : shared(db, actor)
         if (!allowed(runtime, db, actor)) return { code: 'not_allowed' }
-        if (topic === 'problem') return problems(db, actor.subjectId)
+        if (topic === 'problem') return problems(db, actor.subjectId, runtime.now())
         return store.sessions(db, { subjectId: actor.subjectId }).map((row, index) => ({
           number: index + 1,
           name: row.name,

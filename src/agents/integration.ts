@@ -154,9 +154,53 @@ export function integrateAgents(deps: Dependencies) {
     }
   }, 60000)
   timer.unref()
+  let deadline = 0
+  let drained: (() => void) | undefined
+  function checkClaims() {
+    if (!drained) return
+    if (storage.read((db) => db.prepare("SELECT 1 FROM agent_outbox WHERE state='claimed' LIMIT 1").get())) return
+    drained()
+    drained = undefined
+  }
+  async function close(until = performance.now()) {
+    if (deadline) return
+    clearInterval(timer)
+    service.shutdown()
+    if (!on) return
+    deadline = until
+    const claims = new Promise<void>((resolve) => {
+      // Startup cleanup has no drain window.
+      if (performance.now() >= deadline) return resolve()
+      drained = resolve
+      checkClaims()
+    })
+    const stopped = new Promise<void>((resolve) => {
+      if (!listener?.listening) return resolve()
+      // Refuse pipelined requests on sockets still finishing an open wait.
+      listener.removeAllListeners('request')
+      listener.on('request', (_, res) => res.writeHead(503, { Connection: 'close' }).end())
+      listener.close(() => resolve())
+    })
+    const timeout = setTimeout(() => {
+      drained?.()
+      drained = undefined
+      listener?.closeAllConnections()
+    }, Math.max(0, until - performance.now()))
+    try {
+      await Promise.all([claims, stopped])
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
   return {
     admin: agents.admin,
     gateway: agents.gateway,
+    drain: {
+      accepting: () => !!drained && performance.now() < deadline,
+      outstanding: (id: string) =>
+        storage.read((db) => !!db.prepare("SELECT 1 FROM agent_outbox WHERE state='claimed' AND delivery_id=?").get(id)),
+      checkClaims
+    },
     tools,
     person: on ? (id: string) => storage.read((db) => authority.person(db, id)) : undefined,
     prompt: on
@@ -176,17 +220,6 @@ export function integrateAgents(deps: Dependencies) {
         })
       })
     },
-    async close() {
-      clearInterval(timer)
-      service.shutdown()
-      if (!listener?.listening) return
-      await new Promise<void>((resolve) => {
-        const timeout = setTimeout(() => listener.closeAllConnections(), config.shutdown.graceMs)
-        listener.close(() => {
-          clearTimeout(timeout)
-          resolve()
-        })
-      })
-    }
+    close
   }
 }

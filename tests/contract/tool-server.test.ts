@@ -24,6 +24,22 @@ const photo: OfferedTool = {
 }
 const logger = createLogger({ level: 'error', module: 'resolver-test' })
 
+it.each([
+  ['agents_prepare', true, 'draft-1', true],
+  ['agents_prepare', false, 'failure-1', false],
+  ['agents_prepare', false, undefined, false],
+  ['agents_prepare', true, undefined, false],
+  ['other', true, 'other-1', false]
+] as const)('checks %s success=%s receipt=%s before closing dispatch', (name, ok, receiptId, committed) => {
+  const budget = new ToolRunBudget({ tools: [photo], signal }, limits, () => new Date(0))
+  budget.recordResult('fixture:1', { ok, content: 'fixture', receiptId }, name)
+  expect(budget.agentPrepared).toBe(committed)
+  expect(budget.allows(photo, true)).toBe(!committed)
+  const next = budget.reserve(photo)
+  expect(Boolean(next)).toBe(!committed)
+  next?.finish()
+})
+
 describe('photo phase budget', () => {
   it.each([
     ['pending', 1],
