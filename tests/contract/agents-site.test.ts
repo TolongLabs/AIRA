@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
@@ -123,4 +123,15 @@ it('checks default, override, activation and person pack lines transactionally',
   expect(storage.read((db) => db.prepare('SELECT status FROM chat WHERE chat_id=?').pluck().get(dm))).toBe('pending')
   expect((await change('chat', dm, 'character', 'example')).status).toBe(200)
   expect((await call(status, { status: 'active' })).status).toBe(200)
+})
+
+it('uses only the agent admin type contract from the owner API', () => {
+  const dir = new URL('../../src/api/', import.meta.url)
+  for (const file of readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter((file) => file.endsWith('.ts'))) {
+    const source = readFileSync(new URL(file, dir), 'utf8')
+    for (const statement of source.matchAll(/^import\s+([^'"]+)\s+from\s+['"]((?:\.\.\/)+agents\/[^'"]+)['"]/gm)) {
+      expect(statement[1], file).toMatch(/^type /)
+      expect(statement[2], file).toBe('../agents/types.js')
+    }
+  }
 })

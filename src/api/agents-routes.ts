@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { AgentError, type AgentsAdmin } from '../agents/types.js'
+import type { AgentsAdmin } from '../agents/types.js'
 import type { RouteResult } from './routes.js'
 import { SITE_ACTOR } from './writes.js'
 
@@ -16,8 +16,11 @@ export function agentsRoute(admin: AgentsAdmin | undefined, path: string, method
     try {
       admin.setPerson(person, data.data.change, SITE_ACTOR)
     } catch (error) {
-      if (!(error instanceof AgentError)) throw error
-      return { status: error.code === 'unknown_person' ? 404 : 400, body: { error: error.code } }
+      if (error instanceof Error && 'code' in error) {
+        if (error.code === 'unknown_person') return { status: 404, body: { error: error.code } }
+        if (error.code === 'pack_lines_missing') return { status: 400, body: { error: error.code } }
+      }
+      throw error
     }
   }
   return { status: 200, body: { status: admin.status(), people: admin.people() } }
