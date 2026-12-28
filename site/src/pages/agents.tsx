@@ -57,33 +57,41 @@ export default function AgentsPage() {
   const [page, setPage] = useState(1)
   const [query, setQuery] = useState('')
   const current = useRef(0)
-  async function load(person?: AgentPerson, change?: AgentChange) {
+  async function request(work: () => Promise<AgentDashboard>, success = '', inDialog = false) {
     const version = ++current.current
     setPending(true)
     setError('')
     setNotice('')
     try {
-      const updated = person && change ? await core.changeAgentPerson(person.subjectId, change) : await core.agents()
+      const updated = await work()
       if (version !== current.current) return
       setData(updated)
-      if (person && change) {
-        const messages = {
-          allow: 'Access allowed',
-          remove: 'Access removed',
-          disconnect: 'Agents disconnected',
-          clear_conflict: 'Conflict cleared'
-        }
-        setNotice(messages[change] + ' for ' + person.name + '.')
-      }
+      setNotice(success)
     } catch (reason) {
       if (version === current.current) setError(reasonText(reason))
-      if (change && change !== 'allow') throw reason
+      if (inDialog) throw reason
     } finally {
       if (version === current.current) setPending(false)
     }
   }
+  function refresh() {
+    return request(core.agents)
+  }
+  function changeAccess(person: AgentPerson, change: AgentChange) {
+    const messages = {
+      allow: 'Access allowed',
+      remove: 'Access removed',
+      disconnect: 'Agents disconnected',
+      clear_conflict: 'Conflict cleared'
+    }
+    return request(
+      () => core.changeAgentPerson(person.subjectId, change),
+      messages[change] + ' for ' + person.name + '.',
+      change !== 'allow'
+    )
+  }
   useEffect(() => {
-    void load()
+    void refresh()
     return () => {
       current.current++
     }
@@ -98,7 +106,8 @@ export default function AgentsPage() {
             question={'Clear the identity conflict for ' + name + '?'}
             warning="The bridge must verify the identity again."
             disabled={pending}
-            onConfirm={() => load(person, 'clear_conflict')}
+            failureText={error}
+            onConfirm={() => changeAccess(person, 'clear_conflict')}
           />
         )}
         {allowed && connections > 0 && (
@@ -107,7 +116,8 @@ export default function AgentsPage() {
             question={'Disconnect all agents for ' + name + '?'}
             warning="This deletes their sessions and waiting messages. They can connect again."
             disabled={pending}
-            onConfirm={() => load(person, 'disconnect')}
+            failureText={error}
+            onConfirm={() => changeAccess(person, 'disconnect')}
           />
         )}
         {allowed ? (
@@ -116,10 +126,11 @@ export default function AgentsPage() {
             question={'Remove agent access for ' + name + '?'}
             warning="This disconnects every machine and deletes sessions and waiting messages. They will need your permission to reconnect."
             disabled={pending}
-            onConfirm={() => load(person, 'remove')}
+            failureText={error}
+            onConfirm={() => changeAccess(person, 'remove')}
           />
         ) : (
-          <Button size="sm" disabled={pending || conflicted} onClick={() => void load(person, 'allow')}>
+          <Button size="sm" disabled={pending || conflicted} onClick={() => void changeAccess(person, 'allow')}>
             Allow
           </Button>
         )}
@@ -133,7 +144,7 @@ export default function AgentsPage() {
       <section className="automations-list" aria-busy={pending}>
         <div className="automations-list-head">
           <h2 className="automations-kicker">People</h2>
-          <Button size="sm" onClick={() => void load()} disabled={pending}>
+          <Button size="sm" onClick={() => void refresh()} disabled={pending}>
             Refresh
           </Button>
         </div>

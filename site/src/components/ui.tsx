@@ -274,6 +274,7 @@ export function ConfirmAction({
   question,
   warning = 'This can’t be undone.',
   confirmLabel,
+  failureText,
   icon,
   onConfirm,
   disabled,
@@ -288,6 +289,7 @@ export function ConfirmAction({
   warning?: string
   /** Defaults to `label`, title-cased by the caller if it wants. */
   confirmLabel?: string
+  failureText?: string
   icon?: React.ReactNode
   onConfirm: () => void | Promise<unknown>
   disabled?: boolean
@@ -352,7 +354,9 @@ export function ConfirmAction({
             <Dialog.Title>{question}</Dialog.Title>
             <Dialog.Description>{warning}</Dialog.Description>
             {failed && (
-              <p role="alert">The operation could not be confirmed. Check the current state before trying again.</p>
+              <p role="alert">
+                {failureText || 'The operation could not be confirmed. Check the current state before trying again.'}
+              </p>
             )}
             <div className="dashboard-modal-actions">
               <Dialog.Close asChild>
