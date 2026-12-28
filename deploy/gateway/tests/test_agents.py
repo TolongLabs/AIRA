@@ -15,7 +15,7 @@ from deploy.gateway import aira_agents as agents
 DM = "fixture-chat@lid"
 GROUP = "fixture-room@g.us"
 BOT = "fixture-bot@lid"
-KEY = "fixture-key-é"
+KEY = "a" * 64
 DELIVERY = "opaque/fixture+delivery"
 MARKS = [{"id": chat, "on": True, "outage": "fixture outage"} for chat in (DM, GROUP)]
 
@@ -57,8 +57,10 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
-        (self.home / "agents").mkdir()
-        (self.home / "agents/gateway.token").write_text(f" {KEY}\n", "utf-8")
+        (self.home / "agents").mkdir(mode=0o700)
+        token = self.home / "agents/gateway.token"
+        token.write_text(f"{KEY}\n", "ascii")
+        token.chmod(0o600)
         self.enterContext(patch.dict(os.environ, {"HERMES_HOME": tmp.name, "AIRA_HOST_DATA_DIR": tmp.name,
                                                   "AIRA_CORE_URL": "http://localhost:9981"}, clear=True))
         self.marks = self.home / "aira-agents-chats.json"

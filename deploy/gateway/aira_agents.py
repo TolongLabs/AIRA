@@ -116,12 +116,11 @@ def _event(adapter, m):
 
 
 def _token():
-    path = os.environ.get("AIRA_AGENTS_GATEWAY_TOKEN_FILE")
-    key = (Path(path) if path else Path(os.environ["AIRA_HOST_DATA_DIR"]) / "agents/gateway.token")
-    token = key.read_text("utf-8").strip()
-    if not token or "\n" in token or "\r" in token:
+    path = Path(os.environ["AIRA_HOST_DATA_DIR"]) / "agents/gateway.token"
+    raw = _photo._read_private(path, 65)
+    if not re.fullmatch(rb"[0-9a-f]{64}\n", raw):
         raise ValueError
-    return token
+    return raw[:-1].decode("ascii")
 
 
 async def _post(adapter, route, body):
