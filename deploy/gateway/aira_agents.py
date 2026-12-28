@@ -1,0 +1,481 @@
+"""Install as gateway/aira_agents.py alongside aira_legacy_photo.
+
+agents-first awaits before_hermes(self, messages) just after resp.json(), even
+for [], before the event loop. Inline maybe_agent and its local dependencies
+in the patch for import failure (drop/count matching messages). Set adapter
+_aira_bridge_mentions only with bridge-mentions. Stop the worker on shutdown
+by cancelling and awaiting adapter._aira_agents.worker if present.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import hmac
+import json
+import logging
+import os
+import re
+import tempfile
+import time
+from collections import deque
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+if __package__ == "gateway":
+    from . import aira_legacy_photo as _photo
+else:
+    from . import legacy_photo as _photo
+
+_LOG = logging.getLogger(__name__)
+_COMMAND = re.compile(r"(?:^|[ \t\r\n])/([A-Za-z][A-Za-z0-9]*)(?=$|\s|[.,!?;:](?=\s|$))")
+_LOGIN = re.compile(r"(?:link|yes|no)\s+(?=[a-z0-9]*[0-9])[a-z0-9]{4}", re.I | re.ASCII)
+_CONFIRM = re.compile(r"(?:send|cancel)\s+[a-z][0-9]", re.I | re.ASCII)
+_PERSON = re.compile(r"[A-Za-z0-9._+-]+(?::[0-9]+)?@(?:lid|s\.whatsapp\.net)")
+_GROUP = re.compile(r"[A-Za-z0-9._+-]+@g\.us")
+
+
+def _home():
+    return Path(os.environ.get("HERMES_HOME", "~/.hermes")).expanduser()
+
+
+def _index(rows):
+    if not isinstance(rows, list):
+        raise ValueError
+    marks = {}
+    for row in rows:
+        if (not isinstance(row["id"], str) or not row["id"] or type(row["on"]) is not bool
+                or not isinstance(row["outage"], str)):
+            raise ValueError
+        marks[row["id"]] = row
+    return marks
+
+
+def _marks():
+    try:
+        return _index(json.loads((_home() / "aira-agents-chats.json").read_text("utf-8")))
+    except FileNotFoundError:
+        return {}
+    except Exception:
+        return None  # unreadable: every chat is marked
+
+
+def _quote(m):
+    participant = m.get("quotedParticipant")
+    return bool(m.get("quotedMessageId")) and (
+        not participant or bool(_photo._mention_ids(m, "botIds") &
+                                _photo._mention_ids({"ids": [participant]}, "ids")))
+
+
+def _command(m):
+    body = m.get("body")
+    if not isinstance(body, str):
+        return False
+    text = body.strip()
+    if m.get("isGroup") is True:
+        text = _photo._authored_text(m, body) or text
+    command = _COMMAND.search(text)
+    return bool((command and command[1].lower() == "dev") or _CONFIRM.fullmatch(text)
+                or (m.get("isGroup") is False and _LOGIN.fullmatch(text)))
+
+
+def maybe_agent(message, marks=None):
+    """Offline fallback. Supply the poll list or a mapping keyed by native chat."""
+    if not isinstance(message, dict):
+        return False
+    if marks is None:
+        marks = _marks()
+    if isinstance(marks, list):
+        marks = _index(marks)
+    chat = message.get("chatId")
+    if not isinstance(chat, str) or (marks is not None and chat not in marks):
+        return False
+    mark = marks.get(chat) if isinstance(marks, dict) else None
+    return _quote(message) or (mark is not False and
+                               (not isinstance(mark, dict) or mark.get("on") is not False) and _command(message))
+
+
+def _event(adapter, m):
+    origin, receipt = m.get("airaPhotoOrigin"), m.get("readReceiptKey")
+    chat, sender, mid = m["chatId"], m.get("senderId"), m.get("messageId")
+    kind = "group" if m.get("isGroup") else "dm"
+    if not (isinstance(origin, dict) and origin.get("fromMe") is False and m.get("fromOwner") is False
+            and isinstance(receipt, dict) and receipt.get("fromMe") is False and receipt.get("id") == mid):
+        return None
+    if adapter._is_sender_authorized(sender, kind, chat) is not True:
+        return None
+    if (type(m.get("isGroup")) is not bool or not all(_photo._matches(_photo.IDENTITY, x)
+                                                        for x in (chat, sender, mid))
+            or not _PERSON.fullmatch(sender) or not (_GROUP if m["isGroup"] else _PERSON).fullmatch(chat)):
+        return None
+    proof = _photo._ingress(SimpleNamespace(raw_message=m, message_id=mid))
+    if proof["provenance"] == "quoted" or bool(m.get("quotedMessageId")) != origin.get("quoted"):
+        proof.update(provenance="unknown", text="")
+    return dict(proof, chat=chat, mid=mid, sender=sender, kind=kind,
+                mentionsBot=bool(_photo._mention_ids(m, "botIds") & _photo._mention_ids(m, "mentionedIds")))
+
+
+def _token():
+    path = os.environ.get("AIRA_AGENTS_GATEWAY_TOKEN_FILE")
+    key = (Path(path) if path else Path(os.environ["AIRA_HOST_DATA_DIR"]) / "agents/gateway.token")
+    token = key.read_text("utf-8").strip()
+    if not token or "\n" in token or "\r" in token:
+        raise ValueError
+    return token
+
+
+async def _post(adapter, route, body):
+    url = urlsplit(os.environ.get("AIRA_CORE_URL") or "http://127.0.0.1:9881")
+    if url.scheme != "http" or url.hostname not in ("localhost", "127.0.0.1") or not url.port:
+        raise ValueError
+    key = _token()
+    if route == "quote":
+        preview = body.pop("preview")
+        body["quotedHash"] = hmac.digest(key.encode(), preview[:500].encode(), "sha256").hex()
+    async with adapter._http_session.post(
+        f"http://127.0.0.1:{url.port}/v1/aira/agents/{route}", json=body,
+        headers={"Authorization": f"Bearer {key}"}, allow_redirects=False,
+        timeout=1 if route == "quote" else 5,
+    ) as response:
+        if response.status != 200:
+            raise OSError
+        return await response.json()
+
+
+async def _bridge(adapter, route, body=None):
+    url = f"http://127.0.0.1:{int(adapter._bridge_port)}/{route}"
+    session = adapter._http_session
+    request = (session.get(url, timeout=5, allow_redirects=False) if body is None else
+               session.post(url, json=body, timeout=30, allow_redirects=False))
+    async with request as response:
+        if response.status != 200:
+            raise OSError
+        return await response.json()
+
+
+async def _drop(adapter, mark, chat):
+    _LOG.warning("Dropped 1 held agent event")
+    if mark and mark["outage"]:
+        try:
+            await _bridge(adapter, "send", {"chatId": chat, "message": mark["outage"]})
+        except Exception:
+            pass
+
+
+async def _take(adapter, item):
+    """True consumes, False releases, None defers. Never release after ingress."""
+    m, mark = item.message, item.mark
+    chat = m["chatId"]
+    if time.monotonic() >= item.deadline:
+        await _drop(adapter, mark, chat)
+        return True
+    try:
+        if item.event is None:
+            event = _event(adapter, m)
+            if _quote(m):
+                answer = await asyncio.wait_for(_post(adapter, "quote", {
+                    "chat": chat, "quotedMid": m["quotedMessageId"], "preview": m.get("quotedText") or "",
+                }), 1)
+                result = answer["is"]
+                if result == "other":
+                    return False
+                if result not in ("agent", "lost"):
+                    return None
+                if event is None:
+                    return True
+                event["quotedMid"] = m["quotedMessageId"]
+                if result == "lost":
+                    # Unknown quotedMid must produce gone, never execute a bare command.
+                    event["text"] = ""
+            elif event is None or event["provenance"] != "authored":
+                return False
+            item.event = event
+        accepted = (await asyncio.wait_for(_post(adapter, "ingress", item.event),
+                                           item.deadline - time.monotonic()))["accepted"]
+        if accepted is False:
+            await _drop(adapter, mark, chat)
+        return True if type(accepted) is bool else None
+    except Exception:
+        return None
+
+
+def _save(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8") as out:
+        try:
+            json.dump(data, out)
+            out.flush()
+            os.fsync(out.fileno())
+            os.replace(out.name, path)
+            directory = os.open(path.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+
+
+class _State:
+    def __init__(self):
+        home = _home()
+        self.tmp = home / "aira-agents-tmp"
+        self.tmp.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.tmp.chmod(0o700)
+        for path in self.tmp.iterdir():
+            path.unlink()
+        self.capabilities = None
+        self.journal = home / "aira-agents-attempts.json"
+        self.pending = {}
+        self.ready = []
+        self.lock = asyncio.Lock()
+        self.worker = None
+        self.drains = set()
+
+
+def _state(adapter):
+    if getattr(adapter, "_aira_agents", None) is None:
+        adapter._aira_agents = _State()
+    return adapter._aira_agents
+
+
+async def _drain(adapter, state, chat, first):
+    queue = state.pending[chat]
+    while queue:
+        item = queue[0]
+        taken = await _take(adapter, item)
+        if taken is None:
+            first.set()
+            await asyncio.sleep(max(0, min(1, item.deadline - time.monotonic())))
+            continue
+        if not taken:
+            state.ready.append(item.message)
+        queue.popleft()
+    del state.pending[chat]
+    first.set()
+
+
+async def before_hermes(adapter, messages):
+    state = _state(adapter)
+    if state.worker is None or state.worker.done():
+        state.worker = asyncio.create_task(_worker(adapter, state))
+    marks = _marks()
+    previous, state.ready = state.ready, []
+    fresh = []
+    positions = {}
+    for index, m in enumerate(messages):
+        positions[id(m)] = index
+        if not maybe_agent(m, marks if marks is not None else {m.get("chatId")}):
+            state.ready.append(m)
+            continue
+        chat = m["chatId"]
+        if chat not in state.pending:
+            state.pending[chat] = deque()
+            first = asyncio.Event()
+            task = asyncio.create_task(_drain(adapter, state, chat, first))
+            state.drains.add(task)
+            task.add_done_callback(state.drains.discard)
+            fresh.append(first.wait())
+        state.pending[chat].append(SimpleNamespace(message=m, mark=marks and marks[chat], event=None,
+                                                   deadline=time.monotonic() + 30))
+    # Bound the whole batch, including replies in the same chat. An "other"
+    # released later rejoins Hermes on the next fetch, including empty fetches.
+    if fresh:
+        try:
+            await asyncio.wait_for(asyncio.gather(*fresh), timeout=1)
+        except asyncio.TimeoutError:
+            pass
+    released, state.ready = state.ready, []
+    return previous + sorted(released, key=lambda m: positions.get(id(m), -1))
+
+
+async def _worker(adapter, state):
+    try:
+        while getattr(adapter, "_running", True) and not getattr(adapter, "_shutting_down", False):
+            try:
+                await poll_once(adapter)
+            except Exception:
+                pass
+            await asyncio.sleep(1)
+    finally:
+        for task in state.drains:
+            task.cancel()
+        await asyncio.gather(*state.drains, return_exceptions=True)
+
+
+async def _probe(adapter, route, body=None):
+    # Optional routes vary by bridge version. A 400 on a blank lookup still
+    # proves the route exists. Never resolve an invented subscriber id.
+    try:
+        url = f"http://127.0.0.1:{int(adapter._bridge_port)}/{route}"
+        http = adapter._http_session
+        call = (http.get(url, timeout=2, allow_redirects=False) if body is None else
+                http.post(url, json=body, timeout=2, allow_redirects=False))
+        async with call as response:
+            if response.status in (400, 422) and body is not None:
+                return True
+            if response.status != 200:
+                return False
+            data = await response.json()
+            return (isinstance(data, list) or isinstance(data, dict) and "groups" in data
+                    if body is None else isinstance(data, dict))
+    except Exception:
+        return False
+
+
+async def _members(adapter, chat):
+    if not _GROUP.fullmatch(chat):
+        return False
+    group = await _bridge(adapter, f"chat/{chat}")
+    if group.get("id", chat) != chat or group.get("isGroup") is not True:
+        return False
+    people = []
+    for member in group["participants"]:
+        identity = member["id"] if isinstance(member, dict) else member
+        if not _PERSON.fullmatch(identity):
+            return False
+        person = {"id": identity}
+        if identity.endswith("@lid") and (_state(adapter).capabilities or {}).get("resolveLid"):
+            try:
+                resolved = await _bridge(adapter, "resolve-lid", {"lid": identity})
+                alt = resolved.get("id")
+            except Exception:
+                alt = None
+            if isinstance(alt, str) and _PERSON.fullmatch(alt) and alt.endswith("@s.whatsapp.net"):
+                person["alt"] = alt
+        people.append(person)
+    if not people:
+        return False
+    result = await _post(adapter, "members", {"chat": chat, "name": group["name"], "members": people})
+    return result.get("accepted") is True
+
+
+async def _send(adapter, state, card, deadline):
+    path = None
+    attempted = False
+    try:
+        chat = card["chat"]
+        if not getattr(adapter, "_running", True) or getattr(adapter, "_shutting_down", False):
+            return "failed", []
+        check = getattr(adapter, "_check_managed_bridge_exit", None)
+        if check and await check():
+            return "failed", []
+        if "file" in card:
+            document = card["file"]
+            name = document["name"]
+            if not name or Path(name).name != name or "\\" in name or name == "..":
+                return "failed", []
+            with tempfile.NamedTemporaryFile(dir=state.tmp, suffix=Path(name).suffix, delete=False) as out:
+                path = Path(out.name)
+                out.write(base64.b64decode(document["base64"], validate=True))
+        body = {"chatId": chat, "message": card["text"]}
+        for key in ("replyTo", "mentions"):
+            if key in card:
+                body[key] = card[key]
+        if time.monotonic() >= deadline:
+            return "failed", []
+        attempted = True
+        result = await _bridge(adapter, "send", body)
+        ids = result.get("messageIds", [result.get("messageId")])
+        if (result.get("success") is False or not isinstance(ids, list) or not ids
+                or not all(_photo._matches(_photo.IDENTITY, mid) for mid in ids)
+                or (result.get("messageId") and result["messageId"] not in ids)):
+            return "unknown", []
+        if path:
+            if time.monotonic() >= deadline:
+                return "unknown", ids
+            try:
+                document = await adapter.send_document(chat, str(path), file_name=name)
+            except Exception:
+                return "unknown", ids
+            if not document.success or not _photo._matches(_photo.IDENTITY, document.message_id):
+                return "unknown", ids
+            ids = [*ids, document.message_id]
+        return "confirmed", ids
+    except Exception:
+        return ("unknown" if attempted else "failed"), []
+    finally:
+        if path:
+            path.unlink(missing_ok=True)
+
+
+async def _ack(adapter, state, journal, delivery):
+    record = journal[delivery]
+    try:
+        answer = await _post(adapter, "ack", {"id": delivery, "chat": record["chat"],
+                                              "outcome": record["outcome"], "nativeIds": record["nativeIds"]})
+        if answer["accepted"] is True:
+            del journal[delivery]
+            _save(state.journal, journal)
+    except Exception:
+        pass  # keep evidence, including late confirmations
+
+
+async def _deliver(adapter, state, journal, delivery, marks, group):
+    # Before a claim returns there is no chat to ack. Only the core's atomic
+    # claim can grant another lease. Once a chat is known, recover by ack only.
+    journal[delivery] = {"at": time.time()}
+    _save(state.journal, journal)
+    start = time.monotonic()
+    card = await _post(adapter, "claim", {"id": delivery})
+    if not card or card.get("id") != delivery:
+        del journal[delivery]
+        _save(state.journal, journal)
+        return
+    chat = card["chat"]
+    record = journal[delivery]
+    record.update(chat=chat, outcome="unknown", nativeIds=[])
+    _save(state.journal, journal)
+    lease = card.get("goodForMs")
+    if (chat not in marks or (group and group != chat) or type(lease) not in (float, int)
+            or not 0 < lease <= 5000):
+        outcome, ids = "failed", []
+    else:
+        outcome, ids = await _send(adapter, state, card, start + lease / 1000)
+    record.update(outcome=outcome, nativeIds=ids)
+    _save(state.journal, journal)
+    await _ack(adapter, state, journal, delivery)
+
+
+async def poll_once(adapter):
+    state = _state(adapter)
+    async with state.lock:
+        try:
+            journal = json.loads(state.journal.read_text("utf-8"))
+        except FileNotFoundError:
+            journal = {}
+        recovering = set()
+        for delivery, record in list(journal.items()):
+            if "chat" in record:
+                recovering.add(delivery)
+                await _ack(adapter, state, journal, delivery)
+        live = bool(getattr(adapter, "_running", True) and getattr(adapter, "_http_session", None)
+                    and getattr(adapter, "_bridge_port", None))
+        if live and state.capabilities is None:
+            groups, resolve = await asyncio.gather(_probe(adapter, "groups"), _probe(adapter, "resolve-lid", {}))
+            state.capabilities = {"groups": groups, "resolveLid": resolve}
+        poll = await _post(adapter, "poll", {"capabilities": {
+            "send": live, "mentions": live and bool(getattr(adapter, "_aira_bridge_mentions", False)),
+            "groups": live and state.capabilities["groups"], "resolveLid": live and state.capabilities["resolveLid"],
+        }})
+        marks = _index(poll["chats"])
+        if marks != _marks():
+            _save(_home() / "aira-agents-chats.json", poll["chats"])
+        groups = {due.get("group") for due in poll["deliveries"]}
+        for chat in poll["members"]:
+            if chat in groups:
+                continue
+            try:
+                await _members(adapter, chat)
+            except Exception:
+                continue
+        for due in poll["deliveries"]:
+            delivery, group = due["id"], due.get("group")
+            if delivery in recovering:
+                continue
+            recovering.add(delivery)
+            try:
+                if group and not await _members(adapter, group):
+                    continue
+                await _deliver(adapter, state, journal, delivery, marks, group)
+            except Exception:
+                continue

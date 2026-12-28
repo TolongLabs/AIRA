@@ -1,0 +1,316 @@
+"""Synthetic agent events and in-process HTTP doubles only."""
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from deploy.gateway import aira_agents as agents
+
+DM = "fixture-chat@lid"
+GROUP = "fixture-room@g.us"
+BOT = "fixture-bot@lid"
+KEY = "fixture-key-é"
+DELIVERY = "opaque/fixture+delivery"
+MARKS = [{"id": chat, "on": True, "outage": "fixture outage"} for chat in (DM, GROUP)]
+
+
+def message(body="/dev", quote=None, chat=DM, mid="fixture-mid"):
+    return {"body": body, "messageId": mid, "chatId": chat, "senderId": "fixture-sender@lid",
+            "isGroup": chat == GROUP, "fromOwner": False, "nativeType": "extendedTextMessage",
+            "quotedMessageId": quote, "hasQuotedMessage": bool(quote), "quotedText": "fixture card",
+            "botIds": [BOT], "timestamp": 123456,
+            "readReceiptKey": {"fromMe": False, "id": mid},
+            "airaPhotoOrigin": {"fromMe": False, "quoted": bool(quote), "text": body,
+                                "provenance": "authored", "forwarded": False}}
+
+
+class Response:
+    status = 200
+
+    def __init__(self, result):
+        self.result = result
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        pass
+
+    async def json(self):
+        if isinstance(self.result, BaseException):
+            raise self.result
+        return self.result
+
+
+class Crash(BaseException):
+    pass
+
+
+class AgentTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        (self.home / "agents").mkdir()
+        (self.home / "agents/gateway.token").write_text(f" {KEY}\n", "utf-8")
+        self.enterContext(patch.dict(os.environ, {"HERMES_HOME": tmp.name, "AIRA_HOST_DATA_DIR": tmp.name,
+                                                  "AIRA_CORE_URL": "http://localhost:9981"}, clear=True))
+        self.marks = self.home / "aira-agents-chats.json"
+        self.marks.write_text(json.dumps(MARKS))
+        self.calls = []
+        self.answers = {"poll": {"chats": MARKS, "members": [], "deliveries": []},
+                        "quote": {"is": "agent"}, "ingress": {"accepted": True},
+                        "send": {"messageId": "fixture-native"}, "ack": {"accepted": True},
+                        "claim": {"id": DELIVERY, "chat": DM, "text": "fixture card", "goodForMs": 5000}}
+        self.adapter = SimpleNamespace(_http_session=self, _bridge_port=9999, _running=True,
+                                       _is_sender_authorized=lambda *_: True)
+        self.addAsyncCleanup(self.stop)
+
+    async def stop(self):
+        state = getattr(self.adapter, "_aira_agents", None)
+        if state and state.worker:
+            state.worker.cancel()
+            await asyncio.gather(state.worker, return_exceptions=True)
+
+    def post(self, url, **options):
+        route = url.split("/")[-1]
+        self.assertFalse(options["allow_redirects"])
+        if route == "resolve-lid" and options["json"] == {}:
+            return Response(self.answers.get(route, OSError()))
+        if route not in ("send", "resolve-lid"):
+            self.assertTrue(url.startswith("http://127.0.0.1:9981/v1/aira/agents/"))
+            self.assertEqual(options["headers"], {"Authorization": "Bearer " + KEY})
+        self.calls.append((route, options["json"]))
+        answer = self.answers[route]
+        return Response(answer() if callable(answer) else answer)
+
+    def bodies(self, route):
+        return [body for key, body in self.calls if key == route]
+
+    async def before(self, *batch):
+        return await agents.before_hermes(self.adapter, list(batch))
+
+    async def test_empty_batch_starts_one_worker(self):
+        self.assertEqual(await self.before(), [])
+        await self.before()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        self.assertEqual(len(self.bodies("poll")), 1)
+
+    async def test_offline_filter(self):
+        for text in ("send me", "yes baby", "no abcd", "link X1Z", "send K7 extra", "/device", "/help /dev", "x/dev", "/dev/path"):
+            self.assertFalse(agents.maybe_agent(message(text)))
+        for text in ("send K7", "cancel F1", "yes ab2d", "link 7K4P", "no 1234", " /dev show", "x /dev", "try /DEV!", "/dev\n"):
+            self.assertTrue(agents.maybe_agent(message(text)))
+            self.assertFalse(agents.maybe_agent(message(text, chat="fixture-other@lid")))
+        self.assertFalse(agents.maybe_agent(message("yes ab2d", chat=GROUP)))
+        m = message("fixture", "fixture-quote")
+        self.assertFalse(agents.maybe_agent(dict(m, quotedParticipant="fixture-other@lid")))
+        self.assertTrue(agents.maybe_agent(dict(m, quotedParticipant=BOT)))
+        self.assertFalse(agents.maybe_agent(message("link 7K4P"), {DM: {"on": False}}))
+        self.assertTrue(agents.maybe_agent(m, {DM: {"on": False}}))
+        self.marks.unlink()
+        self.assertFalse(agents.maybe_agent(m))
+        self.marks.write_text("{")
+        self.assertTrue(agents.maybe_agent(m))
+        self.assertFalse(agents.maybe_agent(message("fixture")))
+
+    async def test_raw_checks_and_trouble(self):
+        forwarded = message("send K7")
+        forwarded["airaPhotoOrigin"].update(forwarded=True, provenance="forwarded")
+        voice = dict(message("send K7"), nativeType="audioMessage")
+        echo = dict(message(), fromOwner=True)
+        bad = dict(message(), isGroup=True)
+        refused = dict(message(), senderId="fixture-denied@lid")
+        self.adapter._is_sender_authorized = lambda sender, *_: sender != refused["senderId"]
+        batch = [forwarded, voice, echo, bad, refused]
+        self.assertEqual(await self.before(*batch), batch)
+        self.assertFalse(self.bodies("ingress"))
+        for m in batch:
+            m.update(quotedMessageId="fixture-card", hasQuotedMessage=True)
+            m["airaPhotoOrigin"]["quoted"] = True
+        self.assertEqual(await self.before(*batch), [])
+        self.assertEqual([e["provenance"] for e in self.bodies("ingress")], ["forwarded", "unknown"])
+
+    async def test_native_group_and_sender_time(self):
+        m = message("@fixture-bot /dev", chat=GROUP)
+        m["mentionedIds"] = [BOT]
+        self.assertEqual(await self.before(m), [])
+        self.assertEqual(self.bodies("ingress"), [{"chat": GROUP, "sender": m["senderId"], "kind": "group",
+                                                  "mid": m["messageId"], "eventAtMs": 123456000,
+                                                  "provenance": "authored", "mentionsBot": True, "text": "/dev"}])
+
+    async def test_two_identical_cards_route_by_id_and_hash_codepoints(self):
+        preview = "🟩" * 499 + "éx"
+        cards = [dict(message("fixture answer", q, mid=q + "-reply"), quotedText=preview)
+                 for q in ("fixture-one", "fixture-two")]
+        self.assertEqual(await self.before(*cards), [])
+        self.assertEqual([e["quotedMid"] for e in self.bodies("ingress")], ["fixture-one", "fixture-two"])
+        digest = hmac.new(KEY.encode(), preview[:-1].encode(), hashlib.sha256).hexdigest()
+        self.assertEqual([q["quotedHash"] for q in self.bodies("quote")], [digest, digest])
+
+    async def test_other_and_lost(self):
+        m = message("send K7", "fixture-card")
+        self.answers["quote"] = {"is": "other"}
+        batch = [message("fixture before"), m, message("fixture after")]
+        self.assertEqual(await self.before(*batch), batch)
+        self.answers["quote"] = {"is": "lost"}
+        self.assertEqual(await self.before(m), [])
+        self.assertEqual(self.bodies("ingress")[0]["text"], "")
+
+    async def retry(self):
+        await asyncio.wait_for(asyncio.gather(*self.adapter._aira_agents.drains), 2)
+
+    async def test_reply_before_ack_and_order(self):
+        self.answers["quote"] = {"is": "unsettled"}
+        ordinary = message("fixture ordinary")
+        m = message("fixture reply", "fixture-card")
+        self.assertEqual(await self.before(m, message(mid="fixture-next"), ordinary), [ordinary])
+        self.assertFalse(self.bodies("ingress"))
+        self.answers["quote"] = {"is": "agent"}
+        await self.retry()
+        self.assertEqual([e["mid"] for e in self.bodies("ingress")], ["fixture-mid", "fixture-next"])
+
+    async def test_outage_drops_and_releases_only_other(self):
+        self.answers["quote"] = TimeoutError()
+        m = message("fixture reply", "fixture-card")
+        self.assertEqual(await self.before(m), [])
+        self.adapter._aira_agents.pending[DM][0].deadline = 0
+        await self.retry()
+        self.assertEqual(self.bodies("send"), [{"chatId": DM, "message": "fixture outage"}])
+        self.answers["ingress"] = {"accepted": False}
+        self.assertEqual(await self.before(message()), [])
+        self.assertEqual(len(self.bodies("send")), 2)
+        await self.before(m)
+        self.answers["quote"] = {"is": "other"}
+        await self.retry()
+        self.assertEqual(await self.before(), [m])
+
+    def due(self):
+        self.answers["poll"]["deliveries"] = [{"id": DELIVERY}]
+
+    async def test_expired_claim_and_marks_before_claim(self):
+        self.marks.unlink()
+        self.due()
+        card = self.answers["claim"]
+        def delayed():
+            self.assertEqual(json.loads(self.marks.read_text()), MARKS)
+            clock.monotonic.return_value = 6
+            return card
+        self.answers["claim"] = delayed
+        with patch.object(agents, "time") as clock:
+            clock.time.return_value = clock.monotonic.return_value = 0
+            await agents.poll_once(self.adapter)
+        self.assertFalse(self.bodies("send"))
+        self.assertEqual(self.bodies("ack")[0]["outcome"], "failed")
+
+    async def test_unknown_and_late_ack_never_resend(self):
+        self.due()
+        self.answers["send"] = TimeoutError()
+        self.answers["ack"] = {"accepted": False}
+        await agents.poll_once(self.adapter)
+        del self.adapter._aira_agents
+        self.answers["ack"] = {"accepted": True}
+        await agents.poll_once(self.adapter)
+        self.assertEqual(len(self.bodies("send")), 1)
+        self.assertEqual([a["outcome"] for a in self.bodies("ack")], ["unknown", "unknown"])
+
+    async def test_ack_crash_preserves_receipts(self):
+        self.due()
+        self.answers["claim"].update(mentions=[BOT], replyTo="fixture-source")
+        self.answers["ack"] = Crash()
+        with self.assertRaises(Crash):
+            await agents.poll_once(self.adapter)
+        self.assertNotIn("fixture card", self.adapter._aira_agents.journal.read_text())
+        del self.adapter._aira_agents
+        self.answers["ack"] = {"accepted": True}
+        await agents.poll_once(self.adapter)
+        self.assertEqual(self.bodies("send"), [{"chatId": DM, "message": "fixture card",
+                                                "mentions": [BOT], "replyTo": "fixture-source"}])
+        self.assertEqual(self.bodies("ack")[-1]["nativeIds"], ["fixture-native"])
+
+    async def test_document_crash_and_startup_cleanup(self):
+        self.due()
+        self.answers["claim"]["file"] = {"name": "fixture.txt", "mime": "text/plain", "base64": "eA=="}
+        self.adapter.send_document = AsyncMock(side_effect=Crash())
+        with self.assertRaises(Crash):
+            await agents.poll_once(self.adapter)
+        tmp = self.home / "aira-agents-tmp"
+        self.assertEqual(list(tmp.iterdir()), [])
+        self.assertEqual(tmp.stat().st_mode & 0o777, 0o700)
+        (tmp / "fixture-orphan").write_bytes(b"x")
+        del self.adapter._aira_agents
+        await agents.poll_once(self.adapter)
+        self.assertEqual(list(tmp.iterdir()), [])
+        self.adapter.send_document.assert_awaited_once()
+        self.assertEqual(self.bodies("ack")[0]["outcome"], "unknown")
+
+    async def test_group_claim_requires_membership_evidence(self):
+        self.answers["poll"].update(members=[GROUP], deliveries=[{"id": DELIVERY, "group": GROUP}])
+        self.answers["claim"]["chat"] = GROUP
+        self.answers["members"] = {"accepted": True}
+        self.answers["resolve-lid"] = {"id": "fixture-alt@s.whatsapp.net"}
+        group = {"id": GROUP, "name": "fixture group", "isGroup": True, "participants": []}
+        self.get = lambda *args, **kwargs: Response(group)
+        await agents.poll_once(self.adapter)
+        self.assertFalse(self.bodies("claim"))
+        group["participants"] = [{"id": DM}]
+        await agents.poll_once(self.adapter)
+        self.assertEqual(self.bodies("members")[0]["members"], [{"id": DM, "alt": "fixture-alt@s.whatsapp.net"}])
+        self.assertEqual(self.bodies("send")[0]["chatId"], GROUP)
+
+    async def test_pinned_bridge_membership_with_no_optional_routes(self):
+        self.answers["poll"].update(members=[GROUP], deliveries=[{"id": DELIVERY, "group": GROUP}])
+        self.answers["claim"]["chat"] = GROUP
+        self.answers["members"] = {"accepted": True}
+        group = {"name": "fixture group", "isGroup": True, "participants": [DM, BOT]}
+        self.get = lambda url, **kwargs: Response(group if "/chat/" in url else OSError())
+        await agents.poll_once(self.adapter)
+        self.assertEqual(self.bodies("members")[-1]["members"], [{"id": DM}, {"id": BOT}])
+        self.assertEqual(self.bodies("send")[-1]["chatId"], GROUP)
+        self.assertFalse(self.bodies("poll")[-1]["capabilities"]["resolveLid"])
+        self.assertFalse(self.bodies("poll")[-1]["capabilities"]["groups"])
+
+    async def test_file_card_precedes_document_and_both_ids_are_acknowledged(self):
+        self.due()
+        self.answers["claim"]["file"] = {"name": "fixture.txt", "mime": "text/plain", "base64": "eA=="}
+        async def document(chat, path, file_name):
+            self.assertEqual(self.bodies("send"), [{"chatId": DM, "message": "fixture card"}])
+            self.assertEqual(Path(path).read_bytes(), b"x")
+            return SimpleNamespace(success=True, message_id="fixture-file")
+        self.adapter.send_document = document
+        await agents.poll_once(self.adapter)
+        self.assertEqual(self.bodies("ack")[0]["nativeIds"], ["fixture-native", "fixture-file"])
+        self.assertEqual(list((self.home / "aira-agents-tmp").iterdir()), [])
+
+    async def test_crash_at_each_journal_boundary(self):
+        save = agents._save
+        for boundary in range(1, 5):
+            with self.subTest(boundary=boundary):
+                self.calls.clear()
+                self.due()
+                writes = 0
+
+                def interrupted(path, data):
+                    nonlocal writes
+                    writes += 1
+                    if writes == boundary:
+                        raise Crash()
+                    save(path, data)
+
+                with patch.object(agents, "_save", interrupted), self.assertRaises(Crash):
+                    await agents.poll_once(self.adapter)
+                del self.adapter._aira_agents
+                if self.bodies("claim"):
+                    self.answers["poll"]["deliveries"] = []
+                await agents.poll_once(self.adapter)
+                self.assertLessEqual(len(self.bodies("send")), 1)
+                self.assertFalse(list((self.home / "aira-agents-tmp").iterdir()))
+                if boundary == 3:
+                    self.assertEqual(self.bodies("ack")[-1]["outcome"], "unknown")
