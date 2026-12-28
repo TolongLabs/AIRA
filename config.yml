@@ -183,13 +183,13 @@ gateway:
   jobs: [] # The owner's gateway jobs the core runs, as { id, chat }. Listed in the host's file only
 
 # Owned by docs/trd/agents.md
-agents:
-  enabled: 'off'
-  port: 9884
-  publicUrl: '' # Bare HTTPS origin served by the dedicated TLS proxy
-  clientIpHeader: '' # Must be replaced at the proxy
-  maxFileBytes: 5242880
-  explainPerDay: 20
+# agents:
+#   enabled: 'off'
+#   port: 9884
+#   publicUrl: '' # Bare HTTPS origin served by the dedicated TLS proxy
+#   clientIpHeader: '' # Must be replaced at the proxy
+#   maxFileBytes: 5242880
+#   explainPerDay: 20
 
 # Owned by docs/trd/storage.md
 storage:

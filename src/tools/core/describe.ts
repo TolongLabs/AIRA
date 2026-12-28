@@ -89,6 +89,13 @@ const FEATURES: readonly { key: string; label: string; text: string; tools?: tru
     tools: true
   },
   {
+    key: 'features.agents',
+    label: 'My Agents',
+    text: '/dev lists your coding sessions.',
+    tools: true,
+    hiddenWhenOff: true
+  },
+  {
     key: 'features.owner',
     label: 'Owner tools',
     text: 'Ask me about markets.',
