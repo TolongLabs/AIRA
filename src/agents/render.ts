@@ -114,7 +114,7 @@ export function renderCard(input: CardOptions): string {
   const tail = next.length ? '\n\n' + next.join('\n') : ''
   const room = 3900 - head.length - tail.length
   let quote = ''
-  if (room >= 3 && input.quote && ((!hidden && result) || moment === 'confirm' || moment === 'expired')) {
+  if (room >= 4 && input.quote && ((!hidden && result) || moment === 'confirm' || moment === 'expired')) {
     quote = input.quote
       .split(/\r\n|[\r\n\u0085\u2028\u2029]/u)
       .map((line) => '\n> ' + plain(line))
@@ -193,6 +193,13 @@ export function renderList({ sessions, now, page = 1, groupId, groups = [], miss
   const needs = rows.filter((row) => row.label === statuses.question).length
   const parts = [group ? '*Your Sessions Here*' : '*Your Agents*' + (needs ? ` · ${needs} Needs You` : '')]
   const blocks: { title: string; items: string[] }[] = []
+  function distinguish(row: SessionRow, name: string): string {
+    if (group) return ''
+    const matches = rows.filter((other) => other.name === name)
+    if (matches.length < 2) return ''
+    const repeated = matches.filter((other) => other.row.project === row.project).length > 1
+    return ' · ' + plain(row.project) + (repeated ? ' · ' + code(row.machine) : '')
+  }
   let example: string | undefined
   let firstAvailable: string | undefined
   for (const [index, { row, name, label }] of rows.slice(start, start + 20).entries()) {
@@ -213,7 +220,9 @@ export function renderList({ sessions, now, page = 1, groupId, groups = [], miss
       firstAvailable ??= available
       if (shared.length) example ??= available
     }
-    block.items.push(`${number}. *${name}* · ${label}` + (shared.length ? ' → ' + shared.join(', ') : ''))
+    block.items.push(
+      `${number}. *${name}*${distinguish(row, name)} · ${label}` + (shared.length ? ' → ' + shared.join(', ') : '')
+    )
   }
   for (const block of blocks) parts.push((block.title ? block.title + '\n' : '') + tree(block.items))
   if (pages > 1)

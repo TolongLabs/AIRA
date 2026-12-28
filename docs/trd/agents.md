@@ -20,17 +20,17 @@ Publish container `agents.port` (9884) only on loopback. The TLS proxy replaces 
 An empty setting shares one address bucket. Disable access logs for paths, bodies and query strings. Validate Host
 and any Origin. Reject unknown paths, sessions and arbitrary metadata URLs. Accept only the following routes.
 
-| Endpoint                                                                                                    | Access and limit                                                                   |
-| ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| GET /healthz                                                                                                | 204, empty                                                                         |
-| GET /.well-known/oauth-protected-resource with or without /mcp, GET /.well-known/oauth-authorization-server | 60 per minute per address                                                          |
-| POST /oauth/register                                                                                        | Public clients with loopback redirects only, 8 KiB, 10 per hour, 200 registrations |
-| GET /oauth/authorize                                                                                        | 60 per hour, sign the request for ten minutes without opening a login              |
-| POST /oauth/connect and /oauth/finish                                                                       | Same browser, 4 KiB, three pending per address and 50 total                        |
-| GET /oauth/connect/status                                                                                   | Login cookie, once a second                                                        |
-| POST /oauth/token and /oauth/revoke                                                                         | 8 KiB, 30 per minute                                                               |
-| POST /mcp                                                                                                   | Bearer key, 64 KiB, 60 per minute per key. GET and DELETE return 405               |
-| PUT /files/:token                                                                                           | One use, at most `agents.maxFileBytes` (5 MiB)                                     |
+| Endpoint                                                                                                          | Access And Limit                                                                   |
+| ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `GET /healthz`                                                                                                    | 204, empty                                                                         |
+| `GET /.well-known/oauth-protected-resource` with or without `/mcp`, `GET /.well-known/oauth-authorization-server` | 60 per minute per address                                                          |
+| `POST /oauth/register`                                                                                            | Public clients with loopback redirects only, 8 KiB, 10 per hour, 200 registrations |
+| `GET /oauth/authorize`                                                                                            | 60 per hour, sign the request for ten minutes without opening a login              |
+| `POST /oauth/connect` and `/oauth/finish`                                                                         | Same browser, 4 KiB, three pending per address and 50 total                        |
+| `GET /oauth/connect/status`                                                                                       | Login cookie, once a second                                                        |
+| `POST /oauth/token` and `/oauth/revoke`                                                                           | 8 KiB, 30 per minute                                                               |
+| `POST /mcp`                                                                                                       | Bearer key, 64 KiB, 60 per minute per key. GET and DELETE return 405               |
+| `PUT /files/:token`                                                                                               | One use, at most `agents.maxFileBytes` (5 MiB)                                     |
 
 Use OAuth authorization code with S256, resource equal to the MCP URL, scope `sessions`, and an exact registered
 loopback redirect except the port. Fetch client documents only for the known Claude Code, Codex and OpenCode URLs.

@@ -1551,7 +1551,12 @@ export function StudioSimulator() {
           <details>
             <summary>Fixed lines</summary>
             {Object.entries(draft.lines)
-              .filter(([, v]) => v)
+              .flatMap(([key, value]): [string, string][] => {
+                if (typeof value === 'string') return value ? [[key, value]] : []
+                return Object.entries(value ?? {}).flatMap(([moment, variants]) =>
+                  variants.map((text, index): [string, string] => [key + '.' + moment + '.' + (index + 1), text])
+                )
+              })
               .map(([key, line]) => (
                 <p key={key}>
                   <b>{key}</b>
