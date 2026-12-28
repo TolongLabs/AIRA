@@ -171,14 +171,9 @@ export function dispatchWrite(deps: SiteApiDeps, method: string, path: string, b
   if (!match?.[1]) return { status: 404, body: { error: 'not_found' } }
   const parsed = parseChatWrite(deps, method, match[1], body, statusBody)
   if (!parsed.ok) return parsed.result
-  if (parsed.data.status === 'active' && !new ChatBindingPolicy(deps).canActivate(parsed.chatId)) {
-    return { status: 400, body: { error: 'missing_character' } }
-  }
-  if (
-    parsed.data.status === 'active' &&
-    !deps.storage.read((db) => new ChatBindingPolicy(deps).canUseAgents(db, 'chat', parsed.chatId, 'character'))
-  ) {
-    return { status: 400, body: { error: 'pack_lines_missing' } }
+  if (parsed.data.status === 'active') {
+    const error = new ChatBindingPolicy(deps).activationError(parsed.chatId)
+    if (error) return { status: 400, body: { error } }
   }
   const changed = setChatStatus(
     deps.storage,

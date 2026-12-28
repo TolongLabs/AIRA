@@ -265,7 +265,6 @@ export function createSiteApiServer(options: SiteApiServerOptions): Server {
     // Standalone always serves the dashboard entry (docs/trd/site.md#standalone-owner-authentication).
     const entry = standalone || options.dashboardEntry === true
     const dashboard = target.startsWith('/owner-api/core/')
-    if (/^\/api\/agents(?:[/?]|$)/.test(target)) return json(response, 404, { error: 'not_found' })
     const protectedEntry = entry && (target.startsWith('/api/') || target.startsWith('/owner-api/'))
     if (dashboard || protectedEntry) {
       response.setHeader('cache-control', 'no-store')
@@ -342,9 +341,7 @@ export function createSiteApiServer(options: SiteApiServerOptions): Server {
       }
       // Owner-authenticated, like deployment settings: only through the /owner-api/core/ prefix.
       if (path === '/api/agents' || path.startsWith('/api/agents/')) {
-        const read = request.method === 'PUT' ? await readJson(request) : { body: undefined }
-        if ('error' in read) return json(response, read.status, { error: read.error })
-        const result = agentsRoute(options.agents, path, request.method ?? '', read.body)
+        const result = await agentsRoute(options.agents, path, request.method ?? '', () => readJson(request))
         return json(response, result.status, result.body)
       }
       if (path === '/api/model-status') {

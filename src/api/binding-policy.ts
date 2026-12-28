@@ -7,11 +7,14 @@ import type { SiteApiDeps } from './routes.js'
 export class ChatBindingPolicy {
   constructor(private readonly deps: Pick<SiteApiDeps, 'storage' | 'packs'>) {}
 
-  canActivate(chatId: string): boolean {
+  activationError(chatId: string) {
     const chat = getChat(this.deps.storage, chatId)
-    if (!chat) return false
+    if (!chat) return 'missing_character'
     const resolved = resolveSettings(this.deps.storage, chat)
-    return this.isLoadedCharacter(resolved['character']?.value)
+    const id = resolved['character']?.value
+    const pack = typeof id === 'string' && this.deps.packs().packs.get(id)
+    if (!pack) return 'missing_character'
+    if (resolved['features.agents']?.value === true && !pack.lines.agents) return 'pack_lines_missing'
   }
 
   canClearCharacter(level: SettingLevel, scope: string): boolean {
@@ -47,9 +50,5 @@ export class ChatBindingPolicy {
       )
       .all(level === 'type' ? scope : null, scope)
       .every((row) => accepts('chat', row.chat_id, row.type))
-  }
-
-  private isLoadedCharacter(value: unknown): boolean {
-    return typeof value === 'string' && this.deps.packs().packs.has(value)
   }
 }
