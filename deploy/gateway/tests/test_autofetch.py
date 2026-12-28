@@ -53,6 +53,22 @@ class _Adapter:
 
 
 class AutofetchTest(unittest.TestCase):
+    def test_all_core_posts_use_the_gateway_key(self):
+        path = Path(self.dir.name) / "agents/gateway.token"
+        path.parent.mkdir()
+        path.write_text("t" * 43)
+        seen = []
+
+        def opener(request, timeout):
+            seen.append(request.get_header("Authorization"))
+            return _Response(b'{"accepted":true,"media":[]}')
+
+        with mock.patch.object(autofetch._urlreq, "urlopen", opener):
+            autofetch.ask_core_full(GROUP, "synthetic")
+            self.assertTrue(autofetch._delivery("claim", {}))
+            self.assertTrue(autofetch._delivery("complete", {}))
+        self.assertEqual(seen, ["Bearer " + "t" * 43] * 3)
+
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)

@@ -138,7 +138,7 @@ const fields = {
   alerts: { minGapMs: 'value' },
   records: { retentionDays: 'value', diagnosticsHours: 'value', windowDays: 'value', feedbackDays: 'value' },
   log: { level: 'value' },
-  gateway: { hostDataDir: 'presence', selfIds: 'count', jobs: 'count' },
+  gateway: { requireToken: 'value', hostDataDir: 'presence', selfIds: 'count', jobs: 'count' },
   storage: {
     path: 'presence',
     minFreeMb: 'value',

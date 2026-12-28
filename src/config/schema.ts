@@ -338,6 +338,7 @@ export const configSchema = z.strictObject({
     level: z.enum(['error', 'warn', 'info', 'debug'])
   }),
   gateway: z.strictObject({
+    requireToken: z.enum(['off', 'warn', 'on']).default('warn'),
     // The data volume's path on the host. Empty in the repository; requireDeployable refuses an empty value.
     hostDataDir: z.string(),
     // The bot's own WhatsApp ids, so a mention of the bot is told from a name call. Host only.

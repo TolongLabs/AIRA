@@ -28,6 +28,7 @@ import { writeScheduleFile } from './gateway/schedule.js'
 import { createGatewayServer } from './gateway/server.js'
 import { createStandaloneGateway } from './gateway/standalone.js'
 import { VERIFIED_STANDALONE_PHOTO_HELPERS } from './gateway/standalone-photo-pin.js'
+import { gatewayToken } from './gateway/token.js'
 import { createPhotoDelivery } from './gateway/web-photo-delivery.js'
 import { createPhotoGateway } from './gateway/web-photo-gateway.js'
 import {
@@ -249,6 +250,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     const standaloneGateway = standalone
       ? createStandaloneGateway(paths.root, storage, now, VERIFIED_STANDALONE_PHOTO_HELPERS)
       : undefined
+    const legacyToken = standalone ? undefined : gatewayToken(paths.root, config.gateway.requireToken)
     const legacyPhoto = !standalone ? createLegacyPhotoAuthority(paths.root) : undefined
     const photoRouteStatus = () => legacyPhoto?.status() ?? standaloneGateway?.photoStatus() ?? null
     const currentPhotoRoute = () => photoRouteStatus()?.routeId ?? null
@@ -1217,6 +1219,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       resumeOwned: (binding) => turns.resumeOwnedPhoto?.(binding)
     })
     const server = createGatewayServer({
+      ...(standalone ? {} : { legacyAuth: { mode: config.gateway.requireToken, token: legacyToken } }),
       turns,
       photoGateway,
       storage,
