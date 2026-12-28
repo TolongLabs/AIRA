@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import stat
 import urllib.request as _urlreq
 from pathlib import Path
 
@@ -43,19 +44,37 @@ def core_url() -> str:
         return DEFAULT_CORE_URL
 
 
-def authorize_core(request) -> None:
-    """Keep the private bearer on the loopback hop, including on redirect."""
+def gateway_token() -> str:
+    """Read the key provided by the core without following a directory or file link."""
     root = os.environ.get("AIRA_HOST_DATA_DIR", "").strip()
-    override = os.environ.get("AIRA_AGENTS_GATEWAY_TOKEN_FILE", "").strip()
-    if not root and not override:
-        return
+    if not root:
+        return ""
     try:
-        path = Path(override) if override else Path(root) / "agents/gateway.token"
-        key = path.read_text(encoding="ascii").strip()
-        if re.fullmatch(r"[A-Za-z0-9_-]{43}", key):
-            request.add_unredirected_header("Authorization", "Bearer " + key)
+        folder = os.open(Path(root) / "agents", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(folder)
+            if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                return ""
+            fd = os.open("gateway.token", os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=folder)
+        finally:
+            os.close(folder)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
+                return ""
+            key = os.read(fd, 66).decode("ascii")
+            return key.strip() if re.fullmatch(r"[0-9a-f]{64}\n", key) else ""
+        finally:
+            os.close(fd)
     except (OSError, UnicodeError):
-        pass
+        return ""
+
+
+def authorize_core(request) -> None:
+    """Keep the private bearer on the original loopback hop."""
+    key = gateway_token()
+    if key:
+        request.add_unredirected_header("Authorization", "Bearer " + key)
 
 
 def _truthy(value) -> bool:

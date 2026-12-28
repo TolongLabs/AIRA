@@ -186,6 +186,7 @@ async function readSseContent(body: ReadableStream<Uint8Array> | null): Promise<
 }
 
 export class FakeGateway {
+  private readonly headers: Record<string, string>
   private readonly baseUrl: string
   private readonly maxAttempts: number
   private readonly retryDelayMs: number
@@ -194,7 +195,11 @@ export class FakeGateway {
   private readonly seenChats = new Set<string>()
   readonly requests: Record<string, unknown>[] = []
 
-  constructor(options: { baseUrl: string; attempts?: number; retryDelayMs?: number }) {
+  constructor(options: { baseUrl: string; token?: string; attempts?: number; retryDelayMs?: number }) {
+    this.headers = {
+      'content-type': 'application/json',
+      ...(options.token ? { authorization: 'Bearer ' + options.token } : {})
+    }
     this.baseUrl = options.baseUrl.replace(/\/+$/, '')
     this.maxAttempts = options.attempts ?? DEFAULT_ATTEMPTS
     this.retryDelayMs = options.retryDelayMs ?? 0
@@ -220,7 +225,7 @@ export class FakeGateway {
     this.requests.push(body)
     const response = await fetch(`${this.baseUrl}/v1/chat/completions`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: this.headers,
       body: JSON.stringify(body)
     })
     const content = response.status === 200 ? extractJsonContent(await response.json()) : ''
@@ -263,7 +268,7 @@ export class FakeGateway {
       try {
         const response = await fetch(`${this.baseUrl}/v1/chat/completions`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: this.headers,
           body: JSON.stringify(body)
         })
         lastHttpStatus = response.status
@@ -342,7 +347,7 @@ export class FakeGateway {
 
     const response = await fetch(`${this.baseUrl}/v1/chat/completions`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: this.headers,
       body: JSON.stringify(body)
     })
     if (response.status !== 200) {

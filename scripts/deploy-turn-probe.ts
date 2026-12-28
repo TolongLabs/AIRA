@@ -6,6 +6,7 @@ import { createApp } from '../src/app.js'
 import type { InstallationMode } from '../src/config/installation-mode.js'
 import { loadConfig } from '../src/config/loader.js'
 import { createStandaloneModelStore } from '../src/config/standalone-models.js'
+import { gatewayToken } from '../src/gateway/token.js'
 import { createLogger } from '../src/records/logger.js'
 import { ensureChat, setChatStatus } from '../src/settings/chats.js'
 import { setSetting } from '../src/settings/settings.js'
@@ -41,6 +42,7 @@ export async function probeTurn(mode: InstallationMode = 'legacy') {
   try {
     const config = loadConfig('config.yml')
     if (mode === 'legacy') await verifyRunnerReachability(config.llm.transport, config.llm.subscription.runnerUrl)
+    const legacyKey = mode === 'legacy' && config.gateway.requireToken !== 'off' ? gatewayToken(dir, 'warn') : undefined
     config.storage.path = dir
     config.gateway.hostDataDir = dir
     config.llm.transport = 'api'
@@ -133,7 +135,7 @@ export async function probeTurn(mode: InstallationMode = 'legacy') {
       setChatStatus(app.storage, { chatId: chat.chatId, status: 'active', actor: 'probe' })
       const res = await fetch('http://127.0.0.1:' + addr.port + '/v1/chat/completions', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...(legacyKey ? { authorization: 'Bearer ' + legacyKey } : {}) },
         body: JSON.stringify(syntheticTurnBody()),
         signal: AbortSignal.timeout(10_000)
       })

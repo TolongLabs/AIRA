@@ -1,4 +1,4 @@
-import { chmodSync, readFileSync, statSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -14,11 +14,41 @@ describe('legacy gateway authentication', () => {
     const token = gatewayToken(root, 'warn')
     const path = join(root, 'agents/gateway.token')
     expect(statSync(path).mode & 0o777).toBe(0o600)
-    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/)
+    expect(token).toMatch(/^[a-f0-9]{64}$/)
     expect(gatewayToken(root, 'warn')).toBe(token)
     expect(gatewayToken(root, 'on')).toBe(token)
     chmodSync(path, 0o644)
     expect(() => gatewayToken(root, 'on')).toThrow(/gateway/)
+  })
+
+  it('refuses linked keys and directories with incomplete owner permissions', () => {
+    const root = tmpDir('gateway-private-')
+    const dir = join(root, 'agents')
+    mkdirSync(dir, { mode: 0o700 })
+    const file = join(root, 'source')
+    writeFileSync(file, 'a'.repeat(64) + '\n', { mode: 0o600 })
+    symlinkSync(file, join(dir, 'gateway.token'))
+    for (const mode of ['warn', 'on'] as const) expect(() => gatewayToken(root, mode)).toThrow(/gateway/)
+    const other = tmpDir('gateway-readonly-')
+    gatewayToken(other, 'warn')
+    chmodSync(join(other, 'agents'), 0o500)
+    try {
+      expect(() => gatewayToken(other, 'on')).toThrow(/gateway/)
+    } finally {
+      chmodSync(join(other, 'agents'), 0o700)
+    }
+  })
+
+  it('keeps off mode credential-free and silent', async () => {
+    const { baseUrl, logs, dataDir } = await startApp(queueModel([]), {
+      config: (c) => {
+        c.gateway.requireToken = 'off'
+      }
+    })
+    const response = await fetch(baseUrl + '/v1/aira/context', { method: 'POST', body: '{}' })
+    expect(response.status).not.toBe(401)
+    expect(existsSync(join(dataDir, 'agents/gateway.token'))).toBe(false)
+    expect(JSON.stringify(logs)).not.toContain('gateway.token_missing')
   })
 
   it('warns without leaking credentials or interrupting legacy requests', async () => {
@@ -28,9 +58,17 @@ describe('legacy gateway authentication', () => {
       }
     })
     const token = readFileSync(join(dataDir, 'agents/gateway.token'), 'utf8').trim()
+    const accepted = await fetch(baseUrl + '/v1/aira/context', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + token },
+      body: '{}'
+    })
+    expect(accepted.status).not.toBe(401)
+    expect(JSON.stringify(logs)).not.toContain('gateway.token_missing')
     const response = await fetch(baseUrl + '/v1/aira/context', { method: 'POST', body: '{}' })
     expect(response.status).not.toBe(401)
     expect(JSON.stringify(logs)).toContain('gateway.token_missing')
+    expect(JSON.stringify(logs)).toContain('/v1/aira/context')
     expect(JSON.stringify(logs)).not.toContain(token)
   })
 
@@ -51,21 +89,19 @@ describe('legacy gateway authentication', () => {
       'aira/autofetch/complete'
     ]) {
       const url = baseUrl + '/v1/' + path
-      const status = await new Promise<number | undefined>((resolve, reject) => {
-        const req = request(
-          url,
-          { method: 'POST', headers: { 'content-length': '100', authorization: 'Bearer wrong' } },
-          (res) => {
+      for (const header of [{}, { authorization: 'Bearer wrong' }]) {
+        const status = await new Promise<number | undefined>((resolve, reject) => {
+          const req = request(url, { method: 'POST', headers: { 'content-length': '100', ...header } }, (res) => {
             res.resume()
             resolve(res.statusCode)
             req.destroy()
-          }
-        )
-        req.on('error', reject)
-        req.setTimeout(1500, () => req.destroy(new Error('read body before authentication')))
-        req.flushHeaders()
-      })
-      expect(status).toBe(401)
+          })
+          req.on('error', reject)
+          req.setTimeout(1500, () => req.destroy(new Error('read body before authentication')))
+          req.flushHeaders()
+        })
+        expect(status).toBe(401)
+      }
       expect(
         (await fetch(url, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: '{}' })).status
       ).not.toBe(401)

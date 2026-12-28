@@ -1,7 +1,12 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ConfigError } from '../config/loader.js'
+import {
+  assertPrivateDirectory,
+  ensurePrivateDirectory,
+  readPrivateText,
+  writePrivateText
+} from '../config/private-store.js'
 
 export type TokenMode = 'off' | 'warn' | 'on'
 
@@ -11,16 +16,14 @@ export function gatewayToken(root: string, mode: TokenMode): string | undefined 
   const dir = join(root, 'agents')
   const file = join(dir, 'gateway.token')
   try {
-    if (mode === 'warn') mkdirSync(dir, { recursive: true, mode: 0o700 })
-    const folder = lstatSync(dir)
-    if (!folder.isDirectory() || folder.mode & 0o077) throw new Error()
-    if (mode === 'warn' && !lstatSync(file, { throwIfNoEntry: false })) {
-      writeFileSync(file, randomBytes(32).toString('base64url'), { flag: 'wx', mode: 0o600, flush: true })
+    if (mode === 'warn') ensurePrivateDirectory(dir)
+    else assertPrivateDirectory(dir)
+    let raw = readPrivateText(file, 65)
+    if (raw === undefined && mode === 'warn') {
+      writePrivateText(file, randomBytes(32).toString('hex') + '\n')
+      raw = readPrivateText(file, 65)
     }
-    const stat = lstatSync(file)
-    if (!stat.isFile() || (stat.mode & 0o777) !== 0o600 || stat.size > 45) throw new Error()
-    const key = readFileSync(file, 'utf8').trim()
-    if (/^[A-Za-z0-9_-]{43}$/.test(key)) return key
+    if (raw && /^[0-9a-f]{64}\n$/.test(raw)) return raw.trim()
   } catch {
     // A deployment error must never include the secret or a host path.
   }
