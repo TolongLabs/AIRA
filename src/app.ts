@@ -1295,6 +1295,7 @@ export async function createApp(options: AppOptions): Promise<App> {
 
     const modelStatus = createModelStatus({ config, env: () => env, storage })
     const siteServer = createSiteApiServer({
+      agents: agents?.admin,
       packValidation: { ceiling: config.prompt.maxSystemTokens, harnessRules },
       packPreview: (pack, message, live) =>
         previewPack({

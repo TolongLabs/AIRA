@@ -8,6 +8,7 @@ import type { Logger } from '../records/logger.js'
 export const DASHBOARD_ROUTES = [
   'health',
   'chats',
+  'agents',
   'tools',
   'settings',
   'turns',

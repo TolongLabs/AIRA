@@ -2,12 +2,14 @@ import { readFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { extname, resolve, sep } from 'node:path'
 import { z } from 'zod'
+import type { AgentsAdmin } from '../agents/types.js'
 import { generatePackSchema } from '../character/draft.js'
 import type { ModelStatus } from '../config/dashboard-types.js'
 import type { InstallationMode } from '../config/installation-mode.js'
 import { StandaloneModelError, type StandaloneModelStore } from '../config/standalone-models.js'
 import { verifyStandaloneOwnerToken } from '../config/standalone-owner.js'
 import type { Logger } from '../records/logger.js'
+import { agentsRoute } from './agents-routes.js'
 import {
   createDashboardDiagnostics,
   type DashboardReason,
@@ -37,6 +39,7 @@ import { dispatchWrite, hostAllowed, isWriteRoute, originAllowed } from './write
 // The core's private HTTP API for the owner site (docs/trd/site.md#serving-the-api).
 
 export interface SiteApiServerOptions extends SiteApiDeps, PackRoutes {
+  agents?: AgentsAdmin
   deploymentSettings?: (
     roles: ReturnType<SiteApiDeps['roles']>
   ) => import('../config/dashboard-types.js').DeploymentSettings
@@ -94,7 +97,7 @@ function dashboardPage(raw: string): boolean {
     if (/^\/library\/item\/[^/]{1,2048}$/.test(raw)) return true
     // Encoded characters are valid only inside opaque record IDs.
     if (path !== raw && !raw.startsWith('/automations/routines/')) return false
-    return /^\/(?:overview|chats(?:\/(?:files|defaults|c_[a-zA-Z0-9_-]+\/(?:settings|send)))?|characters(?:\/(?:new|import|simulator|[a-z0-9_-]+\/(?:edit|footer)))?|library(?:\/(?:graph|costs))?|automations(?:\/routines(?:\/[a-zA-Z0-9_:.-]{1,160})?)?|markets(?:\/(?:watchlist|alerts|news))?|system(?:\/(?:health|settings|appearance))?)$/.test(
+    return /^\/(?:overview|chats(?:\/(?:files|defaults|c_[a-zA-Z0-9_-]+\/(?:settings|send)))?|characters(?:\/(?:new|import|simulator|[a-z0-9_-]+\/(?:edit|footer)))?|library(?:\/(?:graph|costs))?|automations(?:\/(?:agents|routines(?:\/[a-zA-Z0-9_:.-]{1,160})?))?|markets(?:\/(?:watchlist|alerts|news))?|system(?:\/(?:health|settings|appearance))?)$/.test(
       path
     )
   } catch {
@@ -218,6 +221,7 @@ function diagnosticRoute(path: string): DashboardRoute {
   if (!path.startsWith('/owner-api/core/')) return 'owner_proxy'
   const parts = path.slice('/owner-api/core/'.length).split('/')
   if (parts.length === 1) return normalizeRoute(parts[0])
+  if (parts[0] === 'agents') return 'agents'
   if (parts[0] === 'pack') return 'characters'
   if (parts[0] === 'characters') return parts[2] === 'footer' ? 'character_footer' : 'characters'
   if (parts[0] === 'chats')
@@ -261,6 +265,7 @@ export function createSiteApiServer(options: SiteApiServerOptions): Server {
     // Standalone always serves the dashboard entry (docs/trd/site.md#standalone-owner-authentication).
     const entry = standalone || options.dashboardEntry === true
     const dashboard = target.startsWith('/owner-api/core/')
+    if (/^\/api\/agents(?:[/?]|$)/.test(target)) return json(response, 404, { error: 'not_found' })
     const protectedEntry = entry && (target.startsWith('/api/') || target.startsWith('/owner-api/'))
     if (dashboard || protectedEntry) {
       response.setHeader('cache-control', 'no-store')
@@ -336,6 +341,12 @@ export function createSiteApiServer(options: SiteApiServerOptions): Server {
         return json(response, result.status, result.body)
       }
       // Owner-authenticated, like deployment settings: only through the /owner-api/core/ prefix.
+      if (path === '/api/agents' || path.startsWith('/api/agents/')) {
+        const read = request.method === 'PUT' ? await readJson(request) : { body: undefined }
+        if ('error' in read) return json(response, read.status, { error: read.error })
+        const result = agentsRoute(options.agents, path, request.method ?? '', read.body)
+        return json(response, result.status, result.body)
+      }
       if (path === '/api/model-status') {
         if (request.method !== 'GET') return json(response, 405, { error: 'method_not_allowed' })
         if (!options.modelStatus) return json(response, 503, { error: 'model_status_unavailable' })
