@@ -76,12 +76,15 @@ ledger owns member-visible outcomes ([ADR-0209](../decisions/0209-let-the-model-
 
 ## Connected Agents
 
-| ID    | Status  | Contract                         | Remaining Evidence               |
-| ----- | ------- | -------------------------------- | -------------------------------- |
-| FR-51 | Planned | [Login](agents.md#connection)    | Client logins and replay         |
-| FR-52 | Planned | [Delivery](agents.md#delivery)   | Pickup, expiry and phone replies |
-| FR-53 | Planned | [Authority](agents.md#authority) | Two people in one group          |
-| FR-54 | Planned | [Privacy](agents.md#privacy)     | Canary, expiry and restore       |
+| ID    | Status  | Main Code Paths                                                            | Test Paths                                                                                                         | TRD Module                       | Remaining Evidence                                                 |
+| ----- | ------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------- | ------------------------------------------------------------------ |
+| FR-51 | Partial | src/agents/oauth.ts, src/agents/mcp.ts                                     | tests/contract/agents-oauth.test.ts, tests/browser/agents-login.browser.ts                                         | [Login](agents.md#connection)    | Owner review of workday pickup, installed clients and public proxy |
+| FR-52 | Partial | src/agents/handoff.ts, src/agents/outbox.ts, deploy/gateway/aira_agents.py | tests/replay/agents-owner.test.ts, tests/contract/agents-privacy.test.ts                                           | [Delivery](agents.md#delivery)   | Real phone replies and legacy gateway timing                       |
+| FR-53 | Partial | src/agents/authority.ts, src/agents/membership.ts, src/agents/replies.ts   | tests/replay/agents-groups.test.ts, tests/contract/agents-adversarial.test.ts                                      | [Authority](agents.md#authority) | Opt-in group pilot after the owner pilot                           |
+| FR-54 | Partial | src/agents/spool.ts, src/agents/lifecycle.ts, src/agents/end-access.ts     | tests/contract/agents-lifecycle.test.ts, tests/contract/agents-privacy.test.ts, tests/replay/agents-groups.test.ts | [Privacy](agents.md#privacy)     | Verify retention on the installed gateway                          |
+
+The four requirements are implemented behind disabled switches. The [activation checks](agents.md#activation)
+still require the operator, real phones and the installed gateway.
 
 ## Memory
 
