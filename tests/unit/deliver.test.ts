@@ -8,6 +8,18 @@ const duringDay = new Date('2026-01-01T04:00:00.000Z')
 const mutedByAlice = { by: 's_alice', at: '2026-01-01T00:00:00.000Z' }
 
 describe('mayDeliver', () => {
+  it('allows direct agent replies and gives mute priority over holding updates', () => {
+    const settings = { muted: { by: 'fixture', at: duringQuiet.toISOString() }, quietHours: night }
+    expect(mayDeliver(settings, { kind: 'agent_reply' }, duringQuiet)).toEqual({ allowed: true })
+    const update = { kind: 'agent_update' } as const
+    expect(mayDeliver(settings, update, duringQuiet)).toEqual({ allowed: false, reason: 'muted' })
+    expect(mayDeliver({ muted: false, quietHours: night }, update, duringQuiet)).toEqual({
+      allowed: false,
+      reason: 'quiet'
+    })
+    expect(mayDeliver({ muted: false, quietHours: night }, update, duringDay)).toEqual({ allowed: true })
+  })
+
   it('always allows a reply to a user message', () => {
     expect(mayDeliver({ muted: mutedByAlice, quietHours: night }, { kind: 'reply' }, duringQuiet)).toEqual({
       allowed: true

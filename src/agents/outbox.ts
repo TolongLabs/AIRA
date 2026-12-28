@@ -1,0 +1,489 @@
+import { createHmac } from 'node:crypto'
+import { lstatSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { Db } from '../storage/database.js'
+import { type DeliverySettings, mayDeliver } from '../turn/deliver.js'
+import { allowedDm } from './membership.js'
+import { type CardOptions, renderCard, renderList, selectLine } from './render.js'
+import { agentPath, unlinkIfPresent } from './spool.js'
+import {
+  AgentError,
+  type AgentMoment,
+  type AgentRuntime,
+  type Authority,
+  type Delivery,
+  type Outbox,
+  type OutboxItem,
+  type Spool,
+  type Store,
+  TEXT_TTL_MS
+} from './types.js'
+
+interface Options {
+  store: Store
+  authority: Authority
+  spool: Spool
+  gatewayToken: string
+  lines: (chatId: string) => Record<AgentMoment, string[]>
+  settings: (chatId: string) => DeliverySettings
+  mentions: () => boolean
+}
+
+interface Row {
+  delivery_id: string
+  chat_id: string
+  wa_id: string
+  type: 'dm' | 'group'
+  class: OutboxItem['class']
+  moment: OutboxItem['moment']
+  session_id: string | null
+  for_subject_id: string
+  file_id: string | null
+  about: string | null
+  reason: string | null
+  reply_to_mid: string | null
+  page: number | null
+  attempts: number
+  state: string
+  text_expires_at: string
+}
+
+const select = 'SELECT o.*, c.wa_id, c.type FROM agent_outbox o JOIN chat c USING(chat_id)'
+const delays = [5, 30, 120, 600, 1800]
+const updates = new Set(['finished', 'failed', 'question', 'pickedUp', 'expired', 'file'])
+const mime: Record<string, string> = {
+  pdf: 'application/pdf',
+  html: 'text/html',
+  md: 'text/markdown',
+  txt: 'text/plain',
+  csv: 'text/csv',
+  json: 'application/json',
+  jpg: 'image/jpeg',
+  png: 'image/png'
+}
+
+function filePath(runtime: AgentRuntime, id: string) {
+  return agentPath(join(runtime.root, 'agents', 'files'), id)
+}
+
+function attachment(runtime: AgentRuntime, db: Db, row: Row, now: Date): Delivery['file'] {
+  const file = db
+    .prepare<[string | null, string, string], { name: string; bytes: number }>(
+      "SELECT name,bytes FROM agent_file WHERE file_id=? AND target_chat_id=? AND state='stored' AND expires_at>?"
+    )
+    .get(row.file_id, row.chat_id, now.toISOString())
+  if (!row.file_id || !file?.name || !file.bytes || file.bytes > runtime.config.maxFileBytes) return
+  const type = mime[file.name.split('.').at(-1) ?? '']
+  if (!type) return
+  const path = filePath(runtime, row.file_id)
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  if (!stat?.isFile() || stat.size !== file.bytes) return
+  return { name: file.name, mime: type, base64: readFileSync(path).toString('base64') }
+}
+
+function confirmation(db: Db, row: Row, card: CardOptions, spool: Spool, now: Date): boolean {
+  if (!row.about) return false
+  const draft = db
+    .prepare<unknown[], { confirm_code: string; want: string; type: string; name: string | null }>(
+      `SELECT d.confirm_code,d.want,c.type,g.name FROM agent_draft d JOIN chat c ON c.chat_id=d.target_chat_id
+     LEFT JOIN agent_group g ON g.chat_id=d.target_chat_id
+     WHERE d.draft_id=? AND d.session_id=? AND d.sender_subject_id=? AND d.chat_id=? AND d.state='open' AND d.expires_at>?`
+    )
+    .get(row.about, row.session_id, row.for_subject_id, row.chat_id, now.toISOString())
+  if (!draft) return false
+  card.code = draft.confirm_code
+  card.quote = spool.read(row.about, now) ?? undefined
+  if (draft.want === 'message') return !!card.quote
+  if (draft.want === 'file' && draft.type === 'dm') card.target = { fileTo: 'dm' }
+  else {
+    if (!draft.name) return false
+    if (draft.want === 'group_post') {
+      card.status = '✉️ Ready To Post'
+      card.target = { nextResultIn: draft.name }
+    } else card.target = { fileTo: 'here', group: draft.name }
+  }
+  return true
+}
+
+function message(db: Db, row: Row, card: CardOptions, spool: Spool, now: Date): boolean {
+  if (!row.about) return false
+  const source = db
+    .prepare<unknown[], { kind: string; state: string; created_at: string; text_expires_at: string }>(
+      'SELECT kind,state,created_at,text_expires_at FROM agent_message WHERE message_id=? AND session_id=?'
+    )
+    .get(row.about, row.session_id)
+  if (!source) return false
+  if (row.moment === 'pickedUp' || row.moment === 'expired') {
+    if (source.kind !== 'instruction' && source.kind !== 'answer') return false
+    if (source.state !== (row.moment === 'pickedUp' ? 'picked_up' : 'expired')) return false
+  } else if (source.kind !== row.moment || (source.kind === 'question' && source.state !== 'open')) return false
+  if (card.group) {
+    if (source.kind !== 'finished' && source.kind !== 'failed') return false
+    if (
+      !db
+        .prepare(
+          `SELECT 1 FROM agent_group_post WHERE session_id=? AND chat_id=? AND state='used'
+      AND created_at<=? AND expires_at>?`
+        )
+        .get(row.session_id, row.chat_id, source.created_at, source.created_at)
+    )
+      return false
+  }
+  if (source.text_expires_at <= now.toISOString()) {
+    const status = {
+      expired: '⏳ Expired',
+      pickedUp: '📨 Picked Up',
+      question: '❓ Needs You',
+      failed: '⚠️ Stopped',
+      finished: '✅ Done'
+    }
+    card.status = status[row.moment as keyof typeof status] + ' · Sent ' + source.created_at
+  } else if (row.moment !== 'pickedUp' && (!card.statusOnly || row.moment === 'expired')) {
+    card.quote = spool.read(row.about, now) ?? undefined
+  }
+  return true
+}
+
+function render(runtime: AgentRuntime, options: Options, db: Db, row: Row, now: Date) {
+  const { store, spool } = options
+  const { moment, chat_id: chatId, for_subject_id: subjectId, delivery_id: id } = row
+  const group = row.type === 'group'
+  const delivery: Delivery = { id, chat: row.wa_id, goodForMs: 5000, text: '' }
+  if (row.reply_to_mid) delivery.replyTo = row.reply_to_mid
+  if (group && moment === 'slash' && row.page !== null) {
+    const member = db
+      .prepare(
+        `SELECT 1 FROM agent_member JOIN agent_group USING(chat_id)
+      WHERE chat_id=? AND subject_id=? AND checked_at>? AND checked_at<=?`
+      )
+      .get(chatId, subjectId, new Date(now.getTime() - 10000).toISOString(), now.toISOString())
+    const sessions =
+      member && allowedDm(runtime, db, subjectId) ? store.sessions(db, { subjectId, sharedIn: chatId }) : []
+    delivery.text = renderList({ sessions, groupId: chatId, now, page: row.page })
+    return { delivery, variant: null }
+  }
+  if (row.class === 'reply' && !updates.has(moment) && moment !== 'confirm') {
+    if (group && moment === 'explained') return
+    const body = spool.read(id, now)
+    if (body) return { delivery: { ...delivery, text: body }, variant: null }
+    if (moment === 'connect' || moment === 'connected') return
+  }
+  if (moment === 'slash' || moment === 'explained') return
+  const session = row.session_id ? store.session(db, row.session_id) : null
+  if ((row.session_id || updates.has(moment) || moment === 'confirm') && !session) return
+  const name = group ? session?.shares.find((s) => s.chatId === chatId)?.shownName : session?.name
+  if (session && (!name || session.subjectId !== subjectId)) return
+  const lines = options.lines(chatId)[moment]
+  const previous = db
+    .prepare(
+      `SELECT variant FROM agent_outbox WHERE chat_id=? AND moment=? AND variant IS NOT NULL
+      ORDER BY claimed_at DESC,rowid DESC LIMIT 1`
+    )
+    .pluck()
+    .get(chatId, moment) as number | undefined
+  const variant = selectLine(lines, previous ?? null)
+  const card: CardOptions = {
+    moment,
+    line: lines[variant]!,
+    session: name,
+    group,
+    machine: group ? undefined : session?.machine,
+    statusOnly: session?.statusOnly
+  }
+  if (moment === 'trouble' && row.reason === 'group_file_stopped') card.next = ['File Could Not Be Posted In The Group']
+  if (moment === 'confirm' && session) {
+    if (!confirmation(db, row, card, spool, now)) return
+    card.quietMinutes = (now.getTime() - Date.parse(session.lastSeenAt)) / 60000
+  } else if (moment === 'file') {
+    delivery.file = attachment(runtime, db, row, now)
+    if (!delivery.file) return
+    if (group && !delivery.replyTo) {
+      const mid = db
+        .prepare(
+          `SELECT origin_mid FROM agent_file JOIN agent_message USING(message_id)
+        WHERE file_id=? AND origin_chat_id=?`
+        )
+        .pluck()
+        .get(row.file_id, chatId) as string | null
+      if (mid) delivery.replyTo = mid
+    }
+  } else if (updates.has(moment) && !message(db, row, card, spool, now)) return
+  if (group && ['file', 'finished', 'failed'].includes(moment)) {
+    card.mentionName = 'You'
+    if (options.mentions()) {
+      const owner = db
+        .prepare('SELECT c.wa_id FROM agent_person p JOIN chat c ON c.chat_id=p.dm_chat_id WHERE p.subject_id=?')
+        .pluck()
+        .get(subjectId) as string | undefined
+      if (owner) delivery.mentions = [owner]
+    }
+  }
+  delivery.text = renderCard(card)
+  return { delivery, variant }
+}
+
+function settleFile(db: Db, file: string | null, confirmed: boolean) {
+  if (!file) return
+  db.prepare("UPDATE agent_file SET state=? WHERE file_id=? AND state='stored'").run(
+    confirmed ? 'sent' : 'cancelled',
+    file
+  )
+}
+
+function cleanup(runtime: AgentRuntime, rows: Row[], spool?: Spool) {
+  for (const row of rows) {
+    try {
+      if (spool) spool.remove(row.delivery_id)
+      else unlinkIfPresent(agentPath(join(runtime.root, 'agents', 'text'), row.delivery_id))
+      if (row.file_id) unlinkIfPresent(filePath(runtime, row.file_id))
+    } catch {
+      runtime.alert('agents_spool_overdue')
+    }
+  }
+}
+
+export function sweepDeliveries(runtime: AgentRuntime, now: Date): void {
+  const at = now.toISOString()
+  const stale = new Date(now.getTime() - 120000).toISOString()
+  const rows = runtime.storage.tx((db) => {
+    const lost = db
+      .prepare(
+        `UPDATE agent_outbox SET state='unknown',finished_at=?
+      WHERE state='claimed' AND claimed_at<=? RETURNING *`
+      )
+      .all(at, stale) as Row[]
+    for (const row of lost) settleFile(db, row.file_id, false)
+    db.prepare(
+      `UPDATE agent_outbox SET state='pending',finished_at=NULL
+      WHERE state='failed' AND attempts BETWEEN 1 AND ? AND not_before<=?`
+    ).run(delays.length, at)
+    return lost
+  })
+  cleanup(runtime, rows)
+}
+
+function told(db: Db, row: Row) {
+  if (!row.about) return
+  if (row.moment === 'pickedUp' || row.moment === 'expired') {
+    db.prepare('DELETE FROM agent_outcome WHERE subject_id=? AND message_id=? AND outcome=?').run(
+      row.for_subject_id,
+      row.about,
+      row.moment === 'pickedUp' ? 'picked_up' : 'expired'
+    )
+  } else if (row.type === 'dm' && row.moment === 'slash' && row.reason?.startsWith('[')) {
+    db.prepare(
+      `DELETE FROM agent_outcome WHERE subject_id=? AND at<=?
+      AND message_id IN (SELECT value FROM json_each(?))`
+    ).run(row.for_subject_id, row.about, row.reason)
+  }
+}
+
+export function createOutbox(runtime: AgentRuntime, options: Options): Outbox {
+  const { storage } = runtime
+  const { store, spool, authority } = options
+  function decision(chat: string, moment: string, now: Date) {
+    return mayDeliver(options.settings(chat), { kind: updates.has(moment) ? 'agent_update' : 'agent_reply' }, now)
+  }
+
+  function queue(db: Db, item: OutboxItem) {
+    const now = runtime.now()
+    const at = now.toISOString()
+    const policy = decision(item.chatId, item.moment, now)
+    const muted = !policy.allowed && policy.reason === 'muted'
+    // A dynamic update owns no text. The message's own fixed deadline governs its quote.
+    const deadline =
+      !item.text && updates.has(item.moment)
+        ? '9999-12-31T23:59:59.999Z'
+        : new Date(Math.min(now.getTime() + TEXT_TTL_MS, item.text?.deadline.getTime() ?? Infinity)).toISOString()
+    // Commands render a chronological prefix in this transaction. Freeze ids so a later
+    // outcome at the same millisecond cannot be removed by this acknowledgement.
+    const reason =
+      item.moment === 'slash' && item.about && item.text
+        ? JSON.stringify(
+            db
+              .prepare('SELECT message_id FROM agent_outcome WHERE subject_id=? AND at<=?')
+              .pluck()
+              .all(item.forSubject, item.about)
+          )
+        : (item.reason ?? null)
+    const id = store.add(db, 'delivery', {
+      class: item.class,
+      chat_id: item.chatId,
+      session_id: item.session ?? null,
+      about: item.about ?? null,
+      file_id: item.fileId ?? null,
+      moment: item.moment,
+      page: item.page ?? null,
+      reason,
+      for_subject_id: item.forSubject,
+      reply_to_mid: item.replyTo ?? null,
+      created_at: at,
+      state: muted ? 'cancelled' : 'pending',
+      finished_at: muted ? at : null,
+      not_before: at,
+      text_expires_at: deadline
+    })
+    if (muted && item.fileId) {
+      const file = item.fileId
+      settleFile(db, file, false)
+      queueMicrotask(() => {
+        if (db.open && db.prepare("SELECT 1 FROM agent_file WHERE file_id=? AND state='cancelled'").get(file)) {
+          try {
+            unlinkIfPresent(filePath(runtime, file))
+          } catch {
+            runtime.alert('agents_spool_overdue')
+          }
+        }
+      })
+    } else if (!muted && item.text) spool.write(id, item.text.body, new Date(deadline))
+    return id
+  }
+
+  function cancel(db: Db, row: Row, now: Date, removed: Row[], denied = false) {
+    if (!store.move(db, 'delivery', row.delivery_id, 'pending', 'cancelled', { finished_at: now.toISOString() })) return
+    settleFile(db, row.file_id, false)
+    removed.push(row)
+    if (denied && row.file_id && row.type === 'group') {
+      const dm = allowedDm(runtime, db, row.for_subject_id)
+      if (dm)
+        queue(db, {
+          class: 'reply',
+          moment: 'trouble',
+          chatId: dm,
+          forSubject: row.for_subject_id,
+          reason: 'group_file_stopped'
+        })
+    }
+  }
+
+  function ready(db: Db, row: Row, now: Date, removed: Row[]) {
+    if (!runtime.enabledHere(row.chat_id) || row.text_expires_at <= now.toISOString()) {
+      cancel(db, row, now, removed, true)
+      return false
+    }
+    const policy = decision(row.chat_id, row.moment, now)
+    if (!policy.allowed && policy.reason === 'muted') cancel(db, row, now, removed)
+    return policy.allowed
+  }
+
+  return {
+    queue,
+    due(now) {
+      const removed: Row[] = []
+      const due = storage.tx((db) => {
+        const rows = db
+          .prepare(
+            `${select} WHERE o.state='pending' AND o.not_before<=?
+          ORDER BY o.created_at,o.rowid`
+          )
+          .all(now.toISOString()) as Row[]
+        return rows
+          .filter((row) => ready(db, row, now, removed))
+          .map((row) => (row.type === 'group' ? { id: row.delivery_id, group: row.wa_id } : { id: row.delivery_id }))
+      })
+      cleanup(runtime, removed, spool)
+      return due
+    },
+    claim(id, now) {
+      const removed: Row[] = []
+      const result = storage.tx((db) => {
+        const at = now.toISOString()
+        const row = db.prepare(`${select} WHERE delivery_id=? AND o.state='pending' AND not_before<=?`).get(id, at) as
+          Row | undefined
+        if (!row || !ready(db, row, now, removed)) return null
+        try {
+          authority.check(
+            db,
+            {
+              door: 'whatsapp',
+              provenance: 'authored',
+              subjectId: row.for_subject_id,
+              chatId: row.chat_id,
+              chatType: row.type
+            },
+            { do: 'deliver', delivery: id }
+          )
+        } catch (error) {
+          if (!(error instanceof AgentError)) throw error
+          cancel(db, row, now, removed, true)
+          return null
+        }
+        const rendered = render(runtime, options, db, row, now)
+        if (!rendered) {
+          cancel(db, row, now, removed)
+          return null
+        }
+        const preview = [...rendered.delivery.text].slice(0, 500).join('')
+        const hash = createHmac('sha256', options.gatewayToken).update(preview).digest('hex')
+        if (
+          !store.move(db, 'delivery', id, 'pending', 'claimed', {
+            claimed_at: at,
+            attempts: row.attempts + 1,
+            preview_hash: hash,
+            variant: rendered.variant
+          })
+        )
+          return null
+        return rendered.delivery
+      })
+      cleanup(runtime, removed, spool)
+      return result
+    },
+    ack(id, chat, outcome, nativeIds) {
+      if ((outcome === 'confirmed' && !nativeIds.length) || (outcome === 'failed' && nativeIds.length)) return false
+      const now = runtime.now()
+      const at = now.toISOString()
+      const removed: Row[] = []
+      const accepted = storage.tx((db) => {
+        const row = db.prepare(`${select} WHERE delivery_id=? AND c.wa_id=?`).get(id, chat) as Row | undefined
+        if (!row) return false
+        if (row.state === 'claimed') {
+          // A native id already attributed to another send cannot prove this one.
+          const known = db.prepare('SELECT 1 FROM agent_native WHERE chat_id=? AND native_mid=?')
+          if (nativeIds.some((mid) => known.get(row.chat_id, mid))) return false
+          const delay = outcome === 'failed' ? delays[row.attempts - 1] : undefined
+          if (
+            !store.move(db, 'delivery', id, 'claimed', outcome, {
+              finished_at: at,
+              not_before: new Date(now.getTime() + (delay ?? 0) * 1000).toISOString()
+            })
+          )
+            return false
+          if (!delay) {
+            if (outcome === 'confirmed') told(db, row)
+            settleFile(db, row.file_id, outcome === 'confirmed')
+            removed.push(row)
+          }
+        } else if (row.state === 'confirmed' && outcome === 'confirmed') {
+          const known = db.prepare(`SELECT 1 FROM agent_native WHERE chat_id=? AND native_mid=?
+            AND for_subject_id=? AND about IS ? AND moment=?`)
+          return nativeIds.every((mid) => !!known.get(row.chat_id, mid, row.for_subject_id, row.about, row.moment))
+        } else if (row.state !== 'unknown') return row.state === outcome
+        // A late acknowledgement can identify a quote but never reopen a lost claim.
+        const insert = db.prepare(`INSERT INTO agent_native
+          (chat_id,native_mid,session_id,about,moment,for_subject_id,sent_at,kept_until)
+          VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(chat_id,native_mid) DO NOTHING`)
+        const until = row.session_id ? null : new Date(now.getTime() + 365 * 86400000).toISOString()
+        for (const mid of nativeIds)
+          insert.run(row.chat_id, mid, row.session_id, row.about, row.moment, row.for_subject_id, at, until)
+        return true
+      })
+      cleanup(runtime, removed, spool)
+      if (outcome === 'failed' && removed.length) runtime.alert('agents_delivery_stuck')
+      return accepted
+    },
+    quoted(chat, mid, hash) {
+      return storage.read((db) => {
+        const id = db.prepare('SELECT chat_id FROM chat WHERE wa_id=?').pluck().get(chat)
+        if (!id) return 'other'
+        if (db.prepare('SELECT 1 FROM agent_native WHERE chat_id=? AND native_mid=?').get(id, mid)) return 'agent'
+        if (
+          db.prepare("SELECT 1 FROM agent_outbox WHERE chat_id=? AND state='unknown' AND preview_hash=?").get(id, hash)
+        )
+          return 'lost'
+        if (db.prepare("SELECT 1 FROM agent_outbox WHERE chat_id=? AND state='claimed'").get(id)) return 'unsettled'
+        return 'other'
+      })
+    }
+  }
+}
