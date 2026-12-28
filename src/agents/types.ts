@@ -109,7 +109,7 @@ export interface Login {
   /** Serves the discovery and `/oauth/` routes. False when the path is not one of them. */
   handle(request: IncomingMessage, response: ServerResponse): Promise<boolean>
   verify(bearer: string): Actor | null
-  link(subjectId: string, code: string): { machine: string; app: ClientApp; twin: boolean } | null
+  link(subjectId: string, code: string): { machine: string; app: ClientApp; twin: boolean; verified: boolean } | null
   answer(subjectId: string, code: string, yes: boolean): boolean
 }
 
