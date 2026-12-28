@@ -268,3 +268,4 @@ CREATE TABLE agent_event (
 CREATE INDEX agent_event_by_subject ON agent_event (subject_id, kind, at);
 
 ALTER TABLE turn ADD COLUMN source TEXT NOT NULL DEFAULT 'chat' CHECK (source IN ('chat', 'agents'));
+ALTER TABLE turn ADD COLUMN request_chars INTEGER;

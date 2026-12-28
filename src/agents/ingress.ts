@@ -1,0 +1,165 @@
+import { randomUUID } from 'node:crypto'
+import type { Db } from '../storage/database.js'
+import { allowedDm } from './membership.js'
+import { renderSlash } from './render.js'
+import {
+  type Actor,
+  AgentError,
+  type AgentRuntime,
+  type AgentsService,
+  type Authority,
+  type InboundEvent,
+  type Outbox,
+  type OutboxItem,
+  TEXT_TTL_MS
+} from './types.js'
+
+type Speaker = Exclude<Actor, { door: 'mcp' }>
+interface Explanation {
+  messageId: string
+  request: string
+  dmChatId: string
+}
+type Response = boolean | Explanation
+
+interface Options {
+  authority: Authority
+  commands: (db: Db, actor: Speaker, event: InboundEvent) => boolean
+  reply: (db: Db, actor: Speaker, event: InboundEvent) => Response
+  outbox: Pick<Outbox, 'queue'>
+  wake: () => void
+  explain: (input: Explanation, subject: string) => Promise<'explained' | 'gone' | 'unavailable' | 'limit' | 'failed'>
+}
+
+interface Quote {
+  moment: string
+  for_subject_id: string | null
+  session_id: string | null
+}
+
+function decide(
+  runtime: AgentRuntime,
+  options: Options,
+  db: Db,
+  actor: Speaker,
+  event: InboundEvent,
+  known: boolean
+): Response {
+  function answer(moment: OutboxItem['moment'], reason?: string) {
+    options.outbox.queue(db, {
+      class: 'reply',
+      chatId: actor.chatId,
+      forSubject: actor.subjectId,
+      moment,
+      reason,
+      replyTo: event.mid
+    })
+    return true
+  }
+  if (actor.provenance !== 'authored')
+    return answer('trouble', actor.provenance === 'transcript' ? 'text_only' : 'type')
+  const quoted = event.quotedMid
+    ? db
+        .prepare<[string, string], Quote>(
+          'SELECT moment,for_subject_id,session_id FROM agent_native WHERE chat_id=? AND native_mid=?'
+        )
+        .get(actor.chatId, event.quotedMid)
+    : null
+  if (event.quotedMid && !quoted) return answer('gone')
+  if (quoted && quoted.for_subject_id !== actor.subjectId)
+    return actor.chatType === 'group' && !event.mentionsBot ? false : answer('notOwner')
+  if (actor.chatType === 'dm' && known && allowedDm(runtime, db, actor.subjectId) !== actor.chatId) return false
+  if (!quoted || (!quoted.session_id && ['connect', 'connected', 'slash', 'cancelled'].includes(quoted.moment))) {
+    if (options.commands(db, actor, event)) return true
+  }
+  if (quoted && !quoted.session_id) return answer('gone')
+  if (!known) return answer('notAllowed')
+  if (quoted && !event.text.trim()) return answer('trouble', 'text_only')
+  if (quoted && event.text.length > 1000) return answer('trouble', 'long')
+  const result = options.reply(db, actor, event)
+  if (!result && quoted) return answer('gone')
+  return result
+}
+
+/** This door never calls ordinary intake. A retry sees the marker even if an explanation is still running. */
+export function createIngress(runtime: AgentRuntime, options: Options): AgentsService['ingress'] {
+  const { storage } = runtime
+  return async (event) => {
+    if (runtime.config.enabled !== 'on') return false
+    const job = storage.tx((db) => {
+      const chat = db
+        .prepare<[string, string], string>("SELECT chat_id FROM chat WHERE wa_id=? AND type=? AND status='active'")
+        .pluck()
+        .get(event.chat, event.kind)
+      if (!chat || !runtime.enabledHere(chat)) return false
+      const subject = options.authority.person(db, event.sender)
+      if (
+        event.kind === 'dm' &&
+        event.chat !== event.sender &&
+        (!subject || options.authority.person(db, event.chat) !== subject)
+      )
+        return false
+      const actor: Speaker = {
+        door: 'whatsapp',
+        chatId: chat,
+        chatType: event.kind,
+        subjectId: subject ?? 'guest',
+        eventAtMs: event.eventAtMs,
+        quotedMid: event.quotedMid,
+        provenance: event.provenance
+      }
+      const at = runtime.now().toISOString()
+      if (
+        !db.prepare('INSERT OR IGNORE INTO agent_inbound VALUES (?,?,?,?)').run(chat, event.mid, actor.subjectId, at)
+          .changes
+      )
+        return true
+      let response: Response
+      let failed = false
+      try {
+        // A separate savepoint keeps a refused or faulty action from undoing the receipt.
+        response = storage.tx((writer) => decide(runtime, options, writer, actor, event, !!subject))
+      } catch (error) {
+        failed = true
+        response = true
+        const slash = !event.quotedMid && /(?:^|\s)\/dev(?:\s|$)/i.test(event.text)
+        const notice: OutboxItem = {
+          class: 'reply',
+          chatId: chat,
+          forSubject: actor.subjectId,
+          replyTo: event.mid,
+          moment: slash ? 'slash' : 'trouble'
+        }
+        if (slash)
+          notice.text = { body: renderSlash({ kind: 'fault' }), deadline: new Date(+runtime.now() + TEXT_TTL_MS) }
+        if (error instanceof AgentError && error.code === 'not_owner') notice.moment = 'notOwner'
+        options.outbox.queue(db, notice)
+      }
+      const state = failed ? 'failed' : response ? 'delivered' : 'declined'
+      db.prepare(
+        `INSERT INTO turn(turn_id,chat_id,sender_id,kind,source,state,outcome,stage,received_at,ended_at,request_chars)
+        VALUES(?,?,?,'command','agents',?,?,'returned',?,?,?)`
+      ).run(randomUUID(), chat, actor.subjectId, state, state, at, runtime.now().toISOString(), event.text.length)
+      if (typeof response === 'object') return { input: response, subject: actor.subjectId }
+      return true
+    })
+    if (typeof job === 'boolean') {
+      if (job) options.wake()
+      return job
+    }
+    const { input, subject } = job
+    const answer = await options.explain(input, subject).catch(() => 'failed' as const)
+    if (answer !== 'explained')
+      storage.tx((db) => {
+        if (allowedDm(runtime, db, subject) !== input.dmChatId) return
+        options.outbox.queue(db, {
+          class: 'reply',
+          chatId: input.dmChatId,
+          forSubject: subject,
+          moment: answer === 'gone' ? 'gone' : 'trouble',
+          reason: answer
+        })
+      })
+    return true
+  }
+}

@@ -140,6 +140,7 @@ JPG. Discard partial bytes, allow up to three attempts and never serve the file.
 
 ## Privacy
 
+Each accepted adapter event records its internal ids, time, input character count and outcome in one command turn.
 SQLite holds metadata only. Keep text and uploads in `/data/agents/{text,files}` with directory mode 0700 and files 0600. Fsync before publishing. Use a single copy per text. Expire instructions after 23 hours. Check text deadlines
 on every read and claim. Sweep before serving and every minute using the earlier of wall and elapsed deadlines at
 23 hours 50 minutes. Explanations inherit the source deadline. Delete orphan and future-dated files at startup.

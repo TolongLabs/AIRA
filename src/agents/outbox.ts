@@ -144,6 +144,16 @@ function message(db: Db, row: Row, card: CardOptions, spool: Spool, now: Date): 
   return true
 }
 
+const troubleHints = new Map([
+  ['group_file_stopped', 'File Could Not Be Posted In The Group'],
+  ['type', 'Please Type It Yourself'],
+  ['text_only', 'Text Only For Now'],
+  ['long', 'Keep It Under 1,000 Characters'],
+  ['limit', 'That Is Enough Explaining For Today'],
+  ['failed', 'I Cannot Read It Again. Ask The Agent Instead'],
+  ['unavailable', 'Try Again Later']
+])
+
 function render(runtime: AgentRuntime, options: Options, db: Db, row: Row, now: Date) {
   const { store, spool } = options
   const { moment, chat_id: chatId, for_subject_id: subjectId, delivery_id: id } = row
@@ -190,7 +200,10 @@ function render(runtime: AgentRuntime, options: Options, db: Db, row: Row, now: 
     machine: group ? undefined : session?.machine,
     statusOnly: session?.statusOnly
   }
-  if (moment === 'trouble' && row.reason === 'group_file_stopped') card.next = ['File Could Not Be Posted In The Group']
+  if (moment === 'trouble' && row.reason) {
+    const hint = troubleHints.get(row.reason)
+    if (hint) card.next = [hint]
+  }
   if (moment === 'confirm' && session) {
     if (!confirmation(db, row, card, spool, now)) return
     card.quietMinutes = (now.getTime() - Date.parse(session.lastSeenAt)) / 60000
