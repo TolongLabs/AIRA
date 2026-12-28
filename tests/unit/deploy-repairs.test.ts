@@ -1,6 +1,6 @@
 import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   applyHostConfigKeys,
   type DeployHostConfig,
@@ -20,6 +20,7 @@ import {
   waitForDeployLock
 } from '../../scripts/updater/ops.js'
 import { type DeployRecord, runUpdate, type UpdaterOps } from '../../scripts/updater/update.js'
+import * as configLoader from '../../src/config/loader.js'
 import { parseGatewayRequest } from '../../src/gateway/request.js'
 import { tmpDir } from '../support/tmp.js'
 
@@ -140,6 +141,18 @@ describe('synthetic turn (D1)', () => {
   it('delivers a tool-bearing fixture through the normal gateway turn pipeline', async () => {
     expect(parseGatewayRequest(syntheticTurnBody()).type).toBe('turn')
     await probeTurn()
+  }, 15000)
+
+  it('probes strict legacy authentication with an independent scratch key', async () => {
+    const config = configLoader.loadConfig('config.yml')
+    config.gateway.requireToken = 'on'
+    config.llm.transport = 'api'
+    const loader = vi.spyOn(configLoader, 'loadConfig').mockReturnValueOnce(config)
+    try {
+      expect(await probeTurn('legacy')).toBe('legacy')
+    } finally {
+      loader.mockRestore()
+    }
   }, 15000)
 
   it('verifies the standalone structured transport in a disposable store', async () => {

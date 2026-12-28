@@ -96,8 +96,12 @@ with no history and a 20-second timeout, and send only to the DM. Enforce the op
 
 ## Gateway
 
-Use `/data/agents/gateway.token` (0600). `gateway.requireToken` supports off, warn and on for completions, context and
-autofetch. Check the bearer before reading bodies. Always authenticate the six POST routes under `/v1/aira/agents/`.
+Use `/data/agents/gateway.token` (0600). Write 32 random bytes as 64 lowercase hex characters and a newline.
+`gateway.requireToken` supports off, warn and on for completions, context and
+autofetch. Provision atomically in warn mode. Read only an owned private key in a 0700 directory. The host helpers
+use the existing gateway environment variable `AIRA_HOST_DATA_DIR` as their root. The deployment probe, simulator and
+bench use the key of their own scratch store. Log a missing credential with the matched route, never the header.
+Check the bearer before reading bodies. Always authenticate the six POST routes under `/v1/aira/agents/`.
 
 | Route   | Purpose                                                                                                   |
 | ------- | --------------------------------------------------------------------------------------------------------- |

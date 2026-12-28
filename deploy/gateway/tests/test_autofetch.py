@@ -53,10 +53,27 @@ class _Adapter:
 
 
 class AutofetchTest(unittest.TestCase):
+    def test_does_not_send_linked_or_world_readable_keys(self):
+        path = Path(self.dir.name) / "agents/gateway.token"
+        path.parent.mkdir(mode=0o700)
+        target = Path(self.dir.name) / "other"
+        target.write_text("a" * 64 + "\n")
+        target.chmod(0o600)
+        path.symlink_to(target)
+        request = mock.Mock()
+        autofetch.authorize_core(request)
+        request.add_unredirected_header.assert_not_called()
+        path.unlink()
+        path.write_text("a" * 64 + "\n")
+        path.chmod(0o644)
+        autofetch.authorize_core(request)
+        request.add_unredirected_header.assert_not_called()
+
     def test_all_core_posts_use_the_gateway_key(self):
         path = Path(self.dir.name) / "agents/gateway.token"
-        path.parent.mkdir()
-        path.write_text("t" * 43)
+        path.parent.mkdir(mode=0o700)
+        path.write_text("a" * 64 + "\n")
+        path.chmod(0o600)
         seen = []
 
         def opener(request, timeout):
@@ -67,7 +84,7 @@ class AutofetchTest(unittest.TestCase):
             autofetch.ask_core_full(GROUP, "synthetic")
             self.assertTrue(autofetch._delivery("claim", {}))
             self.assertTrue(autofetch._delivery("complete", {}))
-        self.assertEqual(seen, ["Bearer " + "t" * 43] * 3)
+        self.assertEqual(seen, ["Bearer " + "a" * 64] * 3)
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

@@ -625,7 +625,7 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
         json(response, 401, { error: { code: 'gateway_auth_required' } }, log)
         return
       }
-      log.warn('gateway.token_missing')
+      log.warn('gateway.token_missing', { route: path })
     }
     if (standalone && legacyRequest) {
       // Standalone with no applied model: refuse before parsing, without a turn record or a reply.

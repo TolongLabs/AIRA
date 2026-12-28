@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { type App, createApp, SECRET_NAMES } from '../../../src/app.js'
 import type { Config } from '../../../src/config/schema.js'
+import { gatewayToken } from '../../../src/gateway/token.js'
 import type { ModelClient } from '../../../src/models/types.js'
 import { createLogger, type Logger } from '../../../src/records/logger.js'
 import { createRedactor, secretsFromEnv } from '../../../src/records/redact.js'
@@ -104,7 +105,12 @@ export async function startLevel1(options: Level1Options): Promise<Level1> {
   }
 
   let app: App
+  let token: string | undefined
   try {
+    token = gatewayToken(
+      dataDir,
+      scratch && config.gateway.requireToken === 'on' ? 'warn' : config.gateway.requireToken
+    )
     app = await createApp({
       config,
       env: options.env,
@@ -119,7 +125,7 @@ export async function startLevel1(options: Level1Options): Promise<Level1> {
 
   try {
     const address = (await app.listen(0, '127.0.0.1')) as AddressInfo
-    const gateway = new FakeGateway({ baseUrl: `http://127.0.0.1:${address.port}` })
+    const gateway = new FakeGateway({ token, baseUrl: `http://127.0.0.1:${address.port}` })
     const roots = { dataDir, repositoryDir }
     const chats: LiveChat[] = []
     let counter = 0

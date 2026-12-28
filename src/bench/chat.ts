@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type App, createApp } from '../app.js'
 import type { Config } from '../config/schema.js'
+import { gatewayToken } from '../gateway/token.js'
 import type { ModelClient } from '../models/types.js'
 import { ensureChat, setChatStatus } from '../settings/chats.js'
 import { setSetting } from '../settings/settings.js'
@@ -103,11 +104,12 @@ async function readSseContent(body: ReadableStream<Uint8Array> | null): Promise<
 
 export async function sendBenchRequest(
   baseUrl: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  token?: string
 ): Promise<{ status: number; content: string }> {
   const response = await fetch(`${baseUrl}/v1/chat/completions`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}) },
     body: JSON.stringify(body)
   })
   if (response.status !== 200) return { status: response.status, content: '' }
@@ -175,7 +177,12 @@ export async function openChatSession(options: {
   }
 
   let app: App
+  let token: string | undefined
   try {
+    token = gatewayToken(
+      dataDir,
+      scratch && config.gateway.requireToken === 'on' ? 'warn' : config.gateway.requireToken
+    )
     app = await createApp({ config, env: options.env, clients: options.clients, now: options.now })
   } catch (error) {
     if (scratch) rmSync(dataDir, { recursive: true, force: true })
@@ -219,7 +226,7 @@ export async function openChatSession(options: {
         const start = performance.now()
         let content = ''
         try {
-          const reply = await sendBenchRequest(baseUrl, body)
+          const reply = await sendBenchRequest(baseUrl, body, token)
           content = reply.content
           if (reply.status === 200) {
             transcript.push({ role: 'user', content: newestUserContent })
