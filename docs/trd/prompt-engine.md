@@ -220,12 +220,12 @@ There is no shadow mode ([ADR-0223](../decisions/0223-drop-the-situational-shado
 A situation tells the model how to tell the answer. Code sets it from what happened in the turn; `/research` never
 sets it.
 
-| Situation | Detected                                                  | Guidance                                             |
-| --------- | --------------------------------------------------------- | ---------------------------------------------------- |
-| `chat`    | No intake media and no lookup                             | None                                                 |
-| `read`    | Intake read a post or a page                              | `prompts/situations/read.md`, in block 6             |
-| `watched` | Intake watched a video, a YouTube link or audio           | `prompts/situations/watched.md`, in block 6          |
-| `lookup`  | The model called `web_search`, `read_page` or `read_post` | `prompts/situations/lookup.md`, static in tool rules |
+| Situation | Detected                                                                   | Guidance                                             |
+| --------- | -------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `chat`    | No intake media and no lookup                                              | None                                                 |
+| `read`    | Intake read a post or a page                                               | `prompts/situations/read.md`, in block 6             |
+| `watched` | Intake watched a video, a YouTube link or audio                            | `prompts/situations/watched.md`, in block 6          |
+| `lookup`  | The model called `web_search`, `social_search`, `read_page` or `read_post` | `prompts/situations/lookup.md`, static in tool rules |
 
 The guidance is character-neutral. Read and lookup answers sum up rather than relay, lead with the main point or
 verdict, state looked-up facts without narrating the search and never fill in what the sources lack. A watched
@@ -269,12 +269,12 @@ list reason does. With no ceiling, the bubble rules still cap the reply.
 **Length bypass.** Code lifts the default length only in these cases. The bypass and its reason are written to the
 turn record.
 
-| Case                                                                             | Detected                             | Limit               |
-| -------------------------------------------------------------------------------- | ------------------------------------ | ------------------- |
-| An explicit request for detail or a form: table, steps, list, code, detail       | In the newest message, at build      | None                |
-| A request to draft or rewrite a message, email or letter                         | In the newest message, at build      | None                |
-| A lookup with no coverage: the turn ran `web_search`, `read_page` or `read_post` | From the turn's tool calls, at clean | `long`, 1,400 chars |
-| A command whose output is a list                                                 | From the command, at clean           | None                |
+| Case                                                                                              | Detected                             | Limit               |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------ | ------------------- |
+| An explicit request for detail or a form: table, steps, list, code, detail                        | In the newest message, at build      | None                |
+| A request to draft or rewrite a message, email or letter                                          | In the newest message, at build      | None                |
+| A lookup with no coverage: the turn ran `web_search`, `social_search`, `read_page` or `read_post` | From the turn's tool calls, at clean | `long`, 1,400 chars |
+| A command whose output is a list                                                                  | From the command, at clean           | None                |
 
 With no limit, the bubble rules below still cap the reply at `format.maxBubbles` bubbles.
 
@@ -445,6 +445,9 @@ also lists the sources used in the reply. Tool labels use italics.
 - The fixed prompt asks the model to mark sourced sentences with their `[sN]` ids. Cleaning removes every
   such mark before applying the reply length limit. The footer takes up to three distinct URLs in first-mark
   order. Without known marks, it takes the first URL from each lookup in call order, then the remaining URLs.
+- For [social discovery](tools.md#social-discovery), include selected canonical post links once in the
+  answer so members can paste them back. Keep these links available even with the footer off. Never add
+  links to a replacement reply.
 - With short links disabled, the source line is `_🔗 <domain> · <domain>_`. With short links enabled, one plain
   line per source reads `🔗 <domain> <configured base>/<code>`. Failed or late requests leave the domain alone.
   Omit `www.` from the display domains.

@@ -79,7 +79,7 @@ Where the record came from.
 
 ## Architecture
 
-Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and social readers. 154 records, in ID order.
+Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and social readers. 155 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -241,6 +241,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 | ADR-0223 | 2026-12-19 | [Drop the Situational Shadow Mode][ADR-0223]                                            | Accepted                                                      |
 | ADR-0224 | 2026-12-20 | [Hold Faces to the Offer] [ADR-0224]                                                    | Accepted                                                      |
 | ADR-0225 | 2026-12-20 | [Make Situational Depth the Default] [ADR-0225]                                         | Accepted                                                      |
+| ADR-0226 | 2026-12-29 | [Keep Social Discovery Separate From Media Delivery][ADR-0226]                          | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -276,6 +277,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 [ADR-0223]: 0223-drop-the-situational-shadow-mode.md
 [ADR-0224]: 0224-hold-faces-to-the-offer.md
 [ADR-0225]: 0225-make-situational-depth-the-default.md
+[ADR-0226]: 0226-keep-social-discovery-separate-from-media-delivery.md
 [ADR-0181]: 0181-recover-malformed-api-replies.md
 [ADR-0180]: 0180-fetch-only-verified-youtube-shorts.md
 [ADR-0001]: 0001-build-the-core-as-a-typescript-service-on-node-24.md

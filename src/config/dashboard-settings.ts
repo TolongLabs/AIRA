@@ -9,6 +9,7 @@ export const credentialPurposes = {
   RUNNER_TOKEN: 'Claude Code host runner',
   TYPESAFE_API_KEY: 'Mood and memory judge',
   MEDIA_WATCHER_API_KEY: 'Media watcher',
+  TREG_TOKEN: 'Free social post discovery',
   EXA_API_KEY: 'Web search and page reading',
   SERPAPI_API_KEY: 'Reverse-image search',
   YOUTUBE_API_KEY: 'YouTube replies',
@@ -98,6 +99,7 @@ const fields = {
     timeoutMs: 'value'
   },
   social: {
+    discovery: 'value',
     mirrors: {
       tiktok: 'value',
       reddit: 'value',

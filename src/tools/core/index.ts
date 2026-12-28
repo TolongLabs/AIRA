@@ -10,6 +10,7 @@ import { setMuteTool } from './mute.js'
 import { type ReminderScopeFor, reminderCancelTool, reminderListTool, reminderSetTool } from './reminders.js'
 import { makeReportTool } from './report.js'
 import { reportPdfTool, researchStartTool } from './research.js'
+import { socialSearchTool } from './social-search.js'
 import { readPageTool, readPostTool, sendPhotoTool, webSearchTool } from './web.js'
 
 export const CORE_TOOL_NAMES = [
@@ -65,6 +66,7 @@ export function registerCoreTools(
   registry.register(webSearchTool(ports, options.searchDepth))
   registry.register(readPageTool(ports))
   registry.register(readPostTool(ports))
+  if (ports.socialSearch) registry.register(socialSearchTool(ports.socialSearch))
   if (!options.standaloneTextOnly) {
     registry.register(sendPhotoTool(storage, ports))
     registry.register(reminderSetTool(storage, ports, logger))

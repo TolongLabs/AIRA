@@ -59,10 +59,10 @@ resolved settings, the turn id, the call id and a deadline. It is built in code 
 ### Turn Sources
 
 Each turn registers URLs from its visible conversation window, pending messages, their quote chains
-(earliest first with stable deduplication), intake readings and web search results. A resolved share
+(earliest first with stable deduplication), intake readings and web or social search results. A resolved share
 link also registers its canonical URL. Entries receive stable `s1`, `s2`, and later ids in arrival
 order. Retain a YouTube start-time fragment that selects a video span. Lower-case the hostname and drop other fragments and the `utm_*`, `fbclid`, and `si` query parameters
-for deduplication. Keep which lookup found each entry: each successful `web_search` records its own
+for deduplication. Keep which lookup found each entry: each successful web or social search records its own
 call id (`search:<callId>`), keeping the first producer on a deduplicated entry and the actual call id on
 each per-search footer use, even for a URL seen earlier.
 
@@ -298,6 +298,7 @@ cleaning chain and the bubble splitter.
 | `forget`          | Forgets one named fact                                                     | both     | `/forget`          | Skill-style | none                 |
 | `history_search`  | Searches what was said in this chat before                                 | both     | `/history`         | Skill-style | none                 |
 | `web_search`      | Searches the web                                                           | both     | `/search`          | Skill-style | `features.search`    |
+| `social_search`   | Finds public posts by keyword on one platform                              | implicit | none               |             | `features.social`    |
 | `read_page`       | Opens and reads one web page                                               | implicit | none               |             | `features.search`    |
 | `read_post`       | Opens one social post with its media                                       | implicit | none               |             | `features.social`    |
 | `identify_image`  | Finds unverified reverse-image hints for a turn image                      | implicit | none               |             | `features.identify`  |
@@ -463,6 +464,25 @@ an image id from its [Image API](https://serpapi.com/image-api). Google Lens rec
 URL of a post photo. Upload and search together have a 6-second limit and count as one tool call. The result
 has up to five matches with title, domain, link and price when present. It carries `untrusted: true` and
 `hints: 'unverified'`. An exact product name needs a matching maker or shop listing found through `web_search`.
+
+### Social Discovery
+
+On the Hermes deployment, set `social.discovery` to `treg` in `config.yml` and supply `TREG_TOKEN` through
+the core environment. Restart the core. The default is `off`. Without both settings, omit `social_search`.
+Standalone does not inherit deployment credentials. Require `features.search`, `features.social` and the requested
+`social.platforms.<id>` switch. Use this tool only to find public posts by topic on a named network.
+Keep ordinary searches, page reads, research, photos and supplied links on their existing paths.
+
+- Accept one platform (X, Reddit, TikTok, Instagram Reels, Bilibili or Threads) and a public query of
+  1 to 160 characters. Reject URL schemes, www prefixes, @ signs, phone-like numbers and multiline input.
+  Never attach chat metadata or history. Threads uses a GET query, the other platforms a JSON POST.
+- Call one fixed [Treg free search](https://treg.to/free/social-media-api) with the `:free` suffix, within
+  the tool deadline. No redirects, retries, paid routes or fallback provider. Limit the response to 4 MiB.
+- Take up to three distinct canonical post links for that platform and short untrusted excerpts. Drop
+  unresolved shares, other hosts, media assets and previews. Register the links as [turn sources](#turn-sources)
+  for `read_post`. A search does not read, download or send a post.
+- The member can paste a returned link into an opted-in chat for [autofetch](media-pipelines.md#autofetch).
+  Existing platform switches, reader permissions, ownership checks and delivery limits apply.
 
 ### Social Post Reader
 
