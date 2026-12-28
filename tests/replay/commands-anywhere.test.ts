@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createApiRunner } from '../../src/models/api-runner.js'
-import type { ModelClient, ModelRequest, ModelResponse } from '../../src/models/types.js'
+import { type ModelClient, ModelError, type ModelRequest, type ModelResponse } from '../../src/models/types.js'
 import { createLogger } from '../../src/records/logger.js'
 import { createRedactor } from '../../src/records/redact.js'
 import { setSetting } from '../../src/settings/settings.js'
@@ -11,7 +11,7 @@ import type { CommandRouter } from '../../src/turn/types.js'
 import { startTestCore } from '../support/core.js'
 import { tmpDir } from '../support/tmp.js'
 
-type Answer = Partial<ModelResponse>
+type Answer = Partial<ModelResponse> | ModelError
 
 function queueClient(answers: Answer[]): ModelClient & { requests: ModelRequest[] } {
   const requests: ModelRequest[] = []
@@ -20,6 +20,7 @@ function queueClient(answers: Answer[]): ModelClient & { requests: ModelRequest[
     async call(request) {
       requests.push(structuredClone(request))
       const answer = answers[Math.min(requests.length, answers.length) - 1] ?? {}
+      if (answer instanceof ModelError) throw answer
       return {
         text: '',
         toolCalls: [],
@@ -110,6 +111,14 @@ describe('commands anywhere replay', () => {
     const reply = await send('mixed', '/reminders /remember I like books')
     expect(client.requests[0]?.tools.map((t) => t.name)).toEqual(['note'])
     expect(reply.content).toMatch(/No Reminders In This Chat[\s\S]+Noted\./)
+  })
+
+  it('keeps the committed command answer when the skill model fails', async () => {
+    const { core, chatId, send } = await setupCore([new ModelError('transient', 'fixture failure')])
+    setSetting(core.storage, { level: 'chat', scope: chatId, key: 'commands.maxPerMessage', value: 2, actor: 'test' })
+    const reply = await send('mixed-failure', '/mute /remember I like books')
+    expect(reply.content).toContain('Proactive Messages Are Off Here')
+    expect(core.storage.read((db) => db.prepare('SELECT kind FROM receipt').pluck().all())).toEqual(['mute.on'])
   })
 
   it('a mid-message /remind sets a reminder', async () => {

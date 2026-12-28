@@ -174,7 +174,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 | ADR-0089 | 2026-11-18 | [Store Autofetch Files in `cache/autofetch/`][ADR-0089]                                 | Superseded by [ADR-0120]                                      |
 | ADR-0090 | 2026-11-18 | [Remove `/read` and Keep the Read Tools Model-Only][ADR-0090]                           | Accepted                                                      |
 | ADR-0091 | 2026-11-18 | [Read Facebook Post Links From the Logged-Out Page][ADR-0091]                           | Accepted                                                      |
-| ADR-0092 | 2026-11-18 | [Make `/report` the Direct Feedback Link Command][ADR-0092]                             | Accepted                                                      |
+| ADR-0092 | 2026-11-18 | [Make `/report` the Direct Feedback Link Command][ADR-0092]                             | Label superseded by [ADR-0231]                                |
 | ADR-0093 | 2026-11-18 | [Pull Feedback Rows From an Apps Script Web App][ADR-0093]                              | Accepted                                                      |
 | ADR-0094 | 2026-11-19 | [Prefix the Newest Message With a Media Note][ADR-0094]                                 | Accepted                                                      |
 | ADR-0095 | 2026-11-19 | [Tell the Model to Speak of Media as Its Own Experience][ADR-0095]                      | Accepted                                                      |
@@ -246,6 +246,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 | ADR-0228 | 2026-12-29 | [Keep Agent Text in a Short-Lived Spool][ADR-0228]                                      | Accepted                                                      |
 | ADR-0229 | 2026-12-29 | [Handle Agent Events Before Hermes][ADR-0229]                                           | Accepted                                                      |
 | ADR-0230 | 2026-12-29 | [Retire Host Coding Session Tools][ADR-0230]                                            | Accepted                                                      |
+| ADR-0231 | 2026-12-29 | [Use Fixed Labels for Direct Commands][ADR-0231]                                        | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -286,6 +287,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 [ADR-0228]: 0228-keep-agent-text-in-a-short-lived-spool.md
 [ADR-0229]: 0229-handle-agent-events-before-hermes.md
 [ADR-0230]: 0230-retire-host-coding-session-tools.md
+[ADR-0231]: 0231-use-fixed-labels-for-direct-commands.md
 [ADR-0181]: 0181-recover-malformed-api-replies.md
 [ADR-0180]: 0180-fetch-only-verified-youtube-shorts.md
 [ADR-0001]: 0001-build-the-core-as-a-typescript-service-on-node-24.md

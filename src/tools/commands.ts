@@ -207,11 +207,7 @@ export function createCommandRouter(
         }
       }
       // A plain yes to a PDF offer also uses this handler, before the turn becomes a command.
-      const handover =
-        match.tool === 'report_pdf' &&
-        context.kind === 'reply' &&
-        context.messageText !== undefined &&
-        !context.messageText.includes('/')
+      const handover = match.tool === 'report_pdf' && match.acceptsOffer
       const data = result.data
       const text =
         handover && data && typeof data === 'object' && 'text' in data && typeof data.text === 'string'

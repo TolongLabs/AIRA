@@ -261,8 +261,8 @@ Direct replies use plain Title Case labels. Preserve names, descriptions, links,
 keep the recorded failure kind and say **That Did Not Work** followed by **Try Again In A Minute**. Ordinary tool
 use keeps the pack voice. See [Agents MCP](agents.md#commands) for `/dev` and name protection.
 
-- `/help` groups the commands this chat may use under plain headings, in this order: Memory, Reminders, Search and
-  writing, Lessons, This chat. Each line shows the command, an italic hint of what to type after it when it takes
+- `/help` groups the commands this chat may use under plain headings, in this order: Memory, Reminders, Search And
+  Writing, Lessons, My Agents, This Chat. Each line shows the command, an italic hint of what to type after it when it takes
   text, and a plain one-line text written for members, never the description the model reads. A command with no
   entry of its own falls back to the first sentence of its model description, under Other.
 - `/list` says in plain words what AIRA can do in this chat: each member-facing feature that is on, with one line on how
@@ -280,7 +280,7 @@ use keeps the pack voice. See [Agents MCP](agents.md#commands) for `/dev` and na
   `Asia/Kuala_Lumpur`) as a weekday, date and time, with the repeat when there is one. No internal id is shown.
 - An answer never shows a raw field name, an internal id or a UTC timestamp. Pack templates for these answers
   are a later change to the pack contract.
-- `/research` and `/pdf` pass the handler's character-line text through instead of a fixed sentence.
+- A plain acceptance of an open PDF offer uses the pack line. A direct `/pdf` uses the receipt label.
 - `/report` exposes no WhatsApp id, subject id, chat id or conversation text in its URL. The only value sent to Google
   is the opaque reference in the form's `feedback.referenceEntryId` field.
 

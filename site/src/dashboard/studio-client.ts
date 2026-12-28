@@ -62,7 +62,9 @@ export interface StudioMoodsDoc {
 }
 
 /** Fixed lines, keyed by line kind. */
-export type StudioLinesDoc = Record<string, string>
+export type StudioLinesDoc = Partial<Record<(typeof LINE_KINDS)[number] | (typeof OPTIONAL_LINES)[number], string>> & {
+  agents?: Record<string, string[]>
+}
 
 export interface StudioDraft {
   card: StudioCard

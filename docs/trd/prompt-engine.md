@@ -37,9 +37,8 @@ Real character packs are private. They never enter the repository, the release i
 - The `unavailable` line is what a chat sees when the core cannot be reached. At start-up, and whenever the global
   default character changes, the core writes that pack's line to `<hostDataDir>/gateway/unavailable.txt`, where the
   gateway's failure helper reads it. See [System](system.md#gateway-helper-modules).
-- The optional `feedback` line introduces the private form link returned by `/report`. A pack without this line gets
-  a plain prompt from code. Code appends the link on its own line. The prompt contains no URL, identity or report
-  reference, and no model sees the report context.
+- The optional `feedback` line remains valid in older packs. The `/report` command uses the fixed label
+  **Report A Problem** above the link. No model sees the report context.
 
 ![How a character pack is loaded and validated](../diagrams/pack-loading.svg)
 

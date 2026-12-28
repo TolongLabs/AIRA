@@ -267,6 +267,8 @@ export interface ToolOffer {
 export interface CommandMatch {
   /** Position among direct calls. Distinguishes their idempotency keys within a turn. */
   index?: number
+  /** A plain confirmation of an open offer uses the pack line. */
+  acceptsOffer?: boolean
   /** The command name as typed, lower case, without the slash. */
   name: string
   /** The tool the command names, after routing. */

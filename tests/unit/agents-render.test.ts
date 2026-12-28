@@ -180,6 +180,14 @@ describe('session lists', () => {
     )
     expect(renderList({ sessions: [], now, missed, groupId: 'build' })).toBe('*No Sessions Shared Here*')
   })
+  it('disambiguates duplicate DM names without exposing projects to groups', () => {
+    const same = { ...shared, name: 'story map', project: 'alpha' }
+    const sessions = [same, { ...same, id: 'b', machine: 'box-two' }, { ...same, id: 'c', project: 'beta' }]
+    const dm = renderList({ sessions, now })
+    expect(dm).toContain('*story map* · alpha · ' + String.fromCharCode(96) + 'box-two')
+    expect(dm).toContain('*story map* · beta')
+    expect(renderList({ sessions, now, groupId: 'build' })).not.toMatch(/alpha|beta|box-two/)
+  })
   it('numbers all 45 sessions continuously in both chats', () => {
     const sessions = Array.from({ length: 45 }, (_, i) => ({
       ...row('map ' + (i + 1), 'needs_you', 4320),

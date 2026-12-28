@@ -1,7 +1,7 @@
 # ADR-0092: Make `/report` the Direct Feedback Link Command
 
 - **Date:** 2026-11-18
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0231](0231-use-fixed-labels-for-direct-commands.md) for the introductory line only.
 - **Group:** [Architecture](README.md#architecture)
 
 ## Decision

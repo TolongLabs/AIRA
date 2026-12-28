@@ -500,6 +500,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     }
     outcome.context = context
     outcome.fields.characterId = pack.id
+    let committed: { text: string; receipts: string[]; prompt: BuiltPrompt } | undefined
     const line = (kind: LineKind, failure: FailureKind, error: unknown): Outcome => {
       if (!outcome.calls.some((call) => call.error === error)) {
         fail(context.kind === 'command' ? 'command' : 'run', failure, error, `line:${kind}`)
@@ -508,6 +509,15 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       outcome.state = 'failed'
       outcome.fields.outcome = 'failed'
       outcome.content = pack.lines[kind]
+      if (committed) {
+        const text = committed.text + '\n\n' + outcome.content
+        outcome.content = deps.cleaner.clean({
+          text,
+          context,
+          built: committed.prompt,
+          run: codeRun(text, committed.receipts)
+        }).content
+      }
       return outcome
     }
     const failDirect = (
@@ -678,7 +688,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       } else if (offer && answer === 'accepted' && text.trim().toLowerCase() !== '/pdf' && deps.commands) {
         const command = deps.commands.match('/pdf', context)[0]
         if (command) {
-          const result = await deps.commands.runDirect(command, context)
+          const result = await deps.commands.runDirect({ ...command, acceptsOffer: true }, context)
           if (!result.ok) return failDirect(result, 'report_pdf failed')
           handover = result.receipts.length > 0
           handoverReceipts = result.receipts
@@ -1035,7 +1045,9 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     } else {
       if (answers.length) {
         const text = answers.join('\n\n')
-        const prefix = deps.cleaner.clean({ text, context, built: directPrompt, run: codeRun(text, directReceipts) })
+        // Append receipts once to the final answer. In particular MEDIA lines must come last.
+        committed = { text, receipts: directReceipts, prompt: directPrompt }
+        const prefix = deps.cleaner.clean({ text, context, built: directPrompt, run: codeRun(text) })
         commandPrefix = prefix.content + '\n\n'
         outcome.fields.receipts = directReceipts
       }

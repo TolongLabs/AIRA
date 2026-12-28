@@ -1790,6 +1790,8 @@ it('creates personas from the catalogue, keeps section drafts and uses the local
     await expect(sim.locator('.wa-turn .wa-bubble')).toHaveCount(2)
     await sim.getByRole('button', { name: 'Turn details' }).click()
     await expect(sim.getByText('Estimated prompt')).toBeVisible()
+    await sim.getByText('Fixed lines', { exact: true }).click()
+    await expect(sim.getByText('agents.finished.1', { exact: true })).toBeVisible()
     await screenshot(sim, 'simulator')
     await sim.close()
     await page.getByLabel('Display name').fill('Example')
