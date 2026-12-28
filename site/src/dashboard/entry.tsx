@@ -54,6 +54,7 @@ const views = {
   'library/graph': lazy(() => import('@/pages/graph')),
   markets: lazy(() => import('@/pages/markets')),
   automations: lazy(() => import('@/pages/cron')),
+  'automations/agents': lazy(() => import('@/pages/agents')),
   'automations/routines': lazy(() => import('@/pages/cron')),
   system: lazy(() => import('./health')),
   'system/settings': lazy(() => import('@/pages/settings')),
@@ -331,6 +332,23 @@ function Dashboard() {
               <div className="workspace-heading">
                 <h1>{title}</h1>
                 <div ref={setToolsHost} className="workspace-tools">
+                  {section === 'automations' && !standalone && (
+                    <WorkspaceTabs
+                      label="Automation views"
+                      entries={[
+                        {
+                          label: 'Routines',
+                          href: dashboardHref('automations/routines'),
+                          active: path !== 'automations/agents'
+                        },
+                        {
+                          label: 'Agents',
+                          href: dashboardHref('automations/agents'),
+                          active: path === 'automations/agents'
+                        }
+                      ]}
+                    />
+                  )}
                   {section === 'system' && (
                     <WorkspaceTabs
                       label="System views"

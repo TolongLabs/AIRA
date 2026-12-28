@@ -168,3 +168,66 @@
     transition: none;
   }
 }
+
+/* Agent access uses the shared selection table and its pagination. */
+.dashboard-shell .agent-access :is(p, bdi, .selection-table td) {
+  overflow-wrap: anywhere;
+}
+.dashboard-shell .agent-access .selection-table {
+  margin-top: 12px;
+}
+.dashboard-shell .agent-access .selection-table td {
+  padding-block: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.dashboard-shell .agent-access .selection-table small {
+  display: block;
+  color: var(--muted);
+}
+.dashboard-shell .agent-access .agent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.dashboard-shell .agent-access [data-column='access'] {
+  width: 32%;
+}
+@media (max-width: 760px) {
+  .dashboard-shell .agent-access .selection-table :is(table, thead, tbody) {
+    display: block;
+  }
+  .dashboard-shell .agent-access .selection-table tr {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr);
+    align-items: center;
+  }
+  .dashboard-shell .agent-access .selection-table th[data-column]:not([data-column='person']) {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .dashboard-shell .agent-access .selection-table td[data-column] {
+    grid-column: 2;
+    width: auto;
+    padding: 4px;
+    box-shadow: none;
+  }
+  .dashboard-shell .agent-access .selection-table td[data-column='last']::before {
+    content: 'Last used ';
+    color: var(--muted);
+  }
+  .dashboard-shell .agent-access .selection-table tbody tr {
+    border-top: 1px solid var(--edge);
+    padding-block: 10px;
+  }
+  .dashboard-shell .agent-access .system-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .dashboard-shell .agent-access .system-facts dd {
+    text-align: start;
+    margin-bottom: 8px;
+  }
+}

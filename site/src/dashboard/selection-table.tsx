@@ -29,6 +29,7 @@ export type SelectionTableProps<T> = {
   getRowLabel?: (row: T) => string
   columns: SelectionColumn<T>[]
   caption: string
+  itemLabel?: string
   viewId: string
   bulkActions?: SelectionBulkAction<T>[]
   page: number
@@ -55,6 +56,7 @@ export default function SelectionTable<T>({
   getRowLabel,
   columns,
   caption,
+  itemLabel = 'Chats',
   viewId,
   bulkActions = [],
   page,
@@ -255,7 +257,7 @@ export default function SelectionTable<T>({
       {rows.length > 0 && (
         <div className="selection-pager" data-single={pageCount === 1}>
           <span aria-live="polite" aria-atomic="true">
-            {(safePage - 1) * pageSize + 1}–{Math.min(safePage * pageSize, rows.length)} of {rows.length} Chats
+            {(safePage - 1) * pageSize + 1}–{Math.min(safePage * pageSize, rows.length)} of {rows.length} {itemLabel}
           </span>
           <button type="button" disabled={safePage <= 1} onClick={() => goToPage(safePage - 1)}>
             <span aria-hidden="true">‹</span>
@@ -318,7 +320,7 @@ export default function SelectionTable<T>({
           >
             <Dialog.Title>{pending?.label ?? 'Review Selection'}</Dialog.Title>
             <Dialog.Description>
-              {pending?.confirmMessage ?? 'Review the chats included in this selection.'}
+              {pending?.confirmMessage ?? 'Review the ' + itemLabel.toLowerCase() + ' included in this selection.'}
             </Dialog.Description>
             <ul className="selection-review-list">
               {[...selected]
