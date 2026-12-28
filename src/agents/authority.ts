@@ -128,14 +128,14 @@ export function createAuthority(runtime: AgentRuntime, membership: Membership): 
           dm && action.do === 'call' && typeof action.clientSessionId === 'string' && action.clientSessionId
         )
         const key = createHash('sha256').update(action.clientSessionId).digest('hex')
-        requireAccess(
-          db
-            .prepare(
-              `SELECT 1 FROM agent_session JOIN agent_connection USING(connection_id)
-          WHERE session_id=? AND connection_id=? AND subject_id=? AND client_key=? AND agent_connection.state='active'`
-            )
-            .get(action.session, actor.connectionId, actor.subjectId, key)
-        )
+        const row = db
+          .prepare<[string, string, string], { client_key: string }>(
+            `SELECT client_key FROM agent_session JOIN agent_connection USING(connection_id)
+          WHERE session_id=? AND connection_id=? AND subject_id=? AND agent_connection.state='active'`
+          )
+          .get(action.session, actor.connectionId, actor.subjectId)
+        if (!row) throw new AgentError('unknown_session', 'Check in first.')
+        if (row.client_key !== key) throw new AgentError('session_mismatch', 'Check the client session id.')
         return
       }
       if (actor.door === 'turn') requireAccess(action.do === 'list' || action.do === 'draft')

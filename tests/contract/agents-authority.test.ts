@@ -158,7 +158,15 @@ it('binds the handle and client key to one active fixture connection', () => {
   for (const role of ['member', 'removed', 'stranger']) deny({ ...actor, subjectId: role }, call)
   deny({ ...actor, connectionId: 'other' }, call)
   deny(actor, { ...call, clientSessionId: 'other-key' })
-  deny(actor, { ...call, session: 'missing' })
+  expect(() => check(actor, { ...call, session: 'missing' })).toThrow(
+    expect.objectContaining({ code: 'unknown_session' })
+  )
+  expect(() => check({ ...actor, connectionId: 'other' }, call)).toThrow(
+    expect.objectContaining({ code: 'unknown_session' })
+  )
+  expect(() => check(actor, { ...call, clientSessionId: 'other-key' })).toThrow(
+    expect.objectContaining({ code: 'session_mismatch' })
+  )
   deny(actor, { do: 'list' })
   storage.tx((db) => {
     db.exec("UPDATE agent_connection SET state='ended', ended_at=created_at,end_reason='user'")

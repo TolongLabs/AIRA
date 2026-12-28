@@ -322,17 +322,15 @@ async def _probe(adapter, route, body=None):
         return False
 
 
-async def _members(adapter, chat):
-    if not _GROUP.fullmatch(chat):
-        return False
+async def _participants(adapter, chat):
     group = await _bridge(adapter, f"chat/{chat}")
     if group.get("id", chat) != chat or group.get("isGroup") is not True:
-        return False
+        return "", []
     people = []
     for member in group["participants"]:
         identity = member["id"] if isinstance(member, dict) else member
         if not _PERSON.fullmatch(identity):
-            return False
+            return "", []
         person = {"id": identity}
         if identity.endswith("@lid") and (_state(adapter).capabilities or {}).get("resolveLid"):
             try:
@@ -343,10 +341,19 @@ async def _members(adapter, chat):
             if isinstance(alt, str) and _PERSON.fullmatch(alt) and alt.endswith("@s.whatsapp.net"):
                 person["alt"] = alt
         people.append(person)
-    if not people:
+    return str(group.get("name", ""))[:400], people
+
+
+async def _members(adapter, chat):
+    if not _GROUP.fullmatch(chat):
         return False
-    result = await _post(adapter, "members", {"chat": chat, "name": group["name"], "members": people})
-    return result.get("accepted") is True
+    try:
+        name, people = await _participants(adapter, chat)
+    except Exception:
+        name, people = "", []
+    # Unknown must invalidate any cached proof, even if the previous snapshot is only a second old.
+    result = await _post(adapter, "members", {"chat": chat, "name": name, "members": people})
+    return bool(people) and result.get("accepted") is True
 
 
 async def _send(adapter, state, card, deadline):
@@ -444,10 +451,16 @@ async def poll_once(adapter):
         except FileNotFoundError:
             journal = {}
         recovering = set()
-        for delivery, record in list(journal.items()):
+        pending = list(journal.items())
+        for delivery, record in pending:
             if "chat" in record:
                 recovering.add(delivery)
                 await _ack(adapter, state, journal, delivery)
+            else:
+                # No send was attempted. Only a fresh claim from the core can start one.
+                del journal[delivery]
+        if any("chat" not in record for _, record in pending):
+            _save(state.journal, journal)
         live = bool(getattr(adapter, "_running", True) and getattr(adapter, "_http_session", None)
                     and getattr(adapter, "_bridge_port", None))
         if live and state.capabilities is None:

@@ -260,9 +260,16 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.get = lambda *args, **kwargs: Response(group)
         await agents.poll_once(self.adapter)
         self.assertFalse(self.bodies("claim"))
+        self.assertEqual(self.bodies("members")[-1]["members"], [])
+        self.get = lambda *args, **kwargs: Response(OSError())
+        await agents.poll_once(self.adapter)
+        self.assertEqual(self.bodies("members")[-1]["members"], [])
+        self.assertEqual(len(self.bodies("members")), 2)
+        self.assertFalse(self.bodies("claim"))
+        self.get = lambda *args, **kwargs: Response(group)
         group["participants"] = [{"id": DM}]
         await agents.poll_once(self.adapter)
-        self.assertEqual(self.bodies("members")[0]["members"], [{"id": DM, "alt": "fixture-alt@s.whatsapp.net"}])
+        self.assertEqual(self.bodies("members")[-1]["members"], [{"id": DM, "alt": "fixture-alt@s.whatsapp.net"}])
         self.assertEqual(self.bodies("send")[0]["chatId"], GROUP)
 
     async def test_pinned_bridge_membership_with_no_optional_routes(self):
