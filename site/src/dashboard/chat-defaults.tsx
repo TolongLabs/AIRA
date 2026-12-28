@@ -122,6 +122,7 @@ const FEATURE_DEFAULTS: Record<string, boolean> = {
   'features.voice': false,
   'features.autofetch': false,
   'features.lessons': false,
+  'features.agents': false,
   'features.owner': false
 }
 

@@ -222,6 +222,7 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
         'Voice notes',
         'Post media',
         'Lessons',
+        'Agents',
         'Owner tools'
       ]
       for (const name of features) {
@@ -241,6 +242,12 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
       await photoOverride('built-in default', true)
       await panel.getByRole('switch', { name: 'Reminders' }).click()
       await clear('Reminders')
+      const agents = panel.getByRole('switch', { name: /^Agents\b/ })
+      await expect(agents).not.toBeChecked()
+      await agents.click()
+      await expect(agents).toBeChecked()
+      await clear('Agents')
+      await expect(agents).not.toBeChecked()
       const autoEffort = panel.getByRole('switch', { name: 'Automatic effort' })
       await expect(autoEffort).toBeChecked()
       await autoEffort.click()

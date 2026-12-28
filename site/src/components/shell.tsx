@@ -1,6 +1,7 @@
 import { DashboardContext } from '../dashboard/context'
 import { useContext, useEffect, useRef, useState } from 'react'
 import {
+  Bot,
   LayoutDashboard,
   MessagesSquare,
   LineChart,
@@ -40,6 +41,7 @@ const NAV = [
   { href: '/app/chats.html', label: 'Chats', key: 'chats', icon: MessagesSquare },
   { href: '/app/send.html', label: 'Send', key: 'send', icon: Send },
   { href: '/app/cron.html', label: 'Cron', key: 'cron', icon: Clock },
+  { href: '/app/preview/automations/agents', label: 'Agents', key: 'agents', icon: Bot },
   { href: '/app/settings.html', label: 'Settings', key: 'settings', icon: Settings2 }
 ] as const
 

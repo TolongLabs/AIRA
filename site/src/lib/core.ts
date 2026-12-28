@@ -215,7 +215,31 @@ function post<T>(path: string, body: unknown): Promise<T> {
   })
 }
 
+export type AgentChange = 'allow' | 'remove' | 'disconnect' | 'clear_conflict'
+export interface AgentPerson {
+  subjectId: string
+  name: string
+  allowed: boolean
+  connections: number
+  machines: number
+  apps: number
+  lastUsedAt: string | null
+  conflicted: boolean
+}
+export interface AgentDashboard {
+  status: {
+    listener: boolean
+    publicUrl: string
+    capabilities: Record<'send' | 'groups' | 'mentions' | 'resolveLid', boolean> | null
+    adapterSeenAt: string | null
+    packsMissingLines: string[]
+  }
+  people: AgentPerson[]
+}
 export const core = {
+  agents: () => call<AgentDashboard>('/api/agents'),
+  changeAgentPerson: (id: string, change: AgentChange) =>
+    put<AgentDashboard>('/api/agents/people/' + encodeURIComponent(id), { change }),
   health: () => call<CoreHealth>('/api/health'),
   senders: (id: string) =>
     call<{ senders: { id: string; label: string | null }[] }>('/api/chats/' + encodeURIComponent(id) + '/senders'),
@@ -274,6 +298,8 @@ export function reasonText(error: unknown): string {
   const words: Record<string, string> = {
     stale_revision: 'Settings changed in another session. Reload to compare before saving again.',
     revision_required: 'This form needs a fresh revision. Reload to compare before saving again.',
+    pack_lines_missing: 'Add agent lines in Character Studio or choose a character that has them.',
+    unknown_person: 'This person is no longer available. Refresh the list.',
     invalid_setting: 'That value is not allowed for this setting.',
     unknown_character: 'That character is not loaded.',
     missing_character: 'An active chat requires a loaded character.',

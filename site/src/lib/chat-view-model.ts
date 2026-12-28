@@ -41,6 +41,11 @@ export const CHAT_FEATURE_DEFINITIONS: readonly ChatFeatureDefinition[] = [
     label: 'Post media',
     hint: "Send a linked post's own photos or video to this chat."
   },
+  {
+    key: 'features.agents',
+    label: 'Agents',
+    hint: 'Allow shared session updates and /dev here. Each person still needs access.'
+  },
   { key: 'features.lessons', label: 'Lessons', hint: 'Off: songs, words and the library are not offered.' },
   {
     key: 'features.owner',

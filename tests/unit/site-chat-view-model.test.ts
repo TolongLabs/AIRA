@@ -194,9 +194,10 @@ describe('ChatSettingsViewModel wakeNames', () => {
 })
 
 describe('CHAT_FEATURE_DEFINITIONS and reasonText', () => {
-  it('includes features.feedback, features.identify, and features.research among all 15 switches', () => {
+  it('includes features.feedback, features.identify, and features.research among all 16 switches', () => {
     const keys = CHAT_FEATURE_DEFINITIONS.map((entry) => entry.key)
-    expect(CHAT_FEATURE_DEFINITIONS).toHaveLength(15)
+    expect(CHAT_FEATURE_DEFINITIONS).toHaveLength(16)
+    expect(keys).toContain('features.agents')
     expect(keys).toContain('features.feedback')
     expect(keys).toContain('features.identify')
     expect(keys).toContain('features.research')
