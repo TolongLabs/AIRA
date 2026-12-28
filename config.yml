@@ -39,6 +39,7 @@ owner:
 
 search:
   provider: 'exa' # Web search backend: exa, or off
+  # fallback: 'treg' # Optional free web search after an Exa error. Requires TREG_TOKEN.
   pageMaxChars: 12000 # Longest page text read_page passes on
   depth:
     maxSearches: 2 # Includes the initial lookup
@@ -122,7 +123,7 @@ media:
 
 # Owned by docs/trd/reliability.md
 social:
-  discovery: 'off' # Set to treg with TREG_TOKEN for free social search (docs/trd/tools.md)
+  # discovery: 'treg' # Optional free social post search. Requires TREG_TOKEN.
   mirrors:
     tiktok: off
     reddit: off
