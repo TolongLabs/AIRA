@@ -222,7 +222,7 @@ it('keeps validation and service failures inside safe envelopes', async () => {
       expect(answer.structuredContent).not.toHaveProperty('messages')
       expect(answer.content).toEqual([{ type: 'text', text: JSON.stringify(answer.structuredContent) }])
       expect(JSON.stringify(answer)).not.toContain('secret-test')
-      expect(runtime.log).toHaveBeenLastCalledWith('agents.call',{tool:name,code,durationMs:expect.any(Number)})
+      expect(runtime.log).toHaveBeenLastCalledWith('agents.call', { tool: name, code, durationMs: expect.any(Number) })
     }
     expect(service.reserve).not.toHaveBeenCalled()
   } finally {

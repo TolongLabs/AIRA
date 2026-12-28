@@ -227,7 +227,7 @@ describe('core tools', () => {
     expect(await call('hidden_name')).toEqual(await call('unknown_name'))
     expect(await call('hidden_name')).toMatchObject({ ok: false, reason: 'not_shared_here' })
     expect(await call('shown')).toMatchObject({ ok: false, reason: expect.stringContaining('shown_b') })
-    expect(ctx.protectedNames).toEqual(['shown_a','shown_b'])
+    expect(ctx.protectedNames).toEqual(['shown_a', 'shown_b'])
     expect(await call('shown_a', 'x'.repeat(1001))).toMatchObject({ ok: false, kind: 'invalid' })
     expect(await call('shown_a')).toMatchObject({ ok: true, receipt: { kind: 'agents.prepared', target: 'draft_a' } })
     ctx.settings['features.agents'] = { value: false, level: 'chat' }
