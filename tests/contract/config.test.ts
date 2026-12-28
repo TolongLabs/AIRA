@@ -12,6 +12,9 @@ describe('config.yml', () => {
     expect(config.format.maxBubbles).toBe(1)
     expect(config.tools.maxCallsPerTurn).toBe(8)
     expect(config.gateway.hostDataDir).toBe('')
+    // Exact rollback starts an older strict parser against this installer template.
+    expect(parse(source).gateway).not.toHaveProperty('requireToken')
+    expect(config.gateway.requireToken).toBe('warn')
     expect(config.storage.path).toBe('/data')
   })
 
