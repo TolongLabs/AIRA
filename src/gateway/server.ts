@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { z } from 'zod'
+import type { AgentsGateway } from '../agents/gateway.js'
 import type { InstallationMode, StandaloneReadiness } from '../config/installation-mode.js'
 import type { Autofetch, AutofetchBatch } from '../media/autofetch.js'
 import type { FailureKind } from '../records/kinds.js'
@@ -23,6 +24,7 @@ import type { PhotoAction, PhotoGateway } from './web-photo-gateway.js'
 // cannot parse, which is a deployment fault.
 
 export interface GatewayServerOptions {
+  agentsGateway?: AgentsGateway
   legacyAuth?: { mode: TokenMode; token?: string }
   turns: TurnService
   storage: Storage
@@ -549,6 +551,37 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
   return createServer((request, response) => {
     const path = (request.url ?? '').split('?')[0] ?? ''
     const standalone = options.installationMode === 'standalone'
+    const action = /^\/v1\/aira\/agents\/(quote|ingress|poll|claim|ack|members)$/.exec(path)?.[1]
+    if (action && request.method === 'POST' && !standalone) {
+      const handle = options.agentsGateway
+      response.setHeader('cache-control', 'no-store')
+      if (!gatewayAuthorized(request.headers.authorization, options.legacyAuth?.token)) {
+        response.setHeader('connection', 'close')
+        json(response, 401, { error: { code: 'gateway_auth_required' } })
+      } else if (!options.ready() || !handle) {
+        json(response, 503, { accepted: false })
+      } else {
+        void readBody(request, action === 'members' ? 1024 * 1024 : 128 * 1024)
+          .then(async (raw) => {
+            let body: unknown
+            try {
+              body = JSON.parse(raw)
+            } catch {
+              return undefined
+            }
+            return handle(action, body)
+          })
+          .then((result) => {
+            if (result === undefined) json(response, 400, { error: { code: 'invalid_request' } })
+            else json(response, 200, result)
+          })
+          .catch(() => {
+            log.error('gateway.agents_failed')
+            json(response, 500, { error: { code: 'gateway_failed' } })
+          })
+      }
+      return
+    }
     const photo = PHOTO_ENDPOINTS.get(path)
     if (request.method === 'POST' && photo) {
       const adapter = options.photoGateway
