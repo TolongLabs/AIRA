@@ -5,6 +5,11 @@ import { FormSelect } from './form-select'
 
 export type SaveSettings = (payload: Record<string, unknown>) => Promise<boolean>
 
+export const tregHelp: Record<string, string> = {
+  'social.discovery': 'Find public posts with Treg. Paste a result link into chat to use autofetch.',
+  'search.fallback': 'Retry a failed Exa web search once with Treg. Requires Exa and EXA_API_KEY.'
+}
+
 export function CredentialEditor({
   name,
   present,
@@ -152,6 +157,16 @@ export function GroupEditor({
                 value={value}
                 placeholder={'Replacement JSON array · ' + field.display}
                 onChange={(e) => set(key, e.target.value)}
+              />
+            ) : tregHelp[label] ? (
+              <FormSelect
+                label={label}
+                value={value}
+                options={[
+                  { value: 'off', label: 'Off' },
+                  { value: 'treg', label: 'Treg (free)' }
+                ]}
+                onChange={(v) => set(key, v)}
               />
             ) : field.kind === 'boolean' ? (
               <FormSelect

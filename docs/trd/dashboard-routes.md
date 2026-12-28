@@ -4,6 +4,11 @@ Use the seven destinations in [the design contract](../DESIGN.md). In the table,
 /app/. Frame numbers identify nodes on the Website page of the approved Figma file. Candidate paths are logical
 routes. During preview, the core serves them under a separate mount while the existing /app/ entry serves traffic.
 
+In System Settings, Core Configuration exposes independent Off and Treg choices for Social posts
+(`social.discovery`) and Web search (`search.fallback`). Filtering for Treg finds both even when off.
+Show the required credential and the scope of each choice. Credentials allows write-only changes to
+`TREG_TOKEN`. Use the existing save and apply flow. See [search provider](tools.md#search-provider).
+
 | Current entry                  | Owner task                                                          | Destination                    | Authority                                            | Representative frame      | Acceptance journey                                                 | Child      |
 | ------------------------------ | ------------------------------------------------------------------- | ------------------------------ | ---------------------------------------------------- | ------------------------- | ------------------------------------------------------------------ | ---------- |
 | index.html                     | Inspect service health, chat activity, upcoming routine and library | /overview                      | Host dashboard, core chat directory and host library | 4:385                     | Open each summary by keyboard and return through history           | #369       |

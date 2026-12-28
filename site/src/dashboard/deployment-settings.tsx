@@ -10,7 +10,7 @@ import type {
 import { Button, Input } from '@/components/ui'
 import { post } from '@/lib/api'
 import { balanceLines, formatCheckedAt, formatLastCall, modelStatusLabel } from '@/lib/model-status'
-import { CredentialEditor, GroupEditor, ModelEditor, type SaveSettings } from './settings-editor'
+import { CredentialEditor, GroupEditor, ModelEditor, type SaveSettings, tregHelp } from './settings-editor'
 import { useApi } from '@/lib/hooks'
 import { Loading } from './loading'
 import './deployment-settings.css'
@@ -131,12 +131,14 @@ function ConfigGroups({
 }) {
   const [query, setQuery] = useState('')
   const term = query.trim().toLowerCase()
+  const tokenSet = host?.credentials.some((c) => c.name === 'TREG_TOKEN' && c.present)
   const matches = Object.entries(groups)
     .map(([group, values]) => {
       const groupMatch = (group + ' ' + titles[group]).toLowerCase().includes(term)
-      const rows = Object.entries(values).filter(
-        ([name, v]) => groupMatch || (group + '.' + name + ' ' + v).toLowerCase().includes(term)
-      )
+      const rows = Object.entries(values).filter(([name, v]) => {
+        const path = group + '.' + name
+        return groupMatch || (path + ' ' + v + (tregHelp[path] ? ' Treg TREG_TOKEN' : '')).toLowerCase().includes(term)
+      })
       return { group, rows }
     })
     .filter(({ rows }) => rows.length)
@@ -158,6 +160,17 @@ function ConfigGroups({
               <small>{group}</small>
               <ChevronDown size={16} />
             </summary>
+            {rows.map(([name]) => {
+              const help = tregHelp[group + '.' + name]
+              return (
+                help && (
+                  <p key={name}>
+                    {help} <a href="#credentials">TREG_TOKEN</a>
+                    {host && (tokenSet ? ' is set.' : ' is missing.')}
+                  </p>
+                )
+              )
+            })}
             <dl>
               {rows.map(([name, v]) => (
                 <div key={name}>
