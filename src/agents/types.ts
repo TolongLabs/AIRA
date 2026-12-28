@@ -201,7 +201,9 @@ export interface AgentsService {
   ask(
     a: Actor,
     i: Caller & { question: string; operationId?: string }
-  ): { repeated?: boolean; question_id: string; delivery: 'dm' | 'held'; expires_at: string }
+  ):
+    | { repeated?: boolean; question_id: string; delivery: 'dm' | 'held'; expires_at: string }
+    | { repeated: true; delivery: 'dm' | 'dm_and_group' | 'list_only' | 'held' }
   startFile(
     a: Actor,
     i: Caller & { requestId: string; filename: string; bytes: number }

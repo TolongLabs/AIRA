@@ -175,6 +175,7 @@ CREATE TABLE agent_group_post (
   post_id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL REFERENCES agent_session (session_id) ON DELETE CASCADE,
   chat_id TEXT NOT NULL,
+  origin_mid TEXT,
   state TEXT NOT NULL CHECK (state IN ('armed', 'used', 'expired', 'cancelled')),
   created_at TEXT NOT NULL,
   expires_at TEXT NOT NULL

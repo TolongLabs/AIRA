@@ -65,7 +65,7 @@ Group replies never include machine, project, connection status or another perso
 
 The five tools are `check_in`, `report`, `ask_user`, `get_messages` and `send_file`. Serve both MCP eras through the
 stateless SDK handler. Every successful call can carry the oldest ten waiting messages as structured content and
-equivalent JSON text. Errors have a code and no messages. A repeated operation id returns just its first result.
+equivalent JSON text. Errors have a code and no messages. A repeated operation id returns just its first result, even across report and question calls.
 A report closes open questions on success. Limit questions to three open per session, waiting messages to 20,
 finished cards to six per session per hour and all cards to 30 per person per hour. Excess reports update the list.
 
@@ -123,6 +123,7 @@ Journal only ids and times. Delete temporary files at startup and after sending.
 
 ## Delivery
 
+Save the native id of a confirmed group-post request for a quoted reply when native mentions are unavailable.
 Use one outbox. `agent_reply` bypasses mute and quiet hours. `agent_update` is suppressed on mute and held during
 quiet hours. Acknowledging a card or DM list clears the outcomes it showed. Keep missed outcomes for 30 days,
 including after session deletion. A claim can still arrive for five seconds after revocation. Retry definite failures

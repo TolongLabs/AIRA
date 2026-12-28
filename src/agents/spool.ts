@@ -13,6 +13,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import { join } from 'node:path'
+import type { Db } from '../storage/database.js'
 import { AgentError, type AgentRuntime, type Spool, TEXT_TTL_MS } from './types.js'
 
 const LIMIT = 200 * 1024 * 1024
@@ -77,6 +78,25 @@ function bytesIn(dir: string, reservations = new Map<string, number>()): number 
   }
   for (const size of reservations.values()) bytes += size
   return bytes
+}
+
+// Charge only files still on disk: explanations consume text, and rows outlive the spool.
+export function requireTextSlot(db: Db, runtime: AgentRuntime, subject: string): void {
+  const dir = join(runtime.root, 'agents', 'text')
+  const names = new Set(readdirSync(dir))
+  if (names.size < 400) return
+  const rows = db
+    .prepare<[string, string, string], string>(
+      `SELECT message_id FROM agent_message JOIN agent_session USING(session_id)
+    JOIN agent_connection USING(connection_id) WHERE subject_id=?
+    UNION ALL SELECT draft_id FROM agent_draft WHERE sender_subject_id=?
+    UNION ALL SELECT delivery_id FROM agent_outbox WHERE for_subject_id=?`
+    )
+    .pluck()
+    .iterate(subject, subject, subject)
+  let count = 0
+  for (const id of rows)
+    if (names.has(id) && ++count >= 400) throw new AgentError('slow_down', 'Text limit reached.', 60)
 }
 
 /** Also used by the upload writer before accepting bytes. */
