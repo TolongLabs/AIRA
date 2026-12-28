@@ -135,6 +135,7 @@ export function createSpool(runtime: AgentRuntime): Spool {
         if (data.length >= HEADER) {
           const created = data.readDoubleBE(0)
           const deadline = data.readDoubleBE(8)
+          if (deadline + 300_000 <= effectiveTime(now)) runtime.alert('agents_spool_overdue')
           if (created <= now.getTime() && deadline <= created + TEXT_TTL_MS && effectiveTime(now) < deadline) {
             return data.toString('utf8', HEADER)
           }
@@ -187,8 +188,8 @@ export function createSpool(runtime: AgentRuntime): Spool {
       let count = 0
       for (const name of readdirSync(text)) {
         const path = join(text, name)
-        if (!validId(name) || !keep.has(name)) unlinkIfPresent(path)
-        else if (readPath(path, now) !== null) continue
+        if (validId(name) && readPath(path, now) !== null && keep.has(name)) continue
+        unlinkIfPresent(path)
         count++
       }
       const uploads = readdirSync(files)
