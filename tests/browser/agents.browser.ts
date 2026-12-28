@@ -56,7 +56,16 @@ it('manages agent access on the signed-in dashboard through confirmation and can
       const table = page.getByRole('table', { name: 'Agent access' })
       const row = table.getByRole('row').filter({ hasText: 'Owner fixture' })
       await expect(row).toContainText('No access')
+      await page.route(
+        '**/owner-api/core/agents/people/*',
+        (route) => route.fulfill({ status: 400, json: { error: 'pack_lines_missing' } }),
+        { times: 1 }
+      )
       await row.getByRole('button', { name: 'Allow' }).click()
+      await expect(page.getByRole('alert')).toContainText('Add agent lines')
+      await expect(row).toContainText('No access')
+      await row.getByRole('button', { name: 'Allow' }).click()
+      await expect(page.getByText(/Add agent lines/)).toHaveCount(0)
       await expect(row).toContainText('Allowed')
       const at = new Date().toISOString()
       app.storage.tx((db) => {
@@ -82,6 +91,16 @@ it('manages agent access on the signed-in dashboard through confirmation and can
       await expect(row).not.toContainText('Identity conflict')
       await row.getByRole('button', { name: 'Disconnect All' }).click()
       await page.keyboard.press('Escape')
+      await expect(row).toContainText('1 machine')
+      await page.route(
+        '**/owner-api/core/agents/people/*',
+        (route) => route.fulfill({ status: 500, json: { error: 'internal' } }),
+        { times: 1 }
+      )
+      await row.getByRole('button', { name: 'Disconnect All' }).click()
+      await dialog.getByRole('button', { name: 'Disconnect All', exact: true }).click()
+      await expect(dialog.getByRole('alert')).toContainText('Reload to check the current value')
+      await dialog.getByRole('button', { name: 'Cancel' }).click()
       await expect(row).toContainText('1 machine')
       await action('Disconnect All')
       await expect(row).toContainText('0 machines')
@@ -167,6 +186,9 @@ async function checkDirectory(page: Page) {
   await expect(rows).toHaveCount(20)
   await fits()
   await snapshot(page, 'agents-dark')
+  await page.locator('html').evaluate((element) => element.setAttribute('style', 'zoom: 2'))
+  await fits()
+  await page.locator('html').evaluate((element) => element.removeAttribute('style'))
   await rows.first().getByRole('checkbox').check()
   await page.getByRole('button', { name: 'Next page' }).click()
   await expect(rows.first()).toContainText('Synthetic 20')
