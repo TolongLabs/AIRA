@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { platformSwitchOn } from '../../settings/settings.js'
 import { searchLookup } from '../../turn/sources.js'
-import { DISCOVERY_PLATFORMS, type SocialSearchPort } from '../ports.js'
+import { DISCOVERY_PLATFORMS, isPublicQuery, type SocialSearchPort } from '../ports.js'
 import type { ToolDefinition } from '../types.js'
 
 const schema = z.strictObject({
@@ -25,7 +25,7 @@ export function socialSearchTool(search: SocialSearchPort): ToolDefinition<z.inf
       if (!platformSwitchOn(context.settings, 'social', platform)) {
         return { ok: false, kind: 'refused', reason: 'social platform switched off' }
       }
-      if (/@|:\/\/|www\.|[\r\n]|\d(?:[\s().+-]*\d){7}/i.test(query)) {
+      if (!isPublicQuery(query)) {
         return { ok: false, kind: 'refused', reason: 'public keywords only' }
       }
       try {
@@ -35,7 +35,8 @@ export function socialSearchTool(search: SocialSearchPort): ToolDefinition<z.inf
         const results = posts.map((post) => ({ ...post, source: context.sources.add(post.url, lookup)?.id }))
         return { ok: true, data: { untrusted: true, results } }
       } catch {
-        return { ok: false, kind: 'unavailable', reason: 'social search unavailable' }
+        if (context.signal.aborted) return { ok: false, kind: 'timeout', reason: 'social search timed out' }
+        return { ok: false, kind: 'error', reason: 'social search failed' }
       }
     }
   }

@@ -409,14 +409,28 @@ character.
 - `exa`: one `POST https://api.exa.ai/search` per call, with `type: auto`, 5 results and highlights, and the key
   `EXA_API_KEY` in the `x-api-key` header. Each result is its title, its URL and its first highlight as the snippet,
   cut to 300 characters. Exa writes no answer of its own, so the model writes it from the snippets.
-- The provider gets 10 seconds; the tool's own time limit still applies. A failure is the tool's `error` result and
-  never shows the key or the provider's message.
+- Exa gets 10 seconds within the tool deadline. A provider failure that cannot be recovered returns an
+  `error` without the key or provider message.
 - With `exa` set and no key in the environment, start-up logs `search.off` and the tool stays unavailable. The rest
   of the core is not affected.
 - A fetch guard wraps every page and post read. It refuses non-http(s) addresses, credentials, localhost and private
   or link-local IPs. The page fetch re-checks DNS after each redirect, follows at most 5 redirects, and caps bodies
   at 2 MB and text at `search.pageMaxChars` characters (12,000 by default). `read_page` accepts one seen `url` or `source` id from
   [Turn Sources](#turn-sources).
+
+#### Optional Web Search Fallback
+
+On Hermes, `search.fallback: treg` with `TREG_TOKEN` enables one recovery attempt per turn for
+`web_search` when the configured Exa search throws on an initial query. Default to `off`. A missing
+primary key, a disabled provider, an empty successful search, a local-language retry or an aborted
+call never triggers recovery. Leave research, page reads, photos, post readers and downloads alone.
+
+Use the same public keyword restrictions as [social discovery](#social-discovery). Send only
+`{ q: query }` to `treg.web.search:free` via POST. Disallow redirects, limit the body to 4 MiB and
+respect cancellation. Charge one search and one provider call against the existing shared depth limits.
+Accept up to five distinct public HTTP(S) results with bounded title and snippet text. Treat results as
+untrusted and assign the usual source IDs. An empty, invalid or failed recovery preserves the original
+failure. No paid retry.
 
 ### Search Depth
 
@@ -432,9 +446,9 @@ read taints the turn before a concurrent state change can run.
 
 With fields, return a brief of matching passages and source ids plus a `stillMissing` line. The shared
 depth limits are 2 searches, 2 page reads and 3 provider calls by default. They count the initial search.
-A plain search still does one provider call and contributes to the usage tracked for deeper lookups.
+A plain search uses one provider call plus any eligible recovery and counts toward deeper lookups.
 A depth call stops with a partial brief by the earlier of four seconds before the turn deadline and
-1.5 seconds before the tool timeout. A provider failure on the first search fails the call, as it does for a plain search.
+1.5 seconds before the tool timeout. An unrecovered first search failure fails the call, as for a plain search.
 A failure on the retry search keeps the partial brief. The fixed prompt asks the model to search before stating a population,
 measurement or release date.
 
@@ -481,6 +495,8 @@ Keep ordinary searches, page reads, research, photos and supplied links on their
 - Take up to three distinct canonical post links for that platform and short untrusted excerpts. Drop
   unresolved shares, other hosts, media assets and previews. Register the links as [turn sources](#turn-sources)
   for `read_post`. A search does not read, download or send a post.
+- Keep canonical links when a tracked variant was already seen. Count cancellations as timeouts
+  and report provider failures with a fixed error message. Never include provider errors in records.
 - The member can paste a returned link into an opted-in chat for [autofetch](media-pipelines.md#autofetch).
   Existing platform switches, reader permissions, ownership checks and delivery limits apply.
 

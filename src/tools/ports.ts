@@ -66,6 +66,11 @@ export interface PhotoSearchPort {
 export const DISCOVERY_PLATFORMS = ['x', 'reddit', 'tiktok', 'instagram', 'bilibili', 'threads'] as const
 export type DiscoveryPlatform = (typeof DISCOVERY_PLATFORMS)[number]
 
+export function isPublicQuery(query: string): boolean {
+  const length = query.trim().length
+  return length > 0 && length <= 160 && !/@|:\/\/|www\.|[\r\n]|\d(?:[\s().+-]*\d){7}/i.test(query)
+}
+
 export type SocialSearchPort = (
   platform: DiscoveryPlatform,
   query: string,
@@ -118,6 +123,8 @@ export interface ToolPorts {
   memory?: MemoryPort
   socialSearch?: SocialSearchPort
   search?: SearchPort
+  /** One keyword-only recovery attempt within the web search budget. */
+  searchFallback?: SearchPort['search']
   photoSearch?: PhotoSearchPort
   lyrics?: LyricsPort
   page?: PagePort
