@@ -1,6 +1,6 @@
 import type { LineKind } from '../character/schema.js'
 import type { Coverage, Situation } from '../prompt/situation.js'
-import { linkUrls } from '../social/urls.js'
+import { linkUrls, parseOfficialSocialPostUrl } from '../social/urls.js'
 import type { SourceUse } from '../tools/registry.js'
 import { sourceKey, type TurnSources } from '../turn/sources.js'
 import type { CleanedReply, ReplyCleaner } from '../turn/types.js'
@@ -680,6 +680,10 @@ function footerUrls(uses: readonly (string | SourceUse)[], marked: readonly stri
   return [...distinct.values()]
 }
 
+function postKey(url: string): string {
+  return parseOfficialSocialPostUrl(url)?.canonicalUrl ?? sourceKey(url) ?? url
+}
+
 /** Runs all seven steps of the cleaning chain, then splits into bubbles. */
 export function cleanReply(text: string, options: CleanOptions): CleanReplyResult {
   const steps: string[] = []
@@ -842,9 +846,13 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
     // A domain or short link cannot be pasted back into autofetch. Keep selected post addresses in the body.
     const postLinks = replacedBy
       ? []
-      : selectedUrls.filter((url) =>
-          options.sources?.some((use) => typeof use !== 'string' && use.kind === 'social' && use.url === url)
-        )
+      : selectedUrls.flatMap((url) => {
+          const key = sourceKey(url)
+          for (const use of options.sources ?? []) {
+            if (typeof use !== 'string' && use.kind === 'social' && sourceKey(use.url) === key) return [use.url]
+          }
+          return []
+        })
     const footerFor = (tools: string[]) =>
       replacedBy || options.footerOff
         ? undefined
@@ -873,8 +881,8 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
     const capitalised = options.capitals === false ? bubbles : bubbles.map(capitaliseParagraphs)
     if (capitalised.some((bubble, i) => bubble !== bubbles[i])) steps.push('capitals')
     if (postLinks.length && capitalised.length) {
-      const written = new Set(capitalised.flatMap(linkUrls))
-      const missing = postLinks.filter((url) => !written.has(url))
+      const written = new Set(capitalised.flatMap(linkUrls).map(postKey))
+      const missing = postLinks.filter((url) => !written.has(postKey(url)))
       if (missing.length) capitalised[capitalised.length - 1] += '\n\n' + missing.join('\n')
     }
     if (notice) {

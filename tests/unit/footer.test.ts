@@ -20,6 +20,24 @@ const base: CleanOptions = {
 }
 
 describe('social search links', () => {
+  it.each(['?utm_source=share', '#reply'])('keeps the canonical link when the first URL ends in %s', (suffix) => {
+    const turnSources = createTurnSources()
+    const url = 'https://x.com/i/status/11'
+    turnSources.add(url + suffix, 'message')
+    turnSources.add(url, 'search:find')
+    const options: CleanOptions = {
+      ...base,
+      turnSources,
+      sources: [{ url, kind: 'social', lookup: 'search:find' }],
+      toolsOk: ['social_search'],
+      footerOff: true
+    }
+    expect(cleanReply('Here [s1]', options).content).toBe('Here\n\n' + url)
+    for (const variant of [url + suffix, 'https://x.com/author/status/11']) {
+      expect(cleanReply('Here ' + variant + ' [s1]', options).content).toBe('Here ' + variant)
+    }
+  })
+
   it('keeps only the marked post link, exactly once even with the footer off', () => {
     const turnSources = createTurnSources()
     const urls = ['https://x.com/i/status/11', 'https://x.com/i/status/112']

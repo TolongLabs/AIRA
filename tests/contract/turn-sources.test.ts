@@ -8,6 +8,7 @@ import { resolveSettings, setSetting } from '../../src/settings/settings.js'
 import type { Storage } from '../../src/storage/database.js'
 import { openTurn, receiveInbound } from '../../src/storage/turns.js'
 import { registerCoreTools } from '../../src/tools/core/index.js'
+import { socialSearchTool } from '../../src/tools/core/social-search.js'
 import { registerLessonTools } from '../../src/tools/lessons/index.js'
 import { outcomeOf } from '../../src/tools/outcomes.js'
 import { registerOwnerTools } from '../../src/tools/owner/index.js'
@@ -256,6 +257,31 @@ describe('reads open only what the turn has seen', () => {
     expect(await call(registry, 'read_post', { source: 's2' }, makeCtx(), 'later')).toMatchObject({
       code: 'unseen_link'
     })
+  })
+
+  it.each([
+    { abort: false, kind: 'error', reason: 'social search failed' },
+    { abort: true, kind: 'timeout', reason: 'social search timed out' }
+  ])('redacts provider errors and reports $kind', async ({ abort, kind, reason }) => {
+    const { makeCtx } = setup()
+    const controller = new AbortController()
+    const tool = socialSearchTool(async () => {
+      if (abort) controller.abort()
+      throw new Error('private provider details')
+    })
+    const result = await tool.handler(
+      { platform: 'x', query: 'sunrise' },
+      {
+        ...makeCtx(),
+        callId: 'discover',
+        signal: controller.signal,
+        now: () => new Date(),
+        commit() {
+          throw new Error('unexpected commit')
+        }
+      }
+    )
+    expect(result).toStrictEqual({ ok: false, kind, reason })
   })
 
   it.each(['features.search', 'features.social', 'social.platforms.tiktok'])(
