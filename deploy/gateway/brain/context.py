@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from brain import chatflags
-from brain.autofetch import core_url
+from brain.autofetch import authorize_core, core_url
 
 LOG = logging.getLogger("aira.context")
 
@@ -105,6 +105,7 @@ def _post_context(payload: dict, *, timeout: float = CORE_TIMEOUT, opener=None) 
             method="POST",
             headers={"content-type": "application/json"},
         )
+        authorize_core(request)
         with (opener or _urlreq.urlopen)(request, timeout=timeout) as response:
             response.read(1024)
         return True

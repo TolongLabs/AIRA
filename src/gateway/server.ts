@@ -15,6 +15,7 @@ import { NO_REPLY, openStream, writeReply } from './response.js'
 import { type StandaloneGateway, StandaloneGatewayError } from './standalone.js'
 import { standaloneReplyText } from './standalone-delivery.js'
 import { MAX_MEDIA_BODY } from './standalone-media.js'
+import { gatewayAuthorized, type TokenMode } from './token.js'
 import type { PhotoAction, PhotoGateway } from './web-photo-gateway.js'
 
 // The OpenAI-compatible endpoint the gateway calls (docs/trd/system.md#gateway-contract).
@@ -22,6 +23,7 @@ import type { PhotoAction, PhotoGateway } from './web-photo-gateway.js'
 // cannot parse, which is a deployment fault.
 
 export interface GatewayServerOptions {
+  legacyAuth?: { mode: TokenMode; token?: string }
   turns: TurnService
   storage: Storage
   logger: Logger
@@ -50,6 +52,14 @@ export interface GatewayServerOptions {
   /** Absent: context endpoint answers `{ accepted: false }` (docs/trd/system.md#group-context). */
   groupContext?: (input: GroupContextInput) => boolean
 }
+
+const LEGACY_ROUTES = new Set([
+  '/v1/chat/completions',
+  '/v1/aira/context',
+  '/v1/aira/autofetch',
+  '/v1/aira/autofetch/claim',
+  '/v1/aira/autofetch/complete'
+])
 
 const DEFAULT_MAX_BODY = 20 * 1024 * 1024
 const AUTOFETCH_MAX_BODY = 64 * 1024
@@ -601,15 +611,23 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
       )
       return
     }
+    const legacyRequest = request.method === 'POST' && LEGACY_ROUTES.has(path)
+    const auth = options.legacyAuth
     if (
-      standalone &&
-      request.method === 'POST' &&
-      (path === '/v1/chat/completions' ||
-        path === '/v1/aira/autofetch' ||
-        path === '/v1/aira/autofetch/claim' ||
-        path === '/v1/aira/autofetch/complete' ||
-        path === '/v1/aira/context')
+      !standalone &&
+      legacyRequest &&
+      auth &&
+      auth.mode !== 'off' &&
+      !gatewayAuthorized(request.headers.authorization, auth.token)
     ) {
+      if (auth.mode === 'on') {
+        response.setHeader('connection', 'close')
+        json(response, 401, { error: { code: 'gateway_auth_required' } }, log)
+        return
+      }
+      log.warn('gateway.token_missing')
+    }
+    if (standalone && legacyRequest) {
       // Standalone with no applied model: refuse before parsing, without a turn record or a reply.
       if (options.ready() && !chatbotActive) {
         if (path === '/v1/aira/autofetch/claim' || path === '/v1/aira/autofetch/complete') {

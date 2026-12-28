@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import urllib.request as _urlreq
+from pathlib import Path
 
 from brain import chatflags
 
@@ -37,9 +38,24 @@ def core_url() -> str:
     """The core's address: AIRA_CORE_URL, or the loopback port the gateway already calls. Never raises."""
     try:
         raw = str(os.environ.get("AIRA_CORE_URL") or "").strip().rstrip("/")
-        return raw if raw.startswith(("http://127.0.0.1:", "http://localhost:")) else DEFAULT_CORE_URL
+        return raw if re.fullmatch(r"http://(?:127[.]0[.]0[.]1|localhost):[0-9]{1,5}", raw) else DEFAULT_CORE_URL
     except Exception:
         return DEFAULT_CORE_URL
+
+
+def authorize_core(request) -> None:
+    """Keep the private bearer on the loopback hop, including on redirect."""
+    root = os.environ.get("AIRA_HOST_DATA_DIR", "").strip()
+    override = os.environ.get("AIRA_AGENTS_GATEWAY_TOKEN_FILE", "").strip()
+    if not root and not override:
+        return
+    try:
+        path = Path(override) if override else Path(root) / "agents/gateway.token"
+        key = path.read_text(encoding="ascii").strip()
+        if re.fullmatch(r"[A-Za-z0-9_-]{43}", key):
+            request.add_unredirected_header("Authorization", "Bearer " + key)
+    except (OSError, UnicodeError):
+        pass
 
 
 def _truthy(value) -> bool:
@@ -107,6 +123,7 @@ def ask_core_full(
             method="POST",
             headers={"content-type": "application/json"},
         )
+        authorize_core(request)
         with (opener or _urlreq.urlopen)(request, timeout=timeout) as response:
             data = json.loads(response.read().decode("utf-8"))
         items = data.get("media") if isinstance(data, dict) else None
@@ -138,6 +155,7 @@ def _delivery(action: str, body: dict) -> bool:
             method="POST",
             headers={"content-type": "application/json"},
         )
+        authorize_core(request)
         with _urlreq.urlopen(request, timeout=5.0) as response:
             return json.loads(response.read(1024)).get("accepted") is True
     except Exception:

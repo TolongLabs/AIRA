@@ -177,6 +177,7 @@ log:
 
 # Owned by docs/trd/deployment.md
 gateway:
+  requireToken: 'warn' # Provision the private gateway key before enforcing it (docs/trd/agents.md)
   hostDataDir: '' # The data volume's path on the host. Set at install; start-up fails while empty
   selfIds: [] # The bot's own WhatsApp ids, to tell a mention of the bot from a name call. Host only
   jobs: [] # The owner's gateway jobs the core runs, as { id, chat }. Listed in the host's file only

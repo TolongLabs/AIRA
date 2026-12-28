@@ -29,6 +29,22 @@ class _Response(io.BytesIO):
 
 
 class ContextTest(unittest.TestCase):
+    def test_context_bearer_is_sent_only_on_original_loopback_request(self):
+        path = Path(self.dir.name) / "agents/gateway.token"
+        path.parent.mkdir()
+        path.write_text("s" * 43)
+        seen = []
+
+        def opener(request, timeout):
+            seen.append(request)
+            return _Response(b"{}")
+
+        with mock.patch.dict(os.environ, {"AIRA_CORE_URL": "http://localhost:1@invalid.invalid"}):
+            self.assertTrue(context._post_context({}, opener=opener))
+        self.assertEqual(seen[0].full_url, "http://127.0.0.1:9881/v1/aira/context")
+        self.assertEqual(seen[0].get_header("Authorization"), "Bearer " + "s" * 43)
+        self.assertNotIn("Authorization", seen[0].headers)
+
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
