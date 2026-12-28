@@ -202,9 +202,15 @@ export function handleMcp(
   const closed = new AbortController()
   res.once('close', () => closed.abort())
   const handler = createMcpHandler(
-    () => {
+    ({ era }) => {
       const server = new Server({ name: 'aira', version: '1.0' }, { instructions, capabilities: { tools: {} } })
       server.setRequestHandler('tools/list', () => ({ tools }))
+      if (era === 'legacy') {
+        // Each stateless POST gets its own SDK server, including the cancellation POST.
+        server.setNotificationHandler('notifications/cancelled', ({ params }) => {
+          if (params.requestId !== undefined) limits.cancel(actor.connectionId, params.requestId)
+        })
+      }
       // Validate here so both eras get an envelope even when the input fails its published schema.
       server.setRequestHandler('tools/call', async ({ params }, { mcpReq }) => {
         const started = performance.now()
@@ -222,7 +228,18 @@ export function handleMcp(
           envelope = { ok: true, session, max_wait: maxWait, status_only: statusOnly, result, messages: [] }
           if (!action.repeated) {
             const { seconds = 0, resend = false } = action
-            const release = seconds ? limits.wait(actor.connectionId, session) : undefined
+            const release = seconds
+              ? limits.wait(
+                  actor.connectionId,
+                  session,
+                  era === 'legacy'
+                    ? {
+                        id: mcpReq.id,
+                        cancel: () => closed.abort()
+                      }
+                    : undefined
+                )
+              : undefined
             const call = 'call_' + randomUUID()
             let settled = false
             function settle(written: boolean) {

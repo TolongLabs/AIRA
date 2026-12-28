@@ -171,6 +171,9 @@ Reserve messages transactionally and mark pickup only on a complete response wri
 returns reservations. Resend includes only the last ten minutes, with the same ids. Limit pickups to ten in that
 period. Calls wait up to 110 seconds for Claude Code or 50 seconds otherwise. Send progress every 15 seconds.
 One wait per session replaces the earlier one. Cap at ten per key and 100 total. An idle agent must call again.
+A legacy cancellation can arrive on a separate POST. Release matching waits on that authenticated connection
+without pickup. If two legacy sessions on it used the same request id, release both. Never cancel a different
+connection or a modern stream by request id. Keep request ids in memory only while waiting.
 
 A confirmed file request grants one short-lived PUT bound to its connection, size and request. Claim before streaming.
 Check exact length, extension, magic bytes and UTF-8 without NUL for text. Allow PDF, HTML, MD, TXT, CSV, JSON, PNG and

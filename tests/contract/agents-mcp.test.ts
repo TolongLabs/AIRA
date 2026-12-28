@@ -38,7 +38,8 @@ async function fixture(migrate = false) {
     alert: vi.fn()
   }
   const login: Login = {
-    verify: (token) => (token === 'test-key' ? actor : null),
+    verify: (token) =>
+      token === 'test-key' ? actor : token === 'other-key' ? { ...actor, connectionId: 'other' } : null,
     handle: vi.fn(async () => false),
     link: () => null,
     answer: () => false
@@ -293,6 +294,58 @@ it('opens SSE immediately and releases an interrupted reservation without pickup
   await vi.waitFor(() => expect(service.reserve).toHaveBeenCalledOnce())
   req.destroy()
   await vi.waitFor(() => expect(service.settle.mock.calls).toEqual([[service.reserve.mock.calls[0]?.[1].call, false]]))
+})
+
+it('cancels legacy waits across POSTs, scoped to a connection and an exact request id', async () => {
+  const { send, service } = await fixture()
+  const release = Promise.withResolvers<void>()
+  service.reserve.mockImplementation(async (_actor, _input, signal) => {
+    await Promise.race([release.promise, once(signal, 'abort')])
+    return []
+  })
+  const post = (body: unknown, token = 'test-key') =>
+    send(
+      '/mcp',
+      'POST',
+      {
+        authorization: 'Bearer ' + token,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream'
+      },
+      JSON.stringify(body)
+    )
+  const calls = [
+    ['one', 0, 'test-key'],
+    ['two', 0, 'test-key'],
+    ['three', '0', 'test-key'],
+    ['four', 0, 'other-key']
+  ] as const
+  const pending = calls.map(([session, id, token]) =>
+    post(
+      {
+        jsonrpc: '2.0',
+        method: 'tools/call',
+        id,
+        params: { name: 'get_messages', arguments: { ...pair, session, wait_seconds: 50 } }
+      },
+      token
+    )
+  )
+  const cancelled = () =>
+    service.reserve.mock.calls
+      .filter(([, , signal]) => signal.aborted)
+      .map(([, input]) => input.session)
+      .sort()
+  try {
+    await vi.waitFor(() => expect(service.reserve).toHaveBeenCalledTimes(4), { timeout: 3000 })
+    const cancel = await post({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 0 } })
+    expect(cancel.status).toBe(202)
+    await vi.waitFor(() => expect(cancelled()).toEqual(['one', 'two']))
+    expect(service.settle.mock.calls.map(([, written]) => written)).toEqual([false, false])
+  } finally {
+    release.resolve()
+    await Promise.allSettled(pending)
+  }
 })
 
 it('keeps the agent listener independent of owner and local tool servers', () => {
