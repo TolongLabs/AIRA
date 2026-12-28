@@ -2057,6 +2057,46 @@ it('edits host configuration and write-only credentials and disables the unavail
   }
 })
 
+it('configures Treg discovery and web fallback separately without returning the token', async () => {
+  const fixture = await startFixture(baseState())
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage({ viewport: { width: 396, height: 704 } })
+    await auth(page, fixture.origin)
+    await page.goto(fixture.origin + '/app/preview/system/settings#core-config')
+    const filter = page.getByRole('searchbox')
+    await filter.fill('Treg')
+    await expect(page.getByRole('button', { name: 'Edit configuration' })).toHaveCount(2)
+    await page.getByRole('link', { name: 'TREG_TOKEN' }).first().click()
+    await page.getByRole('button', { name: 'Set TREG_TOKEN' }).click()
+    const token = page.getByLabel('New TREG_TOKEN')
+    await expect(token).toHaveAttribute('type', 'password')
+    await token.fill('fictional-treg-input')
+    await page.getByRole('button', { name: 'Save credential' }).click()
+    await expect(page.getByRole('button', { name: 'Replace TREG_TOKEN' })).toBeVisible()
+    await page.goto(fixture.origin + '/app/preview/system/settings#core-config')
+    for (const field of ['social.discovery', 'search.fallback']) {
+      await filter.fill(field)
+      await page.getByRole('button', { name: 'Edit configuration' }).click()
+      const select = page.getByRole('combobox', { name: field, exact: true })
+      await expect(select).toHaveText('Off')
+      await select.click()
+      await page.getByRole('option', { name: 'Treg (free)' }).click()
+      await page.getByRole('button', { name: 'Save configuration' }).click()
+      await expect(page.getByText('treg', { exact: true })).toBeVisible()
+    }
+    await page.getByRole('button', { name: 'Apply saved changes' }).click()
+    await expect(page.getByText('Changes are active.', { exact: true })).toBeVisible()
+    await page.reload()
+    await filter.fill('Treg')
+    await expect(page.getByText('treg', { exact: true })).toHaveCount(2)
+    await expect(page.locator('body')).not.toContainText('fictional-treg-input')
+  } finally {
+    await browser.close()
+    await fixture.close()
+  }
+})
+
 it('moves the available local AIRA router from primary to fallback in one saved edit', async () => {
   const fixture = await startFixture({ ...baseState(), routerAvailable: true })
   const browser = await chromium.launch()
