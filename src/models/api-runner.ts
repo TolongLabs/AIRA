@@ -2,6 +2,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import type { LlmRequest, LlmResponse, RunAsyncToolRequest } from '@google/adk'
 import { BaseLlm, type BaseLlmConnection, BaseTool, InMemoryRunner, LlmAgent } from '@google/adk'
 import type { Content, FunctionDeclaration } from '@google/genai'
+import { NO_REPLY } from '../gateway/response.js'
 import type { EffortRoute } from '../prompt/situation.js'
 import { createLogger, type Logger } from '../records/logger.js'
 import { outcomePayload } from '../tools/outcomes.js'
@@ -51,6 +52,7 @@ export interface ApiRunnerOptions {
 
 /** What one turn's loop shares between the model adapter and the tool adapters. */
 interface LoopState {
+  agentPrepared?: boolean
   system: PromptBlock[]
   messages: ModelMessage[]
   tools: OfferedTool[]
@@ -129,6 +131,12 @@ class SeamLlm extends BaseLlm {
 
   async *generateContentAsync(llmRequest: LlmRequest): AsyncGenerator<LlmResponse, void> {
     const { state } = this
+    if (state.agentPrepared) {
+      // Confirmation is a code-rendered card. A second completion could contradict it.
+      state.text = NO_REPLY
+      yield { content: { role: 'model', parts: [{ text: NO_REPLY }] }, turnComplete: true }
+      return
+    }
     const request = this.request(loopMessages(llmRequest.contents, (callId) => state.replays.get(callId)))
     try {
       const response = await this.generateStep(request)
@@ -309,6 +317,7 @@ async function executeTool(
   const work = (async () => {
     try {
       const result = await tool.call(args, callId, reservation.signal)
+      if (tool.schema.name === 'agents_prepare' && result.ok && result.receiptId) state.agentPrepared = true
       state.budget.recordResult(callId, result)
       return { content: result.content }
     } catch (error) {

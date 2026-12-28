@@ -134,6 +134,9 @@ export function helpTool(
           description: plain?.text ?? firstSentence(registry.get(entry.tool)?.description ?? '')
         }
       })
+      if (registry.enabled('agents_lookup', context) && !commands.some((row) => row.command === '/dev')) {
+        commands.push({ command: '/dev', group: 'My Agents', description: 'Lists your coding sessions.' })
+      }
       if (context.chat.type === 'dm' && commands.some((row) => row.command === '/dev')) {
         commands.push({ command: '/dev help', group: 'My Agents', description: 'Shows how to use /dev.' })
       }
@@ -182,6 +185,7 @@ function featureOn(
  */
 export const STANDALONE_UNLISTED: ReadonlySet<string> = new Set([
   'features.autofetch',
+  'features.agents',
   'features.voice',
   'features.contextChaining',
   'features.identify',

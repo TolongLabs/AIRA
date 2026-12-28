@@ -217,6 +217,7 @@ export interface TurnReply {
 }
 
 export interface TurnServiceDeps {
+  agentPerson?: (nativeId: string) => string | null
   /** Called after a firing changed a reminder, so the wanted-jobs file is written again. */
   onScheduleChange?: () => void
   storage: Storage
@@ -293,6 +294,7 @@ function admittedActionText(text: string, packName: string, hash: string): strin
 }
 
 interface Waiter {
+  agentPerson?: TurnContext['agentPerson']
   mid: string
   senderId: string
   scheduled?: DeliveryKind
@@ -483,6 +485,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       turnId,
       chat,
       senderId: newest.senderId,
+      ...(newest.agentPerson ? { agentPerson: newest.agentPerson } : {}),
       character: pack,
       settings,
       kind: newest.scheduled ? 'scheduled' : 'reply',
@@ -1402,6 +1405,12 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         chainLimit: run.chainLimit
       } satisfies TurnRecordFields)
     }
+    if (
+      context.agentPerson &&
+      run.receipts.length &&
+      storage.read((db) => db.prepare("SELECT 1 FROM turn WHERE turn_id=? AND source='agents'").get(turnId))
+    )
+      return decline('declined')
     run.receipts.push(...handoverReceipts)
     const { reply, notSent } = splitNotSentLine(run.text)
     run = { ...run, text: reply }
@@ -1791,6 +1800,17 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         }
       }
 
+      // A runner can fail after committing a draft. The confirmation must remain the only reply.
+      if (
+        newest.agentPerson &&
+        currentOutcome.state !== 'declined' &&
+        storage.read((db) => db.prepare("SELECT 1 FROM turn WHERE turn_id=? AND source='agents'").get(turnId))
+      ) {
+        shouldReject = false
+        currentOutcome.state = 'declined'
+        currentOutcome.content = undefined
+        currentOutcome.fields.outcome = 'declined'
+      }
       // 8. Return: store the reply and close the turn record in one transaction. Only then is it sent.
       let content = currentOutcome.state === 'declined' ? undefined : currentOutcome.content
       // A notice that failed sends nothing, never the pack's error or limit line.
@@ -1863,6 +1883,15 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
             delivered.jobId,
             chat.chatId
           )
+        }
+        if (
+          final &&
+          newest.agentPerson &&
+          db
+            .prepare("SELECT 1 FROM tool_call WHERE turn_id=? AND tool IN ('agents_lookup','agents_prepare')")
+            .get(turnId)
+        ) {
+          db.prepare('UPDATE session_message SET memory_skip=1 WHERE turn_id=?').run(turnId)
         }
         if (final && currentOutcome.state === 'delivered' && currentOutcome.context) {
           deps.hooks?.onDelivered?.(db, currentOutcome.context)
@@ -2303,6 +2332,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         )
       },
       {
+        agentPerson: deps.agentPerson ? () => deps.agentPerson!(request.marker.sender) : undefined,
         attachments: request.attachments,
         command: COMMAND_TEXT.test(request.text) || offerAnswer(request.text) !== undefined,
         typedRouteId: request.typedRouteId
@@ -2321,6 +2351,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     onNew: (db: Db) => void,
     {
       afterNew,
+      agentPerson,
       attachments,
       command,
       typedRouteId,
@@ -2328,6 +2359,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       photoBinding
     }: {
       afterNew?: () => void
+      agentPerson?: TurnContext['agentPerson']
       attachments?: TurnAttachment[] | undefined
       command?: boolean
       typedRouteId?: string | undefined
@@ -2369,6 +2401,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       return enqueue(chat, {
         mid: key.mid,
         senderId: key.senderId,
+        ...(agentPerson ? { agentPerson } : {}),
         ...(scheduled ? { scheduled } : {}),
         ...(command ? { command } : {}),
         ...(typedRouteId ? { typedRouteId } : {}),

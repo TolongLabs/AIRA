@@ -6,7 +6,7 @@ import {
   renderHelp,
   renderList,
   renderSlash,
-  type SlashInput, 
+  type SlashInput,
   selectLine
 } from './render.js'
 import {

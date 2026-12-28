@@ -44,6 +44,7 @@ interface Row {
   reply_to_mid: string | null
   page: number | null
   attempts: number
+  variant: number | null
   state: string
   text_expires_at: string
 }
@@ -145,6 +146,7 @@ function message(db: Db, row: Row, card: CardOptions, spool: Spool, now: Date): 
 }
 
 const troubleHints = new Map([
+  ['group_post_stopped', 'Result Could Not Be Posted In The Group'],
   ['group_file_stopped', 'File Could Not Be Posted In The Group'],
   ['type', 'Please Type It Yourself'],
   ['text_only', 'Text Only For Now'],
@@ -175,7 +177,7 @@ function render(runtime: AgentRuntime, options: Options, db: Db, row: Row, now: 
   if (row.class === 'reply' && !updates.has(moment) && moment !== 'confirm') {
     if (group && moment === 'explained') return
     const body = spool.read(id, now)
-    if (body) return { delivery: { ...delivery, text: body }, variant: null }
+    if (body) return { delivery: { ...delivery, text: body }, variant: row.variant }
     if (moment === 'connect' || moment === 'connected') return
   }
   if (moment === 'slash' || moment === 'explained') return
@@ -222,14 +224,14 @@ function render(runtime: AgentRuntime, options: Options, db: Db, row: Row, now: 
     }
   } else if (updates.has(moment) && !message(db, row, card, spool, now)) return
   if (group && ['file', 'finished', 'failed'].includes(moment)) {
-    card.mentionName = 'You'
-    if (options.mentions()) {
-      const owner = db
-        .prepare('SELECT c.wa_id FROM agent_person p JOIN chat c ON c.chat_id=p.dm_chat_id WHERE p.subject_id=?')
-        .pluck()
-        .get(subjectId) as string | undefined
-      if (owner) delivery.mentions = [owner]
-    }
+    const owner = db
+      .prepare<[string], { wa_id: string; display_name: string | null }>(
+        'SELECT c.wa_id,i.display_name FROM agent_person p JOIN chat c ON c.chat_id=p.dm_chat_id JOIN identity i ON i.wa_id=c.wa_id WHERE p.subject_id=?'
+      )
+      .get(subjectId)
+    const label = owner?.display_name?.trim()
+    card.mentionName = label && !/[@\p{Nd}\p{C}]/u.test(label) ? [...label].slice(0, 48).join('') : 'You'
+    if (options.mentions() && owner) delivery.mentions = [owner.wa_id]
   }
   delivery.text = renderCard(card)
   return { delivery, variant }
@@ -291,7 +293,10 @@ function told(db: Db, row: Row) {
   }
 }
 
-export function createOutbox(runtime: AgentRuntime, options: Options): Outbox {
+export function createOutbox(
+  runtime: AgentRuntime,
+  options: Options
+): Outbox & { unverified(chat: string, now: Date): void } {
   const { storage } = runtime
   const { store, spool, authority } = options
   function decision(chat: string, moment: string, now: Date) {
@@ -357,7 +362,7 @@ export function createOutbox(runtime: AgentRuntime, options: Options): Outbox {
     if (!store.move(db, 'delivery', row.delivery_id, 'pending', 'cancelled', { finished_at: now.toISOString() })) return
     settleFile(db, row.file_id, false)
     removed.push(row)
-    if (denied && row.file_id && row.type === 'group') {
+    if (denied && row.type === 'group' && (row.file_id || ['finished', 'failed'].includes(row.moment))) {
       const dm = allowedDm(runtime, db, row.for_subject_id)
       if (dm)
         queue(db, {
@@ -365,7 +370,7 @@ export function createOutbox(runtime: AgentRuntime, options: Options): Outbox {
           moment: 'trouble',
           chatId: dm,
           forSubject: row.for_subject_id,
-          reason: 'group_file_stopped'
+          reason: row.file_id ? 'group_file_stopped' : 'group_post_stopped'
         })
     }
   }
@@ -382,6 +387,22 @@ export function createOutbox(runtime: AgentRuntime, options: Options): Outbox {
 
   return {
     queue,
+    // The adapter skips the claim after a failed participant lookup. Stop that send here too.
+    unverified(chat, now) {
+      const removed: Row[] = []
+      storage.tx((db) => {
+        const due = db
+          .prepare(
+            `${select} WHERE c.wa_id=? AND c.type='group' AND o.session_id IS NOT NULL
+          AND o.state='pending' AND o.not_before<=?`
+          )
+          .all(chat, now.toISOString()) as Row[]
+        for (const row of due) {
+          if (ready(db, row, now, removed)) cancel(db, row, now, removed, true)
+        }
+      })
+      cleanup(runtime, removed, spool)
+    },
     due(now) {
       const removed: Row[] = []
       const due = storage.tx((db) => {
