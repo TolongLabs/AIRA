@@ -91,6 +91,29 @@ async function setupCore(answers: Answer[]) {
 const inAnHour = () => new Date(Date.now() + 3_600_000).toISOString()
 
 describe('commands anywhere replay', () => {
+  it('executes two direct actions in order with independent receipts and no model', async () => {
+    const { core, client, chatId, send } = await setupCore([])
+    setSetting(core.storage, { level: 'chat', scope: chatId, key: 'commands.maxPerMessage', value: 2, actor: 'test' })
+    const reply = await send('two-direct', '/mute /unmute')
+    expect(client.requests).toHaveLength(0)
+    expect(reply.content).toMatch(/Proactive Messages Are Off Here[\s\S]+Proactive Messages Are On Here/)
+    expect(core.storage.read((db) => db.prepare('SELECT kind FROM receipt ORDER BY rowid').all())).toEqual([
+      { kind: 'mute.on' },
+      { kind: 'mute.off' }
+    ])
+  })
+
+  it('puts the direct answer before the skill reply and offers only the requested skill', async () => {
+    const { core, client, chatId, send } = await setupCore([
+      { toolCalls: [{ id: 'c1', name: 'note', args: { text: 'likes books' } }] },
+      { text: 'Noted.' }
+    ])
+    setSetting(core.storage, { level: 'chat', scope: chatId, key: 'commands.maxPerMessage', value: 2, actor: 'test' })
+    const reply = await send('mixed', '/reminders /remember I like books')
+    expect(client.requests[0]?.tools.map((t) => t.name)).toEqual(['note'])
+    expect(reply.content).toMatch(/No Reminders In This Chat[\s\S]+Noted\./)
+  })
+
   it('a mid-message /remind sets a reminder', async () => {
     const dueAt = inAnHour()
     const { core, client, send } = await setupCore([

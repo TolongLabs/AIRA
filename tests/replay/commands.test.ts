@@ -31,10 +31,10 @@ describe('direct commands', () => {
     expect(help).not.toContain('/search')
     expect(help).not.toContain('/research')
     const list = (await bare.gateway.send(msg('m-2', '/list'))).content
-    const off = list.slice(list.indexOf('Off here'))
+    const off = list.slice(list.indexOf('Off Here'))
     for (const label of ['Web search', 'Research', 'Media watching', 'Web photos']) {
       expect(off).toContain(label)
-      expect(list.slice(0, list.indexOf('Off here'))).not.toContain(`**${label}**`)
+      expect(list.slice(0, list.indexOf('Off Here'))).not.toContain(`**${label}**`)
     }
 
     // A search key and a media watcher bring them back.
@@ -45,7 +45,7 @@ describe('direct commands', () => {
     })
     expect((await ready.gateway.send(msg('m-1', '/help'))).content).toContain('/search')
     const on = (await ready.gateway.send(msg('m-2', '/list'))).content
-    const onPart = on.includes('Off here') ? on.slice(0, on.indexOf('Off here')) : on
+    const onPart = on.includes('Off Here') ? on.slice(0, on.indexOf('Off Here')) : on
     for (const label of ['Web search', 'Research', 'Media watching', 'Web photos']) expect(onPart).toContain(label)
 
     // A photo search key alone serves only a native photo route: with no route, web photos are off.
@@ -53,7 +53,7 @@ describe('direct commands', () => {
       ports: { search: { search: async () => [] }, photoSearch: { search: async () => [] } as never }
     })
     const photos = (await serpOnly.gateway.send(msg('m-1', '/list'))).content
-    expect(photos.slice(photos.indexOf('Off here'))).toContain('Web photos')
+    expect(photos.slice(photos.indexOf('Off Here'))).toContain('Web photos')
   })
 
   it('/help lists the commands this chat may use, with no model call', async () => {
@@ -91,9 +91,9 @@ describe('direct commands', () => {
     const { app, gateway } = await startApp(model)
     const muted = () =>
       JSON.parse(rows<{ value: string }>(app, "SELECT value FROM setting WHERE key = 'muted'")[0]?.value ?? 'false')
-    expect((await gateway.send(msg('m-1', '/mute'))).content).toBe('Proactive messages are off for this chat.')
+    expect((await gateway.send(msg('m-1', '/mute'))).content).toBe('**Proactive Messages Are Off Here**')
     expect(muted()).toMatchObject({ by: lastTurn(app)['sender_id'] })
-    expect((await gateway.send(msg('m-2', '/UNMUTE'))).content).toBe('Proactive messages are on for this chat.')
+    expect((await gateway.send(msg('m-2', '/UNMUTE'))).content).toBe('**Proactive Messages Are On Here**')
     expect(muted()).toBe(false)
     expect(rows(app, 'SELECT kind FROM receipt ORDER BY created_at, rowid')).toEqual([
       { kind: 'mute.on' },
@@ -105,7 +105,7 @@ describe('direct commands', () => {
 
   it('/reminders lists this chat only', async () => {
     const { gateway } = await startApp(queueModel([{ text: 'unused' }]))
-    expect((await gateway.send(msg('m-1', '/reminders'))).content).toBe('No reminders in this chat.')
+    expect((await gateway.send(msg('m-1', '/reminders'))).content).toBe('**No Reminders In This Chat**')
   })
 })
 
@@ -341,7 +341,7 @@ describe('direct command failure mapping', () => {
         includeUsage: false
       })
 
-      expect(reply.content).toBe(packs().packs.get('example')?.lines.error)
+      expect(reply.content).toBe('**That Did Not Work**\nTry Again In A Minute')
       expect(reply.content).not.toContain(`${resultKind} cause`)
       const turn = storage.read((db) => db.prepare('SELECT state, outcome, failure_kind FROM turn').get())
       expect(turn).toEqual({ state: 'failed', outcome: 'failed', failure_kind: expectedFailureKind })

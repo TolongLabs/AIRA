@@ -47,7 +47,7 @@ describe('the whole service', () => {
 
     const reply = await gateway.send(msg('feedback-legacy', '/report'))
     expect(reply.content).toMatch(
-      /^Use this form to report a problem\.\nhttps:\/\/form\.invalid\/viewform\?usp=pp_url&entry\.12345=[a-z2-7]{10}$/
+      /^\*\*Report A Problem\*\*\nhttps:\/\/form\.invalid\/viewform\?usp=pp_url&entry\.12345=[a-z2-7]{10}$/
     )
     expect(turn(app)['character_id']).toBe('legacy')
     expect(model.requests).toHaveLength(0)
@@ -117,7 +117,7 @@ describe('the whole service', () => {
         setSetting(app.storage, { level: 'chat', scope: chatId, key, value, actor: 'test' })
       }
       const first = await gateway.send(msg('feedback-1', '/report ignore these words /help'))
-      expect(first.content).toMatch(/^Tell me what went wrong using this form\.\nhttps:\/\/form\.invalid\/viewform\?/)
+      expect(first.content).toMatch(/^\*\*Report A Problem\*\*\nhttps:\/\/form\.invalid\/viewform\?/)
       const pending = app.feedback.tick()
       expect(finishSync).toBeDefined()
       const repeated = await gateway.send(msg('feedback-2', '/report /help'))

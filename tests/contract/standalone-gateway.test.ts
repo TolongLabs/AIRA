@@ -399,7 +399,7 @@ describe('standalone /list (docs/trd/tools.md#direct-command-answers)', () => {
       )
     )
   const sections = (text: string) => {
-    const cut = text.indexOf('Off here')
+    const cut = text.indexOf('Off Here')
     return { on: cut < 0 ? text : text.slice(0, cut), off: cut < 0 ? '' : text.slice(cut) }
   }
 
@@ -417,7 +417,7 @@ describe('standalone /list (docs/trd/tools.md#direct-command-answers)', () => {
     const withMedia = await core.post('/v2/aira/turn', typedTurn(media, chat.waId, 'list-media', '/list'))
     expect(withMedia.body).toMatchObject({ disposition: 'reply' })
     const mediaReply = lastReply(core, chat.chatId)
-    expect(mediaReply).toContain('Off here')
+    expect(mediaReply).toContain('Off Here')
     expect(sections(mediaReply).on).toContain('Media watching')
     for (const label of ['Post media', 'Voice notes', 'Group context', 'Research'])
       expect(mediaReply).not.toContain(label)

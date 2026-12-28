@@ -691,8 +691,10 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         }
       }
     }
-    const commands =
+    const matched =
       researchRow || handover || newest.portableReminder || notice ? [] : (deps.commands?.match(text, context) ?? [])
+    const direct = matched.filter((command) => command.kind === 'direct')
+    const commands = matched.filter((command) => command.kind !== 'direct')
     let built: BuiltPrompt
     let run: RunResult
     let modelMs = 0
@@ -973,12 +975,14 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         }
       }
     }
-    if (commands.length > 0) {
+    if (matched.length > 0) {
       stage('command')
       context.kind = 'command'
     }
 
-    const aloneDirect = !photoRequested && commands.length === 1 && commands[0]?.kind === 'direct'
+    // Direct commands own their words and receipts, even beside a skill-style command.
+    const answers: string[] = []
+    const directReceipts: string[] = []
     let researchMedia: string | undefined
     if (researchRow && researchRow.state === 'failed') {
       outcome.content = pack.lines.researchFailed ?? RESEARCH_LINES.researchFailed
@@ -996,17 +1000,45 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         return line('error', 'tool_error', error)
       }
     }
-    if (aloneDirect && deps.commands && commands[0]) {
-      const command = commands[0]
-      // A message with one command, a direct one: code runs the handler and writes the answer. No model call.
-      stamp('built')
-      const result = await deps.commands.runDirect(command, context)
+    const directPrompt: BuiltPrompt = {
+      system: [],
+      messages: [],
+      record: { lengthBypass: 'command_list' },
+      shape: { lengthBypass: true }
+    }
+    if (deps.commands && direct.length) {
+      if (!commands.length) stamp('built')
+      for (const [index, command] of direct.entries()) {
+        const result = await deps.commands.runDirect({ ...command, index }, context)
+        if (!result.ok) {
+          const failure = failDirect(result, `the command ${command.name} failed`)
+          const text = [...answers, '**That Did Not Work**\nTry Again In A Minute'].join('\n\n')
+          failure.content = deps.cleaner.clean({
+            text,
+            context,
+            built: directPrompt,
+            run: codeRun(text, directReceipts)
+          }).content
+          failure.fields.receipts = directReceipts
+          return failure
+        }
+        answers.push(result.text)
+        directReceipts.push(...result.receipts)
+      }
+    }
+    let commandPrefix = ''
+    if (answers.length && !commands.length) {
       stamp('model_done')
-      if (!result.ok) return failDirect(result, `the command ${command.name} failed`)
-      built = { system: [], messages: [], record: { lengthBypass: 'command_list' }, shape: { lengthBypass: true } }
-      run = codeRun(result.text, result.receipts)
-      Object.assign(outcome.fields, built.record, { receipts: result.receipts } satisfies TurnRecordFields)
+      built = directPrompt
+      run = codeRun(answers.join('\n\n'), directReceipts)
+      Object.assign(outcome.fields, built.record, { receipts: directReceipts } satisfies TurnRecordFields)
     } else {
+      if (answers.length) {
+        const text = answers.join('\n\n')
+        const prefix = deps.cleaner.clean({ text, context, built: directPrompt, run: codeRun(text, directReceipts) })
+        commandPrefix = prefix.content + '\n\n'
+        outcome.fields.receipts = directReceipts
+      }
       // The files members sent, and at most one supported link, are read before the model runs. A failure never ends
       // the turn: the prompt carries a note, and the failure is recorded.
       const mediaOn =
@@ -1346,6 +1378,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           run = combinePhotoRuns(run, { ...run, ...photoAttemptCosts(outcome.calls.slice(callsBefore)) })
         }
       }
+      if (directReceipts.length) run.receipts.unshift(...directReceipts)
       if (photoBudget) run.receipts = [...new Set([...run.receipts, ...photoBudget.receipts])]
       if (photoRun) run = combinePhotoRuns(photoRun, run)
       // Older runner seams may only return calls; the callback owns calls from current runners.
@@ -1630,7 +1663,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     }
 
     log.debug('turn.cleaned', { bubbles: cleaned.bubbleCount, steps: cleaned.steps })
-    outcome.content = content
+    outcome.content = commandPrefix + content
     if (researchRow && !cleaned.replacedBy) {
       if (!researchRow.wants_pdf) {
         const mediaAt = outcome.content.indexOf('\nMEDIA:')

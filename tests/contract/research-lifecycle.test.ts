@@ -178,16 +178,16 @@ describe('research jobs and delivery', () => {
     ).toMatchObject({ ok: false })
     expect(f.row()).toBeUndefined()
     const empty = await f.commands.runDirect(f.commands.match('/research', ctx)[0]!, ctx)
-    expect(empty.text).toBe(pack.lines.researchTopic)
+    expect(empty.text).toBe('**Give Me A Topic**\n/research <topic>')
     expect(f.row()).toBeUndefined()
     const start = f.context()
     expect(await f.commands.runDirect(f.commands.match('/research make a PDF report', start)[0]!, start)).toMatchObject(
-      { ok: true, text: pack.lines.researchStarted }
+      { ok: true, text: '**Research Started**' }
     )
     expect(f.row()).toMatchObject({ wants_pdf: 1, state: 'queued' })
     const busy = f.context()
     expect((await f.commands.runDirect(f.commands.match('/research another topic', busy)[0]!, busy)).text).toBe(
-      pack.lines.researchBusy
+      '**Research Already Running**'
     )
   })
 
@@ -288,11 +288,19 @@ describe('research jobs and delivery', () => {
     expect(f.renderer).not.toHaveBeenCalled()
   })
 
+  it('keeps the topic placeholder and labels a missing PDF offer through delivery', async () => {
+    const f = fixture()
+    expect((await f.message('/research')).content).toContain('**Give Me A Topic**\n/research <topic>')
+    expect((await f.message('/pdf')).content).toContain('**No PDF Offer Is Open**')
+    expect(f.runner.inputs).toHaveLength(0)
+  })
+
   it('/pdf renders the open offer without a model call', async () => {
     const f = fixture()
     f.ready()
     await f.deliver()
     const reply = await f.message('/pdf')
+    expect(reply.content).toContain('**PDF Report Ready**')
     expect(reply.content).toMatch(/MEDIA:.*stickers.*\nMEDIA:.*\.pdf$/)
     expect(f.row().offer).toBe('accepted')
     expect(f.runner.inputs).toHaveLength(1)
