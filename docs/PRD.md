@@ -13,7 +13,7 @@ Status: draft 0.1, 15 Nov 2026. Not yet approved by the owner.
 | Surfaces | WhatsApp DMs and small groups: mention, reply, free-response chats, and text slash commands |
 | Host     | One Linux machine on a private network, behind the Hermes Agent WhatsApp gateway            |
 | Scope    | The chatbot only. The owner's operations tools on the same machine are out of scope         |
-| Status   | 54 requirements: 27 Shipped, 21 Partial, 5 Planned, 1 Exists (faulty)                       |
+| Status   | 54 requirements: 27 Shipped, 25 Partial, 1 Planned, 1 Exists (faulty)                       |
 
 ## Problem
 
@@ -147,10 +147,10 @@ at this commit).
 
 | ID    | Requirement                                                                                                                                   | Status  |
 | ----- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| FR-51 | Connect an existing coding agent through MCP with browser consent and confirmation in the allowed person’s DM.                                | Planned |
-| FR-52 | Deliver results, failures and questions to the owner. Route each quoted answer to its session and track pickup, expiry or cancellation.       | Planned |
-| FR-53 | Share chosen sessions to chosen groups. A person can only list or instruct their own sessions. Each group result needs separate confirmation. | Planned |
-| FR-54 | Keep agent text outside SQLite, history and backups. Delete it within 24 hours or on the first start after an outage.                         | Planned |
+| FR-51 | Connect an existing coding agent through MCP with browser consent and confirmation in the allowed person’s DM.                                | Partial |
+| FR-52 | Deliver results, failures and questions to the owner. Route each quoted answer to its session and track pickup, expiry or cancellation.       | Partial |
+| FR-53 | Share chosen sessions to chosen groups. A person can only list or instruct their own sessions. Each group result needs separate confirmation. | Partial |
+| FR-54 | Keep agent text outside SQLite, history and backups. Delete it within 24 hours or on the first start after an outage.                         | Partial |
 
 ### Memory
 

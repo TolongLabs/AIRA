@@ -210,6 +210,13 @@ wait pickups. All ten tasks reported. Wait responses took about 0.3 seconds in t
 ran 300 session calls with and without synthetic stamping. The synthetic journal matched 100 shuffled quotes.
 These probes do not establish day-long pickup, native permission behavior or phone delivery.
 
+The isolated release rehearsal used disposable CLI profiles, synthetic identities and a local TLS proxy.
+Claude Code, Codex and OpenCode completed consent. The SDK used those grants to test both protocol revisions.
+Three concurrent refreshes per client after a simulated two-hour sleep kept all connections active. The Python
+adapter delivered 24 cards to a simulated endpoint with a p95 of 1.07 seconds. The slowest of three open waits
+picked up its answer in 97 ms. A disabled restart after 25 simulated hours found none of the 33 test strings.
+A separate rollback ended an open wait and cancelled a pending card and partial upload.
+
 1. Release the pack reader first. Verify direct replies. Deploy the gateway key in warn mode. Configure all senders
    and require a full day without missing tokens before enforcement.
 2. Verify both patches and the photo fixture against the installed gateway. Test real clients, id stamping, permission
