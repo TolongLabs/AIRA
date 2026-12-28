@@ -139,6 +139,14 @@ const fields = {
   records: { retentionDays: 'value', diagnosticsHours: 'value', windowDays: 'value', feedbackDays: 'value' },
   log: { level: 'value' },
   gateway: { requireToken: 'value', hostDataDir: 'presence', selfIds: 'count', jobs: 'count' },
+  agents: {
+    enabled: 'value',
+    port: 'value',
+    publicUrl: 'origin',
+    clientIpHeader: 'value',
+    maxFileBytes: 'value',
+    explainPerDay: 'value'
+  },
   storage: {
     path: 'presence',
     minFreeMb: 'value',

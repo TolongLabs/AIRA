@@ -782,10 +782,30 @@ describe('situational depth migration', () => {
     )
   })
 
+  it('adds agent metadata at 0028 on both fresh and existing databases', () => {
+    for (const previous of [0, 27]) {
+      const storage = tmpStorage({ migrate: false })
+      if (previous)
+        applyMigrations(
+          storage,
+          readMigrations().filter((m) => m.version <= previous)
+        )
+      expect(applyMigrations(storage)).toContain(28)
+      expect(storage.read((db) => db.prepare('SELECT epoch FROM agent_state').pluck().get())).toBe(0)
+      expect(
+        storage.read((db) =>
+          db.prepare("SELECT dflt_value FROM pragma_table_info('turn') WHERE name='source'").pluck().get()
+        )
+      ).toBe("'chat'")
+      expect(applyMigrations(storage)).toEqual([])
+      storage.check()
+    }
+  })
+
   it('a database at 0026 gains the depth columns from 0027 alone', () => {
     const storage = tmpStorage({ migrate: false })
     const migrations = readMigrations()
-    expect(migrations.at(-1)).toMatchObject({ version: 27, name: 'situational_depth' })
+    expect(migrations.find((m) => m.version === 27)).toMatchObject({ version: 27, name: 'situational_depth' })
     expect(
       applyMigrations(
         storage,
@@ -793,7 +813,12 @@ describe('situational depth migration', () => {
       )
     ).toHaveLength(26)
     expect(depthColumns(storage)).toEqual([])
-    expect(applyMigrations(storage)).toEqual([27])
+    expect(
+      applyMigrations(
+        storage,
+        migrations.filter((m) => m.version <= 27)
+      )
+    ).toEqual([27])
     expect(depthColumns(storage).map((column) => column.name)).toEqual(DEPTH_COLUMNS.map(([name]) => name))
   })
 })

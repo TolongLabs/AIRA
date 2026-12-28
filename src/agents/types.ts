@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { Db } from '../storage/database.js'
+import type { Config } from '../config/schema.js'
+import type { Db, Storage } from '../storage/database.js'
 
 export const AGENT_MOMENTS = [
   'finished',
@@ -26,7 +27,15 @@ export type ClientApp = 'claude-code' | 'codex' | 'opencode' | 'unknown'
 /** Built only by a door that proved it. Never from a tool argument. */
 export type Actor =
   | { door: 'mcp'; connectionId: string; subjectId: string; app: ClientApp }
-  | { door: 'whatsapp' | 'turn'; subjectId: string; chatId: string; chatType: 'dm' | 'group' }
+  | {
+      door: 'whatsapp' | 'turn'
+      subjectId: string
+      chatId: string
+      chatType: 'dm' | 'group'
+      provenance?: InboundEvent['provenance']
+      eventAtMs?: number
+      quotedMid?: string
+    }
 
 export type Action =
   | { do: 'call'; session: string; clientSessionId: string }
@@ -83,7 +92,11 @@ export interface Store {
   add(db: Db, kind: Kind | 'outcome', row: Record<string, string | number | null>): string
   sessions(db: Db, who: { subjectId: string; sharedIn?: string }): SessionRow[]
   session(db: Db, id: string): SessionRow | null
-  checkIn(db: Db, connectionId: string, i: { clientSessionId: string; name: string; project: string }): SessionRow
+  checkIn(
+    db: Db,
+    connectionId: string,
+    i: { clientSessionId: string; name: string; project: string; state?: 'working' | 'idle' }
+  ): SessionRow
 }
 
 export interface Membership {
@@ -120,6 +133,8 @@ export interface OutboxItem {
   text?: { body: string; deadline: Date }
   fileId?: string
   replyTo?: string
+  page?: number
+  reason?: string
 }
 export interface Delivery {
   id: string
@@ -172,6 +187,8 @@ export interface Caller {
 }
 
 export interface AgentsService {
+  /** Validate a caller even for a read or a wait. No other connection may inspect the handle. */
+  inspect(a: Actor, i: Caller): { maxWait: number; statusOnly: boolean }
   // MCP door. Errors are thrown as AgentError, and the door builds the envelope.
   checkIn(
     a: Actor,
@@ -180,11 +197,11 @@ export interface AgentsService {
   report(
     a: Actor,
     i: Caller & { outcome: 'finished' | 'failed'; text: string; operationId?: string }
-  ): { delivery: 'dm' | 'dm_and_group' | 'list_only' | 'held' }
+  ): { repeated?: boolean; delivery: 'dm' | 'dm_and_group' | 'list_only' | 'held' }
   ask(
     a: Actor,
     i: Caller & { question: string; operationId?: string }
-  ): { question_id: string; delivery: 'dm' | 'held'; expires_at: string }
+  ): { repeated?: boolean; question_id: string; delivery: 'dm' | 'held'; expires_at: string }
   startFile(
     a: Actor,
     i: Caller & { requestId: string; filename: string; bytes: number }
@@ -199,8 +216,8 @@ export interface AgentsService {
   /** The response was written in full (`true`), or the connection closed first (`false`). */
   settle(call: string, written: boolean): void
   // WhatsApp door
-  ingress(event: InboundEvent): boolean
-  poll(capabilities: Record<'send' | 'mentions' | 'groups' | 'resolveLid', boolean>): {
+  ingress(event: InboundEvent): Promise<boolean>
+  poll(capabilities: BridgeCapabilities): {
     deliveries: { id: string; group?: string }[]
     members: string[]
     chats: { id: string; on: boolean; outage: string }[]
@@ -213,14 +230,30 @@ export interface AgentsService {
     a: Actor,
     i: { session: string; want: 'message' | 'file' | 'next_result_here'; fileTo?: 'dm' | 'here'; instruction?: string }
   ): { status: 'ready'; draftId: string } | { status: 'which'; options: string[] }
+  shutdown(): void
   sweep(now: Date): { expired: number; purged: number }
 }
 
 export type Explain = (i: { packId: string; request: string; text: string }) => Promise<string | null>
 
 export interface AgentsAdmin {
-  status(): { listener: boolean; adapterSeenAt: string | null; packsMissingLines: string[] }
-  people(): { subjectId: string; name: string; allowed: boolean; connections: number; conflicted: boolean }[]
+  status(): {
+    listener: boolean
+    publicUrl: string
+    capabilities: BridgeCapabilities | null
+    adapterSeenAt: string | null
+    packsMissingLines: string[]
+  }
+  people(): {
+    subjectId: string
+    name: string
+    allowed: boolean
+    connections: number
+    machines: number
+    apps: number
+    lastUsedAt: string | null
+    conflicted: boolean
+  }[]
   setPerson(subjectId: string, change: 'allow' | 'remove' | 'disconnect' | 'clear_conflict', actor: string): void
 }
 
@@ -235,3 +268,27 @@ export interface CardInput {
   mentionName?: string
 }
 export type RenderCard = (input: CardInput) => string // WhatsApp marks, at most 3,900 characters
+
+export type BridgeCapabilities = Record<'send' | 'mentions' | 'groups' | 'resolveLid', boolean>
+export type AgentAlert =
+  | 'agents_adapter_silent'
+  | 'agents_delivery_stuck'
+  | 'agents_spool_overdue'
+  | 'agents_key_reuse'
+  | 'agents_keys_reset'
+  | 'agents_neutral_line'
+
+/** Internal chat ids in the store. Only the adapter boundary takes and returns native ids. */
+export interface AgentRuntime {
+  storage: Storage
+  root: string
+  now: () => Date
+  config: Config['agents']
+  diskOk: () => boolean
+  enabledHere: (chatId: string) => boolean
+  alert: (kind: AgentAlert) => void
+  log: (event: string, fields: Record<string, string | number | boolean>) => void
+}
+
+export const TEXT_TTL_MS = (23 * 60 + 50) * 60_000
+export const FILE_TYPES = ['pdf', 'html', 'md', 'txt', 'csv', 'json', 'png', 'jpg'] as const

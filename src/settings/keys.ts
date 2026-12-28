@@ -145,6 +145,7 @@ export const SETTING_KEYS: Record<string, SettingDefinition> = {
   'photos.maxPerSenderPer10Min': { schema: z.number().int().min(1).max(60), default: 20 },
   'photos.maxPerChatPerHour': { schema: z.number().int().min(1).max(500), default: 60 },
   'tools.maxPerMessage': { schema: z.number().int().min(1).max(8), default: 3 },
+  'features.agents': { schema: z.boolean(), default: false },
   'features.owner': { schema: z.boolean(), default: false },
   'features.autofetch': { schema: z.boolean(), default: false },
   footerEmoji: {
