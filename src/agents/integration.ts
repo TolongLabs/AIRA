@@ -155,9 +155,10 @@ export function integrateAgents(deps: Dependencies) {
   }, 60000)
   timer.unref()
   let deadline = 0
+  let inFlightAcks = 0
   let drained: (() => void) | undefined
   function checkClaims() {
-    if (!drained) return
+    if (!drained || inFlightAcks) return
     if (storage.read((db) => db.prepare("SELECT 1 FROM agent_outbox WHERE state='claimed' LIMIT 1").get())) return
     drained()
     drained = undefined
@@ -204,7 +205,13 @@ export function integrateAgents(deps: Dependencies) {
         storage.read(
           (db) => !!db.prepare("SELECT 1 FROM agent_outbox WHERE state='claimed' AND delivery_id=?").get(id)
         ),
-      checkClaims
+      beginAck() {
+        inFlightAcks++
+        return () => {
+          inFlightAcks--
+          checkClaims()
+        }
+      }
     },
     tools,
     person: on ? (id: string) => storage.read((db) => authority.person(db, id)) : undefined,

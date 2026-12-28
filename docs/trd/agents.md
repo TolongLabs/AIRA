@@ -118,7 +118,9 @@ use the existing gateway environment variable `AIRA_HOST_DATA_DIR` as their root
 bench use the key of their own scratch store. Log a missing credential with the matched route, never the header.
 Check the bearer before reading bodies. Always authenticate the six POST routes under `/v1/aira/agents/`.
 At shutdown refuse new claims, end waits and accept authenticated acknowledgements for outstanding deliveries
-within the existing shutdown grace period. Close immediately when drained.
+within the existing shutdown grace period. Finish outstanding acknowledgement responses before closing. A dropped
+response must not stall shutdown. Accept repeated failure acknowledgements for a refused delivery even after its
+retry becomes due or is cancelled, without changing its state.
 
 | Route   | Purpose                                                                                                   |
 | ------- | --------------------------------------------------------------------------------------------------------- |
