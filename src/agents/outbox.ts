@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { Db } from '../storage/database.js'
 import { type DeliverySettings, mayDeliver } from '../turn/deliver.js'
 import { allowedDm } from './membership.js'
-import { type CardOptions, renderCard, renderList, selectLine } from './render.js'
+import { type CardOptions, cardClock, renderCard, renderList } from './render.js'
 import { agentPath, requireTextSlot, unlinkIfPresent } from './spool.js'
 import {
   AgentError,
@@ -18,6 +18,7 @@ import {
   type Store,
   TEXT_TTL_MS
 } from './types.js'
+import {chooseVariant} from './voice.js'
 
 interface Options {
   store: Store
@@ -31,6 +32,7 @@ interface Options {
 
 interface Row {
   delivery_id: string
+  created_at: string
   chat_id: string
   wa_id: string
   type: 'dm' | 'group'
@@ -106,7 +108,7 @@ function confirmation(db: Db, row: Row, card: CardOptions, spool: Spool, now: Da
   return true
 }
 
-function message(db: Db, row: Row, card: CardOptions, spool: Spool, now: Date): boolean {
+function message(db: Db, row: Row, card: CardOptions, spool: Spool, now: Date,timeZone?: string): boolean {
   if (!row.about) return false
   const source = db
     .prepare<unknown[], { kind: string; state: string; created_at: string; text_expires_at: string }>(
@@ -138,7 +140,7 @@ function message(db: Db, row: Row, card: CardOptions, spool: Spool, now: Date): 
       failed: '⚠️ Stopped',
       finished: '✅ Done'
     }
-    card.status = status[row.moment as keyof typeof status] + ' · Sent ' + source.created_at
+    card.status = status[row.moment as keyof typeof status] + ' · Sent ' + cardClock(timeZone).format(new Date(source.created_at))
   } else if (row.moment !== 'pickedUp' && (!card.statusOnly || row.moment === 'expired')) {
     card.quote = spool.read(row.about, now) ?? undefined
   }
@@ -202,14 +204,7 @@ function render(runtime: AgentRuntime, options: Options, db: Db, row: Row, now: 
   const name = group ? session?.shares.find((s) => s.chatId === chatId)?.shownName : session?.name
   if (session && (!name || session.subjectId !== subjectId)) return
   const lines = options.lines(chatId)[moment]
-  const previous = db
-    .prepare(
-      `SELECT variant FROM agent_outbox WHERE chat_id=? AND moment=? AND variant IS NOT NULL
-      ORDER BY claimed_at DESC,rowid DESC LIMIT 1`
-    )
-    .pluck()
-    .get(chatId, moment) as number | undefined
-  const variant = selectLine(lines, previous ?? null)
+  const variant = chooseVariant(db,chatId,moment,lines)
   const card: CardOptions = {
     moment,
     line: lines[variant]!,
@@ -238,7 +233,7 @@ function render(runtime: AgentRuntime, options: Options, db: Db, row: Row, now: 
         .get(row.file_id, chatId) as string | null
       if (mid) delivery.replyTo = mid
     }
-  } else if (updates.has(moment) && !message(db, row, card, spool, now)) return
+  } else if (updates.has(moment) && !message(db, row, card, spool, now,runtime.timeZone)) return
   if (group && ['file', 'finished', 'failed'].includes(moment)) {
     const owner = db
       .prepare<[string], { wa_id: string; display_name: string | null }>(
@@ -259,6 +254,11 @@ function settleFile(db: Db, file: string | null, confirmed: boolean) {
     confirmed ? 'sent' : 'cancelled',
     file
   )
+}
+
+function logDelivery(runtime: AgentRuntime, row: Pick<Row,'moment'|'attempts'|'created_at'>, state: string, now: Date) {
+  const waitMs = Math.max(0, +now - Date.parse(row.created_at))
+  runtime.log('agents.delivery', {moment:row.moment, state, attempts:row.attempts, waitMs})
 }
 
 function cleanup(runtime: AgentRuntime, rows: Row[], spool?: Spool) {
@@ -290,6 +290,7 @@ export function sweepDeliveries(runtime: AgentRuntime, now: Date): void {
     ).run(delays.length, at)
     return lost
   })
+  for(const row of rows) logDelivery(runtime, row, 'unknown', now)
   cleanup(runtime, rows)
 }
 
@@ -349,6 +350,7 @@ export function createOutbox(
       file_id: item.fileId ?? null,
       moment: item.moment,
       page: item.page ?? null,
+      variant: item.variant ?? null,
       reason,
       for_subject_id: item.forSubject,
       reply_to_mid: item.replyTo ?? null,
@@ -358,6 +360,7 @@ export function createOutbox(
       not_before: at,
       text_expires_at: deadline
     })
+    if (muted) logDelivery(runtime,{moment:item.moment,attempts:0,created_at:at},'cancelled',now)
     if (muted && item.fileId) {
       const file = item.fileId
       settleFile(db, file, false)
@@ -378,6 +381,7 @@ export function createOutbox(
     if (!store.move(db, 'delivery', row.delivery_id, 'pending', 'cancelled', { finished_at: now.toISOString() })) return
     settleFile(db, row.file_id, false)
     removed.push(row)
+    logDelivery(runtime,row,'cancelled',now)
     if (denied && row.type === 'group' && (row.file_id || ['finished', 'failed'].includes(row.moment))) {
       const dm = allowedDm(runtime, db, row.for_subject_id)
       if (dm)
@@ -475,6 +479,7 @@ export function createOutbox(
           })
         )
           return null
+        logDelivery(runtime,{...row,attempts:row.attempts+1},'claimed', now)
         return rendered.delivery
       })
       cleanup(runtime, removed, spool)
@@ -500,6 +505,7 @@ export function createOutbox(
             })
           )
             return false
+          logDelivery(runtime,row,outcome, now)
           if (!delay) {
             if (outcome === 'confirmed') told(db, row)
             settleFile(db, row.file_id, outcome === 'confirmed')

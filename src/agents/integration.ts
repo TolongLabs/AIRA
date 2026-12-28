@@ -56,6 +56,7 @@ export function integrateAgents(deps: Dependencies) {
     storage,
     now,
     config: config.agents,
+    timeZone: config.format.timeZone,
     diskOk: deps.diskOk,
     enabledHere: (id) => settings(id)['features.agents']?.value === true,
     alert: (kind) => alerter.raise(kind, {}),

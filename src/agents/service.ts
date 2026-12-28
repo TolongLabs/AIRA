@@ -136,7 +136,7 @@ export function createAgents(runtime: AgentRuntime, options: Options) {
   const spool = createSpool(runtime)
   const endAccess: EndAccess = withEndNotices(runtime, createEndAccess(runtime, spool), {
     queue: (db, item) => outbox.queue(db, item),
-    line: (chat) => options.lines(chat).trouble[0]!,
+    lines: (chat) => options.lines(chat).trouble,
     wake: () => handoff.wake()
   })
   const store = createStore(runtime, endAccess)

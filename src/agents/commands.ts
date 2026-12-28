@@ -2,12 +2,12 @@ import type { Db } from '../storage/database.js'
 import { setupCommands } from './facts.js'
 import {
   type CardOptions,
+  cardClock, 
   renderCard,
   renderHelp,
   renderList,
   renderSlash,
-  type SlashInput,
-  selectLine
+  type SlashInput
 } from './render.js'
 import {
   type Action,
@@ -26,6 +26,7 @@ import {
   type Store,
   TEXT_TTL_MS
 } from './types.js'
+import {chooseVariant} from './voice.js'
 
 type Speaker = Exclude<Actor, { door: 'mcp' }>
 interface Options {
@@ -71,7 +72,8 @@ function groupIndex(label: string) {
   return n - 1
 }
 
-function listBody(db: Db, subject: string, sessions: SessionRow[], groups: Group[], now: Date, page: number) {
+function listBody(db: Db, subject: string, sessions: SessionRow[], groups: Group[], now: Date, page: number, timeZone?: string) {
+  const clock=cardClock(timeZone)
   const missed: { session: string; moment: AgentMoment; time: string }[] = []
   const render = () => renderList({ sessions, groups, now, page, missed })
   let body = render()
@@ -85,7 +87,7 @@ function listBody(db: Db, subject: string, sessions: SessionRow[], groups: Group
   let about: string | undefined
   // The acknowledgement clears a timestamp prefix. Never split a batch with the same timestamp.
   for (const [index, update] of updates.entries()) {
-    missed.push({ session: update.session, moment: moments[update.outcome], time: update.at.slice(11, 16) })
+    missed.push({ session: update.session, moment: moments[update.outcome], time: clock.format(new Date(update.at)) })
     if (updates[index + 1]?.at === update.at || index === 200) continue
     const candidate = render()
     if (candidate.length > 3900 || candidate === body) break
@@ -130,18 +132,9 @@ export function createCommands(runtime: AgentRuntime, options: Options) {
     function card(input: Omit<CardOptions, 'line'>) {
       const { moment } = input
       const lines = options.lines(chatId)[moment]
-      const previous = db
-        .prepare<[string, string], number>(
-          `
-        SELECT variant FROM agent_outbox WHERE chat_id=? AND moment=? AND variant IS NOT NULL
-        ORDER BY rowid DESC LIMIT 1`
-        )
-        .pluck()
-        .get(chatId, moment)
-      const variant = selectLine(lines, previous ?? null)
+      const variant = chooseVariant(db,chatId,moment,lines)
       const body = renderCard({ ...input, line: lines[variant]! })
-      const id = outbox.queue(db, { ...base, moment, text: text(body) })
-      db.prepare('UPDATE agent_outbox SET variant=? WHERE delivery_id=?').run(variant, id)
+      outbox.queue(db, { ...base, moment, text: text(body), variant })
       return true
     }
 
@@ -244,7 +237,7 @@ export function createCommands(runtime: AgentRuntime, options: Options) {
       }
       if (!sessions.length && !machines(db, subjectId).length)
         return reply({ kind: 'setup', commands: setupCommands(runtime.config.publicUrl) })
-      const { body, about } = listBody(db, subjectId, sessions, groups, now, page)
+      const { body, about } = listBody(db, subjectId, sessions, groups, now, page, runtime.timeZone)
       return slash(body, about)
     }
 

@@ -131,6 +131,7 @@ export interface OutboxItem {
   about?: string
   /** Only for a reply and an explanation. A group list has none: it is made at the claim. */
   text?: { body: string; deadline: Date }
+  variant?: number
   fileId?: string
   replyTo?: string
   page?: number
@@ -286,6 +287,7 @@ export interface AgentRuntime {
   root: string
   now: () => Date
   config: Config['agents']
+  timeZone?: string
   diskOk: () => boolean
   enabledHere: (chatId: string) => boolean
   alert: (kind: AgentAlert) => void

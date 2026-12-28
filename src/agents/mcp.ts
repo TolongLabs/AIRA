@@ -207,6 +207,7 @@ export function handleMcp(
       server.setRequestHandler('tools/list', () => ({ tools }))
       // Validate here so both eras get an envelope even when the input fails its published schema.
       server.setRequestHandler('tools/call', async ({ params }, { mcpReq }) => {
+        const started=performance.now()
         let envelope: Envelope<unknown>
         const signal = AbortSignal.any([closed.signal, mcpReq.signal])
         try {
@@ -254,6 +255,11 @@ export function handleMcp(
         } catch (error) {
           envelope = failure(error, runtime.config.maxFileBytes)
         }
+        runtime.log('agents.call', {
+          tool: Object.hasOwn(schemas,params.name) ? params.name : 'unknown',
+          code: envelope.ok ? 'ok' : envelope.code,
+          durationMs: Math.round(performance.now()-started)
+        })
         return server.projectCallToolResult(
           {
             structuredContent: envelope,

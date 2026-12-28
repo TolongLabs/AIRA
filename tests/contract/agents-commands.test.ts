@@ -238,13 +238,14 @@ it('keeps the rendered page numbers through check-ins and never substitutes a de
 
 it('shows a chronological prefix and acknowledges only the displayed outcomes', () => {
   const f = fixture()
+  f.runtime.timeZone = 'Asia/Kuala_Lumpur'
   f.storage.tx((db) => {
     const add = db.prepare("INSERT INTO agent_outcome VALUES(?,'owner',?,'picked_up',?)")
     for (let i = 150; i >= 0; i--)
       add.run('message-' + i, 'synthetic update ' + i, new Date(+f.runtime.now() - (150 - i) * 1000).toISOString())
   })
   const body = f.dmReply('/dev')!
-  expect(body).toContain('synthetic update 0* · 📨 Picked Up 00:57')
+  expect(body).toContain('synthetic update 0* · 📨 Picked Up 08:57')
   expect(body.indexOf('update 0*')).toBeLessThan(body.indexOf('update 1*'))
   expect(body.length).toBeLessThanOrEqual(3900)
   const shown = body.match(/synthetic update /g)!.length
