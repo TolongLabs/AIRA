@@ -56,6 +56,14 @@ function fromId(platform: DiscoveryPlatform, item: Row): string | undefined {
   }
 }
 
+function bilibiliVideo(item: Row): Row | undefined {
+  if (item.goto !== 'av' || typeof item.uri !== 'string') return
+  const id = /^bilibili:\/\/video\/([1-9]\d{0,19})(?:\?[^#\s]*)?$/.exec(item.uri)?.[1]
+  const av = row(item.av)
+  if (!id || id !== item.param || !av) return
+  return { url: 'https://www.bilibili.com/video/av' + id, title: av.title }
+}
+
 function postLink(platform: DiscoveryPlatform, item: Row): string | undefined {
   const links = [
     item.permalink,
@@ -104,7 +112,13 @@ export function createTregSearch(token: string, fetcher: typeof fetch = fetch): 
       let item = raw
       if (platform === 'tiktok') item = row(raw.aweme_info) ?? raw
       if (platform === 'instagram') item = row(raw.media) ?? raw
-      const link = postLink(platform, item)
+      let link = postLink(platform, item)
+      if (!link && platform === 'bilibili') {
+        const video = bilibiliVideo(item)
+        if (!video) continue
+        item = video
+        link = postLink(platform, item)
+      }
       if (!link || results.has(link)) continue
       const snippet = text(
         item.title,
