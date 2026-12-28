@@ -52,6 +52,7 @@ function decide(
       forSubject: actor.subjectId,
       moment,
       reason,
+      about: moment === 'notOwner' && actor.chatType === 'group' ? event.quotedMid : undefined,
       replyTo: event.mid
     })
     return true

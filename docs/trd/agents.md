@@ -62,6 +62,9 @@ the person and bot belong. Use only bridge-proven aliases. Conflicts and unknown
 must be younger than ten minutes to share and ten seconds to deliver. Recheck on confirm and claim. Unsharing,
 a project change or a departure cancels pending group work. Other speakers cannot see, answer or manage the session.
 Group replies never include machine, project, connection status or another person's session list.
+For a member who mentions AIRA while quoting another person's group card, a refusal can repeat only the name
+already displayed on that share. Recheck the share and the owner's membership at claim time. Otherwise use
+“this session” without a name. Consume unmentioned replies silently.
 
 The five tools are `check_in`, `report`, `ask_user`, `get_messages` and `send_file`. Serve both MCP eras through the
 stateless SDK handler. Every successful call can carry the oldest ten waiting messages as structured content and
