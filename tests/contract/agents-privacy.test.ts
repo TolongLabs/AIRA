@@ -91,7 +91,8 @@ describe('the authenticated app, gateway and private store', () => {
     const model = queueModel([
       {
         toolCalls: [
-          { name: 'agents_prepare', id: 'prepare', args: { session: 'payroll', want: 'message', instruction } }
+          { name: 'agents_prepare', id: 'prepare', args: { session: 'payroll', want: 'message', instruction } },
+          { name: 'agents_prepare', id: 'again', args: { session: 'payroll', want: 'message', instruction:'second action' } }
         ]
       },
       { text: 'must not be sent' }
@@ -109,6 +110,7 @@ describe('the authenticated app, gateway and private store', () => {
     expect(f.value("SELECT count(*) FROM session_message WHERE role='assistant'")).toBe(0)
     expect(f.value("SELECT memory_skip FROM session_message WHERE role='user'")).toBe(1)
     expect(f.value('SELECT count(*) FROM agent_message')).toBe(0)
+    expect(f.value("SELECT count(*) FROM tool_call WHERE tool='agents_prepare'")).toBe(1)
     expect(f.value("SELECT kind FROM receipt WHERE tool='agents_prepare'")).toBe('agents.prepared')
     const body = await f.claim('confirm')
     expect(body).toContain(instruction)

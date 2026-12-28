@@ -77,6 +77,8 @@ export async function waitForPreparation<T>(work: Promise<T>, signal: AbortSigna
 /** A run-local fence around the turn's shared counters. Preparation cannot be entered twice. */
 export class ToolRunBudget {
   readonly state: TurnToolBudget
+  agentPrepared = false
+  private preparingAgent?: Promise<void>
   private active = true
   private slotUsed = false
   private readonly preparationAbort = new AbortController()
@@ -170,6 +172,7 @@ export class ToolRunBudget {
   allows(tool: OfferedTool, catalog = false, dispatch = false): boolean {
     this.refreshLimit()
     if (
+      this.agentPrepared ||
       !this.active ||
       this.input.signal.aborted ||
       (this.state.chainLimit && this.input.deferredPhotoCall === undefined) ||
@@ -193,6 +196,12 @@ export class ToolRunBudget {
     }
     // Legacy dispatch lets the registry record its own post-read refusals.
     return (dispatch && !this.input.sharedBudget) || tool.available?.() !== false
+  }
+
+  /** Both transports can issue concurrent tools. A committed card owns the rest of the turn. */
+  async reserveForCall(tool: OfferedTool){
+    while (this.preparingAgent) await this.preparingAgent
+    return this.reserve(tool)
   }
 
   /** Reserves synchronously before the handler runs. The registry still owns access and commit checks. */
@@ -223,6 +232,7 @@ export class ToolRunBudget {
     const pending = new Promise<void>((done) => {
       resolve = done
     })
+    if (tool.schema.name === 'agents_prepare') this.preparingAgent = pending
     this.inFlight.set(pending, started)
     return {
       number,
@@ -232,6 +242,7 @@ export class ToolRunBudget {
         this.state.toolMs += elapsed
         if (this.input.phase === 'photo-prepare') this.state.preparationToolMs += elapsed
         else this.state.factualToolMs += elapsed
+        if (this.preparingAgent===pending) this.preparingAgent=undefined
         this.inFlight.delete(pending)
         this.refreshLimit()
         resolve()
@@ -239,7 +250,8 @@ export class ToolRunBudget {
     }
   }
 
-  recordResult(callId: string, result: { ok: boolean; content: string; receiptId?: string }): void {
+  recordResult(callId: string, result: { ok: boolean; content: string; receiptId?: string }, toolName?: string): void {
+    if (toolName === 'agents_prepare' && result.ok && result.receiptId) this.agentPrepared = true
     if (result.receiptId) this.state.receipts.push(result.receiptId)
     if (this.input.phase === 'photo-prepare') {
       this.state.preparation = { callId, ok: result.ok, content: result.content, receiptId: result.receiptId }
@@ -250,6 +262,7 @@ export class ToolRunBudget {
   async close(confirmed = true, retryable = false): Promise<void> {
     if (!this.active) return
     this.active = false
+    if (this.preparingAgent) await this.preparingAgent
     if (this.input.phase === 'photo-prepare' && this.inFlight.size) {
       this.preparationAbort.abort()
       const remaining = Math.min(PREPARATION_CLOSE_MS, this.preparationCloseDeadline - this.now().getTime())
@@ -303,6 +316,7 @@ export interface ToolSession {
   token: string
   /** What the turn's tool calls did so far. */
   state: TurnToolBudget
+  readonly agentPrepared: boolean
   /** Ends the session. Its token is refused from now on. Safe to call twice. */
   end(confirmed?: boolean, retryable?: boolean): Promise<void>
 }
@@ -413,7 +427,7 @@ export function createToolServer(options: {
           content: [{ type: 'text', text: outcomePayload({ kind: 'refused', reason: 'unknown tool' }) }]
         }
       }
-      const reservation = session.budget.reserve(tool)
+      const reservation = await session.budget.reserveForCall(tool)
       const { state } = session.budget
       if (!reservation) {
         return {
@@ -437,13 +451,17 @@ export function createToolServer(options: {
             callId,
             session.phase ? AbortSignal.any([session.signal, reservation.signal]) : session.signal
           )
-          session.budget.recordResult(callId, result)
+          session.budget.recordResult(callId, result, toolName)
           return {
             ...(result.ok ? {} : { isError: true }),
             content: [{ type: 'text', text: result.content }]
           }
         } catch (error) {
-          options.logger.warn('mcp_tool_failed', { turnId: session.turnId, tool: toolName, error })
+          options.logger.warn('mcp_tool_failed', {
+            turnId: session.turnId,
+            tool: toolName,
+            ...(toolName === 'agents_prepare' ? {} : { error })
+          })
           const content = outcomePayload({ kind: 'error', reason: 'tool threw' })
           session.budget.recordResult(callId, { ok: false, content })
           return { isError: true, content: [{ type: 'text', text: content }] }
@@ -543,6 +561,9 @@ export function createToolServer(options: {
       return {
         token,
         state: budget.state,
+        get agentPrepared() {
+          return budget.agentPrepared
+        },
         end(confirmed = true, retryable = false) {
           sessions.delete(token)
           if (turn.phase) abort.abort()

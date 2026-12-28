@@ -1245,6 +1245,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     })
     const server = createGatewayServer({
       agentsGateway: agents?.gateway,
+      agentsDrain: agents?.drain,
       ...(standalone ? {} : { legacyAuth: { mode: config.gateway.requireToken, token: legacyToken } }),
       turns,
       photoGateway,
@@ -1352,7 +1353,18 @@ export async function createApp(options: AppOptions): Promise<App> {
       }
     })
 
-    let closed = false
+    let closing: Promise<void> | undefined
+    async function shutdown() {
+      serviceReady = false
+      const deadline = performance.now() + config.shutdown.graceMs
+      await Promise.all([turns.drain(config.shutdown.graceMs), agents?.close(deadline)])
+      server.closeAllConnections()
+      if (server.listening) await new Promise((resolve) => server.close(resolve))
+      siteServer.closeAllConnections()
+      if (siteServer.listening) await new Promise((resolve) => siteServer.close(resolve))
+      for (const stop of closers) await stop()
+      storage.close()
+    }
     return {
       storage,
       paths,
@@ -1394,18 +1406,9 @@ export async function createApp(options: AppOptions): Promise<App> {
           siteServer.once('error', reject)
           siteServer.listen(port, host, () => resolve(siteServer.address() as AddressInfo))
         }),
-      async close() {
-        if (closed) return
-        closed = true
-        // Stop admitting turns, let running turns finish, then stop the rest.
-        serviceReady = false
-        await Promise.all([turns.drain(config.shutdown.graceMs), agents?.close()])
-        server.closeAllConnections()
-        if (server.listening) await new Promise((resolve) => server.close(resolve))
-        siteServer.closeAllConnections()
-        if (siteServer.listening) await new Promise((resolve) => siteServer.close(resolve))
-        for (const stop of closers) await stop()
-        storage.close()
+      close() {
+        closing ??= shutdown()
+        return closing
       }
     }
   } catch (error) {

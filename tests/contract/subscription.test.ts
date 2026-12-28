@@ -244,6 +244,99 @@ describe('the subscription transport', () => {
   }
 
   describe('tool server', () => {
+    it('blocks queued and cached calls after a draft commits without spending their reservations', async () => {
+      const entered = Promise.withResolvers<void>()
+      const queued = Promise.withResolvers<void>()
+      const { server, url } = await startToolServer(undefined, undefined, (line) => {
+        if (JSON.parse(line).tool === 'weather') queued.resolve()
+      })
+      const log: { args: unknown; callId: string }[] = []
+      const prepare = makeTool('agents_prepare', log)
+      prepare.call = async () => {
+        entered.resolve()
+        await queued.promise
+        return { ok: true, content: 'prepared', receiptId: 'draft-1' }
+      }
+      const session = server.open({
+        turnId: 'draft-turn',
+        tools: [prepare, makeTool('weather', log)],
+        signal: new AbortController().signal
+      })
+      const client = await mcpClient(url, session.token)
+      try {
+        const first = client.callTool({ name: 'agents_prepare' })
+        await entered.promise
+        const later = client.callTool({ name: 'weather' })
+        expect((await first).isError).toBeFalsy()
+        expect((await later).isError).toBe(true)
+        expect((await client.listTools()).tools).toEqual([])
+        expect((await client.callTool({ name: 'agents_prepare' })).isError).toBe(true)
+        expect(log).toEqual([])
+        expect(session.state).toMatchObject({ toolCalls: 1, receipts: ['draft-1'] })
+      } finally {
+        queued.resolve()
+        await session.end()
+        await client.close()
+      }
+    })
+
+    it.each([
+      ['success', true, 'NO_REPLY'],
+      ['error', true, 'NO_REPLY'],
+      ['success', false, 'Which session?']
+    ] as const)('handles a late %s after agents_prepare committed=%s', async (subtype, committed, expected) => {
+      const { server, url } = await startToolServer()
+      const fallback = makeFallback()
+      const onCall = vi.fn()
+      const prepare = makeTool('agents_prepare', [], { receipt: true })
+      if (!committed) prepare.call = async () => ({ ok: false, content: 'which' })
+      let requests = 0
+      const runner = createSubscriptionRunner({
+        subscription: { runnerUrl, toolServerUrl: url },
+        model: 'fixture',
+        effort: '',
+        runnerToken: RUNNER_TOKEN,
+        toolServer: server,
+        breaker: createBreaker({ breakerMs: 60_000 }),
+        logger: createLogger({ level: 'error', module: 'sub-test' }),
+        fallback,
+        fetch: async (_input, init) => {
+          requests++
+          const client = await mcpClient(url, JSON.parse(String(init?.body)).tools.token)
+          try {
+            await client.callTool({ name: 'agents_prepare' })
+          } finally {
+            await client.close()
+          }
+          return Response.json({
+            type: 'result',
+            subtype,
+            result: 'Which session?',
+            usage: { input_tokens: 9, output_tokens: 2 },
+            total_cost_usd: 0.02
+          })
+        }
+      })
+      const result = await runner.run({
+        system: [],
+        messages: [],
+        tools: [prepare],
+        context: makeContext(),
+        signal: new AbortController().signal,
+        onCall
+      })
+      expect(result).toMatchObject({
+        text: expected,
+        receipts: committed ? ['rcpt_1'] : [],
+        usage: { inputTokens: 9, outputTokens: 2 },
+        costUsd: 0.02
+      })
+      expect(onCall).toHaveBeenCalledTimes(1)
+      expect(onCall).toHaveBeenCalledWith(result.calls[0])
+      expect(requests).toBe(1)
+      expect(fallback.calls).toBe(0)
+    })
+
     it('retires the photo token and permits one cached factual catalog subject to command order and remaining budget', async () => {
       let clock = 0
       const { server, url } = await startToolServer({ maxCallsPerTurn: 4, timeBudgetMs: 100 }, () => new Date(clock))

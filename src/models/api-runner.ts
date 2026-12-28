@@ -52,7 +52,6 @@ export interface ApiRunnerOptions {
 
 /** What one turn's loop shares between the model adapter and the tool adapters. */
 interface LoopState {
-  agentPrepared?: boolean
   system: PromptBlock[]
   messages: ModelMessage[]
   tools: OfferedTool[]
@@ -131,7 +130,7 @@ class SeamLlm extends BaseLlm {
 
   async *generateContentAsync(llmRequest: LlmRequest): AsyncGenerator<LlmResponse, void> {
     const { state } = this
-    if (state.agentPrepared) {
+    if (state.budget.agentPrepared) {
       // Confirmation is a code-rendered card. A second completion could contradict it.
       state.text = NO_REPLY
       yield { content: { role: 'model', parts: [{ text: NO_REPLY }] }, turnComplete: true }
@@ -305,7 +304,7 @@ async function executeTool(
   state: LoopState,
   options: ApiRunnerOptions
 ) {
-  const reservation = state.budget.reserve(tool)
+  const reservation = await state.budget.reserveForCall(tool)
   if (!reservation) {
     return {
       content: state.budget.state.chainLimit
@@ -317,14 +316,13 @@ async function executeTool(
   const work = (async () => {
     try {
       const result = await tool.call(args, callId, reservation.signal)
-      if (tool.schema.name === 'agents_prepare' && result.ok && result.receiptId) state.agentPrepared = true
-      state.budget.recordResult(callId, result)
+      state.budget.recordResult(callId, result,tool.schema.name)
       return { content: result.content }
     } catch (error) {
       const log =
         options.logger ??
         createLogger({ level: 'warn', module: 'api_runner', ...(options.now ? { now: options.now } : {}) })
-      log.warn('api_tool_failed', { turnId: state.turnId, tool: tool.schema.name, error })
+      log.warn('api_tool_failed', { turnId: state.turnId, tool: tool.schema.name, ...(tool.schema.name==='agents_prepare'?{}:{error}) })
       const content = outcomePayload({ kind: 'error', reason: 'tool threw' })
       state.budget.recordResult(callId, { ok: false, content })
       return { content }

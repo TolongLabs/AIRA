@@ -25,6 +25,11 @@ import type { PhotoAction, PhotoGateway } from './web-photo-gateway.js'
 
 export interface GatewayServerOptions {
   agentsGateway?: AgentsGateway
+  agentsDrain?: {
+    accepting(): boolean
+    outstanding(id: string): boolean
+    checkClaims(): void
+  }
   legacyAuth?: { mode: TokenMode; token?: string }
   turns: TurnService
   storage: Storage
@@ -55,6 +60,7 @@ export interface GatewayServerOptions {
   groupContext?: (input: GroupContextInput) => boolean
 }
 
+const ackTarget = z.object({ id: z.string() })
 const LEGACY_ROUTES = new Set([
   '/v1/chat/completions',
   '/v1/aira/context',
@@ -554,12 +560,13 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
     const action = /^\/v1\/aira\/agents\/(quote|ingress|poll|claim|ack|members)$/.exec(path)?.[1]
     if (action && request.method === 'POST' && !standalone) {
       const handle = options.agentsGateway
+      const drain = action === 'ack' ? options.agentsDrain : undefined
       response.setHeader('cache-control', 'no-store')
       if (!gatewayAuthorized(request.headers.authorization, options.legacyAuth?.token)) {
         log.warn('gateway.token_missing', { route: path })
         response.setHeader('connection', 'close')
         json(response, 401, { error: { code: 'gateway_auth_required' } })
-      } else if (!options.ready() || !handle) {
+      } else if (!handle || (!options.ready() && !drain?.accepting())) {
         json(response, 503, { accepted: false })
       } else {
         void readBody(request, action === 'members' ? 1024 * 1024 : 128 * 1024)
@@ -568,11 +575,17 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
             try {
               body = JSON.parse(raw)
             } catch {
-              return undefined
+              return json(response, 400, { error: { code: 'invalid_request' } })
             }
-            return handle(action, body)
-          })
-          .then((result) => {
+            // Shutdown can start while the authenticated request body is in flight.
+            if (!options.ready()) {
+              const target = ackTarget.safeParse(body).data
+              if (!drain?.accepting() || !target || !drain.outstanding(target.id))
+                return json(response, 503, { accepted: false })
+              // Let the final ack response flush before closing the gateway.
+              response.once('close', drain.checkClaims)
+            }
+            const result = await handle(action, body)
             if (result === undefined) json(response, 400, { error: { code: 'invalid_request' } })
             else json(response, 200, result)
           })
