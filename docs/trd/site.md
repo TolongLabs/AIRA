@@ -2,6 +2,8 @@
 
 The existing owner site, revamped as the chatbot's console, with a character studio added.
 
+[Agent controls](agents.md#operator-controls) use the protected core prefix. Old Notices links open Routines.
+
 ## At a Glance
 
 | Item            | Value                                                                                       |
@@ -14,16 +16,16 @@ The existing owner site, revamped as the chatbot's console, with a character stu
 
 ## Scope Of The Revamp
 
-| Page                   | Change                                                                                                                                                            |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Chats                  | Rebuilt on the settings hierarchy, with resolved settings and source levels                                                                                       |
-| Studio                 | Create and edit writable packs, manage expressions, preview the draft and select the pack in Chats (FR-41)                                                        |
-| Settings               | Edits host profiles, voice and models. Market writes use the core handler                                                                                         |
-| Dashboard              | Reads the host dashboard and checks resulting service states after actions                                                                                        |
-| Library, Graph         | Read the host graph and library. Local media requests carry the owner header                                                                                      |
-| Reminders              | The Cron page reads the legacy `/api/cron` job list, preserves custom schedules unless edited, validates intervals, and keeps core-managed `aira:` jobs read-only |
-| Feedback               | No page in this change; maintainers use the protected API or CLI                                                                                                  |
-| Markets, Notices, Send | Market edits check for stale data. Notices verify the saved route. Send reconciles uncertain delivery                                                             |
+| Page                  | Change                                                                                                                                                            |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Chats                 | Rebuilt on the settings hierarchy, with resolved settings and source levels                                                                                       |
+| Studio                | Create and edit writable packs, manage expressions, preview the draft and select the pack in Chats (FR-41)                                                        |
+| Settings              | Edits host profiles, voice and models. Market writes use the core handler                                                                                         |
+| Dashboard             | Reads the host dashboard and checks resulting service states after actions                                                                                        |
+| Library, Graph        | Read the host graph and library. Local media requests carry the owner header                                                                                      |
+| Reminders             | The Cron page reads the legacy `/api/cron` job list, preserves custom schedules unless edited, validates intervals, and keeps core-managed `aira:` jobs read-only |
+| Feedback              | No page in this change; maintainers use the protected API or CLI                                                                                                  |
+| Markets, Agents, Send | Market edits check for stale data. Agents requires owner authentication. Send reconciles uncertain delivery                                                       |
 
 ![Which client and API each site page uses](../diagrams/site-pages.svg)
 
@@ -301,7 +303,7 @@ other legacy controls.
 The Hermes panel shows the verified profile/version/route receipt if available and exact host CLI
 dry-run and apply instructions. It does not run host commands. Refresh the authenticated health
 readback after the operator runs them. New chat identity appears as pending and the owner must select
-a character and enable the chat. Standalone gates legacy-only library, market, routine, notices,
+a character and enable the chat. Standalone gates legacy-only library, market, routine, agents,
 file/send and host-settings views using authenticated capabilities; preserve all legacy views when
 the standalone DTO is absent. A direct unsupported link shows an explicit capability-unavailable
 message, not fake empty data. The existing sign-in prompt includes the standalone TTY reveal path
@@ -319,16 +321,16 @@ Standalone does not acquire the legacy host's authority simply by enabling a das
 decisions below separate core-owned candidates from host-dependent integrations. None of these candidates
 is enabled by the evaluation; each needs a separate contract, owner choice and verified acceptance.
 
-| Area                                                       | Decision and prerequisite                                                                                                                                                                           |
-| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Host owner service, direct sends, notices and file browser | Keep legacy-only. A portable companion would need explicitly scoped operations and separate credentials, rather than proxying arbitrary host paths or commands.                                     |
-| Subscription runner and coding sessions                    | Keep legacy-only. They depend on the existing host account and process lifecycle; a separate opt-in companion would need its own configuration, auth, failure and teardown contract.                |
-| Lessons, library and markets                               | Local SQLite lesson storage and stateless quote/analysis/news are candidates. The host library UI, watchlists/holdings and alert timers retain separate state and delivery dependencies.            |
-| MCP and research                                           | Require explicit trusted server configuration and optional role credentials, bounded worker lifecycle and durable completion delivery. No inherited host credentials or implicit worker activation. |
-| Reminders and routines                                     | Only the explicit route-owned [self-reminder candidate](system.md#standalone-reminders); legacy gateway cron and owner routines remain unavailable.                                                 |
+| Area                                              | Decision and prerequisite                                                                                                                                                                           |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Host owner service, direct sends and file browser | Keep legacy-only. A portable companion would need explicitly scoped operations and separate credentials, rather than proxying arbitrary host paths or commands.                                     |
+| Subscription runner and Agents                    | Keep legacy-only. They depend on the existing host account and process lifecycle; a separate opt-in companion would need its own configuration, auth, failure and teardown contract.                |
+| Lessons, library and markets                      | Local SQLite lesson storage and stateless quote/analysis/news are candidates. The host library UI, watchlists/holdings and alert timers retain separate state and delivery dependencies.            |
+| MCP and research                                  | Require explicit trusted server configuration and optional role credentials, bounded worker lifecycle and durable completion delivery. No inherited host credentials or implicit worker activation. |
+| Reminders and routines                            | Only the explicit route-owned [self-reminder candidate](system.md#standalone-reminders); legacy gateway cron and owner routines remain unavailable.                                                 |
 
 The authenticated integration refusal contract tests in `tests/contract/standalone-owner.test.ts` exercise
-library, notices, file access, markets, model probe, cron and direct-send paths with a configured loopback
+library, agents, file access, markets, model probe, cron and direct-send paths with a configured loopback
 fake host service. Every route returns `503 capability_unavailable` and no request reaches that host.
 
 ## Owner Page Edits

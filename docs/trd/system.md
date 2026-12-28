@@ -2,6 +2,8 @@
 
 How the processes fit together, what the gateway and the core promise each other, and one turn from message to reply.
 
+The separate listener, gateway key and six adapter routes are defined in [Agents MCP](agents.md#gateway).
+
 ## At a Glance
 
 | Item         | Value                                                                                   |
@@ -25,7 +27,7 @@ How the processes fit together, what the gateway and the core promise each other
   the member's WhatsApp identity and conversation never leave AIRA.
 - **Host Runner Service:** exists only when the subscription transport is selected. It runs the `claude` program on
   the host with the owner's login and exposes it to the core on a loopback port. See [Models](models.md).
-- **Owner Tools:** market alerts, news digest, session notices and file sending keep running as they do today.
+- **Owner Tools:** market alerts, news digest and file sending keep running as they do today.
 
 ## Standalone Service Readiness
 

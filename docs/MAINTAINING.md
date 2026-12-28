@@ -730,8 +730,6 @@ Every key the audits found: its kind, its default, and the TRD module that owns 
 | `social.mirrors.rednote`, `social.mirrors.douyin`, `social.mirrors.linkedin`         | config.yml   | off; Apify mirrors                        | [Tools And Commands](trd/tools.md)      |
 | `owner.timeoutMs`                                                                    | config.yml   | unset; port falls back 10000              | [Tools And Commands](trd/tools.md)      |
 | `owner.marketsConfig`                                                                | config.yml   | empty; watch tools stay off               | [Tools And Commands](trd/tools.md)      |
-| `owner.claudeProjectsDir`                                                            | config.yml   | empty; session tools stay off             | [Tools And Commands](trd/tools.md)      |
-| `owner.noticeRoutesFile`                                                             | config.yml   | empty; notice tools stay off              | [Tools And Commands](trd/tools.md)      |
 | `memory.episodeIdleMs`                                                               | config.yml   | 180000                                    | [Memory](trd/memory.md)                 |
 | `memory.episodeMaxMessages`                                                          | config.yml   | 25                                        | [Memory](trd/memory.md)                 |
 | `judge.memoryAdmit`                                                                  | config.yml   | 0.5                                       | [Memory](trd/memory.md)                 |
@@ -849,3 +847,9 @@ Every key the audits found: its kind, its default, and the TRD module that owns 
 | `AIRA_DEPLOY_LOG`                                                                    | env          | install or `/var/lib/aira` path           | undocumented                            |
 | `RUNNER_PORT`                                                                        | env          | 9882                                      | undocumented                            |
 | `RUNNER_PROGRAM`                                                                     | env          | `claude`                                  | undocumented                            |
+
+## Connected Agents
+
+Follow [the activation and rollback checklist](trd/agents.md#activation). Use the Agents tab under Automations.
+The core needs only the market configuration mount for owner tools. Leave the separate host relay running until the
+operator confirms replacement. Never copy the agent spool or keys into backups.

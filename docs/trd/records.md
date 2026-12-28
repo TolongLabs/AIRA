@@ -2,6 +2,8 @@
 
 What AIRA writes down about every turn and every failure, so a fault can be explained afterwards without guessing.
 
+[Agent events](agents.md#privacy) use `turn.source = 'agents'` and carry no message text or provider diagnostics.
+
 ## Principles
 
 - **One id joins everything.** Every turn has a `turn_id`. Every log line, tool call, model call, memory job and

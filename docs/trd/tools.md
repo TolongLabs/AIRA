@@ -220,13 +220,10 @@ tool and says the rest in their own words.
 | Groups       | A message that starts with a registered command addresses AIRA by itself. A command later in a group message needs the message to address AIRA as usual                   |
 | Reply-to     | When the message replies to another, the quoted message is given to the commands as context                                                                               |
 
-- **A message whose only command is a direct one** (`/help`, `/reminders`, `/mute`, `/unmute` or `/report`) is
-  answered by code with no model call, wherever the command stands. The words after it are its arguments, as in
-  `/mute 2 hours`.
-- **Anything else with commands** is one model turn. Every named skill-style tool is offered alone until it has been
-  called once; then the chat's other tools are offered as usual. A direct command next to others is ordinary text,
-  because the model is never offered a direct command's tool. The model writes one reply that covers them
-  all. Its text is the message with the command tokens kept, so the model sees where each one was asked for.
+- Code runs direct commands in message order and joins their answers. Direct commands alone make no model call.
+  If skill-style commands remain, their one model turn follows the direct answers in character. A direct command's
+  result never goes to the model for a rewrite.
+- Each named skill-style tool is offered alone until called once. Then the other tools available in this chat return.
 - **`/help` is built per call** from the commands this chat may use right now: its feature switches, permissions and
   `commands.maxPerMessage`. A change on the site shows in the next `/help`.
 
@@ -259,10 +256,10 @@ tool and says the rest in their own words.
 
 ### Direct Command Answers
 
-A character pack has no general template for a command answer yet, so code writes the answer of a direct command from
-the tool's result in plain words: a list for `/help`, `/list` and `/reminders`, one fixed sentence for `/mute` and
-`/unmute`. `/report` uses the pack's optional `feedback` line or a plain prompt from code, followed by the form link. The answer still passes the
-cleaning chain and the bubble splitter.
+Direct replies use plain Title Case labels. Preserve names, descriptions, links, reminder text and other data.
+`/report` shows **Report A Problem** and its link. Research and PDF commands report the receipt state. On failure,
+keep the recorded failure kind and say **That Did Not Work** followed by **Try Again In A Minute**. Ordinary tool
+use keeps the pack voice. See [Agents MCP](agents.md#commands) for `/dev` and name protection.
 
 - `/help` groups the commands this chat may use under plain headings, in this order: Memory, Reminders, Search and
   writing, Lessons, This chat. Each line shows the command, an italic hint of what to type after it when it takes
@@ -360,9 +357,9 @@ and `feedback.formUrl` is set, `feedback_link` does this in one transaction:
 2. Store `turn_id` for the command and `turn_ids` as JSON containing the five newest turn ids in this chat.
 3. Store the command result and one `feedback.opened` receipt containing only the report id and opaque reference.
 
-Code then returns the pack's optional `feedback` line or a plain prompt, and on its own line a URL built from `feedback.formUrl`, with the
+Code then returns **Report A Problem**, and on its own line a URL built from `feedback.formUrl`, with the
 reference written into the query field named by `feedback.referenceEntryId`. A create or URL-building failure returns
-the pack's `error` line. Repeating `/report` while that report is open returns the same
+the direct failure answer. Repeating `/report` while that report is open returns the same
 URL without another row or receipt. A report in `received`, `closed` or `expired` is not reused. When the feature is
 off or the form URL is empty, `/report` is ordinary text and `/help` omits it.
 
@@ -611,10 +608,8 @@ Chinese meaning, and no chat with lessons switched on. Its migration follows the
 
 ### Owner Tools
 
-The owner's market and coding-session tools, ported as atomic tools (the old `market_watch` and `session_notices` each bundled several actions) into the core in TypeScript, with the same behaviour as the old
-Python (`plugins/markets`, `scripts/brain/markets.py`, `plugins/claudecode`). The state that host services still read
-stays in its host file, mounted into the container, so the `market-alerts.timer` and the `cc-relay` service keep
-working unchanged.
+The owner's market tools use the existing host configuration shared with the alerts timer.
+Connected sessions use [Agents MCP](agents.md) with separate, per-person access.
 
 | Tool                                         | Does                                                                   | Mode | Changes State | Host State                                                  |
 | -------------------------------------------- | ---------------------------------------------------------------------- | ---- | ------------- | ----------------------------------------------------------- |
@@ -626,9 +621,6 @@ working unchanged.
 | `market_watch_add`, `market_watch_remove`    | Add or remove watchlist symbols                                        | both | Yes           | `owner.marketsConfig`, read and written by the alerts timer |
 | `market_alert_set`, `market_alert_clear`     | Arm or disarm a price alert                                            | both | Yes           | `owner.marketsConfig`                                       |
 | `market_holding_set`, `market_holding_clear` | Record or remove a holding                                             | both | Yes           | `owner.marketsConfig`                                       |
-| `claude_sessions`                            | What Claude Code sessions are doing on the host                        | both | No            | `owner.claudeProjectsDir`, read only                        |
-| `session_notices_status`                     | Whether Claude Code session notices arrive in this chat                | both | No            | `owner.noticeRoutesFile`, read                              |
-| `session_notices_set`                        | Turn this chat's Claude Code session notices on or off                 | both | Yes           | `owner.noticeRoutesFile`, read by the `cc-relay` service    |
 
 - **Gate:** every owner tool needs the chat setting `features.owner`, off by default. Code removes the tools from any
   other chat before the model sees them.
@@ -643,24 +635,19 @@ working unchanged.
   time limit, and news stays within 7 days. Short names resolve through ticker, index and coin alias tables before lookup.
 - Watchlists, alerts and positions are keyed by WhatsApp chat id in the host file, while receipts name the chat by its
   internal id.
-- `claude_sessions` shows active sessions within 30 minutes by default, clamped to one day. A remote machine name is
-  refused without a query.
-- Machine names resolve through synonym, leading-word and possessive stripping plus substring match. An unclear name
-  matches nothing until the member picks one.
-- An empty `owner.marketsConfig` leaves the watch tools off. An empty `owner.claudeProjectsDir` leaves session
-  listing off, and an empty `owner.noticeRoutesFile` leaves the notice tools off.
+- An empty `owner.marketsConfig` leaves the watch tools off.
 
 ### Changed From The Old Tool Set
 
-| Old Tool                        | Now                                                                                          |
-| ------------------------------- | -------------------------------------------------------------------------------------------- |
-| `cronjob`                       | Split into `reminder_set`, `reminder_list` and `reminder_cancel`                             |
-| `lyrics_prepare`                | Removed. It bundled several actions; the single tools replace it                             |
-| `lyrics_fetch`                  | Fetches only. It no longer sends a lesson by itself                                          |
-| `vision_analyze`                | Removed as a tool. Pictures are read at intake                                               |
-| `send_video`                    | Never existed. It was named in a list and registered nowhere                                 |
-| `brain_*` names                 | Renamed as in the tables above                                                               |
-| Market and coding-session tools | Ported into the core as atomic tools behind `features.owner`, in [Owner Tools](#owner-tools) |
+| Old Tool         | Now                                                                                          |
+| ---------------- | -------------------------------------------------------------------------------------------- |
+| `cronjob`        | Split into `reminder_set`, `reminder_list` and `reminder_cancel`                             |
+| `lyrics_prepare` | Removed. It bundled several actions; the single tools replace it                             |
+| `lyrics_fetch`   | Fetches only. It no longer sends a lesson by itself                                          |
+| `vision_analyze` | Removed as a tool. Pictures are read at intake                                               |
+| `send_video`     | Never existed. It was named in a list and registered nowhere                                 |
+| `brain_*` names  | Renamed as in the tables above                                                               |
+| Market tools     | Ported into the core as atomic tools behind `features.owner`, in [Owner Tools](#owner-tools) |
 
 ### Faults This Design Removes
 

@@ -13,7 +13,7 @@ Status: draft 0.1, 15 Nov 2026. Not yet approved by the owner.
 | Surfaces | WhatsApp DMs and small groups: mention, reply, free-response chats, and text slash commands |
 | Host     | One Linux machine on a private network, behind the Hermes Agent WhatsApp gateway            |
 | Scope    | The chatbot only. The owner's operations tools on the same machine are out of scope         |
-| Status   | 50 requirements: 27 Shipped, 21 Partial, 1 Planned, 1 Exists (faulty)                       |
+| Status   | 54 requirements: 27 Shipped, 21 Partial, 5 Planned, 1 Exists (faulty)                       |
 
 ## Problem
 
@@ -141,7 +141,16 @@ at this commit).
 | FR-49 | When a shared post sends nothing, say why in the character's voice. Deliberate skips stay silent: repeats, link limits, unrecognised links, switched-off or excluded platforms, and text-only posts. A group message that did not address AIRA gets one short notice; a DM or an addressed message gets the cause in its normal reply, plus a notice for causes the reply cannot see. A cause never names a tool, reader or code. At most one notice per chat every 2 minutes, never stored as memory, and mute, quiet hours and the spend cap apply. | Shipped |
 | FR-44 | Provide the lessons and library tools behind a per-chat switch: lyrics, songs, vocabulary, glosses and the library. They follow the same registry rules and are built after the core set.                                                                                                                                                                                                                                                                                                                                                             | Shipped |
 | FR-25 | Host external tool servers through the Model Context Protocol. A server is added in configuration with an allowlist of its tools and the chats that may use them. No external server is enabled at launch.                                                                                                                                                                                                                                                                                                                                            | Partial |
-| FR-47 | Let a member type `/report` to receive a prefilled Google Form link without a model call, using the character's feedback line when provided. A random single-use reference privately links the answer to that sender and the chat's five newest turns. Pull answers outbound into SQLite, reject unknown, expired or reused references, expose one report to maintainers through a protected CLI or API, expire unused links after 7 days, and clear answers after 90 days without archiving them.                                                    | Partial |
+| FR-47 | Let a member type `/report` to receive a prefilled Google Form link without a model call, headed by Report A Problem. A random single-use reference privately links the answer to that sender and the chat's five newest turns. Pull answers outbound into SQLite, reject unknown, expired or reused references, expose one report to maintainers through a protected CLI or API, expire unused links after 7 days, and clear answers after 90 days without archiving them.                                                                           | Partial |
+
+### Connected Agents
+
+| ID    | Requirement                                                                                                                                   | Status  |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| FR-51 | Connect an existing coding agent through MCP with browser consent and confirmation in the allowed person’s DM.                                | Planned |
+| FR-52 | Deliver results, failures and questions to the owner. Route each quoted answer to its session and track pickup, expiry or cancellation.       | Planned |
+| FR-53 | Share chosen sessions to chosen groups. A person can only list or instruct their own sessions. Each group result needs separate confirmation. | Planned |
+| FR-54 | Keep agent text outside SQLite, history and backups. Delete it within 24 hours or on the first start after an outage.                         | Planned |
 
 ### Memory
 
@@ -200,7 +209,7 @@ at this commit).
 
 ## Non-Goals
 
-- The owner's operations tools: market alerts, news digest, coding-session notices and delegation, and file sending.
+- The owner's operations tools: market alerts, news digest, starting coding sessions and handling their permission prompts, and file sending.
   They keep working as they do today. Their pages on the owner site keep their function when the site is revamped.
 - Replacing or upgrading Hermes Agent. It stays as the WhatsApp transport at its pinned version. Measured on
   15 Nov 2026: 55 of its 67 local patches fail against current upstream, and upstream ships the same WhatsApp library.
@@ -242,14 +251,15 @@ Each group of requirements has one issue. An issue lists its requirements as a c
 | FR-48                             | [#472](https://github.com/TolongLabs/AIRA/issues/472) |
 | FR-49                             | [#514](https://github.com/TolongLabs/AIRA/issues/514) |
 | FR-50                             | [#551](https://github.com/TolongLabs/AIRA/issues/551) |
+| FR-51 to 54                       | [#563](https://github.com/TolongLabs/AIRA/issues/563) |
 
 ## Pending Inputs
 
-| #   | Input                                                                                                                                                         | Waiting on  |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| 1   | Key for the media model (FR-39).                                                                                                                              | The owner   |
-| 2   | Transport benchmark: wrapper against API key, on the live machine (FR-32).                                                                                    | Maintainers |
-| 4   | Language and agent kit for the chatbot core, and how it attaches to the gateway. Decided in the TRD.                                                          | Maintainers |
-| 5   | The off-host backup destination: another machine on the private network, or a storage bucket (NFR-12).                                                        | The owner   |
-| 6   | What serves the six owner tools in chat after cutover (four market tools, two coding-session tools). The old core that runs them today is retired that night. | The owner   |
-| 7   | Put the private Google Form URL, reference entry id, Apps Script URL and matching secret on the host for FR-47. No live value belongs in this repository.     | Maintainers |
+| #   | Input                                                                                                                                                     | Waiting on  |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| 1   | Key for the media model (FR-39).                                                                                                                          | The owner   |
+| 2   | Transport benchmark: wrapper against API key, on the live machine (FR-32).                                                                                | Maintainers |
+| 4   | Language and agent kit for the chatbot core, and how it attaches to the gateway. Decided in the TRD.                                                      | Maintainers |
+| 5   | The off-host backup destination: another machine on the private network, or a storage bucket (NFR-12).                                                    | The owner   |
+| 6   | Confirm real phone replies and the test group before enabling [Agents MCP](trd/agents.md).                                                                | The owner   |
+| 7   | Put the private Google Form URL, reference entry id, Apps Script URL and matching secret on the host for FR-47. No live value belongs in this repository. | Maintainers |

@@ -3,6 +3,8 @@
 How a character pack becomes a prompt, how mood and reply shape are chosen in code, and how a reply is cleaned and
 rendered for WhatsApp.
 
+[Agents MCP](agents.md#commands) defines the opt-in note, facts, pack lines and case protection for session names.
+
 ## Character Pack
 
 A pack is one folder named by its id. The loader validates it at start-up and when the site saves it.

@@ -2,6 +2,8 @@
 
 Who gets a turn, what stops one, how failures are contained, and how mute and quiet rules reach every delivery path.
 
+[Agent delivery](agents.md#delivery) adds `agent_reply` and `agent_update` to the shared mute and quiet gate.
+
 ## Turn Admission
 
 ![Turn admission: arrival, replay, batching, queueing, claim, newest-only reply](../diagrams/turn-admission.svg)

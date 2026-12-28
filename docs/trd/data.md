@@ -2,6 +2,8 @@
 
 The SQLite file, its tables, the settings hierarchy, and which file owns which kind of value.
 
+[Agents MCP](agents.md) owns the `agent_*` metadata tables, `features.agents`, `agents.*` and `gateway.requireToken`.
+
 ## Where Values Live
 
 | Kind               | Lives In                              | Changed By                     | Example                        |
@@ -112,7 +114,7 @@ The primary key is `(level, scope, key)`. Deleting a row at a level restores inh
 | `features.feedback`           | Boolean: `/report` private feedback links                                                                              | `false`                 |
 | `report.format`               | A per-chat report format profile for PDF documents ([Research](research.md#the-renderer))                              | unset: `render.report`  |
 | `report.defaultFormat`        | `pdf` or `markdown`: the format of `/doc` when the message names none                                                  | `pdf`                   |
-| `features.owner`              | Boolean: the owner's market and coding-session tools                                                                   | `false`                 |
+| `features.owner`              | Boolean: the owner's market tools                                                                                      | `false`                 |
 | `features.autofetch`          | Boolean: a group's or DM's post links get their media back ([System](system.md#autofetch))                             | `false`                 |
 | `features.toolFooter`         | Boolean                                                                                                                | `true`                  |
 | `nameCall`                    | Boolean: answer a group message that only names the character                                                          | `false`                 |
