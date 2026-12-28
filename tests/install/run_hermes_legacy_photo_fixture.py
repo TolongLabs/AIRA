@@ -6,7 +6,6 @@ An optional owner baseline supplies only the seven digest-pinned source files.
 Never uses a real Hermes home, service, account or project environment.
 """
 import argparse
-import hashlib
 import json
 import os
 import shutil
@@ -35,23 +34,18 @@ def copy_owner_baseline(source, tree):
         if path.resolve(strict=True) != path or not path.is_file():
             raise ValueError("owner fixture contains an indirect or missing reviewed source")
         reviewed[rel] = path.read_bytes()
-    def matches(files):
-        return tuple(hashlib.sha256(files[rel]).hexdigest() for rel in patches.PHOTO_FILES) == patches.PHOTO_BASELINES[1]
 
-    if not matches(reviewed):
-        current = next(p for p in patches.patches() if p["name"] == "legacy-photo")
-        for overlay in (current, current["previous"]):
-            original = reviewed.copy()
-            for rel, (before, after) in reversed(list(zip(overlay["targets"], overlay["edits"]))):
-                if original[rel].count(after.encode()) != 1:
-                    break
-                original[rel] = original[rel].replace(after.encode(), before.encode(), 1)
-            else:
-                if matches(original):
-                    reviewed = original
-                    break
-        else:
-            raise ValueError("owner fixture does not match the exact reviewed owner baseline")
+    current = next(p for p in patches.patches() if p["name"] == "legacy-photo")
+    for overlay in (current, current["previous"]):
+        try:
+            original = patches.photo_originals(reviewed, overlay)
+        except ValueError:
+            continue
+        if patches.photo_hashes(original) == patches.PHOTO_BASELINES[1]:
+            reviewed = original
+            break
+    else:
+        raise ValueError("owner fixture does not match the exact reviewed owner baseline")
     for rel in reviewed:
         target = tree / rel
         if target.resolve(strict=True) != target or not target.is_file():
@@ -98,6 +92,24 @@ def main():
         shutil.copyfile(ROOT / "deploy/gateway/legacy_photo.py", tree / "gateway/aira_legacy_photo.py")
         patch = [sys.executable, str(ROOT / "deploy/gateway/patches.py"), "--hermes-agent", str(tree),
                  "--only", "legacy-photo", "--python", str(python)]
+        def apply_agents():
+            for name in ("agents-first", "bridge-mentions"):
+                command = [name if arg == "legacy-photo" else arg for arg in patch]
+                run(command, root, env)
+                target = tree / (patches.ADAPTER if name == "agents-first" else patches.BRIDGE + "/bridge.js")
+                installed = target.read_bytes()
+                run(command, root, env)
+                if target.read_bytes() != installed:
+                    raise ValueError(f"{name} changed on repeat")
+
+        def remove_agents():
+            files = {rel: (tree / rel).read_bytes() for rel in patches.PHOTO_FILES}
+            for rel, data in patches.photo_originals(files).items():
+                if files[rel] != data:
+                    (tree / rel).write_bytes(data)
+
+        apply_agents()
+        remove_agents()
         # Exercise the exact older overlay already present on an upgraded owner.
         old = next(p for p in patches.patches() if p["name"] == "legacy-photo")["previous"]
         for rel, (before, after) in zip(old["targets"], old["edits"]):
@@ -106,6 +118,7 @@ def main():
             if body.count(before.encode()) != 1:
                 raise ValueError("prior legacy patch anchor mismatch")
             target.write_bytes(body.replace(before.encode(), after.encode(), 1))
+        apply_agents()
         if subprocess.run([*patch, "--check"], cwd=root, env=env).returncode != 1:
             raise ValueError("earlier overlay mistaken for the ordinary receipt revision")
         test = tree / "tests/gateway/test_aira_legacy_photo_fixture.py"
@@ -120,6 +133,10 @@ def main():
             tree, {**env, "AIRA_FIXTURE_CAPTURE_BASELINE": "1"})
         print("Prior ordinary route emitted", len(json.loads(baseline.read_text())), "native message(s) for two source bubbles.", flush=True)
         run(patch, root, env)
+        run([*patch, "--check"], root, env)
+        # Reapply on the current photo revision from its exact, agent-free bytes.
+        remove_agents()
+        apply_agents()
         run([*patch, "--check"], root, env)
         run(["node", str(bridge_fixture)], tree, env)
         # The pristine source pin is not enough: unrelated bridge drift must also refuse.

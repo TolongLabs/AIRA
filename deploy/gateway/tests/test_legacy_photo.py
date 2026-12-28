@@ -53,6 +53,61 @@ class TimestampEvidenceTests(unittest.TestCase):
 
 
 class OwnerBaselineFixtureTests(unittest.TestCase):
+    def test_both_validators_require_exact_overlays_across_all_seven_sources(self):
+        registry = {p["name"]: p for p in patches.patches()}
+        photo = registry["legacy-photo"]
+        independent = [registry[name] for name in ("context-from-core", "agents-first", "bridge-mentions")]
+
+        def edits(overlay):
+            targets = overlay.get("targets") or [overlay["target"]] * len(overlay["edits"])
+            return zip(targets, overlay["edits"])
+
+        baseline = {rel: b"fixture\n" for rel in patches.PHOTO_FILES}
+        for overlay in [photo, *independent]:
+            for rel, (before, _) in edits(overlay):
+                baseline[rel] += before.encode() + b"\n"
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            patches.subprocess, "check_output", return_value=patches.PHOTO_PIN
+        ), patch.object(patches, "PHOTO_BASELINES", ((), patches.photo_hashes(baseline))):
+            source, tree = Path(directory) / "source", Path(directory) / "tree"
+            for rel in baseline:
+                for root in (source, tree):
+                    (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (root / rel).touch()
+            (source / "gateway/aira_legacy_photo.py").write_bytes(Path(legacy_photo.__file__).read_bytes())
+
+            for revision in (photo["previous"], photo):
+                for order in ([revision, *independent], [*independent, revision]):
+                    files = baseline.copy()
+                    for overlay in order:
+                        for rel, (before, after) in edits(overlay):
+                            self.assertEqual(files[rel].count(before.encode()), 1)
+                            files[rel] = files[rel].replace(before.encode(), after.encode())
+                    for rel, data in files.items():
+                        (source / rel).write_bytes(data)
+
+                    def supported():
+                        texts = {rel: (source / rel).read_bytes().decode() for rel in revision["targets"]}
+                        return patches._photo_source_supported(revision, source, texts)
+
+                    self.assertTrue(supported())
+                    copy_owner_baseline(source, tree)
+                    self.assertEqual({rel: (tree / rel).read_bytes() for rel in baseline}, baseline)
+                    for rel, data in files.items():
+                        (source / rel).write_bytes(data + b" ")
+                        self.assertFalse(supported(), rel)
+                        with self.assertRaises(ValueError):
+                            copy_owner_baseline(source, tree)
+                        (source / rel).write_bytes(data)
+                    for overlay in independent:
+                        rel, (_, after) = next(edits(overlay))
+                        changed = files[rel].replace(after.encode(), after.replace("[aira]", "[aira] ", 1).encode())
+                        (source / rel).write_bytes(changed)
+                        self.assertFalse(supported(), overlay["name"])
+                        with self.assertRaises(ValueError):
+                            copy_owner_baseline(source, tree)
+                        (source / rel).write_bytes(files[rel])
+
     def test_copy_requires_the_complete_owner_tuple_and_only_reviewed_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
