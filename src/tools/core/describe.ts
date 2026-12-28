@@ -7,7 +7,15 @@ import type { ToolDefinition } from '../types.js'
 const emptySchema = z.strictObject({})
 
 /** The `/help` headings, in the order members see them (docs/trd/tools.md#direct-command-answers). */
-export const HELP_GROUPS = ['Memory', 'Reminders', 'Search and writing', 'Lessons', 'This chat', 'Other'] as const
+export const HELP_GROUPS = [
+  'Memory',
+  'Reminders',
+  'Search and writing',
+  'Lessons',
+  'My Agents',
+  'This chat',
+  'Other'
+] as const
 export type HelpGroup = (typeof HELP_GROUPS)[number]
 
 /**
@@ -29,6 +37,7 @@ const HELP_TEXT: Readonly<Record<string, { group: HelpGroup; hint?: string; text
   lyrics: { group: 'Lessons', hint: 'song', text: 'Finds the lyrics of a song.' },
   song: { group: 'Lessons', hint: 'title', text: 'Shows a saved song with its readings.' },
   word: { group: 'Lessons', hint: 'word', text: 'Looks up a word and where it came up.' },
+  dev: { group: 'My Agents', text: 'Lists your coding sessions.' },
   list: { group: 'This chat', text: 'Says what I can do here.' },
   help: { group: 'This chat', text: 'Shows this list.' },
   mute: { group: 'This chat', text: 'Stops your reminders and messages I would send on my own, until /unmute.' },
@@ -82,7 +91,7 @@ const FEATURES: readonly { key: string; label: string; text: string; tools?: tru
   {
     key: 'features.owner',
     label: 'Owner tools',
-    text: 'Ask me about markets or coding sessions.',
+    text: 'Ask me about markets.',
     tools: true,
     hiddenWhenOff: true
   }
@@ -125,6 +134,9 @@ export function helpTool(
           description: plain?.text ?? firstSentence(registry.get(entry.tool)?.description ?? '')
         }
       })
+      if (context.chat.type === 'dm' && commands.some((row) => row.command === '/dev')) {
+        commands.push({ command: '/dev help', group: 'My Agents', description: 'Shows how to use /dev.' })
+      }
       const rawMax = context.settings['commands.maxPerMessage']?.value
       const maxPerMessage =
         typeof rawMax === 'number' && Number.isInteger(rawMax) && rawMax >= 1 ? Math.min(rawMax, 5) : 1

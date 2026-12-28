@@ -106,11 +106,18 @@ const LIST_START = /^\s*(?:[-*•]|\d+[.)])\s/
 const LEADING = /^[\s*_~>"'“‘([\-•·]*(?:\p{Extended_Pictographic}️?\s*)*[\s*_~>"'“‘([\-•·]*/u
 
 /** Capitalises the first letter of a bubble, unless it starts with code, a link, a command or a mention. */
-export function capitaliseBubble(bubble: string): string {
+export function capitaliseBubble(bubble: string, protectedNames?: string[]): string {
   if (SKIP_START.test(bubble.trimStart()) || LIST_START.test(bubble)) return bubble
   const lead = bubble.match(LEADING)?.[0] ?? ''
   const rest = bubble.slice(lead.length)
   if (SKIP_START.test(rest)) return bubble
+  if (
+    protectedNames?.some(
+      (name) => name.length > 0 && rest.startsWith(name) && !/^[\p{L}\p{M}\p{N}]/u.test(rest.slice(name.length))
+    )
+  ) {
+    return bubble
+  }
   const word = rest.match(/^\S+/)?.[0] ?? ''
   if (word === '' || /\p{Lu}/u.test(word)) return bubble
   const first = rest[0]!
@@ -119,9 +126,9 @@ export function capitaliseBubble(bubble: string): string {
 }
 
 /** Capitalises the first letter of every paragraph: text after a blank line or a bubble break line. */
-export function capitaliseParagraphs(text: string): string {
+export function capitaliseParagraphs(text: string, protectedNames?: string[]): string {
   const parts = text.split(new RegExp(`(\\n(?:[ \\t]*\\n|[ \\t]*${BUBBLE_BREAK}[ \\t]*\\n)+)`))
-  return parts.map((part, i) => (i % 2 === 1 ? part : capitaliseBubble(part))).join('')
+  return parts.map((part, i) => (i % 2 === 1 ? part : capitaliseBubble(part, protectedNames))).join('')
 }
 
 /**

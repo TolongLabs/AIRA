@@ -17,6 +17,8 @@ import type { TurnSources } from './sources.js'
 
 /** Built by code at step 2. A model never supplies or changes any of it. */
 export interface TurnContext {
+  /** Session names exposed to this turn by a scoped lookup. */
+  protectedNames?: string[]
   turnId: string
   chat: Chat
   /** The sender's subject id. */
@@ -263,6 +265,8 @@ export interface ToolOffer {
 
 /** A command this chat may use (docs/trd/tools.md#explicit-calls-text-commands). */
 export interface CommandMatch {
+  /** Position among direct calls. Distinguishes their idempotency keys within a turn. */
+  index?: number
   /** The command name as typed, lower case, without the slash. */
   name: string
   /** The tool the command names, after routing. */

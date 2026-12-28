@@ -341,6 +341,23 @@ describe('cleaning chain steps', () => {
     expect(result.steps).toEqual(['speaker_tags', 'leak'])
   })
 
+  it('protects session names while capitalising other bubbles', () => {
+    const result = cleanReply('hello\n\npayroll fix is still running\n\nready', {
+      toolNames: [],
+      speakerNames: [],
+      protectedNames: ['payroll fix'],
+      lengthBypass: false,
+      shape: {},
+      fixedBlocks: [],
+      leakCheck: false,
+      fallbackLine: 'Fallback.',
+      bubbleMaxChars: 30,
+      maxBubbles: 3
+    })
+    expect(result.bubbleCount).toBe(3)
+    expect(result.content).toBe(`Hello\n${BUBBLE_BREAK}\npayroll fix is still running\n${BUBBLE_BREAK}\nReady`)
+  })
+
   it('returns empty content when cleaned result is empty', () => {
     const result = cleanReply('Assistant:   ', {
       toolNames: [],

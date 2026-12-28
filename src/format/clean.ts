@@ -58,6 +58,8 @@ export interface CleanOptions {
   commandTool?: string
   /** False skips step 10: the card's `capitaliseBubbles`. */
   capitals?: boolean
+  /** Session names shown to the model in this turn. */
+  protectedNames?: string[]
   /** The card's footer icon and labels. */
   footer?: { icon?: string; labels?: Record<string, string> }
   /** The chat's footer switch and emoji, and the URLs the turn read or found. */
@@ -878,7 +880,10 @@ export function cleanReply(text: string, options: CleanOptions): CleanReplyResul
     })
     if (trimmed) steps.push('bubbles_trimmed')
 
-    const capitalised = options.capitals === false ? bubbles : bubbles.map(capitaliseParagraphs)
+    const capitalised =
+      options.capitals === false
+        ? bubbles
+        : bubbles.map((bubble) => capitaliseParagraphs(bubble, options.protectedNames))
     if (capitalised.some((bubble, i) => bubble !== bubbles[i])) steps.push('capitals')
     if (postLinks.length && capitalised.length) {
       const written = new Set(capitalised.flatMap(linkUrls).map(postKey))
@@ -977,7 +982,11 @@ export function createReplyCleaner(
         const language = photoOutcome
           ? photoNoticeLanguage(context.settings?.['language']?.value, context.messageText)
           : undefined
-        return cleanReply(text, {
+        const { protectedNames } = context
+        // Escape the literal command placeholder until inline parsing decodes entities.
+        const reply = directCommand ? text.replace(/^\/research <topic>$/gm, '/research &lt;topic&gt;') : text
+        return cleanReply(reply, {
+          ...(protectedNames ? { protectedNames } : {}),
           ...(photoOutcome
             ? { photoOutcome, ...(typeof language === 'string' ? { photoLanguage: language } : {}) }
             : {}),

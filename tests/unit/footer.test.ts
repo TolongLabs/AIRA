@@ -189,12 +189,12 @@ describe('createReplyCleaner intake and tool footers', () => {
       () => ['https://example.com']
     )
     const direct = cleaner.clean({
-      text: '**Commands you can use here**',
+      text: '**Commands You Can Use Here**',
       context: makeContext({ kind: 'command' }),
       built: { system: [], messages: [], record: { lengthBypass: 'command_list' }, shape: { lengthBypass: true } },
       run: emptyRun
     })
-    expect(direct.content).toBe('**Commands you can use here**')
+    expect(direct.content).toBe('**Commands You Can Use Here**')
 
     const off = cleaner.clean({
       text: 'found it',
@@ -211,6 +211,13 @@ describe('createReplyCleaner intake and tool footers', () => {
 })
 
 describe('capitaliseBubble', () => {
+  it('preserves whole session names after leading marks', () => {
+    const names = ['payroll fix']
+    expect(capitaliseBubble('> **payroll fix** is running', names)).toBe('> **payroll fix** is running')
+    expect(capitaliseBubble('payroll fixes are ready', names)).toBe('Payroll fixes are ready')
+    expect(capitaliseBubble('payroll fix is running')).toBe('Payroll fix is running')
+  })
+
   it('capitalises the first letter past markup, quotes and emoji', () => {
     expect(capitaliseBubble('hello there')).toBe('Hello there')
     expect(capitaliseBubble('**ok** fine')).toBe('**Ok** fine')

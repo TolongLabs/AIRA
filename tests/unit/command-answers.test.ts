@@ -21,29 +21,30 @@ describe('direct command answers', () => {
     )
     expect(text).toBe(
       [
-        '**Commands you can use here**',
+        '**Commands You Can Use Here**',
         '',
         '**Memory**',
-        '- **/remember** _something_: Saves something about you.',
+        '- **/remember** _Something_: Saves something about you.',
         '',
         '**Reminders**',
-        '- **/remind** _what and when_: Sets a reminder.',
+        '- **/remind** _What And When_: Sets a reminder.',
         '',
-        '**This chat**',
+        '**This Chat**',
         '- **/help**: Shows this list.',
         '',
-        'You can use up to 2 commands in one message.'
+        'Most Commands In One Message: 2'
       ].join('\n')
     )
-    expect(renderDirect('help', ok({ commands: [] }), tz)).toBe('No commands are switched on in this chat.')
+    expect(renderDirect('help', ok({ commands: [] }), tz)).toBe('**No Commands Are On In This Chat**')
   })
 
-  it('puts the character feedback line before the private form URL', () => {
-    const text = renderDirect('feedback_link', ok({ url: 'https://form.invalid/viewform?entry.1=abcdefghij' }), {
-      ...tz,
-      feedbackLine: 'Tell me what went wrong using this form.'
-    })
-    expect(text).toBe('Tell me what went wrong using this form.\nhttps://form.invalid/viewform?entry.1=abcdefghij')
+  it('labels the private form and preserves its URL', () => {
+    const url = 'https://form.invalid/viewform?entry.1=abcdefghij'
+    expect(renderDirect('feedback_link', ok({ url }), tz)).toBe(`**Report A Problem**\n${url}`)
+  })
+
+  it('acknowledges an empty result', () => {
+    expect(renderDirect('probe', ok({}), tz)).toBe('**Done**')
   })
 
   it('says what is on and off in plain words, never as ids', () => {
@@ -54,17 +55,17 @@ describe('direct command answers', () => {
     )
     expect(text).toBe(
       [
-        '**What I can do in this chat**',
+        '**What I Can Do In This Chat**',
         '',
         '- **Web search**: I look things up and read web pages.',
         '',
-        '**Off here:** Voice notes.',
+        '**Off Here:** Voice notes.',
         '',
-        'Send /help to see the commands.'
+        'See The Commands: /help'
       ].join('\n')
     )
     expect(renderDirect('list', ok({ on: [], off: [] }), tz)).toBe(
-      '**What I can do in this chat**\n\nNothing extra is switched on in this chat.\n\nSend /help to see the commands.'
+      '**What I Can Do In This Chat**\n\n**Nothing Extra Is On In This Chat**\n\nSee The Commands: /help'
     )
   })
 
@@ -86,9 +87,9 @@ describe('direct command answers', () => {
       tz
     )
     expect(text).toBe(
-      'Reminders in this chat:\n1. Buy cake, Fri 20 Nov, 6:00 pm\n2. Call the bank, Wed 18 Nov, 9:00 am, every day (set by someone else)'
+      '**Reminders In This Chat**\n1. Buy cake, Fri 20 Nov, 6:00 pm\n2. Call the bank, Wed 18 Nov, 9:00 am, every day (set by someone else)'
     )
     expect(text).not.toMatch(/rem_|T\d\d:|Z\b/)
-    expect(renderDirect('reminder_list', ok({ reminders: [] }), tz)).toBe('No reminders in this chat.')
+    expect(renderDirect('reminder_list', ok({ reminders: [] }), tz)).toBe('**No Reminders In This Chat**')
   })
 })

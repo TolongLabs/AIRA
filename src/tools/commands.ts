@@ -44,6 +44,8 @@ function line(value: unknown): string {
   return String(value)
 }
 
+const titleCase = (label: string) => label.replace(/\b[a-z]/g, (letter) => letter.toUpperCase())
+
 const words = (id: string) => id.replace(/^features\./, '').replace(/[_.]+/g, ' ')
 
 /** A due time as the chat reads it: weekday, date and time in the deployment's time zone. */
@@ -63,53 +65,64 @@ function when(iso: unknown, timeZone: string): string {
 
 const REPEAT_WORDS: Record<string, string> = { daily: 'every day', weekly: 'every week', monthly: 'every month' }
 
-/** The answer of a direct command, written by code; only `/report` receives its fixed character-pack line. */
+/** Direct commands describe the committed outcome in plain words. */
 export function renderDirect(
   tool: string,
   result: Extract<ToolResult, { ok: true }>,
-  options: { timeZone: string; feedbackLine?: string | undefined } = { timeZone: 'Asia/Kuala_Lumpur' }
+  options: { timeZone: string } = { timeZone: 'Asia/Kuala_Lumpur' }
 ): string {
-  if (result.receipt?.kind === 'mute.on') return 'Proactive messages are off for this chat.'
-  if (result.receipt?.kind === 'mute.off') return 'Proactive messages are on for this chat.'
+  switch (result.receipt?.kind) {
+    case 'mute.on':
+      return '**Proactive Messages Are Off Here**'
+    case 'mute.off':
+      return '**Proactive Messages Are On Here**'
+    case 'research.queued':
+      return '**Research Started**'
+    case 'research.busy':
+      return '**Research Already Running**'
+    case 'research.topic_requested':
+      return '**Give Me A Topic**\n/research <topic>'
+    case 'research.no_offer':
+      return '**No PDF Offer Is Open**'
+    case 'research.pdf':
+      return '**PDF Report Ready**'
+  }
   const data = (result.data ?? {}) as Record<string, unknown>
   if (tool === 'feedback_link' && typeof data['url'] === 'string') {
-    return `${options.feedbackLine ?? 'Use this form to report a problem.'}\n${data['url']}`
+    return `**Report A Problem**\n${data['url']}`
   }
-  if ((tool === 'research_start' || tool === 'report_pdf') && typeof data['text'] === 'string') return data['text']
   if (tool === 'help' && Array.isArray(data['commands'])) {
     const rows = data['commands'] as { command: string; group?: string; hint?: string; description?: string }[]
-    if (rows.length === 0) return 'No commands are switched on in this chat.'
-    const lines = ['**Commands you can use here**']
+    if (rows.length === 0) return '**No Commands Are On In This Chat**'
+    const lines = ['**Commands You Can Use Here**']
     for (const group of HELP_GROUPS) {
       const inGroup = rows.filter((row) => (row.group ?? 'Other') === group)
       if (inGroup.length === 0) continue
-      lines.push('', `**${group}**`)
+      lines.push('', `**${titleCase(group)}**`)
       for (const row of inGroup) {
-        const hint = row.hint ? ` _${row.hint}_` : ''
+        const hint = row.hint ? ` _${titleCase(row.hint)}_` : ''
         lines.push(`- **${row.command}**${hint}${row.description ? `: ${row.description}` : ''}`)
       }
     }
-    const tips: string[] = []
     const max = data['maxPerMessage']
-    if (typeof max === 'number' && max > 1) tips.push(`You can use up to ${max} commands in one message.`)
-    if (tips.length > 0) lines.push('', ...tips)
+    if (typeof max === 'number' && max > 1) lines.push('', `Most Commands In One Message: ${max}`)
     return lines.join('\n')
   }
   if (tool === 'list') {
     const on = Array.isArray(data['on']) ? (data['on'] as { label: string; text: string }[]) : []
     const off = Array.isArray(data['off']) ? (data['off'] as string[]) : []
-    const lines = ['**What I can do in this chat**', '']
+    const lines = ['**What I Can Do In This Chat**', '']
     if (on.length > 0) lines.push(...on.map((row) => `- **${row.label}**: ${row.text}`))
-    else lines.push('Nothing extra is switched on in this chat.')
-    if (off.length > 0) lines.push('', `**Off here:** ${off.join(', ')}.`)
-    lines.push('', 'Send /help to see the commands.')
+    else lines.push('**Nothing Extra Is On In This Chat**')
+    if (off.length > 0) lines.push('', `**Off Here:** ${off.join(', ')}.`)
+    lines.push('', 'See The Commands: /help')
     return lines.join('\n')
   }
   if (tool === 'reminder_list' && Array.isArray(data['reminders'])) {
     const rows = data['reminders'] as { dueAt?: string; text?: string; repeat?: string | null; mine?: boolean }[]
-    if (rows.length === 0) return 'No reminders in this chat.'
+    if (rows.length === 0) return '**No Reminders In This Chat**'
     return [
-      'Reminders in this chat:',
+      '**Reminders In This Chat**',
       ...rows.map((row, index) => {
         const repeat = row.repeat ? `, ${REPEAT_WORDS[row.repeat] ?? row.repeat}` : ''
         const whose = row.mine === false ? ' (set by someone else)' : ''
@@ -129,7 +142,7 @@ export function renderDirect(
       blocks.push(`${words(key)}: ${String(value)}`)
     }
   }
-  return blocks.length > 0 ? blocks.join('\n\n') : 'Done.'
+  return blocks.length > 0 ? blocks.join('\n\n') : '**Done**'
 }
 
 export function createCommandRouter(
@@ -175,14 +188,12 @@ export function createCommandRouter(
           ...(kind === 'direct' ? { args: definition?.command?.directArgs?.(item.name, rest) ?? {} } : {})
         })
       }
-      // Feedback always answers directly, including when trailing text contains more slash commands.
-      const feedback = matches.find((match) => match.tool === 'feedback_link')
-      return feedback ? [feedback] : matches
+      return matches
     },
 
     async runDirect(match, context) {
       const result = await registry.call(match.tool, match.args ?? {}, context, {
-        callId: `${context.turnId}:command`,
+        callId: match.index ? `${context.turnId}:command:${match.index}` : `${context.turnId}:command`,
         source: 'command'
       })
       if (!result.ok) {
@@ -195,12 +206,20 @@ export function createCommandRouter(
           ...(result.cause !== undefined ? { cause: result.cause } : {})
         }
       }
+      // A plain yes to a PDF offer also uses this handler, before the turn becomes a command.
+      const handover =
+        match.tool === 'report_pdf' &&
+        context.kind === 'reply' &&
+        context.messageText !== undefined &&
+        !context.messageText.includes('/')
+      const data = result.data
+      const text =
+        handover && data && typeof data === 'object' && 'text' in data && typeof data.text === 'string'
+          ? data.text
+          : renderDirect(match.tool, result, options)
       return {
         ok: true,
-        text: renderDirect(match.tool, result, {
-          ...options,
-          feedbackLine: context.character.lines.feedback
-        }),
+        text,
         receipts: result.receipt ? [result.receipt.receiptId] : []
       }
     },
