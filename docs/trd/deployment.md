@@ -3,6 +3,8 @@
 How a change becomes a release, how the host updates itself, and how AIRA moves from the old core to the new one in
 one night.
 
+[Agents MCP rollout](agents.md#activation) requires a separate proxy and authenticated legacy gateway.
+
 ## CI
 
 | Job             | Runs                                                                                              | Trigger                     |

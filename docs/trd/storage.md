@@ -5,6 +5,8 @@ is copied off the host and brought back.
 
 [Data and Settings](data.md) owns the tables and the settings hierarchy. This module owns everything under them.
 
+[Agents MCP](agents.md#privacy) owns the short-lived spool and restore counter. Never copy either into a backup.
+
 ## At a Glance
 
 | Item             | Value                                                                         |

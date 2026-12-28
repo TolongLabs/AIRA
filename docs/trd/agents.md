@@ -1,0 +1,173 @@
+# Agents MCP
+
+AIRA carries short messages between people and their own open coding sessions. It cannot start a session, wake it,
+change native permissions or answer a permission prompt. This contract applies to the legacy gateway only.
+
+1. [Connection](#connection)
+2. [Authority](#authority)
+3. [Commands](#commands)
+4. [Gateway](#gateway)
+5. [Delivery](#delivery)
+6. [Privacy](#privacy)
+7. [Operator Controls](#operator-controls)
+8. [Activation](#activation)
+
+## Connection
+
+`agents.enabled` defaults to `off`. Off means no listener, note, tools or claims. The core still sweeps old files.
+When on, require a bare HTTPS `agents.publicUrl`, a readable gateway key, strict gateway authentication and legacy mode.
+Publish container `agents.port` (9884) only on loopback. The TLS proxy replaces `agents.clientIpHeader`, never appends.
+An empty setting shares one address bucket. Disable access logs for paths, bodies and query strings. Validate Host
+and any Origin. Reject unknown paths, sessions and arbitrary metadata URLs. Accept only the following routes.
+
+| Endpoint                                                                                                    | Access and limit                                                                   |
+| ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| GET /healthz                                                                                                | 204, empty                                                                         |
+| GET /.well-known/oauth-protected-resource with or without /mcp, GET /.well-known/oauth-authorization-server | 60 per minute per address                                                          |
+| POST /oauth/register                                                                                        | Public clients with loopback redirects only, 8 KiB, 10 per hour, 200 registrations |
+| GET /oauth/authorize                                                                                        | 60 per hour, sign the request for ten minutes without opening a login              |
+| POST /oauth/connect and /oauth/finish                                                                       | Same browser, 4 KiB, three pending per address and 50 total                        |
+| GET /oauth/connect/status                                                                                   | Login cookie, once a second                                                        |
+| POST /oauth/token and /oauth/revoke                                                                         | 8 KiB, 30 per minute                                                               |
+| POST /mcp                                                                                                   | Bearer key, 64 KiB, 60 per minute per key. GET and DELETE return 405               |
+| PUT /files/:token                                                                                           | One use, at most `agents.maxFileBytes` (5 MiB)                                     |
+
+Use OAuth authorization code with S256, resource equal to the MCP URL, scope `sessions`, and an exact registered
+loopback redirect except the port. Fetch client documents only for the known Claude Code, Codex and OpenCode URLs.
+Forbid redirects and mismatched ids. Cap at 16 KiB and five seconds, cache for a day. Treat registered clients as
+unverified. Use secure, HttpOnly, SameSite=Lax per-login cookies, signed forms, no framing, storage or referrers.
+Evict only unclaimed logins and unused registrations under pressure.
+
+Explain app scope, sensitive text, data retention, operator access, WhatsApp copies, model exposure and history.
+Require a machine name and consent. Show a four-character random code containing a digit. The allowed person must
+type `link CODE` and `yes CODE` in their DM within ten minutes. Bind the claim to that person. Five wrong claims in
+an hour block further claims for an hour. Show the approver before Finish. Issue a one-use 60-second grant, bound to
+client, redirect, verifier and resource. A reused grant ends its connection. Each login creates a fresh connection,
+adding a suffix for duplicate machine and app names. Nothing is inherited.
+
+Keep only hashes of 32-byte secrets. Access lasts one hour. Refresh lasts 60 days from use. Derive the next refresh
+with HMAC under a private key so concurrent refreshes within 120 seconds agree. Later reuse ends the connection.
+Revoke immediately and check the current resource on each call. Limit each person to ten active connections and each
+connection to 30 sessions. Replace only a session idle for a day.
+
+## Authority
+
+The authenticated door supplies the actor. Only a current allowed person can use their own connection. Each
+`check_in` binds a handle to the connection and a hash of the client session id. Prefer a harness-supplied id.
+Every other call requires the same pair. A handle alone cannot move between sessions. When the client supplies both
+values, a mix-up of both on the same key remains possible. Validate stamping and resume behavior before enrolment.
+
+Each session begins in its owner's DM. Sharing requires an active enabled group and current bridge evidence that both
+the person and bot belong. Use only bridge-proven aliases. Conflicts and unknown membership fail closed. Membership
+must be younger than ten minutes to share and ten seconds to deliver. Recheck on confirm and claim. Unsharing,
+a project change or a departure cancels pending group work. Other speakers cannot see, answer or manage the session.
+Group replies never include machine, project, connection status or another person's session list.
+
+The five tools are `check_in`, `report`, `ask_user`, `get_messages` and `send_file`. Serve both MCP eras through the
+stateless SDK handler. Every successful call can carry the oldest ten waiting messages as structured content and
+equivalent JSON text. Errors have a code and no messages. A repeated operation id returns just its first result.
+A report closes open questions on success. Limit questions to three open per session, waiting messages to 20,
+finished cards to six per session per hour and all cards to 30 per person per hour. Excess reports update the list.
+
+## Commands
+
+Intercept `/dev` only as the first command token. List 20 sessions per page, with stable numbers and group letters for
+30 minutes. In DMs support help, page, share, unshare, status-only, data, forget and disconnect. Groups get the
+speaker's shared names and states or the same empty answer for everyone. Build group lists at delivery.
+Direct slash replies use [Title Case labels](tools.md#direct-command-answers). Other answers use the bound pack.
+
+The optional `agents` block in `lines.yml` covers all sixteen moments. Each has one to five single-line variants of
+at most 160 characters. Permit only one optional `{session}` slot and forbid it on confirmation, group-next, login,
+cancellation, unavailable, gone and trouble lines. Avoid consecutive repeats. Check for factual claims.
+Keep name case in every bubble. Quote every agent line, remove controls and neutralise numeric tags. Leave status
+and actions outside the quote. Status-only mode drops incoming agent text before storage.
+
+A short static note and a per-turn line expose counts. Only `agents_lookup` can return names, filtered before
+matching. Include `agents_prepare` only when a session is available here. Keep the added cost within 500 tokens.
+Preparing a message, file or next group result creates a draft. Return `NO_REPLY`, mark the turn declined and skip
+memory. The owner must type `send K7` or `cancel K7` in the same chat after draft creation within ten minutes.
+Check any quoted id against that card. Never reuse a code for a person within a day. Limit drafts to 100 per day.
+Only the next finished or failed result consumes a confirmed group post. It lapses after a day.
+
+A quoted answer goes to that session. Editing a confirmation replaces the draft. Only a quoted result, failure or
+question starting with “explain this” may consume the text. Take it atomically, make one API-only, tool-free request
+with no history and a 20-second timeout, and send only to the DM. Enforce the optional spend gate and
+`agents.explainPerDay` (20) before consuming. Never log diagnostics or retry. Without an API role leave the text intact.
+
+## Gateway
+
+Use `/data/agents/gateway.token` (0600). `gateway.requireToken` supports off, warn and on for completions, context and
+autofetch. Check the bearer before reading bodies. Always authenticate the six POST routes under `/v1/aira/agents/`.
+
+| Route   | Purpose                                                                                                   |
+| ------- | --------------------------------------------------------------------------------------------------------- |
+| quote   | A native id is authoritative. A matching preview of an uncertain send means lost. Hold unresolved claims. |
+| ingress | Deduplicate using chat and message id. Accept only authored actions.                                      |
+| poll    | Return due ids, membership probes, enabled or marked chats and per-chat outage lines.                     |
+| members | Refresh allowed participants and bridge-proven aliases. An empty response gives no evidence.              |
+| claim   | Recheck authority and render current data into a five-second lease.                                       |
+| ack     | Confirm, fail or mark uncertain. Retain native ids even after deletion.                                   |
+
+Before Hermes builds any event, isolate potential bot replies, first-token `/dev` and whole code messages in marked
+chats. Check raw origin, gateway sender rules, identity and authorship in order. Never let a failed classifier pass
+a possible agent quote to the window, autofetch or group context. Preserve ordinary chat. Persist marks before
+claiming. Poll every second. Hold a failed lookup for up to 30 seconds, then use the chat's outage line.
+Journal only ids and times. Delete temporary files at startup and after sending.
+
+## Delivery
+
+Use one outbox. `agent_reply` bypasses mute and quiet hours. `agent_update` is suppressed on mute and held during
+quiet hours. Acknowledging a card or DM list clears the outcomes it showed. Keep missed outcomes for 30 days,
+including after session deletion. A claim can still arrive for five seconds after revocation. Retry definite failures
+after 5, 30, 120, 600 and 1800 seconds. After two minutes a lost claim is unknown and cannot be retried.
+
+Reserve messages transactionally and mark pickup only on a complete response write. A closed connection or restart
+returns reservations. Resend includes only the last ten minutes, with the same ids. Limit pickups to ten in that
+period. Calls wait up to 110 seconds for Claude Code or 50 seconds otherwise. Send progress every 15 seconds.
+One wait per session replaces the earlier one. Cap at ten per key and 100 total. An idle agent must call again.
+
+A confirmed file request grants one short-lived PUT bound to its connection, size and request. Claim before streaming.
+Check exact length, extension, magic bytes and UTF-8 without NUL for text. Allow PDF, HTML, MD, TXT, CSV, JSON, PNG and
+JPG. Discard partial bytes, allow up to three attempts and never serve the file. Send as a document and delete.
+
+## Privacy
+
+SQLite holds metadata only. Keep text and uploads in `/data/agents/{text,files}` with directory mode 0700 and files 0600. Fsync before publishing. Use a single copy per text. Expire instructions after 23 hours. Check text deadlines
+on every read and claim. Sweep before serving and every minute using the earlier of wall and elapsed deadlines at
+23 hours 50 minutes. Explanations inherit the source deadline. Delete orphan and future-dated files at startup.
+Delete uploads on settlement or within an hour. Limit each person to 400 texts and 15 MiB of files. Stop at 200 MiB
+total or any disk warning. Exclude agent tables from archival and exclude the spool, keys and epoch from backups.
+
+Use guarded transitions. Before reducing access, advance a counter outside backups. Commit the new epoch and all
+cancellations together. Unlink after commit. If the database lags or a required counter is missing, revoke all
+connections and shares. Expire silent sessions after seven days. Keep native ids for one year after a session ends.
+No agent text belongs in logs, diagnostics, memory, SQLite, snapshots or archives. Ordinary chat requests and names
+already mentioned in chat remain in its history. The bridge can retain its last 512 messages in memory.
+
+## Operator Controls
+
+The Agents tab lives under Automations. Require owner sign-in for GET `/owner-api/core/agents` and PUT
+`/owner-api/core/agents/people/:subjectId`. The classic prefix returns 404. Show listener and adapter readiness,
+missing lines, people and counts only. Audit allow, remove, disconnect and clear conflict. Allow enables the DM.
+`features.agents` defaults to false. Reject enabling or binding a pack without complete lines. Alert on a silent
+adapter, stuck deliveries, overdue spool, key reuse, restore resets and neutral fallback lines.
+
+## Activation
+
+Ship disabled. The isolated probe used a real Claude Code client for ten short tasks, ten report pickups and ten
+wait pickups. All ten tasks reported. Wait responses took about 0.3 seconds in the test server. The SDK replay
+ran 300 session calls with and without synthetic stamping. The synthetic journal matched 100 shuffled quotes.
+These probes do not establish day-long pickup, native permission behavior or phone delivery.
+
+1. Release the pack reader first. Verify direct replies. Deploy the gateway key in warn mode. Configure all senders
+   and require a full day without missing tokens before enforcement.
+2. Verify both patches and the photo fixture against the installed gateway. Test real clients, id stamping, permission
+   prompts, resume, fork, refresh after sleep, and a full workday of pickup with operator sign-off.
+3. Verify 20 reordered quotes and tree rendering on Android and iPhone. Check the live gateway for canaries.
+   Obtain approval for each private pack. Enable only with an empty allowlist and a verified TLS proxy.
+4. Verify the external route allowlist, replaced client address and rollback. Pilot one owner for seven days,
+   then one group and one more person for seven days. Confirm p95 delivery within five seconds, at least 99%
+   confirmed deliveries and no more than 5% ordinary turn overhead. Retire the old relay only after approval.
+5. On a wrong recipient or escaped text, switch off and restart immediately. Cancel all unsent work, keep the
+   sweep and quote filter active and verify no listener. Before an older image, remove unsupported config and
+   pack keys and empty the spool securely. Keep the gateway quote filter installed.

@@ -25,12 +25,11 @@ command starts a job.
 ## The Job
 
 1. **Start.** `/research <topic>` is a direct command: code runs `research_start` with the words after the command
-   as the topic, and the model is not called. An empty topic gets the pack's `researchTopic` line and no job. A chat
-   with a job already queued or running gets the pack's `researchBusy` line.
+   as the topic, and the model is not called. An empty topic gets **Give Me A Topic** and no job. A chat
+   with a job already queued or running gets **Research Already Running**.
 2. **Asking for a PDF up front.** When the topic text holds `pdf` or `report` as a whole word, in any case, the job
    is marked `wantsPdf` and the words stay in the topic.
-3. **Acknowledge.** Code answers at once with the pack's `researchStarted` line. A pack without the line gets a
-   neutral fallback with no persona text.
+3. **Acknowledge.** Code answers at once with **Research Started**. Implicit calls keep the pack lines.
 4. **Row.** One `research_job` row commits before any search: chat, requester, topic, `wants_pdf`, state `queued`.
    The job runs on the job queue ([Persistence](storage.md#everything-in-flight-is-a-row)). A restart requeues a
    `running` job once; a second interruption marks it `failed` and the chat gets the pack's `researchFailed` line.

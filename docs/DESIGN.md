@@ -57,7 +57,7 @@ call.
 Characters is a searchable, filterable, sortable persona directory with a Create dialog for Agent, Manual and Import and up to five compact persona cards per row and three rows per page. The three Website cover illustrations share one crop and caption layout. Per-persona tool wording is edited at `/characters/:id/footer`,
 where labels run 1 to 40 UTF-16 code units and each persona holds up to 50 expressions. The
 WhatsApp simulator opens in a new tab so previewing never loses editor state. Library holds
-items and their graph, Automations pairs routines with session notices, Markets groups
+items and their graph, Automations groups Routines and Agents, Markets groups
 watchlists with alerts and digests, and System gathers health, host settings, and appearance.
 
 ## Standalone First Run

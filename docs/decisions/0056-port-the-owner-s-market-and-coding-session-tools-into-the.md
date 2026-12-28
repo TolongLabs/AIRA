@@ -1,7 +1,7 @@
 # ADR-0056: Port the Owner's Market and Coding-Session Tools Into the Core
 
 - **Date:** 2026-11-17
-- **Status:** Accepted
+- **Status:** Superseded for sessions by [ADR-0230](0230-retire-host-coding-session-tools.md). Markets remain accepted.
 - **Group:** [Architecture](README.md#architecture)
 
 ## Decision

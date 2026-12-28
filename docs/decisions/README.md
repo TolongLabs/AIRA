@@ -138,7 +138,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 | ADR-0053 | 2026-11-17 | [Draw Faces From Face Groups With Guarded Characters][ADR-0053]                         | Accepted                                                      |
 | ADR-0054 | 2026-11-17 | [Take the Sender Display Name From the Group Message Prefix][ADR-0054]                  | Accepted                                                      |
 | ADR-0055 | 2026-11-17 | [Answer Name-Only Group Messages When Name Call Is On][ADR-0055]                        | Accepted                                                      |
-| ADR-0056 | 2026-11-17 | [Port the Owner's Market and Coding-Session Tools Into the Core][ADR-0056]              | Accepted                                                      |
+| ADR-0056 | 2026-11-17 | [Port the Owner's Market and Coding-Session Tools Into the Core][ADR-0056]              | Sessions superseded by [ADR-0230]                             |
 | ADR-0057 | 2026-11-17 | [Cut Over Without the Shadow Period and Staging Rehearsal][ADR-0057]                    | Accepted                                                      |
 | ADR-0058 | 2026-11-17 | [Count a Reply to the Bot as Addressed With `reply-to-bot-ids`][ADR-0058]               | Accepted                                                      |
 | ADR-0059 | 2026-11-17 | [Declare Voice and Reaction Settings in `gateway/chats.json`][ADR-0059]                 | Accepted                                                      |
@@ -242,6 +242,10 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 | ADR-0224 | 2026-12-20 | [Hold Faces to the Offer] [ADR-0224]                                                    | Accepted                                                      |
 | ADR-0225 | 2026-12-20 | [Make Situational Depth the Default] [ADR-0225]                                         | Accepted                                                      |
 | ADR-0226 | 2026-12-29 | [Keep Social Discovery Separate From Media Delivery][ADR-0226]                          | Accepted                                                      |
+| ADR-0227 | 2026-12-29 | [Reach Existing Agent Sessions Through MCP][ADR-0227]                                   | Accepted                                                      |
+| ADR-0228 | 2026-12-29 | [Keep Agent Text in a Short-Lived Spool][ADR-0228]                                      | Accepted                                                      |
+| ADR-0229 | 2026-12-29 | [Handle Agent Events Before Hermes][ADR-0229]                                           | Accepted                                                      |
+| ADR-0230 | 2026-12-29 | [Retire Host Coding Session Tools][ADR-0230]                                            | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -278,6 +282,10 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 [ADR-0224]: 0224-hold-faces-to-the-offer.md
 [ADR-0225]: 0225-make-situational-depth-the-default.md
 [ADR-0226]: 0226-keep-social-discovery-separate-from-media-delivery.md
+[ADR-0227]: 0227-reach-existing-agent-sessions-through-mcp.md
+[ADR-0228]: 0228-keep-agent-text-in-a-short-lived-spool.md
+[ADR-0229]: 0229-handle-agent-events-before-hermes.md
+[ADR-0230]: 0230-retire-host-coding-session-tools.md
 [ADR-0181]: 0181-recover-malformed-api-replies.md
 [ADR-0180]: 0180-fetch-only-verified-youtube-shorts.md
 [ADR-0001]: 0001-build-the-core-as-a-typescript-service-on-node-24.md

@@ -21,6 +21,7 @@ built. [Traceability](trd/traceability.md) records what the code at this commit 
 | [System Architecture](trd/system.md)      | Processes, legacy and standalone gateway contracts, readiness, the tech stack, one turn end to end          | `docs/trd/system.md`          |
 | [Prompt Engine](trd/prompt-engine.md)     | Character packs, prompt blocks, mood detection, reply shape, WhatsApp formatting, stickers                  | `docs/trd/prompt-engine.md`   |
 | [Tools and Commands](trd/tools.md)        | The tool registry, implicit and explicit calls, text commands, feedback sync, external tool servers         | `docs/trd/tools.md`           |
+| [Agents MCP](trd/agents.md)               | Session ownership, login, pickup, cards, retention and the legacy adapter                                   | `docs/trd/agents.md`          |
 | [Memory](trd/memory.md)                   | Typed items, the write path, the judge, scoping, recall, forgetting, migration                              | `docs/trd/memory.md`          |
 | [Media Pipelines](trd/media-pipelines.md) | File and link intake, post recognition and readers, watching, autofetch and delivery                        | `docs/trd/media-pipelines.md` |
 | [Models](trd/models.md)                   | The two transports, turn runners, routing, fallback, spend, standalone saved/applied revisions              | `docs/trd/models.md`          |
@@ -92,6 +93,7 @@ its receipt exists.
 ### Every Turn Leaves a Record
 
 A turn that starts writes a turn record, whatever happens next. A failure writes a failure record with the turn id.
+A record never needs the text. Agent events record ids, times, outcome and `source = 'agents'`.
 
 ### Untrusted Text Is Labelled
 

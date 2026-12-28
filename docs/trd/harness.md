@@ -3,6 +3,8 @@
 How AIRA is run, simulated, replayed and measured without WhatsApp and without live users, and which checks gate a
 change.
 
+[Agents MCP](agents.md#activation) uses synthetic identities, an isolated bridge and an operator activation gate.
+
 ## Principle
 
 The core's only inbound interface is the gateway endpoint. The harness is a fake gateway: it posts the same requests

@@ -74,6 +74,15 @@ owner retired the member photo slash command; natural requests and the existing 
 remain. A cue owns the turn, a forced model decision names the subject, code prepares it, and the native
 ledger owns member-visible outcomes ([ADR-0209](../decisions/0209-let-the-model-call-send-photo-on-owned-turns.md)).
 
+## Connected Agents
+
+| ID    | Status  | Contract                         | Remaining Evidence               |
+| ----- | ------- | -------------------------------- | -------------------------------- |
+| FR-51 | Planned | [Login](agents.md#connection)    | Client logins and replay         |
+| FR-52 | Planned | [Delivery](agents.md#delivery)   | Pickup, expiry and phone replies |
+| FR-53 | Planned | [Authority](agents.md#authority) | Two people in one group          |
+| FR-54 | Planned | [Privacy](agents.md#privacy)     | Canary, expiry and restore       |
+
 ## Memory
 
 | ID    | Status  | Main Code Paths                                             | Test Paths      | TRD Module | Gap                                                       |
