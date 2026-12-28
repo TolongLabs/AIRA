@@ -96,7 +96,7 @@ import { registerOwnerTools } from './tools/owner/index.js'
 import { createSerpApiPhotoSearch } from './tools/photo-discovery.js'
 import { createFetchPagePort, type ToolPorts } from './tools/ports.js'
 import { createToolRegistry, type ToolRegistry } from './tools/registry.js'
-import { createTregSearch } from './tools/treg.js'
+import { createTregSearch, createTregWebSearch } from './tools/treg.js'
 import { type Alerter, createAlerter } from './turn/alerts.js'
 import { type GroupContextInput, keepGroupMessage, pruneGroupContext } from './turn/group-context.js'
 import { currentPhotoHistoryLimits } from './turn/photo-window.js'
@@ -569,6 +569,8 @@ export async function createApp(options: AppOptions): Promise<App> {
     const discovery = config.social.discovery === 'treg'
     if (discovery && !tregToken && !options.ports?.socialSearch)
       logger.warn('social.discovery_off', { reason: 'no_key' })
+    const fallback = config.search.fallback === 'treg'
+    if (fallback && !tregToken) logger.warn('search.fallback_off', { reason: 'no_key' })
     // An injected search port is a complete offline seam unless its own photo port is supplied.
     const photoSearch =
       options.ports?.photoSearch ??
@@ -731,6 +733,9 @@ export async function createApp(options: AppOptions): Promise<App> {
           options.ports?.page ?? createFetchPagePort({ preserveLines: true, maxChars: config.search.pageMaxChars }),
         schedule,
         ...(search ? { search } : {}),
+        ...(fallback && search && !options.ports?.search && tregToken
+          ? { searchFallback: createTregWebSearch(tregToken) }
+          : {}),
         ...(discovery && tregToken ? { socialSearch: createTregSearch(tregToken) } : {}),
         ...(photoSearch ? { photoSearch } : {}),
         ...options.ports,

@@ -210,7 +210,10 @@ async function untilAbort<T>(signal: AbortSignal, operation: () => Promise<T>): 
   }
 }
 
-export function createSearchDepth(ports: Pick<ToolPorts, 'search' | 'searchPage' | 'page'>, config = DEFAULT_DEPTH) {
+export function createSearchDepth(
+  ports: Pick<ToolPorts, 'search' | 'searchFallback' | 'searchPage' | 'page'>,
+  config = DEFAULT_DEPTH
+) {
   const byTurn = new WeakMap<TurnSources, Usage>()
 
   const useOf = (turn: TurnSources): Usage => {
@@ -228,11 +231,28 @@ export function createSearchDepth(ports: Pick<ToolPorts, 'search' | 'searchPage'
     suffix = '',
     deeper = false
   ): Promise<SearchResult[]> => {
-    useOf(context.sources).searches++
+    const usage = useOf(context.sources)
+    usage.searches++
     const provider = ports.search!
-    const results = await (deeper && provider.depthSearch
-      ? provider.depthSearch(query, signal)
-      : provider.search(query, signal))
+    let results: SearchResult[]
+    try {
+      results = await (deeper && provider.depthSearch
+        ? provider.depthSearch(query, signal)
+        : provider.search(query, signal))
+    } catch (failure) {
+      // Share the turn budget with evidence gathering. Never retry a secondary query.
+      if (
+        !ports.searchFallback ||
+        suffix ||
+        signal.aborted ||
+        usage.searches >= config.maxSearches ||
+        usage.searches + usage.pages >= config.maxProviderCalls
+      )
+        throw failure
+      usage.searches++
+      results = await ports.searchFallback(query, signal).catch(() => [])
+      if (!results.length) throw failure
+    }
     signal.throwIfAborted()
     const lookup = searchLookup(context.callId + suffix)
     return results

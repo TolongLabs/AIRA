@@ -6,6 +6,46 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe('optional web recovery', () => {
+  it.each([
+    ['exa', 'treg', 'test-token', 'test-exa', 2],
+    ['exa', 'off', 'test-token', 'test-exa', 1],
+    ['exa', 'treg', '', 'test-exa', 1],
+    ['exa', 'treg', 'test-token', '', 0],
+    ['off', 'treg', 'test-token', 'test-exa', 0]
+  ] as const)('uses %s with fallback %s only when configured (%#)', async (provider, fallback, token, exa, calls) => {
+    const urls: string[] = []
+    const realFetch = globalThis.fetch
+    vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).startsWith('http://127.0.0.1:')) return realFetch(url, init)
+      urls.push(String(url))
+      if (String(url) === 'https://api.exa.ai/search') return new Response('quota', { status: 429 })
+      return Response.json({ output: { results: [{ url: 'https://example.test/museum', title: 'Museum' }] } })
+    })
+    const model = queueModel([
+      { toolCalls: [{ id: 'find', name: 'web_search', args: { query: 'museum' } }] },
+      { text: 'Here is the museum [s1].' }
+    ])
+    const { app, gateway } = await startApp(model, {
+      config: (config) => {
+        config.search.provider = provider
+        config.search.fallback = fallback
+      },
+      env: { TREG_TOKEN: token, EXA_API_KEY: exa }
+    })
+    expect(app.registry.toolNames()).not.toContain('social_search')
+    const reply = await gateway.send(msg('m-search', 'Search for a museum'))
+    expect(urls).toEqual(['https://api.exa.ai/search', 'https://treg.to/call/treg.web.search:free'].slice(0, calls))
+    if (calls === 2) {
+      expect(JSON.parse(String(model.requests[1]?.messages.at(-1)?.content))).toMatchObject({
+        results: [{ url: 'https://example.test/museum', source: 's1' }]
+      })
+      expect(reply.content).toContain('example.test')
+    }
+    expect(JSON.stringify(model.requests)).not.toMatch(/test-token|test-exa/)
+  })
+})
+
 describe('optional social discovery', () => {
   it('is absent unless the deployment selects Treg and has its own token', async () => {
     const off = await startApp(queueModel([]), { env: { TREG_TOKEN: 'test-token' } })

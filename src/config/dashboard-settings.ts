@@ -9,7 +9,7 @@ export const credentialPurposes = {
   RUNNER_TOKEN: 'Claude Code host runner',
   TYPESAFE_API_KEY: 'Mood and memory judge',
   MEDIA_WATCHER_API_KEY: 'Media watcher',
-  TREG_TOKEN: 'Free social post discovery',
+  TREG_TOKEN: 'Free social discovery and web search fallback',
   EXA_API_KEY: 'Web search and page reading',
   SERPAPI_API_KEY: 'Reverse-image search',
   YOUTUBE_API_KEY: 'YouTube replies',
@@ -66,6 +66,7 @@ const fields = {
   owner: { marketsConfig: 'presence', claudeProjectsDir: 'presence', noticeRoutesFile: 'presence', timeoutMs: 'value' },
   search: {
     provider: 'value',
+    fallback: 'value',
     pageMaxChars: 'value',
     depth: { maxSearches: 'value', maxPages: 'value', maxProviderCalls: 'value' }
   },
