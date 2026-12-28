@@ -160,6 +160,9 @@ function cancel(db: Db, scope: EndScope, reason: string, now: Date): Cleanup {
       ).run({ ...params, endReason })
     }
   }
+  if (scope === 'cards') {
+    db.prepare("UPDATE agent_message SET state='closed',settled_at=? WHERE state='open'").run(at)
+  }
   if (all || person !== null) {
     db.prepare(
       `UPDATE agent_login SET state='expired', expires_at=@at, grant_hash=NULL
