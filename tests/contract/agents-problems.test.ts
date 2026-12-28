@@ -52,9 +52,9 @@ it('limits current state and disconnect history to the allowed DM', () => {
   expect(f.service.lookup(f.peerActor, 'problem')).toEqual([{ code: 'not_connected' }])
   expect(f.service.lookup({ ...f.dm, chatId: f.peer }, 'problem')).toEqual({ code: 'not_allowed' })
   f.storage.tx((db) =>
-    db.prepare(
-      "INSERT INTO agent_connection VALUES ('second','owner','app','box','codex',?,'active',NULL,?,?,NULL)"
-    ).run(f.runtime.config.publicUrl + '/mcp', f.at(), f.at())
+    db
+      .prepare("INSERT INTO agent_connection VALUES ('second','owner','app','box','codex',?,'active',NULL,?,?,NULL)")
+      .run(f.runtime.config.publicUrl + '/mcp', f.at(), f.at())
   )
   expect(f.lookup()).toEqual([{ code: 'never_checked_in', at: f.at() }])
   f.advance(1000)

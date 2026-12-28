@@ -2,7 +2,7 @@ import type { Db } from '../storage/database.js'
 import { setupCommands } from './facts.js'
 import {
   type CardOptions,
-  cardClock, 
+  cardClock,
   renderCard,
   renderHelp,
   renderList,
@@ -26,7 +26,7 @@ import {
   type Store,
   TEXT_TTL_MS
 } from './types.js'
-import {chooseVariant} from './voice.js'
+import { chooseVariant } from './voice.js'
 
 type Speaker = Exclude<Actor, { door: 'mcp' }>
 interface Options {
@@ -72,8 +72,16 @@ function groupIndex(label: string) {
   return n - 1
 }
 
-function listBody(db: Db, subject: string, sessions: SessionRow[], groups: Group[], now: Date, page: number, timeZone?: string) {
-  const clock=cardClock(timeZone)
+function listBody(
+  db: Db,
+  subject: string,
+  sessions: SessionRow[],
+  groups: Group[],
+  now: Date,
+  page: number,
+  timeZone?: string
+) {
+  const clock = cardClock(timeZone)
   const missed: { session: string; moment: AgentMoment; time: string }[] = []
   const render = () => renderList({ sessions, groups, now, page, missed })
   let body = render()
@@ -132,7 +140,7 @@ export function createCommands(runtime: AgentRuntime, options: Options) {
     function card(input: Omit<CardOptions, 'line'>) {
       const { moment } = input
       const lines = options.lines(chatId)[moment]
-      const variant = chooseVariant(db,chatId,moment,lines)
+      const variant = chooseVariant(db, chatId, moment, lines)
       const body = renderCard({ ...input, line: lines[variant]! })
       outbox.queue(db, { ...base, moment, text: text(body), variant })
       return true

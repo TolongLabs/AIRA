@@ -316,13 +316,17 @@ async function executeTool(
   const work = (async () => {
     try {
       const result = await tool.call(args, callId, reservation.signal)
-      state.budget.recordResult(callId, result,tool.schema.name)
+      state.budget.recordResult(callId, result, tool.schema.name)
       return { content: result.content }
     } catch (error) {
       const log =
         options.logger ??
         createLogger({ level: 'warn', module: 'api_runner', ...(options.now ? { now: options.now } : {}) })
-      log.warn('api_tool_failed', { turnId: state.turnId, tool: tool.schema.name, ...(tool.schema.name==='agents_prepare'?{}:{error}) })
+      log.warn('api_tool_failed', {
+        turnId: state.turnId,
+        tool: tool.schema.name,
+        ...(tool.schema.name === 'agents_prepare' ? {} : { error })
+      })
       const content = outcomePayload({ kind: 'error', reason: 'tool threw' })
       state.budget.recordResult(callId, { ok: false, content })
       return { content }

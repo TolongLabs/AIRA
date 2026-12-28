@@ -149,9 +149,13 @@ function approver(runtime: AgentRuntime, db: Db, subject: string | null) {
   const dm = subject && allowedDm(runtime, db, subject)
   if (!dm) return null
   return displayLabel(
-    db.prepare<[string], string | null>(`SELECT NULLIF(COALESCE(NULLIF(trim(c.label),''),trim(i.display_name)),c.wa_id)
-        FROM chat c JOIN identity i USING(wa_id) WHERE c.chat_id=?`).pluck().get(dm) ??
-      null
+    db
+      .prepare<[string], string | null>(
+        `SELECT NULLIF(COALESCE(NULLIF(trim(c.label),''),trim(i.display_name)),c.wa_id)
+        FROM chat c JOIN identity i USING(wa_id) WHERE c.chat_id=?`
+      )
+      .pluck()
+      .get(dm) ?? null
   )
 }
 

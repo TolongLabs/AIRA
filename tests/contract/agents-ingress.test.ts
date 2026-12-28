@@ -108,13 +108,22 @@ it('has no effects while disabled', async () => {
   expect(f.queue).not.toHaveBeenCalled()
 })
 
-it('silently consumes an unmentioned reply by another member even when forwarded or transcribed',async()=>{
-  const f=setup()
-  for(const provenance of ['forwarded','transcript','unknown'] as const)
-    await f.send({mid:provenance,kind:'group',chat:'fixture@g.us',sender:'peer@lid',quotedMid:'card',text:'hello',provenance,mentionsBot:false})
+it('silently consumes an unmentioned reply by another member even when forwarded or transcribed', async () => {
+  const f = setup()
+  for (const provenance of ['forwarded', 'transcript', 'unknown'] as const)
+    await f.send({
+      mid: provenance,
+      kind: 'group',
+      chat: 'fixture@g.us',
+      sender: 'peer@lid',
+      quotedMid: 'card',
+      text: 'hello',
+      provenance,
+      mentionsBot: false
+    })
   expect(f.queue).not.toHaveBeenCalled()
   expect(f.reply).not.toHaveBeenCalled()
   f.commands.mockReturnValue(false)
-  await f.send({mid:'guest',kind:'group',chat:'fixture@g.us',sender:'guest@lid',text:'send K7'})
-  expect(f.queue).toHaveBeenLastCalledWith(expect.anything(),expect.objectContaining({moment:'notOwner'}))
+  await f.send({ mid: 'guest', kind: 'group', chat: 'fixture@g.us', sender: 'guest@lid', text: 'send K7' })
+  expect(f.queue).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ moment: 'notOwner' }))
 })

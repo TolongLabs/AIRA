@@ -199,7 +199,7 @@ export class ToolRunBudget {
   }
 
   /** Both transports can issue concurrent tools. A committed card owns the rest of the turn. */
-  async reserveForCall(tool: OfferedTool){
+  async reserveForCall(tool: OfferedTool) {
     while (this.preparingAgent) await this.preparingAgent
     return this.reserve(tool)
   }
@@ -242,7 +242,7 @@ export class ToolRunBudget {
         this.state.toolMs += elapsed
         if (this.input.phase === 'photo-prepare') this.state.preparationToolMs += elapsed
         else this.state.factualToolMs += elapsed
-        if (this.preparingAgent===pending) this.preparingAgent=undefined
+        if (this.preparingAgent === pending) this.preparingAgent = undefined
         this.inFlight.delete(pending)
         this.refreshLimit()
         resolve()

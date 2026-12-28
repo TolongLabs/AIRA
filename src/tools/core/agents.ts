@@ -24,7 +24,7 @@ function speaker(tools: AgentsTools, context: TurnContext) {
   return actor
 }
 
-function protect(context: TurnContext,name:string) {
+function protect(context: TurnContext, name: string) {
   if (!context.protectedNames?.includes(name)) context.protectedNames?.push(name)
 }
 
@@ -51,7 +51,7 @@ export function agentsLookupTool(tools: AgentsTools): ToolDefinition<z.infer<typ
         const result = tools.service.lookup(actor, topic)
         if (topic === 'sessions' && Array.isArray(result)) {
           for (const row of result) {
-            if(typeof row?.name === 'string') protect(context,row.name)
+            if (typeof row?.name === 'string') protect(context, row.name)
           }
         }
         return { ok: true, data: { untrusted: true, [topic]: result } }
@@ -84,8 +84,8 @@ export function agentsPrepareTool(tools: AgentsTools): ToolDefinition<z.infer<ty
     mode: 'implicit',
     mutates: true,
     feature: 'features.agents',
-    permission(context){
-      if(!eligible(context)) return false
+    permission(context) {
+      if (!eligible(context)) return false
       context.protectedNames ??= []
       return true
     },
@@ -110,8 +110,8 @@ export function agentsPrepareTool(tools: AgentsTools): ToolDefinition<z.infer<ty
         })
         return { ok: true, data }
       } catch (error) {
-        if (error instanceof Which){
-          for(const option of error.options) protect(context,option)
+        if (error instanceof Which) {
+          for (const option of error.options) protect(context, option)
           return correction(JSON.stringify({ status: 'which', untrusted: true, options: error.options }))
         }
         if (error instanceof AgentError && error.code === 'not_shared_here') return correction('not_shared_here')

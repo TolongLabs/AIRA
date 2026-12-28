@@ -444,13 +444,17 @@ test('does not present a formatted numeric label as the name of a login approver
   assert.deepEqual((await pending.poll()).data(), { status: 'denied' })
 })
 
-test('an empty DM label uses the display name of the current identity only',async()=>{
-  const f=await fixture()
-  f.runtime.storage.tx(db=>db.exec("UPDATE chat SET label='' WHERE chat_id='dm_test'; UPDATE identity SET display_name='Display fixture' WHERE subject_id='test_a'"))
-  const flow=await f.start()
-  assert(f.login.link('test_a',flow.code))
-  assert(f.login.answer('test_a',flow.code,true))
-  const status=(await flow.poll()).data()
-  assert.equal(status.status,'approved')
-  assert.equal(status.name,'Display fixture')
+test('an empty DM label uses the display name of the current identity only', async () => {
+  const f = await fixture()
+  f.runtime.storage.tx((db) =>
+    db.exec(
+      "UPDATE chat SET label='' WHERE chat_id='dm_test'; UPDATE identity SET display_name='Display fixture' WHERE subject_id='test_a'"
+    )
+  )
+  const flow = await f.start()
+  assert(f.login.link('test_a', flow.code))
+  assert(f.login.answer('test_a', flow.code, true))
+  const status = (await flow.poll()).data()
+  assert.equal(status.status, 'approved')
+  assert.equal(status.name, 'Display fixture')
 })

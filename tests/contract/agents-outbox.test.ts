@@ -337,15 +337,15 @@ it('logs only moment, state, attempts and elapsed wait at delivery transitions',
   f.advance(1200)
   f.claim(first)
   f.advance(50)
-  f.ack(first,dm,'confirmed',['private-native'])
-  f.ack(first,dm,'confirmed',['private-native'])
+  f.ack(first, dm, 'confirmed', ['private-native'])
+  f.ack(first, dm, 'confirmed', ['private-native'])
   f.claim(f.slash())
   f.advance(120000)
-  const events = vi.mocked(f.runtime.log).mock.calls.filter(([event])=>event==='agents.delivery')
-  expect(events.map(([,fields])=>fields)).toEqual([
-    {moment:'slash',state:'claimed', attempts:1, waitMs:1200},
-    {moment:'slash',state:'confirmed', attempts:1, waitMs:1250},
-    {moment:'slash',state:'claimed', attempts:1, waitMs:0},
-    {moment:'slash',state:'unknown', attempts:1, waitMs:120000}
+  const events = vi.mocked(f.runtime.log).mock.calls.filter(([event]) => event === 'agents.delivery')
+  expect(events.map(([, fields]) => fields)).toEqual([
+    { moment: 'slash', state: 'claimed', attempts: 1, waitMs: 1200 },
+    { moment: 'slash', state: 'confirmed', attempts: 1, waitMs: 1250 },
+    { moment: 'slash', state: 'claimed', attempts: 1, waitMs: 0 },
+    { moment: 'slash', state: 'unknown', attempts: 1, waitMs: 120000 }
   ])
 })

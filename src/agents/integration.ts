@@ -181,11 +181,14 @@ export function integrateAgents(deps: Dependencies) {
       listener.on('request', (_, res) => res.writeHead(503, { Connection: 'close' }).end())
       listener.close(() => resolve())
     })
-    const timeout = setTimeout(() => {
-      drained?.()
-      drained = undefined
-      listener?.closeAllConnections()
-    }, Math.max(0, until - performance.now()))
+    const timeout = setTimeout(
+      () => {
+        drained?.()
+        drained = undefined
+        listener?.closeAllConnections()
+      },
+      Math.max(0, until - performance.now())
+    )
     try {
       await Promise.all([claims, stopped])
     } finally {
@@ -198,7 +201,9 @@ export function integrateAgents(deps: Dependencies) {
     drain: {
       accepting: () => !!drained && performance.now() < deadline,
       outstanding: (id: string) =>
-        storage.read((db) => !!db.prepare("SELECT 1 FROM agent_outbox WHERE state='claimed' AND delivery_id=?").get(id)),
+        storage.read(
+          (db) => !!db.prepare("SELECT 1 FROM agent_outbox WHERE state='claimed' AND delivery_id=?").get(id)
+        ),
       checkClaims
     },
     tools,

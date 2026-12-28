@@ -2,7 +2,7 @@ import type { Db } from '../storage/database.js'
 import { allowedDm } from './membership.js'
 import { renderCard } from './render.js'
 import { type AgentRuntime, type EndAccess, type EndScope, type OutboxItem, TEXT_TTL_MS } from './types.js'
-import {chooseVariant} from './voice.js'
+import { chooseVariant } from './voice.js'
 
 interface Target {
   subject_id: string
@@ -77,8 +77,8 @@ export function withEndNotices(
             const next = [ended(scope, row)]
             if (count > 0)
               next.push(count + (count === 1 ? ' Waiting Message Was Deleted' : ' Waiting Messages Were Deleted'))
-            const lines=options.lines(chat)
-            const variant=chooseVariant(writer,chat,'trouble',lines)
+            const lines = options.lines(chat)
+            const variant = chooseVariant(writer, chat, 'trouble', lines)
             const body = renderCard({ moment: 'trouble', line: lines[variant]!, next })
             options.queue(writer, {
               class: 'reply',
