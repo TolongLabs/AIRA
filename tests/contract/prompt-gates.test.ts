@@ -3,6 +3,7 @@ import { loadPack, loadPacks, type Mood } from '../../src/character/loader.js'
 import { loadConfig } from '../../src/config/loader.js'
 import { buildSystemBlocks, createPromptBuilder, estimateTokens, loadHarnessRules } from '../../src/prompt/builder.js'
 import { FACE_LIMIT, LENGTH_CHARS } from '../../src/prompt/shape.js'
+import { type AgentsTools, agentsLookupTool, agentsPrepareTool } from '../../src/tools/core/agents.js'
 import { createTurnSources } from '../../src/turn/sources.js'
 import type { TurnInput } from '../../src/turn/types.js'
 import { tmpStorage } from '../support/tmp.js'
@@ -57,6 +58,67 @@ describe('prompt gates', () => {
         const tokens = estimateTokens(blocks.map((b) => b.text).join('\n\n'))
         expect(tokens, `${pack.id}/${mood.key}`).toBeLessThanOrEqual(config.prompt.maxSystemTokens)
       }
+    }
+  })
+
+  it('keeps synthetic agent facts outside the cache prefix and within 500 added tokens per pack', async () => {
+    const tools: AgentsTools = {
+      actor: () => null,
+      canPrepare: () => false,
+      service: { lookup: () => [], prepare: () => ({ status: 'which', options: [] }) }
+    }
+    const rules = [agentsLookupTool(tools), agentsPrepareTool(tools)]
+      .map(({ name, description }) => '- ' + name + ': ' + description)
+      .join('\n')
+    const facts =
+      'Agents: on. This speaker shares 300 sessions here. For anything else about their agents, point them to /dev in the DM.'
+    const config = loadConfig('config.yml')
+    const { packs } = loadPacks({ repositoryDir: 'characters' })
+    for (const character of packs.values()) {
+      const input: TurnInput = {
+        context: {
+          turnId: 'turn_fixture',
+          senderId: 'speaker_fixture',
+          character,
+          settings: {},
+          kind: 'reply',
+          chat: { chatId: 'room_fixture', waId: 'native_fixture', type: 'group', label: '', status: 'active' },
+          delivery: { kind: 'reply' },
+          deadline: Date.UTC(2032, 0, 1),
+          sources: createTurnSources()
+        },
+        pending: [],
+        window: []
+      }
+      const options = {
+        config: { prompt: config.prompt, judge: config.judge },
+        harnessRules: loadHarnessRules(),
+        newSeed: () => 7,
+        now: () => new Date('2031-01-01T00:00:00.000Z')
+      }
+      const base = await createPromptBuilder({ ...options, storage: tmpStorage() }).build(input)
+      const off = await createPromptBuilder({
+        ...options,
+        storage: tmpStorage(),
+        config: { ...options.config, agents: { enabled: 'off' } },
+        agents: () => 'unexpected'
+      }).build(input)
+      expect(off.system).toEqual(base.system)
+      const builder = createPromptBuilder({
+        ...options,
+        storage: tmpStorage(),
+        toolRules: () => 'Tools:\n' + rules,
+        agents: (turn) => (turn.context.senderId === 'speaker_fixture' ? facts : 'Agents: off in this chat.')
+      })
+      const on = await builder.build(input)
+      const other = await builder.build({ ...input, context: { ...input.context, senderId: 'other_fixture' } })
+      const harness = on.system.find((block) => block.name === 'harness')
+      expect(harness?.text).toContain('## Agents')
+      expect(harness).toEqual(other.system.find((block) => block.name === 'harness'))
+      expect(on.system.find((block) => block.name === 'context')?.text).toContain(facts)
+      expect(other.system.find((block) => block.name === 'context')?.text).not.toContain(facts)
+      const size = (blocks: typeof on.system) => estimateTokens(blocks.map((block) => block.text).join('\n\n'))
+      expect(size(on.system) - size(base.system)).toBeLessThanOrEqual(500)
     }
   })
 

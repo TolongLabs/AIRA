@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AgentError } from '../../src/agents/types.js'
 import { loadPack } from '../../src/character/loader.js'
 import { createLogger } from '../../src/records/logger.js'
 import { createRedactor } from '../../src/records/redact.js'
@@ -41,7 +42,7 @@ afterEach(() => {
 let seq = 0
 function setup(
   ports: Partial<ToolPorts> = {},
-  options: { now?: () => Date; feedback?: CoreToolOptions['feedback'] } = {}
+  options: { now?: () => Date; feedback?: CoreToolOptions['feedback']; agents?: CoreToolOptions['agents'] } = {}
 ) {
   const storage = tmpStorage()
   const filesDir = ports.filesDir ?? tmpDir('aira-files-')
@@ -52,7 +53,16 @@ function setup(
     redactor: createRedactor(),
     now: options.now
   })
-  registerCoreTools(registry, { ...ports, filesDir }, options.feedback ? { feedback: options.feedback } : undefined)
+  registerCoreTools(
+    registry,
+    { ...ports, filesDir },
+    options.feedback || options.agents
+      ? {
+          feedback: options.feedback ?? { formUrl: '', referenceEntryId: '', refTtlHours: 168 },
+          agents: options.agents
+        }
+      : undefined
+  )
   const makeCtx = (overrides: { waId?: string; senderId?: string } = {}): TurnContext => {
     seq++
     const chat = ensureChat(storage, { waId: overrides.waId ?? `fake-chat-${seq}`, type: 'group' })
@@ -168,6 +178,66 @@ describe('core tools', () => {
     const { registry } = setup()
     expect(registry.toolNames()).toEqual([...CORE_TOOL_NAMES])
     expect(CORE_TOOL_NAMES).toHaveLength(19)
+  })
+
+  it('scopes synthetic agent tools on offer and call and stores only the draft id', async () => {
+    let available = false
+    const { registry, makeCtx, storage } = setup(
+      {},
+      {
+        agents: {
+          actor: ({ chat }) => ({ door: 'turn', subjectId: 'subject_a', chatType: chat.type, chatId: chat.chatId }),
+          canPrepare: () => available,
+          service: {
+            lookup: () => [{ name: 'shown_a', state: 'idle' }],
+            prepare(db, actor, input) {
+              if (!db.inTransaction || actor.door !== 'turn') throw new Error('missing context')
+              if (input.session === 'shown') return { status: 'which', options: ['shown_a', 'shown_b'] }
+              if (input.session !== 'shown_a') throw new AgentError('not_shared_here', 'hidden_project')
+              if (input.fileTo !== 'here') throw new Error('missing destination')
+              return { status: 'ready', draftId: 'draft_a' }
+            }
+          }
+        }
+      }
+    )
+    const ctx = makeCtx()
+    const offered = () =>
+      registry
+        .offered(ctx)
+        .map((tool) => tool.schema.name)
+        .filter((name) => name.startsWith('agents_'))
+    let n = 0
+    const call = (session: string, instruction = 'fixture_text') =>
+      registry.call('agents_prepare', { session, want: 'file', file_to: 'here', instruction }, ctx, {
+        source: 'model',
+        callId: 'fixture_' + n++
+      })
+    const lookup = () =>
+      registry.call('agents_lookup', { topic: 'sessions' }, ctx, { source: 'model', callId: 'lookup_' + n++ })
+    expect(offered()).toEqual([])
+    expect(await lookup()).toMatchObject({ ok: false, kind: 'refused' })
+    ctx.settings['features.agents'] = { value: true, level: 'chat' }
+    expect(offered()).toEqual(['agents_lookup'])
+    expect(await call('shown_a')).toMatchObject({ ok: false, kind: 'refused' })
+    expect(await lookup()).toMatchObject({ ok: true, data: { sessions: [{ name: 'shown_a', state: 'idle' }] } })
+    expect(ctx.protectedNames).toEqual(['shown_a'])
+    available = true
+    expect(offered()).toEqual(['agents_lookup', 'agents_prepare'])
+    expect(await call('hidden_name')).toEqual(await call('unknown_name'))
+    expect(await call('hidden_name')).toMatchObject({ ok: false, reason: 'not_shared_here' })
+    expect(await call('shown')).toMatchObject({ ok: false, reason: expect.stringContaining('shown_b') })
+    expect(await call('shown_a', 'x'.repeat(1001))).toMatchObject({ ok: false, kind: 'invalid' })
+    expect(await call('shown_a')).toMatchObject({ ok: true, receipt: { kind: 'agents.prepared', target: 'draft_a' } })
+    ctx.settings['features.agents'] = { value: false, level: 'chat' }
+    expect(await call('shown_a')).toMatchObject({ ok: false, kind: 'refused' })
+    storage.read((db) => {
+      expect(db.prepare('SELECT result FROM tool_result').all()).toEqual([
+        { result: JSON.stringify({ ok: true, data: { draftId: 'draft_a' } }) }
+      ])
+      expect(db.prepare('SELECT target,state FROM receipt').all()).toEqual([{ target: 'draft_a', state: null }])
+      expect(JSON.stringify(db.prepare('SELECT * FROM tool_call').all())).not.toMatch(/hidden_|shown_|fixture_text/)
+    })
   })
 
   it('memory tools: note, recall, forget, history_search, lingo_note and chat isolation', async () => {
