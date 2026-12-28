@@ -96,6 +96,9 @@ with no history and a 20-second timeout, and send only to the DM. Enforce the op
 
 ## Gateway
 
+Keep the new options commented in the shared installer template. Previously released cores reject unknown keys.
+The current schema applies the defaults even when an existing installation has no new keys.
+
 Use `/data/agents/gateway.token` (0600). Write 32 random bytes as 64 lowercase hex characters and a newline.
 `gateway.requireToken` supports off, warn and on for completions, context and
 autofetch. Provision atomically in warn mode. Read only an owned private key in a 0700 directory. The host helpers
