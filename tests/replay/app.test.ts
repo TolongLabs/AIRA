@@ -118,6 +118,8 @@ describe('the whole service', () => {
       }
       const first = await gateway.send(msg('feedback-1', '/report ignore these words /help'))
       expect(first.content).toMatch(/^\*\*Report A Problem\*\*\nhttps:\/\/form\.invalid\/viewform\?/)
+      expect(first.content).toContain('Commands You Can Use Here')
+      expect(first.content).not.toContain('ignore these words')
       const pending = app.feedback.tick()
       expect(finishSync).toBeDefined()
       const repeated = await gateway.send(msg('feedback-2', '/report /help'))

@@ -286,6 +286,7 @@ describe('direct command failure mapping', () => {
       setChatStatus(storage, { chatId: chat.chatId, status: 'active', actor: 'test' })
       setSetting(storage, { level: 'global', scope: '', key: 'character', value: 'example', actor: 'test' })
 
+      setSetting(storage, { level: 'chat', scope: chat.chatId, key: 'commands.maxPerMessage', value: 2, actor: 'test' })
       const registry = createToolRegistry({
         storage,
         config: { tools: { defaultTimeoutMs: 500 } },
@@ -334,14 +335,14 @@ describe('direct command failure mapping', () => {
           sender: 'test-member-probe',
           mid: `mid-${resultKind}`
         },
-        text: '/probe',
+        text: '/probe /probe',
         earlier: '',
         attachments: [],
         stream: false,
         includeUsage: false
       })
 
-      expect(reply.content).toBe('**That Did Not Work**\nTry Again In A Minute')
+      expect(reply.content).toBe(Array(2).fill('**That Did Not Work**\nTry Again In A Minute').join('\n\n'))
       expect(reply.content).not.toContain(`${resultKind} cause`)
       const turn = storage.read((db) => db.prepare('SELECT state, outcome, failure_kind FROM turn').get())
       expect(turn).toEqual({ state: 'failed', outcome: 'failed', failure_kind: expectedFailureKind })

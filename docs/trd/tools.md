@@ -349,8 +349,9 @@ use keeps the pack voice. See [Agents MCP](agents.md#commands) for `/dev` and na
 
 ### Feedback Reports
 
-`/report` is a direct command. Words after it are ignored and it does not call a model. When `features.feedback` is on
-and `feedback.formUrl` is set, `feedback_link` does this in one transaction:
+`/report` ignores words up to the next command and makes no model call. Each separate command still runs, including
+those after a failed direct command. Only a separate skill command needs a model. With `features.feedback` on and
+`feedback.formUrl` set, `feedback_link` does this in one transaction:
 
 1. Reuse the sender's unexpired open report in this chat, if one exists. Otherwise create a report with a random,
    10-character, 50-bit reference from `crypto.randomBytes` that expires after `feedback.refTtlHours`.

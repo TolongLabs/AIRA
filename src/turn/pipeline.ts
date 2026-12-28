@@ -501,6 +501,16 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     outcome.context = context
     outcome.fields.characterId = pack.id
     let committed: { text: string; receipts: string[]; prompt: BuiltPrompt } | undefined
+    const failureLine = (kind: LineKind): string => {
+      if (!committed) return pack.lines[kind]
+      const text = committed.text + '\n\n' + pack.lines[kind]
+      return deps.cleaner.clean({
+        text,
+        context,
+        built: committed.prompt,
+        run: codeRun(text, committed.receipts)
+      }).content
+    }
     const line = (kind: LineKind, failure: FailureKind, error: unknown): Outcome => {
       if (!outcome.calls.some((call) => call.error === error)) {
         fail(context.kind === 'command' ? 'command' : 'run', failure, error, `line:${kind}`)
@@ -508,16 +518,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       outcome.fields.failureKind = failure
       outcome.state = 'failed'
       outcome.fields.outcome = 'failed'
-      outcome.content = pack.lines[kind]
-      if (committed) {
-        const text = committed.text + '\n\n' + outcome.content
-        outcome.content = deps.cleaner.clean({
-          text,
-          context,
-          built: committed.prompt,
-          run: codeRun(text, committed.receipts)
-        }).content
-      }
+      outcome.content = failureLine(kind)
       return outcome
     }
     const failDirect = (
@@ -1021,16 +1022,9 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       for (const [index, command] of direct.entries()) {
         const result = await deps.commands.runDirect({ ...command, index }, context)
         if (!result.ok) {
-          const failure = failDirect(result, `the command ${command.name} failed`)
-          const text = [...answers, '**That Did Not Work**\nTry Again In A Minute'].join('\n\n')
-          failure.content = deps.cleaner.clean({
-            text,
-            context,
-            built: directPrompt,
-            run: codeRun(text, directReceipts)
-          }).content
-          failure.fields.receipts = directReceipts
-          return failure
+          failDirect(result, `the command ${command.name} failed`)
+          answers.push('**That Did Not Work**\nTry Again In A Minute')
+          continue
         }
         answers.push(result.text)
         directReceipts.push(...result.receipts)
@@ -1545,7 +1539,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         stamp('cleaned')
         outcome.state = 'failed'
         outcome.fields.outcome = 'failed'
-        outcome.content = pack.lines.error
+        outcome.content = failureLine('error')
         return outcome
       }
       fail('clean', 'persona_leak', why, handledBy)
@@ -1578,7 +1572,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       fail('clean', 'internal', cleaned.error, 'line:error')
       outcome.state = 'failed'
       outcome.fields.outcome = 'failed'
-      outcome.content = pack.lines.error
+      outcome.content = failureLine('error')
       return outcome
     }
     if (cleaned.content.trim() === '' && !deferredReplyFailed) {
@@ -1690,8 +1684,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         outcome.fields.attachments = [...(cleaned.attachments ?? []), researchMedia.slice(6)]
       }
     }
-    outcome.state = cleaned.replacedBy ? 'failed' : 'delivered'
-    outcome.fields.outcome = cleaned.replacedBy ? 'failed' : 'delivered'
+    outcome.state = cleaned.replacedBy || outcome.fields.outcome === 'failed' ? 'failed' : 'delivered'
+    outcome.fields.outcome = outcome.state
     return outcome
   }
 
