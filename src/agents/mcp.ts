@@ -164,21 +164,21 @@ function dispatch(
   const who = { session: input.session, clientSessionId }
   const info = { ...who, ...service.inspect(actor, who) }
   if ('outcome' in input) {
-    const { delivery, repeated } = service.report(actor, {
+    const { repeated, ...result } = service.report(actor, {
       ...who,
       outcome: input.outcome,
       text: input.text,
       operationId: input.operation_id
     })
-    return { ...info, result: { delivery }, repeated }
+    return { ...info, result, repeated }
   }
   if ('question' in input) {
-    const { question_id, delivery, expires_at, repeated } = service.ask(actor, {
+    const { repeated, ...result } = service.ask(actor, {
       ...who,
       question: input.question,
       operationId: input.operation_id
     })
-    return { ...info, result: { question_id, delivery, expires_at }, repeated }
+    return { ...info, result, repeated }
   }
   if ('filename' in input) {
     const { bytes, filename, request_id } = input

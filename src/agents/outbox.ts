@@ -5,7 +5,7 @@ import type { Db } from '../storage/database.js'
 import { type DeliverySettings, mayDeliver } from '../turn/deliver.js'
 import { allowedDm } from './membership.js'
 import { type CardOptions, renderCard, renderList, selectLine } from './render.js'
-import { agentPath, unlinkIfPresent } from './spool.js'
+import { agentPath, requireTextSlot, unlinkIfPresent } from './spool.js'
 import {
   AgentError,
   type AgentMoment,
@@ -306,6 +306,7 @@ export function createOutbox(runtime: AgentRuntime, options: Options): Outbox {
               .all(item.forSubject, item.about)
           )
         : (item.reason ?? null)
+    if (!muted && item.text) requireTextSlot(db, runtime, item.forSubject)
     const id = store.add(db, 'delivery', {
       class: item.class,
       chat_id: item.chatId,

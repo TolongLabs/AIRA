@@ -85,7 +85,7 @@ function fixture() {
       expires_at: deadline.toISOString(),
       text_expires_at: deadline.toISOString()
     })
-    db.prepare("INSERT INTO agent_group_post VALUES ('post',?,'room','used',?,?)").run(
+    db.prepare("INSERT INTO agent_group_post VALUES ('post',?,'room',NULL,'used',?,?)").run(
       session,
       at,
       deadline.toISOString()
