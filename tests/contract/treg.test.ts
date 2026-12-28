@@ -114,6 +114,41 @@ describe('optional social discovery', () => {
     await expect(search('reddit', 'design', new AbortController().signal)).rejects.toThrow('size limit')
   })
 
+  it('returns an empty list for a successful empty results page', async () => {
+    const search = createTregSearch('test-token', async () => Response.json({ output: { posts: [] } }))
+    await expect(search('x', 'nothing invented', new AbortController().signal)).resolves.toEqual([])
+  })
+
+  it('rejects a malformed envelope without a results array', async () => {
+    const search = createTregSearch('test-token', async () => Response.json({ output: { posts: 'not rows' } }))
+    await expect(search('x', 'design', new AbortController().signal)).rejects.toThrow('invalid social search response')
+  })
+
+  it('passes the caller abort signal to fetch and propagates the abort', async () => {
+    const controller = new AbortController()
+    const abortError = new Error('The operation was aborted')
+    abortError.name = 'AbortError'
+    let seenSignal: AbortSignal | null | undefined
+    const search = createTregSearch('test-token', async (_input, init) => {
+      seenSignal = init?.signal
+      controller.abort()
+      throw abortError
+    })
+    await expect(search('x', 'design', controller.signal)).rejects.toBe(abortError)
+    expect(seenSignal).toBe(controller.signal)
+  })
+
+  it('rejects when every row is unusable', async () => {
+    const search = createTregSearch('test-token', async () =>
+      Response.json({
+        output: {
+          posts: [{ url: 'https://other.test/post/1' }, { id: 'not numeric' }, 'not a row', null]
+        }
+      })
+    )
+    await expect(search('x', 'design', new AbortController().signal)).rejects.toThrow('no usable social links')
+  })
+
   it('returns a pasteable post link from a free search without calling a reader, Exa or a paid endpoint', async () => {
     const requests: string[] = []
     const realFetch = globalThis.fetch
