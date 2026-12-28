@@ -63,7 +63,7 @@ const fields = {
   },
   format: { bubbleMaxChars: 'value', maxBubbles: 'value', leakCheck: 'value', timeZone: 'value' },
   tools: { maxCallsPerTurn: 'value', timeBudgetMs: 'value', defaultTimeoutMs: 'value' },
-  owner: { marketsConfig: 'presence', claudeProjectsDir: 'presence', noticeRoutesFile: 'presence', timeoutMs: 'value' },
+  owner: { marketsConfig: 'presence', timeoutMs: 'value' },
   search: {
     provider: 'value',
     fallback: 'value',

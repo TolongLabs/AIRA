@@ -74,13 +74,6 @@ interface FixtureState {
   dashboard: Record<string, unknown>
   cron: { jobs: Record<string, unknown>[]; archive: unknown[] }
   chats: { chats: Record<string, unknown>[] }
-  notices: {
-    sessions: Record<string, unknown>[]
-    routes: Record<string, unknown>[]
-    machines: Record<string, unknown>[]
-    targets: Record<string, unknown>[]
-    quiet: unknown[]
-  }
   libIndex: Record<string, unknown>
   libDetails: Record<string, Record<string, unknown>>
   graph: Record<string, unknown>
@@ -171,34 +164,6 @@ function baseState(): FixtureState {
           kind: 'group'
         }
       ]
-    },
-    notices: {
-      sessions: [
-        {
-          project: 'fixture-proj',
-          branch: 'main',
-          model: 'fixture-model',
-          entrypoint: 'cli',
-          turns: 12,
-          idle_seconds: 5,
-          active: true,
-          tools: ['read']
-        }
-      ],
-      routes: [
-        {
-          machine: 'fixture-machine',
-          target: 'whatsapp:fixture-dm@s.whatsapp.net',
-          label: 'Field Notes',
-          enabled: true,
-          mode: 'summary',
-          when: 'every_turn',
-          quote_prompt: false
-        }
-      ],
-      machines: [{ machine: 'fixture-machine', last_seen: now - 30, routed: true }],
-      targets: [{ jid: 'fixture-dm@s.whatsapp.net', label: 'Field Notes', kind: 'dm' }],
-      quiet: []
     },
     libIndex: {
       counts: { vocab: 1, song: 1 },
@@ -352,10 +317,6 @@ async function startFixture(
         })
         return
       }
-      if (request.method === 'GET' && path === '/api/notices') {
-        json(response, 200, state.notices)
-        return
-      }
       if (request.method === 'GET' && path === '/api/graph') {
         json(response, 200, state.graph)
         return
@@ -406,41 +367,6 @@ async function startFixture(
           }))
         if (typeof body['default_target'] === 'string') markets.default_target = body['default_target']
         json(response, 200, { markets: { watchlist: markets.watchlist, alerts: markets.alerts } })
-        return
-      }
-      if (request.method === 'POST' && path === '/api/settings/notice_route') {
-        const body = (await readJson(request)) as Record<string, unknown>
-        const machine = String(body['machine'] ?? '')
-        const target = String(body['target'] ?? '')
-        const row = state.notices.routes.find(
-          (candidate) => candidate['machine'] === machine && candidate['target'] === target
-        )
-        if (body['remove']) {
-          state.notices.routes = state.notices.routes.filter((candidate) => candidate !== row)
-          json(response, 200, {})
-          return
-        }
-        if (!row) {
-          state.notices.routes.push({
-            machine,
-            target,
-            label: typeof body['label'] === 'string' ? body['label'] : '',
-            enabled: false,
-            mode: 'summary',
-            when: 'every_turn',
-            quote_prompt: false
-          })
-          json(response, 200, {})
-          return
-        }
-        for (const key of ['enabled', 'label', 'quote_prompt', 'when', 'mode'] as const) {
-          if (body[key] !== undefined) row[key] = body[key]
-        }
-        json(response, 200, {})
-        return
-      }
-      if (request.method === 'POST' && path === '/api/settings/quiet_release') {
-        json(response, 200, { routes_restored: [] })
         return
       }
       if (request.method === 'POST' && (path === '/api/market/quote' || path === '/api/market/news')) {
@@ -603,7 +529,8 @@ it('automations shows a managed routine read-only, and missing/failed lookups re
     page.on('pageerror', (error) => faults.push(error.message))
     await auth(page, fixture.origin)
 
-    await page.goto(fixture.origin + '/app/preview/automations/routines')
+    await page.goto(fixture.origin + '/app/preview/automations/notices')
+    await expect(page).toHaveURL(fixture.origin + '/app/preview/automations/routines')
     const scheduledTab = page.getByRole('tab', { name: /Scheduled/ })
     await expect(scheduledTab).toHaveCSS('border-radius', '8px')
     await scheduledTab.focus()
@@ -635,51 +562,6 @@ it('automations shows a managed routine read-only, and missing/failed lookups re
     state.failCron = false
     await page.getByRole('button', { name: 'Retry' }).first().click()
     await expect(detail.locator('.automations-detail-prompt')).toHaveText('Ask him how he slept')
-
-    expect(faults).toEqual([])
-    await context.close()
-  } finally {
-    await browser.close()
-    await fixture.close()
-  }
-})
-
-it('notices quote control persists and reads back the saved route', async () => {
-  const state = baseState()
-  const fixture = await startFixture(state)
-  const browser = await chromium.launch()
-  try {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
-    const page = await context.newPage()
-    await page.route('**/*', (route) =>
-      new URL(route.request().url()).origin === fixture.origin ? route.continue() : route.abort()
-    )
-    const faults: string[] = []
-    page.on('pageerror', (error) => faults.push(error.message))
-    await auth(page, fixture.origin)
-
-    await page.goto(fixture.origin + '/app/preview/automations/notices')
-    await expect(page.getByText('fixture-proj')).toBeVisible()
-    await expect(page.getByText('Field Notes').first()).toBeVisible()
-    const quote = page.getByRole('switch', { name: 'quote what was asked' })
-    await expect(quote).toBeVisible()
-    await expect(quote).toHaveAttribute('aria-checked', 'false')
-    await expect(page.getByText('off — only what finished, never what was asked')).toBeVisible()
-
-    await quote.click()
-    await expect(page.getByText('the line that started the session is included')).toBeVisible()
-    await expect(quote).toHaveAttribute('aria-checked', 'true')
-
-    await page.reload()
-    await expect(page.getByRole('switch', { name: 'quote what was asked' })).toHaveAttribute('aria-checked', 'true')
-    await expect(page.getByText('the line that started the session is included')).toBeVisible()
-
-    const res = await fetch(fixture.origin + '/owner-api/notices', {
-      headers: { 'x-tolongai-token': TOKEN }
-    })
-    expect(res.status).toBe(200)
-    const body = (await res.json()) as { routes: { quote_prompt: boolean }[] }
-    expect(body.routes[0]?.quote_prompt).toBe(true)
 
     expect(faults).toEqual([])
     await context.close()
@@ -1590,7 +1472,6 @@ it.each([
       ['characters', 'Character Studio'],
       ['library', 'Library'],
       ['automations/routines', 'Automations'],
-      ['automations/notices', 'Automations'],
       ['markets/watchlist', 'Markets'],
       ['system/health', 'System'],
       ['system/settings', 'System'],

@@ -117,10 +117,18 @@ describe('translateLegacyBookmark', () => {
     })
   })
 
-  it('keeps the notices filter and its machines anchor', () => {
-    expect(translateLegacyBookmark({ pathname: '/app/notices.html', search: '?q=box', hash: '#machines' }, '')).toEqual(
-      { path: '/automations/notices', search: '?q=box', hash: '#machines' }
-    )
+  it('opens routines for retired bookmarks on both dashboard mounts', () => {
+    for (const mount of ['', PREVIEW]) {
+      for (const path of ['/app/notices.html', '/automations/notices']) {
+        expect(
+          translateLegacyBookmark({ pathname: mount + path, search: '?q=fixture', hash: '#machines' }, mount)
+        ).toEqual({
+          path: mount + '/automations/routines',
+          search: '?q=fixture',
+          hash: ''
+        })
+      }
+    }
   })
 
   it('ignores unknown paths entirely', () => {

@@ -16,6 +16,7 @@ export interface LoadConfigOptions {
 }
 
 const IGNORED_TURN_KEYS = new Set(['mediaWaitMs'])
+export const IGNORED_OWNER_KEYS: ReadonlySet<string> = new Set(['claudeProjectsDir', 'noticeRoutesFile'])
 const IGNORED_DEPLOY_KEYS = new Set(['checkEveryMin', 'waitForIdleMs', 'healthTimeoutMs'])
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -46,6 +47,12 @@ function stripIgnoredKeys(raw: unknown): { value: unknown; ignored: string[] } {
       cleaned['turn'] = rest
       for (const key of removed) ignored.push(`turn.${key}`)
     }
+  }
+
+  if (isRecord(cleaned['owner'])) {
+    const { rest, removed } = withoutKeys(cleaned['owner'], IGNORED_OWNER_KEYS)
+    cleaned['owner'] = rest
+    for (const key of removed) ignored.push(`owner.${key}`)
   }
 
   if (isRecord(cleaned['deploy'])) {

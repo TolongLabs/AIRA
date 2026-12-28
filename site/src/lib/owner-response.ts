@@ -4,7 +4,6 @@ const fields = {
   '/api/dashboard': { brain: 'object', services: 'object', recent: 'array' },
   '/api/cron': { jobs: 'array' },
   '/api/chats': { chats: 'array' },
-  '/api/notices': { sessions: 'array', routes: 'array', targets: 'array' },
   '/api/graph': { nodes: 'array', edges: 'array' },
   '/api/library/index': { items: 'object', types: 'array' },
   '/api/send': { recipients: 'array', recent: 'array', files: 'array' },
