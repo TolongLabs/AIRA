@@ -6,7 +6,7 @@ import { queueModel, startApp } from '../support/app.js'
 import { tmpDir } from '../support/tmp.js'
 
 it('requires the gateway credential before reading any agents body, even in warn mode', async () => {
-  const { baseUrl } = await startApp(queueModel([]))
+  const { baseUrl, logs } = await startApp(queueModel([]))
   for (const action of ['poll', 'claim', 'ack', 'members', 'ingress', 'quote']) {
     const status = await new Promise<number | undefined>((resolve, reject) => {
       const call = request(
@@ -23,6 +23,9 @@ it('requires the gateway credential before reading any agents body, even in warn
       call.flushHeaders()
     })
     expect(status).toBe(401)
+    expect(
+      logs.some((line) => line.event === 'gateway.token_missing' && line.route === '/v1/aira/agents/' + action)
+    ).toBe(true)
   }
 })
 

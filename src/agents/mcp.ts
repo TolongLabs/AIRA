@@ -4,6 +4,7 @@ import { toNodeHandler } from '@modelcontextprotocol/node'
 import { createMcpHandler, Server, type Tool } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import type { AgentLimits } from './limits.js'
+import { checkInLabels } from './store.js'
 import {
   type Actor,
   AgentError,
@@ -147,17 +148,8 @@ function dispatch(
   const input = schemaFor(name).parse(args)
   const clientSessionId = input.client_session_id
   if ('name' in input) {
-    for (const value of [input.name, input.project]) {
-      if (
-        !value.trim() ||
-        value.trim() !== value ||
-        !/^[\p{L}\p{M}\p{Nd} _./#+()-]+$/u.test(value) ||
-        /(^|\/)\.{0,2}(\/|$)/.test(value)
-      )
-        throw new AgentError('name_invalid', 'Invalid label')
-    }
-    if (input.project.includes('/')) throw new AgentError('name_invalid', 'Invalid project')
-    const { name, project, state } = input
+    const { name, project } = checkInLabels(input)
+    const { state } = input
     const info = service.checkIn(actor, { clientSessionId, name, project, state })
     return { ...info, clientSessionId, result: { name: info.name } }
   }

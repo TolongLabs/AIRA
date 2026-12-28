@@ -3,7 +3,7 @@ import { allowedDm } from './membership.js'
 import type { Actor, AgentRuntime, AgentsService, Store } from './types.js'
 
 export function setupCommands(publicUrl: string): [string, string] {
-  return [`claude mcp add --transport http aira ${publicUrl}/mcp`, 'claude']
+  return [`claude mcp add --transport http aira ${publicUrl}/mcp`, 'claude mcp login aira']
 }
 
 const failures = [
@@ -92,7 +92,7 @@ export function createFacts(runtime: AgentRuntime, store: Store): Pick<AgentsSer
         return {
           commands: setupCommands(runtime.config.publicUrl),
           steps:
-            'In one project run both commands. Open /mcp, authenticate aira and follow the browser steps in your DM.'
+            'In one project run both commands. Follow the browser steps in your DM, check the name and choose Finish.'
         }
       }
       return runtime.storage.read((db) => {

@@ -28,7 +28,7 @@ async function fixture() {
     root,
     storage,
     now: () => new Date(clock),
-    enabledHere: (id) => enabled && id === 'dm_test',
+    enabledHere: (id) => enabled && (id === 'dm_test' || id === 'dm_other'),
     alert: (kind) => alerts.push(kind),
     log: () => {},
     diskOk: () => true,
@@ -42,15 +42,16 @@ async function fixture() {
     }
   }
   storage.tx((db) => {
-    db.prepare(
-      `INSERT INTO chat(chat_id,wa_id,type,label,status,created_at)
-      VALUES ('dm_test','native_test','dm','<Example>','active',?)`
-    ).run(runtime.now().toISOString())
-    for (const subject of ['test_a', 'test_b']) {
-      db.prepare("INSERT INTO agent_person VALUES (?,'allowed','dm_test','operator_test',?)").run(
-        subject,
-        runtime.now().toISOString()
-      )
+    const at = runtime.now().toISOString()
+    for (const [subject, dm, native] of [
+      ['test_a', 'dm_test', 'native_test'],
+      ['test_b', 'dm_other', 'native_other']
+    ] as const) {
+      db.prepare(
+        "INSERT INTO chat(chat_id,wa_id,type,label,status,created_at) VALUES (?,?,'dm','<Example>','active',?)"
+      ).run(dm, native, at)
+      db.prepare('INSERT INTO identity(wa_id,subject_id,created_at) VALUES (?,?,?)').run(native, subject, at)
+      db.prepare("INSERT INTO agent_person VALUES (?,'allowed',?,'operator_test',?)").run(subject, dm, at)
     }
   })
   const login = createLogin(runtime, (scope, reason) => {
@@ -407,4 +408,49 @@ test('three claimed logins protect their slots and denial is final', async () =>
   assert.equal((await first.poll()).data().status, 'denied')
   f.advance(600000)
   assert.equal((await submit(fields)).status, 400)
+})
+
+test('refuses stale DM ownership at link, approval, bearer verification and refresh', async () => {
+  const f = await fixture()
+  const keys = (await f.token(await f.grant())).data()
+  const pending = await f.start()
+  assert(f.login.link('test_a', pending.code))
+  const spare = await f.start()
+  const change = (sql: string) => f.runtime.storage.tx((db) => db.exec(sql))
+  change("UPDATE chat SET status='pending' WHERE chat_id='dm_test'")
+  assert.equal(f.login.verify(keys.access_token!), null)
+  assert(!f.login.link('test_a', spare.code))
+  change(
+    "UPDATE chat SET status='active' WHERE chat_id='dm_test';INSERT INTO agent_alias VALUES('native_test','test_b',0,'fixture')"
+  )
+  assert(!f.login.answer('test_a', pending.code, true))
+  assert.equal(f.login.verify(keys.access_token!), null)
+  change("DELETE FROM agent_alias;UPDATE identity SET subject_id='test_b' WHERE wa_id='native_test'")
+  assert.equal(f.login.verify(keys.access_token!), null)
+  assert.equal(
+    (await f.token({ grant_type: 'refresh_token', client_id: f.client, resource, refresh_token: keys.refresh_token! }))
+      .status,
+    400
+  )
+})
+test('does not present a formatted numeric label as the name of a login approver', async () => {
+  const f = await fixture()
+  const pending = await f.start()
+  assert(f.login.link('test_a', pending.code))
+  assert(f.login.answer('test_a', pending.code, true))
+  f.runtime.storage.tx((db) =>
+    db.prepare("UPDATE chat SET label=? WHERE chat_id='dm_test'").run('00-' + '0 '.repeat(8))
+  )
+  assert.deepEqual((await pending.poll()).data(), { status: 'denied' })
+})
+
+test('an empty DM label uses the display name of the current identity only',async()=>{
+  const f=await fixture()
+  f.runtime.storage.tx(db=>db.exec("UPDATE chat SET label='' WHERE chat_id='dm_test'; UPDATE identity SET display_name='Display fixture' WHERE subject_id='test_a'"))
+  const flow=await f.start()
+  assert(f.login.link('test_a',flow.code))
+  assert(f.login.answer('test_a',flow.code,true))
+  const status=(await flow.poll()).data()
+  assert.equal(status.status,'approved')
+  assert.equal(status.name,'Display fixture')
 })
