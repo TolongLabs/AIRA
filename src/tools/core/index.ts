@@ -2,6 +2,7 @@ import type { Config } from '../../config/schema.js'
 import type { TurnContext } from '../../turn/types.js'
 import type { ToolPorts } from '../ports.js'
 import { registryDepsOf, type ToolRegistry } from '../registry.js'
+import { type AgentsTools, agentsLookupTool, agentsPrepareTool } from './agents.js'
 import { helpTool, type ListOptions, listTool } from './describe.js'
 import { type FeedbackToolOptions, feedbackLinkTool } from './feedback.js'
 import { type IdentifyToolOptions, identifyImageTool } from './identify.js'
@@ -35,7 +36,10 @@ export const CORE_TOOL_NAMES = [
   'list'
 ] as const
 
+export type { AgentsTools } from './agents.js'
+
 export interface CoreToolOptions {
+  agents?: AgentsTools
   feedback: FeedbackToolOptions
   searchDepth?: Config['search']['depth']
   identify?: IdentifyToolOptions
@@ -84,6 +88,10 @@ export function registerCoreTools(
   }
   registry.register(setMuteTool(storage))
   if (!options.standaloneTextOnly) {
+    if (options.agents) {
+      registry.register(agentsLookupTool(options.agents))
+      registry.register(agentsPrepareTool(options.agents))
+    }
     registry.register(makeReportTool(storage, ports))
     registry.register(feedbackLinkTool(options.feedback))
     if (options.identify) registry.register(identifyImageTool(options.identify))

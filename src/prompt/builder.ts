@@ -111,6 +111,7 @@ export interface PromptBuilderOptions {
   storage: Storage
   config: {
     prompt: { maxSystemTokens: number }
+    agents?: { enabled: 'on' | 'off' }
     judge: {
       mood: 'on' | 'off'
       moodMinProbability: number
@@ -132,6 +133,8 @@ export interface PromptBuilderOptions {
   situationalAllowed?: () => boolean
   /** Recalled memory for this turn, already limited to this chat. Memory supplies it later. */
   recall?: (input: TurnInput) => string[]
+  /** Install only when agents are enabled. Resolve the speaker from this turn. */
+  agents?: (input: TurnInput) => string
   /** Text about the tools offered, generated from the registry. Tools supplies it later. */
   toolRules?: (context: TurnContext) => string
   newSeed?: () => number
@@ -336,6 +339,10 @@ async function askTurnJudge(
 }
 
 export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilder {
+  const agents = options.config.agents?.enabled === 'off' ? undefined : options.agents
+  const harnessRules = agents
+    ? [options.harnessRules, loadHarnessRules('prompts/agents.md')].join('\n\n')
+    : options.harnessRules
   const generateSeed = options.newSeed ?? newSeed
   const clock = options.now ?? (() => new Date())
 
@@ -480,13 +487,14 @@ export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilde
       const moodObj = pack.moods.get(moodResult.mood) ?? pack.moods.get(pack.defaultMood)
       const tone = moodObj?.tone ?? ''
       const recalled = options.recall ? options.recall(input) : []
-      const contextText = formatContextBlock(input, clock(), recalled, options.config.format?.timeZone ?? 'UTC')
+      const contextBlock = formatContextBlock(input, clock(), recalled, options.config.format?.timeZone ?? 'UTC')
+      const contextText = agents ? [contextBlock, agents(input)].join('\n') : contextBlock
       const toolRules = options.toolRules ? options.toolRules(input.context) : undefined
 
       const blocksFor = (replyShape: ReplyShape) =>
         buildSystemBlocks({
           pack,
-          harnessRules: options.harnessRules,
+          harnessRules,
           toolRules,
           context: contextText,
           tone,
