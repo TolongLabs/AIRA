@@ -39,6 +39,10 @@ unverified. Use secure, HttpOnly, SameSite=Lax per-login cookies, signed forms, 
 Evict only unclaimed logins and unused registrations under pressure.
 
 Explain app scope, sensitive text, data retention, operator access, WhatsApp copies, model exposure and history.
+Use same-origin fetch requests in CORS mode for both browser forms. This preserves the page origin even under
+`no-referrer`. Keep the exact origin check for all requests. The forms request JSON explicitly, receiving the
+link code at Connect and the checked loopback destination at Finish. Navigate only after the second user click.
+For ordinary form clients keep the HTML and HTTP 303 responses.
 Require a machine name and consent. Show a four-character random code containing a digit. The allowed person must
 type `link CODE` and `yes CODE` in their DM within ten minutes. Bind the claim to that person. Five wrong claims in
 an hour block further claims for an hour. Show the approver before Finish. Issue a one-use 60-second grant, bound to

@@ -44,7 +44,7 @@ export function consentPage(nonce: string, client: Client, request: string, toke
   const names = { 'claude-code': 'Claude Code', opencode: 'OpenCode', codex: 'Codex', unknown: 'Unknown App' }
   return page(
     nonce,
-    `<p>${names[client.app]}${client.source === 'registered' ? ' (Not Verified)' : ''}</p>
+    `<section id="consent"><p>${names[client.app]}${client.source === 'registered' ? ' (Not Verified)' : ''}</p>
 <h1>Connect This Agent To AIRA</h1>
 <h2>What AIRA gets</h2>
 <p>Only what your agent sends: a session name, the project folder's name, a state, and short texts such as a result
@@ -71,25 +71,63 @@ Leaving sensitive projects out is the strongest protection.</li>
 <input type="hidden" name="csrf" value="${escapeHtml(token)}">
 <label><input type="checkbox" name="consent" required> I understand, and I want to connect this agent.</label>
 <label>Machine Name<input type="text" name="machine" maxlength="64" placeholder="work-laptop" autocomplete="off" required></label>
-<button type="submit">Connect</button></form>`
+<button type="submit">Connect</button></form></section>
+${approval(nonce, id)}`
   )
 }
 
 export function waitingPage(nonce: string, id: string, code: string) {
-  return page(
-    nonce,
-    `<section id="instructions">
-<h1>Link Your Machine</h1>
+  return page(nonce, approval(nonce, id, code))
+}
+
+// Native form posts under no-referrer can have a null Origin. Fetch in CORS mode keeps the
+// exact origin while continuing to omit the Referer on the form and the loopback callback.
+function approval(nonce: string, id: string, code?: string) {
+  return `<section id="approval"${code ? '' : ' hidden'}><section id="instructions">
+<h1 tabindex="-1">Link Your Machine</h1>
 <p>Send this in your own WhatsApp DM to AIRA within ten minutes.</p>
-<p><code>link ${escapeHtml(code)}</code></p></section>
+<p><code>link ${escapeHtml(code ?? '')}</code></p></section>
 <h1 id="status" aria-live="polite">Waiting For Approval</h1>
 <form hidden method="post" action="/oauth/finish">
 <input type="hidden" name="login_id" value="${escapeHtml(id)}">
 <input type="hidden" name="csrf">
-<button type="submit">Finish</button></form>
+<button type="submit">Finish</button></form></section>
+<p role="alert" id="error"></p>
 <script nonce="${nonce}">
-const form = document.querySelector('form')
+const consent = document.getElementById('consent')
+const approval = document.getElementById('approval')
+const form = approval.querySelector('form')
 const statusLine = document.getElementById('status')
+async function submit(event) {
+  event.preventDefault()
+  const target = event.currentTarget
+  const button = target.querySelector('button')
+  if (button.disabled) return
+  button.disabled = true
+  try {
+    const response = await fetch(target.action, {
+      method: 'POST', mode: 'cors', redirect: 'error',
+      headers: { Accept: 'application/json' },
+      body: new URLSearchParams(new FormData(target))
+    })
+    if (!response.ok) throw new Error()
+    const result = await response.json()
+    if (target === form) {
+      location.assign(result.location)
+      return
+    }
+    consent.hidden = true
+    approval.querySelector('code').textContent = 'link ' + result.code
+    approval.hidden = false
+    approval.querySelector('h1').focus()
+    poll()
+  } catch {
+    document.getElementById('error').textContent = 'Cannot connect. Start a new login in your agent.'
+  }
+}
+form.addEventListener('submit', submit)
+if (consent) consent.querySelector('form').addEventListener('submit', submit)
+else poll()
 async function poll() {
   try {
     const response = await fetch('/oauth/connect/status?login_id=' + encodeURIComponent(form.elements.login_id.value))
@@ -110,7 +148,5 @@ async function poll() {
     setTimeout(poll, 3000)
   }
 }
-poll()
 </script>`
-  )
 }
