@@ -15,6 +15,8 @@ describe('config.yml', () => {
     // Exact rollback starts an older strict parser against this installer template.
     expect(parse(source).gateway).not.toHaveProperty('requireToken')
     expect(config.gateway.requireToken).toBe('warn')
+    expect(parse(source)).not.toHaveProperty('agents')
+    expect(config.agents.enabled).toBe('off')
     expect(config.storage.path).toBe('/data')
   })
 
