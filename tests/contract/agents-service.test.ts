@@ -9,10 +9,11 @@ const lines = Object.fromEntries(AGENT_MOMENTS.map((key) => [key, ['voice ' + ke
 function setup(enabled = true) {
   const f = agentFixture()
   if (!enabled) f.runtime.config.enabled = 'off'
+  const voices={...lines}
   const options = {
     gatewayToken: 'fixture',
     selfIds: ['self@lid'],
-    lines: () => lines,
+    lines: () => voices,
     settings: () => ({ muted: false as const }),
     packId: () => 'test',
     outage: () => 'outage',
@@ -46,6 +47,11 @@ describe('shared agent service', () => {
   })
   it('a forced disconnect cancels first, leaves a single reply and ends the open wait', async () => {
     const f = setup()
+    f.options.lines().trouble = ['First voice', 'Second voice']
+    f.storage.tx(db=>{
+      const id=f.outbox.queue(db,{class:'reply',chatId:f.dm, forSubject:'owner', moment:'trouble'})
+      db.prepare("UPDATE agent_outbox SET state='confirmed',variant=0,finished_at=? WHERE delivery_id=?").run(f.runtime.now().toISOString(),id)
+    })
     const waiting = f.service.reserve(
       f.actor,
       { ...f.caller, call: 'wait', seconds: 6, resend: false },
@@ -58,6 +64,7 @@ describe('shared agent service', () => {
     expect(deliveries).toHaveLength(1)
     const reply = f.outbox.claim(deliveries[0]!.id, f.runtime.now())
     expect(reply?.text).toContain('Disconnected')
+    expect(reply?.text).toContain('Second voice')
     expect(reply?.text).not.toContain('private test question')
     expect(f.value('SELECT count(*) FROM agent_session')).toBe(0)
   })

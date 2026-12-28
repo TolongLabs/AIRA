@@ -24,6 +24,10 @@ function speaker(tools: AgentsTools, context: TurnContext) {
   return actor
 }
 
+function protect(context: TurnContext,name:string) {
+  if (!context.protectedNames?.includes(name)) context.protectedNames?.push(name)
+}
+
 const denied = { ok: false, kind: 'refused', reason: 'permission denied' } as const
 
 export function agentsLookupTool(tools: AgentsTools): ToolDefinition<z.infer<typeof lookup>> {
@@ -47,8 +51,7 @@ export function agentsLookupTool(tools: AgentsTools): ToolDefinition<z.infer<typ
         const result = tools.service.lookup(actor, topic)
         if (topic === 'sessions' && Array.isArray(result)) {
           for (const row of result) {
-            if (typeof row?.name === 'string' && !context.protectedNames?.includes(row.name))
-              context.protectedNames?.push(row.name)
+            if(typeof row?.name === 'string') protect(context,row.name)
           }
         }
         return { ok: true, data: { untrusted: true, [topic]: result } }
@@ -81,7 +84,11 @@ export function agentsPrepareTool(tools: AgentsTools): ToolDefinition<z.infer<ty
     mode: 'implicit',
     mutates: true,
     feature: 'features.agents',
-    permission: (context) => eligible(context) !== null,
+    permission(context){
+      if(!eligible(context)) return false
+      context.protectedNames ??= []
+      return true
+    },
     schema: prepare,
     handler({ session, want, file_to, instruction }, context) {
       const actor = eligible(context)
@@ -103,8 +110,10 @@ export function agentsPrepareTool(tools: AgentsTools): ToolDefinition<z.infer<ty
         })
         return { ok: true, data }
       } catch (error) {
-        if (error instanceof Which)
+        if (error instanceof Which){
+          for(const option of error.options) protect(context,option)
           return correction(JSON.stringify({ status: 'which', untrusted: true, options: error.options }))
+        }
         if (error instanceof AgentError && error.code === 'not_shared_here') return correction('not_shared_here')
         return denied
       }

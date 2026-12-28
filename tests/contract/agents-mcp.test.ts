@@ -195,7 +195,7 @@ it.each([false, true])('lists and calls all five tools with modern mode %s', asy
 })
 
 it('keeps validation and service failures inside safe envelopes', async () => {
-  const { connect, service } = await fixture()
+  const { connect, service, runtime } = await fixture()
   const client = await connect(true)
   service.ask.mockImplementationOnce(() => {
     throw new AgentError('slow_down', 'secret-test', 9)
@@ -222,6 +222,7 @@ it('keeps validation and service failures inside safe envelopes', async () => {
       expect(answer.structuredContent).not.toHaveProperty('messages')
       expect(answer.content).toEqual([{ type: 'text', text: JSON.stringify(answer.structuredContent) }])
       expect(JSON.stringify(answer)).not.toContain('secret-test')
+      expect(runtime.log).toHaveBeenLastCalledWith('agents.call',{tool:name,code,durationMs:expect.any(Number)})
     }
     expect(service.reserve).not.toHaveBeenCalled()
   } finally {

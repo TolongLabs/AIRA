@@ -7,6 +7,10 @@ const apps: Record<ClientApp, string> = {
   unknown: 'Unknown'
 }
 
+export function cardClock(timeZone = 'UTC') {
+  return new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+}
+
 export function selectLine(lines: string[], previous: number | null): number {
   if (!lines.length) throw new RangeError('No agent lines')
   if (lines.length === 1) return 0

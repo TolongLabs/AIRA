@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto'
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { createAuthority } from '../../src/agents/authority.js'
 import { createEndAccess } from '../../src/agents/end-access.js'
 import { createMembership } from '../../src/agents/membership.js'
@@ -36,7 +36,8 @@ function fixture() {
     now,
     diskOk: () => true,
     enabledHere: () => true,
-    log: () => {},
+    log: vi.fn(),
+    timeZone: 'Asia/Kuala_Lumpur',
     alert: (kind) => alerts.push(kind),
     config: { enabled: 'on', port: 9884, publicUrl: '', clientIpHeader: '', maxFileBytes: 1024, explainPerDay: 20 }
   }
@@ -107,6 +108,7 @@ function fixture() {
   const state = (id: string) =>
     storage.read((db) => db.prepare('SELECT state FROM agent_outbox WHERE delivery_id=?').pluck().get(id))
   return {
+    runtime,
     storage,
     spool,
     session,
@@ -232,7 +234,8 @@ it('holds updates through quiet hours, drops muted updates and lets replies thro
   expect(f.claim(held)).toBeNull()
   f.advance(TEXT_TTL_MS)
   const text = f.claim(held)!.text
-  expect(text).toContain(f.at)
+  expect(text).toContain('Sent 08:00')
+  expect(text).not.toContain(f.at)
   expect(text).not.toContain('Fixture result')
   const muted = f.enqueue(card)
   f.settings.muted = { by: 'owner', at: f.at }
@@ -326,4 +329,23 @@ it('never renews an explanation deadline when retrying', () => {
   expect(f.claim(id)).toBeNull()
   expect(f.state(id)).toBe('cancelled')
   expect(f.spool.read(id, f.now())).toBeNull()
+})
+
+it('logs only moment, state, attempts and elapsed wait at delivery transitions', () => {
+  const f = fixture()
+  const first = f.slash('private canary')
+  f.advance(1200)
+  f.claim(first)
+  f.advance(50)
+  f.ack(first,dm,'confirmed',['private-native'])
+  f.ack(first,dm,'confirmed',['private-native'])
+  f.claim(f.slash())
+  f.advance(120000)
+  const events = vi.mocked(f.runtime.log).mock.calls.filter(([event])=>event==='agents.delivery')
+  expect(events.map(([,fields])=>fields)).toEqual([
+    {moment:'slash',state:'claimed', attempts:1, waitMs:1200},
+    {moment:'slash',state:'confirmed', attempts:1, waitMs:1250},
+    {moment:'slash',state:'claimed', attempts:1, waitMs:0},
+    {moment:'slash',state:'unknown', attempts:1, waitMs:120000}
+  ])
 })
