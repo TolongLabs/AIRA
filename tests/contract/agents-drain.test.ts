@@ -81,7 +81,9 @@ it('refuses new and partial claims but persists the last authenticated ack befor
   expect((await post('ack', ack, 'Bearer invalid')).status).toBe(401)
   expect(logs).toContainEqual(expect.objectContaining({ event: 'gateway.token_missing', route: '/v1/aira/agents/ack' }))
   expect((await post('ack', { ...ack, ...pending })).status).toBe(503)
-  expect(await (await post('ack', ack)).json()).toEqual({ accepted: true })
+  const accepted = await post('ack', ack)
+  expect(await accepted.json()).toEqual({ accepted: true })
+  expect(accepted.headers.get('connection')).toBe('close')
   await closing
   expect(performance.now() - start).toBeLessThan(4000)
 
@@ -102,4 +104,41 @@ it('waits only through the shutdown grace period for a lost claim', async () => 
   expect(elapsed).toBeGreaterThanOrEqual(280)
   expect(elapsed).toBeLessThan(1000)
   expect(app.server.listening).toBe(false)
+})
+
+it('flushes a committed acknowledgement even if shutdown starts just before the write', async () => {
+  const { app, post, id } = await heldClaim(4000)
+  const pending = Promise.withResolvers<() => void>()
+  app.server.once('request', (_, res) => {
+    const end = res.end.bind(res)
+    res.end = ((body: string) => {
+      pending.resolve(() => end(body))
+      return res
+    }) as typeof res.end
+  })
+  const result = post('ack', { id, chat, outcome: 'failed', nativeIds: [] })
+    .then((res) => res.json())
+    .catch(() => null)
+  const flush = await pending.promise
+  const closing = app.close()
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  flush()
+  expect(await result).toEqual({ accepted: true })
+  await closing
+})
+
+it('drains even when the sender disconnects before the acknowledgement writes', async () => {
+  const { app, post, id } = await heldClaim(1800)
+  app.server.once('request', (req, res) => req.once('end', () => res.destroy()))
+  const start = performance.now()
+  const closing = app.close()
+  await post('ack', { id, chat, outcome: 'failed', nativeIds: [] }).catch(() => null)
+  await closing
+  expect(performance.now() - start).toBeLessThan(1400)
+  const db = openReader(app.storage.file)
+  try {
+    expect(db.prepare('SELECT state FROM agent_outbox WHERE delivery_id=?').pluck().get(id)).toBe('failed')
+  } finally {
+    db.close()
+  }
 })

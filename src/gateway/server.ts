@@ -28,7 +28,7 @@ export interface GatewayServerOptions {
   agentsDrain?: {
     accepting(): boolean
     outstanding(id: string): boolean
-    checkClaims(): void
+    beginAck(): () => void
   }
   legacyAuth?: { mode: TokenMode; token?: string }
   turns: TurnService
@@ -582,12 +582,20 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
               const target = ackTarget.safeParse(body).data
               if (!drain?.accepting() || !target || !drain.outstanding(target.id))
                 return json(response, 503, { accepted: false })
-              // Let the final ack response flush before closing the gateway.
-              response.once('close', drain.checkClaims)
             }
-            const result = await handle(action, body)
-            if (result === undefined) json(response, 400, { error: { code: 'invalid_request' } })
-            else json(response, 200, result)
+            // A claim may be settled just before shutdown begins. Keep its response in the drain too.
+            const finishAck = drain?.beginAck()
+            try {
+              const result = await handle(action, body)
+              if (finishAck && !options.ready()) response.setHeader('connection', 'close')
+              if (result === undefined) json(response, 400, { error: { code: 'invalid_request' } })
+              else json(response, 200, result)
+            } finally {
+              if (finishAck) {
+                if (response.destroyed || response.closed) finishAck()
+                else response.once('close', finishAck)
+              }
+            }
           })
           .catch(() => {
             log.error('gateway.agents_failed')

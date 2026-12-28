@@ -518,6 +518,10 @@ export function createOutbox(
             settleFile(db, row.file_id, outcome === 'confirmed')
             removed.push(row)
           }
+        } else if (row.state === 'pending' || row.state === 'cancelled') {
+          // Only a definite refusal can lead back here after a claim. Free a replayed journal
+          // entry even if the first acknowledgement response was lost before the retry sweep.
+          return row.attempts > 0 && outcome === 'failed'
         } else if (row.state === 'confirmed' && outcome === 'confirmed') {
           const known = db.prepare(`SELECT 1 FROM agent_native WHERE chat_id=? AND native_mid=?
             AND for_subject_id=? AND about IS ? AND moment=?`)

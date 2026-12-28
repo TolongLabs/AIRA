@@ -207,6 +207,7 @@ it('records late native ids after session removal without accepting a new send',
 it('retries only definite refusals at five bounded intervals', () => {
   const f = fixture()
   const id = f.slash()
+  expect(f.ack(id, dm, 'failed', [])).toBe(false)
   for (const seconds of [5, 30, 120, 600, 1800]) {
     expect(f.claim(id)?.text).toBe('Fixture reply')
     expect(f.ack(id, dm, 'failed', ['mid'])).toBe(false)
@@ -215,6 +216,10 @@ it('retries only definite refusals at five bounded intervals', () => {
     f.advance(seconds * 1000 - 1)
     expect(f.claim(id)).toBeNull()
     f.advance(1)
+    // The adapter can lose the original response and retry its journal after a restart.
+    expect(f.ack(id, dm, 'failed', [])).toBe(true)
+    expect(f.ack(id, room, 'failed', [])).toBe(false)
+    expect(f.ack(id, dm, 'confirmed', ['late'])).toBe(false)
     expect(f.state(id)).toBe('pending')
   }
   f.claim(id)
@@ -327,6 +332,7 @@ it('never renews an explanation deadline when retrying', () => {
   f.ack(id, dm, 'failed', [])
   f.advance(5000)
   expect(f.claim(id)).toBeNull()
+  expect(f.ack(id, dm, 'failed', [])).toBe(true)
   expect(f.state(id)).toBe('cancelled')
   expect(f.spool.read(id, f.now())).toBeNull()
 })
