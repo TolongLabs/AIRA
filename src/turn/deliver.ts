@@ -6,7 +6,9 @@ import type { Resolved } from '../settings/settings.js'
 export type DeliveryKind =
   /** A reply to a user message. Always allowed. */
   | { kind: 'reply' }
+  /** Direct agent responses bypass both settings. */
   | { kind: 'agent_reply' }
+  /** Outbox updates wait through quiet hours and stop on mute. */
   | { kind: 'agent_update' }
   /** A reminder. `owner` is the subject who set it; `target` is the subject it is for. */
   | { kind: 'reminder'; owner: string; target: string }
