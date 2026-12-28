@@ -32,6 +32,8 @@ export function markStage(db: Db, turnId: string, stage: TurnStage, now: Clock =
 }
 
 export interface TurnRecordFields {
+  source?: 'chat' | 'agents'
+  requestChars?: number
   arrivedAt?: string
   queueMs?: number
   mediaMs?: number
@@ -81,6 +83,8 @@ export interface TurnRecordFields {
 }
 
 const FIELD_COLUMN: Record<keyof TurnRecordFields, string> = {
+  source: 'source',
+  requestChars: 'request_chars',
   arrivedAt: 'arrived_at',
   queueMs: 'queue_ms',
   mediaMs: 'media_ms',
