@@ -43,6 +43,8 @@ export interface CoreCharacter {
   displayName: string
   aliases?: string[]
   source: 'repository' | 'data'
+  /** Opaque revision of the pack's bytes. Standalone only. */
+  revision?: string
   languages: string[]
   toolFooter?: ToolFooterConfig
 }
@@ -460,6 +462,9 @@ export const core = {
     ),
   setStatus: (chatId: string, status: CoreChat['status']) =>
     put<{ changed: boolean }>(`/api/chats/${encodeURIComponent(chatId)}/status`, { status }),
+  /** Binds the previewed character and turns replies on in one write. */
+  activateChat: (chatId: string, choice: { character: string; characterRevision: string; expectedRevision: string }) =>
+    put<{ changed: boolean }>(`/api/chats/${encodeURIComponent(chatId)}/status`, { status: 'active', ...choice }),
   setLabel: (chatId: string, label: string) =>
     put<{ changed: boolean }>('/api/chats/' + encodeURIComponent(chatId) + '/label', { label }),
   /** `value: null` clears the row at that level, so the level above applies again. */
@@ -537,6 +542,7 @@ export function reasonText(error: unknown): string {
     unknown_person: 'This person is no longer available. Refresh the list.',
     invalid_setting: 'That value is not allowed for this setting.',
     unknown_character: 'That character is not loaded.',
+    stale_character: 'That character changed since you previewed it. Reload and choose it again.',
     missing_character: 'An active chat requires a loaded character.',
     invalid_character_id: 'That character id is not valid.',
     invalid_chat_id: 'That chat id is not valid.',

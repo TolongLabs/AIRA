@@ -4,7 +4,7 @@ import { useContext, useEffect, useRef, useState } from 'react'
 import { Button, Card, Empty, Field, Input, Picker, Section, Segmented, Toggle } from '@/components/ui'
 import { dashboardHref } from '@/dashboard/navigation'
 import { authHeaders, requestToken } from '@/lib/api'
-import { CHAT_FEATURE_DEFINITIONS, personaChoices, standaloneChatFeature } from '@/lib/chat-view-model'
+import { CHAT_FEATURE_DEFINITIONS, personaChoices, personaLabel, standaloneChatFeature } from '@/lib/chat-view-model'
 import { CoreError, core, reasonText, type CoreCharacter, type CoreChat, type Resolved } from '@/lib/core'
 import { toast, Toaster } from '@/lib/hooks'
 import { cn } from '@/lib/utils'
@@ -371,14 +371,15 @@ function CharacterRow({
   busy: boolean
   onSave: (value: string) => void
 }) {
+  const installation = useContext(InstallationContext)
   if (charactersError) return <Empty>Character list unavailable: {charactersError}</Empty>
   if (!characters.length) return <Empty>No character pack is loaded.</Empty>
   return (
     <Picker
       ariaLabel="character"
-      options={personaChoices(characters, current).map((c) => ({
+      options={personaChoices(characters, current, installation).map((c) => ({
         value: c.id,
-        label: c.displayName,
+        label: personaLabel(c, installation),
         hint: `${c.id} · ${c.source === 'data' ? 'uploaded' : 'built in'}`
       }))}
       value={current ?? null}

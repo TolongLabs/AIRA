@@ -7,6 +7,7 @@ import { WorkspaceTools } from './workspace-tools'
 import { studioHref, studioPaths } from './studio-client'
 import { CreatePersona } from './studio-create'
 import { InstallationContext } from './context'
+import { personaChoices, personaLabel } from '@/lib/chat-view-model'
 import { motifs as covers, ProfileImage } from './profile-image'
 import './selection-table.css'
 import './studio.css'
@@ -20,7 +21,7 @@ function matches(row: CoreCharacter, query: string): boolean {
 }
 
 export default function Catalogue() {
-  const standalone = useContext(InstallationContext) === 'standalone'
+  const installation = useContext(InstallationContext)
   const catalogue = useRef<HTMLElement>(null)
   const [columns, setColumns] = useState(5)
   const [page, setPage] = useState(() =>
@@ -52,7 +53,7 @@ export default function Catalogue() {
       .characters()
       .then((data) => {
         if (!live) return
-        setRows(data.characters.filter((row) => standalone || row.id !== 'example' || row.source !== 'repository'))
+        setRows(personaChoices(data.characters, null, installation))
         setFaults(data.faults)
       })
       .catch(() => {
@@ -61,7 +62,7 @@ export default function Catalogue() {
     return () => {
       live = false
     }
-  }, [standalone])
+  }, [installation])
 
   useEffect(() => {
     const url = new URL(location.href)
@@ -95,8 +96,8 @@ export default function Catalogue() {
     if (sort === 'source')
       list.sort((a, b) => a.source.localeCompare(b.source) || a.displayName.localeCompare(b.displayName))
     if (sort === 'language') list.sort((a, b) => (a.languages[0] ?? '').localeCompare(b.languages[0] ?? ''))
-    return list
-  }, [rows, query, source, sort])
+    return personaChoices(list, null, installation)
+  }, [rows, query, source, sort, installation])
 
   const pageSize = columns * 3
   const pages = Math.max(1, Math.ceil(visible.length / pageSize))
@@ -172,7 +173,7 @@ export default function Catalogue() {
                     fallback={<img className="studio-art" alt="" src={`/app/dashboard/${artwork.get(row.id)}.svg`} />}
                   />
                   <div className="studio-card-meta">
-                    <span className="studio-card-name">{row.displayName}</span>
+                    <span className="studio-card-name">{personaLabel(row, installation)}</span>
                     <span>
                       {row.source === 'data' ? 'Data Pack' : 'Built-In'} ·{' '}
                       {row.languages.join(' · ') || 'No language set'}
