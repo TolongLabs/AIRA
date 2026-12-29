@@ -140,11 +140,12 @@ const SUBSTITUTE_IMAGE = new RegExp(
   'iu'
 )
 
-function claimsSubstitute(clause: string, preceding: string): boolean {
+function claimsSubstitute(clause: string, separator: string, previous: string): boolean {
   if (SUBSTITUTE_IMAGE.test(clause)) return true
-  // “Made you a drawing” can omit the speaker. “The guide took notes and made you a drawing” cannot.
-  const impliedSpeaker = !preceding || SENTENCE_END.test(preceding) || /\b(?:but|so)\s+$/iu.test(preceding)
-  return impliedSpeaker && /^\w+ you /iu.test(clause) && SUBSTITUTE_IMAGE.test(`I ${clause}`)
+  if (!SUBSTITUTE_IMAGE.test(`I ${clause}`)) return false
+  // “Made you a drawing” can omit the speaker. A conjunction alone can also continue a third-person fact.
+  if (!separator || SENTENCE_END.test(separator)) return /^\w+ you /iu.test(clause)
+  return NEGATIVE_DELIVERY.exec(previous)?.[1]?.toLowerCase() === 'find' || /^no luck(?: this time)?$/iu.test(previous)
 }
 
 type PhotoReplyScope = 'owned' | 'ordinary' | 'not_found' | 'switched_off'
@@ -167,7 +168,7 @@ function stripDeliveryClauses(text: string, scope: PhotoReplyScope): string {
       (disabled && denied !== 'find' && denied !== 'confirm') || (allowSearchMiss && denied === 'find')
     const claim =
       (!disabled && scope !== 'ordinary' && PHOTO_CAPABILITY.test(trimmed)) ||
-      (allowSearchMiss && claimsSubstitute(trimmed, parts[i - 1] ?? '')) ||
+      (allowSearchMiss && claimsSubstitute(trimmed, parts[i - 1] ?? '', parts[i - 2]?.trim() ?? '')) ||
       (denied && !explainsOutcome) ||
       (!disabled && CAPABILITY_DENIALS.some((pattern) => pattern.test(trimmed))) ||
       DELIVERY_CLAUSES.some((pattern) => pattern.test(trimmed)) ||
