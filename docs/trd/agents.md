@@ -87,8 +87,8 @@ group letters for 30 minutes. In DMs support help, page, share, unshare, status-
 Groups get the speaker's shared names and states or the same empty answer for everyone. Build group lists at delivery.
 Direct slash replies use [Title Case labels](tools.md#direct-command-answers). Other answers use the bound pack.
 
-DM `/dev help` uses the grouped bullets of `/help`. Bold literal commands, italicize argument labels and give each
-command a short inline explanation. Show how to undo sharing and status-only mode. Use no sample or personal
+DM `/dev help` uses the grouped bullets of `/help`. Bold commands and put kebab-case argument labels in inline code.
+Explain each command beside it. Show how to undo sharing and status-only mode. Use no sample or personal
 values in this guide or the deletion hint in `/dev data`. Point to the DM `/dev` list for current values.
 A bare subcommand missing its arguments or a command ending in a question mark also shows the guide without
 making a change. Keep group management in DMs.

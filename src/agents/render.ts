@@ -141,22 +141,22 @@ export function renderHelp(): string {
   return [
     '*Your Agent Commands*',
     '- */dev* — Find session numbers and group letters in our DM.',
-    '- */dev page* _Number_ — View another page.',
+    '- */dev page* `page-number` — Change pages.',
     '',
     '*Sharing*',
-    '- */dev share* _Session_ to _Group_ — Share the session name and status.',
-    '- */dev unshare* _Session_ from _Group_ — Stop sharing.',
+    '- */dev share* `session-number` to `group-letter` — Share the name and status.',
+    '- */dev unshare* `session-number` from `group-letter` — Stop sharing.',
     '',
     '*Updates*',
-    '- */dev status-only* _Session_ — Keep status updates. Don’t send or save text from new reports and questions.',
-    '- */dev status-only* _Session_ *off* — Restore text updates.',
+    '- */dev status-only* `session-number` — Keep status updates. Skip sending and saving text from new reports and questions.',
+    '- */dev status-only* `session-number` *off* — Restore text updates.',
     '',
     '*Your Data*',
     '- */dev data* — See machine names and what I store.',
-    '- */dev forget* _Session_ — Remove the session and its waiting messages from AIRA.',
+    '- */dev forget* `session-number` — Remove the session and its waiting messages from AIRA.',
     '',
     '*Machines*',
-    '- */dev disconnect* _Machine Name_ — Disconnect the machine and remove all its sessions from AIRA.'
+    '- */dev disconnect* `machine-name` — Remove this machine and all its sessions from AIRA.'
   ].join('\n')
 }
 
@@ -316,7 +316,7 @@ export function renderSlash(input: SlashInput): string {
               'Agent Texts: Deleted Within 24 Hours'
             ])
         ),
-        'Delete One: */dev forget* _Session_'
+        'Delete One: */dev forget* `session-number`'
       ].join('\n\n')
     case 'forget':
       return section('Session Forgotten', [session, deleted, 'Backups: May Keep Its Name Until They Expire'])

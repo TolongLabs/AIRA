@@ -223,14 +223,14 @@ describe('slash replies', () => {
     const commands = help.split('\n').filter((line) => line.startsWith('- '))
     expect(commands.map((line) => line.split(' — ')[0])).toEqual([
       '- */dev*',
-      '- */dev page* _Number_',
-      '- */dev share* _Session_ to _Group_',
-      '- */dev unshare* _Session_ from _Group_',
-      '- */dev status-only* _Session_',
-      '- */dev status-only* _Session_ *off*',
+      '- */dev page* `page-number`',
+      '- */dev share* `session-number` to `group-letter`',
+      '- */dev unshare* `session-number` from `group-letter`',
+      '- */dev status-only* `session-number`',
+      '- */dev status-only* `session-number` *off*',
       '- */dev data*',
-      '- */dev forget* _Session_',
-      '- */dev disconnect* _Machine Name_'
+      '- */dev forget* `session-number`',
+      '- */dev disconnect* `machine-name`'
     ])
     for (const line of commands) expect(line).toMatch(/ — .+\.$/)
   })
@@ -255,7 +255,7 @@ describe('slash replies', () => {
     ],
     [
       { kind: 'data', machines: [{ machine, waiting: 1 }] },
-      '*What I Store*\n\n`mac-laptop`\n├ Kept: Name, Project, State\n├ Waiting Messages: 1\n└ Agent Texts: Deleted Within 24 Hours\n\nDelete One: */dev forget* _Session_'
+      '*What I Store*\n\n`mac-laptop`\n├ Kept: Name, Project, State\n├ Waiting Messages: 1\n└ Agent Texts: Deleted Within 24 Hours\n\nDelete One: */dev forget* `session-number`'
     ],
     [
       { kind: 'forget', session, waiting: 1 },
