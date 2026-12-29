@@ -4,6 +4,7 @@ import { setChatLabel, setChatStatus } from '../settings/chats.js'
 import { definitionFor } from '../settings/keys.js'
 import { SettingError, scopeSnapshot, setSetting, unsetSetting } from '../settings/settings.js'
 import { ChatBindingPolicy } from './binding-policy.js'
+import { activateWithCharacter } from './chat-activation.js'
 import { CharacterFooterWriter } from './footer-writer.js'
 import type { RouteResult, SiteApiDeps } from './routes.js'
 import { StudioPackError, updateStudioFooter } from './studio-packs.js'
@@ -13,7 +14,19 @@ import { StudioPackError, updateStudioFooter } from './studio-packs.js'
 const CHAT_STATUS = /^\/api\/chats\/([^/]+)\/status$/
 const CHAT_LABEL = /^\/api\/chats\/([^/]+)\/label$/
 const CHARACTER_FOOTER = /^\/api\/characters\/([^/]+)\/footer$/
-const statusBody = z.strictObject({ status: z.enum(['active', 'pending']) })
+const revision = z.string().regex(/^[0-9a-f]{64}$/)
+// The character choice is all three fields or none, and only an activation takes it.
+const statusBody = z
+  .strictObject({
+    status: z.enum(['active', 'pending']),
+    character: z.string().min(1).max(100).optional(),
+    characterRevision: z.string().min(1).max(128).optional(),
+    expectedRevision: revision.optional()
+  })
+  .refine(({ status, character, characterRevision, expectedRevision }) => {
+    const given = [character, characterRevision, expectedRevision].filter((field) => field !== undefined).length
+    return given === 0 || (given === 3 && status === 'active')
+  })
 const labelBody = z.strictObject({ label: z.string().trim().max(120) })
 const SETTINGS = '/api/settings'
 const settingBody = z.strictObject({
@@ -21,10 +34,7 @@ const settingBody = z.strictObject({
   scope: z.string().max(200),
   key: z.string().min(1).max(100),
   // null clears the row and restores inheritance.
-  expectedRevision: z
-    .string()
-    .regex(/^[0-9a-f]{64}$/)
-    .optional(),
+  expectedRevision: revision.optional(),
   value: z.unknown()
 })
 
@@ -171,6 +181,11 @@ export function dispatchWrite(deps: SiteApiDeps, method: string, path: string, b
   if (!match?.[1]) return { status: 404, body: { error: 'not_found' } }
   const parsed = parseChatWrite(deps, method, match[1], body, statusBody)
   if (!parsed.ok) return parsed.result
+  const { character, characterRevision, expectedRevision } = parsed.data
+  if (character !== undefined && characterRevision !== undefined && expectedRevision !== undefined) {
+    const choice = { chatId: parsed.chatId, character, characterRevision, expectedRevision }
+    return activateWithCharacter(deps, choice, SITE_ACTOR)
+  }
   if (parsed.data.status === 'active') {
     const error = new ChatBindingPolicy(deps).activationError(parsed.chatId)
     if (error) return { status: 400, body: { error } }
