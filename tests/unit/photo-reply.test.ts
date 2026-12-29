@@ -256,14 +256,32 @@ describe('photo reply cleaning and replay', () => {
   it.each([
     'The architect studied the harbour and drew a sketch of the dome.',
     'The astronomer, using a telescope, drew a sketch of the moon.',
-    'The guide took notes and made you a sketch of the tower.'
+    'The guide took notes and made you a sketch of the tower.',
+    'The artist had no camera, so drew a sketch of the bird.',
+    'The guide had no map, but made you a drawing instead.'
   ])('keeps third-person facts about drawings after a miss: %s', (fact) => {
     const text = `I couldn't find a good photo. ${fact}`
     expect(photoFactualText(text, 'not_found')).toBe(text)
   })
 
-  it('keeps a miss before a replacement offered without a pronoun', () => {
-    expect(photoFactualText('No luck, but made you a drawing instead.', 'not_found')).toBe('No luck.')
+  it.each([
+    ['No luck, but made you a drawing instead.', 'No luck.'],
+    ['No luck, but made a drawing instead.', 'No luck.'],
+    ['No luck this time, so drew a sketch instead.', 'No luck this time.'],
+    [
+      "I couldn't find a photo, so here’s an illustration. The dome is copper.",
+      "I couldn't find a photo. The dome is copper."
+    ],
+    ["I couldn't find a good photo and made you a drawing instead.", "I couldn't find a good photo."],
+    ["I couldn't find a good photo, drew you a sketch instead.", "I couldn't find a good photo."],
+    ['We could not find a suitable picture, so made a sketch of one.', 'We could not find a suitable picture.']
+  ])('keeps the miss before an implied replacement claim: %s', (text, miss) => {
+    expect(photoFactualText(text, 'not_found')).toBe(miss)
+  })
+
+  it('stops attributing a drawing to the speaker after a factual clause', () => {
+    const text = "I couldn't find a good photo, but the guide took notes and made you a sketch instead."
+    expect(photoFactualText(text, 'not_found')).toBe(text)
   })
 
   it('never preserves retired command advice in a disabled reply', () => {
