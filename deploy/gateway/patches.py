@@ -719,10 +719,10 @@ AGENTS_FALLBACK = r'''    @staticmethod
                     bare = re.escape(bot.split("@", 1)[0])
                     stock = re.sub(rf"@{bare}\b[,:\-]*\s*", "", stock)
                     if bot in mentioned:
+                        # Hold an addressed command even if another mention prevents full proof.
+                        if _COMMAND.match(re.sub(rf"^@{bare}(?:[,:-]+\s*|\s+)", "", text)):
+                            return True
                         cleaned = re.sub(rf"(?<!\S)@{bare}(?=$|\s|[,.!?;，。！？；]|[:\-](?=\s|$))[,:\-]*\s*", "", cleaned)
-                # A verified leading address suffices to hold a command, even with another mention.
-                if _COMMAND.match(cleaned.strip()):
-                    return True
                 if cleaned.strip() and "@" not in cleaned and cleaned.strip() == stock.strip():
                     text = cleaned.strip()
             return bool(_COMMAND.match(text) or confirm.fullmatch(text)
