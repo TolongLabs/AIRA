@@ -15,9 +15,14 @@ export interface ToolCallRequest {
   args: Record<string, unknown>
 }
 
+export interface ModelImage {
+  contentType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+  data: Buffer
+}
+
 /** One message of the conversation window, or a step of the loop in progress. */
 export type ModelMessage =
-  | { role: 'user'; content: string }
+  | { role: 'user'; content: string; images?: readonly ModelImage[] }
   | { role: 'assistant'; content: string; toolCalls?: ToolCallRequest[]; replay?: TurnState }
   | { role: 'tool'; toolCallId: string; name: string; content: string }
 

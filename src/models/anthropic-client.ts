@@ -1,5 +1,5 @@
 import Anthropic, { APIConnectionError, APIError, APIUserAbortError } from '@anthropic-ai/sdk'
-import { errorForStatus } from './openai-client.js'
+import { errorForStatus, protectImageErrors } from './openai-client.js'
 import {
   type ModelClient,
   ModelError,
@@ -84,6 +84,12 @@ export function toMessagesBody(request: ModelRequest, effort = ''): Params {
   }
   for (const msg of request.messages) {
     if (msg.role === 'user') {
+      for (const image of msg.images ?? []) {
+        pushUser({
+          type: 'image',
+          source: { type: 'base64', media_type: image.contentType, data: image.data.toString('base64') }
+        })
+      }
       pushUser({ type: 'text', text: msg.content })
     } else if (msg.role === 'tool') {
       pushUser({ type: 'tool_result', tool_use_id: msg.toolCallId, content: msg.content })
@@ -186,10 +192,11 @@ export function createAnthropicClient(options: AnthropicClientOptions): ModelCli
     apiKey: options.apiKey,
     baseURL: options.baseUrl.replace(/\/+$/, ''),
     maxRetries: 0,
+    logLevel: 'off',
     ...(options.fetch ? { fetch: options.fetch } : {})
   })
 
-  return {
+  return protectImageErrors({
     async call(request, signal) {
       if (signal?.aborted) throw new ModelError('transient', 'aborted')
       let message: Anthropic.Message
@@ -209,5 +216,5 @@ export function createAnthropicClient(options: AnthropicClientOptions): ModelCli
       }
       return fromMessage(message, options.prices)
     }
-  }
+  })
 }

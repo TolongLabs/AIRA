@@ -38,6 +38,7 @@ const target = {
   provider: 'value',
   model: 'value',
   baseUrl: 'origin',
+  imageInput: 'value',
   effort: 'value',
   deepEffort: 'value',
   lightEffort: 'value',
