@@ -17,7 +17,7 @@ import {
   Sun
 } from 'lucide-react'
 import { DashboardContext, InstallationContext } from './context'
-import { CapabilityUnavailable, StandaloneHealth, StandaloneOverview, StandaloneSettings } from './standalone-setup'
+import { CapabilityUnavailable, StandaloneHealth, StandaloneSettings } from './standalone-setup'
 import { SidebarLinks } from './sidebar-links'
 import { WorkspaceToolsContext, WorkspaceTabs } from './workspace-tools'
 import { translateLegacyBookmark } from './legacy-bookmarks'
@@ -27,7 +27,7 @@ import Appearance, { Backdrop } from './appearance'
 import { ToastHost } from '@/lib/hooks'
 import { Loading } from './loading'
 import { scrollSurface } from './scroll'
-import { Overview } from './overview'
+import { Overview, StandaloneOverview } from './overview'
 import '@/styles.css'
 import './shell.css'
 
@@ -289,14 +289,12 @@ function Dashboard() {
         </button>
         <SidebarLinks
           active={section}
-          entries={destinations
-            .filter(([key]) => !standalone || (key !== 'library' && key !== 'automations' && key !== 'markets'))
-            .map(([key, label]) => ({
-              key,
-              label,
-              href: dashboardHref(key),
-              Icon: icons[destinations.findIndex(([entry]) => entry === key)]!
-            }))}
+          entries={destinations.map(([key, label], index) => ({
+            key,
+            label,
+            href: dashboardHref(key),
+            Icon: icons[index]!
+          }))}
         />
         {mobile && path === 'chats' && (
           <nav aria-label="Chat tools" className="drawer-chat-tools">

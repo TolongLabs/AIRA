@@ -67,15 +67,18 @@ watchlists with alerts and digests, and System gathers health, host settings, an
 
 ## Standalone First Run
 
-The existing shell, tokens and seven destinations remain the visual authority. On a new standalone
-installation, Overview uses the existing dominant diagnostic pane for setup tasks, with four concise
-status labels for service, models, Hermes and chatbot. State is never conveyed by color alone.
-The primary task links to System Settings, where the existing field, input, button and error patterns
+The existing shell, tokens and seven destinations remain the visual authority. A standalone installation
+uses the same Overview bento and navigation as a host-managed one. Until the owner confirms a WhatsApp reply,
+one compact strip sits above the cards: a short progress count, the next action as text, and one primary
+control. It uses a single row on desktop and stacks on phone, and the cards keep their order and size when it
+disappears. Cards without a source on this installation keep their heading and position and state the reason in
+words. State is never conveyed by color alone. Service Health in System holds the full progress list.
+The model step links to System Settings, where the existing field, input, button and error patterns
 edit model targets and a write-only password field. A saved revision is distinct from the applied
 revision; applying displays pending progress and rechecks the server, not a premature success toast.
 The Hermes task is a selectable command block, copy action and status, with no host execution.
 Use the existing Studio, Chat Defaults and pending Chat Directory links to select a character and
-enable a chat. Host-only destinations are hidden or clearly unavailable in standalone and retain their
+enable a chat. Host-only destinations stay in the navigation, are clearly unavailable in standalone and retain their
 existing routes and visual treatment in legacy. On phone, the tasks stack with full-width fields;
 loading, offline, error, retry and keyboard states follow the shared controls.
 
@@ -137,6 +140,21 @@ canonical specimens are [Google Fonts Outfit][gf-outfit] and
 [Google Fonts Unbounded][gf-unbounded]. [Geist Mono][geist-mono]
 is reserved for identifiers and code such as paths, keys, and literal values, never for
 ordinary numbers or running prose.
+
+### Copy Capitalization
+
+All AIRA-authored headings, subheadings and leading text use standard English Title Case, on every route and in
+both installation modes. This covers page, section, card, dialog, drawer and setup-step titles, the titles of empty
+and error states, leading labels above a heading, and the introductory line below a heading.
+
+- Capitalize the first and last words and every major word. Keep articles, coordinating conjunctions and short
+  prepositions lowercase in the middle: "Connect Your WhatsApp Account", "Who Can Reply in This Group?".
+- Keep established spellings: AIRA, WhatsApp, Hermes, API, DM, QR.
+- An introductory line is one sentence directly below a heading. An explanation of several sentences is body prose.
+- Leave body prose, hints, placeholders, identifiers, commands, code, URLs, filenames, translations, and owner or
+  sender text exactly as they are. A dynamic value inside a heading keeps its own spelling.
+- Write the string in Title Case at its source. Do not use CSS capitalization or rewrite text at runtime. The
+  accessible name of a control or region matches its visible label.
 
 ## References
 

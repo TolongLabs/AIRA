@@ -36,6 +36,20 @@ disabled in both selectors. Core Configuration edits installed YAML fields by gr
 empty, write-only replacement fields and confirms removal. An explicit Apply saved changes restarts the
 current image. The host retains the last working files for recovery.
 
+## Standalone Overview Sources
+
+The standalone Overview uses the same cards as the host Overview. The states and the setup record are defined in
+[Standalone First Run](site.md#standalone-first-run).
+
+| Card           | Host source                | Standalone source                              |
+| -------------- | -------------------------- | ---------------------------------------------- |
+| Setup strip    | Not shown                  | `/owner-api/core/setup`                        |
+| Service Health | `/api/dashboard`           | `/owner-api/core/health`                       |
+| Chats          | `/owner-api/core/chats`    | `/owner-api/core/chats`                        |
+| Routines       | `/api/cron`                | Unsupported: no host scheduler, and no request |
+| Library        | `/api/dashboard`           | Unsupported: no host library, and no request   |
+| Activity       | `/owner-api/core/activity` | `/owner-api/core/activity`                     |
+
 ## Middleware acceptance
 
 Keep /api/ and /owner-api/ outside the page router. Missing assets return 404. Revalidate HTML on every load and

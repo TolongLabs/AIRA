@@ -156,6 +156,15 @@ export interface StandaloneModelInput {
   apiKey?: string | null
 }
 
+/** Standalone first-run progress (docs/trd/site.md#setup-progress). */
+export interface SetupProgress {
+  schemaVersion: 1
+  state: 'open' | 'complete'
+  completedBy: 'owner' | 'existing' | null
+  milestones: { model: boolean; whatsapp: boolean; chat: boolean; reply: 'none' | 'generated' | 'sent' }
+  next: 'model' | 'whatsapp' | 'chat' | 'reply' | 'confirm' | null
+}
+
 export interface CoreConfigStatus {
   appliedRevision: string | null
   currentRevision: string | null
@@ -302,6 +311,9 @@ export const core = {
     ),
   /** Deployment activation readback: opaque revisions and status only, no values or paths. */
   config: () => call<CoreConfigStatus>('/api/config'),
+  /** Standalone first-run progress. Confirm records that the owner saw the reply on WhatsApp. */
+  setup: () => call<SetupProgress>('/api/setup'),
+  confirmSetup: () => post<SetupProgress>('/api/setup/confirm', {}),
   /** Standalone model revisions: sanitized saved/applied pairs, revision ids and activation status. */
   standaloneConfig: () => call<StandaloneConfigState>('/api/standalone-config'),
   /** Save a standalone model revision. The reply is the readback, not proof of activation. */
@@ -342,7 +354,9 @@ export function reasonText(error: unknown): string {
     host_refused: 'Open the site by its IP address, not a name.',
     model_config_invalid: 'That model setup is not valid. Check the fields and save again.',
     activation_in_progress: 'An activation is already running. Wait for the readback to settle.',
-    capability_unavailable: 'Not available on this installation.'
+    capability_unavailable: 'Not available on this installation.',
+    setup_unavailable: 'Setup progress cannot be read on this installation.',
+    setup_incomplete: 'Finish the earlier setup steps first.'
   }
   const message = words[error.code] ?? `The core refused it (${error.code}).`
   return error.requestId ? message + ' Reference ' + error.requestId : message

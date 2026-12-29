@@ -1,0 +1,35 @@
+import { CoreError, type CoreHealth } from '../lib/core.js'
+
+/** The one state an Overview card shows (docs/trd/site.md#standalone-first-run). */
+export type CardState<T> =
+  | { status: 'loading' }
+  | { status: 'ready' | 'empty'; data: T }
+  | { status: 'offline'; retry?: () => void }
+  | { status: 'denied' }
+  | { status: 'unsupported'; reason: string }
+
+export function isDenied(error: unknown): boolean {
+  return error instanceof CoreError && (error.status === 401 || error.status === 403)
+}
+
+export function cardState<T>(
+  read: { data?: T | null; error?: unknown },
+  isEmpty: (data: T) => boolean,
+  retry?: () => void
+): CardState<T> {
+  if (read.data !== undefined && read.data !== null)
+    return { status: isEmpty(read.data) ? 'empty' : 'ready', data: read.data }
+  if (!read.error) return { status: 'loading' }
+  if (isDenied(read.error)) return { status: 'denied' }
+  return retry ? { status: 'offline', retry } : { status: 'offline' }
+}
+
+/** Standalone Service Health: three units, online only when the authenticated answer proves it. */
+export function standaloneUnits(health: CoreHealth): Record<string, string> {
+  const unit = (online: boolean) => (online ? 'active' : 'inactive')
+  return {
+    'AIRA Core': unit(health.status === 'ready'),
+    'Reply Model': unit(health.configuration === 'configured'),
+    'WhatsApp Route': unit(health.hermes?.state === 'connected')
+  }
+}
