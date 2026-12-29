@@ -19,7 +19,7 @@ export function restrictionAdvice(acceptsVideo: boolean): string {
     ? 'You may suggest attaching the video directly here.'
     : 'Do not suggest attaching a video here.'
   return (
-    'Explain this once in your own voice in the chat’s language. Do not infer anyone’s age or an age limit. ' +
+    'In your own voice and the chat’s language, name Instagram’s age restriction and say you could not watch the Reel. Explain this once. Do not infer anyone’s age or an age limit. ' +
     suggestion
   )
 }

@@ -371,6 +371,16 @@ function mediaIntro(hasFiles: boolean, hasLinks: boolean): string {
   return `The sender attached files. This is what each one shows. ${AS_SEEN}`
 }
 
+function unreadableAdvice(items: TurnMediaResult['unreadable'], line: string, acceptsVideo: boolean): string {
+  const attachmentFailed = items.some((item) => ATTACHMENT_KIND_NAMES.has(item.kind))
+  if (items.some((item) => item.cause === AGE_RESTRICTED)) return restrictionAdvice(acceptsVideo && !attachmentFailed)
+  if (attachmentFailed)
+    return 'Briefly acknowledge what you could not read in your own voice. Do not ask the sender to resend attached files.'
+  if (items.some((item) => item.kind === 'Instagram link'))
+    return 'Explain only the stated cause in your own voice and the chat’s language. Never guess why the post is unavailable. Do not ask for a file or suggest another upload.'
+  return `Tell the sender so in your own voice, in the sense of: "${line}"`
+}
+
 /**
  * The media text for prompt block 4: what each readable file or link shows, in one untrusted block, and a note for
  * each unreadable file or link that carries the pack's line. Empty when there were none. The text is clipped so that
@@ -401,7 +411,11 @@ export function mediaPromptText(
       const header = source === undefined ? [] : [`- [${source}] ${url}`]
       return [...header, ...formatLinkLines(link, share - (header[0]?.length ?? 0))]
     })
-    parts.push(mediaIntro(result.readings.length > 0, links.length > 0), mediaBlock(clipped, linkLines))
+    const gated = links.length > 0 && result.unreadable.some((item) => item.kind === 'Instagram link')
+    const intro = gated
+      ? 'Only the post metadata was available from Instagram. You may mention its caption. Do not claim to have watched the Reel or try to open it again.'
+      : mediaIntro(result.readings.length > 0, links.length > 0)
+    parts.push(intro, mediaBlock(clipped, linkLines))
   }
   if (result.unreadable.length > 0) {
     parts.push(
@@ -413,11 +427,7 @@ export function mediaPromptText(
           ? `(The ${displayKind} could not be opened: ${item.cause})`
           : `(The ${displayKind} could not be opened.)`
       }),
-      result.unreadable.some((item) => ATTACHMENT_KIND_NAMES.has(item.kind))
-        ? 'Briefly acknowledge what you could not read in your own voice. Do not ask the sender to resend attached files.'
-        : result.unreadable.some((item) => item.cause === AGE_RESTRICTED)
-          ? restrictionAdvice(acceptsVideo)
-          : `Tell the sender so in your own voice, in the sense of: "${unreadableLine}"`,
+      unreadableAdvice(result.unreadable, unreadableLine, acceptsVideo),
       '</media-unreadable>'
     )
   }

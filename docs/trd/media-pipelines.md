@@ -509,7 +509,9 @@ search results must respect host exclusions before retrieving or passing content
   Inspect at most 4 MiB and 64 levels of the public error view. Read active, route-bound rendering data
   without running page scripts. Never infer a restriction from a route, a status, a caption, hidden
   translations, or a failed extractor. Stop media
-  attempts on confirmation. Do not sign in, load cookies, follow links or retry for restricted media.
+  attempts on confirmation. After a share resolves to a restricted Reel, reserve both addresses in the
+  same ten-minute repeat window, including when no caption exists. Do not sign in, load cookies, follow
+  links or retry for restricted media.
   [ADR-0236](../decisions/0236-bound-social-reads-by-evidence.md) records the timing and access decisions.
   There is no third Instagram reader: a paid scraper also answered `restricted_page` for the gated post
   ([ADR-0213](../decisions/0213-fill-post-reading-gaps-from-first-party-pages.md)). Reddit is read through its RSS feed first: a refused feed (403 or 429) is reported, and
