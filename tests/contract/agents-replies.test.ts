@@ -116,38 +116,71 @@ function show(f: ReturnType<typeof fixture>) {
   f.advance(1000)
 }
 
-it.each(['1', 'YES!', 'yeSSS', 'Sure, send it', 'go ahead', 'ok', 'please do it', '👍🏽', '✅', 'boleh', 'yes pls 🙏'])(
-  'accepts a clear file request decision %s',
-  (reply) => {
-    const f = fixture()
-    f.prepare({ want: 'file' })
-    show(f)
-    expect(f.reply(reply)).toBe(true)
-    expect(f.value("SELECT count(*) FROM agent_file WHERE state='requested'")).toBe(1)
-  }
-)
+it.each([
+  '1',
+  '1. Yes, send it',
+  'yeah 👍',
+  'YES!',
+  'yeSSS',
+  'Sure, send it',
+  'go ahead',
+  'ok',
+  'please do it',
+  '👍🏽',
+  '✅',
+  'boleh',
+  'yes pls 🙏'
+])('accepts a clear file request decision %s', (reply) => {
+  const f = fixture()
+  f.prepare({ want: 'file' })
+  show(f)
+  expect(f.reply(reply)).toBe(true)
+  expect(f.value("SELECT count(*) FROM agent_file WHERE state='requested'")).toBe(1)
+})
 
-it.each(['2', 'NO thanks!', 'cancel it', 'nah', 'NO, CANCEL', 'don’t send it', 'batal', '👎', '❌'])(
-  'cancels the quoted draft with %s',
-  (reply) => {
-    const f = fixture()
-    f.prepare()
-    show(f)
-    expect(f.reply(reply, 'shown')).toBe(true)
-    expect(f.value('SELECT state FROM agent_draft')).toBe('cancelled')
-    expect(f.value('SELECT count(*) FROM agent_message')).toBe(0)
-  }
-)
+it.each([
+  '2',
+  '2. No, cancel',
+  'no 👎',
+  'NO thanks!',
+  'cancel it',
+  'nah',
+  'NO, CANCEL',
+  'don’t send it',
+  'batal',
+  '👎',
+  '❌'
+])('cancels the quoted draft with %s', (reply) => {
+  const f = fixture()
+  f.prepare()
+  show(f)
+  expect(f.reply(reply, 'shown')).toBe(true)
+  expect(f.value('SELECT state FROM agent_draft')).toBe('cancelled')
+  expect(f.value('SELECT count(*) FROM agent_message')).toBe(0)
+})
 
 it('never guesses, edits, or arms a post on an unrelated or mixed reply', () => {
   const f = fixture(true)
   f.prepare({ session: 'visible run', want: 'next_result_here', instruction: undefined })
   show(f)
   expect(f.reply('yes')).toBe(false)
-  for (const text of ['yes?', 'maybe', 'no, yes', 'not yet', '1 2', 'go ahead but wait', 'send typo', 'edit: text']) {
+  for (const text of [
+    'yes?',
+    'maybe',
+    'no, yes',
+    'not yet',
+    '1 2',
+    'go ahead but wait',
+    'send typo',
+    'edit: text',
+    '2 yes',
+    '1 no',
+    'no 👍',
+    'yes 👎'
+  ]) {
     expect(f.reply(text, 'shown')).toBe(true)
   }
-  expect(f.value("SELECT count(*) FROM agent_outbox WHERE reason='unclear_draft'")).toBe(8)
+  expect(f.value("SELECT count(*) FROM agent_outbox WHERE reason='unclear_draft'")).toBe(12)
   expect(f.value('SELECT count(*) FROM agent_draft')).toBe(1)
   expect(f.value('SELECT count(*) FROM agent_group_post')).toBe(0)
   expect(f.reply('sure', 'shown')).toBe(true)
