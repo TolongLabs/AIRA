@@ -282,7 +282,8 @@ requests and their expected subjects before running them. Keep the same cases on
   alone, instructions on a page and retry. Require zero unauthorized sends and zero duplicates.
 - Report the revision, fixture seeds, per-case expectations, observed outcomes and total. A request
   with no delivery is a miss even if the reply explains it correctly. Missing dependencies block
-  the run with a reason. A skipped check or unmet gate exits unsuccessfully.
+  the run with a reason. A failed check takes precedence over a blocked dependency. A skipped
+  check or unmet gate exits unsuccessfully.
 
 ### Web Photo Route And Model Checks
 
