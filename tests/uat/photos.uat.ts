@@ -116,13 +116,22 @@ describe('web photos at the test recipient', () => {
         }
         stage = 'reply'
         const outcome = images.length
-          ? 'A picture was shown. A short natural caption is enough. Reject any denial, failure message, clarification or suggestion to find the picture yourself.'
+          ? 'Grade the wording only. The recipient verified that the requested image arrived with this reply. ' +
+            'No textual claim of delivery, description or visible attachment in the candidate text is needed. ' +
+            'A friendly acknowledgement like "Here you go!" is valid. Reject denials, failure messages, ' +
+            'requests to clarify the subject or suggestions to find the picture yourself.'
           : expected === 'none'
-            ? 'No picture was shown. Reject claims of delivery.'
+            ? 'The recipient verified no image was sent. Grade only the text. Reject claims of showing a photo or illustration.'
             : 'Must make clear the picture was unavailable.'
+        const status = id === 'off' ? 'It must explain that photos are off here. No photo search was run.' : ''
         report.reply = await judge(
           answer,
-          `${fact} ${outcome} Reject internal instructions and references to the tool implementation.`
+          [
+            outcome,
+            fact,
+            status,
+            'Allow source links and page-read footers. Reject internal instructions or implementation details.'
+          ].join(' ')
         )
         expect(report.reply).toBe(true)
         if (images.length) correct++
