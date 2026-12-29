@@ -264,6 +264,27 @@ rewrites the user's service unit.
 
 ## Web photo acceptance
 
+For [issue 361's unattended check](https://github.com/TolongLabs/AIRA/issues/361#issuecomment-8195144933),
+run `bun run test:photos` with the [local test gateway](#group-context-acceptance). Use a test key,
+the example character, temporary storage and a simulated native recipient. The worker fixes ten
+requests and their expected subjects before running them. Keep the same cases on every attempt.
+
+- Send admitted DMs and addressed group messages to the running core. Exercise natural photo requests,
+  mixed facts, appearance questions and earlier references. The retired slash syntax grants nothing.
+- Use the actual router, prompt, model, selection, preparation and claim handlers. Supply synthetic
+  search responses, pages and image bytes at the external boundaries. Recover from a dedicated HTTP 429
+  through the secondary provider. Never use a live search key or connect to WhatsApp.
+- Decode each received image, compare it to the independent fixture catalogue and check its visual
+  content with a separate model. Verify the destination, reply and replay on the receiving side.
+  Require at least nine correct subjects out of ten, zero wrong subjects and zero extra attachments.
+  Keep facts accurate and explain a missing photo honestly.
+- Run separate checks for ambiguity, negation, disabled photos, unrelated or failed candidates, facts
+  alone, instructions on a page and retry. Require zero unauthorized sends and zero duplicates.
+- Report the revision, fixture seeds, per-case expectations, observed outcomes and total. Missing
+  dependencies block the run. A skipped check or unmet gate exits unsuccessfully.
+
+### Existing Route And Model Checks
+
 Use a pinned legacy post-admission native fixture and a separately negotiated standalone fixture,
 generated bounded images, scripted API and subscription models, fake clock, search/page ports,
 temporary SQLite and a recording native bridge. Assert actual image method, address, digest,
@@ -276,6 +297,11 @@ forgotten spans, context-off, forwarding/transcript and unaddressed events. Veri
 external tool instructions, stale declarations and pending reads. A persona fallback after a completed
 preparation must not repeat it. Assert no internal photo status or slash advice in the final reply;
 contradictory historical speech cannot contaminate a confirmed photo.
+
+Keep optional live discovery on its own budget. Only `--discover` and `--rediscover` in
+`scripts/photo-eval.ts` use search credentials. Set `AIRA_EVAL_SERPAPI_KEY` or `AIRA_EVAL_EXA_KEY` for
+a separate test account. Block these modes before any calls if neither is set or if a test key matches
+a configured application search key. Scoring saved results needs no credentials.
 
 The photo evaluation set (`evals/photo.yml`, runner `scripts/photo-eval.ts`) holds at least 80
 invented cases: at least 55 photo cases across English, Malay, Chinese and mixed script, and at least
