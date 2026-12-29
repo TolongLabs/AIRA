@@ -5,7 +5,8 @@ import {
   fromGenerateContentBody,
   MediaWatchError,
   type MediaWatcher,
-  toGenerateContentBody
+  toGenerateContentBody,
+  toGenerateContentUrlBody
 } from '../../src/media/gemini-watcher.js'
 import { mediaBlock, readMedia, readMediaUrl } from '../../src/media/intake.js'
 import {
@@ -87,6 +88,31 @@ describe('media limits', () => {
 })
 
 describe('gemini-watcher', () => {
+  it('asks only video watchers for timed visual moments and speech on the source clock', () => {
+    const inline = (contentType: string) => JSON.stringify(toGenerateContentBody(makeFile({ contentType })))
+    const segment = JSON.stringify(toGenerateContentUrlBody({ ...youtube, startSec: 75, endSec: 135 }))
+    expect(segment).toContain('from 75s up to but excluding 135s')
+    for (const body of [inline('video/mp4'), segment]) {
+      expect(body).toContain('120 words')
+      expect(body).toContain('observed visual moments with [m:ss] even for silent video')
+      expect(body).toContain('spoken passages with [m:ss]')
+      expect(body).toContain('original video clock')
+      expect(body).toContain('Never invent')
+      expect(body).toContain('300 words, keep the opening and final words')
+      expect(body).toContain('mark the missing middle')
+    }
+    for (const type of ['audio/ogg', 'image/jpeg']) {
+      expect(inline(type)).toContain('a transcript of at most 300 words')
+      expect(inline(type)).not.toContain('[m:ss]')
+    }
+  })
+
+  it('keeps silent video moments without adding speech', () => {
+    const description = '[1:20] A door opens.'
+    const body = { candidates: [{ content: { parts: [{ text: JSON.stringify({ description }) }] } }] }
+    expect(fromGenerateContentBody(body).reading).toEqual({ description })
+  })
+
   it('builds a generateContent request body with base64 data, MIME type, instruction, and JSON config', () => {
     const file = makeFile({ data: Buffer.from('hello-bytes'), contentType: 'image/webp' })
     const body = toGenerateContentBody(file)
