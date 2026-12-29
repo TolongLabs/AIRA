@@ -80,7 +80,7 @@ Where the record came from.
 ## Architecture
 
 Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and
-social readers. 156 records, in ID order.
+social readers. 166 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -249,6 +249,7 @@ social readers. 156 records, in ID order.
 | ADR-0230 | 2026-12-29 | [Retire Host Coding Session Tools][ADR-0230]                                            | Accepted                                                      |
 | ADR-0231 | 2026-12-29 | [Use Fixed Labels for Direct Commands][ADR-0231]                                        | Accepted                                                      |
 | ADR-0232 | 2026-12-29 | [Check Search Queries and Limit Actions After Results][ADR-0232]                        | Accepted                                                      |
+| ADR-0233 | 2026-12-30 | [Bind Natural Replies to Agent Drafts][ADR-0233]                                        | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -291,6 +292,7 @@ social readers. 156 records, in ID order.
 [ADR-0230]: 0230-retire-host-coding-session-tools.md
 [ADR-0231]: 0231-use-fixed-labels-for-direct-commands.md
 [ADR-0232]: 0232-check-search-queries-and-limit-actions-after-results.md
+[ADR-0233]: 0233-bind-natural-replies-to-agent-drafts.md
 [ADR-0181]: 0181-recover-malformed-api-replies.md
 [ADR-0180]: 0180-fetch-only-verified-youtube-shorts.md
 [ADR-0001]: 0001-build-the-core-as-a-typescript-service-on-node-24.md

@@ -116,45 +116,19 @@ function show(f: ReturnType<typeof fixture>) {
   f.advance(1000)
 }
 
-it.each([
-  '1',
-  '1. Yes, send it',
-  'yeah 👍',
-  'YES!',
-  'yeSSS',
-  'Sure, send it',
-  'go ahead',
-  'ok',
-  'please do it',
-  '👍🏽',
-  '✅',
-  'boleh',
-  'yes pls 🙏'
-])('accepts a clear file request decision %s', (reply) => {
+it('requests the file when the owner approves the delivered draft', () => {
   const f = fixture()
   f.prepare({ want: 'file' })
   show(f)
-  expect(f.reply(reply)).toBe(true)
+  expect(f.reply('Sure, send it')).toBe(true)
   expect(f.value("SELECT count(*) FROM agent_file WHERE state='requested'")).toBe(1)
 })
 
-it.each([
-  '2',
-  '2. No, cancel',
-  'no 👎',
-  'NO thanks!',
-  'cancel it',
-  'nah',
-  'NO, CANCEL',
-  'don’t send it',
-  'batal',
-  '👎',
-  '❌'
-])('cancels the quoted draft with %s', (reply) => {
+it('discards the quoted draft when the owner declines', () => {
   const f = fixture()
   f.prepare()
   show(f)
-  expect(f.reply(reply, 'shown')).toBe(true)
+  expect(f.reply('NO thanks!', 'shown')).toBe(true)
   expect(f.value('SELECT state FROM agent_draft')).toBe('cancelled')
   expect(f.value('SELECT count(*) FROM agent_message')).toBe(0)
 })

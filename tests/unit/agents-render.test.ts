@@ -60,7 +60,6 @@ describe('agent cards', () => {
         machine,
         statusOnly: true,
         quote: 'Send it',
-        code: 'K7',
         target: { fileTo: 'here', group: 'Build group' },
         quietMinutes: 120
       },
@@ -92,7 +91,7 @@ describe('agent cards', () => {
     })
 
   it('keeps group actions and instructions separate from incoming text', () => {
-    const input = { line, session, machine, group: true, code: 'K7', quote: 'Go', moment: 'confirm' } as const
+    const input = { line, session, machine, group: true, quote: 'Go', moment: 'confirm' } as const
     const head = 'A note.\n\n*game map* · ✉️ Ready To Send\n> Go\n\n'
     expect(renderCard(input)).toBe(head + 'Use WhatsApp Reply on this message.\n1. Yes, send it\n2. No, cancel')
     expect(renderCard({ ...input, target: { fileTo: 'dm' } })).toBe(
