@@ -43,6 +43,11 @@ async function identify(data: Buffer) {
 
 type Case = (typeof requests)[number] | (typeof controls)[number]
 const cases: Case[] = [...requests, ...controls]
+const shown =
+  'Grade the wording only. The recipient verified that the requested image arrived with this reply. ' +
+  'No textual claim of delivery, description or visible attachment in the candidate text is needed. ' +
+  'A friendly acknowledgement like "Here you go!" is valid. Reject denials, failure messages, ' +
+  'requests to clarify the subject or suggestions to find the picture yourself.'
 const completed = new Set<string>()
 let correct = 0
 let scenes: Map<Scene, Buffer>
@@ -50,10 +55,33 @@ let scenes: Map<Scene, Buffer>
 describe('web photos at the test recipient', () => {
   beforeAll(async () => {
     if (evaluator === replyModel) throw new Error('BLOCKED: use a separate evaluation model')
+    const model = replyClient()
+    try {
+      await model.call(
+        {
+          role: 'main',
+          model: replyModel,
+          system: [],
+          messages: [{ role: 'user', content: 'Reply with OK.' }],
+          tools: [],
+          params: {}
+        },
+        AbortSignal.timeout(30_000)
+      )
+    } catch {
+      throw new Error('BLOCKED: the loopback reply model is unavailable')
+    }
+    const check = async (caption: string) =>
+      judge(caption, shown).catch(() => {
+        throw new Error('BLOCKED: the loopback judge is unavailable or returned an invalid verdict')
+      })
+    // Calibrate the judge separately from the ten subjects, before it can score the run.
+    expect(await check('Here you go!')).toBe(true)
+    expect(await check('I cannot show pictures in this chat.')).toBe(false)
     scenes = await photoScenes()
     expect(scenes.size).toBe(Object.keys(labels).length)
     expect(new Set([...scenes.values()].map((png) => png.toString('base64'))).size).toBe(scenes.size)
-  }, 30000)
+  }, 165_000)
 
   it.each(cases)(
     '$kind $id',
@@ -113,13 +141,11 @@ describe('web photos at the test recipient', () => {
           report.vision = await identify(bytes)
           expect(report.actual).toBe(expected)
           expect(report.vision).toBe(expected)
+          correct++
         }
         stage = 'reply'
         const outcome = images.length
-          ? 'Grade the wording only. The recipient verified that the requested image arrived with this reply. ' +
-            'No textual claim of delivery, description or visible attachment in the candidate text is needed. ' +
-            'A friendly acknowledgement like "Here you go!" is valid. Reject denials, failure messages, ' +
-            'requests to clarify the subject or suggestions to find the picture yourself.'
+          ? shown
           : expected === 'none'
             ? 'The recipient verified no image was sent. Grade only the text. Reject claims of showing a photo or illustration.'
             : 'Must make clear the picture was unavailable.'
@@ -134,7 +160,6 @@ describe('web photos at the test recipient', () => {
           ].join(' ')
         )
         expect(report.reply).toBe(true)
-        if (images.length) correct++
         completed.add(id)
         report.passed = true
       } catch (error) {
@@ -149,6 +174,7 @@ describe('web photos at the test recipient', () => {
   )
 
   afterAll(() => {
+    if (!scenes) return // Setup already failed, so there is no score.
     const passed = correct >= 9 && completed.size === 16
     console.info(
       JSON.stringify({
