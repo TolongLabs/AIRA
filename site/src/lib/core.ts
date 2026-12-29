@@ -101,6 +101,7 @@ export interface CoreHealth {
  *  key presence only. Raw credentials are never returned
  *  (docs/trd/dashboard-state.md#typed-owner-operations). */
 export interface StandaloneModelTarget {
+  imageInput?: boolean
   provider: string
   model: string
   baseUrl: string
@@ -130,6 +131,7 @@ export type StandaloneMediaInput = Omit<StandaloneMediaTarget, 'credentialConfig
 export interface StandaloneConfigState {
   schemaVersion: 1
   optionalRoles?: ['media']
+  supportsImageInput?: boolean
   configuration: StandaloneConfiguration
   savedRevision: string | null
   appliedRevision: string | null
@@ -142,6 +144,7 @@ export interface StandaloneConfigState {
 /** A model role as the dashboard writes it. `apiKey` is write-only: absent or
  *  empty keeps the saved key, null clears it. A null role disables it. */
 export interface StandaloneModelInput {
+  imageInput?: boolean
   provider: string
   model: string
   baseUrl: string

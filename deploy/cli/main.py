@@ -77,6 +77,7 @@ def build_parser():
     model.add_argument("--provider", choices=configure.PROVIDERS)
     model.add_argument("--model")
     model.add_argument("--base-url")
+    model.add_argument("--image-input", choices=("on", "off"), help="Set image input for main or fallback.")
     model.add_argument("--effort")
     model.add_argument("--deep-effort")
     for name in ("input-price", "output-price", "cached-price"):

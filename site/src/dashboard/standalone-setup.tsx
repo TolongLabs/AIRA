@@ -364,6 +364,7 @@ export function CapabilityUnavailable({ label }: { label: string }) {
 /* ── standalone system settings: typed model revisions ─────────────────── */
 
 interface RoleDraft {
+  imageInput: boolean | undefined
   enabled: boolean
   provider: string
   model: string
@@ -400,6 +401,7 @@ function mediaInput(draft: MediaDraft, apiKey: string): StandaloneMediaInput | n
 function draftFromTarget(target: StandaloneModelTarget | null, enabled: boolean): RoleDraft {
   return {
     enabled,
+    imageInput: target?.imageInput,
     provider: target?.provider ?? '',
     model: target?.model ?? '',
     baseUrl: target?.baseUrl ?? '',
@@ -447,6 +449,7 @@ function pricesValid(draft: { main: RoleDraft; fallback: RoleDraft }): string | 
 
 function toInput(role: RoleDraft, apiKey: string): StandaloneModelInput {
   return {
+    ...(role.imageInput !== undefined ? { imageInput: role.imageInput } : {}),
     provider: role.provider.trim(),
     model: role.model.trim(),
     baseUrl: role.baseUrl.trim(),
@@ -476,7 +479,7 @@ function PairSummary({ pair, title }: { pair: StandaloneModelPair | null; title:
             <dd>
               {!target
                 ? 'Disabled'
-                : `${target.provider || '—'} · ${target.model || '—'} · ${target.credentialConfigured ? 'key saved' : 'no key'}`}
+                : `${target.provider || '—'} · ${target.model || '—'} · ${target.credentialConfigured ? 'key saved' : 'no key'}${'imageInput' in target ? (target.imageInput ? ' · images on' : ' · images off') : ''}`}
             </dd>
           </div>
         ))}
@@ -489,6 +492,7 @@ function RoleForm({
   name,
   draft,
   allowDisable,
+  supportsImageInput,
   disabled,
   keyInput,
   onChange
@@ -496,11 +500,19 @@ function RoleForm({
   name: string
   draft: RoleDraft
   allowDisable: boolean
+  supportsImageInput: boolean
   disabled: boolean
   keyInput: RefObject<HTMLInputElement | null>
   onChange: (next: RoleDraft) => void
 }) {
-  const set = (patch: Partial<RoleDraft>) => onChange({ ...draft, ...patch })
+  const set = (patch: Partial<RoleDraft>) => {
+    const next = { ...draft, ...patch }
+    if (next.provider !== draft.provider || next.model !== draft.model || next.baseUrl !== draft.baseUrl) {
+      next.imageInput =
+        supportsImageInput && draft.imageInput !== undefined ? next.provider.trim() === 'anthropic' : undefined
+    }
+    onChange(next)
+  }
   const id = `standalone-${name}`
   return (
     <Section
@@ -581,6 +593,17 @@ function RoleForm({
             spellCheck={false}
           />
         </Field>
+        {supportsImageInput && (
+          <div className="sm:col-span-2">
+            <Toggle
+              checked={draft.imageInput ?? draft.provider.trim() === 'anthropic'}
+              disabled={disabled || !draft.enabled}
+              onChange={(imageInput) => set({ imageInput })}
+              label={name === 'main' ? 'Send images to the main model' : 'Send images to the fallback model'}
+              hint="Enable only if the model accepts images. When off, it receives text only. Media settings still apply."
+            />
+          </div>
+        )}
         <Field htmlFor={id + '-in'} label="Input price" hint="USD per million tokens">
           <Input
             id={id + '-in'}
@@ -987,6 +1010,7 @@ export function StandaloneSettings() {
           <RoleForm
             name="main"
             draft={draft.main}
+            supportsImageInput={state.supportsImageInput === true}
             allowDisable={false}
             disabled={saving || activating || offline || state.activation !== 'idle'}
             keyInput={mainKey}
@@ -995,6 +1019,7 @@ export function StandaloneSettings() {
           <RoleForm
             name="fallback"
             draft={draft.fallback}
+            supportsImageInput={state.supportsImageInput === true}
             allowDisable={true}
             disabled={saving || activating || offline || state.activation !== 'idle'}
             keyInput={fallbackKey}

@@ -26,6 +26,56 @@ function fixture() {
 }
 
 describe('standalone model revision authority', () => {
+  it('keeps role image choices separate from schema-1 targets and applies only the activated revision', () => {
+    const { root, config, store } = fixture()
+    expect(store.snapshot()).toMatchObject({ supportsImageInput: true })
+    const fallback = { ...main, model: 'backup' }
+    const first = store.save({
+      expectedRevision: null,
+      main: { ...main, apiKey: key, imageInput: true },
+      fallback: { ...fallback, imageInput: false }
+    })
+    expect(first.saved).toMatchObject({ main: { imageInput: true }, fallback: { imageInput: false } })
+    expect(first.applied).toBeNull()
+    const path = join(root, 'standalone', 'revisions', first.savedRevision!)
+    expect(JSON.parse(readFileSync(path + '.json', 'utf8'))).toEqual({ schemaVersion: 1, main, fallback })
+    expect(JSON.parse(readFileSync(path + '.images.json', 'utf8'))).toEqual({
+      schemaVersion: 1,
+      main: true,
+      fallback: false
+    })
+    expect(statSync(path + '.images.json').mode & 0o777).toBe(0o600)
+    store.requestActivation({ expectedRevision: first.savedRevision })
+    const boot = store.beginBoot()
+    expect(boot.config.llm.main.imageInput).toBe(true)
+    expect(boot.config.llm.fallback.imageInput).toBe(false)
+    store.completeActivation(first.savedRevision!)
+    const saved = store.save({
+      expectedRevision: first.savedRevision,
+      main: { ...main, effort: 'low' },
+      fallback: { ...fallback, model: 'other' }
+    })
+    expect(saved.saved?.main).toMatchObject({ imageInput: true })
+    expect(saved.saved?.fallback).not.toHaveProperty('imageInput')
+    expect(createStandaloneModelStore(root, config).snapshot().applied?.fallback).toMatchObject({ imageInput: false })
+    expect(() =>
+      store.save({ expectedRevision: saved.savedRevision, main: { ...main, imageInput: 'true' }, fallback: null })
+    ).toThrow()
+    writeFileSync(path + '.images.json', JSON.stringify({ schemaVersion: 1, main: 'yes' }))
+    expect(store.snapshot().configuration).toBe('invalid')
+  })
+
+  it('keeps pre-image revisions valid and rejects an override for a disabled role', () => {
+    const { root, store } = fixture()
+    const saved = store.save({ expectedRevision: null, main: { ...main, apiKey: key }, fallback: null })
+    const path = join(root, 'standalone', 'revisions', saved.savedRevision! + '.images.json')
+    rmSync(path)
+    expect(store.snapshot().saved?.main).not.toHaveProperty('imageInput')
+    expect(store.snapshot().configuration).toBe('pending_activation')
+    writeFileSync(path, JSON.stringify({ schemaVersion: 1, fallback: false }), { mode: 0o600 })
+    expect(store.snapshot().configuration).toBe('invalid')
+  })
+
   it('saves a private candidate, applies only after boot verification and reloads the applied state', () => {
     const { root, config, store } = fixture()
     expect(store.snapshot()).toMatchObject({

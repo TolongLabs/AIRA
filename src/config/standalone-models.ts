@@ -47,7 +47,9 @@ const keySchema = z
   .string()
   .max(8192)
   .refine((key) => !/[\r\n\0]/.test(key))
-const writableTarget = targetSchema.extend({ apiKey: keySchema.nullable().optional() }).nullable()
+const writableTarget = targetSchema
+  .extend({ imageInput: z.boolean().optional(), apiKey: keySchema.nullable().optional() })
+  .nullable()
 const mediaTargetSchema = z.strictObject({
   provider: z.literal('gemini'),
   model: z
@@ -79,8 +81,14 @@ const mediaSettingsSchema = z.strictObject({ schemaVersion: z.literal(1), media:
 const mediaCredentialsSchema = z.strictObject({ schemaVersion: z.literal(1), media: keySchema.nullable() })
 type MediaTarget = z.infer<typeof mediaTargetSchema>
 type Media = { target: MediaTarget | null; key: string | null }
-type Revision = { settings: Settings; credentials: Credentials; media: Media }
-type ReadTarget = z.infer<typeof targetSchema> & { credentialConfigured: boolean }
+const imageSettingsSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  main: z.boolean().optional(),
+  fallback: z.boolean().optional()
+})
+type ImageSettings = z.infer<typeof imageSettingsSchema>
+type Revision = { settings: Settings; credentials: Credentials; media: Media; images: ImageSettings }
+type ReadTarget = z.infer<typeof targetSchema> & { credentialConfigured: boolean; imageInput?: boolean }
 type ReadPair = {
   main: ReadTarget | null
   fallback: ReadTarget | null
@@ -89,6 +97,7 @@ type ReadPair = {
 export interface StandaloneModelSnapshot {
   schemaVersion: 1
   optionalRoles: ['media']
+  supportsImageInput: true
   configuration: 'setup_required' | 'configured' | 'invalid' | 'pending_activation'
   savedRevision: string | null
   appliedRevision: string | null
@@ -126,10 +135,16 @@ function initialPointer(): Pointer {
   }
 }
 
+function replyTarget(revision: Revision | null, role: 'main' | 'fallback') {
+  const target = revision?.settings[role] ?? null
+  const imageInput = revision?.images[role]
+  return target && imageInput !== undefined ? { ...target, imageInput } : target
+}
+
 function sanitized(revision: Revision | null): ReadPair | null {
   if (!revision) return null
   const role = (name: 'main' | 'fallback'): ReadTarget | null => {
-    const target = revision.settings[name]
+    const target = replyTarget(revision, name)
     return target ? { ...target, credentialConfigured: Boolean(revision.credentials[name]) } : null
   }
   const media = revision.media
@@ -160,8 +175,8 @@ function runtimeConfig(base: Config, revision: Revision | null): Config {
       ...base.llm,
       transport: 'api',
       fallbackTransport: 'api',
-      main: revision?.settings.main ?? disabled,
-      fallback: revision?.settings.fallback ?? disabled
+      main: replyTarget(revision, 'main') ?? disabled,
+      fallback: replyTarget(revision, 'fallback') ?? disabled
     },
     media: {
       ...base.media,
@@ -187,6 +202,7 @@ function invalidSnapshot(pointer = initialPointer()): StandaloneModelSnapshot {
   return {
     schemaVersion: 1,
     optionalRoles: ['media'],
+    supportsImageInput: true,
     configuration: 'invalid',
     savedRevision: pointer.savedRevision,
     appliedRevision: pointer.appliedRevision,
@@ -239,13 +255,20 @@ export function createStandaloneModelStore(dataRoot: string, base: Config) {
       }
       if (media.target === null && media.key !== null) throw new Error('invalid media credential reference')
     }
+    const imageSettings = readPrivateText(join(revisions, revision + '.images.json'))
     const value = {
+      images: imageSettingsSchema.parse(imageSettings === undefined ? { schemaVersion: 1 } : JSON.parse(imageSettings)),
       settings: settingsSchema.parse(JSON.parse(settings)),
       credentials: credentialsSchema.parse(JSON.parse(credentials)),
       media
     }
     if ((!value.settings.main && value.credentials.main) || (!value.settings.fallback && value.credentials.fallback))
       throw new Error('invalid credential reference')
+    if (
+      (!value.settings.main && value.images.main !== undefined) ||
+      (!value.settings.fallback && value.images.fallback !== undefined)
+    )
+      throw new Error('invalid image capability reference')
     runtimeConfig(base, value)
     return value
   }
@@ -263,6 +286,7 @@ export function createStandaloneModelStore(dataRoot: string, base: Config) {
       return {
         schemaVersion: 1,
         optionalRoles: ['media'],
+        supportsImageInput: true,
         configuration:
           pointer.savedRevision !== pointer.appliedRevision
             ? 'pending_activation'
@@ -301,12 +325,17 @@ export function createStandaloneModelStore(dataRoot: string, base: Config) {
     const pointer = writable()
     if (pointer.savedRevision !== parsed.data.expectedRevision) throw new StandaloneModelError(409, 'stale_revision')
     const previous = readRevision(pointer.savedRevision)
+    const images: ImageSettings = { schemaVersion: 1 }
     const settings: Settings = { schemaVersion: 1, main: null, fallback: null }
     const credentials: Credentials = { schemaVersion: 1, main: null, fallback: null }
     for (const role of ['main', 'fallback'] as const) {
       const target = parsed.data[role]
       if (target === null) continue
-      const { apiKey, ...fields } = target
+      const { apiKey, imageInput, ...fields } = target
+      const old = previous?.settings[role]
+      if (imageInput !== undefined) images[role] = imageInput
+      else if (old && old.provider === fields.provider && old.model === fields.model && old.baseUrl === fields.baseUrl)
+        images[role] = previous?.images[role]
       settings[role] = fields
       credentials[role] = apiKey === undefined || apiKey === '' ? (previous?.credentials[role] ?? null) : apiKey
     }
@@ -317,7 +346,7 @@ export function createStandaloneModelStore(dataRoot: string, base: Config) {
       const { apiKey, ...target } = mediaInput
       media = { target, key: apiKey === undefined || apiKey === '' ? media.key : apiKey }
     }
-    const revision = { settings, credentials, media }
+    const revision = { settings, credentials, media, images }
     try {
       runtimeConfig(base, revision)
     } catch {
@@ -328,6 +357,7 @@ export function createStandaloneModelStore(dataRoot: string, base: Config) {
       ensurePrivateDirectory(directory)
       ensurePrivateDirectory(revisions)
       if (
+        !writePrivateText(join(revisions, revisionId + '.images.json'), JSON.stringify(images) + '\n') ||
         !writePrivateText(join(revisions, revisionId + '.json'), JSON.stringify(settings) + '\n') ||
         !writePrivateText(join(revisions, revisionId + '.credentials.json'), JSON.stringify(credentials) + '\n') ||
         !writePrivateText(
