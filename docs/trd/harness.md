@@ -262,12 +262,14 @@ rewrites the user's service unit.
 - The preview serves a sticker only as a `.webp` from a pack's `stickers/` folder, under the data folder or the
   repository. It binds to loopback and answers only requests that name its own address.
 
-## Web photo acceptance
+## Web Photo Acceptance
 
 For [issue 361's unattended check](https://github.com/TolongLabs/AIRA/issues/361#issuecomment-8195144933),
 run `bun run test:photos` with the [local test gateway](#group-context-acceptance). Use a test key,
 the example character, temporary storage and a simulated native recipient. The worker fixes ten
 requests and their expected subjects before running them. Keep the same cases on every attempt.
+The [recipient report](../references/web-photo-acceptance.md) records the command, test revisions,
+earlier failures and observed results.
 
 - Send admitted DMs and addressed group messages to the running core. Exercise natural photo requests,
   mixed facts, appearance questions and earlier references. The retired slash syntax grants nothing.
@@ -293,7 +295,7 @@ temporary SQLite and a recording native bridge. Assert actual image method, addr
 count, factual text and ledger outcome, not the presence of a media directive.
 
 Cover retired slash syntax (zero new grants on both routes), natural photo-only and mixed requests,
-the forced `photo_decide` step on both transports (valid, invalid, timed-out and dead-primary cases),
+the forced `photo_decision` tool on both transports (valid, invalid, timed-out and dead-primary cases),
 persona `send_photo` calls, the subject deny list, both rate limits, cancellation, wrong-chat or
 forgotten spans, context-off, forwarding/transcript and unaddressed events. Verify zero effects from
 external tool instructions, stale declarations and pending reads. A persona fallback after a completed
@@ -311,10 +313,13 @@ invented cases: at least 55 photo cases across English, Malay, Chinese and mixed
 pack, the real cue, the forced step and the persona step on the main and fallback models, and writes
 raw outputs, per-case results and latency. Measure elapsed times with a monotonic clock so a host
 clock correction cannot shorten a call or extend the discovery budget. CI replays recorded outputs.
-The live release check requires at least 90% correct subject on held-out photo cases per model, zero sends on
-must-not-send cases, at least 85% of correct subjects reaching a prepared image with real discovery,
-and cue recall of at least 98% on the full set. A message with a cue that is not a photo request adds
-at most 1.5 s at the median.
+
+The live release check for the configured models requires at least 90% correct subjects on held-out
+photo cases per model, zero sends on must-not-send cases, at least 85% of correct subjects reaching a
+prepared image with real discovery, and cue recall of at least 98% on the full set. A message with a
+cue that is not a photo request adds at most 1.5 s at the median. Report the provider, model and date.
+Run this separately from the [isolated recipient check](#web-photo-acceptance), which uses controlled
+search responses and has no access to production quotas.
 
 Use a circuit-map-first fixture with a correct opaque subject-page image, failed/unrelated candidates,
 network/type/size/decode/format failures, and conflicting file metadata. Check independent toggles and
@@ -356,9 +361,17 @@ values, navigation, refresh, phone drawer focus, 320-pixel reflow and automated 
 
 ## Shared Link Acceptance
 
-Run `bun run test tests/contract/x-reader-timing.test.ts tests/replay/social-reader-uat.test.ts`.
-The fixtures inject delays, refusals, page text and route data. Check cancellation, fallback, shared lookups,
-repeat suppression, caption handling, diagnostics and delivery counts. No public posts are fetched.
+Run the reader and delivery checks together in Bash.
+
+```sh
+bun run test --maxWorkers=2 --reporter=verbose \
+  tests/contract/{x-reader-timing,social-instagram,social-reader-chain}.test.ts \
+  tests/contract/{autofetch,social-service,media-turn}.test.ts tests/replay/social-reader-uat.test.ts
+```
+
+Seeds `x-580-v1`, `7401` and `ReelSeed01` control delays, refusals, page text and route data.
+Check cancellation, fallback, shared lookups, repeat suppression, caption handling, diagnostics and
+delivery counts. No public posts are fetched.
 
 With the [local test gateway](#group-context-acceptance), run
 `bun run test --config vitest.uat.config.ts link-notices --reporter=verbose --silent=false`.

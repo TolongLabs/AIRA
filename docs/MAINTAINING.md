@@ -328,6 +328,20 @@ Check: `bun test src/tools`.
 
 Contract: [Tools And Commands](trd/tools.md).
 
+### Verify Conversation and Media Changes
+
+Use the [loopback model setup](trd/harness.md#group-context-acceptance), the example pack and isolated storage.
+Run the checks from the repository root. Use test credentials only.
+
+1. For [group conversation](trd/harness.md#group-context-acceptance), check who said what, topic changes
+   and isolation between chats.
+2. For [social links](trd/harness.md#shared-link-acceptance), check reader delays, recovery and the
+   character's explanation when a video is unavailable.
+3. For [photo questions and video timing](trd/harness.md#visual-acceptance), run `bun run test:visual`.
+   Check the evidence passed to each reader and the final reply.
+4. For [outgoing web photos](trd/harness.md#web-photo-acceptance), run `bun run test:photos`.
+   Compare the files, destination and retries with the [recorded run](references/web-photo-acceptance.md).
+
 ### Add An External MCP Server
 
 When tools must come from an outside server.
