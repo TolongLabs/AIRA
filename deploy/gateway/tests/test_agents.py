@@ -108,7 +108,9 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
     async def test_offline_filter(self):
         for text in ("send me", "yes baby", "no abcd", "link X1Z", "send K7 extra", "/device", "/help /dev", "x/dev", "/dev/path"):
             self.assertFalse(agents.maybe_agent(message(text)))
-        for text in ("send K7", "cancel F1", "yes ab2d", "link 7K4P", "no 1234", " /dev show", "x /dev", "try /DEV!", "/dev\n"):
+        for text in ("x /dev", "try /DEV!", "explain\n/dev forget 1"):
+            self.assertFalse(agents.maybe_agent(message(text)))
+        for text in ("send K7", "cancel F1", "yes ab2d", "link 7K4P", "no 1234", " /dev show", "/DEV!", "/dev\n"):
             self.assertTrue(agents.maybe_agent(message(text)))
             self.assertFalse(agents.maybe_agent(message(text, chat="fixture-other@lid")))
         self.assertFalse(agents.maybe_agent(message("yes ab2d", chat=GROUP)))
@@ -198,6 +200,13 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             m["airaPhotoOrigin"]["quoted"] = True
         self.assertEqual(await self.before(*batch), [])
         self.assertEqual([e["provenance"] for e in self.bodies("ingress")], ["forwarded", "unknown"])
+
+    async def test_dev_questions_pass_through_without_an_agent_action(self):
+        direct = message("hi what does /dev status-only mean")
+        group = message("@fixture-bot what does /DEV status-only 1", chat=GROUP, mid="question")
+        group["mentionedIds"] = [BOT]
+        self.assertEqual(await self.before(direct, group), [direct, group])
+        self.assertFalse(self.bodies("ingress"))
 
     async def test_native_group_and_sender_time(self):
         m = message("@fixture-bot /dev", chat=GROUP)

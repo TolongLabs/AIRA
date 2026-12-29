@@ -102,6 +102,8 @@ between Speech and Harness Rules; it is also stable and counts toward the prompt
   not quote. All other card prose, including identity and speech rules, may be quoted in character. This field
   is sent to the model and is not a credential store.
 - Blocks 4 to 6 carry only labelled data and short instructions. User text never enters the system prompt.
+- Keep background operations out of the character's self-description. Explain the user-facing
+  [agent commands](agents.md#commands) on request without describing internal tools or automatic behavior.
 - **Media in block 4.** When the sender attached files, block 4 ends with a line telling the model to speak of them
   as things it saw or heard itself, without mentioning the description, then a `<media untrusted="true">` block: one
   line per file with its kind and description, and the transcript on a second line when there is speech. Line breaks and `<media` tags are stripped from the text. The whole block is

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { expect, it } from 'vitest'
 import { createFacts, setupCommands } from '../../src/agents/facts.js'
+import { renderHelp } from '../../src/agents/render.js'
 import { createStore } from '../../src/agents/store.js'
 import type { AgentRuntime } from '../../src/agents/types.js'
 import { tmpDir, tmpStorage } from '../support/tmp.js'
@@ -76,7 +77,7 @@ it('counts only the shares visible to the synthetic speaker here', () => {
   expect(factsLine(dm, true)).toBe('Agents: on. This speaker has connected no agent.')
   const empty = factsLine(group, true)
   expect(empty).toBe(
-    'Agents: on. This speaker shares 0 sessions here. For anything else about their agents, point them to /dev in the DM.'
+    'Agents: on. This speaker shares 0 sessions here. For private details, point them to /dev in the DM.'
   )
   connect()
   expect(factsLine(group, true)).toBe(empty)
@@ -84,7 +85,7 @@ it('counts only the shares visible to the synthetic speaker here', () => {
   expect(factsLine(dm, true)).toBe('Agents: on. This speaker has 4 sessions on 2 machines. 1 needs them.')
   storage.tx((db) => db.prepare("INSERT INTO agent_share VALUES ('session_1','room_a','shown_a',?)").run(at))
   expect(factsLine(group, true)).toBe(
-    'Agents: on. This speaker shares 1 session here. For anything else about their agents, point them to /dev in the DM.'
+    'Agents: on. This speaker shares 1 session here. For private details, point them to /dev in the DM.'
   )
   expect(lookup(group, 'sessions')).toEqual([{ name: 'shown_a', state: 'needs_you' }])
   expect(lookup({ ...group, subjectId: 'guest' }, 'sessions')).toEqual([])
@@ -98,6 +99,15 @@ it('counts only the shares visible to the synthetic speaker here', () => {
     seen: at,
     shared: true
   })
+})
+
+it('grounds DM and group explanations in the same generic guide, even before setup', () => {
+  const { lookup, connect } = fixture()
+  expect(lookup(dm, 'help')).toBe(renderHelp())
+  connect()
+  expect(lookup(dm, 'help')).toBe(renderHelp())
+  expect(lookup(group, 'help')).toBe(renderHelp())
+  expect(lookup({ ...group, chatId: 'room_off' }, 'help')).toEqual({ code: 'off_here' })
 })
 
 it('keeps synthetic failures in the DM and excludes quota events', () => {

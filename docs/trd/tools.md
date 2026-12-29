@@ -218,6 +218,8 @@ tool and says the rest in their own words.
 
 ### Detection
 
+[Agent commands](agents.md#commands) have a separate leading-token rule at the gateway.
+
 | Rule         | Behaviour                                                                                                                                                                 |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Position     | A command is a `/name` token anywhere in the message: at the start, or after a space or a line break. Case does not matter. `and/or`, a path or a link is never a command |
