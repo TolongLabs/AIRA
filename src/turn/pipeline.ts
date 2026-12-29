@@ -1325,11 +1325,18 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
             built.system.push({ name: 'context', text: offersPhoto ? `${brief} ${photoOfferSentence}` : brief })
           } else if (
             context.nativePhotoMode &&
+            !newest.scheduled &&
+            !researchRow &&
+            !handover &&
+            !newest.portableReminder &&
+            !notice &&
+            commands.length === 0 &&
             settings['features.photos']?.value === false &&
             hasPhotoCueWord(text) &&
             !isPhotoCancellation(text)
           ) {
-            built.system.push({ name: 'context', text: photoOutcomeBrief('switched_off') })
+            briefOutcome = 'switched_off'
+            built.system.push({ name: 'context', text: photoOutcomeBrief(briefOutcome) })
           }
           activeFactRun = deps.runner.run({
             vision,
@@ -1486,19 +1493,22 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       try {
         const text = splitNotSentLine(reply.text).reply
         effectiveRun = reply
+        const unavailable =
+          context.photo?.outcome !== 'prepared' && (briefOutcome === 'not_found' || briefOutcome === 'switched_off')
+            ? briefOutcome
+            : undefined
         if (photoAttempt && deps.nativePhotos) {
-          const searchMiss = briefOutcome === 'not_found' && context.photo?.outcome !== 'prepared'
           return deps.nativePhotos.cleaner.clean({
-            text: photoFactualText(text, searchMiss ? 'not_found' : 'owned'),
+            text: photoFactualText(text, unavailable ?? 'owned'),
             context,
             built,
             run: reply,
-            // A search miss has no successful photo to label, and its own wording should survive.
-            ...(searchMiss ? {} : { photoOutcome: 'pending' })
+            // No successful photo to label. Preserve the persona's explanation.
+            ...(unavailable ? {} : { photoOutcome: 'pending' })
           })
         }
         return deps.cleaner.clean({
-          text: context.nativePhotoMode ? photoFactualText(text, 'ordinary') : text,
+          text: context.nativePhotoMode ? photoFactualText(text, unavailable ?? 'ordinary') : text,
           context,
           built,
           run: reply

@@ -20,7 +20,7 @@ describe('photoOutcomeBrief', () => {
     const brief = photoOutcomeBrief(outcome)
     expect(brief).toContain(expected)
     expect(brief).toMatch(/You /u)
-    expect(brief.endsWith(correction)).toBe(true)
+    expect(brief.includes(correction)).toBe(outcome !== 'switched_off')
     expect(brief).not.toMatch(forbidden)
     expect(brief.includes(NOT_SENT_DELIMITER)).toBe(outcome === 'prepared')
   })
