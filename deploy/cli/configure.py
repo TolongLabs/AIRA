@@ -234,7 +234,10 @@ def strip_credentials(role_value):
         return None
     fields = ("provider", "model", "baseUrl", "effort", "deepEffort",
               "usdPerMTokIn", "usdPerMTokOut", "usdPerMTokCached")
-    return {k: role_value[k] for k in fields if k in role_value}
+    role = {k: role_value[k] for k in fields if k in role_value}
+    if isinstance(role_value.get("imageInput"), bool):
+        role["imageInput"] = role_value["imageInput"]
+    return role
 
 
 def valid_base_url(value):
@@ -340,13 +343,12 @@ def build_target(args, saved_role):
     base = {"effort": "", "deepEffort": "", "usdPerMTokIn": 0, "usdPerMTokOut": 0, "usdPerMTokCached": 0}
     if isinstance(saved_role, dict):
         base.update(saved_role)
-    base["provider"] = args.provider
-    base["model"] = args.model
-    if args.base_url is not None:
-        if not valid_base_url(args.base_url):
-            raise args_error("The base URL must be absolute HTTP(S) without credentials.",
-                             "Provide an https origin without user, query or fragment.")
-        base["baseUrl"] = args.base_url
+    target = {"provider": args.provider, "model": args.model, "baseUrl": args.base_url}
+    if args.image_input is not None:
+        base["imageInput"] = args.image_input == "on"
+    elif any(base.get(field) != value for field, value in target.items()):
+        base.pop("imageInput", None)
+    base.update(target)
     effort = check_effort(args.provider, "effort", args.effort)
     if effort is not None:
         base["effort"] = effort
@@ -384,20 +386,27 @@ def cmd_set_model(selection, args, readings):
                              recovery="Edit models in the dashboard; the CLI writes models on standalone only.")
     if args.role not in ROLES:
         raise args_error("A role is required.", "Use --role main, fallback or media.")
+    if args.image_input is not None and (args.role == "media" or args.disable):
+        raise args_error("--image-input requires an enabled main or fallback role.", "Drop --image-input.")
     if args.disable and (args.key_stdin or args.prompt_key or args.clear_key):
         raise args_error("Key options do not apply with --disable.", "Drop the key option.")
-    def require_media(current):
+
+    def require_capabilities(current):
+        if args.image_input is not None and current.get("supportsImageInput") is not True:
+            raise conflict_error("capability_unavailable", "This core does not advertise image input.",
+                                 stage="config", recovery="Upgrade the selected core or omit --image-input.")
         if args.role == "media" and current.get("optionalRoles") != ["media"]:
             raise conflict_error("capability_unavailable", "This core does not advertise the media role.",
                                  stage="config", recovery="Upgrade the selected core before configuring media.")
-    if args.role == "media":
-        require_media(readback(selection))
+
+    if args.role == "media" or args.image_input is not None:
+        require_capabilities(readback(selection))
         # Reject invalid targets before reading a private key or holding the deploy lock.
         build_target(args, None)
     key, clearing = read_key(args)
     with install.DeployLock(selection["home"]):
         current = readback(selection)
-        require_media(current)
+        require_capabilities(current)
         saved = current.get("saved") or {}
         expected = args.expected_revision if args.expected_revision is not None else current.get("savedRevision")
         target = build_target(args, strip_credentials(saved.get(args.role)))
