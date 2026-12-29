@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   clipLinkText,
+  clipVideoDescription,
   clipVideoSpeech,
   DEFAULT_LINK_FIRST_SEGMENT_SECONDS,
   DEFAULT_LINK_SEGMENT_SECONDS,
@@ -151,9 +152,9 @@ describe('mergeLinkReadings', () => {
     expect(seg3Match?.[1]?.length).toBeGreaterThan(seg1Match?.[1]?.length ?? Infinity)
     expect(seg1Match?.[1]).toMatch(/word…$/)
 
-    expect(merged?.transcript).toContain('[0:00] tr1 ')
-    expect(merged?.transcript).toContain('[4:00] tr3 ')
-    const tr1Match = /\[0:00\] (.*?) \[4:00\]/.exec(merged!.transcript!)
+    expect(merged?.transcript).toContain('[0:00–1:00] tr1 ')
+    expect(merged?.transcript).toContain('[4:00–7:00] tr3 ')
+    const tr1Match = /\[0:00–1:00\] (.*?) \[4:00–7:00\]/.exec(merged!.transcript!)
     expect(tr1Match?.[1]).toMatch(/word.*….*word$/)
     expect(merged!.description.length + (merged!.transcript?.length ?? 0)).toBeLessThanOrEqual(MERGED_EVIDENCE_CHARS)
   })
@@ -203,6 +204,18 @@ describe('mergeLinkReadings', () => {
 })
 
 describe('renderLinkEvidence', () => {
+  it('labels untimed speech with a range, never a manufactured point time', () => {
+    const plan = planLinkSegments({ durationSec: null, startSec: 30, ...defaults })
+    const readings = [{ description: 'Wave.', transcript: 'Goodbye' }]
+    const result = renderLinkEvidence({ plan, durationSec: null, readings }, 450)!
+    expect(result.transcript).toBe('[0:30–3:30] Goodbye')
+    const speech = `[1:00:00]首${'字'.repeat(70)} [1:01:29]最後的話`
+    expect(clipVideoSpeech(speech, 32)).toContain('[1:01:29]最後的話')
+    for (let size = 1; size < 10; size++) {
+      expect(clipVideoDescription(speech, size)).toBe('…')
+    }
+  })
+
   it('keeps both ends of each spoken range apart from coverage and gaps', () => {
     const plan = planLinkSegments({ durationSec: 360, startSec: 60, ...defaults })
     const middle = '😀'.repeat(500)
@@ -214,8 +227,8 @@ describe('renderLinkEvidence', () => {
     const result = renderLinkEvidence({ plan, durationSec: 360, readings }, 450)!
     expect(result.description).toContain('Not watched: 2:00–5:00.')
     expect(result.description).toContain('[1:00–2:00] [1:02] Wave.')
-    expect(result.transcript).toMatch(/\[1:00\] \[1:03\] Hello.*….*\[1:55\] Bye/)
-    expect(result.transcript).toMatch(/\[5:00\] \[5:02\] Again.*….*\[5:58\] Done/)
+    expect(result.transcript).toMatch(/\[1:00–2:00\] \[1:03\] Hello.*….*\[1:55\] Bye/)
+    expect(result.transcript).toMatch(/\[5:00–6:00\] \[5:02\] Again.*….*\[5:58\] Done/)
     expect(result.transcript?.isWellFormed()).toBe(true)
     const rendered = result.description + '\n' + LINK_TRANSCRIPT_PREFIX + result.transcript
     expect(rendered.length).toBeLessThanOrEqual(450)

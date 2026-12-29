@@ -284,7 +284,8 @@ ordinary unreadable (private or removed videos use `unavailable`), not a reading
 Coverage means a valid reading of a requested interval, not proof of perceiving every frame or sentence.
 Render structured evidence directly at the final item budget, reserving missing intervals, clip boundary
 and unknown length first, then labels and nonempty prose for each successful range. No second whole-string
-tail clipping. Keep the exact normal-plan interval labels. Under extreme pressure, use compact counts and
+tail clipping. Keep the exact normal-plan interval labels for both descriptions and speech.
+Only a point time from the watcher can identify when words were spoken. Under extreme pressure, use compact counts and
 explicit evidence compression, not false unseen or fully watched claims. Keep exact gaps when a compression
 notice can also fit; otherwise use the compact count and coverage-limited statement. Share remaining prose
 proportionally to successful interval duration, with a target 160-character description floor where possible, and allocate
