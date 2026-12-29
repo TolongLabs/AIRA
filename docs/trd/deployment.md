@@ -621,7 +621,7 @@ by the new core since cutover exist only in the new database; the rollback recor
 | --------------------- | ------- | -------------------------------------------------------------- |
 | `gateway.hostDataDir` | empty   | The data volume's path on the host. Start-up fails while empty |
 
-### Optional Treg searches on Hermes
+### Optional Treg Searches on Hermes
 
 1. Create an additional key for AIRA in [Treg API keys](https://treg.to/app#orgs/keys).
    It can be revoked separately. It shares the account's permissions and billing limits.

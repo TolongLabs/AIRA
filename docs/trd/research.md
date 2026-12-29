@@ -38,9 +38,9 @@ command starts a job.
 5. **Plan.** One model call (the main role, structured output) writes 3 to 6 search queries for the topic.
 6. **Search and read.** Each planned query passes the [local privacy check](tools.md#search-privacy)
    before Exa receives it. Research keeps its existing search port (5 results) without Treg recovery.
-   Code ranks results by how many
-   queries found them, drops duplicates and private addresses, and reads the top 8 through the page reader (Exa
-   contents), each clipped to 4,000 characters and labelled untrusted.
+   Code ranks results by how many queries found them and drops duplicates and private addresses.
+   It reads the top 8 through the page reader (Exa contents), clipping each to 4,000 characters
+   and labelling it untrusted.
 7. **Synthesise.** One model call (structured output) fills the mold from the pages. One more call is allowed only
    to repair a findings object that failed validation.
 8. **Validate.** Code checks the findings: every cited source number exists, every source URL is one the job read,
