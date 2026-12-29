@@ -8,6 +8,7 @@ import {
   type SearchPort,
   type SocialSearchPort
 } from './ports.js'
+import { PrivateSearchError, publicSearchText, type SearchPrivacy } from './search-privacy.js'
 
 // Treg routes return provider-native rows in output. Never pass raw rows, media URLs or credentials to a model.
 const ROUTES = {
@@ -92,9 +93,29 @@ function postLink(platform: DiscoveryPlatform, item: Row): string | undefined {
   }
 }
 
-function createRequest(token: string, fetcher: typeof fetch) {
-  return async (platform: DiscoveryPlatform | 'web', query: string, signal: AbortSignal) => {
+type Route = DiscoveryPlatform | 'web'
+type TregOptions = { privacy?: SearchPrivacy; cooldownSeconds?: number; now?: () => number }
+
+function retryDelay(header: string | null, time: number): number {
+  if (!header) return 0
+  if (/^\d+$/.test(header)) return Number(header) * 1000
+  const date = Date.parse(header)
+  return Number.isFinite(date) ? date - time : 0
+}
+
+function createRequest(
+  token: string,
+  fetcher: typeof fetch,
+  { privacy, cooldownSeconds = 60, now = Date.now }: TregOptions
+) {
+  const routes = new Map<Route, { failures: number; until: number }>()
+  return async (platform: Route, input: string, signal: AbortSignal): Promise<unknown[]> => {
     signal.throwIfAborted()
+    if (!isPublicQuery(input)) throw new PrivateSearchError()
+    const query = publicSearchText(input, privacy)
+    const unavailable = new Error(platform === 'web' ? 'web search unavailable' : 'social search unavailable')
+    const state = routes.get(platform)
+    if (state && state.until > now()) throw unavailable
     const id = platform === 'web' ? 'treg.web.search:free' : ROUTES[platform][0]
     const url = new URL('https://treg.to/call/' + id)
     const headers = new Headers({ 'X-Treg-Token': token })
@@ -106,17 +127,37 @@ function createRequest(token: string, fetcher: typeof fetch) {
       headers.set('Content-Type', 'application/json')
       request.body = JSON.stringify({ q: query })
     }
-    const response = await fetcher(url, request)
-    if (!response.ok) {
-      await response.body?.cancel()
-      throw new Error(platform === 'web' ? 'web search unavailable' : 'social search unavailable')
-    }
-    const body = await readBodyLimited(response, 4 * 1024 * 1024)
+    let response: Response | undefined
+    const invalid = platform === 'web' ? unavailable : new Error('invalid social search response')
     try {
-      return row(JSON.parse(body.toString('utf8')))
+      response = await fetcher(url, request)
+      if (!response.ok) {
+        await response.body?.cancel()
+        throw unavailable
+      }
+      const body = await readBodyLimited(response, 4 * 1024 * 1024)
+      signal.throwIfAborted()
+      const data = row(JSON.parse(body.toString('utf8')))
+      const output = row(data?.output)
+      const rows = platform === 'web' ? output?.results : (output ?? data)?.[ROUTES[platform][1]]
+      if (!Array.isArray(rows)) throw invalid
+      // An empty array is a valid provider response even when web fallback must reject it.
+      if ((routes.get(platform)?.until ?? 0) <= now()) routes.delete(platform)
+      return rows
     } catch (error) {
-      if (platform === 'web') throw new Error('web search unavailable')
-      throw error
+      if (signal.aborted) throw error
+      const time = now()
+      const current = routes.get(platform) ?? { failures: 0, until: 0 }
+      current.failures++
+      if (current.failures >= 3 || (response && [401, 402, 403, 429].includes(response.status))) {
+        const retry = retryDelay(response?.headers.get('Retry-After') ?? null, time)
+        const delay = Math.min(3_600_000, Math.max(cooldownSeconds * 1000, retry))
+        current.failures = 0
+        current.until = Math.max(current.until, time + delay)
+      }
+      routes.set(platform, current)
+      if (error === invalid || (error instanceof Error && error.message === 'response exceeds size limit')) throw error
+      throw unavailable
     }
   }
 }
@@ -125,13 +166,14 @@ function webText(value: unknown): string {
   return text(value).replace(/\s+/g, ' ').slice(0, 300).trimEnd()
 }
 
-export function createTregWebSearch(token: string, fetcher: typeof fetch = fetch): SearchPort['search'] {
-  const request = createRequest(token, fetcher)
+export function createTregWebSearch(
+  token: string,
+  fetcher: typeof fetch = fetch,
+  options: TregOptions = {}
+): SearchPort['search'] {
+  const request = createRequest(token, fetcher, options)
   return async (query, signal) => {
-    if (!isPublicQuery(query)) throw new Error('public keywords only')
-    const body = await request('web', query.trim(), signal)
-    const rows = row(body?.output)?.results
-    if (!Array.isArray(rows)) throw new Error('web search unavailable')
+    const rows = await request('web', query, signal)
     const results = new Map<string, { url: string; title: string; snippet: string }>()
     for (const entry of rows) {
       const item = row(entry)
@@ -150,13 +192,14 @@ export function createTregWebSearch(token: string, fetcher: typeof fetch = fetch
   }
 }
 
-export function createTregSearch(token: string, fetcher: typeof fetch = fetch): SocialSearchPort {
-  const request = createRequest(token, fetcher)
+export function createTregSearch(
+  token: string,
+  fetcher: typeof fetch = fetch,
+  options: TregOptions = {}
+): SocialSearchPort {
+  const request = createRequest(token, fetcher, options)
   return async (platform, query, signal) => {
-    const field = ROUTES[platform][1]
-    const body = await request(platform, query, signal)
-    const rows = (row(body?.output) ?? body)?.[field]
-    if (!Array.isArray(rows)) throw new Error('invalid social search response')
+    const rows = await request(platform, query, signal)
     const results = new Map<string, string>()
     for (const entry of rows) {
       const raw = row(entry)

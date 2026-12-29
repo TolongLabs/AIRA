@@ -8,6 +8,8 @@ In System Settings, Core Configuration exposes independent Off and Treg choices 
 (`social.discovery`) and Web search (`search.fallback`). Filtering for Treg finds both even when off.
 Show the required credential and the scope of each choice. Credentials allows write-only changes to
 `TREG_TOKEN`. Use the existing save and apply flow. See [search provider](tools.md#search-provider).
+Core Configuration also exposes Balanced and Strict for `search.privacy` and a numeric
+`search.tregCooldownSeconds` (5 to 3600). Neither setting enables a provider.
 
 | Current entry                  | Owner task                                                          | Destination                    | Authority                                            | Representative frame      | Acceptance journey                                                 | Child      |
 | ------------------------------ | ------------------------------------------------------------------- | ------------------------------ | ---------------------------------------------------- | ------------------------- | ------------------------------------------------------------------ | ---------- |

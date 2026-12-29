@@ -5,6 +5,7 @@ import { searchLookup, sourceKey, type TurnSources } from '../turn/sources.js'
 import { isExcludedUrl } from './excluded-hosts.js'
 import { isForbiddenUrl, type ToolPorts } from './ports.js'
 import { switchedOffPost } from './read-policy.js'
+import { PrivateSearchError } from './search-privacy.js'
 import type { ToolContext } from './types.js'
 
 const subject = z.string().trim().min(1).max(120)
@@ -242,6 +243,7 @@ export function createSearchDepth(
     } catch (failure) {
       // Share the turn budget with evidence gathering. Never retry a secondary query.
       if (
+        failure instanceof PrivateSearchError ||
         !ports.searchFallback ||
         suffix ||
         signal.aborted ||

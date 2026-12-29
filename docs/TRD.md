@@ -98,7 +98,9 @@ A record never needs the text. Agent events record ids, times, outcome and `sour
 ### Untrusted Text Is Labelled
 
 Text from users, web pages, media and tool results enters the prompt inside labelled blocks. It is never placed
-where the model reads instructions.
+where the model reads instructions. [Search results](trd/tools.md#turn-sources) withdraw state-changing
+tools for the rest of the turn. [ADR-0232](decisions/0232-check-search-queries-and-limit-actions-after-results.md)
+covers the query and result boundaries.
 
 ### The System Prompt Has a Size Cap
 

@@ -621,6 +621,34 @@ by the new core since cutover exist only in the new database; the rollback recor
 | --------------------- | ------- | -------------------------------------------------------------- |
 | `gateway.hostDataDir` | empty   | The data volume's path on the host. Start-up fails while empty |
 
+### Optional Treg searches on Hermes
+
+1. Create an additional key for AIRA in [Treg API keys](https://treg.to/app#orgs/keys).
+   It can be revoked separately. It shares the account's permissions and billing limits.
+   AIRA calls fixed HTTPS routes directly. It needs no Treg CLI, agent skill or MCP server.
+2. In System Settings, Credentials, set `TREG_TOKEN`. For a manual install, put it in the
+   private core environment file with mode 0600. Never put a key in `config.yml` or chat.
+3. Open Core Configuration and filter for Treg. Each option defaults to `off`. Set
+   `social.discovery` to `treg` for [social posts](tools.md#social-discovery), or
+   `search.fallback` to `treg` for [web recovery](tools.md#optional-web-search-fallback).
+   Web recovery requires `search.provider: exa` and `EXA_API_KEY`. Save and apply changes.
+4. In an enabled chat, search for a public topic on one supported network. Expect up to three
+   links. Paste one back to use autofetch if enabled. A post may have no downloadable media.
+
+AIRA sends only the checked query to the selected route at `https://treg.to/call/` with
+`X-Treg-Token` in the header. Threads puts the query in the URL. The other six routes use
+JSON bodies. Each route uses the `:free` suffix. Availability, quotas and free terms can change.
+There is no automatic switch to paid Treg calls. Existing providers retain their own costs.
+
+For failures, check the credential, the two switches and the chat's search and platform settings.
+[Privacy checks](tools.md#search-privacy) run even with Treg off. A failing Treg route
+[pauses independently](tools.md#treg-availability). A healthy Exa search never needs Treg.
+
+To rotate, save and apply a replacement, verify a search and revoke only the retired dedicated key.
+To disable Treg, switch both options off and apply. Remove the credential if unused. Before a
+manual downgrade, remove configuration keys unsupported by the target version. The defaults
+for `search.privacy` and `search.tregCooldownSeconds` require no file edits.
+
 ### Owner console release checks
 
 A deploy checks the owner-facing site listener, a built page, the core chat schema and the routed owner API.

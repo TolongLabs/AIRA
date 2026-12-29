@@ -29,7 +29,6 @@ const EXTERNAL_TOOL_NAME = /^[a-z][a-z0-9_-]{0,31}\.[A-Za-z0-9_-]{1,64}$/
 const COMMAND_NAME = /^[a-z][a-z0-9]{1,19}$/
 const FORBIDDEN_ARG_KEYS = new Set(['action', 'operation', 'op'])
 const MAX_EXTERNAL_TEXT_CHARS = 8_000
-const READ_TOOLS: ReadonlySet<string> = new Set(['read_page', 'read_post'])
 
 /** The name a model sees: model APIs accept no dot in a function name, so the dot is written as two underscores. */
 export function wireName(name: string): string {
@@ -223,17 +222,25 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
         enabled(def.name, context)
     )
 
-  // Once a page or post is read, core state changes are refused for the rest of the turn, except the turn's
-  // command tool. Owned photo preparation is deliberately stricter, including code-owned policy calls. Undefined when the call may run.
-  const readTainted = (def: ToolDefinition, context: TurnContext): ToolFailure | undefined => {
+  // Only the member's direct command can change state after research. Owned photos stay stricter.
+  const readTainted = (def: ToolDefinition, context: TurnContext, source: ToolCallSource): ToolFailure | undefined => {
     if (!def.mutates || !context.sources.readThisTurn()) return undefined
-    if (context.kind === 'command' && context.commandTool === def.name && !(context.photo && def.name === 'send_photo'))
+    if (
+      source === 'command' &&
+      context.kind === 'command' &&
+      context.commandTool === def.name &&
+      !(context.photo && def.name === 'send_photo')
+    )
       return undefined
-    return { ok: false, kind: 'refused', reason: 'state change after a page read', code: 'after_read' }
+    return { ok: false, kind: 'refused', reason: 'state change after a lookup', code: 'after_read' }
   }
 
   const offeredExternals = (context: TurnContext): ExternalTool[] =>
-    [...externalTools.values()].filter((ext) => isExternalEnabled(ext, context) && phaseAvailable(ext.name, context))
+    context.sources.hasSearchResults()
+      ? []
+      : [...externalTools.values()].filter(
+          (ext) => isExternalEnabled(ext, context) && phaseAvailable(ext.name, context)
+        )
 
   const offeredDescription = (def: ToolDefinition, context: TurnContext): string =>
     def.name === 'send_photo' && context.photo
@@ -545,7 +552,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
       return { result }
     }
     try {
-      const refused = checkAccess(def, call.source, context) ?? readTainted(def, context)
+      const refused = checkAccess(def, call.source, context) ?? readTainted(def, context, call.source)
       if (refused) return finish(refused, 'disabled')
       const prep = deps.storage.tx((db) => {
         if (call.signal?.aborted || control.slot !== 'used' || !currentPhotoGrant(db, context, control, now))
@@ -595,8 +602,8 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     }
   }
 
-  // Sources for the reply footer (docs/trd/prompt-engine.md#tool-footer), kept in memory for the turn only. A read of
-  // a seen address marks the turn read, which withdraws state changes (see readTainted).
+  // Keep sources for the reply footer in memory for this turn only (docs/trd/prompt-engine.md#tool-footer).
+  // A successful read or nonempty search withdraws state changes (see readTainted).
   const footer = new Map<string, Map<string, SourceUse[]>>()
   const MAX_FOOTER_TURNS = 64
   // A turn that ends before cleaning never takes its sources; the oldest such entries fall away.
@@ -618,7 +625,8 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     } else if (name === 'web_search' || name === 'social_search') {
       const lookup = searchLookup(callId)
       const search = data as { results?: { url?: unknown }[]; brief?: { passages: { url: string }[] } }
-      const results = search?.results ?? search?.brief?.passages ?? []
+      const results = search?.results?.length ? search.results : (search?.brief?.passages ?? [])
+      if (results.length > 0) context.sources.markRead('search')
       for (const result of results) {
         if (typeof result.url !== 'string') continue
         context.sources.add(result.url, lookup)
@@ -751,6 +759,9 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     if (context.settings[ext.feature]?.value !== true) {
       return { ok: false, kind: 'refused', reason: `feature ${ext.feature} is disabled` }
     }
+    if (context.sources.hasSearchResults()) {
+      return { ok: false, kind: 'refused', reason: 'external tool after search results', code: 'after_read' }
+    }
     return undefined
   }
 
@@ -817,7 +828,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
         ? context.photo?.plan?.source === 'forced'
           ? 'policy'
           : 'model'
-        : context.kind === 'command' && context.commandTool === name
+        : context.kind === 'command' && context.commandTool === name && !tools.get(name)?.mutates
           ? 'command'
           : 'model'
       const result = await registry.call(name, args, context, {
@@ -869,7 +880,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
       result = { ok: false, kind: 'refused', reason: 'tool is not available in this photo phase' }
     } else if (name === 'send_photo' && startedPhoto) {
       if (def && startedPhase === 'facts' && call.source === 'model') {
-        const refused = checkAccess(def, call.source, context) ?? readTainted(def, context)
+        const refused = checkAccess(def, call.source, context) ?? readTainted(def, context, call.source)
         if (refused) result = refused
         else {
           const parsed = ownedPhotoToolSchema.safeParse(args)
@@ -904,7 +915,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
         error = ran.error
       }
     } else if (def) {
-      const refused = checkAccess(def, call.source, context) ?? readTainted(def, context)
+      const refused = checkAccess(def, call.source, context) ?? readTainted(def, context, call.source)
       if (refused) {
         result = refused
       } else {
@@ -1011,7 +1022,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
           : {}),
         available: () =>
           phaseAvailable(def.name, context) &&
-          readTainted(def, context) === undefined &&
+          readTainted(def, context, 'model') === undefined &&
           (def.name !== 'send_photo' || !context.photo || enabled(def.name, context))
       }))
       const extOffered: OfferedTool[] = offeredExternals(context).map((ext) => ({
@@ -1021,7 +1032,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
           parameters: ext.parameters
         },
         call: makeOfferedCall(ext.name, context),
-        available: () => phaseAvailable(ext.name, context)
+        available: () => !context.sources.hasSearchResults() && phaseAvailable(ext.name, context)
       }))
       return [...coreOffered, ...extOffered]
     },
@@ -1055,12 +1066,15 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
         startedPhoto.slot === 'unused' &&
         startedPhoto.outcome === 'unresolved'
       if (reserved) startedPhoto.slot = 'used'
-      // A core state change waits for the page reads still running in this turn, so its check sees their outcome.
-      if (def?.mutates && photoPhaseAllows(name, context) && (name !== 'send_photo' || !startedPhoto || reserved))
+      // Wait for pending research before allowing a write or a call with unknown effects.
+      if (
+        (def?.mutates || externalTools.has(name)) &&
+        photoPhaseAllows(name, context) &&
+        (name !== 'send_photo' || !startedPhoto || reserved)
+      )
         await context.sources.settled()
       const run = dispatch(name, args, context, call, startedPhoto, startedPhase, reserved)
-      const depthSearch = name === 'web_search' && typeof args === 'object' && args !== null && 'fields' in args
-      if (READ_TOOLS.has(name) || depthSearch) context.sources.track(run)
+      if (RESEARCH_TOOLS.has(name)) context.sources.track(run)
       return run
     },
 

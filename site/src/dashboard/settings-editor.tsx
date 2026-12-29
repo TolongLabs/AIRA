@@ -158,6 +158,16 @@ export function GroupEditor({
                 placeholder={'Replacement JSON array · ' + field.display}
                 onChange={(e) => set(key, e.target.value)}
               />
+            ) : label === 'search.privacy' ? (
+              <FormSelect
+                label={label}
+                value={value}
+                options={[
+                  { value: 'balanced', label: 'Balanced' },
+                  { value: 'strict', label: 'Strict' }
+                ]}
+                onChange={(v) => set(key, v)}
+              />
             ) : tregHelp[label] ? (
               <FormSelect
                 label={label}
@@ -182,11 +192,20 @@ export function GroupEditor({
               <Input
                 aria-label={label}
                 type={field.kind === 'number' ? 'number' : 'text'}
-                step="any"
+                {...(label === 'search.tregCooldownSeconds' ? { min: 5, max: 3600, step: 1 } : { step: 'any' })}
                 value={value}
                 placeholder={field.value === undefined ? 'Enter replacement · ' + field.display : undefined}
                 onChange={(e) => set(key, e.target.value)}
               />
+            )}
+            {label === 'search.privacy' && (
+              <small>
+                Balanced keeps the area when possible. Strict blocks recognised street addresses. Both check for
+                secrets.
+              </small>
+            )}
+            {label === 'search.tregCooldownSeconds' && (
+              <small>Pause a failing Treg route for 5 to 3600 seconds. Other routes stay available.</small>
             )}
           </label>
         )

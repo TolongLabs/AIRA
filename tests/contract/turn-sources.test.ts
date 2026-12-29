@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { loadPack } from '../../src/character/loader.js'
 import { fourthWallBreak } from '../../src/format/fourth-wall.js'
 import { createLogger } from '../../src/records/logger.js'
@@ -22,7 +22,7 @@ import { tmpDir, tmpStorage } from '../support/tmp.js'
 // (docs/trd/tools.md#turn-sources).
 
 const pack = loadPack('characters/example', 'repository')
-const CANNOT_CHANGE = 'You will not change anything based on that page.'
+const CANNOT_CHANGE = 'You will not change anything based on what you found.'
 const NOT_SEEN = 'You only open links that came up in this chat or in your own search.'
 
 interface Fakes {
@@ -332,7 +332,10 @@ describe('reads open only what the turn has seen', () => {
     })
     expect(await call(registry, 'web_search', { query: 'something' }, ctx, 'c6')).toEqual({
       ok: true,
-      data: { results: [{ title: 'Found', url: 'https://example.com/found', snippet: 'snippet', source: 's1' }] }
+      data: {
+        untrusted: true,
+        results: [{ title: 'Found', url: 'https://example.com/found', snippet: 'snippet', source: 's1' }]
+      }
     })
     expect(await call(registry, 'read_page', { url: 'https://example.com/found' }, ctx, 'c7')).toMatchObject({
       ok: true
@@ -406,7 +409,7 @@ describe('reads open only what the turn has seen', () => {
   })
 })
 
-describe('a page or post read withdraws state changes for the rest of the turn', () => {
+describe('untrusted research withdraws state changes for the rest of the turn', () => {
   it('refuses note and reminder_set after a read, with the plain outcome, and writes nothing', async () => {
     const { registry, fakes, makeCtx, storage } = setup()
     const ctx = makeCtx()
@@ -417,7 +420,7 @@ describe('a page or post read withdraws state changes for the rest of the turn',
     })
 
     const note = await call(registry, 'note', { text: 'likes green tea' }, ctx, 'n1')
-    expect(note).toEqual({ ok: false, kind: 'refused', reason: 'state change after a page read', code: 'after_read' })
+    expect(note).toEqual({ ok: false, kind: 'refused', reason: 'state change after a lookup', code: 'after_read' })
     expect(outcomeOf(note as { kind: 'refused'; reason: string; code: 'after_read' })).toBe(CANNOT_CHANGE)
     const reminder = await call(registry, 'reminder_set', FUTURE_REMINDER, ctx, 'rm1')
     expect(reminder).toMatchObject({ ok: false, code: 'after_read' })
@@ -543,12 +546,100 @@ describe('a page or post read withdraws state changes for the rest of the turn',
     expect(availability('web_search')).toBe(true)
   })
 
-  it('keeps a turn that has only searched free to change state', async () => {
+  it('refuses notes after web results while keeping follow-up research available', async () => {
     const { registry, fakes, makeCtx } = setup()
     const ctx = makeCtx()
-    await call(registry, 'web_search', { query: 'tea' }, ctx, 's1')
-    expect(await call(registry, 'note', { text: 'after a search' }, ctx, 'n4')).toMatchObject({ ok: true })
-    expect(fakes.notes).toEqual(['after a search'])
+    const offered = registry.offered(ctx)
+    const available = (name: string) => offered.find((tool) => tool.schema.name === name)?.available?.()
+    expect(await call(registry, 'web_search', { query: 'tea' }, ctx, 's1')).toMatchObject({ ok: true })
+    expect(ctx.sources.readThisTurn()).toBe(true)
+    expect(available('note')).toBe(false)
+    expect(available('web_search')).toBe(true)
+    expect(available('read_page')).toBe(true)
+    expect(await call(registry, 'note', { text: 'after a search' }, ctx, 'n4')).toMatchObject({ code: 'after_read' })
+    expect(fakes.notes).toEqual([])
+  })
+
+  it('treats brief passages as a read even with no ordinary results', async () => {
+    const { registry, makeCtx } = setup()
+    const ctx = makeCtx()
+    vi.spyOn(registry.get('web_search')!, 'handler').mockResolvedValueOnce({
+      ok: true,
+      data: { results: [], brief: { passages: [{ url: 'https://example.com/tea', text: 'tea' }] } }
+    })
+    expect(await call(registry, 'web_search', { query: 'tea' }, ctx, 'brief')).toMatchObject({ ok: true })
+    expect(await call(registry, 'note', { text: 'tea' }, ctx, 'brief-note')).toMatchObject({ code: 'after_read' })
+  })
+
+  it('allows the matching direct command after search but refuses the model using an earlier offer', async () => {
+    const { registry, makeCtx, fakes } = setup()
+    const ctx = makeCtx()
+    ctx.kind = 'command'
+    ctx.commandTool = 'note'
+    const note = registry.offered(ctx).find((tool) => tool.schema.name === 'note')
+    const [search, offered] = await Promise.all([
+      call(registry, 'web_search', { query: 'tea' }, ctx, 'search'),
+      note?.call({ text: 'model' }, 'offer', new AbortController().signal)
+    ])
+    expect(search.ok).toBe(true)
+    expect(offered).toMatchObject({ ok: false })
+    expect(note?.available?.()).toBe(false)
+    expect(await call(registry, 'note', { text: 'model' }, ctx, 'model')).toMatchObject({ code: 'after_read' })
+    const direct = await registry.call('note', { text: 'member' }, ctx, { callId: 'direct', source: 'command' })
+    expect(direct.ok).toBe(true)
+    expect(fakes.notes).toEqual(['member'])
+  })
+
+  it('waits for parallel social results before running a note or an external tool', async () => {
+    const { registry, makeCtx, storage, fakes } = setup({
+      socialSearch: async () => [{ url: 'https://x.com/i/status/9', snippet: 'tea' }]
+    })
+    const ctx = makeCtx()
+    const invoke = vi.fn(async () => 'external result')
+    registry.registerExternal({
+      name: 'example.lookup',
+      description: 'External lookup',
+      parameters: { type: 'object' },
+      feature: 'mcp.example',
+      chats: [ctx.chat.chatId],
+      timeoutMs: 500,
+      invoke
+    })
+    enable(storage, ctx, 'mcp.example')
+    const ext = registry.offered(ctx).find((tool) => tool.schema.name === 'example__lookup')
+    const [external, search, note] = await Promise.all([
+      call(registry, 'example.lookup', {}, ctx, 'parallel-ext'),
+      call(registry, 'social_search', { platform: 'x', query: 'tea' }, ctx, 'social'),
+      call(registry, 'note', { text: 'tea' }, ctx, 'parallel-note')
+    ])
+    expect(search.ok).toBe(true)
+    expect(note).toMatchObject({ code: 'after_read' })
+    expect(external).toMatchObject({ code: 'after_read' })
+    expect(ext?.available?.()).toBe(false)
+    expect(registry.offered(ctx).some((tool) => tool.schema.name === 'example__lookup')).toBe(false)
+    expect(await ext?.call({}, 'later-ext', new AbortController().signal)).toMatchObject({ ok: false })
+    expect(invoke).not.toHaveBeenCalled()
+    expect(fakes.notes).toEqual([])
+  })
+
+  it('allows a parallel note when searches fail or return no results', async () => {
+    const { registry, makeCtx, fakes } = setup({
+      search: { search: async () => [] },
+      socialSearch: async () => {
+        throw new Error('offline')
+      }
+    })
+    const ctx = makeCtx()
+    const [failed, empty, note] = await Promise.all([
+      call(registry, 'social_search', { platform: 'x', query: 'tea' }, ctx, 'failed'),
+      call(registry, 'web_search', { query: 'tea' }, ctx, 'empty'),
+      call(registry, 'note', { text: 'tea' }, ctx, 'allowed')
+    ])
+    expect(failed.ok).toBe(false)
+    expect(empty).toMatchObject({ ok: true, data: { results: [] } })
+    expect(ctx.sources.readThisTurn()).toBe(false)
+    expect(note.ok).toBe(true)
+    expect(fakes.notes).toEqual(['tea'])
   })
 
   it('keeps both F1 refusal payloads (unseen read and state change after read) clear of fourthWallBreak across current tool names', async () => {

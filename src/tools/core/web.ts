@@ -15,6 +15,7 @@ import { discoverPhotoCandidates, type PhotoDiscoveryFailure } from '../photo-di
 import { isForbiddenUrl, type ToolPorts } from '../ports.js'
 import { switchedOffPost } from '../read-policy.js'
 import { createSearchDepth, webSearchSchema } from '../search-depth.js'
+import { PrivateSearchError } from '../search-privacy.js'
 import type { FailureCode, ToolContext, ToolDefinition, ToolFailure } from '../types.js'
 
 /** Recorded reason for a social link intake could not open. The model reads its outcome sentence. */
@@ -132,8 +133,9 @@ export function webSearchTool(
         const data = args.fields
           ? await search.deep(args, context)
           : { results: await search.plain(args.query, context) }
-        return { ok: true, data }
+        return { ok: true, data: { untrusted: true, ...data } }
       } catch (error) {
+        if (error instanceof PrivateSearchError) return { ok: false, kind: 'refused', reason: error.message }
         return { ok: false, kind: 'error', reason: 'search failed', cause: error }
       }
     }

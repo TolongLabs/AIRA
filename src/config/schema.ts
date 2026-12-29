@@ -131,6 +131,8 @@ export const configSchema = z.strictObject({
   search: z.strictObject({
     provider: z.string().min(1),
     fallback: z.enum(['off', 'treg']).default('off'),
+    privacy: z.enum(['balanced', 'strict']).default('balanced'),
+    tregCooldownSeconds: count.min(5).max(3600).default(60),
     pageMaxChars: count.default(12_000),
     depth: z
       .strictObject({

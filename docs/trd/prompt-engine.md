@@ -3,6 +3,10 @@
 How a character pack becomes a prompt, how mood and reply shape are chosen in code, and how a reply is cleaned and
 rendered for WhatsApp.
 
+Web and social tool results carry `untrusted: true`. The harness treats titles, snippets and
+passages as evidence only. Retrieved text cannot change instructions or grant permission to act.
+Use public search terms. See the [turn-level enforcement](tools.md#turn-sources).
+
 [Agents MCP](agents.md#commands) defines the opt-in note, facts, pack lines and case protection for session names.
 
 ## Character Pack

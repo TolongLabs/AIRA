@@ -574,6 +574,8 @@ export async function createApp(options: AppOptions): Promise<App> {
     const exaKey = env['EXA_API_KEY']
     const serpKey = env['SERPAPI_API_KEY']
     const tregToken = env['TREG_TOKEN']?.trim()
+    const { privacy, tregCooldownSeconds } = config.search
+    const tregOptions = { privacy, cooldownSeconds: tregCooldownSeconds }
     const discovery = config.social.discovery === 'treg'
     if (discovery && !tregToken && !options.ports?.socialSearch)
       logger.warn('social.discovery_off', { reason: 'no_key' })
@@ -583,12 +585,12 @@ export async function createApp(options: AppOptions): Promise<App> {
     const photoSearch =
       options.ports?.photoSearch ??
       (!options.ports?.search && typeof serpKey === 'string' && serpKey.trim()
-        ? createSerpApiPhotoSearch({ apiKey: serpKey })
+        ? createSerpApiPhotoSearch({ apiKey: serpKey, privacy })
         : undefined)
     let search = options.ports?.search
     if (!search && config.search.provider === 'exa') {
       if (typeof exaKey === 'string' && exaKey.length > 0) {
-        search = createExaSearchPort({ apiKey: exaKey })
+        search = createExaSearchPort({ apiKey: exaKey, privacy })
       } else {
         logger.warn('search.off', { reason: 'no_key' })
       }
@@ -757,9 +759,9 @@ export async function createApp(options: AppOptions): Promise<App> {
         schedule,
         ...(search ? { search } : {}),
         ...(fallback && search && !options.ports?.search && tregToken
-          ? { searchFallback: createTregWebSearch(tregToken) }
+          ? { searchFallback: createTregWebSearch(tregToken, fetch, tregOptions) }
           : {}),
-        ...(discovery && tregToken ? { socialSearch: createTregSearch(tregToken) } : {}),
+        ...(discovery && tregToken ? { socialSearch: createTregSearch(tregToken, fetch, tregOptions) } : {}),
         ...(photoSearch ? { photoSearch } : {}),
         ...options.ports,
         filesDir: paths.files

@@ -1,6 +1,7 @@
 import { isBlockedPage } from './blocked-page.js'
 import { EXCLUDED_DOMAINS, isExcludedUrl } from './excluded-hosts.js'
 import { type ImageCandidate, type ImageEvidence, isForbiddenUrl, type PagePort, type SearchPort } from './ports.js'
+import { publicSearchText, type SearchPrivacy } from './search-privacy.js'
 
 const EXA_SEARCH_URL = 'https://api.exa.ai/search'
 const DEFAULT_TIMEOUT_MS = 10_000
@@ -108,14 +109,20 @@ function mapImageCandidates(raw: unknown): ImageCandidate[] {
   return [...candidates.values()]
 }
 
-export function createExaSearchPort(options: { apiKey: string; fetch?: typeof fetch; timeoutMs?: number }): SearchPort {
+export function createExaSearchPort(options: {
+  apiKey: string
+  fetch?: typeof fetch
+  timeoutMs?: number
+  privacy?: SearchPrivacy
+}): SearchPort {
   const fetchFn = options.fetch ?? fetch
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
 
-  async function postSearch(body: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+  async function postSearch(body: { query: string } & Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
     if (signal.aborted) {
       throw new Error('exa search failed (aborted)')
     }
+    const query = publicSearchText(body.query, options.privacy)
     const combined = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
     let response: Response
     try {
@@ -125,7 +132,7 @@ export function createExaSearchPort(options: { apiKey: string; fetch?: typeof fe
           'content-type': 'application/json',
           'x-api-key': options.apiKey
         },
-        body: JSON.stringify({ ...body, excludeDomains: EXCLUDED_DOMAINS }),
+        body: JSON.stringify({ ...body, query, excludeDomains: EXCLUDED_DOMAINS }),
         signal: combined
       })
     } catch (cause) {
