@@ -202,6 +202,10 @@ function inlineImages(text: string, parts: number): { text: string; attachments:
 /** A display name right before a marker. A note holds a colon or a quote mark; a name holds neither. */
 const SENDER_NAME = /\[([^[\]\n:"]{1,40})\]\s*$/
 
+// The WhatsApp bridge uses these bracketed placeholders for media without a caption.
+const BRIDGE_RECEIPT =
+  /^(?:image|gif|video|ptt|audio|document|sticker|live_location|location|contact|contacts|reaction|poll|poll_update) received$/i
+
 /** Splits the text before a marker into the previous message's text and the notes for the next message. */
 function splitNotes(segment: string): Notes {
   const opens = [...segment.matchAll(NOTE_OPEN)].map((match) => match.index ?? 0)
@@ -291,7 +295,8 @@ export function parseGatewayRequest(body: unknown): GatewayRequest {
     const from = i === 0 ? 0 : (starts[i - 1] ?? 0) + (markers[i - 1]?.[0].length ?? 0)
     let segment = content.slice(from, start).replace(TIMESTAMP, '')
     const name = SENDER_NAME.exec(segment)
-    names.push(name?.[1]?.trim())
+    const candidate = name?.[1]?.trim()
+    names.push(candidate && !BRIDGE_RECEIPT.test(candidate) ? candidate : undefined)
     if (name) segment = segment.slice(0, name.index)
     return splitNotes(segment)
   })

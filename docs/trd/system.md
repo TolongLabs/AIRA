@@ -297,7 +297,9 @@ Each request is one of four kinds, decided in this order (measured on the stagin
 - **A group message names its sender before the marker.** Measured on the live gateway, 17 Nov 2026: a group
   message reads `[<display name>] [HERMES-SCOPE ...]` and then its text. The bracket right before a marker is the
   sender's display name, not text. The core stores it on the sender's identity, so the model can call members by
-  name; identity still comes from the marker alone.
+  name. Identity still comes from the marker alone. In DMs and groups, a bridge placeholder such as
+  `[document received]` immediately before the marker supplies no name. It must never set a DM label or
+  overwrite a sender's stored name. Keep the same words in the message body.
 - **Mentions are WhatsApp ids.** WhatsApp writes `@<number>` in the text for a mention. Before the text enters a
   turn, the core writes `@<display name>` for a known member, the bound character's name for an id listed in
   `gateway.selfIds`, and `@member` for any other number, so no WhatsApp id reaches the model or a reply.
