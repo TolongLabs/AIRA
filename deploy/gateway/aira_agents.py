@@ -100,7 +100,7 @@ def _approval_candidate(m, mark):
         return False
     body = m.get("body")
     return (m.get("isGroup") is False and not m.get("quotedMessageId")
-            and isinstance(body, str) and 0 < len(body.strip()) <= 96)
+            and isinstance(body, str) and len(body) <= 96 and bool(body.strip()))
 
 
 def _event(adapter, m):

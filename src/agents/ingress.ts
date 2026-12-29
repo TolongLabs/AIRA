@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import type { Db } from '../storage/database.js'
-import { decision } from './approvals.js'
 import { allowedDm } from './membership.js'
 import { renderSlash } from './render.js'
 import {
@@ -115,33 +114,14 @@ export function createIngress(runtime: AgentRuntime, options: Options): AgentsSe
         provenance: event.provenance
       }
       const at = runtime.now().toISOString()
-      // A poll mark can outlive the draft. Consume retries before releasing any ordinary text.
-      if (event.approvalOnly) {
-        if (db.prepare('SELECT 1 FROM agent_inbound WHERE chat_id=? AND mid=?').get(chat, event.mid)) return true
-        if (
-          event.kind !== 'dm' ||
-          event.quotedMid ||
-          event.provenance !== 'authored' ||
-          !subject ||
-          !decision(event.text) ||
-          !db
-            .prepare(
-              `SELECT 1 FROM agent_draft
-              WHERE chat_id=? AND sender_subject_id=? AND state='open' AND expires_at>?`
-            )
-            .get(chat, subject, at)
-        )
-          return false
-      }
-      if (
-        !db.prepare('INSERT OR IGNORE INTO agent_inbound VALUES (?,?,?,?)').run(chat, event.mid, actor.subjectId, at)
-          .changes
-      )
-        return true
+      // A poll mark can outlive a draft. Consume retries before releasing ordinary text.
+      if (db.prepare('SELECT 1 FROM agent_inbound WHERE chat_id=? AND mid=?').get(chat, event.mid)) return true
+      if (event.approvalOnly && (event.kind !== 'dm' || event.quotedMid || event.provenance !== 'authored' || !subject))
+        return false
       let response: Response
       let failed = false
       try {
-        // A separate savepoint keeps a refused or faulty action from undoing the receipt.
+        // A separate savepoint keeps a refused or faulty action from committing partial changes.
         response = storage.tx((writer) => decide(runtime, options, writer, actor, event, !!subject))
       } catch (error) {
         failed = true
@@ -156,7 +136,7 @@ export function createIngress(runtime: AgentRuntime, options: Options): AgentsSe
         }
         if (slash)
           notice.text = { body: renderSlash({ kind: 'fault' }), deadline: new Date(+runtime.now() + TEXT_TTL_MS) }
-        // The failed action rolled back. Keep only its diagnostic alongside the deduplicated receipt.
+        // The failed action rolled back. Keep only its diagnostic alongside the receipt.
         if (subject && error instanceof AgentError && (error.code === 'code_expired' || error.code === 'text_gone'))
           db.prepare('INSERT INTO agent_event VALUES (?,?,?)').run(subject, error.code, at)
         if (error instanceof AgentError) {
@@ -166,6 +146,9 @@ export function createIngress(runtime: AgentRuntime, options: Options): AgentsSe
         }
         options.outbox.queue(db, notice)
       }
+      // The action and its receipt commit together. Unmatched DM candidates leave neither.
+      if (event.approvalOnly && !response) return false
+      db.prepare('INSERT INTO agent_inbound VALUES (?,?,?,?)').run(chat, event.mid, actor.subjectId, at)
       const state = failed ? 'failed' : response ? 'delivered' : 'declined'
       db.prepare(
         `INSERT INTO turn(turn_id,chat_id,sender_id,kind,source,state,outcome,stage,received_at,ended_at,request_chars)

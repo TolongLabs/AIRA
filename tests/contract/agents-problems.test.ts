@@ -41,6 +41,9 @@ function fixture() {
     f.storage.tx((db) =>
       service.prepare(db, dm, { session: 'fixture run', want: 'message', instruction: 'Fixture instruction.' })
     )
+    const id = String(f.value("SELECT delivery_id FROM agent_outbox WHERE moment='confirm' AND state='pending'"))
+    const card = outbox.claim(id, f.runtime.now())!
+    expect(outbox.ack(id, card.chat, 'confirmed', [id])).toBe(true)
     return 'send ' + f.value("SELECT confirm_code FROM agent_draft WHERE state='open'")
   }
   return { ...f, service, outbox, dm, peerActor: peer, lookup, at, send, draft }

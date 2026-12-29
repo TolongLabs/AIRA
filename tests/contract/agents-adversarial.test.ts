@@ -302,6 +302,7 @@ describe('two speakers', () => {
     const code = String(w.scalar('SELECT confirm_code FROM agent_draft WHERE draft_id=?', draftId))
     const draftState = () => String(w.scalar('SELECT state FROM agent_draft WHERE draft_id=?', draftId))
     expect(draftState()).toBe('open')
+    w.drain('draft-confirm')
 
     // The other person, in their own DM, typing the same code.
     await w.service.ingress(w.event({ mid: 'peer-send-1', text: `send ${code}`, chat: 'peer@lid', sender: 'peer@lid' }))

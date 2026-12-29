@@ -1,30 +1,38 @@
-const yes = /^(?:ye+s+|ye+p+|yeah+|yup+|sure(?: thing)?|ok+|okay+|sounds good|ya|boleh|please do)$/
-const send = /^(?:send(?: it| this)?|go ahead(?: and send it)?|go for it|do it|confirm|teruskan|hantar)$/
-const cancel = /^(?:no+|nope|nah|cancel(?: it| this)?|stop|don'?t send(?: it)?|do not send(?: it)?|tak|batal)$/
+type Decision = 'send' | 'cancel' | 'unclear'
 
-function polite(words: string) {
-  return words.replace(/^(?:please|pls|plz) (?!do$)/, '').replace(/ (?:please|pls|plz|thanks|thank you)$/, '')
-}
+const phrases: [RegExp, Decision | 'polite'][] = [
+  [/^(?:1|ye+s+|ye+p+|yeah+|yup+|sure(?: thing)?|ok+|okay+|sounds good|ya|boleh|✅|👍[🏻-🏿]?)(?: |$)/u, 'send'],
+  [
+    /^(?:send(?: it| this)?|go ahead(?: and send it)?|go for it|please do$|do it|confirm|teruskan|hantar)(?: |$)/,
+    'send'
+  ],
+  [
+    /^(?:2|no+|nope|nah|cancel(?: it| this)?|stop|don'?t send(?: it)?|do not send(?: it)?|tak|batal|❌|👎[🏻-🏿]?)(?: |$)/u,
+    'cancel'
+  ],
+  [/^(?:please|pls|plz|thanks|thank you|🙏[🏻-🏿]?)(?: |$)/u, 'polite'],
+  [/^(?:maybe|wait|not yet|later|not now|yet|but|or|hold on)(?: |$)/, 'unclear']
+]
 
-/** Match a whole decision. Extra words, questions and mixed instructions never authorize a send. */
-export function decision(text: string): 'send' | 'cancel' | 'unclear' | undefined {
-  if (text.trim().length > 96) return
-  const words = text
-    .trim()
+/** Consume whole phrases. Unrelated words belong to ordinary chat, even after “ok” or “2”. */
+export function decision(text: string): Decision | undefined {
+  if ([...text].length > 96) return
+  let rest = text
     .normalize('NFKC')
     .toLowerCase()
     .replaceAll('’', "'")
-    .replace(/[,.!\s]+/gu, ' ')
+    .replace(/^\s*([12])\s*[):–—-](?=\s|$)/u, '$1 ')
+    .replace(/(👍[🏻-🏿]?|👎[🏻-🏿]?|✅|❌|🙏[🏻-🏿]?)\uFE0F?/gu, ' $1 ')
+    .replace(/[,.!?\s]+/gu, ' ')
     .trim()
-    .replace(/ ?🙏[🏻-🏿]?$/u, '')
-  if (/^(?:1|✅|👍[🏻-🏿]?)$/u.test(words)) return 'send'
-  if (/^(?:2|❌|👎[🏻-🏿]?)$/u.test(words)) return 'cancel'
-
-  // Strip only matching signals. A conflicting number or emoji must still prevent a match.
-  const positive = polite(words.replace(/^1 /, '').replace(/ ?(?:👍[🏻-🏿]?|✅)$/u, ''))
-  const action = positive.replace(/^(?:ye+s+|yep|yeah|yup|sure|ok|okay) (?:please |pls |plz )?/, '')
-  if (yes.test(positive) || send.test(action)) return 'send'
-  const negative = polite(words.replace(/^2 /, '').replace(/ ?(?:👎[🏻-🏿]?|❌)$/u, ''))
-  if (cancel.test(negative) || /^(?:no|nope) cancel(?: it)?$/.test(negative)) return 'cancel'
-  if (/^(?:1|2|yes|no|yep|yeah|sure|ok|okay|maybe|wait|go ahead|send|cancel|not yet)\b/.test(words)) return 'unclear'
+  let choice: Decision | undefined
+  while (rest) {
+    const phrase = phrases.find(([pattern]) => pattern.test(rest))
+    if (!phrase) return
+    const [pattern, meaning] = phrase
+    rest = rest.replace(pattern, '')
+    if (meaning === 'polite') continue
+    choice = choice && choice !== meaning ? 'unclear' : meaning
+  }
+  return choice && /[?？]/u.test(text) ? 'unclear' : choice
 }

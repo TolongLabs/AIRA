@@ -128,14 +128,14 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         await agents.poll_once(self.adapter)
 
     async def test_approval_scope_and_priority(self):
-        short = message("  " + "x" * 96 + "  ")
+        short = message("  " + "x" * 92 + "  ")
         self.assertEqual(await self.before(short), [short])
         await self.enable_approval()
         self.assertFalse(agents.maybe_agent(short))
         forwarded = message("fixture")
         forwarded["airaPhotoOrigin"].update(forwarded=True, provenance="forwarded")
         self.adapter._is_sender_authorized = lambda sender, *_: sender != "denied@lid"
-        ordinary = [message(" "), message("x" * 97), message("fixture", chat=GROUP), forwarded,
+        ordinary = [message(" "), message("x" * 97), message(" " * 1000 + "yes"), message("fixture", chat=GROUP), forwarded,
                     dict(message("fixture"), senderId="denied@lid"),
                     dict(message("fixture", "third"), quotedParticipant="peer@lid")]
         commands = [dict(message(text), approvalOnly=True)
