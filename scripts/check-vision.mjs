@@ -57,8 +57,9 @@ function run(directory, stage, files, flags) {
   const child = spawnSync(
     'bun',
     ['run', 'test', '--reporter=verbose', '--reporter=json', '--outputFile.json=' + output, ...flags, ...files],
-    { stdio: 'inherit' }
+    { stdio: ['inherit', 'inherit', 'pipe'], encoding: 'utf8' }
   )
+  if (child.stderr) process.stderr.write(child.stderr)
   if (!existsSync(output)) throw new Error('BLOCKED: missing ' + stage + ' test report')
   const report = JSON.parse(readFileSync(output, 'utf8'))
   const complete = files.every((name) =>
@@ -68,15 +69,22 @@ function run(directory, stage, files, flags) {
   const total = report.numTotalTests
   console.info(JSON.stringify({ stage, complete, passed, total }))
   if (child.status !== 0 || !report.success || !complete || !total || passed !== total) {
-    // Setup failures can appear at suite level with every individual case marked pending.
-    const messages = report.testResults.flatMap((result) => [
-      result.message,
-      ...result.assertionResults.flatMap((test) => test.failureMessages)
-    ])
-    const reason = messages.map((message) => message?.match(/BLOCKED: ([^\r\n]+)/u)?.[1]).find(Boolean)
+    // A blocked dependency must never hide a real failure in another case.
+    const blocked = (message) => message?.match(/^(?:Error: )?BLOCKED: ([^\r\n]+)/mu)?.[1]
+    const failed = report.testResults.flatMap((result) =>
+      result.assertionResults.filter((test) => test.status === 'failed')
+    )
+    if (failed.some((test) => !test.failureMessages.some(blocked))) throw new Error('FAIL: ' + stage)
+    // Vitest can leave the JSON message empty for a failed beforeAll. Preserve its redacted error.
+    const reason =
+      failed
+        .flatMap((test) => test.failureMessages)
+        .map(blocked)
+        .find(Boolean) ||
+      report.testResults.map((result) => blocked(result.message)).find(Boolean) ||
+      blocked(child.stderr)
     if (reason) throw new Error(`BLOCKED: ${stage} (${reason})`)
-    if (!complete || !total || report.numPendingTests === total)
-      throw new Error(`BLOCKED: ${stage} did not run in full. See suite errors above.`)
+    if (!complete || !total) throw new Error(`BLOCKED: missing ${stage} checks`)
     throw new Error('FAIL: ' + stage)
   }
 }
