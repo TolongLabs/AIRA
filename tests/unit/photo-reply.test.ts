@@ -245,7 +245,8 @@ describe('photo reply cleaning and replay', () => {
     "Here's an illustration of a blue tricycle.",
     "I've drawn a sketch of one.",
     'I made you an illustration instead.',
-    'I drew you a sketch.'
+    'I drew you a sketch.',
+    'Made you a drawing instead.'
   ])('drops a replacement claim after a miss: %s', (claim) => {
     expect(photoFactualText(`No luck this time. ${claim} It has three wheels.`, 'not_found')).toBe(
       'No luck this time. It has three wheels.'
@@ -264,6 +265,8 @@ describe('photo reply cleaning and replay', () => {
     "Photos aren't something I can send here.",
     "Sharing photos isn't something I can do here.",
     "I won't show a photo here.",
+    'I can’t get you a photo in this chat.',
+    "Photo's not happening here, photos are off.",
     'Web photos are turned off here.',
     "I can't send a picture here.",
     'Saya tak boleh hantar gambar di sini.',
@@ -272,6 +275,20 @@ describe('photo reply cleaning and replay', () => {
     const draft = `It has three wheels. ${line} I attached the picture.`
     expect(photoFactualText(draft, 'switched_off')).toBe(`It has three wheels. ${line}`)
     expect(photoHistoryText(draft)).toBe('It has three wheels.')
+  })
+
+  it.each([
+    'I can’t find a good photo of one.',
+    "I can't find a good photo of one.",
+    'I cannot find a photo.',
+    'I wasn’t able to find a photo.',
+    "I wasn't able to find a photo.",
+    'I am unable to find a photo.',
+    "I couldn't find a picture to show you."
+  ])('keeps an honest search miss only on the missed turn: %s', (miss) => {
+    expect(photoFactualText(miss, 'not_found')).toBe(miss)
+    expect(photoFactualText(miss, 'switched_off')).toBe('')
+    expect(photoHistoryText(miss)).toBe('')
   })
 
   it('keeps the persona’s search miss without retaining tool or delivery claims', () => {
