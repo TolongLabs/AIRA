@@ -1,9 +1,29 @@
-// One non-interactive #579 acceptance run. A green summary requires every named file and test.
+// Noninteractive visual acceptance. A green summary requires every named file and test.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
+const photos = process.argv.includes('--photos')
+const photoTests = [
+  'tests/contract/photo-recipient.test.ts',
+  'tests/contract/photo-phase.test.ts',
+  'tests/contract/photo-resolution-storage.test.ts',
+  'tests/contract/photo-window.test.ts',
+  'tests/contract/standalone-photo-capability.test.ts',
+  'tests/contract/web-photo-delivery.test.ts',
+  'tests/contract/web-photo-e2e.test.ts',
+  'tests/contract/web-photo-gateway.test.ts',
+  'tests/contract/web-photo-storage.test.ts',
+  'tests/unit/photo-brief.test.ts',
+  'tests/unit/photo-cancel.test.ts',
+  'tests/unit/photo-candidates.test.ts',
+  'tests/unit/photo-cue.test.ts',
+  'tests/unit/photo-decision.test.ts',
+  'tests/unit/photo-discovery.test.ts',
+  'tests/unit/photo-eval.test.ts',
+  'tests/unit/photo-reply.test.ts'
+]
 const isolated = [
   'tests/contract/image-intake.test.ts',
   'tests/contract/image-payloads.test.ts',
@@ -47,10 +67,20 @@ try {
   if (!process.env.AIRA_UAT_KEY) throw new Error('BLOCKED: set AIRA_UAT_KEY for the loopback test gateway')
   const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
   const modified = !!execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim()
-  console.info(JSON.stringify({ revision, modified, seeds: ['vision-579-v1', 'video-560-v1'] }))
-  run(directory, 'offline', isolated, ['--maxWorkers=2'])
-  run(directory, 'live', live, ['--config', 'vitest.uat.config.ts', '--silent=false'])
-  console.info('PASS: visual acceptance')
+  const seeds = photos ? ['photo-361-v1'] : ['vision-579-v1', 'video-560-v1']
+  console.info(JSON.stringify({ revision, modified, seeds }))
+  if (photos) {
+    if (spawnSync('ffmpeg', ['-version']).status !== 0) throw new Error('BLOCKED: install ffmpeg')
+    if (spawnSync('python3', ['-B', '-c', 'import tests.uat.photo_recipient']).status !== 0)
+      throw new Error('BLOCKED: Python 3 cannot import the test photo recipient')
+  }
+  run(directory, 'offline', photos ? photoTests : isolated, ['--maxWorkers=2'])
+  run(directory, 'live', photos ? ['tests/uat/photos.uat.ts'] : live, [
+    '--config',
+    'vitest.uat.config.ts',
+    '--silent=false'
+  ])
+  console.info(photos ? 'PASS: web photo acceptance' : 'PASS: visual acceptance')
 } catch (error) {
   console.error(error.message)
   process.exitCode = 1
