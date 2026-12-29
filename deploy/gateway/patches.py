@@ -1480,7 +1480,8 @@ def is_applied(patch: dict, text: str) -> bool:
 def photo_originals(files, photo=None):
     """Undo only complete, byte-exact overlays before hashing the seven sources."""
     originals = files.copy()
-    overlays = [p for p in patches() if p["name"] in ("context-from-core", "agents-first", "bridge-mentions")]
+    names = ("context-from-core", "autofetch-addressed", "agents-first", "bridge-mentions")
+    overlays = [p for p in patches() if p["name"] in names]
     if photo is not None:
         overlays.append(photo)
     for overlay in overlays:
