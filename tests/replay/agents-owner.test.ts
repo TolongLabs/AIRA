@@ -408,13 +408,11 @@ function prepare(session: string, instruction: string): { status: string; draftI
   }
 }
 
-async function confirmDraft(instructionOwnerText = true): Promise<{ code: string; card: Sent }> {
+async function confirmDraft(): Promise<Sent> {
   const sent = await drain()
   expect(sent).toHaveLength(1)
-  const code = /send ([A-Z]\d)/.exec(sent[0]!.text)?.[1]
-  if (!code) throw new Error('confirm card has no code: ' + sent[0]!.text)
-  if (instructionOwnerText) expect(sent[0]!.text).toContain('Reply `send ' + code + '` To Confirm')
-  return { code, card: sent[0]! }
+  expect(sent[0]!.text).toContain('1. Yes, send it\n2. No, cancel')
+  return sent[0]!
 }
 
 beforeAll(async () => {
@@ -546,6 +544,15 @@ describe('Agents owner UAT 1-10', () => {
     const linked = await drain()
     expect(linked).toHaveLength(1)
     expect(linked[0]!.text).toContain('You Already Have A `mac-laptop`')
+    const pendingDraft = prepare('payroll fix', 'check this later')
+    const draft = await confirmDraft()
+    advance(1000)
+    await wa({ text: 'yes' })
+    expect((await drain())[0]?.text).toContain('Use WhatsApp Reply')
+    expect(dbValue('SELECT state FROM agent_login WHERE link_code=?', code)).toBe('claimed')
+    expect(dbValue('SELECT state FROM agent_draft WHERE draft_id=?', pendingDraft.draftId!)).toBe('open')
+    await wa({ text: '2', quotedMid: draft.nativeMid })
+    expect((await drain())[0]?.text).toContain('Not Sent')
     await wa({ text: 'yes ' + code })
     expect(await drain()).toHaveLength(1)
 
@@ -636,22 +643,22 @@ describe('Agents owner UAT 1-10', () => {
   it('UAT 7: plain-words draft first; nothing reaches the agent before send; forwarded send does nothing', async () => {
     const prepared = prepare('payroll fix', 'skip the slow test')
     expect(prepared.status).toBe('ready')
-    const { code, card } = await confirmDraft()
+    const card = await confirmDraft()
     expect(card.text).toContain('Is this the right session?')
     expect(card.text).toContain('*payroll fix* · ✉️ Ready To Send · `mac-laptop`')
     expect(card.text).toContain('> skip the slow test')
     expect(await pickup(laptopA.actor, payroll, 'call-uat7-early')).toEqual([])
 
-    await wa({ text: 'send ' + code, provenance: 'forwarded' })
+    await wa({ text: 'yes please', provenance: 'forwarded' })
     const trouble = await drain()
     expect(trouble).toHaveLength(1)
     expect(trouble[0]!.text).toContain('That did not go through.')
     expect(trouble[0]!.text).toContain('Please Type It Yourself')
     expect(await pickup(laptopA.actor, payroll, 'call-uat7-forwarded')).toEqual([])
-    expect(dbValue('SELECT state FROM agent_draft WHERE confirm_code=?', code)).toBe('open')
+    expect(dbValue('SELECT state FROM agent_draft WHERE draft_id=?', prepared.draftId!)).toBe('open')
 
     advance(1000)
-    await wa({ text: 'send ' + code })
+    await wa({ text: 'YeS, please!' })
     const saved = await drain()
     expect(saved).toHaveLength(1)
     expect(saved[0]!.text).toContain('Saved for payroll fix.')
@@ -666,9 +673,9 @@ describe('Agents owner UAT 1-10', () => {
   it('UAT 8: instruction to a closed session expires within 24h, words quoted', async () => {
     const prepared = prepare('game map', 'Rebalance the level timers.')
     expect(prepared.status).toBe('ready')
-    const { code } = await confirmDraft()
+    await confirmDraft()
     advance(1000)
-    await wa({ text: 'send ' + code })
+    await wa({ text: '1' })
     const saved = await drain()
     expect(saved).toHaveLength(1)
     expect(saved[0]!.text).toContain('Saved for game map.')
@@ -692,9 +699,9 @@ describe('Agents owner UAT 1-10', () => {
     try {
       const prepared = prepare('client api', 'Ship the client fix after lunch.')
       expect(prepared.status).toBe('ready')
-      const { code } = await confirmDraft()
+      await confirmDraft()
       advance(1000)
-      await wa({ text: 'send ' + code })
+      await wa({ text: 'OK go ahead' })
       const saved = await drain()
       expect(saved).toHaveLength(1)
       expect(saved[0]!.text).toContain('Saved for client api.')

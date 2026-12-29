@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Db } from '../storage/database.js'
+import { decision } from './approvals.js'
 import { allowedDm } from './membership.js'
 import { renderSlash } from './render.js'
 import {
@@ -70,7 +71,10 @@ function decide(
   if (actor.provenance !== 'authored')
     return answer('trouble', actor.provenance === 'transcript' ? 'text_only' : 'type')
   if (actor.chatType === 'dm' && known && allowedDm(runtime, db, actor.subjectId) !== actor.chatId) return false
-  if (!quoted || (!quoted.session_id && ['connect', 'connected', 'slash', 'cancelled'].includes(quoted.moment))) {
+  if (
+    !event.approvalOnly &&
+    (!quoted || (!quoted.session_id && ['connect', 'connected', 'slash', 'cancelled'].includes(quoted.moment)))
+  ) {
     if (options.commands(db, actor, event)) return true
   }
   if (quoted && !quoted.session_id) return answer('gone')
@@ -111,6 +115,24 @@ export function createIngress(runtime: AgentRuntime, options: Options): AgentsSe
         provenance: event.provenance
       }
       const at = runtime.now().toISOString()
+      // A poll mark can outlive the draft. Consume retries before releasing any ordinary text.
+      if (event.approvalOnly) {
+        if (db.prepare('SELECT 1 FROM agent_inbound WHERE chat_id=? AND mid=?').get(chat, event.mid)) return true
+        if (
+          event.kind !== 'dm' ||
+          event.quotedMid ||
+          event.provenance !== 'authored' ||
+          !subject ||
+          !decision(event.text) ||
+          !db
+            .prepare(
+              `SELECT 1 FROM agent_draft
+              WHERE chat_id=? AND sender_subject_id=? AND state='open' AND expires_at>?`
+            )
+            .get(chat, subject, at)
+        )
+          return false
+      }
       if (
         !db.prepare('INSERT OR IGNORE INTO agent_inbound VALUES (?,?,?,?)').run(chat, event.mid, actor.subjectId, at)
           .changes

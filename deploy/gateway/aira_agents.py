@@ -95,6 +95,14 @@ def maybe_agent(message, marks=None):
                                (not isinstance(mark, dict) or mark.get("on") is not False) and _command(message))
 
 
+def _approval_candidate(m, mark):
+    if mark is None or not mark["on"] or mark.get("approval") is not True:
+        return False
+    body = m.get("body")
+    return (m.get("isGroup") is False and not m.get("quotedMessageId")
+            and isinstance(body, str) and 0 < len(body.strip()) <= 96)
+
+
 def _event(adapter, m):
     origin, receipt = m.get("airaPhotoOrigin"), m.get("readReceiptKey")
     chat, sender, mid = m["chatId"], m.get("senderId"), m.get("messageId")
@@ -162,7 +170,7 @@ async def _drop(adapter, mark, chat):
 
 
 async def _take(adapter, item):
-    """True consumes, False releases, None defers. Never release after ingress."""
+    """True consumes, False releases, None defers. Only core can release after ingress."""
     m, mark = item.message, item.mark
     chat = m["chatId"]
     if time.monotonic() >= item.deadline:
@@ -188,10 +196,15 @@ async def _take(adapter, item):
                     event["text"] = ""
             elif event is None or event["provenance"] != "authored":
                 return False
+            elif item.approval_only:
+                event["approvalOnly"] = True
             item.event = event
-        accepted = (await asyncio.wait_for(_post(adapter, "ingress", item.event),
-                                           item.deadline - time.monotonic()))["accepted"]
+        answer = await asyncio.wait_for(_post(adapter, "ingress", item.event),
+                                        item.deadline - time.monotonic())
+        accepted = answer["accepted"]
         if accepted is False:
+            if item.approval_only and answer.get("ordinary") is True:
+                return False
             await _drop(adapter, mark, chat)
         return True if type(accepted) is bool else None
     except Exception:
@@ -263,10 +276,12 @@ async def before_hermes(adapter, messages):
     positions = {}
     for index, m in enumerate(messages):
         positions[id(m)] = index
-        if not maybe_agent(m, marks if marks is not None else {m.get("chatId")}):
+        chat = m.get("chatId") if isinstance(m, dict) else None
+        mark = marks.get(chat) if marks and isinstance(chat, str) else None
+        approval_only = not maybe_agent(m, marks if marks is not None else {chat})
+        if approval_only and not _approval_candidate(m, mark):
             state.ready.append(m)
             continue
-        chat = m["chatId"]
         if chat not in state.pending:
             state.pending[chat] = deque()
             first = asyncio.Event()
@@ -274,7 +289,7 @@ async def before_hermes(adapter, messages):
             state.drains.add(task)
             task.add_done_callback(state.drains.discard)
             fresh.append(first.wait())
-        state.pending[chat].append(SimpleNamespace(message=m, mark=marks and marks[chat], event=None,
+        state.pending[chat].append(SimpleNamespace(message=m, mark=mark, event=None, approval_only=approval_only,
                                                    deadline=time.monotonic() + 30))
     # Bound the whole batch, including replies in the same chat. An "other"
     # released later rejoins Hermes on the next fetch, including empty fetches.

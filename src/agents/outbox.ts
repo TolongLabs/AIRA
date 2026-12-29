@@ -87,14 +87,13 @@ function attachment(runtime: AgentRuntime, db: Db, row: Row, now: Date): Deliver
 function confirmation(db: Db, row: Row, card: CardOptions, spool: Spool, now: Date): boolean {
   if (!row.about) return false
   const draft = db
-    .prepare<unknown[], { confirm_code: string; want: string; type: string; name: string | null }>(
-      `SELECT d.confirm_code,d.want,c.type,g.name FROM agent_draft d JOIN chat c ON c.chat_id=d.target_chat_id
+    .prepare<unknown[], { want: string; type: string; name: string | null }>(
+      `SELECT d.want,c.type,g.name FROM agent_draft d JOIN chat c ON c.chat_id=d.target_chat_id
      LEFT JOIN agent_group g ON g.chat_id=d.target_chat_id
      WHERE d.draft_id=? AND d.session_id=? AND d.sender_subject_id=? AND d.chat_id=? AND d.state='open' AND d.expires_at>?`
     )
     .get(row.about, row.session_id, row.for_subject_id, row.chat_id, now.toISOString())
   if (!draft) return false
-  card.code = draft.confirm_code
   card.quote = spool.read(row.about, now) ?? undefined
   if (draft.want === 'message') return !!card.quote
   if (draft.want === 'file' && draft.type === 'dm') card.target = { fileTo: 'dm' }
@@ -149,6 +148,8 @@ function message(db: Db, row: Row, card: CardOptions, spool: Spool, now: Date, t
 }
 
 const troubleHints = new Map([
+  ['choose_draft', 'Use WhatsApp Reply on the draft you want. Send 1 for yes or 2 to cancel.'],
+  ['unclear_draft', 'Nothing sent. Reply to the draft with 1 to send or 2 to cancel.'],
   ['code_expired', 'That Code Is Not Valid Now'],
   ['group_post_stopped', 'Result Could Not Be Posted In The Group'],
   ['group_file_stopped', 'File Could Not Be Posted In The Group'],

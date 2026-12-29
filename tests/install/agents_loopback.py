@@ -4,7 +4,6 @@ from contextlib import asynccontextmanager
 from http.client import HTTPConnection
 import json
 import os
-import re
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -53,11 +52,16 @@ async def run():
         try:
             await agents.poll_once(adapter)
             assert len(sent) == 1
-            command = re.search(r"send [A-Z][0-9]", sent[0]).group()
-            # A send code needs a whole native timestamp strictly after the draft.
+            assert "1. Yes, send it" in sent[0] and "2. No, cancel" in sent[0]
+            # Keep ordinary conversation flowing while a decision is pending.
+            normal = message("Is it sunny?", chat="fixture@lid", mid="ordinary")
+            normal.update(senderId=normal["chatId"], timestamp=int(time.time()), quotedText="")
+            assert await agents.before_hermes(adapter, [normal]) == [normal]
+            # A reply needs a whole native timestamp strictly after delivery.
             await asyncio.sleep(1)
-            reply = message(command, "native-1", "fixture@lid")
-            reply.update(senderId=reply["chatId"], timestamp=int(time.time()), quotedText=sent[0])
+            quote = "native-1" if os.environ["REPLY_MODE"] == "quoted" else None
+            reply = message("YeP, go ahead!", quote, "fixture@lid")
+            reply.update(senderId=reply["chatId"], timestamp=int(time.time()), quotedText=sent[0] if quote else "")
             assert not await agents.before_hermes(adapter, [reply, reply])
             await asyncio.gather(*state.drains)
             await agents.poll_once(adapter)

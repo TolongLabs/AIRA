@@ -64,7 +64,7 @@ describe('agent cards', () => {
         target: { fileTo: 'here', group: 'Build group' },
         quietMinutes: 120
       },
-      'A note.\n\n*game map* · ✉️ Ready To Send · `mac-laptop`\n> Send it\n\nFile Will Be Posted In: Build group\nLast Seen 2h. It Waits Up To A Day\nReply `send K7` To Confirm'
+      'A note.\n\n*game map* · ✉️ Ready To Send · `mac-laptop`\n> Send it\n\nFile Will Be Posted In: Build group\nLast Seen 2h. It Waits Up To A Day\n1. Yes, send it\n2. No, cancel'
     ],
     saved: [{ line, session, machine }, 'A note.\n\n*game map* · 📥 Waiting For Check-In'],
     pickedUp: [{ line, session }, 'A note.\n\n*game map* · 📨 Picked Up'],
@@ -94,12 +94,13 @@ describe('agent cards', () => {
   it('keeps group actions and instructions separate from incoming text', () => {
     const input = { line, session, machine, group: true, code: 'K7', quote: 'Go', moment: 'confirm' } as const
     const head = 'A note.\n\n*game map* · ✉️ Ready To Send\n> Go\n\n'
-    expect(renderCard(input)).toBe(head + 'Reply `send K7` To Confirm')
+    expect(renderCard(input)).toBe(head + 'Use WhatsApp Reply on this message.\n1. Yes, send it\n2. No, cancel')
     expect(renderCard({ ...input, target: { fileTo: 'dm' } })).toBe(
-      head + 'File Will Come To Our DM\nReply `send K7` To Confirm'
+      head + 'File Will Come To Our DM\nUse WhatsApp Reply on this message.\n1. Yes, send it\n2. No, cancel'
     )
     expect(renderCard({ ...input, target: { nextResultIn: 'Build group' } })).toBe(
-      head + 'Its Next Result Will Be Posted In: Build group\nReply `send K7` To Confirm'
+      head +
+        'Its Next Result Will Be Posted In: Build group\nUse WhatsApp Reply on this message.\n1. Yes, send it\n2. No, cancel'
     )
     expect(renderCard({ ...input, moment: 'question', statusOnly: true })).toBe(
       'A note.\n\n*game map* · ❓ Needs You\n\nOpen It On Your Machine'

@@ -94,7 +94,85 @@ function fixture(group = false) {
   return { ...f, prepare, reply, native, code, outbox, waiting, chat }
 }
 
-it('releases only the displayed code after creation and preserves the original text deadline', () => {
+it('accepts a casual DM decision once, after the card arrived, without showing a code', () => {
+  const f = fixture()
+  f.prepare()
+  const card = f.outbox.claim(f.outbox.due(f.runtime.now())[0]!.id, f.runtime.now())!
+  expect(card.text).toContain('1. Yes, send it\n2. No, cancel')
+  expect(card.text).not.toContain(f.code())
+  f.advance(1000)
+  f.reply('yes')
+  expect(f.value('SELECT count(*) FROM agent_message')).toBe(0)
+  expect(f.outbox.ack(card.id, f.chat, 'confirmed', ['shown'])).toBe(true)
+  f.advance(1000)
+  expect(f.reply('  YeS,   please send it!!  ')).toBe(true)
+  expect(f.reply('yep')).toBe(false)
+  expect(f.value('SELECT count(*) FROM agent_message')).toBe(1)
+})
+
+function show(f: ReturnType<typeof fixture>) {
+  const card = f.outbox.claim(f.outbox.due(f.runtime.now())[0]!.id, f.runtime.now())!
+  expect(f.outbox.ack(card.id, f.chat, 'confirmed', ['shown'])).toBe(true)
+  f.advance(1000)
+}
+
+it.each(['1', 'YES!', 'yeSSS', 'Sure, send it', 'go ahead', 'ok', 'please do it', '👍🏽', '✅', 'boleh', 'yes pls 🙏'])(
+  'accepts a clear file request decision %s',
+  (reply) => {
+    const f = fixture()
+    f.prepare({ want: 'file' })
+    show(f)
+    expect(f.reply(reply)).toBe(true)
+    expect(f.value("SELECT count(*) FROM agent_file WHERE state='requested'")).toBe(1)
+  }
+)
+
+it.each(['2', 'NO thanks!', 'cancel it', 'nah', 'NO, CANCEL', 'don’t send it', 'batal', '👎', '❌'])(
+  'cancels the quoted draft with %s',
+  (reply) => {
+    const f = fixture()
+    f.prepare()
+    show(f)
+    expect(f.reply(reply, 'shown')).toBe(true)
+    expect(f.value('SELECT state FROM agent_draft')).toBe('cancelled')
+    expect(f.value('SELECT count(*) FROM agent_message')).toBe(0)
+  }
+)
+
+it('never guesses, edits, or arms a post on an unrelated or mixed reply', () => {
+  const f = fixture(true)
+  f.prepare({ session: 'visible run', want: 'next_result_here', instruction: undefined })
+  show(f)
+  expect(f.reply('yes')).toBe(false)
+  for (const text of ['yes?', 'maybe', 'no, yes', 'not yet', '1 2', 'go ahead but wait', 'send typo', 'edit: text']) {
+    expect(f.reply(text, 'shown')).toBe(true)
+  }
+  expect(f.value("SELECT count(*) FROM agent_outbox WHERE reason='unclear_draft'")).toBe(8)
+  expect(f.value('SELECT count(*) FROM agent_draft')).toBe(1)
+  expect(f.value('SELECT count(*) FROM agent_group_post')).toBe(0)
+  expect(f.reply('sure', 'shown')).toBe(true)
+  expect(f.value("SELECT count(*) FROM agent_group_post WHERE state='armed'")).toBe(1)
+})
+
+it('keeps ordinary answers with their question and ignores uncertain or stale drafts', () => {
+  const f = fixture()
+  f.prepare()
+  show(f)
+  f.native('question', 'another', 'question')
+  expect(f.reply('yes', 'question')).toBe(true)
+  expect(f.value('SELECT state FROM agent_draft')).toBe('open')
+  expect(f.reply('yes but later', 'shown')).toBe(true)
+  expect(f.reply('yes', 'missing')).toBe(false)
+  expect(f.reply('1', 'shown', { eventAtMs: +f.runtime.now() - 1000 })).toBe(true)
+  expect(f.value("SELECT count(*) FROM agent_outbox WHERE reason='unclear_draft'")).toBe(2)
+  expect(f.value('SELECT count(*) FROM agent_draft')).toBe(1)
+  f.advance(600000)
+  expect(f.reply('yes', 'shown')).toBe(false)
+  expect(f.reply('send it')).toBe(false)
+  expect(f.value('SELECT count(*) FROM agent_message')).toBe(1)
+})
+
+it('still accepts legacy codes after creation and preserves the original text deadline', () => {
   const f = fixture()
   const start = +f.runtime.now()
   const draft = f.prepare()
@@ -103,7 +181,7 @@ it('releases only the displayed code after creation and preserves the original t
   const card = f.outbox.claim(delivery.id, f.runtime.now())!
   const code = f.code()
   expect(code).toMatch(/^[A-Z]\d$/)
-  expect(card.text).toContain('send ' + code)
+  expect(card.text).not.toContain('send ' + code)
   expect(f.outbox.ack(card.id, f.chat, 'confirmed', ['shown'])).toBe(true)
   const send = 'send ' + code
   expect(() => f.reply(send, 'shown')).toThrow()
@@ -126,9 +204,10 @@ it('replaces wording with a fresh code and cancels once', () => {
   const f = fixture()
   f.prepare()
   const old = f.code()
-  f.native('confirm', String(f.value('SELECT draft_id FROM agent_draft')))
+  const card = f.outbox.claim(f.outbox.due(f.runtime.now())[0]!.id, f.runtime.now())!
+  f.outbox.ack(card.id, f.chat, 'confirmed', ['native'])
   f.advance(1000)
-  f.reply('synthetic edit', 'native')
+  f.reply('Edit: synthetic edit', 'native')
   const code = f.code()
   expect(code).not.toBe(old)
   expect(f.spool.read(String(f.value("SELECT draft_id FROM agent_draft WHERE state='open'")), f.runtime.now())).toBe(

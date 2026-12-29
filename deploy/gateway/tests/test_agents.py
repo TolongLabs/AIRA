@@ -123,6 +123,65 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(agents.maybe_agent(m))
         self.assertFalse(agents.maybe_agent(message("fixture")))
 
+    async def enable_approval(self):
+        self.answers["poll"]["chats"] = [dict(row, approval=True) for row in MARKS]
+        await agents.poll_once(self.adapter)
+
+    async def test_approval_scope_and_priority(self):
+        short = message("  " + "x" * 96 + "  ")
+        self.assertEqual(await self.before(short), [short])
+        await self.enable_approval()
+        self.assertFalse(agents.maybe_agent(short))
+        forwarded = message("fixture")
+        forwarded["airaPhotoOrigin"].update(forwarded=True, provenance="forwarded")
+        self.adapter._is_sender_authorized = lambda sender, *_: sender != "denied@lid"
+        ordinary = [message(" "), message("x" * 97), message("fixture", chat=GROUP), forwarded,
+                    dict(message("fixture"), senderId="denied@lid"),
+                    dict(message("fixture", "third"), quotedParticipant="peer@lid")]
+        commands = [dict(message(text), approvalOnly=True)
+                    for text in ("/dev", "send K7", "cancel K7", "yes ab2d", "link 7K4P")]
+        self.assertEqual(await self.before(*ordinary, short, *commands, message("fixture", "card")), ordinary)
+        events = self.bodies("ingress")
+        self.assertEqual([e["text"] for e in events], [short["body"], *(m["body"] for m in commands), "fixture"])
+        self.assertIs(events[0]["approvalOnly"], True)
+        self.assertTrue(all("approvalOnly" not in e for e in events[1:]))
+        self.assertEqual(events[-1]["quotedMid"], "card")
+
+    async def test_approval_requires_enabled_chat_and_boolean_flag(self):
+        reply = message("fixture")
+        for enabled, flag in ((False, True), (True, False), (True, 1)):
+            self.answers["poll"]["chats"] = [dict(MARKS[0], on=enabled, approval=flag)]
+            await agents.poll_once(self.adapter)
+            self.assertEqual(await self.before(reply), [reply])
+        self.assertFalse(self.bodies("ingress"))
+
+    async def test_only_explicit_ordinary_releases_approval(self):
+        await self.enable_approval()
+        reply = message("fixture")
+        for answer in ({"accepted": True, "ordinary": True}, {"accepted": False},
+                       {"accepted": False, "ordinary": 1}):
+            self.answers["ingress"] = answer
+            self.assertEqual(await self.before(reply), [])
+        self.answers["ingress"] = {"accepted": False, "ordinary": True}
+        self.assertEqual(await self.before(reply, message()), [reply])
+        self.assertEqual(len(self.bodies("send")), 3)
+
+    async def test_approval_retry_keeps_mode_and_order_after_poll_change(self):
+        await self.enable_approval()
+        self.answers["ingress"] = TimeoutError()
+        first, second = message("fixture"), message("other", mid="next")
+        self.assertEqual(await self.before(first, second), [])
+        self.answers["poll"]["chats"] = MARKS
+        await agents.poll_once(self.adapter)
+        answers = iter([{"accepted": True}, {"accepted": False, "ordinary": True}])
+        self.answers["ingress"] = lambda: next(answers)
+        await self.retry()
+        self.assertEqual(await self.before(), [second])
+        self.assertEqual(await self.before(), [])
+        events = self.bodies("ingress")
+        self.assertEqual([e["mid"] for e in events], ["fixture-mid", "fixture-mid", "next"])
+        self.assertTrue(all(e["approvalOnly"] is True for e in events))
+
     async def test_raw_checks_and_trouble(self):
         forwarded = message("send K7")
         forwarded["airaPhotoOrigin"].update(forwarded=True, provenance="forwarded")

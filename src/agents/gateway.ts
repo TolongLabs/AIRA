@@ -26,6 +26,7 @@ const ingress = z
     provenance: z.enum(['authored', 'forwarded', 'transcript', 'unknown']),
     quotedMid: id.optional(),
     mentionsBot: z.boolean(),
+    approvalOnly: z.literal(true).optional(),
     eventAtMs: z.number().int().positive().optional()
   })
   .refine((event) => (event.kind === 'group') === event.chat.endsWith('@g.us'))
@@ -64,7 +65,9 @@ export function createAgentsGateway(
       }
       case 'ingress': {
         const data = ingress.safeParse(body).data
-        return data ? { accepted: await service.ingress(data) } : undefined
+        if (!data) return
+        const accepted = await service.ingress(data)
+        return data.approvalOnly && !accepted ? { accepted, ordinary: true } : { accepted }
       }
       case 'poll': {
         const data = poll.safeParse(body).data

@@ -120,7 +120,8 @@ describe('the authenticated app, gateway and private store', () => {
     expect(f.value("SELECT kind FROM receipt WHERE tool='agents_prepare'")).toBe('agents.prepared')
     const body = await f.claim('confirm')
     expect(body).toContain(instruction)
-    expect(body).toMatch(/send [A-Z]\d/)
+    expect(body).toContain('1. Yes, send it')
+    expect(body).not.toMatch(/send [A-Z]\d/)
     const snapshot = await f.app.snapshot('manual')
     expect(snapshot.state).toBe('verified')
     for (const file of [
@@ -134,39 +135,44 @@ describe('the authenticated app, gateway and private store', () => {
     expect(JSON.stringify(f.logs)).not.toContain(instruction)
     expect(readdirSync(join(f.dataDir, 'agents', 'text')).length).toBeGreaterThan(0)
   })
-  it('passes a real quoted send code through the Python adapter once, including native acknowledgements', async () => {
-    const instruction = 'adapter-' + randomUUID()
-    const model = queueModel([
-      {
-        toolCalls: [
-          { name: 'agents_prepare', id: 'prepare', args: { session: 'payroll', want: 'message', instruction } }
-        ]
+  it.each(['quoted', 'unquoted'])(
+    'passes a %s casual DM decision through the Python adapter once',
+    async (mode) => {
+      const instruction = 'adapter-' + randomUUID()
+      const model = queueModel([
+        {
+          toolCalls: [
+            { name: 'agents_prepare', id: 'prepare', args: { session: 'payroll', want: 'message', instruction } }
+          ]
+        }
+      ])
+      const f = await setup(model)
+      const event = await f.gateway.send({ chat, sender: owner, mid: 'from-model', text: 'Send to payroll.' })
+      expect(event.content).toBe('NO_REPLY')
+      const home = tmpDir('adapter-home-')
+      await promisify(execFile)('python3', ['-B', '-m', 'tests.install.agents_loopback'], {
+        env: {
+          PATH: process.env.PATH,
+          HOME: home,
+          REPLY_MODE: mode,
+          HERMES_HOME: home,
+          AIRA_CORE_URL: f.baseUrl,
+          AIRA_HOST_DATA_DIR: f.dataDir
+        },
+        timeout: 12000
+      })
+      expect(f.value("SELECT count(*) FROM agent_message WHERE state='waiting'")).toBe(1)
+      expect(f.value("SELECT count(*) FROM agent_native WHERE native_mid IN ('native-1','native-2')")).toBe(2)
+      expect(f.value("SELECT count(*) FROM agent_outbox WHERE state='confirmed'")).toBe(2)
+      expect(f.value('SELECT count(*) FROM agent_inbound')).toBe(1)
+      expect(model.requests).toHaveLength(1)
+      for (const file of readdirSync(home, { recursive: true, withFileTypes: true })) {
+        if (file.isFile()) expect(readFileSync(join(file.parentPath, file.name)).includes(instruction)).toBe(false)
       }
-    ])
-    const f = await setup(model)
-    const event = await f.gateway.send({ chat, sender: owner, mid: 'from-model', text: 'Send to payroll.' })
-    expect(event.content).toBe('NO_REPLY')
-    const home = tmpDir('adapter-home-')
-    await promisify(execFile)('python3', ['-B', '-m', 'tests.install.agents_loopback'], {
-      env: {
-        PATH: process.env.PATH,
-        HOME: home,
-        HERMES_HOME: home,
-        AIRA_CORE_URL: f.baseUrl,
-        AIRA_HOST_DATA_DIR: f.dataDir
-      },
-      timeout: 12000
-    })
-    expect(f.value("SELECT count(*) FROM agent_message WHERE state='waiting'")).toBe(1)
-    expect(f.value("SELECT count(*) FROM agent_native WHERE native_mid IN ('native-1','native-2')")).toBe(2)
-    expect(f.value("SELECT count(*) FROM agent_outbox WHERE state='confirmed'")).toBe(2)
-    expect(f.value('SELECT count(*) FROM agent_inbound')).toBe(1)
-    expect(model.requests).toHaveLength(1)
-    for (const file of readdirSync(home, { recursive: true, withFileTypes: true })) {
-      if (file.isFile()) expect(readFileSync(join(file.parentPath, file.name)).includes(instruction)).toBe(false)
-    }
-    expect(JSON.stringify(f.logs)).not.toContain(instruction)
-  }, 20000)
+      expect(JSON.stringify(f.logs)).not.toContain(instruction)
+    },
+    20000
+  )
 
   it('skips memory on a scoped lookup, protects session spelling and keeps plain chat separate', async () => {
     const model = queueModel([

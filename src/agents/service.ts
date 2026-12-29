@@ -60,21 +60,31 @@ function bridge(runtime: AgentRuntime, options: Options, outbox: Outbox) {
     const rows = runtime.storage.read((db) =>
       db
         .prepare<
-          [],
-          { chat_id: string; wa_id: string; type: string; status: string; marked: number; checked_at: string | null }
+          [string],
+          {
+            chat_id: string
+            wa_id: string
+            type: string
+            status: string
+            marked: number
+            checked_at: string | null
+            approval: number
+          }
         >(
           `SELECT chat_id,wa_id,type,status,g.checked_at,
+       c.chat_id IN (SELECT chat_id FROM agent_draft WHERE state='open' AND expires_at>?) approval,
        (EXISTS(SELECT 1 FROM agent_native n WHERE n.chat_id=c.chat_id)
        OR EXISTS(SELECT 1 FROM agent_outbox o WHERE o.chat_id=c.chat_id AND o.state IN ('unknown','claimed'))) marked
        FROM chat c LEFT JOIN agent_group g USING(chat_id)
        WHERE status='active' OR marked`
         )
-        .all()
+        .all(now.toISOString())
     )
     for (const row of rows) {
       const enabled = on && row.status === 'active' && runtime.enabledHere(row.chat_id)
       if (!enabled && !row.marked) continue
-      chats.push({ id: row.wa_id, on: enabled, outage: options.outage(row.chat_id) })
+      const approval = enabled && row.type === 'dm' && row.approval ? true : undefined
+      chats.push({ id: row.wa_id, on: enabled, outage: options.outage(row.chat_id), approval })
       if (!enabled || row.type !== 'group') continue
       if (row.checked_at && +now - Date.parse(row.checked_at) < 300000) continue
       const last = requested.get(row.chat_id)

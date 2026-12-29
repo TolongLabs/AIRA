@@ -292,7 +292,7 @@ async function shareOwnerSession(env: Env) {
   return reply!
 }
 
-/** Prepare a draft through the turn door and confirm it with `send K7` from the same chat/person. */
+/** Prepare a draft through the turn door and confirm it by quoting its card from the same chat/person. */
 async function prepareAndConfirm(
   env: Env,
   input: {
@@ -317,20 +317,20 @@ async function prepareAndConfirm(
   expect(prepared.status).toBe('ready')
   env.advance(2000)
   env.deliver()
-  const confirm = env.findSent((s) => /Reply `send [A-Z]\d` To Confirm/.test(s.delivery.text))
-  const code = /send ([A-Z]\d)/.exec(confirm.delivery.text)?.[1]
-  expect(code).toBeTruthy()
+  const confirm = env.findSent((s) => s.delivery.text.includes('1. Yes, send it'))
+  env.advance(1000)
   expect(
     await env.ingress({
       kind: input.kind,
       chat: input.chatWa,
       sender: input.senderWa,
-      text: `send ${code}`
+      text: 'YeP!',
+      quotedMid: confirm.nativeId
     })
   ).toBe(true)
   env.advance(1000)
   const after = env.deliver()
-  return { prepared, confirm, code: code!, after }
+  return { prepared, confirm, after }
 }
 
 describe('agents groups replay (UAT 11-22)', () => {
@@ -504,7 +504,7 @@ describe('agents groups replay (UAT 11-22)', () => {
     ).toBe(0)
   })
 
-  it('UAT 16: nothing posts to the group before card + send K7; then one mentioned post, and the next result stays in DM', async () => {
+  it('UAT 16: nothing posts to the group before a quoted approval; then one mentioned post, and the next result stays in DM', async () => {
     const env = makeEnv()
     await shareOwnerSession(env)
     env.refreshMembership()
@@ -522,7 +522,7 @@ describe('agents groups replay (UAT 11-22)', () => {
     ).toBe(0)
     env.advance(2000)
     env.deliver()
-    const confirmCard = env.findSent((s) => /Reply `send [A-Z]\d` To Confirm/.test(s.delivery.text))
+    const confirmCard = env.findSent((s) => s.delivery.text.includes('1. Yes, send it'))
     expect(confirmCard.delivery.text).toContain('Its Next Result Will Be Posted In: Build group')
     // A result arriving before confirmation must not post to the group.
     env.service.report(env.ownerMcp, {
@@ -544,8 +544,10 @@ describe('agents groups replay (UAT 11-22)', () => {
     ).toEqual([])
 
     // Confirm: groupNext card in the group, post armed exactly once.
-    const code = /send ([A-Z]\d)/.exec(confirmCard.delivery.text)?.[1]
-    expect(await env.ingress({ kind: 'group', chat: GROUP_WA, sender: OWNER_WA, text: `send ${code}` })).toBe(true)
+    env.advance(1000)
+    expect(
+      await env.ingress({ kind: 'group', chat: GROUP_WA, sender: OWNER_WA, text: '1', quotedMid: confirmCard.nativeId })
+    ).toBe(true)
     env.deliver()
     expect(
       env.findSent((s) => s.delivery.chat === GROUP_WA && s.delivery.text.includes('Next Result Posts Here'))
