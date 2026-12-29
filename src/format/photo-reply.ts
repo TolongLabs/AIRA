@@ -135,10 +135,17 @@ const QUALIFIER =
 const COMMA = /^[,，][ \t]*$/u
 // A failed search cannot include a newly made replacement image. Keep the preceding facts and miss.
 const SUBSTITUTE_IMAGE = new RegExp(
-  "^(?:here(?:['’]s| is)|(?:i(?:['’]ve| have)? )?(?:made|created|drew|drawn|generated)(?: you)?) (?:an?|the) " +
+  "^(?:here(?:['’]s| is)|i(?:['’]ve| have)? (?:made|created|drew|drawn|generated)(?: you)?) (?:an?|the) " +
     '.{0,80}\\b(?:illustration|drawing|sketch|image|picture)\\b(?: of .+|.*(?:instead|for you))?$',
   'iu'
 )
+
+function claimsSubstitute(clause: string, preceding: string): boolean {
+  if (SUBSTITUTE_IMAGE.test(clause)) return true
+  // “Made you a drawing” can omit the speaker. “The guide took notes and made you a drawing” cannot.
+  const impliedSpeaker = !preceding || SENTENCE_END.test(preceding) || /\b(?:but|so)\s+$/iu.test(preceding)
+  return impliedSpeaker && /^\w+ you /iu.test(clause) && SUBSTITUTE_IMAGE.test(`I ${clause}`)
+}
 
 type PhotoReplyScope = 'owned' | 'ordinary' | 'not_found' | 'switched_off'
 
@@ -160,7 +167,7 @@ function stripDeliveryClauses(text: string, scope: PhotoReplyScope): string {
       (disabled && denied !== 'find' && denied !== 'confirm') || (allowSearchMiss && denied === 'find')
     const claim =
       (!disabled && scope !== 'ordinary' && PHOTO_CAPABILITY.test(trimmed)) ||
-      (allowSearchMiss && SUBSTITUTE_IMAGE.test(trimmed)) ||
+      (allowSearchMiss && claimsSubstitute(trimmed, parts[i - 1] ?? '')) ||
       (denied && !explainsOutcome) ||
       (!disabled && CAPABILITY_DENIALS.some((pattern) => pattern.test(trimmed))) ||
       DELIVERY_CLAUSES.some((pattern) => pattern.test(trimmed)) ||
