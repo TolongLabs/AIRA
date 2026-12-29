@@ -10,11 +10,12 @@ it is.
 Contents:
 
 1. [The loop](#the-loop)
-2. [Issues](#issues)
-3. [Naming](#naming)
-4. [What enforces what](#what-enforces-what)
-5. [Secrets](#secrets)
-6. [Setting it up](#setting-it-up)
+2. [Review record](#review-record)
+3. [Issues](#issues)
+4. [Naming](#naming)
+5. [What enforces what](#what-enforces-what)
+6. [Secrets](#secrets)
+7. [Setting it up](#setting-it-up)
 
 ## The Loop
 
@@ -36,6 +37,37 @@ Contents:
    `gh pr merge --rebase --match-head-commit <sha>`. The branch deletes itself. Compare the landed tree with the
    reviewed one, and watch the `main` run. Only its `deploy` job may fail, while the
    [deploy hold](../trd/deployment.md#deploy-hold) lasts.
+
+## Review Record
+
+A verdict counts only as a complete review record that still matches the pull request. The record is a JSON file kept
+outside the repository. `scripts/review-gate.ts` collects the facts, decides, and compares what landed:
+
+```sh
+bun scripts/review-gate.ts facts --pr <n> --out facts.json
+bun scripts/review-gate.ts check --pr <n> --record record.json
+bun scripts/review-gate.ts landed --record record.json --commit <sha on main>
+```
+
+- **Facts** come from GitHub and Git, never from the reviewer: repository, number, author, latest pusher, full head
+  and base commits, the tree a rebase merge would produce, the changed files, and a digest of the review policy on the
+  base commit.
+- **The reviewer adds** who they are (a person, or a machine session with its role and job id), the changed interfaces, the
+  tests they relied on, the strongest counterexample they tried, open findings, and `pass` or `reject`.
+- **`check` reads the live state again and holds by default.** It answers `proceed` only when every fact is unchanged, the
+  verdict is `pass` with no open finding, the reviewer is independent, all six required checks passed on that head, and
+  no conversation is open.
+- **Independent** means a person who is neither the author nor the latest pusher, or a machine session other than the ones
+  that wrote or integrated the change. An outside contribution needs a person. A machine pass is a machine review. The
+  owner still decides to merge.
+- **These never count:** a comment, a label, approval to run a fork's workflows, a check from an unexpected source, a
+  skipped or missing check, or a record that names another pull request.
+- Release, graph, urgent and mixed changes follow the same rule. After two rejected rounds, the owner decides how to go on.
+- **`landed` compares trees.** A rebase makes new commits, so it compares contents. On a difference, stop publication and
+  deployment and keep both trees for the correction.
+
+The tool checks a record. It cannot prove who wrote the file, and GitHub does not run it as a required check. Until a
+separate trusted App reports it, this is a local hold, not server enforcement, and automatic merging stays off.
 
 ## Issues
 
