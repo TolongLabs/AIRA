@@ -73,10 +73,16 @@ function correction(reason: string): HandlerResult {
   return { ok: false, kind: 'invalid', code: 'schema', reason }
 }
 
+function mentionsDevCommand(text: string): boolean {
+  // Paired tildes mark WhatsApp strikethrough. A lone ~/ starts a home directory path.
+  const plain = text.replace(/~(\/dev\b[^~\n]*)(?<!\s)~(?!\/)/gi, '$1')
+  return /(?<![\p{L}\p{N}/.~])\/dev(?![\p{L}\p{N}/-]|\.[\p{L}\p{N}])/iu.test(plain)
+}
+
 export function agentsPrepareTool(tools: AgentsTools): ToolDefinition<z.infer<typeof prepare>> {
   const eligible = (context: TurnContext) => {
     // Actual /dev commands never reach the model. A command example in chat stays read-only.
-    if (/(?<![\p{L}\p{N}/])\/dev(?![\p{L}\p{N}/-])/iu.test(context.messageText ?? '')) return null
+    if (mentionsDevCommand(context.messageText ?? '')) return null
     const actor = speaker(tools, context)
     return actor && tools.canPrepare(actor) ? actor : null
   }

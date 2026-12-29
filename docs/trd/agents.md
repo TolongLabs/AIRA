@@ -96,6 +96,7 @@ When enabled, answer conversational questions about these commands in either cha
 `agents_lookup` help topic. Return only the generic guide. Explain the relevant command in character without
 preparing a draft, guessing identifiers or disclosing private sessions, machines or groups. Withhold the draft
 tool when an ordinary message includes a `/dev` command example, including quoted or formatted examples.
+A file path such as `./dev.sh`, `~/dev` or `/dev/null` alone does not count as a command example.
 
 The optional `agents` block in `lines.yml` covers all sixteen moments. Each has one to five single-line variants of
 at most 160 characters. Permit only one optional `{session}` slot and forbid it on confirmation, group-next, login,
