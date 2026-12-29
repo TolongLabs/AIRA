@@ -1,6 +1,10 @@
-import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { loadPhotoEvalSet, type PhotoEvalRaw, summarizePhotoEval } from '../../src/bench/photo-eval.js'
+
+import { tmpDir } from '../support/tmp.js'
 
 // Replays recorded model outputs of the invented evaluation set (docs/trd/harness.md#web-photo-acceptance).
 // The live run is a release check: bun scripts/photo-eval.ts.
@@ -27,4 +31,45 @@ describe('photo evaluation set', () => {
     expect(all.cueRecall).toBeGreaterThanOrEqual(0.98)
     expect(all.denials).toBe(0)
   })
+})
+
+// No work items or real credentials. The CLI must refuse unsafe discovery even before the first call.
+function evaluate(discover: boolean, env: NodeJS.ProcessEnv) {
+  const out = tmpDir('aira-budget-')
+  const recording = join(out, 'input.json')
+  writeFileSync(recording, JSON.stringify({ label: 'fixture', raws: [] }))
+  const mode = discover ? ['--discover', '--limit', '0', '--out', out] : ['--rediscover', recording]
+  return spawnSync(process.execPath, ['--import', 'tsx', 'scripts/photo-eval.ts', ...mode], {
+    encoding: 'utf8',
+    env: {
+      PATH: process.env.PATH,
+      LLM_FALLBACK_API_KEY: 'fixture-only',
+      SERPAPI_API_KEY: 'app-search-fixture',
+      EXA_API_KEY: 'app-exa-fixture',
+      ...env
+    }
+  })
+}
+
+describe('photo evaluation budget', () => {
+  it.each([true, false])(
+    'blocks shared search credentials before discovery (new run %s)',
+    (discover) => {
+      const result = evaluate(
+        discover,
+        discover ? {} : { AIRA_EVAL_EXA_KEY: ' test-only ', AIRA_EVAL_SERPAPI_KEY: ' app-search-fixture ' }
+      )
+      expect(result.status).toBe(2)
+      expect(result.stderr).toMatch(/^BLOCKED:/)
+      expect(result.stderr).toContain('AIRA_EVAL_SERPAPI_KEY')
+      expect(result.stderr).toContain('AIRA_EVAL_EXA_KEY')
+      expect(result.stderr).not.toMatch(/app-search-fixture|app-exa-fixture|test-only/)
+    },
+    15000
+  )
+  it('accepts a separate test budget for an empty recording', () => {
+    const result = evaluate(false, { AIRA_EVAL_EXA_KEY: 'separate-test-fixture' })
+    expect(result.stderr).not.toContain('separate-test-fixture')
+    expect(result.status).toBe(0)
+  }, 15000)
 })

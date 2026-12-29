@@ -77,6 +77,17 @@ if (values.score) {
   process.exit(0)
 }
 
+const liveDiscovery = values.discover || values.rediscover !== undefined
+const exaKey = liveDiscovery ? process.env['AIRA_EVAL_EXA_KEY']?.trim() : undefined
+const serpKey = liveDiscovery ? process.env['AIRA_EVAL_SERPAPI_KEY']?.trim() : undefined
+if (liveDiscovery) {
+  const appKeys = [process.env['EXA_API_KEY']?.trim(), process.env['SERPAPI_API_KEY']?.trim()]
+  if ((!exaKey && !serpKey) || (exaKey && appKeys.includes(exaKey)) || (serpKey && appKeys.includes(serpKey))) {
+    process.stderr.write('BLOCKED: Set AIRA_EVAL_SERPAPI_KEY or AIRA_EVAL_EXA_KEY and use only separate test keys.\n')
+    process.exit(2)
+  }
+}
+
 const config = loadConfig('config.yml')
 const role = values.role === 'main' ? 'main' : 'fallback'
 const target = config.llm[role]
@@ -110,8 +121,6 @@ const SEND_PHOTO: ToolSchema = {
   }
 }
 
-const exaKey = process.env['EXA_API_KEY']
-const serpKey = process.env['SERPAPI_API_KEY']
 const plainPage = createFetchPagePort({ maxChars: config.search.pageMaxChars })
 const page = exaKey
   ? createExaPagePort({ apiKey: exaKey, fallback: plainPage, maxChars: config.search.pageMaxChars })
