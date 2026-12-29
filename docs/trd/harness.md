@@ -325,6 +325,18 @@ and run `bun run test:dashboard` from the repository root. Each engine opens a n
 loopback core listener, temporary SQLite data, and a controlled owner service. The smoke journey checks summary
 values, navigation, refresh, phone drawer focus, 320-pixel reflow and automated accessibility rules.
 
+## Shared Link Acceptance
+
+Run `bun run test tests/contract/x-reader-timing.test.ts tests/replay/social-reader-uat.test.ts`.
+The fixtures inject delays, refusals, page text and route data. Check cancellation, fallback, shared lookups,
+repeat suppression, caption handling, diagnostics and delivery counts. No public posts are fetched.
+
+With the [local test gateway](#group-context-acceptance), run
+`bun run test --config vitest.uat.config.ts link-notices --reporter=verbose --silent=false`.
+The synthetic `ReelSeed01` page exercises replies and notices in English and Malay. The independent
+grader rejects unsupported upload suggestions, invented access rules and claims to have watched a blocked
+video. An ambiguous error must stay neutral.
+
 ## Visual Acceptance
 
 Run `bun run test:visual` from a frozen install with Playwright Chromium and the
