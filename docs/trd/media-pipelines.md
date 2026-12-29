@@ -75,8 +75,9 @@ The typed media turn adds `media:{kind,mime,sha256,base64}` to the strict v2 tex
 `image`, `audio`, `voice`, `video` or `document`. The core verifies canonical base64, size, SHA-256,
 MIME/kind/signature and current authenticated route, profile and chat. Only the media endpoint accepts
 the bounded larger request (base64 limit plus 256 KiB); admit at most four concurrent media requests.
-An active, known and unmuted chat, resolved `features.media` and an explicitly applied media watcher
-are required. Ordinary text replies retain their existing mute policy. The normal turn admission
+Require an active, known and unmuted chat, resolved `features.media` and an applied reader. Without an
+applied watcher, accept only still images for an explicitly enabled [image role](models.md#image-input).
+Reject other kinds before dispatch. Ordinary text replies retain their existing mute policy. The normal turn admission
 still enforces sender, binding, spend and deduplication. A direct-media
 turn runs alone and rechecks route and chat permission at intake; batching cannot lend authority
 from another sender or route. Replays cannot cause
@@ -375,8 +376,10 @@ and the shared link's own when a redirect resolved it (`src/turn/pipeline.ts`).
 An attached video's length is never checked: a gateway attachment names only a kind and a path, so no duration
 reaches the check (`src/media/files.ts`). A voice note's duration is likewise absent, so only its size applies.
 
-With no media model or no `MEDIA_WATCHER_API_KEY`, media is off: the core logs `media.off` once at start-up, files
-are not read, and each one gets the unreadable note with the reason `off`. The turn still answers.
+With no media model or no `MEDIA_WATCHER_API_KEY`, only explicitly enabled native image routes can read
+still images. Other media are off. With no reader the core logs `media.off` at start-up. A legacy turn
+still answers with an unreadable note for each disabled file. A failed native read with no watcher produces
+a limitation in the reply without inventing visual evidence.
 
 ### Media Records
 

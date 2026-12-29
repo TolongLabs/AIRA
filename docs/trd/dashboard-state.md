@@ -181,7 +181,8 @@ uses the provider default unless explicitly configured. New revisions store over
 `<uuid>.images.json` file with `schemaVersion: 1` and optional boolean `main` and `fallback`. A missing
 file uses the provider defaults. Reject malformed files and values for disabled roles. The original strict
 model and credential files stay readable by previous releases. Only the applied revision may route images.
-Neither this setting nor activation enables attachments by itself.
+When the watcher is unavailable, the switch defaults to off. Only explicit opt-in enables image-only
+intake. Route, chat, media and file permissions still apply.
 
 The optional standalone media-watcher role is separate from main/fallback. It has exactly provider
 `gemini` and a bare trimmed model identifier (1 to 256 ASCII letters, digits, dots, underscores or hyphens, starting with an

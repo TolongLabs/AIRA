@@ -20,8 +20,10 @@ Use the main API route first for a supported still image, then the configured ca
 `llm.main.imageInput` or `llm.fallback.imageInput` for each model. Native Anthropic accepts images by default.
 An OpenAI-compatible endpoint requires explicit opt-in because some servers silently ignore images.
 On standalone, use the [role switch](dashboard-state.md#model-revision-authority) in System Settings
-or the [CLI](deployment.md#typed-configuration-and-diagnostics-commands). The existing watcher and inbound
-media permissions must still be enabled. A text-only client, host router or subscription wrapper never receives raw bytes. Provider payloads carry
+or the [CLI](deployment.md#typed-configuration-and-diagnostics-commands). Keep all inbound media permissions.
+Without a configured watcher, only a route explicitly set to `imageInput: true` may read still images.
+A default capability alone never enables a previously disabled installation. An explicit off always wins.
+A text-only client, host router or subscription wrapper never receives raw bytes. Provider payloads carry
 base64 image blocks or inline data URLs on the current user message. A text response without an image request
 or watcher evidence cannot establish a visual read.
 
