@@ -135,7 +135,7 @@ const QUALIFIER =
 const COMMA = /^[,，][ \t]*$/u
 // A failed search cannot include a newly made replacement image. Keep the preceding facts and miss.
 const SUBSTITUTE_IMAGE = new RegExp(
-  "^(?:here(?:['’]s| is)|i(?:['’]ve| have)? (?:made|created|drew|drawn|generated)(?: you)?) (?:an?|the) " +
+  "^(?:here(?:['’]s| is)|(?:i|we)(?:['’]ve| have)? (?:made|created|drew|drawn|generated)(?: you)?) (?:an?|the) " +
     '.{0,80}\\b(?:illustration|drawing|sketch|image|picture)\\b(?: of .+|.*(?:instead|for you))?$',
   'iu'
 )
@@ -144,8 +144,8 @@ function claimsSubstitute(clause: string, separator: string, previous: string): 
   if (SUBSTITUTE_IMAGE.test(clause)) return true
   if (!SUBSTITUTE_IMAGE.test(`I ${clause}`)) return false
   // “Made you a drawing” can omit the speaker. A conjunction alone can also continue a third-person fact.
-  if (!separator || SENTENCE_END.test(separator)) return /^\w+ you /iu.test(clause)
-  return NEGATIVE_DELIVERY.exec(previous)?.[1]?.toLowerCase() === 'find' || /^no luck(?: this time)?$/iu.test(previous)
+  if (!separator || SENTENCE_END.test(separator)) return /^\w+ you |\b(?:instead|for you)$/iu.test(clause)
+  return /^(?:i|we|no luck)\b/iu.test(previous)
 }
 
 type PhotoReplyScope = 'owned' | 'ordinary' | 'not_found' | 'switched_off'
