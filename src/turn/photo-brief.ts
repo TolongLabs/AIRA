@@ -16,8 +16,9 @@ export function photoOutcomeBrief(outcome: PhotoBriefOutcome, subject?: string):
       'No image will be shown. Do not draw, create, offer or claim a substitute picture or illustration.',
     rate_limited: 'You will show more photos in a little while. Tell the member briefly in your own words.',
     switched_off:
-      'You do not show photos in this chat. If asked for one, say photos are off here in your own words. ' +
-      'You did not search for a photo. Answer other questions normally.',
+      'You do not show photos in this chat. Only if asked for one, say photos are off here in your own words. ' +
+      'You did not search for a photo. If they declined a photo or just mentioned one, leave this out. ' +
+      'Answer other questions normally.',
     no_request:
       'You can show real photos when asked. No photo goes with this reply. ' +
       'If they want a particular photo and more than one subject fits, ask which one they mean. ' +
