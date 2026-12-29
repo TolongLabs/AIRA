@@ -246,7 +246,9 @@ describe('photo reply cleaning and replay', () => {
     "I've drawn a sketch of one.",
     'I made you an illustration instead.',
     'I drew you a sketch.',
-    'Made you a drawing instead.'
+    'Made you a drawing instead.',
+    'Made a drawing instead.',
+    'We drew you a sketch instead.'
   ])('drops a replacement claim after a miss: %s', (claim) => {
     expect(photoFactualText(`No luck this time. ${claim} It has three wheels.`, 'not_found')).toBe(
       'No luck this time. It has three wheels.'
@@ -268,6 +270,10 @@ describe('photo reply cleaning and replay', () => {
     ['No luck, but made you a drawing instead.', 'No luck.'],
     ['No luck, but made a drawing instead.', 'No luck.'],
     ['No luck this time, so drew a sketch instead.', 'No luck this time.'],
+    ["I couldn't find one, but made you a drawing instead.", "I couldn't find one."],
+    ['I looked everywhere, so made you a sketch instead.', 'I looked everywhere.'],
+    ['No luck finding a photo, but made you a drawing instead.', 'No luck finding a photo.'],
+    ["We couldn't find one, so drew a sketch instead.", "We couldn't find one."],
     [
       "I couldn't find a photo, so here’s an illustration. The dome is copper.",
       "I couldn't find a photo. The dome is copper."
