@@ -22,6 +22,12 @@ Keeping the messages in the gateway's memory was rejected: a restart would lose 
 them. Interleaving them as ordinary user messages was rejected: the model could take one as the current request.
 See [Context Chaining](../trd/prompt-engine.md#context-chaining) and [Group Context](../trd/system.md#group-context).
 
+## Clarification on 30 December 2026
+
+[Issue #578](https://github.com/TolongLabs/AIRA/issues/578) showed that a correct answer could still draw an
+unrelated member into the conversation. Use the background silently. Attribute or recap only what the current
+speaker asks about. Keep this rule with the block so that disabling chaining leaves the prompt unchanged.
+
 ## Consequences
 
 With chaining on, the core stores text from members who did not address AIRA, for at most `records.windowDays`. Standalone Hermes
