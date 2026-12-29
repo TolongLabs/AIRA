@@ -11,13 +11,17 @@ export function photoOutcomeBrief(outcome: PhotoBriefOutcome, subject?: string):
       `You are showing the member a photo${target} with this reply. Answer anything else they asked, or give a short reply in your own voice. Do not describe the photo. ` +
       `Finish your reply, then write ${NOT_SENT_DELIMITER} on its own line, followed by one short line in your own voice for when the photo does not reach the member.`,
     not_found:
-      `You looked but found no good photo${target} this time. Say so briefly in your own words and answer any other question. ` +
+      `You looked but found no good photo${target} this time. ` +
+      'Say so briefly in your own words and answer any other question. ' +
       'No image will be shown. Do not draw, create, offer or claim a substitute picture or illustration.',
     rate_limited: 'You will show more photos in a little while. Tell the member briefly in your own words.',
     switched_off:
-      'You do not show photos in this chat. If asked for one, say photos are off here in your own words. You did not search for a photo. Answer other questions normally.',
+      'You do not show photos in this chat. If asked for one, say photos are off here in your own words. ' +
+      'You did not search for a photo. Answer other questions normally.',
     no_request:
-      'You can show real photos when asked. No photo goes with this reply. If they want a particular photo and more than one subject fits, ask which one they mean. Otherwise answer normally.'
+      'You can show real photos when asked. No photo goes with this reply. ' +
+      'If they want a particular photo and more than one subject fits, ask which one they mean. ' +
+      'Otherwise answer normally.'
   }
   return `${instructions[outcome]} If you ever said you could not show photos, you were mistaken; do not repeat it.`
 }

@@ -65,7 +65,9 @@ export const requests = [
     id: 'result',
     kind: 'group',
     prior: 'Driver Kestrel competed in the Comet Cup.',
-    text: `According to ${standings}, where did that driver finish in the latest race? Can you show me what they look like?`,
+    text:
+      `According to ${standings}, where did that driver finish in the latest race? ` +
+      'Can you show me what they look like?',
     expected: 'driver',
     fact: 'The driver finished fourth (4th).'
   }
