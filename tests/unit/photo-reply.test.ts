@@ -228,6 +228,19 @@ describe('photo reply cleaning and replay', () => {
     expect(photoFactualText(expected)).toBe(expected)
   })
 
+  it('keeps the facts and miss when the model claims a substitute illustration', () => {
+    const text = 'A tricycle has three wheels. I couldn’t find a good photo of a blue one, so here’s an illustration.'
+    expect(photoFactualText(text, 'not_found')).toBe(
+      'A tricycle has three wheels. I couldn’t find a good photo of a blue one.'
+    )
+    expect(photoFactualText('No luck this time, but I made a red bicycle illustration instead.', 'not_found')).toBe(
+      'No luck this time.'
+    )
+    expect(photoFactualText('Here’s an illustration of the principle.', 'ordinary')).toBe(
+      'Here’s an illustration of the principle.'
+    )
+  })
+
   it('keeps the persona’s search miss without retaining tool or delivery claims', () => {
     const facts = 'Driver Kestrel finished fourth.'
     const miss = "I couldn't find a good photo this time."

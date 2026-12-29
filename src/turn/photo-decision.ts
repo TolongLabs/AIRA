@@ -103,6 +103,9 @@ member took, saw or sent; hypotheticals; a message that starts by addressing ano
 quoted or forwarded text in which someone else asks; thanks or comments on a photo already sent; and private things
 the public web cannot show (the member's own home, family, pets or profile picture).
 
+If the member wants one particular subject but several fit equally well, set wants_photo to false and leave
+subject empty. Do not guess, pick the last one or join alternatives with "or". A single clear reference is enough.
+
 subject: what the photo should show, as a short search phrase that would title such a photo, without request words.
 Resolve pronouns and corrections from the conversation. Keep a qualifier the member asked for (colour, model, view,
 place), for example "Mount Fuji", "white peacock", "Charles Bridge Prague", "Eiffel Tower aerial view". Use the name

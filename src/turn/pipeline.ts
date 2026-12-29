@@ -65,7 +65,7 @@ import { type DeliveryKind, deliverySettings, mayDeliver } from './deliver.js'
 import { chainingOn, readChain } from './group-context.js'
 import { type PhotoBriefOutcome, photoOfferSentence, photoOutcomeBrief, splitNotSentLine } from './photo-brief.js'
 import { isPhotoCancellation } from './photo-cancel.js'
-import { photoCue } from './photo-cue.js'
+import { hasPhotoCueWord, photoCue } from './photo-cue.js'
 import { PHOTO_DECISION_TOOL, parsePhotoDecision, photoDecisionPrompt } from './photo-decision.js'
 import { type PhotoTurnControl, photoNominationAllowed } from './photo-phase.js'
 import type { AuthorizedPhotoPlan, PhotoResolutionPlan } from './photo-resolution-types.js'
@@ -1323,6 +1323,13 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
             const offersPhoto = tools.some((tool) => tool.schema.name === 'send_photo')
             const brief = photoOutcomeBrief(offersPhoto ? 'no_request' : briefOutcome, photoSubject)
             built.system.push({ name: 'context', text: offersPhoto ? `${brief} ${photoOfferSentence}` : brief })
+          } else if (
+            context.nativePhotoMode &&
+            settings['features.photos']?.value === false &&
+            hasPhotoCueWord(text) &&
+            !isPhotoCancellation(text)
+          ) {
+            built.system.push({ name: 'context', text: photoOutcomeBrief('switched_off') })
           }
           activeFactRun = deps.runner.run({
             vision,

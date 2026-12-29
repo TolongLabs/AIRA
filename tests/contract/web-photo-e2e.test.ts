@@ -2337,6 +2337,7 @@ describe('native photo route through installed core seams', () => {
     const f = await fixture({ photosOff: true })
     const text = await f.ordinary(authored('disabled', explicitMixed))
     assertFacts(f, text)
+    expect(text).toContain(photosOffLine)
     expect(text).not.toMatch(/can't send a picture/i)
     expect(f.images).toEqual([])
     expect(f.downloads).toEqual([])

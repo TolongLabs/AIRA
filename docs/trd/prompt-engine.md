@@ -417,8 +417,9 @@ in-character error line. The cleaner records `fourth_wall`. The failure stores o
 
 Showing a real photo is the character's own ability. No persona-facing text names a tool, code, a system or an
 attachment mechanism, and the persona never breaks the fourth wall about it
-([ADR-0211](../decisions/0211-let-the-persona-voice-photo-outcomes.md)). A passed turn carries no photo text and
-offers no photo function.
+([ADR-0211](../decisions/0211-let-the-persona-voice-photo-outcomes.md)). A passed turn offers no photo function.
+With the photo switch off, an ordinary request with a photo cue gets the switch status in the persona prompt.
+It can still use factual search. Do not imply that an image search ran.
 
 Every owned turn carries one outcome brief, written as the character's own act, and the persona writes the words:
 
@@ -429,6 +430,12 @@ Every owned turn carries one outcome brief, written as the character's own act, 
 | Too many photos just now (rate limit)  | The character will show more photos in a little while                                  |
 | Photos switched off in this chat       | The character does not show photos in this chat                                        |
 | Not a photo request                    | The character can show real photos when asked; no photo goes with this reply           |
+
+When the member wants a particular photo but several subjects fit equally well, the decision withholds the
+search. The persona asks which subject the member means. A negation or a question about photography does
+not call for clarification. A short acknowledgement may accompany a delivered photo without describing it.
+When no candidate is usable, keep the facts and the search miss. Do not offer an illustration or another
+attachment in its place.
 
 Every owned brief also says that any earlier claim of being unable to show photos was mistaken. The persona never
 claims a photo it was not told about. In the same call it writes, after a fixed delimiter, one short line for the case

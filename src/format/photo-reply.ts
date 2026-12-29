@@ -130,6 +130,9 @@ const PASSIVE_CLAUSES = [
 const QUALIFIER =
   /^(?:yesterday|today|earlier|last|previously|then|later|by|in|on|at|for|to|before|after|during|since|according to)\b|^(?:昨天|前天|上次)/iu
 const COMMA = /^[,，][ \t]*$/u
+// A failed search cannot include a newly made replacement image. Keep the preceding facts and miss.
+const SUBSTITUTE_IMAGE =
+  /^(?:here(?:['’]s| is) (?:an?|the) (?:illustration|drawing|sketch|image|picture)\b|i(?:['’]ve| have)? (?:made|created|drew|generated) (?:an?|the) .{0,80}\b(?:illustration|drawing|sketch|image|picture)\b)(?:.*(?:instead|for you))?$/iu
 const SEARCH_MISS = /^(?:i|we)\s+could(?: not|n't)\s+find\b/iu
 
 function stripDeliveryClauses(text: string, owned: boolean, allowSearchMiss: boolean): string {
@@ -145,6 +148,7 @@ function stripDeliveryClauses(text: string, owned: boolean, allowSearchMiss: boo
       (COMMA.test(next) && QUALIFIER.test(parts[i + 2]?.trim() ?? ''))
     const claim =
       (owned && PHOTO_CAPABILITY.test(trimmed)) ||
+      (allowSearchMiss && SUBSTITUTE_IMAGE.test(trimmed)) ||
       (NEGATIVE_DELIVERY.test(trimmed) && !(allowSearchMiss && SEARCH_MISS.test(trimmed))) ||
       DELIVERY_CLAUSES.some((pattern) => pattern.test(trimmed)) ||
       (!qualified && PASSIVE_CLAUSES.some((pattern) => pattern.test(trimmed)))
