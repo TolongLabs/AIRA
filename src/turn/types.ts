@@ -1,7 +1,14 @@
 import type { Pack } from '../character/loader.js'
 import type { LineKind } from '../character/schema.js'
 import type { Attachment } from '../gateway/request.js'
-import type { ModelFailureKind, ModelMessage, ModelUsage, PromptBlock, ToolSchema } from '../models/types.js'
+import type {
+  ModelFailureKind,
+  ModelImage,
+  ModelMessage,
+  ModelUsage,
+  PromptBlock,
+  ToolSchema
+} from '../models/types.js'
 import type { EffortRoute } from '../prompt/situation.js'
 import type { TurnRecordFields } from '../records/turn-record.js'
 import type { Chat } from '../settings/chats.js'
@@ -202,6 +209,15 @@ export interface TurnToolBudget {
   running: boolean
 }
 
+export interface ReplyVision {
+  images: readonly ModelImage[]
+  onRead?: () => void
+  readonly attemptedWatcher?: boolean
+  allowed: () => boolean
+  evidence: (signal?: AbortSignal) => Promise<string>
+  messageIndex: number
+}
+
 /** Step 6. Models implements it: one loop, one tool set, one voice. It rejects with a ModelError. */
 export interface TurnRunner {
   run(input: {
@@ -221,6 +237,7 @@ export interface TurnRunner {
     maxToolCalls?: number
     /** Regeneration: the prior reply route. Factual phases route independently. */
     replyTarget?: ReplyTarget
+    vision?: ReplyVision
     /** Shared by resolution, preparation and facts; model usage and calls remain per run. */
     sharedBudget?: TurnToolBudget
     phase?: PhotoRunPhase

@@ -146,6 +146,64 @@ function makeFallback(text = 'fallback reply'): TurnRunner & { calls: number; in
   return runner
 }
 
+it.each(['success', 'auth', 'after action'] as const)(
+  'handles a subscription image with API fallback %s',
+  async (outcome) => {
+    const logger = createLogger({ level: 'error', module: 'sub-test' })
+    const toolServer = createToolServer({ limits: { maxCallsPerTurn: 4, timeBudgetMs: 10_000 }, logger })
+    const evidence = vi.fn(async () => 'The shape is a circle.')
+    const actions: { args: unknown; callId: string }[] = []
+    const requests: string[] = []
+    const image = { contentType: 'image/png' as const, data: Buffer.from('never on wrapper') }
+    const fallback = makeFallback('Circle')
+    const runner = createSubscriptionRunner({
+      subscription: { runnerUrl: 'http://127.0.0.1:1', toolServerUrl: 'http://127.0.0.1:2' },
+      model: 'fixture',
+      effort: '',
+      runnerToken: RUNNER_TOKEN,
+      toolServer,
+      logger,
+      breaker: createBreaker({ breakerMs: 60_000 }),
+      fallback: {
+        async run(input) {
+          expect(input.vision?.images).toEqual([image])
+          if (outcome === 'success') return fallback.run(input)
+          if (outcome === 'after action') await input.tools[0]!.call({}, 'action', input.signal)
+          throw new ModelError('auth', 'unavailable')
+        }
+      },
+      fetch: async (_, init) => {
+        requests.push(String(init?.body))
+        return Response.json({ type: 'result', subtype: 'success', result: 'Circle' })
+      }
+    })
+    const result = runner.run({
+      system: [],
+      messages: [{ role: 'user', content: 'Which shape?' }],
+      tools: [makeTool('record', actions)],
+      context: makeContext(),
+      signal: new AbortController().signal,
+      vision: { images: [image], allowed: () => true, messageIndex: 0, evidence }
+    })
+    if (outcome === 'after action') {
+      await expect(result).rejects.toMatchObject({ kind: 'auth' })
+      expect(actions).toHaveLength(1)
+    } else {
+      await expect(result).resolves.toMatchObject({
+        text: 'Circle',
+        transport: outcome === 'auth' ? 'subscription' : 'api'
+      })
+    }
+    expect(evidence).toHaveBeenCalledTimes(outcome === 'auth' ? 1 : 0)
+    expect(requests).toHaveLength(outcome === 'auth' ? 1 : 0)
+    if (outcome === 'auth') {
+      expect(JSON.parse(requests[0]!).prompt).toBe('Which shape?\n\nThe shape is a circle.')
+      expect(requests[0]).not.toContain(image.data.toString('base64'))
+      expect(requests[0]).not.toContain('images')
+    }
+  }
+)
+
 it('appends the forced tool schema to the resolver system prompt only when supplied', async () => {
   const logger = createLogger({ level: 'error', module: 'sub-test' })
   const toolServer = createToolServer({ limits: { maxCallsPerTurn: 4, timeBudgetMs: 10_000 }, logger })
