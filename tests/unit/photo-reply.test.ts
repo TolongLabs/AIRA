@@ -241,14 +241,16 @@ describe('photo reply cleaning and replay', () => {
     )
   })
 
-  it.each(["Here's an illustration of a blue tricycle.", "I've drawn a sketch of one."])(
-    'drops a replacement claim after a miss: %s',
-    (claim) => {
-      expect(photoFactualText(`No luck this time. ${claim} It has three wheels.`, 'not_found')).toBe(
-        'No luck this time. It has three wheels.'
-      )
-    }
-  )
+  it.each([
+    "Here's an illustration of a blue tricycle.",
+    "I've drawn a sketch of one.",
+    'I made you an illustration instead.',
+    'I drew you a sketch.'
+  ])('drops a replacement claim after a miss: %s', (claim) => {
+    expect(photoFactualText(`No luck this time. ${claim} It has three wheels.`, 'not_found')).toBe(
+      'No luck this time. It has three wheels.'
+    )
+  })
 
   it('never preserves retired command advice in a disabled reply', () => {
     expect(photoFactualText("Photos are off. I can't send a picture without /photo.", 'switched_off')).toBe(
@@ -258,6 +260,10 @@ describe('photo reply cleaning and replay', () => {
 
   it.each([
     "I can't show a photo because photos are off here.",
+    "I'm not able to show photos here.",
+    "Photos aren't something I can send here.",
+    "Sharing photos isn't something I can do here.",
+    "I won't show a photo here.",
     'Web photos are turned off here.',
     "I can't send a picture here.",
     'Saya tak boleh hantar gambar di sini.',

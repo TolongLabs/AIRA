@@ -2350,6 +2350,16 @@ describe('native photo route through installed core seams', () => {
     f.counters('disabled', ['web_search', 'read_page'], 3)
   }, 20000)
 
+  it('keeps the switch status when a different sentence contains a negation', async () => {
+    const f = await fixture({ photosOff: true })
+    const event = authored('other-negation', "I don't know what an okapi looks like. Can you show me a photo?")
+    const text = await f.ordinary(event)
+    expect(text).toContain(photosOffLine)
+    expect(f.images).toEqual([])
+    expect(f.downloads).toEqual([])
+    expect(f.ledger('other-negation')).toEqual([])
+  }, 20000)
+
   it('still prepares a photo when factual search is independently disabled', async () => {
     const f = await fixture({ searchOff: true })
     const image = await prepare(f, authored('search-off', 'Can you show me a photo of Driver Kestrel?'))

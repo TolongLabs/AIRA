@@ -96,18 +96,19 @@ const SENTENCE_END = /^[.!?。！？\r\n]/u
 const PHOTO_CAPABILITY =
   /^(?:passing (?:photos|pictures|images) (?:along|on)|(?:sending|sharing) (?:photos|pictures|images)) (?:isn['’]t|is not) (?:a thing|something) (?:i|we) can do(?: directly)?(?: here| from here| in this chat| for you)?$/iu
 const NEGATIVE_DELIVERY =
-  /^(?:i|we)\s+(?:can(?:not|'t)|could(?: not|n't)|won't|wasn't able to|am unable to)\s+(?:find|send|show|attach|get|confirm)\b[^.!?]*\b(?:photo|picture|image|portrait)s?\b.*$/iu
+  /^(?:i|we)\s+(?:can(?:not|['’]t)|could(?: not|n['’]t)|won['’]t|wasn['’]t able to|am unable to)\s+(find|send|show|attach|get|confirm)\b[^.!?]*\b(?:photo|picture|image|portrait)s?\b.*$/iu
 
-const GENERIC_DENIAL =
-  /^(?:i|we)(?:\s+(?:can(?:not|['’]t)|could(?: not|n['’]t)|(?:am|are) (?:not able|unable) to|don['’]t have the ability to)|(?:['’]m|['’]re) (?:not able|unable) to)\s+(?:hand over|send|share|provide|attach|show)\s+(?:you )?(?:(?:a|the|actual|real) )?(?:photo|picture|image|portrait)s?(?: directly)?(?: here| in this chat| to you)?$/iu
-
-const DELIVERY_CLAUSES = [
-  /^(?:which subject (?:should|do) i (?:show|send)|reply with (?:its|the) exact name|no photo prepared|photo preparation result)\b.*$/iu,
+const CAPABILITY_DENIALS = [
   // Generic capability claims, including object-first wording, not ownership or archive facts.
   /^(?:photos|pictures|images|portraits)\s+(?:aren['’]t|are not) something (?:i|we) can (?:just |directly )?(?:hand over|send|share|provide|attach|show)(?: directly)?(?: here| in this chat| to you)?$/iu,
   /^(?:photos|pictures|images|portraits)\s+(?:aren['’]t|are not) mine to (?:hand over|send|share|provide|attach|show)(?: directly)?(?: here| in this chat| to you)?$/iu,
   /^(?:i|we)\s+(?:can(?:not|['’]t)|could(?: not|n['’]t))\s+put\s+(?:pixels|(?:the |a )?(?:photos?|pictures?|images?))\s+(?:in(?:to)? (?:your|this|the) chat|in front of you)$/iu,
   /^(?:the )?(?:actual|real) (?:photo|picture|image|portrait)\s+(?:isn['’]t|is not) something (?:i|we) can put (?:in front of you|in this chat)$/iu,
+  /^(?:i|we)(?:\s+(?:can(?:not|['’]t)|could(?: not|n['’]t)|(?:am|are) (?:not able|unable) to|don['’]t have the ability to)|(?:['’]m|['’]re) (?:not able|unable) to)\s+(?:hand over|send|share|provide|attach|show)\s+(?:you )?(?:(?:a|the|actual|real) )?(?:photo|picture|image|portrait)s?(?: directly)?(?: here| in this chat| to you)?$/iu
+]
+
+const DELIVERY_CLAUSES = [
+  /^(?:which subject (?:should|do) i (?:show|send)|reply with (?:its|the) exact name|no photo prepared|photo preparation result)\b.*$/iu,
   /^(?:there is |there's )?(?:nothing|no (?:photo|picture|image))\s+in (?:the )?sample tray\b.*$/iu,
   // An empty frame alone can describe real photography. Require a reply-local delivery cue.
   /^(?:(?:(?:i(?:['’]ve| have) got|i (?:have|only have)|i(?:['’]m| am) left with)\s+)?(?:just |only )?(?:an )?empty frame|(?:the )?frame(?:['’]s| is) empty|nothing in (?:the )?frame)\s+(?:here|for you|on my (?:end|side)|this time|for (?:now|this one))$/iu,
@@ -134,17 +135,17 @@ const QUALIFIER =
 const COMMA = /^[,，][ \t]*$/u
 // A failed search cannot include a newly made replacement image. Keep the preceding facts and miss.
 const SUBSTITUTE_IMAGE = new RegExp(
-  "^(?:here(?:['’]s| is)|i(?:['’]ve| have)? (?:made|created|drew|drawn|generated)) (?:an?|the) " +
+  "^(?:here(?:['’]s| is)|i(?:['’]ve| have)? (?:made|created|drew|drawn|generated)(?: you)?) (?:an?|the) " +
     '.{0,80}\\b(?:illustration|drawing|sketch|image|picture)\\b(?: of .+|.*(?:instead|for you))?$',
   'iu'
 )
-const SEARCH_MISS = /^(?:i|we)\s+could(?: not|n't)\s+find\b/iu
+const SEARCH_MISS = /^(?:i|we)\s+could(?: not|n['’]t)\s+find\b/iu
 
-const DISABLED_REPLY = /^(?:i|we)\s+can(?:not|['’]t)\s+(?:show|send|share|attach)\b/iu
 type PhotoReplyScope = 'owned' | 'ordinary' | 'not_found' | 'switched_off'
 
 function stripDeliveryClauses(text: string, scope: PhotoReplyScope): string {
   const allowSearchMiss = scope === 'not_found'
+  const disabled = scope === 'switched_off'
   const parts = text.split(CLAUSE_SEPARATOR)
   let content = ''
   let separator = ''
@@ -155,12 +156,13 @@ function stripDeliveryClauses(text: string, scope: PhotoReplyScope): string {
     const qualified =
       (COMMA.test(parts[i - 1] ?? '') && QUALIFIER.test(parts[i - 2]?.trim() ?? '')) ||
       (COMMA.test(next) && QUALIFIER.test(parts[i + 2]?.trim() ?? ''))
-    const disabled = scope === 'switched_off' && DISABLED_REPLY.test(trimmed)
+    const denied = NEGATIVE_DELIVERY.exec(trimmed)?.[1]?.toLowerCase()
+    const explainsSwitch = disabled && (denied === 'send' || denied === 'show' || denied === 'attach')
     const claim =
-      (scope !== 'ordinary' && PHOTO_CAPABILITY.test(trimmed)) ||
+      (!disabled && scope !== 'ordinary' && PHOTO_CAPABILITY.test(trimmed)) ||
       (allowSearchMiss && SUBSTITUTE_IMAGE.test(trimmed)) ||
-      (!disabled && NEGATIVE_DELIVERY.test(trimmed) && !(allowSearchMiss && SEARCH_MISS.test(trimmed))) ||
-      (!disabled && GENERIC_DENIAL.test(trimmed)) ||
+      (denied && !explainsSwitch && !(allowSearchMiss && SEARCH_MISS.test(trimmed))) ||
+      (!disabled && CAPABILITY_DENIALS.some((pattern) => pattern.test(trimmed))) ||
       DELIVERY_CLAUSES.some((pattern) => pattern.test(trimmed)) ||
       (!qualified && PASSIVE_CLAUSES.some((pattern) => pattern.test(trimmed)))
     if (claim) {

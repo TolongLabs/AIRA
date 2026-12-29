@@ -709,8 +709,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         }
       }
     }
-    const matched =
-      researchRow || handover || newest.portableReminder || notice ? [] : (deps.commands?.match(text, context) ?? [])
+    const allowMemberTools = !researchRow && !handover && !newest.portableReminder && !notice
+    const matched = allowMemberTools ? (deps.commands?.match(text, context) ?? []) : []
     const direct = matched.filter((command) => command.kind === 'direct')
     const commands = matched.filter((command) => command.kind !== 'direct')
     let built: BuiltPrompt
@@ -1055,10 +1055,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       }
       // The files members sent, and at most one supported link, are read before the model runs. A failure never ends
       // the turn: the prompt carries a note, and the failure is recorded.
-      const mediaOn =
-        !newest.portableReminder && !researchRow && !handover && !notice && settings['features.media']?.value !== false
-      const socialOn =
-        !newest.portableReminder && !researchRow && !handover && !notice && settings['features.social']?.value !== false
+      const mediaOn = allowMemberTools && settings['features.media']?.value !== false
+      const socialOn = allowMemberTools && settings['features.social']?.value !== false
       // identify_image may look up only pictures this turn validated, and only while media intake is on.
       const identifyOn = settings['features.identify']?.value === true
       const files = mediaToRead(batch.map((waiter) => waiter.attachments ?? []))
@@ -1317,8 +1315,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           const findings = reportDocumentSchema.parse(JSON.parse(researchRow.findings))
           run = codeRun([findings.summary, ...findings.keyFindings.map((finding) => `- ${finding.text}`)].join('\n'))
         } else {
-          const tools =
-            researchRow || handover || newest.portableReminder || notice ? [] : (deps.tools?.offered(context) ?? [])
+          const tools = allowMemberTools ? (deps.tools?.offered(context) ?? []) : []
           if (photoRequested) {
             const offersPhoto = tools.some((tool) => tool.schema.name === 'send_photo')
             const brief = photoOutcomeBrief(offersPhoto ? 'no_request' : briefOutcome, photoSubject)
@@ -1326,14 +1323,10 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           } else if (
             context.nativePhotoMode &&
             !newest.scheduled &&
-            !researchRow &&
-            !handover &&
-            !newest.portableReminder &&
-            !notice &&
+            allowMemberTools &&
             commands.length === 0 &&
             settings['features.photos']?.value === false &&
-            hasPhotoCueWord(text) &&
-            !isPhotoCancellation(text)
+            hasPhotoCueWord(text)
           ) {
             briefOutcome = 'switched_off'
             built.system.push({ name: 'context', text: photoOutcomeBrief(briefOutcome) })
@@ -1493,22 +1486,22 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       try {
         const text = splitNotSentLine(reply.text).reply
         effectiveRun = reply
-        const unavailable =
+        const explainedOutcome =
           context.photo?.outcome !== 'prepared' && (briefOutcome === 'not_found' || briefOutcome === 'switched_off')
             ? briefOutcome
             : undefined
         if (photoAttempt && deps.nativePhotos) {
           return deps.nativePhotos.cleaner.clean({
-            text: photoFactualText(text, unavailable ?? 'owned'),
+            text: photoFactualText(text, explainedOutcome ?? 'owned'),
             context,
             built,
             run: reply,
             // No successful photo to label. Preserve the persona's explanation.
-            ...(unavailable ? {} : { photoOutcome: 'pending' })
+            ...(explainedOutcome ? {} : { photoOutcome: 'pending' })
           })
         }
         return deps.cleaner.clean({
-          text: context.nativePhotoMode ? photoFactualText(text, unavailable ?? 'ordinary') : text,
+          text: context.nativePhotoMode ? photoFactualText(text, explainedOutcome ?? 'ordinary') : text,
           context,
           built,
           run: reply
