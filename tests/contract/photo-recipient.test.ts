@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 import { queueModel } from '../support/app.js'
-import { photoChat } from '../uat/photo-chat.js'
-import { photoSearch } from '../uat/photo-search.js'
+import { photoChat } from '../support/photo-chat.js'
+import { photoSearch } from '../support/photo-search.js'
 
 describe('native test recipient', () => {
   it.each(['dm', 'group'] as const)(

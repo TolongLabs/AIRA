@@ -1,9 +1,8 @@
 import { createSerpApiPhotoSearch } from '../../src/tools/photo-discovery.js'
 import type { ToolPorts } from '../../src/tools/ports.js'
-import type { Scene } from './photo-scenes.js'
 
 // The same results in the same order for every search. URLs do not reveal the subjects.
-const titles: Record<Scene, string> = {
+const titles = {
   map: 'Driver Kestrel circuit map',
   blue: 'Blue bicycle',
   ground: 'Tennis court at ground level',
@@ -20,13 +19,15 @@ const titles: Record<Scene, string> = {
   driver: 'Driver Kestrel | Comet Cup racing driver portrait'
 }
 
+export type Scene = keyof typeof titles
+
 const results = Object.entries(titles).map(([scene, title], index) => ({
   scene: scene as Scene,
   title,
   original: `https://assets.example.test/a${3140 + index}`,
   link: `https://archive.example.test/p${7610 + index}`
 }))
-const standings = 'https://race.example.test/standings'
+export const standings = 'https://race.example.test/standings'
 
 export function photoSearch(scenes: Map<Scene, Buffer>, condition: 'quota' | 'corrupt' | 'normal') {
   const observed = { dedicated: 0, limited: 0, secondary: 0, downloads: 0, reads: 0 }
