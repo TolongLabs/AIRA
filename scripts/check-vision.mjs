@@ -68,15 +68,16 @@ function run(directory, stage, files, flags) {
   const total = report.numTotalTests
   console.info(JSON.stringify({ stage, complete, passed, total }))
   if (child.status !== 0 || !report.success || !complete || !total || passed !== total) {
-    // Vitest prints beforeAll errors in the verbose output but marks every case pending in JSON.
-    const blocked =
-      !complete ||
-      !total ||
-      report.numPendingTests === total ||
-      report.testResults.some((result) =>
-        result.assertionResults.some((test) => test.failureMessages.some((message) => message.includes('BLOCKED:')))
-      )
-    throw new Error((blocked ? 'BLOCKED: ' : 'FAIL: ') + stage)
+    // Setup failures can appear at suite level with every individual case marked pending.
+    const messages = report.testResults.flatMap((result) => [
+      result.message,
+      ...result.assertionResults.flatMap((test) => test.failureMessages)
+    ])
+    const reason = messages.map((message) => message?.match(/BLOCKED: ([^\r\n]+)/u)?.[1]).find(Boolean)
+    if (reason) throw new Error(`BLOCKED: ${stage} (${reason})`)
+    if (!complete || !total || report.numPendingTests === total)
+      throw new Error(`BLOCKED: ${stage} did not run in full. See suite errors above.`)
+    throw new Error('FAIL: ' + stage)
   }
 }
 
