@@ -325,6 +325,8 @@ the gateway's replay journal to resume an uncertain event. Verify paired, health
 if needed, revoke new grants, drain/settle and roll back the pair before resuming ordinary service.
 The selected owner profile must use the independent, reviewed runner hook seam. Verify both the
 public pin and the exact installed owner-patched source in a disposable fixture before activation.
+For the source check, reverse the exact `autofetch-addressed` v2 patch in memory when present.
+Keep it on disk. Reject partial or repeated edits and any unreviewed change to the seven source files.
 For persona stickers on owned photo replies, upgrade the core first while retaining the original
 route marker. With the selected gateway stopped and no owned dispatch in flight, replace the helper
 with the fixture-verified revision, verify the existing native `sticker-media-type` hook, then add

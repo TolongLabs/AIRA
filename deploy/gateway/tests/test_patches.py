@@ -116,6 +116,19 @@ class ApplyTest(unittest.TestCase):
 
 
 class AgentOverlayTests(unittest.IsolatedAsyncioTestCase):
+    def test_photo_pin_reverses_exact_addressed_autofetch_only_in_memory(self):
+        addressed = next(p for p in patches.patches() if p["name"] == "autofetch-addressed")
+        before, after = addressed["edits"][0]
+        files = {rel: b"" for rel in patches.PHOTO_FILES}
+        files[patches.ADAPTER] = after.encode()
+        expected = {**files, patches.ADAPTER: before.encode()}
+        self.assertEqual(patches.photo_originals(files), expected)
+        self.assertEqual(files[patches.ADAPTER], after.encode())
+        for drift in (after + after, after.replace("except TypeError:", "except Exception:")):
+            with self.subTest(drift=drift), self.assertRaises(ValueError):
+                patches.photo_originals({**files, patches.ADAPTER: drift.encode()})
+
+
     async def test_raw_poll_isolates_canaries_before_offers_and_releases_empty_batches(self):
         # Exercise the installed boundary without importing Hermes or starting transport.
         namespace = dict(globals())
