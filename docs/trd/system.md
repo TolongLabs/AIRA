@@ -238,7 +238,7 @@ not a web photo, does not authorize another photo claim, and never changes the p
 The adapter attempts the sticker once within the existing text claim; failure cannot resend text.
 An older marker or standalone route has the original text-claim shape with no sticker.
 Use only fixture-proven adapter revisions and outbound MIME types. Activation follows paired
-installation, pinned source verification and the acceptance gates in [Harness](harness.md#web-photo-acceptance).
+installation, pinned source verification and the [route checks](harness.md#web-photo-route-and-model-checks).
 
 Only a bridge-proven native event timestamp at or after the selected generation's activation cutoff
 can authorize an image. Missing, old or implausibly future timestamps can never grant image authority.

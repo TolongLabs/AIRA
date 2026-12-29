@@ -29,7 +29,7 @@ built. [Traceability](trd/traceability.md) records what the code at this commit 
 | [Records](trd/records.md)                 | Turn records, failure records, logs, redaction, retention                                                   | `docs/trd/records.md`         |
 | [Data and Settings](trd/data.md)          | The SQLite file and tables, the settings hierarchy, configuration files                                     | `docs/trd/data.md`            |
 | [Persistence](trd/storage.md)             | Stores, write promises, restart safety, the disk guard, snapshots, the off-host copy, analytics, migrations | `docs/trd/storage.md`         |
-| [Test Harness](trd/harness.md)            | Test layers, recordings, simulators, benchmarks, gates and standalone installation smoke                    | `docs/trd/harness.md`         |
+| [Test Harness](trd/harness.md)            | Test layers, group and media acceptance, recordings, benchmarks, gates and standalone installation smoke    | `docs/trd/harness.md`         |
 | [Research and Reports](trd/research.md)   | `/research` jobs, the findings mold, the PDF offer, the report renderer                                     | `docs/trd/research.md`        |
 | [Owner Site](trd/site.md)                 | The site, owner authority modes, API, character studio and design contract                                  | `docs/trd/site.md`            |
 | [Deployment](trd/deployment.md)           | CI, release image, standalone host CLI, attach and update, legacy deploy and cutover                        | `docs/trd/deployment.md`      |

@@ -93,7 +93,7 @@ photo switch is on when the message contains a phrase from one multilingual cue 
 message that carried a photo, or comes from a sender whose previous turn in this chat was a photo turn
 (delivered, unsent or unavailable) within 10 minutes. No other pattern decides ownership; `@`, conditional,
 reported-speech and direct-command text do not veto it. A message without a cue is passed and cannot
-send a photo. Cue recall is a gated number ([Harness](harness.md#web-photo-acceptance)).
+send a photo. The [model checks](harness.md#web-photo-route-and-model-checks) measure cue recall.
 
 The cue includes shared requests such as “could we see” and contracted appearance questions such as
 “what’s it look like?” A cue only asks the model for a decision. If several subjects fit a request for

@@ -413,7 +413,7 @@ when the deadline allows. If regeneration cannot run or still breaks role, the t
 in-character error line. The cleaner records `fourth_wall`. The failure stores only the matched pattern name as
 `persona_leak`.
 
-### Requested photo outcome
+### Requested Photo Outcome
 
 Showing a real photo is the character's own ability. No persona-facing text names a tool, code, a system or an
 attachment mechanism, and the persona never breaks the fourth wall about it

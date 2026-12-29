@@ -374,8 +374,8 @@ newly recognized wording, rather than reinterpret it as fresh authority; retain 
 replay tombstones. Do not rewrite or clear the frozen plan to force a retry. Durable public
 identification citations must remain valid under the previously deployed evidence parser.
 
-The preflight is the existing [owner source fixture](harness.md#web-photo-acceptance). Supply the
-public pinned checkout and the separate seven-file reviewed owner baseline, never a live profile:
+Run the [owner source fixture](harness.md#web-photo-route-and-model-checks) before deploying. Supply the
+public pinned checkout and the separate seven-file reviewed owner baseline. Keep live profiles out of this test.
 
 ```sh
 python3 tests/install/run_hermes_legacy_photo_fixture.py "$PUBLIC_PIN" \
