@@ -17,6 +17,7 @@ import {
 } from './link-intake.js'
 import {
   clipLinkText,
+  clipVideoDescription,
   clipVideoSpeech,
   LINK_TRANSCRIPT_PREFIX,
   linkEvidenceReserve,
@@ -344,7 +345,8 @@ function formatLinkLines(link: LinkReading, share: number): string[] {
   const safeDesc = sanitizeMediaText(link.reading.description)
   const safeTranscript =
     readKind === 'video' && link.reading.transcript ? sanitizeMediaText(link.reading.transcript) : undefined
-  const description = clip(safeDesc, safeTranscript ? Math.floor(readingBudget * 0.4) : readingBudget)
+  const clipDescription = readKind === 'video' ? clipVideoDescription : clip
+  const description = clipDescription(safeDesc, safeTranscript ? Math.floor(readingBudget * 0.4) : readingBudget)
   const transcript = safeTranscript ? clipVideoSpeech(safeTranscript, readingBudget - description.length) : undefined
   const label = link.preview ? 'preview image' : readKind
   const lines = [...threadLines, postLine, ...note, `  ${label}: ${description}`]
@@ -381,7 +383,8 @@ export function mediaPromptText(
   if (totalItems > 0) {
     const share = Math.floor(MEDIA_TEXT_BUDGET / totalItems)
     const clipped = result.readings.map(({ kind, reading }) => {
-      const description = clip(reading.description, reading.transcript ? Math.floor(share * 0.4) : share)
+      const clipDescription = kind === 'video' ? clipVideoDescription : clip
+      const description = clipDescription(reading.description, reading.transcript ? Math.floor(share * 0.4) : share)
       const clipSpeech = kind === 'video' ? clipVideoSpeech : clip
       const transcript = reading.transcript ? clipSpeech(reading.transcript, share - description.length) : undefined
       return { kind, reading: { description, ...(transcript ? { transcript } : {}) } }

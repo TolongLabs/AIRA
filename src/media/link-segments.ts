@@ -135,6 +135,12 @@ export function clipLinkText(raw: string, maxChars: number): string {
   return `${slice.trimEnd()}…`
 }
 
+/** Do not present a cropped time as a clock reading. */
+export function clipVideoDescription(raw: string, maxChars: number): string {
+  const text = clipLinkText(raw, maxChars)
+  return text.endsWith('…') ? text.replace(/\[\d*(:\d{0,2}){0,2}…$/, '…') : text
+}
+
 /** Keep speech in source order. Never move a timestamp onto words from later in its passage. */
 export function clipVideoSpeech(raw: string, maxChars: number): string {
   const text = raw.trim().toWellFormed()
@@ -144,10 +150,10 @@ export function clipVideoSpeech(raw: string, maxChars: number): string {
   const marker = budget >= 5 ? ' … ' : '…'
   const available = budget - marker.length
   let tailStart = text.length - Math.floor(available / 2)
-  const times = Array.from(text.matchAll(/\[\d+:[0-5]\d\]/g))
+  const times = Array.from(text.matchAll(/\[\d+:(?:[0-5]\d:)?[0-5]\d\]\s*/g))
   const last = times.at(-1)
   // Borrow from the opening if the closing timestamp would just miss the cut.
-  const minimumHead = Math.max(Math.ceil(available / 3), text.match(/^\[\d+:[0-5]\d\]\s*\S+/)?.[0].length ?? 0)
+  const minimumHead = Math.max(Math.ceil(available / 3), times[0]?.index === 0 ? times[0][0].length + 2 : 0)
   if (last && text.length - last.index <= available - minimumHead) {
     tailStart = Math.min(tailStart, last.index)
   }
@@ -220,13 +226,14 @@ function evidenceParts(evidence: LinkSegmentEvidence): EvidenceParts {
     const seconds = Math.max(1, segment.endSec - segment.startSec)
     const start = formatClock(segment.startSec)
     const end = formatClock(segment.endSec)
+    const label = whole ? '' : `[${start}–${end}] `
     descriptions.push({
-      label: whole ? '' : `[${start}–${end}] `,
+      label,
       text: sanitizeMediaText(reading.description).trim().toWellFormed() || '…',
       seconds
     })
     const speech = reading.transcript ? sanitizeMediaText(reading.transcript).trim().toWellFormed() : ''
-    if (speech) transcripts.push({ label: whole ? '' : `[${start}] `, text: speech, seconds })
+    if (speech) transcripts.push({ label, text: speech, seconds })
   }
   return { coverage: buildCoverageLine(plan, gaps, durationSec), descriptions, transcripts, gapCount: gaps.length }
 }
@@ -354,7 +361,7 @@ export function renderLinkEvidence(evidence: LinkSegmentEvidence, maxChars: numb
     // Short speech or description gives its unused allocation to the other kind of evidence.
     descriptionBudget = Math.min(totalDescription, available - transcriptBudget)
   }
-  const description = prefix + renderParts(descriptions, descriptionBudget)
+  const description = prefix + renderParts(descriptions, descriptionBudget, clipVideoDescription)
   return transcriptBudget > 0
     ? { description, transcript: renderParts(transcripts, transcriptBudget, clipVideoSpeech) }
     : { description }
