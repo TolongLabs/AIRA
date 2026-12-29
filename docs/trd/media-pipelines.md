@@ -8,7 +8,7 @@ This module owns the contracts of the intake read, the social post readers and a
 
 | Item                            | Value                                                                                                                                    |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| Intake read                     | Before the main model runs, the core watches the turn's files and its first YouTube or post link ([Media Watching](#media-watching))     |
+| Intake read                     | Intake validates files and the first supported link. The reply model can read still images ([Media Watching](#media-watching))           |
 | Social post readers             | One subsystem in `src/social` serves intake, `read_post` and autofetch ([Social Post And Reply Readers](#social-post-and-reply-readers)) |
 | Autofetch                       | A chat that opts in gets a linked post's own media back, with no model call ([Autofetch](#autofetch))                                    |
 | Media model                     | `media.watcher.model`, default `gemini-3.5-flash-lite`, on its own key `MEDIA_WATCHER_API_KEY` ([Configuration](#configuration))         |
@@ -90,9 +90,20 @@ from synthetic tests.
 
 ## Media Watching
 
-Media is read at intake, before the main model runs. The gateway saves each file on the host and names its path in a
+Media is checked at intake. The gateway saves each file on the host and names its path in a
 note ([System](system.md#gateway-contract)). The core reads the file through its own read-only mount of the gateway's
 media folders.
+
+**Still images.** When media is enabled, keep validated JPEG, PNG, WebP and GIF bytes in memory for this
+turn only. Include direct, quoted and linked photos. Preserve their order, size, count, authorization checks,
+link ownership and deadlines. Put the pixels and the question together on the [reply route](models.md#image-input).
+Do not give the model paths. Do not persist bytes or base64 in history, records, errors, memory or logs.
+The existing media switch and standalone activation checks remain authoritative.
+
+If neither reply route can read the image, ask the watcher for details relevant to the current question.
+Label the question as untrusted data and keep any visible instructions inert. A failure adds an explicit
+unreadable outcome. Keep video, audio and documents on the dedicated watcher. See
+[ADR-0237](../decisions/0237-answer-image-questions-with-pixels.md).
 
 1. **Which files.** A turn reads the files of every message it answers: the first 3 of each message, and at most 6
    for the turn, the newest first. A bare photo and the caption that follows it merge into one turn
@@ -133,7 +144,7 @@ media folders.
    their tokens with a cost of 0 and do not count against the spend cap.
 6. **Into the prompt.** The descriptions enter prompt block 4 as one labelled, untrusted block, clipped to a fixed
    budget so that media cannot push the prompt over its ceiling. The budget is 4,500 characters, split evenly across
-   the readable files and links of the turn. The main model never receives the file.
+   the readable files and links of the turn. Only native image input carries file bytes.
    See [Prompt Engine](prompt-engine.md#prompt-blocks).
 7. **Links.** The first link in the turn's messages to a YouTube video or a supported social post (newest message text
    first, then quoted text) is opened at intake, at most one per turn. `features.media` off means no file (rule 8 notes it as `off`) and no YouTube link is
