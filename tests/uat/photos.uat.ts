@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { type ModelClient, ModelError } from '../../src/models/types.js'
 import { photoChat } from '../support/photo-chat.js'
 import { photoSearch, type Scene } from '../support/photo-search.js'
 import { evaluator, judge, replyClient, replyModel } from './model.js'
@@ -41,6 +42,10 @@ async function identify(data: Buffer) {
   return Object.hasOwn(labels, key) ? key : 'unknown'
 }
 
+function unavailable(error: unknown) {
+  return error instanceof ModelError && ['auth', 'rate_limit', 'transient'].includes(error.kind)
+}
+
 const cases: PhotoCase[] = [...requests, ...controls]
 const shown =
   'Grade the wording only. The recipient verified that the requested image arrived with this reply. ' +
@@ -80,6 +85,11 @@ describe('web photos at the test recipient', () => {
     scenes = await photoScenes()
     expect(scenes.size).toBe(Object.keys(labels).length)
     expect(new Set([...scenes.values()].map((png) => png.toString('base64'))).size).toBe(scenes.size)
+    // Use a distractor to check the separate judge's image input before the scored cases.
+    const label = await identify(scenes.get('blue')!).catch(() => {
+      throw new Error('BLOCKED: the loopback judge cannot accept an image')
+    })
+    expect(label).toBe('blue')
   }, 165_000)
 
   it.each(cases)(
@@ -105,8 +115,20 @@ describe('web photos at the test recipient', () => {
         passed: false
       }
       let stage = 'startup'
+      let replyUnavailable = false
       try {
-        const send = await photoChat(replyClient(), replyModel, ports, kind, photosOff)
+        const provider = replyClient()
+        const client: ModelClient = {
+          async call(request, signal) {
+            try {
+              return await provider.call(request, signal)
+            } catch (error) {
+              if (!signal?.aborted && unavailable(error)) replyUnavailable = true
+              throw error
+            }
+          }
+        }
+        const send = await photoChat(client, replyModel, ports, kind, photosOff)
         if (item.prior) {
           stage = 'prior'
           const prior = await send('previous', item.prior)
@@ -160,9 +182,12 @@ describe('web photos at the test recipient', () => {
         )
         expect(report.reply).toBe(true)
         completed.add(id)
-        report.passed = true
+        // A correctly explained miss may fit the aggregate threshold. It is still a missed subject.
+        report.passed = report.actual === expected
       } catch (error) {
         if (error instanceof Error && error.message.startsWith('BLOCKED:')) throw error
+        if (unavailable(error)) throw new Error(`BLOCKED: the loopback judge was unavailable during ${stage}`)
+        if (replyUnavailable) throw new Error(`BLOCKED: the loopback reply model was unavailable for ${id}`)
         // Never forward raw model responses, native messages or child-process errors into reports.
         throw new Error(`Photo acceptance failed for ${id} during ${stage}`)
       } finally {
