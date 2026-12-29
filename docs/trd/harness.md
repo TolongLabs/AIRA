@@ -324,3 +324,21 @@ Build the production site, install the browsers with `bunx playwright install --
 and run `bun run test:dashboard` from the repository root. Each engine opens a new browser context pointed at a
 loopback core listener, temporary SQLite data, and a controlled owner service. The smoke journey checks summary
 values, navigation, refresh, phone drawer focus, 320-pixel reflow and automated accessibility rules.
+
+## Group Context Acceptance
+
+Use a loopback OpenAI-compatible test gateway with a test credential in `AIRA_UAT_KEY`. Keep production
+accounts and real chat data out of this run. Set `AIRA_UAT_URL` to change the default
+`http://127.0.0.1:8317/v1`. Select separate reply and grading models with `AIRA_UAT_MODEL` and
+`AIRA_UAT_JUDGE`. The defaults are `gpt-6.3-astra` and `gpt-6.2-sol`.
+
+```sh
+bun run test tests/contract/group-context.test.ts && \
+  bun run test --config vitest.uat.config.ts group-context --reporter=verbose --silent=false
+```
+
+Seed `group-578-v1` runs two phrasings each for directions, arithmetic, attribution and a two-topic recap.
+Two controls disable chaining or inject a conflicting venue in another chat. Each case starts fresh storage,
+the example character and a simulated gateway. Only the grader sees the acceptance criteria. The test checks
+the final bubbles for required and forbidden tokens and grades paraphrases separately. A missing model,
+invalid verdict or failed assertion fails the run. Record the revision and per-case checks with the PR.
