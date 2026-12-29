@@ -17,6 +17,7 @@ const modelTarget = (deepEffortDefault: string) =>
     provider: z.string(),
     model: z.string(),
     baseUrl: z.string(),
+    imageInput: z.boolean().optional(),
     // Sent per provider (docs/trd/models.md#providers-and-effort). Empty: the model's own default.
     effort: z.string().default(''),
     // Effort on the light route (docs/trd/models.md#effort-routes). Empty: the role's normal effort.

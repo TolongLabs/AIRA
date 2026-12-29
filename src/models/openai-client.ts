@@ -18,9 +18,11 @@ export interface OpenAiClientOptions {
   fetch?: typeof fetch
 }
 
+type UserPart = { type: 'image_url'; image_url: { url: string } } | { type: 'text'; text: string }
+
 type ChatMessage =
   | { role: 'system'; content: string }
-  | { role: 'user'; content: string }
+  | { role: 'user'; content: string | UserPart[] }
   | {
       role: 'assistant'
       content: string
@@ -53,7 +55,17 @@ export function toChatCompletionsBody(request: ModelRequest, effort = ''): Recor
   }
   for (const msg of request.messages) {
     if (msg.role === 'user') {
-      messages.push({ role: 'user', content: msg.content })
+      if (!msg.images?.length) {
+        messages.push({ role: 'user', content: msg.content })
+        continue
+      }
+      const parts: UserPart[] = []
+      for (const image of msg.images) {
+        const url = `data:${image.contentType};base64,${image.data.toString('base64')}`
+        parts.push({ type: 'image_url', image_url: { url } })
+      }
+      parts.push({ type: 'text', text: msg.content })
+      messages.push({ role: 'user', content: parts })
     } else if (msg.role === 'assistant') {
       const entry: ChatMessage = { role: 'assistant', content: msg.content }
       // The server's reasoning goes back with its own step. Another provider's state is dropped.
@@ -187,16 +199,33 @@ export function fromChatCompletionsBody(body: unknown, prices: OpenAiClientOptio
   }
 }
 
-const diagnostics = new WeakMap<ModelError, string>()
+const diagnostics = new WeakMap<ModelError, { body: string; status?: number }>()
+
+/** Providers can echo the entire image payload in any error field, including a nested SDK cause. */
+export function protectImageErrors(client: ModelClient): ModelClient {
+  return {
+    async call(request, signal) {
+      const hasImages = request.messages.some((msg) => msg.role === 'user' && msg.images?.length)
+      try {
+        return await client.call(request, signal)
+      } catch (error) {
+        if (!hasImages) throw error
+        if (!(error instanceof ModelError)) throw new ModelError('malformed', 'unexpected provider response')
+        const status = diagnostics.get(error)?.status
+        throw new ModelError(error.kind, status === undefined ? 'image request failed' : `HTTP ${status}`)
+      }
+    }
+  }
+}
 
 /** Verbatim provider data is kept outside enumerable error fields and is only for failure_diagnostics. */
 export function providerDiagnostics(error: unknown): string | undefined {
-  return error instanceof ModelError ? diagnostics.get(error) : undefined
+  return error instanceof ModelError ? diagnostics.get(error)?.body : undefined
 }
 
-function providerError(kind: ModelFailureKind, message: string, body: string): ModelError {
+function providerError(kind: ModelFailureKind, message: string, body: string, status?: number): ModelError {
   const error = new ModelError(kind, message)
-  diagnostics.set(error, body.slice(0, 200))
+  diagnostics.set(error, { body: body.slice(0, 200), status })
   return error
 }
 
@@ -235,14 +264,14 @@ export function errorForStatus(status: number, bodyText: string): ModelError {
     // A non-JSON body carries no safe provider code.
   }
   const safeCode = typeof code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : undefined
-  return providerError(kind, `HTTP ${status}${safeCode === undefined ? '' : `: ${safeCode}`}`, bodyText)
+  return providerError(kind, `HTTP ${status}${safeCode === undefined ? '' : `: ${safeCode}`}`, bodyText, status)
 }
 
 export function createOpenAiClient(options: OpenAiClientOptions): ModelClient {
   const endpoint = `${options.baseUrl.replace(/\/+$/, '')}/chat/completions`
   const fetchFn = options.fetch ?? globalThis.fetch
 
-  return {
+  return protectImageErrors({
     async call(request, signal) {
       if (signal?.aborted) {
         throw new ModelError('transient', 'aborted')
@@ -301,5 +330,5 @@ export function createOpenAiClient(options: OpenAiClientOptions): ModelClient {
       const parsed = fromChatCompletionsBody(json, options.prices)
       return parsed.model === '' ? { ...parsed, model: request.model } : parsed
     }
-  }
+  })
 }
