@@ -7,18 +7,24 @@ import {
   type WatchResult,
   type WatchUrlSource
 } from './gemini-watcher.js'
-import { type MediaFile, type MediaKind, type MediaLimits, mediaFault, mediaKindOf } from './limits.js'
+import {
+  type MediaFile,
+  type MediaKind,
+  type MediaLimitFault,
+  type MediaLimits,
+  mediaFault,
+  mediaKindOf
+} from './limits.js'
 import { sanitizeMediaText } from './text.js'
 
 export { sanitizeMediaText } from './text.js'
 
 export interface MediaIntakeOptions {
+  question?: string
   watcher?: MediaWatcher
   limits: MediaLimits
   timeoutMs: number
 }
-
-type MediaLimitFault = 'unsupported type' | 'empty file' | 'too large' | 'too long'
 
 export type MediaFailureReason = MediaLimitFault | 'off' | 'unavailable' | 'unreadable'
 
@@ -33,19 +39,6 @@ export type MediaOutcome =
       error?: unknown
       durationMs: number
     }
-
-function faultReason(fault: string): Exclude<MediaFailureReason, 'off'> {
-  if (
-    fault === 'unsupported type' ||
-    fault === 'empty file' ||
-    fault === 'too large' ||
-    fault === 'too long' ||
-    fault === 'unavailable'
-  ) {
-    return fault
-  }
-  return 'unreadable'
-}
 
 function isUnavailableError(err: unknown): boolean {
   return (
@@ -167,7 +160,8 @@ export async function readMedia(
   const startedAt = performance.now()
   const kind = mediaKindOf(file.contentType)
 
-  if (!options.watcher) {
+  const watcher = options.watcher
+  if (!watcher) {
     return {
       ok: false,
       ...(kind !== undefined ? { kind } : {}),
@@ -181,7 +175,7 @@ export async function readMedia(
     return {
       ok: false,
       ...(kind !== undefined ? { kind } : {}),
-      reason: faultReason(fault),
+      reason: fault,
       durationMs: elapsedMs(startedAt)
     }
   }
@@ -191,7 +185,10 @@ export async function readMedia(
   }
 
   return runWithTimeout(
-    (abortSignal) => (options.watcher as MediaWatcher).watch(file, abortSignal),
+    (abortSignal) =>
+      kind === 'image' && options.question
+        ? watcher.watch(file, abortSignal, options.question)
+        : watcher.watch(file, abortSignal),
     kind,
     options.timeoutMs,
     startedAt,
