@@ -9,13 +9,19 @@ export class PrivateSearchError extends Error {
   }
 }
 
-// Dates and side-by-side years, model numbers or versions are not one dialling sequence.
+// Classify each digit run in context. Never remove numbers from the text sent to a provider.
 export function hasPhoneNumber(query: string): boolean {
-  const text = query
-    .replace(/\b(?:19|20)\d{2}-\d{2}-\d{2}\b/g, 'date')
-    .replace(/\b\d{1,2}\.\d{1,2}(?:\s+\d{1,2}\.\d{1,2})+\b/g, 'versions')
-  for (const [run] of text.matchAll(/\+?\d(?:[\s().+-]*\d){7,}/g)) {
-    if (/^\d{4}(?:\s+\d{4})+$/.test(run) && /\b(?:19|20)\d{2}\b/.test(run)) continue
+  const text = query.replace(/\b(?:19|20)\d{2}[-/]\d{2}[-/]\d{2}(?=T\d|\b)/gi, 'date')
+  for (const match of text.matchAll(/\+?\d(?:[\s().+-]*\d){7,}/g)) {
+    const run = match[0]
+    const before = text.slice(0, match.index)
+    if (/^(?:\+|0)|\d{8}/.test(run) || /\b(?:tel|phone|mobile|call|contact|whatsapp|number|sms|fax)\W*$/i.test(before))
+      return true
+    // Treat comparisons as separate tokens. Keep other separated phone formats protected.
+    const otherDigits = run.replace(/\b(?:19|20)\d{2}(?:[\s-]+(?:19|20)\d{2})+\b/g, '').replace(/\D/g, '')
+    if (otherDigits.length < 8) continue
+    if (/^\d{4,5}(?:\s+\d{4,5})+$/.test(run) && /\p{L}\s+$/u.test(before)) continue
+    if (/^\d{1,3}(?:\.\d{1,3})+(?:\s+(?:-\s+)?(?:\d{1,3}(?:\.\d{1,3})+|(?:19|20)\d{2}))+$/u.test(run)) continue
     return true
   }
   return false
@@ -30,18 +36,26 @@ const PRIVATE =
   /\b(?:confidential|strictly private|internal only|do not share|rahsia)\s*[:=-]|\b(?:confidential|private|internal)\s+(?:project|codename|memo|document)\s+\S/i
 
 // Only generalise a numbered street when the remaining locality is supplied separately.
-const STREET =
-  /\b(no\.?\s*)?(\d{1,5}[a-z]?)(,?)\s+(?:(?:jalan|jln\.?|lorong|persiaran|lebuhraya)\s+[^,\n]+|((?:[\p{L}\d.'/-]+\s+){1,5})(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|boulevard|blvd|court|ct|way|place|pl)\b\.?)/giu
+const ROAD =
+  /^(?:(?:jalan|jln\.?|lorong|persiaran|lebuhraya)\s+[^,\n]+|((?:(?:[\p{L}.'/-]+|\d{1,3}(?:st|nd|rd|th))\s+){1,5})(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|boulevard|blvd|court|ct|way|place|pl)\b\.?)/iu
+const QUANTITY = /^(?:sec(?:ond)?s?|mins?|minutes?|hrs?|hours?|days?|km|miles?|gb|tb|wheel|star)\b/i
+const MONTH =
+  /^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\S/i
 
 function streetAddress(query: string) {
-  for (const match of query.matchAll(STREET)) {
-    const [, marker, number, comma, name] = match
+  // Scan house numbers independently so skipping a year or quantity cannot hide a later address.
+  for (const match of query.matchAll(/\b(no\.?\s*)?(\d{1,5}[a-z]?)(,?)\s+/gi)) {
+    const [, marker, number, comma] = match
+    const rest = query.slice(match.index + match[0].length)
+    const road = ROAD.exec(rest)
+    if (!road) continue
     const before = query.slice(0, match.index)
-    const after = query.slice(match.index + match[0].length)
+    const after = rest.slice(road[0].length)
     if (!marker && !comma) {
       if (/^(?:19|20)\d{2}$/.test(number!)) continue
-      // A count or duration can precede a public place or phrase such as "3 day road trip".
-      if (name && /\b(?:near|from|at|in|to|by)\b/i.test(name)) continue
+      const name = road[1]
+      if (name && (QUANTITY.test(name) || (Number(number) <= 31 && MONTH.test(name)))) continue
+      if (name && /\b(?:near|from|at|in|to|by|on)\b/i.test(name)) continue
       if (name && after && !after.startsWith(',') && !/\b(?:near|at|to|from|dekat|di)\s+$/i.test(before)) continue
     }
     return { before, after }

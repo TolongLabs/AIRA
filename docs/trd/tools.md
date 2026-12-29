@@ -432,7 +432,8 @@ details and explicitly private material. In `search.privacy: balanced` (default)
 numbered street address to a supplied locality when possible. Refuse ambiguous addresses.
 In `strict`, refuse recognised addresses outright. Keep ordinary names, places, dates and product
 numbers usable. Distinguish grouped years, version comparisons and dates from phone numbers.
-Treat street names with a year or travel time as public topics unless a house number is clear.
+Check each possible house number separately. An earlier count or date must not hide a later address.
+Keep public place names after dates, distances and durations usable.
 For example, a search for cafés near a numbered street in Bangsar can send
 `cafés near Bangsar`. Never infer a missing locality from chat history.
 
