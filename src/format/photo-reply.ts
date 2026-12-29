@@ -135,11 +135,10 @@ const QUALIFIER =
 const COMMA = /^[,，][ \t]*$/u
 // A failed search cannot include a newly made replacement image. Keep the preceding facts and miss.
 const SUBSTITUTE_IMAGE = new RegExp(
-  "^(?:here(?:['’]s| is)|i(?:['’]ve| have)? (?:made|created|drew|drawn|generated)(?: you)?) (?:an?|the) " +
+  "^(?:here(?:['’]s| is)|(?:i(?:['’]ve| have)? )?(?:made|created|drew|drawn|generated)(?: you)?) (?:an?|the) " +
     '.{0,80}\\b(?:illustration|drawing|sketch|image|picture)\\b(?: of .+|.*(?:instead|for you))?$',
   'iu'
 )
-const SEARCH_MISS = /^(?:i|we)\s+could(?: not|n['’]t)\s+find\b/iu
 
 type PhotoReplyScope = 'owned' | 'ordinary' | 'not_found' | 'switched_off'
 
@@ -157,11 +156,12 @@ function stripDeliveryClauses(text: string, scope: PhotoReplyScope): string {
       (COMMA.test(parts[i - 1] ?? '') && QUALIFIER.test(parts[i - 2]?.trim() ?? '')) ||
       (COMMA.test(next) && QUALIFIER.test(parts[i + 2]?.trim() ?? ''))
     const denied = NEGATIVE_DELIVERY.exec(trimmed)?.[1]?.toLowerCase()
-    const explainsSwitch = disabled && (denied === 'send' || denied === 'show' || denied === 'attach')
+    const explainsOutcome =
+      (disabled && denied !== 'find' && denied !== 'confirm') || (allowSearchMiss && denied === 'find')
     const claim =
       (!disabled && scope !== 'ordinary' && PHOTO_CAPABILITY.test(trimmed)) ||
       (allowSearchMiss && SUBSTITUTE_IMAGE.test(trimmed)) ||
-      (denied && !explainsSwitch && !(allowSearchMiss && SEARCH_MISS.test(trimmed))) ||
+      (denied && !explainsOutcome) ||
       (!disabled && CAPABILITY_DENIALS.some((pattern) => pattern.test(trimmed))) ||
       DELIVERY_CLAUSES.some((pattern) => pattern.test(trimmed)) ||
       (!qualified && PASSIVE_CLAUSES.some((pattern) => pattern.test(trimmed)))
@@ -198,16 +198,19 @@ function withoutPhotoDenials(text: string): string {
 /** Remove only delivery directives/claims, not ordinary facts about a photo or its subject. */
 export function photoFactualText(text: string, scope: PhotoReplyScope = 'owned'): string {
   const factual = text
-    .replace(/\bphoto['’]s not happening[^.!?。！？\n]*(?:[.!?。！？][ \t]*(?:\([^\n)]*\))?)?/giu, '')
     .replace(/!\[[^\]\n]*\]\([^\n)]*\)/gu, '')
     .replace(/^\s*MEDIA:.*$/gim, '')
     .replaceAll(BUBBLE_BREAK, '')
-  let withoutStatus = factual
+  let withoutStatus =
+    scope === 'switched_off'
+      ? factual
+      : factual.replace(/\bphoto['’]s not happening[^.!?。！？\n]*(?:[.!?。！？][ \t]*(?:\([^\n)]*\))?)?/giu, '')
   for (const group of [...Object.values(legacyNotices), ...Object.values(notices)]) {
     for (const [outcome, notice] of Object.entries(group)) {
       // Generic acknowledgements can be legitimate factual speech, not a status unless in photo history.
       if (outcome === 'confirmed' && !Object.values(legacyNotices).includes(group)) continue
       if (outcome === 'disabled' && scope === 'switched_off') continue
+      if (outcome === 'unavailable' && scope === 'not_found') continue
       const escaped = notice.replace(/[.*+?^$${}()|[\]\\]/g, '\\$&')
       withoutStatus = withoutStatus.replace(new RegExp(escaped, 'giu'), '')
     }
