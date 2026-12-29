@@ -720,6 +720,9 @@ AGENTS_FALLBACK = r'''    @staticmethod
                     stock = re.sub(rf"@{bare}\b[,:\-]*\s*", "", stock)
                     if bot in mentioned:
                         cleaned = re.sub(rf"(?<!\S)@{bare}(?=$|\s|[,.!?;，。！？；]|[:\-](?=\s|$))[,:\-]*\s*", "", cleaned)
+                # A verified leading address suffices to hold a command, even with another mention.
+                if _COMMAND.match(cleaned.strip()):
+                    return True
                 if cleaned.strip() and "@" not in cleaned and cleaned.strip() == stock.strip():
                     text = cleaned.strip()
             return bool(_COMMAND.match(text) or confirm.fullmatch(text)

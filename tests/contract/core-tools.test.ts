@@ -224,6 +224,13 @@ describe('core tools', () => {
     expect(ctx.protectedNames).toEqual(['shown_a'])
     available = true
     expect(offered()).toEqual(['agents_lookup', 'agents_prepare'])
+    for (const example of ['“/dev status-only 3”', '*/dev share 3 to A*', '_/dev_', '/DEV？', '`/Dev`']) {
+      ctx.messageText = 'Explain ' + example
+      expect(offered(), example).toEqual(['agents_lookup'])
+      expect(await call('shown_a')).toMatchObject({ ok: false, kind: 'refused' })
+    }
+    ctx.messageText = 'Ask about /dev/null and example.invalid/dev'
+    expect(offered()).toEqual(['agents_lookup', 'agents_prepare'])
     expect(await call('hidden_name')).toEqual(await call('unknown_name'))
     expect(await call('hidden_name')).toMatchObject({ ok: false, reason: 'not_shared_here' })
     expect(await call('shown')).toMatchObject({ ok: false, reason: expect.stringContaining('shown_b') })

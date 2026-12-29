@@ -76,7 +76,7 @@ function correction(reason: string): HandlerResult {
 export function agentsPrepareTool(tools: AgentsTools): ToolDefinition<z.infer<typeof prepare>> {
   const eligible = (context: TurnContext) => {
     // Actual /dev commands never reach the model. A command example in chat stays read-only.
-    if (/(?:^|[\s`"'(])\/dev(?=$|[\s`"').,!?;:])/i.test(context.messageText ?? '')) return null
+    if (/(?<![\p{L}\p{N}/])\/dev(?![\p{L}\p{N}/-])/iu.test(context.messageText ?? '')) return null
     const actor = speaker(tools, context)
     return actor && tools.canPrepare(actor) ? actor : null
   }
