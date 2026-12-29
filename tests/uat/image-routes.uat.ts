@@ -20,6 +20,7 @@ const cases = [
     question: 'Copy only the small word at the bottom of the chart, preserving case.',
     expected: chart.label
   },
+  { id: 'native-errors', question: valueQuestion, expected: String(chart.values[1]) },
   { id: 'failed-watcher', question: valueQuestion, expected: 'unreadable' }
 ] as const
 
@@ -35,6 +36,7 @@ describe('direct image routes through the local gateway', () => {
     async ({ id, question, expected }) => {
       const native = id === 'native-fallback'
       const failed = id === 'failed-watcher'
+      const errors = id === 'native-errors'
       const route: string[] = []
       const report = {
         id,
@@ -135,19 +137,22 @@ describe('direct image routes through the local gateway', () => {
               )
               route.push(`${role}:${images.length ? 'image' : 'text'}`)
               if (!user?.content.includes(question)) throw new ModelError('malformed', 'missing question')
-              if (native) {
+              if (native || (errors && images.length > 0)) {
                 report.original =
                   images.length === 1 &&
                   user.images?.[0]?.contentType === 'image/png' &&
                   user.images[0].data.equals(png)
                 if (!report.original) throw new ModelError('malformed', 'incorrect pixels')
+                if (errors) throw new ModelError('transient', 'synthetic native failure')
                 if (role === 'main') {
                   route.push('auth')
                   throw new ModelError('auth', 'main unavailable')
                 }
               } else {
                 if (role !== 'main' || !textOnly(request, png)) throw new ModelError('malformed', 'unexpected route')
-                const context = request.system.find((block) => block.name === 'context')?.text ?? ''
+                const context = errors
+                  ? user.content
+                  : (request.system.find((block) => block.name === 'context')?.text ?? '')
                 report.evidence = failed
                   ? context.includes('<media-unreadable>') && !context.includes('<media untrusted')
                   : (context.split('<media untrusted="true">')[1]?.split('</media>')[0]?.includes(expected) ?? false)
@@ -170,8 +175,8 @@ describe('direct image routes through the local gateway', () => {
           mediaWatcher,
           config(config) {
             config.media.gatewayDirs = [{ host, container: cache }]
-            config.llm.main.imageInput = native
-            config.llm.fallback.imageInput = native
+            config.llm.main.imageInput = native || errors
+            config.llm.fallback.imageInput = native || errors
             if (native) config.llm.fallback.model = replyModel
             else config.llm.main.model = replyModel
             config.llm.maxRetries = 0
@@ -211,7 +216,9 @@ describe('direct image routes through the local gateway', () => {
           ? ['main:image', 'auth', 'fallback:image']
           : failed
             ? ['watch', 'main:text']
-            : ['watch', transport, 'main:text']
+            : errors
+              ? ['main:image', 'fallback:image', 'watch', transport, 'main:text']
+              : ['watch', transport, 'main:text']
       )
       expect(report).toMatchObject({ original: true, evidence: !native, delivered: true, matched: true, meaning: true })
     },

@@ -86,6 +86,7 @@ export function createReplyVision(options: {
   return {
     images,
     messageIndex: options.messageIndex,
+    hasWatcher: Boolean(reader.watcher),
     allowed,
     onRead,
     get attemptedWatcher() {

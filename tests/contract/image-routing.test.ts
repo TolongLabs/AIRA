@@ -107,6 +107,35 @@ it.each(['refusal', 'budget'] as const)('stops on %s', async (kind) => {
   expect(vision.evidence).not.toHaveBeenCalled()
 })
 
+it.each([
+  { watcher: false, secondary: false, ms: 6000 },
+  { watcher: false, secondary: true, ms: 4000 },
+  { watcher: true, secondary: false, ms: 4000 },
+  { watcher: true, secondary: true, ms: 3000 }
+])(
+  'reserves only available image steps (watcher $watcher, fallback $secondary)',
+  async ({ watcher, secondary, ms }) => {
+    const { request, options, vision } = fixture()
+    const now = Date.now()
+    const main = fakeModel([{ text: 'done' }])
+    const client = createRoutedClient({
+      ...options,
+      now: () => new Date(now),
+      deadline: now + 12_000,
+      vision: { ...vision, hasWatcher: watcher },
+      main: { client: main, model: 'a', imageInput: true },
+      fallback: { client: fakeModel([]), model: 'b', imageInput: secondary }
+    })
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    try {
+      expect((await client.call(request)).text).toBe('done')
+      expect(timeout).toHaveBeenCalledWith(ms)
+    } finally {
+      timeout.mockRestore()
+    }
+  }
+)
+
 it('bounds a stalled native attempt even if the client ignores cancellation', async () => {
   const { request, options, vision } = fixture()
   const call = vi

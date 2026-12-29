@@ -175,8 +175,15 @@ export function createRoutedClient(options: RoutedClientOptions): RoutedModelCli
       if (vision) {
         if (!vision.allowed()) return { ok: false, error: new ModelError('transient', 'image access withdrawn') }
         if (signal?.aborted) throw new ModelError('transient', 'aborted')
-        // Leave time for the other capable role, the watcher and the text reply.
-        attemptSignal = boundedSignal(signal, remainingMs() / (role === 'main' ? 4 : 3))
+        // Reserve one share for this attempt and one for the final text reply.
+        const fallbackAvailable =
+          role === 'main' &&
+          !options.pin &&
+          options.fallback?.imageInput &&
+          !failedImages.has('fallback') &&
+          !options.breaker.isOpen('fallback')
+        const shares = 2 + (fallbackAvailable ? 1 : 0) + (vision.hasWatcher === false ? 0 : 1)
+        attemptSignal = boundedSignal(signal, remainingMs() / shares)
       }
       attemptState.count += 1
       const attempt = attemptState.count
