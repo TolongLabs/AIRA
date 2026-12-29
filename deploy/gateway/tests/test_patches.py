@@ -133,7 +133,9 @@ class AgentOverlayTests(unittest.IsolatedAsyncioTestCase):
             return dict(body=body, chatId=chat, isGroup=chat != "direct", botIds=["bot@lid"], **extra)
 
         held = [
-            message("@bot /dev show @peer", mentionedIds=["bot@lid", "peer@lid"]),
+            *(message("@bot" + sep + "/dev show @peer", mentionedIds=["bot@lid", "peer@lid"])
+              for sep in (" ", ",", ":", "-", ", ")),
+            message("/dev show @peer", mentionedIds=["peer@lid"]),
             message("@bot /dev canary", mentionedIds=["bot@lid"]), message("/DEV! canary"),
             message("canary", quotedMessageId="card", quotedParticipant="bot:4@lid"),
             message("canary", "retired", quotedMessageId="card"),

@@ -211,11 +211,12 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
     async def test_keep_an_ambiguous_addressed_command_out_of_chat_without_executing_it(self):
         def addressed(text, mid):
             return dict(message(text, chat=GROUP, mid=mid), mentionedIds=[BOT, "peer@lid"])
-        mixed = addressed("@fixture-bot /dev show @peer", "mixed")
-        comma = addressed("@fixture-bot,/dev show @peer", "comma")
+        mixed = [addressed("@fixture-bot" + sep + "/dev show @peer", f"mixed-{i}")
+                 for i, sep in enumerate((" ", ",", ":", "-", ", "))]
+        mixed.append(dict(message("/dev show @peer", chat=GROUP, mid="bare"), mentionedIds=["peer@lid"]))
         question = addressed("@fixture-bot explain /dev share 1 to A @peer", "question")
-        self.assertTrue(agents.maybe_agent(mixed))
-        self.assertEqual(await self.before(mixed, comma, question), [question])
+        self.assertTrue(all(agents.maybe_agent(m) for m in mixed))
+        self.assertEqual(await self.before(*mixed, question), [question])
         self.assertFalse(self.bodies("ingress"))
 
     async def test_native_group_and_sender_time(self):

@@ -202,8 +202,8 @@ async def _take(adapter, item):
                     event["text"] = ""
             elif event is None or event["provenance"] != "authored":
                 # Never release an ambiguous addressed group command to ordinary intake.
-                return bool(event and event["kind"] == "group" and event["mentionsBot"]
-                            and event["provenance"] == "unknown")
+                return bool(event and event["kind"] == "group" and event["provenance"] == "unknown"
+                            and (event["mentionsBot"] or _COMMAND.match(m["body"].strip())))
             elif item.approval_only:
                 event["approvalOnly"] = True
             item.event = event
