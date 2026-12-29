@@ -212,22 +212,27 @@ describe('session lists', () => {
 })
 
 describe('slash replies', () => {
-  it('explains the example values, each command and how to restore text', () => {
+  it('groups short /dev hints with argument labels instead of sample values', () => {
     const help = renderHelp()
     expect(help).toContain('*Your Agent Commands*')
-    expect(help).toContain('Send `/dev` in our DM')
-    expect(help).toContain('examples')
-    expect(help).toContain('`/dev page 2`')
+    expect(help).toContain('session numbers and group letters')
     expect(help).toContain('name and status')
-    expect(help).toContain('`/dev share 3 to A`')
-    expect(help).toContain('`/dev unshare 3 from A`')
     expect(help).toContain('new reports and questions')
-    expect(help).toContain('`/dev status-only 3`')
-    expect(help).toContain('`/dev status-only 3 off`')
-    expect(help).toContain('`/dev data`')
-    expect(help).toContain('`/dev forget 3`')
-    expect(help).toContain('`/dev disconnect mac-laptop`')
     expect(help).toContain('all its sessions')
+    expect(help).not.toMatch(/\d|mac-laptop|to A\b|from A\b|example/i)
+    const commands = help.split('\n').filter((line) => line.startsWith('- '))
+    expect(commands.map((line) => line.split(' — ')[0])).toEqual([
+      '- */dev*',
+      '- */dev page* _Number_',
+      '- */dev share* _Session_ to _Group_',
+      '- */dev unshare* _Session_ from _Group_',
+      '- */dev status-only* _Session_',
+      '- */dev status-only* _Session_ *off*',
+      '- */dev data*',
+      '- */dev forget* _Session_',
+      '- */dev disconnect* _Machine Name_'
+    ])
+    for (const line of commands) expect(line).toMatch(/ — .+\.$/)
   })
   const group = 'Build group'
   const cases: [SlashInput, string][] = [
@@ -250,7 +255,7 @@ describe('slash replies', () => {
     ],
     [
       { kind: 'data', machines: [{ machine, waiting: 1 }] },
-      '*What I Store*\n\n`mac-laptop`\n├ Kept: Name, Project, State\n├ Waiting Messages: 1\n└ Agent Texts: Deleted Within 24 Hours\n\nDelete One: `/dev forget 3`'
+      '*What I Store*\n\n`mac-laptop`\n├ Kept: Name, Project, State\n├ Waiting Messages: 1\n└ Agent Texts: Deleted Within 24 Hours\n\nDelete One: */dev forget* _Session_'
     ],
     [
       { kind: 'forget', session, waiting: 1 },

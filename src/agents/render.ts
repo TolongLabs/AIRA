@@ -140,33 +140,23 @@ function section(title: string, rows: string[]): string {
 export function renderHelp(): string {
   return [
     '*Your Agent Commands*',
-    'Send `/dev` in our DM for your list. Use your own session number, group letter and machine name in these examples.',
+    '- */dev* — Find session numbers and group letters in our DM.',
+    '- */dev page* _Number_ — View another page.',
     '',
-    '*Find A Session*',
-    '`/dev page 2`',
-    'See sessions 21–40. In a group, `/dev` only lists sessions you shared there.',
+    '*Sharing*',
+    '- */dev share* _Session_ to _Group_ — Share the session name and status.',
+    '- */dev unshare* _Session_ from _Group_ — Stop sharing.',
     '',
-    '*Share With A Group*',
-    '`/dev share 3 to A`',
-    'Show group A the name and status of session 3.',
-    '`/dev unshare 3 from A`',
-    'Stop sharing it with group A.',
-    '',
-    '*Status Only*',
-    '`/dev status-only 3`',
-    'Keep status updates for session 3. I stop sending and saving the text of new reports and questions.',
-    '`/dev status-only 3 off`',
-    'Resume text updates for session 3.',
+    '*Updates*',
+    '- */dev status-only* _Session_ — Keep status updates. Don’t send or save text from new reports and questions.',
+    '- */dev status-only* _Session_ *off* — Restore text updates.',
     '',
     '*Your Data*',
-    '`/dev data`',
-    'See what I store and how many messages are waiting.',
-    '`/dev forget 3`',
-    'Remove session 3 and its waiting messages from AIRA.',
+    '- */dev data* — See machine names and what I store.',
+    '- */dev forget* _Session_ — Remove the session and its waiting messages from AIRA.',
     '',
-    '*Disconnect A Machine*',
-    '`/dev disconnect mac-laptop`',
-    'Unlink this machine and remove all its sessions from AIRA.'
+    '*Machines*',
+    '- */dev disconnect* _Machine Name_ — Disconnect the machine and remove all its sessions from AIRA.'
   ].join('\n')
 }
 
@@ -326,7 +316,7 @@ export function renderSlash(input: SlashInput): string {
               'Agent Texts: Deleted Within 24 Hours'
             ])
         ),
-        'Delete One: ' + code('/dev forget 3')
+        'Delete One: */dev forget* _Session_'
       ].join('\n\n')
     case 'forget':
       return section('Session Forgotten', [session, deleted, 'Backups: May Keep Its Name Until They Expire'])
