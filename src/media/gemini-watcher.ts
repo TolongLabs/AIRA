@@ -65,6 +65,16 @@ const WATCHER_INSTRUCTION = [
   'Answer with only a JSON object {"description": "...", "transcript": "..."}, leaving "transcript" out when there is no speech.'
 ].join(' ')
 
+const VIDEO_INSTRUCTION = [
+  WATCHER_INSTRUCTION,
+  'In description, mark observed visual moments with [m:ss] even for silent video.',
+  'In transcript, timestamp spoken passages with [m:ss] where speech is heard.',
+  'Use the original video clock for both. Never invent or guess times. Omit uncertain timestamps.',
+  'Stay within the watched interval. Never treat a clip boundary as the end of the video.',
+  'If speech exceeds 300 words, keep the opening and final words of the watched interval with their times',
+  'and mark the missing middle with an ellipsis (…).'
+].join(' ')
+
 // Explicit provider filtering reasons, not every non-STOP finish reason.
 const REFUSAL_FINISH_REASONS: ReadonlySet<string> = new Set([
   'SAFETY',
@@ -170,12 +180,16 @@ function errorForStatus(status: number, bodyText: string, apiKey: string, retryA
   return new MediaWatchError(kind, message, detail)
 }
 
-function requestBodyFor(mediaPart: Record<string, unknown>, lowResolution = false): Record<string, unknown> {
+function requestBodyFor(
+  mediaPart: Record<string, unknown>,
+  instruction: string,
+  lowResolution = false
+): Record<string, unknown> {
   return {
     contents: [
       {
         role: 'user',
-        parts: [mediaPart, { text: WATCHER_INSTRUCTION }]
+        parts: [mediaPart, { text: instruction }]
       }
     ],
     generationConfig: {
@@ -188,12 +202,9 @@ function requestBodyFor(mediaPart: Record<string, unknown>, lowResolution = fals
 
 /** The request body for one file. Pure. */
 export function toGenerateContentBody(file: MediaFile): Record<string, unknown> {
-  return requestBodyFor({
-    inline_data: {
-      mime_type: file.contentType,
-      data: file.data.toString('base64')
-    }
-  })
+  const inline_data = { mime_type: file.contentType, data: file.data.toString('base64') }
+  const video = file.contentType.toLowerCase().startsWith('video/')
+  return requestBodyFor({ inline_data }, video ? VIDEO_INSTRUCTION : WATCHER_INSTRUCTION)
 }
 
 /** The request body for one video URL, with optional offsets and frame rate at low media resolution. Pure. */
@@ -202,6 +213,9 @@ export function toGenerateContentUrlBody(source: WatchUrlSource): Record<string,
   if (source.startSec !== undefined) videoMetadata['start_offset'] = `${Math.max(0, Math.floor(source.startSec))}s`
   if (source.endSec !== undefined) videoMetadata['end_offset'] = `${Math.max(0, Math.floor(source.endSec))}s`
   if (source.fps !== undefined && Number.isFinite(source.fps) && source.fps > 0) videoMetadata['fps'] = source.fps
+  const start = videoMetadata['start_offset'] ?? '0s'
+  const end = videoMetadata['end_offset']
+  const interval = `Watch from ${start}${end ? ` up to but excluding ${end}` : ''}.`
   return requestBodyFor(
     {
       file_data: {
@@ -210,6 +224,7 @@ export function toGenerateContentUrlBody(source: WatchUrlSource): Record<string,
       },
       ...(Object.keys(videoMetadata).length > 0 ? { video_metadata: videoMetadata } : {})
     },
+    `${VIDEO_INSTRUCTION} ${interval} Do not reset time at the segment start.`,
     true
   )
 }

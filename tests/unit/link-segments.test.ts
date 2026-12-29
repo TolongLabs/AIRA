@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   clipLinkText,
+  clipVideoSpeech,
   DEFAULT_LINK_FIRST_SEGMENT_SECONDS,
   DEFAULT_LINK_SEGMENT_SECONDS,
   DEFAULT_MAX_LINK_SEGMENTS,
@@ -153,7 +154,7 @@ describe('mergeLinkReadings', () => {
     expect(merged?.transcript).toContain('[0:00] tr1 ')
     expect(merged?.transcript).toContain('[4:00] tr3 ')
     const tr1Match = /\[0:00\] (.*?) \[4:00\]/.exec(merged!.transcript!)
-    expect(tr1Match?.[1]).toMatch(/word…$/)
+    expect(tr1Match?.[1]).toMatch(/word.*….*word$/)
     expect(merged!.description.length + (merged!.transcript?.length ?? 0)).toBeLessThanOrEqual(MERGED_EVIDENCE_CHARS)
   })
 
@@ -202,6 +203,34 @@ describe('mergeLinkReadings', () => {
 })
 
 describe('renderLinkEvidence', () => {
+  it('keeps both ends of each spoken range apart from coverage and gaps', () => {
+    const plan = planLinkSegments({ durationSec: 360, startSec: 60, ...defaults })
+    const middle = '😀'.repeat(500)
+    const readings = [
+      { description: '[1:02] Wave.', transcript: `[1:03] Hello ${middle} [1:55] Bye` },
+      undefined,
+      { description: '[5:01] Bow.', transcript: `[5:02] Again ${middle} [5:58] Done` }
+    ]
+    const result = renderLinkEvidence({ plan, durationSec: 360, readings }, 450)!
+    expect(result.description).toContain('Not watched: 2:00–5:00.')
+    expect(result.description).toContain('[1:00–2:00] [1:02] Wave.')
+    expect(result.transcript).toMatch(/\[1:00\] \[1:03\] Hello.*….*\[1:55\] Bye/)
+    expect(result.transcript).toMatch(/\[5:00\] \[5:02\] Again.*….*\[5:58\] Done/)
+    expect(result.transcript?.isWellFormed()).toBe(true)
+    const rendered = result.description + '\n' + LINK_TRANSCRIPT_PREFIX + result.transcript
+    expect(rendered.length).toBeLessThanOrEqual(450)
+  })
+
+  it('keeps a closing timestamp across the midpoint and never adds times to untimed speech', () => {
+    const speech = `[0:01] Hi ${'字'.repeat(60)} [0:42] closing words`
+    expect(clipVideoSpeech(speech, 36)).toMatch(/^\[0:01\] Hi.*….*\[0:42\] closing words$/)
+    for (let budget = 0; budget <= 40; budget++) {
+      const clipped = clipVideoSpeech('😀'.repeat(30), budget)
+      expect(clipped.length).toBeLessThanOrEqual(budget)
+      expect(clipped).toMatch(/^[😀 …]*$/u)
+    }
+  })
+
   it('retains prose in unbroken CJK or emoji text without splitting Unicode', () => {
     const text = clipLinkText('PREFIX ' + '漢😀'.repeat(100), 40)
     expect(text.length).toBeGreaterThanOrEqual(35)

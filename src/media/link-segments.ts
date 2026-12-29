@@ -135,6 +135,33 @@ export function clipLinkText(raw: string, maxChars: number): string {
   return `${slice.trimEnd()}…`
 }
 
+/** Keep speech in source order. Never move a timestamp onto words from later in its passage. */
+export function clipVideoSpeech(raw: string, maxChars: number): string {
+  const text = raw.trim().toWellFormed()
+  const budget = Math.floor(maxChars)
+  if (budget <= 0) return ''
+  if (text.length <= budget) return text
+  const marker = budget >= 5 ? ' … ' : '…'
+  const available = budget - marker.length
+  let tailStart = text.length - Math.floor(available / 2)
+  const times = Array.from(text.matchAll(/\[\d+:[0-5]\d\]/g))
+  const last = times.at(-1)
+  // Borrow from the opening if the closing timestamp would just miss the cut.
+  const minimumHead = Math.max(Math.ceil(available / 3), text.match(/^\[\d+:[0-5]\d\]\s*\S+/)?.[0].length ?? 0)
+  if (last && text.length - last.index <= available - minimumHead) {
+    tailStart = Math.min(tailStart, last.index)
+  }
+  let headEnd = available - (text.length - tailStart)
+  for (const time of times) {
+    const end = time.index + time[0].length
+    if (time.index < headEnd && headEnd <= end) headEnd = time.index
+    if (time.index < tailStart && tailStart < end) tailStart = end
+  }
+  if (/[\uD800-\uDBFF]/.test(text[headEnd - 1] ?? '')) headEnd--
+  if (/[\uDC00-\uDFFF]/.test(text[tailStart] ?? '')) tailStart++
+  return (text.slice(0, headEnd).trimEnd() + marker + text.slice(tailStart).trimStart()).trim()
+}
+
 function clippedPrefix(startSec: number, endSec: number, durationSec: number): string {
   const span = `${formatClock(startSec)}–${formatClock(endSec)} of ${formatClock(durationSec)}`
   return startSec === 0
@@ -229,7 +256,7 @@ function floorSize(parts: readonly EvidencePart[]): number {
 }
 
 /** Give each range a floor, then distribute spare characters by duration, reclaiming short ranges' excess. */
-function renderParts(parts: readonly EvidencePart[], budget: number): string {
+function renderParts(parts: readonly EvidencePart[], budget: number, clip = clipLinkText): string {
   const floor = Math.min(PROSE_FLOOR, Math.floor(budget / parts.length))
   const sizes = parts.map((part) => Math.min(part.text.length, floor))
   let remaining = budget - sizes.reduce((sum, size) => sum + size, 0)
@@ -253,7 +280,7 @@ function renderParts(parts: readonly EvidencePart[], budget: number): string {
       }
     }
   }
-  return parts.map((part, i) => part.label + clipLinkText(part.text, sizes[i]!)).join(' ')
+  return parts.map((part, i) => part.label + clip(part.text, sizes[i]!)).join(' ')
 }
 
 function compactCandidates(evidence: LinkSegmentEvidence, parts: EvidenceParts): string[] {
@@ -329,7 +356,7 @@ export function renderLinkEvidence(evidence: LinkSegmentEvidence, maxChars: numb
   }
   const description = prefix + renderParts(descriptions, descriptionBudget)
   return transcriptBudget > 0
-    ? { description, transcript: renderParts(transcripts, transcriptBudget) }
+    ? { description, transcript: renderParts(transcripts, transcriptBudget, clipVideoSpeech) }
     : { description }
 }
 

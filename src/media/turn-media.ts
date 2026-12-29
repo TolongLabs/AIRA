@@ -15,7 +15,13 @@ import {
   type LinkTried,
   type SegmentFailureCause
 } from './link-intake.js'
-import { clipLinkText, LINK_TRANSCRIPT_PREFIX, linkEvidenceReserve, renderLinkEvidence } from './link-segments.js'
+import {
+  clipLinkText,
+  clipVideoSpeech,
+  LINK_TRANSCRIPT_PREFIX,
+  linkEvidenceReserve,
+  renderLinkEvidence
+} from './link-segments.js'
 
 // The media of one turn: which files are read, the reading of each, and the text for prompt block 4
 // (docs/trd/models.md#media-watching).
@@ -339,7 +345,7 @@ function formatLinkLines(link: LinkReading, share: number): string[] {
   const safeTranscript =
     readKind === 'video' && link.reading.transcript ? sanitizeMediaText(link.reading.transcript) : undefined
   const description = clip(safeDesc, safeTranscript ? Math.floor(readingBudget * 0.4) : readingBudget)
-  const transcript = safeTranscript ? clip(safeTranscript, Math.max(0, readingBudget - description.length)) : undefined
+  const transcript = safeTranscript ? clipVideoSpeech(safeTranscript, readingBudget - description.length) : undefined
   const label = link.preview ? 'preview image' : readKind
   const lines = [...threadLines, postLine, ...note, `  ${label}: ${description}`]
   if (transcript && transcript.length > 0) lines.push(`  transcript: ${transcript}`)
@@ -376,7 +382,8 @@ export function mediaPromptText(
     const share = Math.floor(MEDIA_TEXT_BUDGET / totalItems)
     const clipped = result.readings.map(({ kind, reading }) => {
       const description = clip(reading.description, reading.transcript ? Math.floor(share * 0.4) : share)
-      const transcript = reading.transcript ? clip(reading.transcript, share - description.length) : undefined
+      const clipSpeech = kind === 'video' ? clipVideoSpeech : clip
+      const transcript = reading.transcript ? clipSpeech(reading.transcript, share - description.length) : undefined
       return { kind, reading: { description, ...(transcript ? { transcript } : {}) } }
     })
     const linkLines = links.flatMap((link) => {

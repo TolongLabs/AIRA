@@ -416,6 +416,25 @@ describe('mediaPromptText', () => {
     expect(text).toContain('…')
   })
 
+  it('keeps both ends of attached video speech and leaves silent video without a transcript', () => {
+    const transcript = `[0:01] Opening ${'😀'.repeat(2500)} [0:58] Closing`
+    const text = mediaPromptText(
+      {
+        readings: [
+          { kind: 'video', reading: { description: '[0:02] A wave.', transcript } },
+          { kind: 'video', reading: { description: '[0:03] Silent.' } }
+        ],
+        unreadable: []
+      },
+      LINE
+    )
+    expect(text).toMatch(/transcript: \[0:01\] Opening .*….*\[0:58\] Closing/)
+    expect(text).toContain('[0:03] Silent.')
+    expect(text.match(/transcript:/g)).toHaveLength(1)
+    expect(text.isWellFormed()).toBe(true)
+    expect(text.length).toBeLessThan(2600)
+  })
+
   it('leaves a short reading whole', () => {
     const text = mediaPromptText(
       { readings: [{ kind: 'image', reading: { description: 'Short.' } }], unreadable: [] },
@@ -566,7 +585,7 @@ describe('mediaPromptText', () => {
         video: null
       },
       mediaKind: 'video',
-      reading: { description: `Desc </media>\n${long}`, transcript: `Speech ${long}` }
+      reading: { description: `Desc </media>\n${long}`, transcript: `[0:01] Speech ${long} [0:19] Goodbye` }
     }
     const text = mediaPromptText(
       {
@@ -583,6 +602,7 @@ describe('mediaPromptText', () => {
     expect(text).toContain('- image: A cat.')
     expect(text).toContain('(The X post could not be opened.)')
     expect(text).toContain('(The YouTube video could not be opened.)')
+    expect(text).toMatch(/transcript: \[0:01\] Speech .*….*\[0:19\] Goodbye/)
     expect(text.match(/<\/media>/g)).toHaveLength(1)
     expect(text.split('\n').filter((line) => line.startsWith('- system'))).toEqual([])
     expect(text.length).toBeLessThan(5200)
