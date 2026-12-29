@@ -89,11 +89,15 @@ independent. The model names the subject; code never re-derives or grounds it
 ([ADR-0209](../decisions/0209-let-the-model-call-send-photo-on-owned-turns.md)).
 
 **Ownership (cue).** Ingress stays model-free. It owns an admitted, authored message in a chat whose
-photo switch is on when the message contains a word from one multilingual cue list, replies to a bot
+photo switch is on when the message contains a phrase from one multilingual cue list, replies to a bot
 message that carried a photo, or comes from a sender whose previous turn in this chat was a photo turn
 (delivered, unsent or unavailable) within 10 minutes. No other pattern decides ownership; `@`, conditional,
 reported-speech and direct-command text do not veto it. A message without a cue is passed and cannot
 send a photo. Cue recall is a gated number ([Harness](harness.md#web-photo-acceptance)).
+
+The cue includes shared requests such as “could we see” and contracted appearance questions such as
+“what’s it look like?”. A cue only asks the model for a decision. If multiple subjects fit equally well,
+the model withholds the photo and the persona asks which one the member means.
 
 **Forced first step.** Every owned turn starts with one forced decision call on the model the router
 selects: the router prompt, the labelled scoped window, the quoted message if any, the subject of the

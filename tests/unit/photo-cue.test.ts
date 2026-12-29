@@ -30,6 +30,16 @@ describe('photo cue', () => {
     expect(missed.length / photo.length).toBeLessThanOrEqual(0.02)
   })
 
+  it.each([
+    'Could we see a yellow sailboat?',
+    'Can we see it?',
+    'May we see one?',
+    "What's a purple umbrella look like?",
+    'What’s it look like?'
+  ])('routes a shared or contracted appearance request for a decision: %s', (text) => {
+    expect(photoCue({ text, quotesBotPhoto: false, recentPhotoTurn: false })).toBe('word')
+  })
+
   it('matches words on boundaries, not inside other words', () => {
     expect(hasPhotoCueWord('send a pic pls')).toBe(true)
     expect(hasPhotoCueWord('PICTURE of a cat')).toBe(true)
