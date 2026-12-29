@@ -22,7 +22,7 @@ one night.
 | `images-ok`     | Re-reports the image result, so a skipped or failed build still fails the gate                  | After `image`, always                 |
 | `deploy`        | [Deploys](#deploy) the pushed image on the host, through the self-hosted runner                 | Push to `main` only                   |
 | `release`       | Version and changelog pull request from commit messages                                         | Push to `main`                        |
-| `promote`       | Tags the image the host runs `vX.Y.Z`, `vX.Y` and `stable`, after the exact commit's CI passes  | Published release or retry            |
+| `promote`       | Publishes one exact, verified release commit, or resumes an interrupted publication             | Manual, on `main`                     |
 | `refresh`       | Rebuilds the knowledge graph and opens or updates its pull request; it never merges             | Daily, or manual                      |
 
 A push to `main` with several commits has one run, for its last commit. A branch without a pull request has none.
@@ -114,15 +114,8 @@ nothing is published before this gate. Only a [reproduced graph refresh](#reprod
 shards on a pull request, and `image` accepts a skipped shard only then. A push to `main` always runs the full gate,
 because its images are published. Each push to `main` has its own run, which a later push neither cancels nor
 replaces. When a later commit is already the head, the older run publishes its `sha-<7>` image and leaves `edge` alone.
-Its image jobs pass, but its deploy job defers as `superseded` and is red. Release promotion waits for the exact main
-commit's successful CI run (including deployment) and re-tags the already-built manifest, not a newer `edge`. Before it
-writes a tag it checks that both native images name the full release commit, because `sha-<7>` holds only seven
-characters of it. The target is the published version tag resolved to its commit, not the release workflow's triggering
-push SHA: release-please can create a release for a newer main commit while an earlier push workflow is running. A
-manual dispatch of `release` on `main` retries promotion of the latest published non-prerelease version only, without
-creating a release. Promotion serializes image tag writes without replacing pending jobs, and rechecks the latest
-release and its commit before writing; a superseded target is skipped and a moved tag or mismatched digest fails the
-job.
+Its image jobs pass, but its deploy job defers as `superseded` and is red.
+See [Exact Promotion](#exact-promotion) for how a release uses that image.
 
 ## Release Image
 
@@ -137,7 +130,8 @@ job.
 - The `image` gate requires both proofs for the exact commit, with no missing or duplicate platform. Assemble
   only those children as the public `sha-<first 7 of the commit>` and `edge` index. Verify the index contains
   exactly the proved Linux amd64 and arm64 manifest digests and both tags name the same index. No PR pushes.
-  A release re-tags that same index by immutable digest after the exact commit's CI succeeds; nothing is rebuilt.
+  `image-index` then signs a provenance attestation for the index and each child. A release re-tags that same index
+  by immutable digest; nothing is rebuilt.
   Do not wrap a historical single-platform manifest in a new index when retrying its release promotion.
   The legacy dev2 host selects the amd64 child.
 - Multi-stage build, non-root user, one writable data volume. The image holds the core, the built site, the example
@@ -147,6 +141,47 @@ job.
   image copies `node_modules` before the application output, so a code-only change or a release reuses that layer
   and a deploy pulls a few MB.
 - No secret and no chat data is in the image. Secrets come from the host's `.env`. Data lives on the volume.
+
+### Exact Promotion
+
+`promote` publishes one release commit that a person named, and can be run again after any interruption. Its logic is
+`scripts/release/promote.ts`; the workflow only passes inputs. It never builds an image, starts a deploy or changes
+a published version. Merging a release pull request publishes nothing.
+
+- **Inputs:** the version tag, the full commit and the index digest. All three come from the
+  [release decision](../MAINTAINING.md). The job never picks "the latest".
+- **One run at a time.** Runs share the `aira-release-promote` group and are never cancelled. One 40-minute deadline
+  covers every wait, inside a 50-minute job, so there is always time to report a failure.
+
+It verifies all of this before its first write:
+
+1. The commit is on `main`, its `package.json`, release manifest and dated changelog entry all name the version, and an
+   existing version tag resolves to it.
+2. For a new version, the commit is still the head of `main` and no equal or newer version is published. To resume a
+   published version, it is still the latest release.
+3. A `ci` run for a push of exactly that commit to `main` succeeded, and its `deploy` job succeeded. A green run of a
+   neighbouring commit proves nothing.
+4. The index holds exactly one Linux amd64 and one Linux arm64 child. The index and both children carry provenance signed
+   by this repository's `ci.yml`, on `main`, for that commit. Workflow artifacts are not used: they expire.
+
+Then it writes in this order. Before each write it reads the destination and checks points 1 and 2 again:
+
+| Step | Write                                                                                | If It Is Already There                   |
+| ---- | ------------------------------------------------------------------------------------ | ---------------------------------------- |
+| 1    | A signed candidate record: version, tag, commit, tree, CI run, digests and channels  | It must match exactly                    |
+| 2    | Image tag `vX.Y.Z`                                                                   | Same digest: go on. Another digest: stop |
+| 3    | The GitHub release and its git tag, with the notes of that version's changelog entry | Same commit: go on. Another commit: stop |
+| 4    | Image tag `vX.Y`, unless it already belongs to a newer patch                         | Same digest: go on                       |
+| 5    | Image tag `stable`                                                                   | Same digest: go on                       |
+| 6    | A signed ready record, also attached to the release as `release-record.json`         | It must match exactly                    |
+
+- **Read back every write.** A write whose answer is lost counts as unknown: the job reads the destination and goes on
+  only if it holds the expected value.
+- `stable` moves last and never backwards. The ready record exists only when every destination was read back.
+- **A conflict stops the job:** a moved tag, a different digest under the version, a newer release, missing provenance or
+  an unreadable destination. The job names it and repairs nothing. Before publication, abandon the candidate and
+  prepare a new cut. After publication, never reuse the version: fix forward with a new patch.
+- An older release without provenance cannot be promoted by this job.
 
 ## Host Layout
 

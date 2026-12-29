@@ -572,6 +572,7 @@ Images, deploys, repository process, records of failures and retention checks. 2
 | ADR-0198 | 2026-11-27 | [Skip Native QA for Document-Only Pull Requests][ADR-0198]             | Superseded by [ADR-0242] |
 | ADR-0210 | 2026-12-09 | [Test Native Images in Parallel Shards and Auto-Merge][ADR-0210]       | Accepted                 |
 | ADR-0239 | 2026-12-30 | [Hold Merges and Host Deploys][ADR-0239]                               | Accepted                 |
+| ADR-0240 | 2026-12-30 | [Promote One Named Release From Signed Records][ADR-0240]              | Accepted                 |
 | ADR-0242 | 2026-12-30 | [Batch Graph Refreshes and Prove the QA Exception][ADR-0242]           | Accepted                 |
 | ADR-0249 | 2026-12-30 | [Run Agents on an Attached Hermes Profile][ADR-0249]                   | Accepted                 |
 | ADR-0252 | 2026-12-30 | [Rehearse on a Copy, Then Switch the Host][ADR-0252]                   | Accepted                 |
@@ -599,6 +600,7 @@ Images, deploys, repository process, records of failures and retention checks. 2
 [ADR-0198]: 0198-skip-native-qa-for-document-only-pull-requests.md
 [ADR-0210]: 0210-test-native-images-in-parallel-shards-and-auto-merge.md
 [ADR-0239]: 0239-hold-merges-and-host-deploys.md
+[ADR-0240]: 0240-promote-one-named-release-from-signed-records.md
 [ADR-0242]: 0242-batch-graph-refreshes-and-prove-the-qa-exception.md
 [ADR-0249]: 0249-run-agents-on-an-attached-hermes-profile.md
 [ADR-0252]: 0252-rehearse-on-a-copy-then-switch-the-host.md
