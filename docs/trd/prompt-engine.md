@@ -419,7 +419,8 @@ Showing a real photo is the character's own ability. No persona-facing text name
 attachment mechanism, and the persona never breaks the fourth wall about it
 ([ADR-0211](../decisions/0211-let-the-persona-voice-photo-outcomes.md)). A passed turn offers no photo function.
 With the photo switch off, an ordinary request with a photo cue gets the switch status in the persona prompt.
-It can still use factual search. Do not imply that an image search ran.
+Keep the character's explanation of the switch in the current reply. It can still use factual search.
+Do not imply that an image search ran. Scheduled jobs, reports, reminders and notices get no such brief.
 
 Every owned turn carries one outcome brief, written as the character's own act, and the persona writes the words:
 
@@ -437,9 +438,10 @@ acknowledgement may accompany a delivered photo without describing it.
 When no candidate is usable, keep the facts and the search miss. Do not offer an illustration or another
 attachment in its place.
 
-Every owned brief also says that any earlier claim of being unable to show photos was mistaken. The persona never
-claims a photo it was not told about. In the same call it writes, after a fixed delimiter, one short line for the case
-where the photo does not reach the member; code removes the delimiter and seals that line as the unsent and uncertain
+When photos are enabled, the brief corrects earlier denials of the ability to show photos. The persona never
+claims a photo it was not told about. In the same call it writes, after a fixed delimiter, one short line for
+the case where the photo does not reach the member. Code removes the delimiter and seals the line as the unsent
+and uncertain
 variant, falling back to the pack's `error` line when it is missing. When a deferred persona-path preparation fails,
 one short extra persona call writes the "found none this time" line. Code never writes an outcome sentence.
 
