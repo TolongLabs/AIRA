@@ -449,7 +449,8 @@ Concurrent consumers of an identical lookup share the pending work, as rule 5 of
 
 - **Post cache.** Successful lookups are cached by lookup key with a time limit and an entry cap; a time limit of 0
   switches the cache off. The key ignores YouTube timestamps, so a cached post is re-targeted to the link that asked
-  for it. Only successes are cached.
+  for it. Also cache a confirmed Instagram age restriction under the same limits, even without a caption.
+  Keep only the reason and any verified post metadata. Transient misses remain retryable.
 - **Settings.** Timeouts, text caps, cache limits and the yt-dlp path come from the `social.*` settings, listed
   with their defaults in [Configuration](#configuration).
 
@@ -493,7 +494,9 @@ search results must respect host exclusions before retrieving or passing content
   and playable video. YouTube needs author, text or a title, and duration. A verified terminal result from
   a first-party API can stop the chain. A deadline or exhausted chain returns a partial result when any
   author, text, media or video was found. Intake identifies which fields it could see.
-- **Post dispatch.** X is read through the fxtwitter API; when that times out, fails or misses a field, X's own
+- **Post dispatch.** X starts with FxTwitter. Give it twice the HTTP limit up to five seconds, keeping a larger
+  configured limit if set. Reserve the smaller of one HTTP limit and a third of the remaining lookup time for
+  syndication. The caller and lookup deadlines still apply. If FxTwitter times out, fails or misses a field, X's own
   syndication endpoint (`cdn.syndication.twimg.com/tweet-result`) reads the post by its numeric id. Its text, typed photos,
   MP4 variants and durations count as native evidence when `id_str` matches the link. Bluesky through its public API after handle-to-DID
   resolution (video comes from the author's data server when found), and Threads through its logged-out page, which
@@ -501,6 +504,11 @@ search results must respect host exclusions before retrieving or passing content
   post in the same Meta shape as Threads (`xig_polaris_media`); when the page holds no post (removed or refused), yt-dlp
   reads it. A gated post (`if_not_gated_logged_out` is null for the linked code) still shows its author and caption in
   the page's metadata. The reader takes only those two, never the cover, so the lookup is partial with media missing.
+  For a Reel, check the signed-out page's active error view even when the wrapper is missing. Accept only an
+  explicit age restriction for the requested post, including one in the data used to render its error screen.
+  Never infer it from a route, a status, a caption, hidden translations, or a failed extractor. Stop media
+  attempts on confirmation. Do not sign in, load cookies, follow links or retry for restricted media.
+  [ADR-0236](../decisions/0236-bound-social-reads-by-evidence.md) records the timing and access decisions.
   There is no third Instagram reader: a paid scraper also answered `restricted_page` for the gated post
   ([ADR-0213](../decisions/0213-fill-post-reading-gaps-from-first-party-pages.md)). Reddit is read through its RSS feed first: a refused feed (403 or 429) is reported, and
   a feed with no video is returned without calling yt-dlp. A Facebook post link is read from its logged-out page:
@@ -805,8 +813,13 @@ A member who shares a post and gets nothing back learns why, in the character's 
 - **Causes.** Code maps each reason to one plain cause. The cause names the platform at most; never a tool, reader,
   mirror, service, model, file path or code.
 
+  Explain an age restriction in the chat's language, without inferring the member's age or a threshold. Only
+  suggest a direct attachment when video is supported. Keep the ordinary sign-in explanation for an unconfirmed
+  gate, and a neutral cause for an ambiguous response. The same rules apply to addressed turns and notices.
+
   | Reasons                                                                                      | Cause given to the character                                                |
   | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+  | `age_restricted`                                                                             | Instagram age-restricted this Reel, so the character could not watch it.    |
   | `gated`                                                                                      | The platform shows this post only to signed-in or age-checked viewers.      |
   | `not_found`, `missing_post`, `identity_mismatch`, `http_404`, `http_410`                     | The post looks deleted, private or the link is broken.                      |
   | `timeout`, `network_error`, `http_429`, any other `http_5xx`, `deadline`, `download_timeout` | The platform did not answer in time. Sharing it again in a minute may work. |
@@ -879,17 +892,17 @@ The [model configuration](models.md#configuration) owns the overall turn deadlin
 | `media.maxLinkSegments`         | 4                       | Maximum segments per link                                          |
 | `media.linkFps`                 | 0.25                    | Frames per second requested for a linked YouTube video             |
 
-| Key                          | Default  | Effect                                                |
-| ---------------------------- | -------- | ----------------------------------------------------- |
-| `social.timeoutMs`           | 12000    | Hard deadline per lookup                              |
-| `social.httpReaderTimeoutMs` | 2500     | Limit per HTTP reader, clipped to the lookup deadline |
-| `social.ytDlpTimeoutMs`      | 9000     | Limit per extractor, clipped to the lookup deadline   |
-| `social.cacheTtlMs`          | 900000   | Successful lookup cache lifetime; 0 disables caching  |
-| `social.maxCacheEntries`     | 256      | Maximum entries per LRU cache                         |
-| `social.maxTextChars`        | 1500     | Post text limit                                       |
-| `social.maxReplies`          | 5        | Replies returned, at most 50                          |
-| `social.maxReplyChars`       | 280      | Reply text limit, in Unicode code points              |
-| `social.ytDlpPath`           | `yt-dlp` | Metadata extractor binary                             |
+| Key                          | Default  | Effect                                                    |
+| ---------------------------- | -------- | --------------------------------------------------------- |
+| `social.timeoutMs`           | 12000    | Hard deadline per lookup                                  |
+| `social.httpReaderTimeoutMs` | 2500     | Base HTTP limit, with [reader exceptions](#reader-chains) |
+| `social.ytDlpTimeoutMs`      | 9000     | Limit per extractor, clipped to the lookup deadline       |
+| `social.cacheTtlMs`          | 900000   | Successful lookup cache lifetime; 0 disables caching      |
+| `social.maxCacheEntries`     | 256      | Maximum entries per LRU cache                             |
+| `social.maxTextChars`        | 1500     | Post text limit                                           |
+| `social.maxReplies`          | 5        | Replies returned, at most 50                              |
+| `social.maxReplyChars`       | 280      | Reply text limit, in Unicode code points                  |
+| `social.ytDlpPath`           | `yt-dlp` | Metadata extractor binary                                 |
 
 ## Implementation And Tests
 
