@@ -248,6 +248,17 @@ describe('the sender name before a group marker', () => {
     expect(parsed).toMatchObject({ senderName: 'Alice', earlier: 'first try', text: 'second try' })
   })
 
+  it('keeps bridge receipts out of names while preserving message text and real names', () => {
+    const dm = marker('platform=whatsapp kind=dm chat=test-dm sender=test-dm mid=m-1')
+    for (const note of ['document', 'ptt', 'image', 'live_location', 'poll_update']) {
+      const parsed = parseGatewayRequest(request(`[${note} received]\n\n${dm}\n[document received]`))
+      expect(parsed).toMatchObject({ text: '[document received]', earlier: '' })
+      expect(parsed).not.toHaveProperty('senderName')
+    }
+    expect(parseGatewayRequest(request(`[video received] ${marker()}\nhi`))).not.toHaveProperty('senderName')
+    expect(parseGatewayRequest(request(`[Post received] ${dm}\nhi`))).toMatchObject({ senderName: 'Post received' })
+  })
+
   it('is absent when there is no bracket, and a note is never taken for a name', () => {
     expect(parseGatewayRequest(request(`${marker()}\nhi`))).not.toHaveProperty('senderName')
     expect(parseGatewayRequest(request(`[Replying to: "x"] ${marker()}\nhi`))).not.toHaveProperty('senderName')

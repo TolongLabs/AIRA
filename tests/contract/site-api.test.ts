@@ -11,6 +11,7 @@ import { applyOperation } from '../../src/memory/store.js'
 import { ModelError } from '../../src/models/types.js'
 import { createLogger } from '../../src/records/logger.js'
 import {
+  displayNameFor,
   ensureChat,
   ensureSubject,
   getChatByWaId,
@@ -391,6 +392,24 @@ describe('site API read routes', () => {
     expect(fallbackById.get(groupFromDir.chatId)).toBe('')
     expect(fallbackById.get(dmFromDir.chatId)).toBe('Identity Alice')
     expect(fallbackById.get(dmFromIdentity.chatId)).toBe('Bob Identity')
+  })
+
+  it('a bridge receipt cannot label a DM or replace an existing sender name', async () => {
+    const { app, gateway } = await startWithSite()
+    const sender = 'test-document-sender'
+    const { chatId } = ensureChat(app.storage, { waId: sender, type: 'dm' })
+    setChatStatus(app.storage, { chatId, status: 'active', actor: 'test' })
+    ensureSubject(app.storage, sender)
+    setDisplayName(app.storage, sender, 'Named sender')
+    await gateway.send({
+      chat: { waId: sender, kind: 'dm' },
+      sender,
+      mid: 'doc-1',
+      text: 'hello',
+      name: 'document received'
+    })
+    expect(getChatByWaId(app.storage, sender)?.label).toBe('')
+    expect(displayNameFor(app.storage, sender)).toBe('Named sender')
   })
 
   it('auto-saves DM label from gateway senderName once and leaves groups and labeled DMs unchanged', async () => {
