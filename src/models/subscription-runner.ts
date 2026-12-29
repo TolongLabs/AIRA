@@ -6,6 +6,7 @@ import type { Breaker } from './breaker.js'
 import { validResolutionText } from './routed-client.js'
 import { hasPhotoResolverAttempt, reserveModelAttempt, type ToolServer } from './tool-server.js'
 import { ModelError, type ModelFailureKind, type ModelMessage, type ModelUsage, type PromptBlock } from './types.js'
+import { bindImageInput, visionForPhase } from './vision-input.js'
 
 const HOST_RESPONSE_RESERVE_MS = 250
 
@@ -210,8 +211,8 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
       }
       // The wrapper takes text only. A configured image-capable API fallback gets the original question
       // first. Reuse the cross-transport guard so a failed tool step cannot restart on the wrapper.
-      const vision = input.vision
-      if (vision && (!phase || phase === 'photo-facts')) {
+      const vision = visionForPhase(input.vision, phase)
+      if (vision) {
         const fallback = options.fallback
         if (fallback && !pinned && !vision.attemptedWatcher) {
           return withSubscriptionFallback(
@@ -219,13 +220,10 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
             createSubscriptionRunner({ ...options, fallback: undefined })
           ).run(input)
         }
-        const messages = input.messages.slice()
-        const current = messages[vision.messageIndex]
-        if (current?.role !== 'user') throw new ModelError('transient', 'missing image user message')
+        const bound = bindImageInput(input.messages, vision)
         const evidence = await vision.evidence(input.signal)
         if (input.signal.aborted) throw new ModelError('transient', 'aborted')
-        messages[vision.messageIndex] = { role: 'user', content: current.content + '\n\n' + evidence }
-        input = { ...input, messages, vision: undefined }
+        input = { ...input, messages: bound.withEvidence(evidence), vision: undefined }
       }
       if (options.breaker.isOpen(options.role ?? 'main')) {
         return runFallback(new ModelError('rate_limit', 'subscription breaker is open'))

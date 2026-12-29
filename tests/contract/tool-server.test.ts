@@ -323,7 +323,7 @@ describe('forced API resolver handoff', () => {
     const breaker = createBreaker({ breakerMs: 10_000 })
     if (fallbackOpen) breaker.open('fallback')
     const api = createApiRunner({
-      clientFor: (onCall, _onSpendError, _think, _pin, deadline, beforeRetry, phase) =>
+      clientFor: ({ onCall, deadline, beforeRetry, phase }) =>
         createRoutedClient({
           main: { client: { call: main }, model: 'primary' },
           fallback: { client: { call: fallback }, model: 'backup' },

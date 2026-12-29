@@ -88,7 +88,7 @@ describe('the API runner', () => {
       factualModelReserve: 1
     })
     const runner = createApiRunner({
-      clientFor: (_record, _error, effortRoute) => {
+      clientFor: ({ effortRoute }) => {
         expect(effortRoute).toBe('normal')
         return model
       },
@@ -187,7 +187,16 @@ describe('the API runner', () => {
         const breaker = createBreaker({ breakerMs: 60_000 })
         const storage = tmpStorage()
         const runner = createApiRunner({
-          clientFor: (onCall, onSpendError, _think, pin, deadline, beforeRetry, phase, validateResolutionText, tool) =>
+          clientFor: ({
+            onCall,
+            onSpendError,
+            pin,
+            deadline,
+            beforeRetry,
+            phase,
+            validateResolutionText,
+            forcedTool
+          }) =>
             createRoutedClient({
               main: { client: main, model: 'main' },
               fallback: { client: fallback, model: 'fallback' },
@@ -202,7 +211,7 @@ describe('the API runner', () => {
               beforeRetry,
               phase,
               validateResolutionText,
-              forcedTool: tool
+              forcedTool
             }),
           model: 'main',
           limits: { maxCallsPerTurn: 3, timeBudgetMs: 100 }
@@ -230,7 +239,7 @@ describe('the API runner', () => {
       const storage = tmpStorage()
       const records: string[] = []
       const runner = createApiRunner({
-        clientFor: (onCall, _error, _think, _route, deadline, beforeRetry, phase, validateResolutionText, forcedTool) =>
+        clientFor: ({ onCall, deadline, beforeRetry, phase, validateResolutionText, forcedTool }) =>
           createRoutedClient({
             main: { client: model, model: 'main' },
             config: { llm: { maxRetries: 0, monthlyBudgetUsd: 50 } },
@@ -275,7 +284,7 @@ describe('the API runner', () => {
     const storage = tmpStorage()
     const sharedBudget = createTurnToolBudget({ maxModelAttempts: 3, factualModelReserve: 1 })
     const runner = createApiRunner({
-      clientFor: (onCall, _error, _think, _route, deadline, beforeRetry, phase, validateResolutionText) =>
+      clientFor: ({ onCall, deadline, beforeRetry, phase, validateResolutionText }) =>
         createRoutedClient({
           main: { client: main, model: 'main-model' },
           fallback: { client: fallback, model: 'fallback-model' },
@@ -333,7 +342,7 @@ describe('the API runner', () => {
     const storage = tmpStorage()
     const sharedBudget = createTurnToolBudget({ maxModelAttempts: 3, factualModelReserve: 1 })
     const runner = createApiRunner({
-      clientFor: (onCall, onSpendError, _think, pin, deadline, beforeRetry, phase, validateResolutionText) =>
+      clientFor: ({ onCall, onSpendError, pin, deadline, beforeRetry, phase, validateResolutionText }) =>
         createRoutedClient({
           main: { client: main, model: 'main' },
           fallback: { client: fallback, model: 'fallback' },
@@ -378,7 +387,7 @@ describe('the API runner', () => {
       const storage = tmpStorage()
       const sharedBudget = createTurnToolBudget({ maxModelAttempts: 3, factualModelReserve: 1 })
       const runner = createApiRunner({
-        clientFor: (onCall, _error, _think, _route, deadline, beforeRetry, phase) =>
+        clientFor: ({ onCall, deadline, beforeRetry, phase }) =>
           createRoutedClient({
             main: { client: main, model: 'main-model' },
             fallback: { client: fallback, model: 'fallback-model' },
@@ -538,7 +547,7 @@ describe('the API runner', () => {
     const model = queueModel([new ModelError('malformed', 'fixture malformed'), { text: 'Verified facts.' }])
     const storage = tmpStorage()
     const runner = createApiRunner({
-      clientFor: (onCall, _error, _think, _route, deadline, beforeRetry) =>
+      clientFor: ({ onCall, deadline, beforeRetry }) =>
         createRoutedClient({
           main: { client: model, model: 'main-model' },
           config: { llm: { maxRetries: 2, monthlyBudgetUsd: 50 } },
@@ -784,7 +793,7 @@ describe('the API runner', () => {
     }
     const toolCalls: { args: unknown; callId: string }[] = []
     const runner = createApiRunner({
-      clientFor: (onCall, _onSpendError, _think, _route, deadline) =>
+      clientFor: ({ onCall, deadline }) =>
         createRoutedClient({
           main: { client: model, model: 'main-model' },
           config: { llm: { maxRetries: 2, monthlyBudgetUsd: 50 } },
@@ -908,7 +917,7 @@ describe('the API runner', () => {
 
   it('gives every attempt to the turn record through the client it was built with', async () => {
     const runner = createApiRunner({
-      clientFor: (onCall) => ({
+      clientFor: ({ onCall }) => ({
         async call() {
           onCall({
             role: 'fallback',
@@ -1007,8 +1016,8 @@ describe('the reply route of a regeneration', () => {
     const routes: unknown[] = []
     const model = queueModel([{ text: 'again' }])
     const runner = createApiRunner({
-      clientFor: (_onCall, _onSpendError, _think, route) => {
-        routes.push(route)
+      clientFor: ({ pin }) => {
+        routes.push(pin)
         return model
       },
       model: 'main-model',
