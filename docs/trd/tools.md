@@ -96,8 +96,9 @@ reported-speech and direct-command text do not veto it. A message without a cue 
 send a photo. Cue recall is a gated number ([Harness](harness.md#web-photo-acceptance)).
 
 The cue includes shared requests such as “could we see” and contracted appearance questions such as
-“what’s it look like?”. A cue only asks the model for a decision. If multiple subjects fit equally well,
-the model withholds the photo and the persona asks which one the member means.
+“what’s it look like?” A cue only asks the model for a decision. If several subjects fit a request for
+one particular subject equally well, withhold the search and let the
+[persona ask for clarification](prompt-engine.md#requested-photo-outcome).
 
 **Forced first step.** Every owned turn starts with one forced decision call on the model the router
 selects: the router prompt, the labelled scoped window, the quoted message if any, the subject of the

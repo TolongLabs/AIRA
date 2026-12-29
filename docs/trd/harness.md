@@ -283,7 +283,7 @@ requests and their expected subjects before running them. Keep the same cases on
 - Report the revision, fixture seeds, per-case expectations, observed outcomes and total. Missing
   dependencies block the run. A skipped check or unmet gate exits unsuccessfully.
 
-### Existing Route And Model Checks
+### Web Photo Route And Model Checks
 
 Use a pinned legacy post-admission native fixture and a separately negotiated standalone fixture,
 generated bounded images, scripted API and subscription models, fake clock, search/page ports,

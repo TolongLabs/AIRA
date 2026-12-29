@@ -431,9 +431,9 @@ Every owned turn carries one outcome brief, written as the character's own act, 
 | Photos switched off in this chat       | The character does not show photos in this chat                                        |
 | Not a photo request                    | The character can show real photos when asked; no photo goes with this reply           |
 
-When the member wants a particular photo but several subjects fit equally well, the decision withholds the
-search. The persona asks which subject the member means. A negation or a question about photography does
-not call for clarification. A short acknowledgement may accompany a delivered photo without describing it.
+For an [ambiguous photo request](tools.md#requested-web-photos), the persona asks which subject the
+member means. A negation or a question about photography does not call for clarification. A short
+acknowledgement may accompany a delivered photo without describing it.
 When no candidate is usable, keep the facts and the search miss. Do not offer an illustration or another
 attachment in its place.
 
