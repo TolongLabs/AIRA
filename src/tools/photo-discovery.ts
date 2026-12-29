@@ -15,7 +15,7 @@ import {
   type PhotoSearchPort,
   type SearchPort
 } from './ports.js'
-import { publicSearchText, type SearchPrivacy } from './search-privacy.js'
+import { PrivateSearchError, publicSearchText, type SearchPrivacy } from './search-privacy.js'
 
 const MAX_RESULTS = 40
 const MAX_CANDIDATES = 10
@@ -163,7 +163,7 @@ export function createSerpApiPhotoSearch(options: {
 }
 
 type ProviderFailure = 'provider_timeout' | 'provider_http_error' | 'provider_network_error'
-export type PhotoDiscoveryFailure = ProviderFailure | 'no_eligible_candidates' | 'budget_exhausted'
+export type PhotoDiscoveryFailure = ProviderFailure | 'private_query' | 'no_eligible_candidates' | 'budget_exhausted'
 
 export class PhotoProviderError extends Error {
   constructor(readonly reason: ProviderFailure) {
@@ -299,7 +299,10 @@ export function discoverPhotoCandidates(
         })
         .then(
           (found) => settle(provider, found),
-          (error) => settle(provider, undefined, providerFailure(error))
+          (error) =>
+            error instanceof PrivateSearchError
+              ? finish({ reason: 'private_query' })
+              : settle(provider, undefined, providerFailure(error))
         )
       return controller
     }

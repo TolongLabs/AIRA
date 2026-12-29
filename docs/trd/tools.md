@@ -431,12 +431,15 @@ Include research, image search, depth retries and fallback. Refuse likely secret
 details and explicitly private material. In `search.privacy: balanced` (default), reduce a recognised
 numbered street address to a supplied locality when possible. Refuse ambiguous addresses.
 In `strict`, refuse recognised addresses outright. Keep ordinary names, places, dates and product
-numbers usable. For example, a search for cafés near a numbered street in Bangsar can send
+numbers usable. Distinguish grouped years, version comparisons and dates from phone numbers.
+Treat street names with a year or travel time as public topics unless a house number is clear.
+For example, a search for cafés near a numbered street in Bangsar can send
 `cafés near Bangsar`. Never infer a missing locality from chat history.
 
 This is a best-effort check on outbound search text, with no model call or confirmation. It cannot
 detect every secret or address, and it does not redact chat history or model input. A local refusal
-does not trigger web recovery. Page reads, post URLs, reverse images and autofetch keep their own rules.
+does not trigger web recovery or start another photo provider. The photo tool reports a refusal.
+Page reads, post URLs, reverse images and autofetch keep their own rules.
 
 #### Treg Availability
 

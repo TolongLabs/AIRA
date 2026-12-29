@@ -290,7 +290,11 @@ async function prepareOwnedPhoto(storage: Storage, ports: ToolPorts, args: Photo
     cause: new Error(JSON.stringify({ reason, providers: discovery.diagnostics }))
   })
   if (context.signal.aborted || now() >= deadline) return failed('budget_exhausted')
-  if ('reason' in discovery) return failed(discovery.reason)
+  if ('reason' in discovery) {
+    if (discovery.reason === 'private_query')
+      return { ok: false, kind: 'refused', reason: 'public keywords only' } as const
+    return failed(discovery.reason)
+  }
   const selection = await selectPhotoCandidateDetailed({
     ...args,
     product,
@@ -352,6 +356,7 @@ export function sendPhotoTool(
       try {
         candidates = await ports.search.images(args.query, context.signal)
       } catch (error) {
+        if (error instanceof PrivateSearchError) return { ok: false, kind: 'refused', reason: error.message }
         return { ok: false, kind: 'error', reason: 'photo search failed', cause: error }
       }
       if (candidates.length === 0) {

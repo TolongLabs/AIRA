@@ -21,6 +21,11 @@ const REFUSED = [
   'confidential project Example',
   'internal only: roadmap',
   'cafes near 42 Fictional Lane',
+  'cafes near 42 fictional lane',
+  'cafes near 42 Fictional Lane today',
+  'parks near No. 2026 Jalan Contoh',
+  'call ' + '1'.repeat(8),
+  'contact ' + ['1'.repeat(3), '2'.repeat(3), '3'.repeat(4)].join('-'),
   'clinics near 8, Jalan Contoh',
   'unit 10, Fictional Tower',
   'https://user:sample@example.test'
@@ -63,9 +68,27 @@ describe('search privacy at the provider boundary', () => {
   it.each([
     [ADDRESS, 'cafes near Bangsar'],
     ['parks near No. 8, Jalan Contoh, Kuala Lumpur', 'parks near Kuala Lumpur'],
-    ...['KLCC 2026', 'Model 3000', 'password reset instructions', 'Jalan Ampang restaurants', 'RM 29.90'].map(
-      (q) => [q, q] as const
-    )
+    ...[
+      'KLCC 2026',
+      'Model 3000',
+      'password reset instructions',
+      'Jalan Ampang restaurants',
+      'RM 29.90',
+      '2026 Petaling Street',
+      '2026 Jalan Alor',
+      '2026 Jalan Alor, Kuala Lumpur',
+      '10 best street food in KL',
+      '2026 best place to eat',
+      '5 star hotel near Orchard Road',
+      '3 day road trip Malaysia',
+      '15 min drive from KLCC',
+      '1 TB external drive price',
+      '2026 one way flight KL Tokyo',
+      '2026-12-29 10:00',
+      'Malaysia holidays 2024 2025 2026',
+      'RTX 4090 5090 2026',
+      'iOS 18.2 18.3 2026'
+    ].map((q) => [q, q] as const)
   ] as const)('sends only public text for %s', async (query, expected) => {
     const { queries, searches } = providers()
     for (const search of searches) await search(query)

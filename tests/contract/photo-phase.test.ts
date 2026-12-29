@@ -14,6 +14,7 @@ import { admitPhotoIngress, claimPhotoAttempt, persistPhotoResolution } from '..
 import { registerCoreTools } from '../../src/tools/core/index.js'
 import type { ImageCandidate, ToolPorts } from '../../src/tools/ports.js'
 import { createToolRegistry } from '../../src/tools/registry.js'
+import { PrivateSearchError } from '../../src/tools/search-privacy.js'
 import type { PhotoTurnControl } from '../../src/turn/photo-phase.js'
 import { scopedPhotoWindow } from '../../src/turn/photo-window.js'
 import { createTurnSources } from '../../src/turn/sources.js'
@@ -200,6 +201,21 @@ function png() {
 }
 
 describe('isolated photo preparation', () => {
+  it.each([true, false])('reports local privacy refusal without a download (owned %s)', async (owned) => {
+    const { context, invoke, nomination, images, download } = fixture()
+    if (!owned) {
+      context.photo = undefined
+      context.nativePhotoMode = false
+    }
+    images.mockRejectedValueOnce(new PrivateSearchError())
+    expect(await invoke('send_photo', owned ? nomination : { query: 'fixture' })).toMatchObject({
+      ok: false,
+      kind: 'refused'
+    })
+    expect(images).toHaveBeenCalledTimes(1)
+    expect(download).not.toHaveBeenCalled()
+  })
+
   it('advertises only the preparation photo schema and refuses factual calls, including cached ones', async () => {
     const { registry, context, photo, invoke, search, nomination } = fixture()
     context.photo = undefined

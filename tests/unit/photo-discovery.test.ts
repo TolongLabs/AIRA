@@ -164,6 +164,22 @@ describe('bounded hedged discovery', () => {
     expect(find).toHaveBeenCalledTimes(1)
     expect(images).not.toHaveBeenCalled()
   })
+  it('stops a refused photo query before the alternate provider sees it', async () => {
+    const fetcher = vi.fn(async () => Response.json({}))
+    const images = vi.fn(async () => [])
+    const result = await discoverPhotoCandidates({
+      ...args,
+      query: 'OTP 569041',
+      signal,
+      budgetMs: 8000,
+      photoSearch: createSerpApiPhotoSearch({ apiKey: 'test', fetch: fetcher }),
+      search: { images }
+    })
+    expect(result).toMatchObject({ reason: 'private_query' })
+    expect(fetcher).not.toHaveBeenCalled()
+    expect(images).not.toHaveBeenCalled()
+  })
+
   it('hedges after 2500ms and aborts a slow primary', async () => {
     vi.useFakeTimers()
     try {

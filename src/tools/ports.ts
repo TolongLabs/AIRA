@@ -7,6 +7,7 @@ import type { SocialLookupObserver } from '../social/types.js'
 import type { Db } from '../storage/database.js'
 import { isBlockedPage } from './blocked-page.js'
 import { isExcludedHost } from './excluded-hosts.js'
+import { hasPhoneNumber } from './search-privacy.js'
 
 export interface MemoryPort {
   /** Facts and summaries of this chat. With an asker, a line says whether a fact is about them or another member. */
@@ -68,7 +69,7 @@ export type DiscoveryPlatform = (typeof DISCOVERY_PLATFORMS)[number]
 
 export function isPublicQuery(query: string): boolean {
   const length = query.trim().length
-  return length > 0 && length <= 160 && !/@|:\/\/|www\.|[\r\n]|\d(?:[\s().+-]*\d){7}/i.test(query)
+  return length > 0 && length <= 160 && !/@|:\/\/|www\.|[\r\n]/i.test(query) && !hasPhoneNumber(query)
 }
 
 export type SocialSearchPort = (
