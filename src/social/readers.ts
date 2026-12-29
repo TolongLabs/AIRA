@@ -379,7 +379,9 @@ function fxTwitterReader(env: ReaderEnv): SocialReader {
     id: 'x.fxtwitter',
     kind: 'mirror_api',
     provides: ALL_FIELDS,
-    timeoutMs: env.httpTimeoutMs,
+    // Cold reads took up to 3.89 s (#580). Keep a slot for syndication on shorter lookups.
+    timeoutMs: Math.max(env.httpTimeoutMs, Math.min(5000, 2 * env.httpTimeoutMs)),
+    reserveMs: env.httpTimeoutMs,
     isConfigured: () => true,
     async read(target, ctx): Promise<ReaderResult> {
       const response = await ctx.fetcher(`https://api.fxtwitter.com/status/${target.id}`, { signal: ctx.signal })
