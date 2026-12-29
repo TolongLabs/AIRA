@@ -1,11 +1,13 @@
 import { Loading } from '@/dashboard/loading'
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { ChevronRight, Search } from 'lucide-react'
 import { Input } from '@/components/ui'
 import { ChatGlyph } from './profile-image'
 import { FormSelect } from './form-select'
 import { WorkspaceTools } from './workspace-tools'
-import { core, type CoreChat } from '@/lib/core'
+import { core, type CoreCharacter, type CoreChat } from '@/lib/core'
+import { personaChoices, personaLabel, STARTER_ID } from '@/lib/chat-view-model'
+import { InstallationContext } from './context'
 import { chatHref } from './navigation'
 import SelectionTable from './selection-table'
 
@@ -19,7 +21,9 @@ function inbound(iso: string | null | undefined): string {
 
 export default function Directory() {
   const [rows, setRows] = useState<CoreChat[] | null>(null)
-  const [personas, setPersonas] = useState<Map<string, string> | null>(null)
+  const installation = useContext(InstallationContext)
+  const [packs, setPacks] = useState<CoreCharacter[] | null>(null)
+  const personas = packs && new Map(packs.map((pack) => [pack.id, pack.displayName]))
   const [error, setError] = useState(false)
   const [personaId, setPersonaId] = useState('')
   const [readbackFailed, setReadbackFailed] = useState(false)
@@ -41,10 +45,10 @@ export default function Directory() {
     )
     core.characters().then(
       (data) => {
-        if (live) setPersonas(new Map(data.characters.map((pack) => [pack.id, pack.displayName])))
+        if (live) setPacks(data.characters)
       },
       () => {
-        if (live) setPersonas(new Map())
+        if (live) setPacks([])
       }
     )
     return () => {
@@ -235,7 +239,11 @@ export default function Directory() {
                         label="Persona to assign"
                         placeholder="Choose a persona"
                         value={personaId}
-                        options={[...personas].map(([value, label]) => ({ value, label }))}
+                        // A host lists every loaded pack here, so the starter counts as current.
+                        options={personaChoices(packs ?? [], STARTER_ID, installation).map((pack) => ({
+                          value: pack.id,
+                          label: personaLabel(pack, installation)
+                        }))}
                         onChange={setPersonaId}
                       />
                     ),

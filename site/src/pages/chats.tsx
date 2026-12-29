@@ -1,6 +1,7 @@
 import { TimeField } from '@/dashboard/form-select'
 import { Loading } from '@/dashboard/loading'
 import { ChatAccess } from '@/dashboard/chat-access'
+import { ChatActivation } from '@/dashboard/chat-activation'
 import { InstallationContext } from '@/dashboard/context'
 import { useStandaloneCapabilities } from '@/dashboard/standalone-capability'
 import type { StandaloneControls } from '@/lib/core'
@@ -16,6 +17,7 @@ import {
   CHAT_FEATURE_DEFINITIONS,
   ChatSettingsViewModel,
   personaChoices,
+  personaLabel,
   standaloneChatFeature
 } from '@/lib/chat-view-model'
 import {
@@ -704,6 +706,8 @@ function ChatRow({
   chat,
   characters,
   charactersError,
+  charactersLoading,
+  onReloadCharacters,
   toolCatalog,
   controls,
   onChanged,
@@ -716,6 +720,8 @@ function ChatRow({
   controls: StandaloneControls
   characters: CoreCharacter[]
   charactersError?: string
+  charactersLoading: boolean
+  onReloadCharacters: () => void
   onChanged: () => void
   /** Kept by the page, so a chat that moves between On and Off stays open. */
   open: boolean
@@ -726,7 +732,8 @@ function ChatRow({
   const toolFeatures = toolCatalog.data?.features ?? []
   /* Standalone has no host send transport, so the Send Message tab is hidden
      there and a direct #send hash or /send path falls back to Character. */
-  const standalone = useContext(InstallationContext) === 'standalone'
+  const installation = useContext(InstallationContext)
+  const standalone = installation === 'standalone'
   const sections = useMemo(
     () =>
       SECTIONS.filter((s) => (s.key !== 'send' || (!onToggle && !standalone)) && (!standalone || s.key !== 'quiet')),
@@ -820,10 +827,25 @@ function ChatRow({
           hint={
             pack
               ? 'Off: messages are kept, and no reply is sent.'
-              : 'Replies require a loaded character. Choose one in the Character tab.'
+              : standalone
+                ? 'Replies require a loaded character. Choose one below.'
+                : 'Replies require a loaded character. Choose one in the Character tab.'
           }
         />
       </div>
+      {standalone && chat.status === 'pending' && !pack && (
+        <ChatActivation
+          chat={chat}
+          characters={characters}
+          loading={charactersLoading}
+          error={charactersError}
+          onActivated={onChanged}
+          onReload={() => {
+            onReloadCharacters()
+            onChanged()
+          }}
+        />
+      )}
       <ChatLabelField
         vm={vm}
         busy={busy}
@@ -1012,7 +1034,7 @@ function ChatRow({
                   >
                     {characters.length && !onToggle ? (
                       <div className="persona-choices" role="group" aria-label="Choose a character">
-                        {personaChoices(characters, character).map((persona, index) => (
+                        {personaChoices(characters, character, installation).map((persona, index) => (
                           <label key={persona.id}>
                             <input
                               type="radio"
@@ -1029,7 +1051,7 @@ function ChatRow({
                               className="persona-portrait"
                               fallback={<img className="persona-portrait" alt="" src={motif(persona.id, index)} />}
                             />
-                            <strong>{persona.displayName}</strong>
+                            <strong>{personaLabel(persona, installation)}</strong>
                             <small>{persona.id}</small>
                           </label>
                         ))}
@@ -1038,9 +1060,9 @@ function ChatRow({
                     ) : characters.length ? (
                       <Picker
                         ariaLabel="character"
-                        options={personaChoices(characters, character).map((c) => ({
+                        options={personaChoices(characters, character, installation).map((c) => ({
                           value: c.id,
-                          label: c.displayName,
+                          label: personaLabel(c, installation),
                           hint: `${c.id} · ${c.source === 'data' ? 'uploaded' : 'built in'}`
                         }))}
                         value={character ?? null}
@@ -1455,6 +1477,8 @@ function Group({
   controls: StandaloneControls
   characters: CoreCharacter[]
   charactersError?: string
+  charactersLoading: boolean
+  onReloadCharacters: () => void
   onChanged: () => void
   openId: string | null
   setOpenId: (id: string | null) => void
@@ -1875,6 +1899,8 @@ export default function ChatsPage({
     controls,
     characters,
     charactersError: packs.error,
+    charactersLoading: packs.loading,
+    onReloadCharacters: packs.reload,
     onChanged: chats.reload,
     openId,
     setOpenId,
@@ -1931,6 +1957,8 @@ export default function ChatsPage({
           chat={chat}
           characters={characters}
           charactersError={packs.error}
+          charactersLoading={packs.loading}
+          onReloadCharacters={packs.reload}
           toolCatalog={tools}
           controls={controls}
           onChanged={chats.reload}

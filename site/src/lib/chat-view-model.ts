@@ -1,4 +1,4 @@
-import type { CoreCharacter, CoreChat, Resolved, StandaloneControls } from './core.js'
+import type { CoreCharacter, CoreChat, Resolved, StandaloneControls, StandaloneInstallationMode } from './core.js'
 
 export interface ChatFeatureDefinition {
   key: string
@@ -6,9 +6,26 @@ export interface ChatFeatureDefinition {
   hint: string
 }
 
-/** The personas a chat may pick: the repository's placeholder pack is hidden unless the chat already uses it. */
-export function personaChoices(characters: readonly CoreCharacter[], current?: string | null): CoreCharacter[] {
-  return characters.filter((c) => c.id !== 'example' || c.source !== 'repository' || c.id === current)
+export const STARTER_ID = 'example'
+
+/** The bundled starter pack. An uploaded pack with the same id is an ordinary pack. */
+const isStarter = (pack: CoreCharacter) => pack.id === STARTER_ID && pack.source === 'repository'
+
+/** The personas a picker offers (docs/trd/site.md#starter-selection). Standalone always offers the starter, last.
+ *  A host hides it unless it is the current value. */
+export function personaChoices(
+  characters: readonly CoreCharacter[],
+  current?: string | null,
+  installation: StandaloneInstallationMode = 'legacy'
+): CoreCharacter[] {
+  if (installation === 'standalone')
+    return [...characters.filter((c) => !isStarter(c)), ...characters.filter(isStarter)]
+  return characters.filter((c) => !isStarter(c) || c.id === current)
+}
+
+/** The option text of one persona. The pack's own name does not change. */
+export function personaLabel(pack: CoreCharacter, installation: StandaloneInstallationMode): string {
+  return installation === 'standalone' && isStarter(pack) ? `${pack.displayName} · starter` : pack.displayName
 }
 
 /** Settings edited elsewhere or managed by commands, never cleared from the Chats tab. */

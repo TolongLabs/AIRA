@@ -3,6 +3,7 @@ import {
   CHAT_FEATURE_DEFINITIONS,
   ChatSettingsViewModel,
   personaChoices,
+  personaLabel,
   READ_ONLY_SETTINGS
 } from '../../site/src/lib/chat-view-model.js'
 import { type CoreCharacter, type CoreChat, CoreError, reasonText } from '../../site/src/lib/core.js'
@@ -227,5 +228,44 @@ describe('personaChoices', () => {
   it('keeps the placeholder when the chat already uses it, and an uploaded pack with the same id', () => {
     expect(personaChoices(all, 'example').map((c) => c.id)).toEqual(['example', 'mine'])
     expect(personaChoices([pack('example', 'data')]).map((c) => c.id)).toEqual(['example'])
+  })
+})
+
+describe('starter selection', () => {
+  const starter = makeCharacter({ id: 'example', displayName: 'Example' })
+  const uploaded = makeCharacter({ id: 'sample', displayName: 'Sample', source: 'data' })
+  const ids = (list: readonly CoreCharacter[]) => list.map((pack) => pack.id)
+
+  it('offers the starter alone on a fresh standalone installation', () => {
+    expect(ids(personaChoices([starter], null, 'standalone'))).toEqual(['example'])
+    expect(personaLabel(starter, 'standalone')).toBe('Example · starter')
+    expect(starter.displayName).toBe('Example')
+  })
+
+  it('puts the starter last among data packs on standalone', () => {
+    expect(ids(personaChoices([starter, uploaded], null, 'standalone'))).toEqual(['sample', 'example'])
+    expect(personaLabel(uploaded, 'standalone')).toBe('Sample')
+  })
+
+  it('hides the starter on a host-managed installation', () => {
+    expect(ids(personaChoices([starter, uploaded]))).toEqual(['sample'])
+    expect(ids(personaChoices([starter, uploaded], 'sample', 'legacy'))).toEqual(['sample'])
+  })
+
+  it('keeps the starter as a current value on a host, in its own place and under its own name', () => {
+    expect(ids(personaChoices([starter, uploaded], 'example', 'legacy'))).toEqual(['example', 'sample'])
+    expect(personaLabel(starter, 'legacy')).toBe('Example')
+  })
+
+  it('treats an uploaded pack with the id example as an ordinary pack', () => {
+    const own = makeCharacter({ id: 'example', displayName: 'Own', source: 'data' })
+    for (const installation of ['legacy', 'standalone'] as const) {
+      expect(ids(personaChoices([own, uploaded], null, installation))).toEqual(['example', 'sample'])
+      expect(personaLabel(own, installation)).toBe('Own')
+    }
+  })
+
+  it('words a stale character refusal', () => {
+    expect(reasonText(new CoreError(409, 'stale_character'))).toContain('changed since you previewed it')
   })
 })
