@@ -1,4 +1,4 @@
-import type { ModelFailureKind } from '../models/types.js'
+import type { ModelFailureKind, ModelImage } from '../models/types.js'
 import type { Logger } from '../records/logger.js'
 import { mirrorVideoRangeBytes } from '../social/mirror-readers.js'
 import { type ModelPostResult, modelPostResult, toPostPortResult } from '../social/result.js'
@@ -9,7 +9,7 @@ import { causeFor } from './failure-cause.js'
 import type { MediaUnreadable } from './files.js'
 import type { MediaReading, MediaWatcher, WatchUrlSource } from './gemini-watcher.js'
 import { type MediaOutcome, readMedia } from './intake.js'
-import { type MediaKind, type MediaLimits, mediaKindOf } from './limits.js'
+import { type MediaKind, type MediaLimits, mediaKindOf, nativeImage } from './limits.js'
 import {
   DEFAULT_LINK_FIRST_SEGMENT_SECONDS,
   DEFAULT_LINK_FPS,
@@ -36,6 +36,8 @@ export type LinkPlatform = SocialPost['platform']
 export type LinkTarget = SocialPost['target']
 
 export interface LinkAllow {
+  nativeImages?: boolean
+  question?: string
   media: boolean
   social: boolean
   /** The chat's read switch for a platform (`social.platforms.<id>`). Absent: every platform is on. */
@@ -85,6 +87,7 @@ export function segmentFailureCause(outcome: MediaOutcome | undefined): SegmentF
 }
 
 export interface LinkReadResult {
+  nativeImages?: ModelImage[]
   readings: { kind: MediaKind; reading: MediaReading }[]
   links?: LinkReading[]
   /** `cause` is the plain reason a post link failed, for the character (src/media/failure-cause.ts). */
@@ -255,21 +258,20 @@ function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`
 }
 
-/** One answer as it is; several in order, each labelled, with what was not read named at the end. */
-function mergePostReadings(
-  parts: { label: string; reading: MediaReading }[],
-  failedPhotos: number,
-  unwatchedPhotos: number
-): MediaReading {
-  const transcript = parts.find((part) => part.label === 'video')?.reading.transcript
-  if (parts.length === 1 && failedPhotos === 0 && unwatchedPhotos === 0) return parts[0]!.reading
-  const missing = [
+function missingPhotos(failedPhotos: number, unwatchedPhotos: number): string {
+  return [
     ...(failedPhotos > 0 ? [`${plural(failedPhotos, 'photo')} could not be read`] : []),
     ...(unwatchedPhotos > 0 ? [`${unwatchedPhotos} more not watched`] : [])
-  ]
+  ].join('; ')
+}
+
+/** One answer as it is; several in order, each labelled, with what was not read named at the end. */
+function mergePostReadings(parts: { label: string; reading: MediaReading }[], missing: string): MediaReading {
+  const transcript = parts.find((part) => part.label === 'video')?.reading.transcript
+  if (parts.length === 1 && !missing) return parts[0]!.reading
   // Block 4 folds a reading onto one line, so the parts are kept apart the way the post line keeps its fields.
   const lines = parts.map((part) => `${part.label}: ${part.reading.description}`)
-  if (missing.length > 0) lines.push(`(${missing.join('; ')})`)
+  if (missing.length > 0) lines.push(`(${missing})`)
   return { description: lines.join(' | '), ...(transcript ? { transcript } : {}) }
 }
 
@@ -570,11 +572,12 @@ export function createLinkReader(options: LinkReaderOptions): LinkReader {
 
         async function watchRemoteMedia(
           url: string,
-          expectedKind: 'video' | 'image',
+          source: 'video' | 'photo' | 'preview',
           durationSeconds?: number,
           headers?: Record<string, string> | null,
           rangeBytes?: number
-        ): Promise<{ kind: 'video' | 'image'; reading: MediaReading } | undefined> {
+        ): Promise<{ reading: MediaReading } | { image: ModelImage } | undefined> {
+          const expectedKind = source === 'video' ? 'video' : 'image'
           if (!options.download || !options.watcher || controller.signal.aborted || remainingMs() <= 0) return undefined
           let downloaded: { data: Buffer; contentType: string }
           try {
@@ -608,17 +611,28 @@ export function createLinkReader(options: LinkReaderOptions): LinkReader {
             }
             data = compressed
           }
+          const file = { data, contentType, ...(durationSeconds !== undefined ? { durationSeconds } : {}) }
+          if (source === 'photo' && allow.nativeImages) {
+            if (controller.signal.aborted || remainingMs() <= 0) return undefined
+            const deferred = nativeImage(file, options.limits)
+            if (deferred) return 'image' in deferred ? deferred : undefined
+          }
           for (let attempt = 1; attempt <= 2; attempt++) {
             if (controller.signal.aborted || remainingMs() <= 0) break
             const startedAt = now()
             const outcome = await readMedia(
-              { data, contentType, ...(durationSeconds !== undefined ? { durationSeconds } : {}) },
-              { watcher: options.watcher, limits: options.limits, timeoutMs: Math.ceil(remainingMs()) },
+              file,
+              {
+                watcher: options.watcher,
+                limits: options.limits,
+                timeoutMs: Math.ceil(remainingMs()),
+                question: allow.question
+              },
               controller.signal
             )
             if (outcome.ok) {
               calls.push({ ...okCall(outcome, startedAt), attempt })
-              return { kind: expectedKind, reading: outcome.reading }
+              return { reading: outcome.reading }
             }
             if (outcome.failureKind) {
               calls.push({ ...failCall(options.model, outcome.failureKind, outcome.durationMs, startedAt), attempt })
@@ -651,43 +665,38 @@ export function createLinkReader(options: LinkReaderOptions): LinkReader {
                 mirrorVideoRangeBytes(video)
               )
             : undefined,
-          ...attempted.map((photo) => watchRemoteMedia(photo.url, 'image'))
+          ...attempted.map((photo) => watchRemoteMedia(photo.url, 'photo'))
         ])
+        const nativeImages = photoWatches.flatMap((result) => (result && 'image' in result ? [result.image] : []))
         const parts = [
-          ...(videoWatch ? [{ label: 'video', reading: videoWatch.reading }] : []),
+          ...(videoWatch && 'reading' in videoWatch ? [{ label: 'video', reading: videoWatch.reading }] : []),
           ...attempted.flatMap((photo, index) => {
             const result = photoWatches[index]
-            return result ? [{ label: photo.label, reading: result.reading }] : []
+            return result && 'reading' in result ? [{ label: photo.label, reading: result.reading }] : []
           })
         ]
 
-        let watched: { kind: 'video' | 'image'; reading: MediaReading } | undefined
-        let preview = false
+        const link: LinkReading = { post, result: modelResult, ...note }
+        const missing = missingPhotos(photoWatches.filter((result) => !result).length, photos.length - attempted.length)
         if (parts.length > 0) {
-          watched = {
-            kind: videoWatch ? 'video' : 'image',
-            reading: mergePostReadings(
-              parts,
-              photoWatches.filter((result) => !result).length,
-              photos.length - attempted.length
-            )
-          }
+          link.mediaKind = videoWatch ? 'video' : 'image'
+          link.reading = mergePostReadings(parts, missing)
+        } else if (nativeImages.length) {
+          link.mediaKind = 'image'
+          if (missing) link.note = [link.note, missing].filter(Boolean).join(' ')
         } else if (canWatch && post.imageUrl && !attempted.some((photo) => photo.url === post.imageUrl)) {
-          watched = await watchRemoteMedia(post.imageUrl, 'image')
-          preview = watched !== undefined
+          const cover = await watchRemoteMedia(post.imageUrl, 'preview')
+          if (cover && 'reading' in cover) {
+            link.mediaKind = 'image'
+            link.reading = cover.reading
+            link.preview = true
+          }
         }
 
         return {
           readings: [],
-          links: [
-            {
-              post,
-              result: modelResult,
-              ...(watched ? { mediaKind: watched.kind, reading: watched.reading } : {}),
-              ...(preview ? { preview: true as const } : {}),
-              ...note
-            }
-          ],
+          ...(nativeImages.length ? { nativeImages } : {}),
+          links: [link],
           unreadable: [],
           tried,
           calls

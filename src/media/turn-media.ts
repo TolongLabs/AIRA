@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Attachment, TurnAttachment } from '../gateway/request.js'
 import { retryDelayMs } from '../models/retry-delay.js'
+import type { ModelImage } from '../models/types.js'
 import type { SocialLookupObserver, SocialPost } from '../social/types.js'
 import { PLATFORM_NAME } from '../social/urls.js'
 import type { ModelCallRecord } from '../turn/types.js'
@@ -8,7 +9,7 @@ import { AGE_RESTRICTED, restrictionAdvice } from './failure-cause.js'
 import { type GatewayDir, type LoadedFile, loadGatewayFile, type MediaUnreadable } from './files.js'
 import type { MediaReading, MediaWatcher } from './gemini-watcher.js'
 import { mediaBlock, readMedia, sanitizeMediaText } from './intake.js'
-import { type MediaKind, type MediaLimits, mediaKindOf } from './limits.js'
+import { type MediaKind, type MediaLimits, mediaKindOf, nativeImage } from './limits.js'
 import {
   type LinkAllow,
   type LinkReader,
@@ -36,6 +37,7 @@ export const MAX_MEDIA_PER_TURN = 6
 const MEDIA_TEXT_BUDGET = 4500
 
 export interface TurnMediaResult {
+  nativeImages?: ModelImage[]
   readings: { kind: MediaKind; reading: MediaReading }[]
   links?: LinkReading[]
   unreadable: { kind: string; reason: MediaUnreadable; error?: unknown; cause?: string }[]
@@ -48,6 +50,14 @@ export interface TurnMediaResult {
   pictures?: Attachment[]
 }
 
+interface ReadOptions {
+  enabled?: boolean
+  pictures?: boolean
+  allowPortable?: () => boolean
+  nativeImages?: boolean
+  question?: string
+}
+
 export interface TurnMedia {
   /** Whether this gateway can pass video attachments to the watcher. */
   acceptsVideo?: boolean
@@ -55,11 +65,7 @@ export interface TurnMedia {
    * Reads the files of a turn at once, inside the turn deadline. Never throws. Each file is checked once and the check
    * serves both the watcher and `pictures`. `pictures` also checks the pictures when no watcher reads them.
    */
-  read(
-    attachments: TurnAttachment[],
-    deadline: number,
-    options?: { enabled?: boolean; pictures?: boolean; allowPortable?: () => boolean }
-  ): Promise<TurnMediaResult>
+  read(attachments: TurnAttachment[], deadline: number, options?: ReadOptions): Promise<TurnMediaResult>
   /** Finds and reads at most one social or YouTube link from candidate texts, inside the turn deadline. Never throws. */
   readLink(
     texts: readonly string[],
@@ -107,6 +113,7 @@ const KIND_NAME: Record<Attachment['kind'], string> = {
 const ATTACHMENT_KIND_NAMES = new Set(Object.values(KIND_NAME))
 
 interface OneRead {
+  image?: ModelImage
   reading?: { kind: MediaKind; reading: MediaReading }
   unreadable?: { kind: string; reason: MediaUnreadable; error?: unknown }
   calls?: ModelCallRecord[]
@@ -120,8 +127,7 @@ export function createTurnMedia(options: TurnMediaOptions): TurnMedia {
   async function readOne(
     attachment: TurnAttachment,
     deadline: number,
-    pictures: boolean,
-    allowPortable?: () => boolean
+    { pictures, allowPortable, nativeImages, question }: ReadOptions = {}
   ): Promise<OneRead> {
     const kind = KIND_NAME[attachment.kind]
     // Without a watcher, only a picture that identify_image may index is checked, and nothing else is read.
@@ -148,8 +154,20 @@ export function createTurnMedia(options: TurnMediaOptions): TurnMedia {
       if (portable && !allowPortable?.()) return { unreadable: { kind, reason: 'refused' }, calls }
       const timeoutMs = remainingMs()
       if (timeoutMs <= 0) break
+      if (nativeImages && loaded.kind === 'image') {
+        const deferred = nativeImage(loaded.file, options.limits)
+        if (deferred) {
+          if ('reason' in deferred) return { unreadable: { kind, reason: deferred.reason } }
+          return { image: deferred.image, ...picked }
+        }
+      }
       const startedAt = now()
-      const outcome = await readMedia(loaded.file, { watcher: options.watcher, limits: options.limits, timeoutMs })
+      const outcome = await readMedia(loaded.file, {
+        watcher: options.watcher,
+        limits: options.limits,
+        timeoutMs,
+        question
+      })
       const record = { role: 'media', transport: 'api', attempt, startedAt, durationMs: outcome.durationMs } as const
       if (outcome.ok) {
         calls.push({ ...record, model: outcome.model, usage: outcome.usage, costUsd: 0 })
@@ -184,11 +202,13 @@ export function createTurnMedia(options: TurnMediaOptions): TurnMedia {
       const pictures = readOptions?.pictures === true
       // Without a watcher, a file is checked only to index its picture; nothing is read otherwise.
       if (!options.watcher && !pictures) return { readings: [], unreadable: off, calls: [] }
-      const items = await Promise.all(
-        attachments.map((attachment) => readOne(attachment, deadline, pictures, readOptions?.allowPortable))
-      )
+      const items = await Promise.all(attachments.map((attachment) => readOne(attachment, deadline, readOptions)))
       const result: TurnMediaResult = { readings: [], unreadable: [], calls: [] }
       for (const item of items) {
+        if (item.image) {
+          result.nativeImages ??= []
+          result.nativeImages.push(item.image)
+        }
         if (item.reading) result.readings.push(item.reading)
         if (item.unreadable) result.unreadable.push(item.unreadable)
         if (item.calls) result.calls.push(...item.calls)
