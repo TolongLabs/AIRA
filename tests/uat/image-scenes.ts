@@ -11,7 +11,9 @@ function crowd(row: number, column: number) {
 export const layouts = Object.freeze({ first: crowd(3, 4), shifted: crowd(2, 8), absent: null })
 
 export async function imageScenes() {
-  const browser = await chromium.launch()
+  const browser = await chromium.launch().catch(() => {
+    throw new Error('BLOCKED: install Playwright Chromium for the offline drawings')
+  })
   try {
     const page = await browser.newPage({ offline: true })
     const encoded = await page.locator('body').evaluate(

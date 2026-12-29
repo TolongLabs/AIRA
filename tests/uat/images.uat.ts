@@ -63,6 +63,13 @@ const cases = [
   { id: 'quoted', scene: 'shifted', question: location, expected: coordinates(layouts.shifted) },
   { id: 'linked', scene: 'first', question: location, expected: coordinates(layouts.first) },
   {
+    id: 'sentence',
+    scene: 'shifted',
+    question:
+      'Where is the blue cap? In one English sentence, give the row from the top and column from the left, both as digits starting at one.',
+    expected: coordinates(layouts.shifted)
+  },
+  {
     id: 'count',
     scene: 'first',
     question: 'How many stick figures are there in total? Reply only with the number in digits.',
@@ -104,7 +111,16 @@ describe('image replies through the gateway', () => {
       }
 
       download.mockReset().mockResolvedValue({ data: scenes[scene], contentType: 'image/png' })
-      const report = { id, delivered: false, pixels: false, factual: false, phrasing: false, watcherCalls }
+      const report = {
+        id,
+        expected,
+        actual: 'no-match',
+        delivered: false,
+        pixels: false,
+        factual: false,
+        phrasing: false,
+        watcherCalls
+      }
       try {
         const provider = replyClient()
         const client: ModelClient = {
@@ -143,20 +159,46 @@ describe('image replies through the gateway', () => {
         report.delivered = delivery.status === 'delivered' && answer.length > 0
         if (report.delivered) {
           const plain = answer.replace(/[.!]$/, '')
-          report.factual = id === 'label' ? answer === expected : plain.toLowerCase() === expected
+          const sentence = id === 'sentence'
+          const numbers = answer.match(/\d+/g) ?? []
+          report.factual = sentence
+            ? numbers.join(',') === expected.match(/\d+/g)?.join(',')
+            : id === 'label'
+              ? answer === expected
+              : plain.toLowerCase() === expected
+          // Report only normalized facts from synthetic scenes. Never echo arbitrary reply text.
+          if (report.factual) {
+            report.actual = sentence
+              ? `row ${numbers[0]}, column ${numbers[1]}`
+              : id === 'label'
+                ? answer
+                : plain.toLowerCase()
+          }
           report.phrasing = await judge(
             answer,
-            'Is this a concise, direct answer without hedging, extra commentary or internal details? Judge phrasing only.'
+            sentence
+              ? `One short English sentence locates the only blue cap at ${expected}, counting from the top left. No invented details or hedging.`
+              : 'Is this a concise, direct answer without hedging, extra commentary or internal details? Judge phrasing only.'
           )
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof Error && error.message.startsWith('BLOCKED:')) throw error
         // Provider errors can contain request data. Keep the failure and the report redacted.
         throw new Error(`Image UAT failed during setup, delivery or judging (${id})`)
       } finally {
         report.watcherCalls = watcherCalls
         console.info(JSON.stringify(report))
       }
-      expect(report).toEqual({ id, delivered: true, pixels: true, factual: true, phrasing: true, watcherCalls: 0 })
+      expect(report).toEqual({
+        id,
+        expected,
+        actual: expected,
+        delivered: true,
+        pixels: true,
+        factual: true,
+        phrasing: true,
+        watcherCalls: 0
+      })
     },
     120_000
   )

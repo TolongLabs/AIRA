@@ -17,6 +17,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",
+    "test:visual": "node scripts/check-vision.mjs",
     "test:dashboard": "vitest run --config vitest.browser.config.ts",
     "test:restart": "vitest run tests/restart",
     "test:migration": "vitest run tests/migration",
