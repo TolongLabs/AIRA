@@ -31,6 +31,8 @@ An unavailable route, authentication error or eligible request failure can switc
 loop, including after a tool has run. Carry completed tool results across that switch. Respect refusals, spend limits, circuit breakers, cancellation and the turn deadline.
 If neither route succeeds, obtain [focused evidence](media-pipelines.md#media-watching) once and let an
 available text route answer. Never restart a tool or delivery. Count native image usage against the reply role.
+Divide the remaining time among the current image attempt, any eligible native fallback, the watcher when
+configured, and a final text reply. Do not reserve time for an absent or unavailable reader.
 
 ## Standalone Model Readiness
 
