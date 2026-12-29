@@ -93,8 +93,10 @@ it('requires the media switches, authorization at handoff, time, size and a matc
   const spy = watcher()
   const media = createTurnMedia({ ...config, watcher: spy })
   const allowPortable = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
+  const withoutWatcher = createTurnMedia(config)
+  expect((await withoutWatcher.read([portable], deadline(), options)).nativeImages).toEqual([png])
   const results = await Promise.all([
-    createTurnMedia(config).read([portable], deadline(), options),
+    withoutWatcher.read([portable], deadline(), { ...options, nativeImages: false }),
     media.read([portable], deadline(), { ...options, enabled: false }),
     media.read([portable], deadline(), { ...options, allowPortable }),
     media.read([portable], 0, options),
