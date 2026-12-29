@@ -16,6 +16,7 @@ import { createModelStatus } from './config/model-status.js'
 import type { Config } from './config/schema.js'
 import { createStandaloneModelStore } from './config/standalone-models.js'
 import { ensureStandaloneOwnerToken } from './config/standalone-owner.js'
+import { createStandaloneSetup } from './config/standalone-setup.js'
 import { createConfigStatus } from './config/status.js'
 import { expireFeedback, pruneFeedbackAnswers } from './feedback/store.js'
 import { createFeedbackSync, type FeedbackSync } from './feedback/sync.js'
@@ -1207,6 +1208,21 @@ export async function createApp(options: AppOptions): Promise<App> {
         ...(hermes ? { hermes } : {})
       }
     }
+    // A claimed boot runs its revision before the commit, so the seed reads the boot revision itself.
+    let seeding = true
+    const standaloneSetup = standaloneGateway
+      ? createStandaloneSetup({
+          dataRoot: paths.root,
+          storage,
+          packs,
+          modelRuns: () => Boolean(modelBoot?.configured) && (seeding || activationCommitted),
+          routeConnected: () => standaloneGateway.status().state === 'connected',
+          logger: logger.child({ module: 'setup' }),
+          now
+        })
+      : undefined
+    standaloneSetup?.seed()
+    seeding = false
     const photoGateway = createPhotoGateway({
       storage,
       ...(legacyPhoto ? { ordinaryReceipt: { windowDays: config.records.windowDays, now } } : {}),
@@ -1341,6 +1357,7 @@ export async function createApp(options: AppOptions): Promise<App> {
           }
         : {}),
       ...(options.onActivationRequested ? { onActivationRequested: options.onActivationRequested } : {}),
+      ...(standaloneSetup ? { standaloneSetup } : {}),
       ...(standaloneOwnerToken !== undefined ? { standaloneOwnerToken } : {}),
       ...(env.AIRA_OWNER_API_SOCKET ? { ownerApiSocket: env.AIRA_OWNER_API_SOCKET } : {}),
       ...(env.AIRA_OWNER_API_ORIGIN ? { ownerApiOrigin: env.AIRA_OWNER_API_ORIGIN } : {}),

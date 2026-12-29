@@ -1,0 +1,155 @@
+import { join } from 'node:path'
+import { z } from 'zod'
+import type { PackSet } from '../character/loader.js'
+import type { Logger } from '../records/logger.js'
+import { listChats } from '../settings/chats.js'
+import { resolveSettings } from '../settings/settings.js'
+import type { Storage } from '../storage/database.js'
+import { readPrivateText, writePrivateText } from './private-store.js'
+
+// Standalone first-run progress and its one durable record (docs/trd/site.md#setup-progress).
+
+const version = { schemaVersion: z.literal(1), at: z.iso.datetime() }
+const recordSchema = z.discriminatedUnion('state', [
+  z.strictObject({ ...version, state: z.literal('open'), completedBy: z.null() }),
+  z.strictObject({ ...version, state: z.literal('complete'), completedBy: z.enum(['owner', 'existing']) })
+])
+type SetupRecord = z.infer<typeof recordSchema>
+const confirmation = z.strictObject({})
+
+export interface SetupMilestones {
+  model: boolean
+  whatsapp: boolean
+  chat: boolean
+  reply: 'none' | 'generated' | 'sent'
+}
+
+export interface SetupProgress {
+  schemaVersion: 1
+  state: SetupRecord['state']
+  completedBy: SetupRecord['completedBy']
+  milestones: SetupMilestones
+  next: 'model' | 'whatsapp' | 'chat' | 'reply' | 'confirm' | null
+}
+
+export class StandaloneSetupError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string
+  ) {
+    super(code)
+  }
+}
+
+export interface StandaloneSetupDeps {
+  dataRoot: string
+  storage: Storage
+  packs: () => PackSet
+  /** True when an applied model revision runs. */
+  modelRuns: () => boolean
+  routeConnected: () => boolean
+  logger: Logger
+  now?: () => Date
+}
+
+export function createStandaloneSetup(deps: StandaloneSetupDeps) {
+  const path = join(deps.dataRoot, 'standalone', 'setup.json')
+  const now = deps.now ?? (() => new Date())
+
+  const reply = (): SetupMilestones['reply'] => {
+    const sent = deps.storage.read((db) =>
+      db
+        .prepare(
+          `SELECT max(EXISTS(SELECT 1 FROM standalone_delivery d
+                             WHERE d.turn_id = t.turn_id AND d.state = 'confirmed'))
+           FROM turn t
+           JOIN chat c ON c.chat_id = t.chat_id AND c.status = 'active'
+           JOIN session_message s ON s.turn_id = t.turn_id AND s.role = 'assistant'
+           WHERE t.state = 'delivered'`
+        )
+        .pluck()
+        .get()
+    )
+    return sent === null ? 'none' : sent === 1 ? 'sent' : 'generated'
+  }
+
+  const milestones = (): SetupMilestones => {
+    const loaded = deps.packs().packs
+    return {
+      model: deps.modelRuns(),
+      whatsapp: deps.routeConnected(),
+      chat: listChats(deps.storage).some((chat) => {
+        const character = resolveSettings(deps.storage, chat)['character']?.value
+        return chat.status === 'active' && typeof character === 'string' && loaded.has(character)
+      }),
+      reply: reply()
+    }
+  }
+
+  const serialized = (record: Pick<SetupRecord, 'state' | 'completedBy'>): string =>
+    JSON.stringify({ schemaVersion: 1, ...record, at: now().toISOString() }) + '\n'
+
+  const unavailable = (): StandaloneSetupError => new StandaloneSetupError(503, 'setup_unavailable')
+
+  /** A missing or damaged record is a fault: only the start-up seed creates one. */
+  const load = (): SetupRecord => {
+    try {
+      const raw = readPrivateText(path, 4096)
+      if (raw !== undefined) return recordSchema.parse(JSON.parse(raw))
+    } catch {
+      /* Reported below. The file is left as it is. */
+    }
+    throw unavailable()
+  }
+
+  const read = (): SetupProgress => {
+    const { state, completedBy } = load()
+    const done = milestones()
+    const next =
+      state === 'complete'
+        ? null
+        : !done.model
+          ? 'model'
+          : !done.whatsapp
+            ? 'whatsapp'
+            : !done.chat
+              ? 'chat'
+              : done.reply === 'none'
+                ? 'reply'
+                : 'confirm'
+    return { schemaVersion: 1, state, completedBy, milestones: done, next }
+  }
+
+  return {
+    read,
+    /** Creates the record once, at the first start that finds none. It never stops start-up. */
+    seed(): void {
+      try {
+        if (readPrivateText(path, 4096) !== undefined) return
+        const done = milestones()
+        const existing = done.model && done.whatsapp && done.chat && done.reply !== 'none'
+        writePrivateText(
+          path,
+          serialized(existing ? { state: 'complete', completedBy: 'existing' } : { state: 'open', completedBy: null })
+        )
+      } catch {
+        deps.logger.warn('setup.unavailable')
+      }
+    },
+    /** Records the owner's statement that the reply arrived. */
+    confirm(input: unknown): SetupProgress {
+      if (!confirmation.safeParse(input).success) throw new StandaloneSetupError(400, 'invalid_body')
+      const progress = read()
+      if (progress.state === 'complete') return progress
+      if (progress.next !== 'confirm') throw new StandaloneSetupError(409, 'setup_incomplete')
+      try {
+        writePrivateText(path, serialized({ state: 'complete', completedBy: 'owner' }), true)
+      } catch {
+        throw unavailable()
+      }
+      return read()
+    }
+  }
+}
+
+export type StandaloneSetup = ReturnType<typeof createStandaloneSetup>
