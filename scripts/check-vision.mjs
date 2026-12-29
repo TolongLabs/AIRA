@@ -55,9 +55,14 @@ function run(directory, stage, files, flags) {
   const total = report.numTotalTests
   console.info(JSON.stringify({ stage, complete, passed, total }))
   if (child.status !== 0 || !report.success || !complete || !total || passed !== total) {
-    const blocked = report.testResults.some((result) =>
-      result.assertionResults.some((test) => test.failureMessages.some((message) => message.includes('BLOCKED:')))
-    )
+    // Vitest prints beforeAll errors in the verbose output but marks every case pending in JSON.
+    const blocked =
+      !complete ||
+      !total ||
+      report.numPendingTests === total ||
+      report.testResults.some((result) =>
+        result.assertionResults.some((test) => test.failureMessages.some((message) => message.includes('BLOCKED:')))
+      )
     throw new Error((blocked ? 'BLOCKED: ' : 'FAIL: ') + stage)
   }
 }
