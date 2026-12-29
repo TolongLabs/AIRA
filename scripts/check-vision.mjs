@@ -57,7 +57,7 @@ function run(directory, stage, files, flags) {
   const child = spawnSync(
     'bun',
     ['run', 'test', '--reporter=verbose', '--reporter=json', '--outputFile.json=' + output, ...flags, ...files],
-    { stdio: ['inherit', 'inherit', 'pipe'], encoding: 'utf8' }
+    { stdio: ['inherit', 'inherit', 'pipe'], encoding: 'utf8', env: { ...process.env, FORCE_COLOR: '0' } }
   )
   if (child.stderr) process.stderr.write(child.stderr)
   if (!existsSync(output)) throw new Error('BLOCKED: missing ' + stage + ' test report')

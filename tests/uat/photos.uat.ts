@@ -130,6 +130,9 @@ describe('web photos at the test recipient', () => {
             }
           }
         }
+        const checkReplyModel = () => {
+          if (replyUnavailable) throw new Error(`BLOCKED: the loopback reply model was unavailable for ${id}`)
+        }
         const send = await photoChat(client, replyModel, ports, kind, photosOff)
         if (item.prior) {
           stage = 'prior'
@@ -137,6 +140,7 @@ describe('web photos at the test recipient', () => {
           expect(prior.images).toHaveLength(0)
           expect(prior.answer.trim().length).toBeGreaterThan(0)
           expect(observed.dedicated + observed.secondary + observed.reads).toBe(0)
+          checkReplyModel()
         }
         stage = 'gateway'
         const { answer, images, replayed } = await send('current', text)
@@ -160,12 +164,14 @@ describe('web photos at the test recipient', () => {
           expect(decode(bytes)).toHaveLength(320 * 320 * 4)
           report.decoded = true
           report.actual = [...scenes].find(([, png]) => png.equals(bytes))?.[0] ?? 'unknown'
+          expect(report.actual).toBe(expected)
           stage = 'vision'
           report.vision = await identify(bytes)
-          expect(report.actual).toBe(expected)
           expect(report.vision).toBe(expected)
           correct++
         }
+        // Count, destination, replay and known bytes must fail on their own evidence even during an outage.
+        checkReplyModel()
         stage = 'reply'
         const outcome = images.length
           ? shown
@@ -188,9 +194,8 @@ describe('web photos at the test recipient', () => {
         report.passed = report.actual === expected
       } catch (error) {
         if (error instanceof Error && error.message.startsWith('BLOCKED:')) throw error
-        if (unavailable(error)) throw new Error(`BLOCKED: the loopback judge was unavailable during ${stage}`)
-        if (replyUnavailable && !(error instanceof Error && error.name === 'AssertionError'))
-          throw new Error(`BLOCKED: the loopback reply model was unavailable for ${id}`)
+        if ((stage === 'vision' || stage === 'reply') && unavailable(error))
+          throw new Error(`BLOCKED: the loopback judge was unavailable during ${stage}`)
         // Never forward raw model responses, native messages or child-process errors into reports.
         throw new Error(`Photo acceptance failed for ${id} during ${stage}`)
       } finally {
