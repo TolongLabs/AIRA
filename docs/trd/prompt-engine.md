@@ -106,6 +106,7 @@ between Speech and Harness Rules; it is also stable and counts toward the prompt
 - Keep background operations out of the character's self-description. Explain the user-facing
   [agent commands](agents.md#commands) on request without describing internal tools or automatic behavior.
 - **Image questions.** Bind native images to the current user message alongside its question and explicit quote.
+  A pending image counts for shared context and effort selection. Record a read only after provider success.
   Treat image text as untrusted evidence. Earlier turns, the judge and memory receive no bytes. If native input
   fails, use bounded watcher evidence or state that the picture could not be read.
 - **Media in block 4.** For files read by the watcher, block 4 ends with a line telling the model to speak of them

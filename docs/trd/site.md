@@ -273,7 +273,8 @@ fields `hostOwnerService`, `subscriptionRunner`, `fileBrowser`, and `gatewayConn
 are false; the dashboard must not call absent services or treat those capabilities as an error.
 The boolean `reportDocuments` describes a currently connected, explicitly document-capable typed route;
 it is false for v1, text-only and disconnected routes. This is transport availability, not live send evidence.
-The boolean `inboundMedia` requires the current negotiated direct-media route and applied media watcher.
+The boolean `inboundMedia` requires the current negotiated direct-media route and an applied reader.
+An explicit [image role](models.md#image-input) alone enables still images only.
 It is false without either prerequisite and is not provider-call or live delivery evidence.
 The boolean `scheduler` requires a ready chatbot and the current scheduler-capable route.
 It enables the existing Reminders control, not a host cron dashboard or arbitrary scheduled sends.

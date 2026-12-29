@@ -19,7 +19,10 @@ endpoints discard image input, so operators must declare support on those routes
 ## Consequences
 
 Native reads use the reply role's token budget. Only a declared capable route receives bytes. Existing media
-permissions still apply. Keep the fallback evidence bounded and isolated to the turn.
+permissions still apply. Without a watcher, require explicit opt-in even on an image-capable default
+provider. This preserves the prior off state after an upgrade. Keep the fallback evidence bounded and
+isolated to the turn. Count a pending image as shared media for effort selection, and count it as read
+only after a successful image request or focused watcher result.
 
 ## Source
 
