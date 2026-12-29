@@ -373,9 +373,13 @@ function mediaIntro(hasFiles: boolean, hasLinks: boolean): string {
 
 function unreadableAdvice(items: TurnMediaResult['unreadable'], line: string, acceptsVideo: boolean): string {
   const attachmentFailed = items.some((item) => ATTACHMENT_KIND_NAMES.has(item.kind))
-  if (items.some((item) => item.cause === AGE_RESTRICTED)) return restrictionAdvice(acceptsVideo && !attachmentFailed)
-  if (attachmentFailed)
-    return 'Briefly acknowledge what you could not read in your own voice. Do not ask the sender to resend attached files.'
+  const attachmentAdvice =
+    'Briefly acknowledge what you could not read in your own voice. Do not ask the sender to resend attached files.'
+  if (items.some((item) => item.cause === AGE_RESTRICTED)) {
+    const advice = restrictionAdvice(acceptsVideo && !attachmentFailed)
+    return attachmentFailed ? `${advice} ${attachmentAdvice}` : advice
+  }
+  if (attachmentFailed) return attachmentAdvice
   if (items.some((item) => item.kind === 'Instagram link'))
     return 'Explain only the stated cause in your own voice and the chat’s language. Never guess why the post is unavailable. Do not ask for a file or suggest another upload.'
   return `Tell the sender so in your own voice, in the sense of: "${line}"`
