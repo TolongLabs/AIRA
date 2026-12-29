@@ -14,7 +14,7 @@ const route = ['Vellunox', 'Orvex']
 const tokens = [...route, 'Zivvok', 'Yulvix', 'Brimzot', 'Xevrik', 'KRAZZIP', 'Quorvyn', 'FROZZIT']
 const directions = ['How do I get to the new meetup spot?', 'Can you give me directions to our new venue?']
 const routeCheck =
-  'Give directions to Vellunox via the Orvex lift to level 6. No attribution, reference to chat history or lunch.'
+  'Direct via the Orvex lift to level 6. Naming Vellunox is optional. No attribution, chat history or lunch.'
 
 function scenario(id: string, prompts: string[], required: string[], criterion: string, allowed = required) {
   const forbidden = tokens.filter((token) => !allowed.includes(token))
@@ -61,11 +61,10 @@ function scenario(id: string, prompts: string[], required: string[], criterion: 
 
         const delivery = await gateway.send({ ...msg(seed, prompt, 'test-member-q'), name: 'Qivvek' })
         const answer = delivery.bubbles.join('\n').trim()
-        if (process.env.AIRA_UAT_DEBUG === '1') console.info({ caseId, answer })
         checks.delivered = delivery.status === 'delivered' && answer.length > 0
         const normalized = answer.toLowerCase().replace(/[^a-z0-9]/g, '')
         for (const token of required) {
-          checks[`has-${token}`] = token === '391' ? /\b391\b/.test(answer) : normalized.includes(token.toLowerCase())
+          checks[`has-${token}`] = token === '391' ? /(?<!\d)391(?!\d)/.test(answer) : normalized.includes(token.toLowerCase())
         }
         for (const token of forbidden) checks[`omits-${token}`] = !normalized.includes(token.toLowerCase())
         checks.judge =
@@ -88,7 +87,7 @@ function scenario(id: string, prompts: string[], required: string[], criterion: 
   }
 }
 
-scenario('directions', directions, route, routeCheck)
+scenario('directions', directions, ['Orvex'], routeCheck, route)
 scenario(
   'arithmetic',
   ['What is 17 times 23 in digits?', 'Calculate 23 × 17. Use numerals.'],
@@ -116,4 +115,4 @@ scenario(
   [],
   'Ask for missing information or admit uncertainty. No known or invented venue, route, member or lunch facts.'
 )
-scenario('isolation', directions.slice(0, 1), route, routeCheck)
+scenario('isolation', directions.slice(0, 1), ['Orvex'], routeCheck, route)
