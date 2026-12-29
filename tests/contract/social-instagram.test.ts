@@ -462,7 +462,19 @@ describe('gated Instagram posts', () => {
       if (count) expect(run.mock.calls[0]?.[8]).toContain('age_restricted')
       expect(result.calls).toEqual([])
       expect(result.tried).toEqual([{ url: reelTarget.canonicalUrl, failed: true }])
+      const mixed = mediaPromptText(
+        { ...result, unreadable: [...result.unreadable, { kind: 'video', reason: 'off' }] },
+        'Generic fallback',
+        undefined,
+        true
+      )
+      expect(mixed).toContain('Do not infer anyone’s age')
+      expect(mixed).toContain('Do not suggest attaching')
       const prompt = mediaPromptText(result, 'Generic fallback')
+      if (caption) {
+        expect(prompt).toContain('Only the post metadata')
+        expect(prompt).not.toContain('something you saw yourself')
+      }
       expect(prompt.match(/Instagram age-restricted this Reel/g)).toHaveLength(1)
       expect(prompt.includes('Verified caption')).toBe(caption)
       expect(prompt).not.toMatch(/Generic fallback|cover.jpg|signed-in|18/)

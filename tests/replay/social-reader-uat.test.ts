@@ -307,6 +307,19 @@ describe('#581 Instagram reader consumers', () => {
     expect(download).not.toHaveBeenCalled()
   })
 
+  it('reserves the direct Reel when a captionless share resolves to an age gate', async () => {
+    const share = 'https://www.instagram.com/share/reel/SeedAlias/'
+    fetchPage.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: reel } }))
+    page('<div role="alert">This account is age-restricted.</div>')
+    const service = await setup()
+    expect(await service.offer(share)).toEqual({ media: [], notice: age })
+    expect(await service.offer(reel, 'direct')).toEqual({ media: [] })
+    expect(service.offers()).toMatchObject([{ reason: 'age_restricted' }, { reason: 'repeat' }])
+    expect(fetchPage).toHaveBeenCalledTimes(2)
+    expect(extract).not.toHaveBeenCalled()
+    expect(download).not.toHaveBeenCalled()
+  })
+
   it('permits a direct video suggestion only when intake is configured', async () => {
     page(
       '<main data-error><h1>Restricted profile</h1><p>You must be 18 years old or over to see this profile.</p></main>'
@@ -338,6 +351,8 @@ describe('#581 Instagram reader consumers', () => {
     extract.mockResolvedValue({ reason })
     const service = await setup()
     expect(await service.reply(reel)).toBe(answer)
+    expect(service.prompts[0]).toContain('Do not ask for a file')
+    expect(service.prompts[0]).not.toContain('send it again')
     expect(await service.offer(reel)).toEqual({ media: [], notice: answer })
     const failed = {
       outcome: 'failed',
@@ -359,6 +374,7 @@ describe('#581 Instagram reader consumers', () => {
       <meta property="og:image" content="https://cdn.example.test/cover.jpg"></head>${wrapper(null)}`)
     const service = await setup()
     expect(await service.reply(reel)).toBe(postReply(`${caption} ${gated}`, 'instagram.com'))
+    expect(service.prompts[0]).toContain(caption)
     expect(await service.offer(reel)).toEqual({ media: [], notice: `${caption} ${gated}` })
     expect(service.turns()).toMatchObject([
       {

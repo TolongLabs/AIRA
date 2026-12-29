@@ -177,6 +177,26 @@ function canonicalTarget(post: SocialPost, target: SocialPostTarget): SocialPost
   return resolved
 }
 
+/** A confirmed age gate can resolve a share without returning a post or any media. */
+function repeatTarget(lookup: SocialPostLookup, target: SocialPostTarget): SocialPostTarget | undefined {
+  if (lookup.status === 'found') return canonicalTarget(lookup.post, target)
+  if (
+    !target.needsRedirect ||
+    target.platform !== 'instagram' ||
+    lookup.status !== 'failed' ||
+    lookup.platform !== 'instagram' ||
+    lookup.reason !== 'age_restricted' ||
+    !lookup.canonicalUrl
+  )
+    return undefined
+  const direct = parseOfficialSocialPostUrl(lookup.canonicalUrl)
+  return direct?.platform === 'instagram' &&
+    !direct.needsRedirect &&
+    direct.canonicalUrl === `https://www.instagram.com/reel/${direct.id}/`
+    ? direct
+    : undefined
+}
+
 /** A duration in seconds when the source states a positive finite one, else undefined. */
 function positiveSeconds(seconds: number | null | undefined): number | undefined {
   return typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
@@ -588,9 +608,9 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
             lookup?.status === 'found' && trace?.reason !== 'age_restricted' && target && !controller.signal.aborted
               ? postMedia(lookup.post, target, chatId, allowed.inGroup, options.mirrors)
               : { items: [], emptyReason: undefined }
-          if (lookup?.status === 'found' && target) {
+          if (lookup && target) {
             // Reserve the canonical post too, so another share link to it is not looked up again, media or not.
-            const canonical = canonicalTarget(lookup.post, target)
+            const canonical = repeatTarget(lookup, target)
             if (
               canonical &&
               canonical.lookupKey !== target.lookupKey &&
