@@ -57,11 +57,13 @@ async def run():
             normal = message("2 pm works", chat="fixture@lid", mid="ordinary")
             normal.update(senderId=normal["chatId"], timestamp=int(time.time()), quotedText="")
             assert await agents.before_hermes(adapter, [normal]) == [normal]
-            # A reply needs a whole native timestamp strictly after delivery.
-            await asyncio.sleep(1)
+            # A clock adjustment can move wall time backwards during a fixed sleep.
+            # The ordinary message was timestamped after the delivery acknowledgement.
+            while (stamp := int(time.time())) <= normal["timestamp"]:
+                await asyncio.sleep(0.05)
             quote = "native-1" if os.environ["REPLY_MODE"] == "quoted" else None
             reply = message("YeP, go ahead!", quote, "fixture@lid")
-            reply.update(senderId=reply["chatId"], timestamp=int(time.time()), quotedText=sent[0] if quote else "")
+            reply.update(senderId=reply["chatId"], timestamp=stamp, quotedText=sent[0] if quote else "")
             assert not await agents.before_hermes(adapter, [reply, reply])
             await asyncio.gather(*state.drains)
             await agents.poll_once(adapter)
