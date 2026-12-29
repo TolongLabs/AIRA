@@ -41,6 +41,7 @@ const REASONS = new Set([
   'platform_excluded',
   'platform_disabled',
   'gated',
+  'age_restricted',
   'owner_mismatch',
   'operation_excluded',
   'preview_only',
@@ -139,7 +140,7 @@ export function recordSocialLookup(
     videoSkip ??
     downloadSkip ??
     (lookup?.status === 'failed' ? lookup.reason : undefined) ??
-    (trace?.reason === 'gated' ? 'gated' : undefined) ??
+    (trace?.reason === 'gated' || trace?.reason === 'age_restricted' ? trace.reason : undefined) ??
     (runId !== null && lookup?.status === 'found' && eligible === 0 ? emptyReason : undefined) ??
     trace?.reason
   const attempts = (trace?.attempts ?? []).slice(0, 4).map((attempt) => ({

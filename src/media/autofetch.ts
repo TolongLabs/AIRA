@@ -585,7 +585,7 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
             }
           }
           const { items, emptyReason } =
-            lookup?.status === 'found' && target && !controller.signal.aborted
+            lookup?.status === 'found' && trace?.reason !== 'age_restricted' && target && !controller.signal.aborted
               ? postMedia(lookup.post, target, chatId, allowed.inGroup, options.mirrors)
               : { items: [], emptyReason: undefined }
           if (lookup?.status === 'found' && target) {
@@ -629,9 +629,13 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
                 }
               )
             )
-            const cause = saved.length === 0 ? causeFor(reason) : null
+            const cause = saved.length === 0 ? causeFor(reason, target?.platform) : null
             if (cause && !causes.includes(cause)) causes.push(cause)
-            const seen = turnsLink && lookup?.status === 'failed'
+            const seen =
+              turnsLink &&
+              (lookup?.status === 'failed' ||
+                trace?.reason === 'age_restricted' ||
+                (trace?.reason === 'gated' && target?.platform === 'instagram'))
             if (cause && !seen && !unseen.includes(cause)) unseen.push(cause)
             if (cause && lookup?.status === 'found') {
               const line = formatSocialPostLine(lookup.post, NOTICE_POST_TEXT_CHARS)
