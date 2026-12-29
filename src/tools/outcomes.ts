@@ -33,7 +33,7 @@ const BY_CODE: Record<Exclude<FailureCode, 'schema'>, string> = {
   not_now: 'You cannot do that right now.',
   unseen_link: 'You only open links that came up in this chat or in your own search.',
   douyin_recognition_only: 'You cannot open Douyin links here.',
-  after_read: 'You will not change anything based on that page.'
+  after_read: 'You will not change anything based on what you found.'
 }
 
 const SCHEMA_PREFIX = 'Try once more with corrected details:'

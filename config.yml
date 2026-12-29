@@ -38,6 +38,8 @@ owner:
 search:
   provider: 'exa' # Web search backend: exa, or off
   # fallback: 'treg' # Optional free web search after an Exa error. Requires TREG_TOKEN.
+  # privacy: balanced # Reduce recognised street addresses to a locality. Strict refuses them.
+  # tregCooldownSeconds: 60 # Base delay per failing Treg route, 5 to 3600 seconds.
   pageMaxChars: 12000 # Longest page text read_page passes on
   depth:
     maxSearches: 2 # Includes the initial lookup

@@ -70,10 +70,12 @@ each per-search footer use, even for a URL seen earlier.
 before any network call. Search results, page and post reads, and intake readings expose their URL and source id.
 The guarded fetcher still checks each network address.
 
-After a successful page or post read, the registry refuses every core tool with `mutates: true` for the
-rest of the turn, except the turn's `commandTool` when `kind` is `command`. The registry enforces this
-when the tool is called, including tools offered earlier. Later API model steps omit those tools. A core state change that
-starts while a read is still running waits for that read first.
+After a successful page or post read, or a web or social search that returns results or passages,
+the registry refuses core tools with `mutates: true` for the rest of the turn. Preserve the matching
+explicit command. Search results also withdraw external tools whose side effects are unknown.
+Check at execution even for tools offered earlier. Wait for pending lookups before checking.
+Empty searches and failures alone leave tools available. Further searches, source reads and replies
+remain available. Start a fresh ledger on the next turn.
 
 ### Requested web photos
 
@@ -100,8 +102,8 @@ decision never blocks the reply: it is recorded, and the persona step runs with 
 
 **Tool contract.** `send_photo` takes `subject` (1 to 120 code points) and `count` (integer 1 to 3,
 default 1). It is offered to the persona model only on owned turns whose forced step gave no valid
-decision, while no photo has been prepared in the turn. One successful call per turn. A page or post read earlier in the
-turn refuses a persona call. The tool result is a fixed outcome sentence from code. `count` is stored;
+decision, while no photo has been prepared in the turn. One successful call per turn. A prior page or post read or nonempty search
+refuses a persona call. The tool result is a fixed outcome sentence from code. `count` is stored;
 the v3 route delivers one image, and the reply never claims more than was sent.
 
 **Guards.** The chat switch, admission, route capability, SafeSearch, candidate validation, read taint,
@@ -415,6 +417,30 @@ character.
   or link-local IPs. The page fetch re-checks DNS after each redirect, follows at most 5 redirects, and caps bodies
   at 2 MB and text at `search.pageMaxChars` characters (12,000 by default). `read_page` accepts one seen `url` or `source` id from
   [Turn Sources](#turn-sources).
+
+See [operator setup and key rotation](deployment.md#optional-treg-searches-on-hermes) for both Treg options.
+
+#### Search privacy
+
+Before sending search text to Exa, Treg or SerpApi photo search, check the final query locally.
+Include research, image search, depth retries and fallback. Refuse likely secrets, personal contact
+details and explicitly private material. In `search.privacy: balanced` (default), reduce a recognised
+numbered street address to a supplied locality when possible. Refuse ambiguous addresses.
+In `strict`, refuse recognised addresses outright. Keep ordinary names, places, dates and product
+numbers usable. For example, a search for cafés near a numbered street in Bangsar can send
+`cafés near Bangsar`. Never infer a missing locality from chat history.
+
+This is a best-effort check on outbound search text, with no model call or confirmation. It cannot
+detect every secret or address, and it does not redact chat history or model input. A local refusal
+does not trigger web recovery. Page reads, post URLs, reverse images and autofetch keep their own rules.
+
+#### Treg availability
+
+Each enabled Treg route pauses independently after three consecutive failures or immediately on
+HTTP 401, 402, 403 or 429. Default to 60 seconds (`search.tregCooldownSeconds`, 5 to 3600).
+Respect longer Retry-After delays up to one hour. A successful request clears its failure count.
+An empty result array counts as a response. Caller cancellation and rejected input do not count. While paused, skip the network, preserve the
+primary web failure or report social discovery unavailable. Resume on demand. State is in memory.
 
 #### Optional Web Search Fallback
 

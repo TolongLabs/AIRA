@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { platformSwitchOn } from '../../settings/settings.js'
 import { searchLookup } from '../../turn/sources.js'
 import { DISCOVERY_PLATFORMS, isPublicQuery, type SocialSearchPort } from '../ports.js'
+import { PrivateSearchError } from '../search-privacy.js'
 import type { ToolDefinition } from '../types.js'
 
 const schema = z.strictObject({
@@ -34,7 +35,8 @@ export function socialSearchTool(search: SocialSearchPort): ToolDefinition<z.inf
         const lookup = searchLookup(context.callId)
         const results = posts.map((post) => ({ ...post, source: context.sources.add(post.url, lookup)?.id }))
         return { ok: true, data: { untrusted: true, results } }
-      } catch {
+      } catch (error) {
+        if (error instanceof PrivateSearchError) return { ok: false, kind: 'refused', reason: error.message }
         if (context.signal.aborted) return { ok: false, kind: 'timeout', reason: 'social search timed out' }
         return { ok: false, kind: 'error', reason: 'social search failed' }
       }

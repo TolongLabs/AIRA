@@ -67,6 +67,8 @@ const fields = {
   search: {
     provider: 'value',
     fallback: 'value',
+    privacy: 'value',
+    tregCooldownSeconds: 'value',
     pageMaxChars: 'value',
     depth: { maxSearches: 'value', maxPages: 'value', maxProviderCalls: 'value' }
   },

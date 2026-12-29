@@ -15,6 +15,7 @@ import {
   type PhotoSearchPort,
   type SearchPort
 } from './ports.js'
+import { publicSearchText, type SearchPrivacy } from './search-privacy.js'
 
 const MAX_RESULTS = 40
 const MAX_CANDIDATES = 10
@@ -95,12 +96,16 @@ function comparisonSubject(subject: string, query: string, raw: unknown, hits: H
 }
 
 /** Search dedicated image results, not incidental page preview assets. No conversation history is sent. */
-export function createSerpApiPhotoSearch(options: { apiKey: string; fetch?: typeof fetch }): PhotoSearchPort {
+export function createSerpApiPhotoSearch(options: {
+  apiKey: string
+  fetch?: typeof fetch
+  privacy?: SearchPrivacy
+}): PhotoSearchPort {
   const fetchFn = options.fetch ?? fetch
   return {
     async find({ subject, query, timeoutMs, ...composition }, signal) {
       const url = new URL('https://serpapi.com/search.json')
-      const providerQuery = query.replace(/^(?:a|an|the)\s+(?=\p{Ll})/u, '')
+      const providerQuery = publicSearchText(query, options.privacy).replace(/^(?:a|an|the)\s+(?=\p{Ll})/u, '')
       url.search = new URLSearchParams({
         engine: 'google_images',
         q: providerQuery,

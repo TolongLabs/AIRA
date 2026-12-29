@@ -79,7 +79,7 @@ Where the record came from.
 
 ## Architecture
 
-Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and social readers. 155 records, in ID order.
+Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and social readers. 156 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -247,6 +247,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 | ADR-0229 | 2026-12-29 | [Handle Agent Events Before Hermes][ADR-0229]                                           | Accepted                                                      |
 | ADR-0230 | 2026-12-29 | [Retire Host Coding Session Tools][ADR-0230]                                            | Accepted                                                      |
 | ADR-0231 | 2026-12-29 | [Use Fixed Labels for Direct Commands][ADR-0231]                                        | Accepted                                                      |
+| ADR-0232 | 2026-12-29 | [Check Search Queries and Limit Actions After Results][ADR-0232]                        | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -288,6 +289,7 @@ Process boundaries, the gateway contract, turns, tools, commands, models, reply 
 [ADR-0229]: 0229-handle-agent-events-before-hermes.md
 [ADR-0230]: 0230-retire-host-coding-session-tools.md
 [ADR-0231]: 0231-use-fixed-labels-for-direct-commands.md
+[ADR-0232]: 0232-check-search-queries-and-limit-actions-after-results.md
 [ADR-0181]: 0181-recover-malformed-api-replies.md
 [ADR-0180]: 0180-fetch-only-verified-youtube-shorts.md
 [ADR-0001]: 0001-build-the-core-as-a-typescript-service-on-node-24.md

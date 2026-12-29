@@ -7,6 +7,36 @@ afterEach(() => {
 })
 
 describe('optional web recovery', () => {
+  it.each(['balanced', 'strict'] as const)('applies %s privacy across primary and fallback', async (privacy) => {
+    const seen: string[] = []
+    const realFetch = globalThis.fetch
+    vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).startsWith('http://127.0.0.1:')) return realFetch(url, init)
+      const body = JSON.parse(String(init?.body))
+      seen.push(body.query ?? body.q)
+      if (body.query) return new Response(null, { status: 503 })
+      return Response.json({ output: { results: [{ url: 'https://example.test/map', title: 'Map' }] } })
+    })
+    const query = 'cafes near 42 Jalan Contoh, Bangsar'
+    const model = queueModel([
+      { toolCalls: [{ id: 'find', name: 'web_search', args: { query } }] },
+      { text: 'Try the local cafes.' }
+    ])
+    const { gateway } = await startApp(model, {
+      config: (config) => {
+        config.search.provider = 'exa'
+        config.search.fallback = 'treg'
+        config.search.privacy = privacy
+      },
+      env: { TREG_TOKEN: 'test-token', EXA_API_KEY: 'test-exa' }
+    })
+    await gateway.send(msg('m-local', 'Search for cafes'))
+    expect(seen).toEqual(privacy === 'balanced' ? ['cafes near Bangsar', 'cafes near Bangsar'] : [])
+    expect(JSON.parse(String(model.requests[1]?.messages.at(-1)?.content))).toMatchObject(
+      privacy === 'balanced' ? { untrusted: true } : { ok: false, outcome: 'You cannot do that here.' }
+    )
+  })
+
   it.each([
     ['exa', 'treg', 'test-token', 'test-exa', 2],
     ['exa', 'off', 'test-token', 'test-exa', 1],
@@ -38,6 +68,7 @@ describe('optional web recovery', () => {
     expect(urls).toEqual(['https://api.exa.ai/search', 'https://treg.to/call/treg.web.search:free'].slice(0, calls))
     if (calls === 2) {
       expect(JSON.parse(String(model.requests[1]?.messages.at(-1)?.content))).toMatchObject({
+        untrusted: true,
         results: [{ url: 'https://example.test/museum', source: 's1' }]
       })
       expect(reply.content).toContain('example.test')

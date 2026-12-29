@@ -1,7 +1,6 @@
 import { linkUrls, readPolicyTarget } from '../social/urls.js'
 
-// The URLs one turn has seen (docs/trd/tools.md#turn-sources). read_page and read_post open only these, and a page
-// or post read ends the turn's state changes. Built fresh at step 2 of each turn, and gone with it.
+// The URLs one turn has seen (docs/trd/tools.md#turn-sources). read_page and read_post open only these.
 
 /** How a URL first reached the turn. Each search keeps its own call id (`search:<callId>`). */
 export type SourceLookup = 'message' | 'quote' | 'intake' | 'canonical' | `search:${string}`
@@ -55,9 +54,10 @@ export interface TurnSources {
   addText(text: string, lookup: SourceLookup): void
   /** The entry for a URL or a source id, or undefined when the turn has not seen it. */
   find(ref: { url?: string; source?: string }): SourceEntry | undefined
-  /** Records that a page or post was read in this turn. State changes are refused from then on. */
-  markRead(): void
+  /** Search results also withdraw external tools, whose effects are unknown. */
+  markRead(kind?: 'search'): void
   readThisTurn(): boolean
+  hasSearchResults(): boolean
   /** Keeps a read call in view until it settles. */
   track(call: Promise<unknown>): void
   /** Resolves once every tracked read has settled, so a state change checks the reads that ran before it. */
@@ -69,6 +69,7 @@ export function createTurnSources(): TurnSources {
   const byId = new Map<string, SourceEntry>()
   const inFlight = new Set<Promise<void>>()
   let read = false
+  let searchResults = false
 
   const add = (url: string, lookup: SourceLookup): SourceEntry | undefined => {
     const key = sourceKey(url)
@@ -95,12 +96,17 @@ export function createTurnSources(): TurnSources {
       return key === undefined ? undefined : byKey.get(key)
     },
 
-    markRead() {
+    markRead(kind) {
       read = true
+      if (kind === 'search') searchResults = true
     },
 
     readThisTurn() {
       return read
+    },
+
+    hasSearchResults() {
+      return searchResults
     },
 
     track(call) {
@@ -116,6 +122,8 @@ export function createTurnSources(): TurnSources {
     },
 
     async settled() {
+      // Let sibling calls in the same parallel batch register even when the write was queued first.
+      await Promise.resolve()
       while (inFlight.size > 0) await Promise.allSettled([...inFlight])
     }
   }
