@@ -98,6 +98,9 @@ const PHOTO_CAPABILITY =
 const NEGATIVE_DELIVERY =
   /^(?:i|we)\s+(?:can(?:not|'t)|could(?: not|n't)|won't|wasn't able to|am unable to)\s+(?:find|send|show|attach|get|confirm)\b[^.!?]*\b(?:photo|picture|image|portrait)s?\b.*$/iu
 
+const GENERIC_DENIAL =
+  /^(?:i|we)(?:\s+(?:can(?:not|['’]t)|could(?: not|n['’]t)|(?:am|are) (?:not able|unable) to|don['’]t have the ability to)|(?:['’]m|['’]re) (?:not able|unable) to)\s+(?:hand over|send|share|provide|attach|show)\s+(?:you )?(?:(?:a|the|actual|real) )?(?:photo|picture|image|portrait)s?(?: directly)?(?: here| in this chat| to you)?$/iu
+
 const DELIVERY_CLAUSES = [
   /^(?:which subject (?:should|do) i (?:show|send)|reply with (?:its|the) exact name|no photo prepared|photo preparation result)\b.*$/iu,
   // Generic capability claims, including object-first wording, not ownership or archive facts.
@@ -105,7 +108,6 @@ const DELIVERY_CLAUSES = [
   /^(?:photos|pictures|images|portraits)\s+(?:aren['’]t|are not) mine to (?:hand over|send|share|provide|attach|show)(?: directly)?(?: here| in this chat| to you)?$/iu,
   /^(?:i|we)\s+(?:can(?:not|['’]t)|could(?: not|n['’]t))\s+put\s+(?:pixels|(?:the |a )?(?:photos?|pictures?|images?))\s+(?:in(?:to)? (?:your|this|the) chat|in front of you)$/iu,
   /^(?:the )?(?:actual|real) (?:photo|picture|image|portrait)\s+(?:isn['’]t|is not) something (?:i|we) can put (?:in front of you|in this chat)$/iu,
-  /^(?:i|we)(?:\s+(?:can(?:not|['’]t)|could(?: not|n['’]t)|(?:am|are) (?:not able|unable) to|don['’]t have the ability to)|(?:['’]m|['’]re) (?:not able|unable) to)\s+(?:hand over|send|share|provide|attach|show)\s+(?:you )?(?:(?:a|the|actual|real) )?(?:photo|picture|image|portrait)s?(?: directly)?(?: here| in this chat| to you)?$/iu,
   /^(?:there is |there's )?(?:nothing|no (?:photo|picture|image))\s+in (?:the )?sample tray\b.*$/iu,
   // An empty frame alone can describe real photography. Require a reply-local delivery cue.
   /^(?:(?:(?:i(?:['’]ve| have) got|i (?:have|only have)|i(?:['’]m| am) left with)\s+)?(?:just |only )?(?:an )?empty frame|(?:the )?frame(?:['’]s| is) empty|nothing in (?:the )?frame)\s+(?:here|for you|on my (?:end|side)|this time|for (?:now|this one))$/iu,
@@ -132,14 +134,17 @@ const QUALIFIER =
 const COMMA = /^[,，][ \t]*$/u
 // A failed search cannot include a newly made replacement image. Keep the preceding facts and miss.
 const SUBSTITUTE_IMAGE = new RegExp(
-  "^(?:here(?:['’]s| is) (?:an?|the) |" +
-    "i(?:['’]ve| have)? (?:made|created|drew|generated) (?:an?|the) .{0,80}\\b)" +
-    '(?:illustration|drawing|sketch|image|picture)\\b(?:.*(?:instead|for you))?$',
+  "^(?:here(?:['’]s| is)|i(?:['’]ve| have)? (?:made|created|drew|drawn|generated)) (?:an?|the) " +
+    '.{0,80}\\b(?:illustration|drawing|sketch|image|picture)\\b(?: of .+|.*(?:instead|for you))?$',
   'iu'
 )
 const SEARCH_MISS = /^(?:i|we)\s+could(?: not|n't)\s+find\b/iu
 
-function stripDeliveryClauses(text: string, owned: boolean, allowSearchMiss: boolean): string {
+const DISABLED_REPLY = /^(?:i|we)\s+can(?:not|['’]t)\s+(?:show|send|share|attach)\b/iu
+type PhotoReplyScope = 'owned' | 'ordinary' | 'not_found' | 'switched_off'
+
+function stripDeliveryClauses(text: string, scope: PhotoReplyScope): string {
+  const allowSearchMiss = scope === 'not_found'
   const parts = text.split(CLAUSE_SEPARATOR)
   let content = ''
   let separator = ''
@@ -150,10 +155,12 @@ function stripDeliveryClauses(text: string, owned: boolean, allowSearchMiss: boo
     const qualified =
       (COMMA.test(parts[i - 1] ?? '') && QUALIFIER.test(parts[i - 2]?.trim() ?? '')) ||
       (COMMA.test(next) && QUALIFIER.test(parts[i + 2]?.trim() ?? ''))
+    const disabled = scope === 'switched_off' && DISABLED_REPLY.test(trimmed)
     const claim =
-      (owned && PHOTO_CAPABILITY.test(trimmed)) ||
+      (scope !== 'ordinary' && PHOTO_CAPABILITY.test(trimmed)) ||
       (allowSearchMiss && SUBSTITUTE_IMAGE.test(trimmed)) ||
-      (NEGATIVE_DELIVERY.test(trimmed) && !(allowSearchMiss && SEARCH_MISS.test(trimmed))) ||
+      (!disabled && NEGATIVE_DELIVERY.test(trimmed) && !(allowSearchMiss && SEARCH_MISS.test(trimmed))) ||
+      (!disabled && GENERIC_DENIAL.test(trimmed)) ||
       DELIVERY_CLAUSES.some((pattern) => pattern.test(trimmed)) ||
       (!qualified && PASSIVE_CLAUSES.some((pattern) => pattern.test(trimmed)))
     if (claim) {
@@ -187,7 +194,7 @@ function withoutPhotoDenials(text: string): string {
 }
 
 /** Remove only delivery directives/claims, not ordinary facts about a photo or its subject. */
-export function photoFactualText(text: string, scope: 'owned' | 'ordinary' | 'not_found' = 'owned'): string {
+export function photoFactualText(text: string, scope: PhotoReplyScope = 'owned'): string {
   const factual = text
     .replace(/\bphoto['’]s not happening[^.!?。！？\n]*(?:[.!?。！？][ \t]*(?:\([^\n)]*\))?)?/giu, '')
     .replace(/!\[[^\]\n]*\]\([^\n)]*\)/gu, '')
@@ -198,12 +205,13 @@ export function photoFactualText(text: string, scope: 'owned' | 'ordinary' | 'no
     for (const [outcome, notice] of Object.entries(group)) {
       // Generic acknowledgements can be legitimate factual speech, not a status unless in photo history.
       if (outcome === 'confirmed' && !Object.values(legacyNotices).includes(group)) continue
+      if (outcome === 'disabled' && scope === 'switched_off') continue
       const escaped = notice.replace(/[.*+?^$${}()|[\]\\]/g, '\\$&')
       withoutStatus = withoutStatus.replace(new RegExp(escaped, 'giu'), '')
     }
   }
-  const owned = scope !== 'ordinary'
-  return stripDeliveryClauses(owned ? withoutPhotoDenials(withoutStatus) : withoutStatus, owned, scope === 'not_found')
+  const stripDenials = scope === 'owned' || scope === 'not_found'
+  return stripDeliveryClauses(stripDenials ? withoutPhotoDenials(withoutStatus) : withoutStatus, scope)
     .replace(/^[ \t,;:]+|[ \t]+$/gm, '')
     .trim()
 }

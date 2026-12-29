@@ -23,6 +23,7 @@ export function photoOutcomeBrief(outcome: PhotoBriefOutcome, subject?: string):
       'If they want a particular photo and more than one subject fits, ask which one they mean. ' +
       'Otherwise answer normally.'
   }
+  if (outcome === 'switched_off') return instructions[outcome]
   return `${instructions[outcome]} If you ever said you could not show photos, you were mistaken; do not repeat it.`
 }
 
