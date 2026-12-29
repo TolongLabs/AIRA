@@ -138,7 +138,7 @@ export interface AppOptions {
   judge?: MoodJudge
   /** The memory judge. Absent means the hosted judge when it is configured, else none: memory admits nothing. */
   memoryJudge?: MemoryJudge
-  /** The media model. Absent means the configured model when its key is set, else media is off. */
+  /** The optional watcher. Explicit image routes can handle still images without it. */
   mediaWatcher?: MediaWatcher
   ports?: Partial<Omit<ToolPorts, 'filesDir'>>
   /** The folder of the packs that ship with the release. */
@@ -349,6 +349,14 @@ export async function createApp(options: AppOptions): Promise<App> {
       }
     }
 
+    const mediaModel = config.media.watcher.model
+    const mediaKey = env['MEDIA_WATCHER_API_KEY']
+    const mediaWatcher =
+      standalone && !(mediaModel && mediaKey)
+        ? undefined
+        : (options.mediaWatcher ??
+          (mediaModel !== null && mediaKey ? createGeminiWatcher({ apiKey: mediaKey, model: mediaModel }) : undefined))
+
     // Models: one loop, one tool set. A fallback changes the model and nothing else.
     const subscription = config.llm.transport === 'subscription'
     const wrapperFallback = config.llm.fallbackTransport === 'subscription'
@@ -392,7 +400,7 @@ export async function createApp(options: AppOptions): Promise<App> {
         logger.info('model.resolver_effort_unchanged', { role, provider: targetConfig.provider })
       const imageInput =
         targetConfig.provider === 'anthropic'
-          ? targetConfig.imageInput !== false
+          ? (targetConfig.imageInput ?? Boolean(mediaWatcher))
           : targetConfig.provider === 'openai-compatible' && targetConfig.imageInput === true
       return {
         resolver: { client: resolverClient, model: targetConfig.model, effort: resolverEffort },
@@ -883,16 +891,10 @@ export async function createApp(options: AppOptions): Promise<App> {
       ? textCleaner
       : withStickers(withAttachments(textCleaner, { storage, hostDataDir }), { storage, hostDataDir, now })
 
-    // Media watching (docs/trd/models.md#media-watching). With no model or no key, media is off: files get a note.
-    const mediaModel = config.media.watcher.model
-    const mediaKey = env['MEDIA_WATCHER_API_KEY']
-    const mediaWatcher =
-      standalone && !(mediaModel && mediaKey)
-        ? undefined
-        : (options.mediaWatcher ??
-          (mediaModel !== null && mediaKey ? createGeminiWatcher({ apiKey: mediaKey, model: mediaModel }) : undefined))
-    const mediaReadyNow = () => Boolean(mediaWatcher) && activationCommitted
-    if (!mediaWatcher) logger.warn('media.off', { reason: mediaModel === null ? 'no_model' : 'no_key' })
+    const imageReader = (!subscription && mainRole?.normal.imageInput) || fallbackRole?.normal.imageInput
+    const mediaReadyNow = (kind?: string) =>
+      activationCommitted && Boolean(mediaWatcher || (imageReader && (kind === undefined || kind === 'image')))
+    if (!mediaWatcher && !imageReader) logger.warn('media.off', { reason: mediaModel === null ? 'no_model' : 'no_key' })
     else if (config.media.gatewayDirs.length === 0) logger.warn('media.no_gateway_dirs', {})
     for (const dir of config.media.gatewayDirs) {
       if (!existsSync(dir.container)) logger.warn('media.dir_missing', { container: dir.container })
@@ -935,8 +937,14 @@ export async function createApp(options: AppOptions): Promise<App> {
               activationCommitted && Boolean(modelBoot?.configured) && standaloneGateway.mayRunReminder(scope, chatId)
           }
         : {}),
-      ...(mediaWatcher && ((!subscription && mainRole?.normal.imageInput) || fallbackRole?.normal.imageInput)
-        ? { imageReader: { watcher: mediaWatcher, model: mediaModel ?? '', timeoutMs: config.media.timeoutMs } }
+      ...(imageReader
+        ? {
+            imageReader: {
+              ...(mediaWatcher ? { watcher: mediaWatcher } : {}),
+              model: mediaModel ?? '',
+              timeoutMs: config.media.timeoutMs
+            }
+          }
         : {}),
       media: createTurnMedia({
         ...(mediaWatcher ? { watcher: mediaWatcher } : {}),

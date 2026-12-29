@@ -567,6 +567,37 @@ describe('chat state', () => {
 })
 
 describe('prompt builder', () => {
+  it('keeps pending images at normal effort without claiming a successful read', async () => {
+    const shared: string[] = []
+    const builder = createPromptBuilder({
+      storage: tmpStorage(),
+      config: {
+        prompt: { maxSystemTokens: 8000 },
+        judge: { situational: 'on', mood: 'off', moodMinProbability: 0.3, timeoutMs: 1000 }
+      },
+      harnessRules: 'Harness rules.',
+      turnJudge: {
+        async judge(input) {
+          shared.push(input.shared)
+          return { coverage: { value: 'reaction', p: 0.99 }, reasoning: { value: 'routine', p: 0.99 } }
+        }
+      },
+      newSeed: () => 42,
+      now: fixedNow
+    })
+    const input = makeTurnInput({
+      settings: {
+        replyLength: { value: 'auto', level: 'chat' },
+        'features.autoEffort': { value: true, level: 'chat' }
+      }
+    })
+    expect((await builder.build(input)).record.effortRoute).toBe('light')
+    input.pendingImages = true
+    expect((await builder.build(input)).record.effortRoute).toBe('normal')
+    expect(shared).toEqual(['none', 'image seen'])
+    expect(input.context.intakeKinds).toBeUndefined()
+  })
+
   const fixedNow = () => new Date('2026-01-02T03:04:05.000Z')
 
   it('keeps a recalled note inside its block: a note cannot close the block or add a line', async () => {

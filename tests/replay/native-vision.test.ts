@@ -1,8 +1,12 @@
-import { writeFileSync } from 'node:fs'
+import { truncateSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import type { MediaWatcher } from '../../src/media/gemini-watcher.js'
+import { DEFAULT_MEDIA_LIMITS } from '../../src/media/limits.js'
 import { type ModelClient, ModelError, type ModelRequest } from '../../src/models/types.js'
 import { setSetting } from '../../src/settings/settings.js'
+import { SocialPostViewer } from '../../src/social/viewer.js'
+import * as ports from '../../src/tools/ports.js'
 import type { GatewayMessage } from '../harness/gateway.js'
 import { type Answer, msg, queueModel, startApp } from '../support/app.js'
 import { tmpDir } from '../support/tmp.js'
@@ -43,6 +47,8 @@ async function start(
     fallback?: Answer[]
     mainVision?: boolean
     fallbackVision?: boolean
+    noWatcher?: boolean
+    implicitAnthropic?: boolean
     watcherFails?: boolean
     retries?: number
   } = {}
@@ -67,6 +73,20 @@ async function start(
     }
   }
 
+  const watcher: MediaWatcher = {
+    async watch(file, _signal, focus) {
+      order.push('watch')
+      watches.push({ contentType: file.contentType, data: file.data, focus })
+      if (options.watcherFails) throw new ModelError('rate_limit', 'watch unavailable')
+      return {
+        reading: { description: file.contentType === 'video/mp4' ? 'A cap falls.' : evidence },
+        usage: { inputTokens: 30, outputTokens: 10, cachedTokens: 0 },
+        costUsd: 0,
+        model: 'fake-watcher'
+      }
+    }
+  }
+
   const { app, gateway, logs, chatId } = await startApp(client('main', options.main ?? [answer]), {
     character: 'example',
     fallback: client('fallback', options.fallback ?? [answer]),
@@ -74,21 +94,13 @@ async function start(
       config.media.gatewayDirs = [{ host, container: cache }]
       config.llm.main.imageInput = options.mainVision ?? true
       config.llm.fallback.imageInput = options.fallbackVision ?? true
+      if (options.implicitAnthropic) {
+        config.llm.main.provider = 'anthropic'
+        delete config.llm.main.imageInput
+      }
       config.llm.maxRetries = options.retries ?? 0
     },
-    mediaWatcher: {
-      async watch(file, _signal, focus) {
-        order.push('watch')
-        watches.push({ contentType: file.contentType, data: file.data, focus })
-        if (options.watcherFails) throw new ModelError('rate_limit', 'watch unavailable')
-        return {
-          reading: { description: file.contentType === 'video/mp4' ? 'A cap falls.' : evidence },
-          usage: { inputTokens: 30, outputTokens: 10, cachedTokens: 0 },
-          costUsd: 0,
-          model: 'fake-watcher'
-        }
-      }
-    }
+    mediaWatcher: options.noWatcher ? undefined : watcher
   })
 
   const rows = (sql: string) => app.storage.read((db) => db.prepare(sql).all())
@@ -138,10 +150,82 @@ async function start(
     checkPrivate(logs)
     return reply.content
   }
-  return { send, requests, watches, rows, app, chatId }
+  return { send, requests, watches, rows, app, chatId, cache }
 }
 
 describe('native vision on the reply route', () => {
+  it('uses an explicit main image route without a watcher at normal or deep effort', async () => {
+    const { send, rows } = await start({ noWatcher: true, fallbackVision: false })
+    await send(photo, 'On the left.', ['main:image'])
+    expect(rows('SELECT effort_route FROM turn')).toEqual([{ effort_route: expect.stringMatching(/^(normal|deep)$/) }])
+  })
+
+  it('uses an explicit fallback for a quoted picture without a watcher', async () => {
+    const { send } = await start({ noWatcher: true, mainVision: false })
+    await send({ ...photo, quote: { id: 'earlier', text: 'Check the shelves' } }, 'On the left.', ['fallback:image'])
+  })
+
+  it('reads a linked photo through the explicit fallback without a watcher', async ({ onTestFinished }) => {
+    const url = 'https://www.threads.com/@example/post/P1'
+    const imageUrl = 'https://img.example/cap.png'
+    const lookup = vi.spyOn(SocialPostViewer.prototype, 'lookup').mockImplementation(async (target) => ({
+      status: 'found' as const,
+      missing: [],
+      post: {
+        target,
+        platform: target.platform,
+        id: 'P1',
+        canonicalUrl: url,
+        authorHandle: 'example',
+        authorName: 'Example',
+        createdAt: null,
+        text: 'Check the shelves',
+        quotedText: '',
+        quotedAuthorHandle: '',
+        photoCount: 1,
+        videoCount: 0,
+        imageUrl,
+        photoUrls: [imageUrl],
+        thread: [],
+        externalTitle: '',
+        replyCount: null,
+        durationSec: null,
+        video: null
+      }
+    }))
+    const download = vi.fn(async (_url: string) => ({ data: png, contentType: 'image/png' }))
+    const page = vi.spyOn(ports, 'createFetchPagePort').mockReturnValue({
+      read: async () => ({ title: '', text: '' }),
+      download
+    })
+    onTestFinished(() => {
+      page.mockRestore()
+      lookup.mockRestore()
+    })
+    const { send } = await start({ noWatcher: true, mainVision: false })
+    await send(msg('linked', `${question} ${url}`), 'On the left.', ['fallback:image'])
+    expect(download.mock.calls.map(([source]) => source)).toEqual([imageUrl])
+  })
+
+  it('reports a failed native-only read without inventing evidence', async () => {
+    const { send, requests } = await start({
+      noWatcher: true,
+      fallbackVision: false,
+      main: [new ModelError('transient', 'unavailable'), unable]
+    })
+    const reply = await send(photo, 'I could not see the picture.', ['main:image', 'main:text'])
+    expect(reply).not.toContain('looked at an image')
+    const text = requests[1]!
+    expect(text.messages.at(-1)?.content).toContain('could not be read')
+    expect(JSON.stringify(text)).not.toContain(evidence)
+    expect(context(text)).not.toContain('<media untrusted')
+  })
+
+  it('keeps implicit Anthropic vision off without a watcher', async () => {
+    const { send } = await start({ noWatcher: true, implicitAnthropic: true, fallbackVision: false, main: [unable] })
+    await send(photo, 'I could not see the picture.', ['main:text'])
+  })
+
   it('answers a quoted picture once and leaves its pixels out of the next turn', async () => {
     const { send, requests } = await start({ main: [answer, { text: 'Example: Sure.' }] })
     await send({ ...photo, quote: { id: 'earlier', text: 'Check the shelves' } }, 'On the left.', ['main:image'])
@@ -204,14 +288,24 @@ describe('native vision on the reply route', () => {
     expect(context(requests[0]!)).not.toContain('<media untrusted')
   })
 
-  it.each(['disabled', 'rejected'])('sends no pixels when media is %s', async (mode) => {
-    const { send, app, chatId } = await start({ main: [unable] })
+  it.each([
+    { mode: 'disabled', noWatcher: false },
+    { mode: 'rejected', noWatcher: false },
+    { mode: 'disabled', noWatcher: true },
+    { mode: 'rejected', noWatcher: true },
+    { mode: 'unsupported', noWatcher: true },
+    { mode: 'oversized', noWatcher: true }
+  ])('sends no pixels for $mode media (noWatcher=$noWatcher)', async ({ mode, noWatcher }) => {
+    const { send, app, chatId, cache } = await start({ noWatcher, main: [unable] })
+    if (mode === 'oversized') truncateSync(join(cache, 'cap.png'), DEFAULT_MEDIA_LIMITS.maxBytes + 1)
     if (mode === 'disabled') {
       setSetting(app.storage, { level: 'chat', scope: chatId, key: 'features.media', value: false, actor: 'test' })
     }
-    const message: GatewayMessage =
-      mode === 'disabled' ? photo : { ...photo, media: [{ kind: 'image', path: '/synthetic/outside/cap.png' }] }
-    await send(message, 'I could not see the picture.', ['main:text'])
+    const message = { ...photo }
+    if (mode === 'rejected') message.media = [{ kind: 'image', path: '/synthetic/outside/cap.png' }]
+    if (mode === 'unsupported') message.media = [{ kind: 'video', path: `${host}/clip.mp4` }]
+    const reply = await send(message, 'I could not see the picture.', ['main:text'])
+    expect(reply).not.toContain('looked at an image')
   })
 
   it('keeps video on the dedicated watcher', async () => {

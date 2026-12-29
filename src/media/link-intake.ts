@@ -578,7 +578,7 @@ export function createLinkReader(options: LinkReaderOptions): LinkReader {
           rangeBytes?: number
         ): Promise<{ reading: MediaReading } | { image: ModelImage } | undefined> {
           const expectedKind = source === 'video' ? 'video' : 'image'
-          if (!options.download || !options.watcher || controller.signal.aborted || remainingMs() <= 0) return undefined
+          if (!options.download || controller.signal.aborted || remainingMs() <= 0) return undefined
           let downloaded: { data: Buffer; contentType: string }
           try {
             const cap = expectedKind === 'video' ? videoDownloadLimit : options.limits.maxBytes
@@ -617,6 +617,7 @@ export function createLinkReader(options: LinkReaderOptions): LinkReader {
             const deferred = nativeImage(file, options.limits)
             if (deferred) return 'image' in deferred ? deferred : undefined
           }
+          if (!options.watcher) return undefined
           for (let attempt = 1; attempt <= 2; attempt++) {
             if (controller.signal.aborted || remainingMs() <= 0) break
             const startedAt = now()
@@ -653,7 +654,8 @@ export function createLinkReader(options: LinkReaderOptions): LinkReader {
           (post.durationSec === null || post.durationSec <= options.limits.maxVideoSeconds)
             ? post.video
             : null
-        const photos = canWatch ? linkPhotos(post) : []
+        const canReadPhotos = canWatch || (allow.media && allow.nativeImages && options.download)
+        const photos = canReadPhotos ? linkPhotos(post) : []
         const attempted = photos.slice(0, MAX_LINK_PHOTOS)
         const [videoWatch, ...photoWatches] = await Promise.all([
           video

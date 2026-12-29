@@ -5,7 +5,7 @@ import { readMedia, sanitizeMediaText } from './intake.js'
 import { DEFAULT_MEDIA_LIMITS } from './limits.js'
 
 export interface ImageReader {
-  watcher: MediaWatcher
+  watcher?: MediaWatcher
   model: string
   timeoutMs: number
 }
@@ -38,12 +38,17 @@ export function createReplyVision(options: {
     const startedAt = now()
     const timeoutMs = Math.min(reader.timeoutMs, Math.floor((options.deadline - startedAt.getTime()) / 2))
     if (!allowed() || signal?.aborted || timeoutMs <= 0) return unavailable
+    const watcher = reader.watcher
+    if (!watcher) {
+      options.record([], images.length, 0)
+      return unavailable
+    }
     const outcomes = await Promise.all(
       images.map((image) =>
         readMedia(
           image,
           {
-            watcher: reader.watcher,
+            watcher,
             limits: { ...DEFAULT_MEDIA_LIMITS, maxVideoSeconds: 0 },
             question,
             timeoutMs

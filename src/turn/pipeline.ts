@@ -1207,6 +1207,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           deps.alerter.raise('model_auth', { role: 'media' })
         }
       }
+      if (images.length) input.pendingImages = true
       input.ownShape = Boolean(notice || researchRow || handover || LIST_COMMAND_TOOLS.has(commands[0]?.tool ?? ''))
       built = await deps.prompt.build(input)
       if (images.length && deps.imageReader) {

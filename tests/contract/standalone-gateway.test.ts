@@ -25,7 +25,8 @@ async function start(
   configured: boolean,
   answers: Answer[] = [{ text: 'fixture reply alpha' }, { text: 'fixture reply beta' }],
   batchMs = 20,
-  mediaConfigured = false
+  mediaConfigured = false,
+  imagesOnly = false
 ) {
   const root = tmpDir('aira-structured-gateway-')
   const config = testConfig((value) => {
@@ -43,6 +44,7 @@ async function start(
       main: {
         provider: 'openai-compatible',
         model: 'test-model',
+        ...(imagesOnly ? { imageInput: true } : {}),
         baseUrl: 'http://127.0.0.1:12345/v1',
         effort: '',
         deepEffort: '',
@@ -148,6 +150,24 @@ describe('standalone direct media candidate', () => {
     setChatStatus(core.app.storage, { chatId: chat.chatId, status: 'active', actor: 'test' })
     return { routeId, chat }
   }
+
+  it('accepts only images after explicit activation without a watcher', async () => {
+    const core = await start(true, [{ text: 'fixture reply' }], 20, false, true)
+    const { routeId, chat } = await ready(core)
+    expect(await core.ownerCall('health')).toMatchObject({ capabilities: { inboundMedia: true } })
+    const photo = mediaTurn(routeId, chat.waId, 'fixture-image', png)
+    const audio = mediaTurn(routeId, chat.waId, 'fixture-audio', Buffer.from('ID3synthetic'), 'audio', 'audio/mpeg')
+    expect((await core.post('/v2/aira/media-turn', audio)).status).toBe(503)
+    expect(core.model.requests).toHaveLength(0)
+    expect((await core.post('/v2/aira/media-turn', photo)).body).toMatchObject({ disposition: 'reply' })
+    const message = core.model.requests[0]?.messages.findLast((message) => message.role === 'user')
+    // The queue model captures requests with structuredClone, which returns a Uint8Array for a Buffer.
+    expect(message?.images).toEqual([{ contentType: 'image/png', data: new Uint8Array(png) }])
+    expect(message?.content).toContain('fixture caption')
+    expect((await core.post('/v2/aira/media-turn', photo)).body).toMatchObject({ disposition: 'no_reply' })
+    expect(core.watch).not.toHaveBeenCalled()
+    expect(core.model.requests).toHaveLength(1)
+  })
 
   it('reads each finite kind with the applied watcher, without paths or repeated provider calls', async () => {
     const core = await start(true, [{ text: 'fixture reply' }], 20, true)
