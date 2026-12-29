@@ -140,7 +140,8 @@ retry becomes due or is cancelled, without changing its state.
 
 Before Hermes builds any event, isolate potential bot replies, first-token `/dev` and whole code messages in marked
 chats. For an enabled DM with an open draft, poll also sets `approval: true` before card delivery. Offer short
-unquoted authored replies (up to 96 characters) to ingress with `approvalOnly: true`. Only an explicit
+unquoted authored replies (up to 96 Unicode characters before trimming) to ingress with `approvalOnly: true`.
+Match complete decisions. A reply like “2 pm works” is ordinary chat. Only an explicit
 `ordinary: true` refusal releases these to normal chat. Never record an agent turn for that refusal.
 Check raw origin, gateway sender rules, identity and authorship in order. Never let a failed classifier pass
 a possible agent quote to the window, autofetch or group context. Preserve ordinary chat. Persist marks before

@@ -54,7 +54,7 @@ async def run():
             assert len(sent) == 1
             assert "1. Yes, send it" in sent[0] and "2. No, cancel" in sent[0]
             # Keep ordinary conversation flowing while a decision is pending.
-            normal = message("Is it sunny?", chat="fixture@lid", mid="ordinary")
+            normal = message("2 pm works", chat="fixture@lid", mid="ordinary")
             normal.update(senderId=normal["chatId"], timestamp=int(time.time()), quotedText="")
             assert await agents.before_hermes(adapter, [normal]) == [normal]
             # A reply needs a whole native timestamp strictly after delivery.

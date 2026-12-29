@@ -102,6 +102,7 @@ it('accepts a casual DM decision once, after the card arrived, without showing a
   expect(card.text).not.toContain(f.code())
   f.advance(1000)
   f.reply('yes')
+  expect(() => f.reply('send ' + f.code())).toThrow()
   expect(f.value('SELECT count(*) FROM agent_message')).toBe(0)
   expect(f.outbox.ack(card.id, f.chat, 'confirmed', ['shown'])).toBe(true)
   f.advance(1000)
@@ -220,7 +221,7 @@ it('replaces wording with a fresh code and cancels once', () => {
   expect(f.spool.read(String(f.value("SELECT draft_id FROM agent_draft WHERE state='open'")), f.runtime.now())).toBe(
     'synthetic edit'
   )
-  f.advance(1000)
+  show(f)
   expect(() => f.reply('send ' + old)).toThrow()
   expect(() => f.reply('cancel ' + code, 'native')).toThrow()
   f.reply('cancel ' + code)
@@ -238,6 +239,7 @@ it('limits matching to shared labels and arms one group post with a fallback quo
   const card = f.outbox.claim(f.outbox.due(f.runtime.now())[0]!.id, f.runtime.now())!
   expect(card.text).toContain('visible run')
   expect(card.text).not.toMatch(/fixture run|test-box/)
+  expect(f.outbox.ack(card.id, f.chat, 'confirmed', ['shown'])).toBe(true)
   f.advance(1000)
   const send = 'send ' + f.code()
   f.reply(send, undefined, { mid: 'anchor' })
@@ -250,7 +252,7 @@ it('limits matching to shared labels and arms one group post with a fallback quo
 it('rolls back the file, instruction and code on a failed receipt, then retries once', () => {
   const f = fixture(true)
   f.prepare({ want: 'file', fileTo: 'here' })
-  f.advance(1000)
+  show(f)
   const send = 'send ' + f.code()
   vi.spyOn(f.outbox, 'queue').mockImplementationOnce(() => {
     throw new Error('fixture fault')
@@ -346,7 +348,7 @@ it('offers only matching names and resolves a unique project in the DM', () => {
 it('defaults group file requests to the DM and refuses a code after unsharing', () => {
   const f = fixture(true)
   f.prepare({ want: 'file' })
-  f.advance(1000)
+  show(f)
   f.reply('send ' + f.code())
   expect(f.value('SELECT target_chat_id FROM agent_file')).toBe(f.dm)
   f.prepare({ want: 'file', fileTo: 'here' })

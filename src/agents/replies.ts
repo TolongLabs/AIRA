@@ -273,6 +273,7 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
       throw new AgentError('not_owner', 'Action unavailable.')
     if (!row || row.expires_at <= runtime.now().toISOString())
       throw new AgentError('code_expired', 'Action unavailable.')
+    requireValid(delivered(db, actor, row))
     settle(db, actor, event, row, cancel)
   }
 
@@ -297,22 +298,25 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
     return true
   }
 
-  function approve(db: Db, actor: Speaker, event: InboundEvent, row: Draft) {
-    const choice = decision(event.text)
-    const delivered = db
+  function delivered(db: Db, actor: Speaker, row: Draft) {
+    return db
       .prepare(
-        `SELECT 1 FROM agent_outbox
-      WHERE about=? AND moment='confirm' AND state='confirmed' AND finished_at<?`
+        `SELECT 1 FROM agent_outbox WHERE about=? AND session_id=? AND chat_id=? AND for_subject_id=?
+          AND moment='confirm' AND state='confirmed' AND finished_at<?`
       )
-      .get(row.draft_id, new Date(event.eventAtMs ?? 0).toISOString())
-    if (!delivered || !choice || choice === 'unclear') return clarify(db, actor, event, 'unclear_draft')
+      .get(row.draft_id, row.session_id, actor.chatId, actor.subjectId, new Date(actor.eventAtMs ?? 0).toISOString())
+  }
+
+  function approve(db: Db, actor: Speaker, event: InboundEvent, row: Draft, choice = decision(event.text)) {
+    if (!choice || choice === 'unclear' || !delivered(db, actor, row)) return clarify(db, actor, event, 'unclear_draft')
     settle(db, actor, event, row, choice === 'cancel')
     return true
   }
 
   function reply(db: Db, actor: Speaker, event: InboundEvent): Response {
-    const command = /^(send|cancel)\s+([a-z]\d)$/i.exec(event.text.trim())
-    if (!command && !event.quotedMid && (actor.chatType !== 'dm' || !decision(event.text))) return false
+    const command = !event.approvalOnly && /^(send|cancel)\s+([a-z]\d)$/i.exec(event.text.trim())
+    const choice = !event.quotedMid && actor.chatType === 'dm' ? decision(event.text) : undefined
+    if (!command && !event.quotedMid && !choice) return false
     requireValid(
       actor.door === 'whatsapp' &&
         actor.chatType === event.kind &&
@@ -351,7 +355,7 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
           .get(actor.subjectId, now, actor.subjectId, now)
       )
         return clarify(db, actor, event, 'choose_draft')
-      return approve(db, actor, event, rows[0])
+      return approve(db, actor, event, rows[0], choice)
     }
     const quoted = db
       .prepare<[string, string], Card>(
