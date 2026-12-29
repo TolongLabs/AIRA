@@ -121,9 +121,11 @@ describe('web photos at the test recipient', () => {
         const client: ModelClient = {
           async call(request, signal) {
             try {
-              return await provider.call(request, signal)
+              const response = await provider.call(request, signal)
+              replyUnavailable = false
+              return response
             } catch (error) {
-              if (!signal?.aborted && unavailable(error)) replyUnavailable = true
+              replyUnavailable = !signal?.aborted && unavailable(error)
               throw error
             }
           }
@@ -187,7 +189,8 @@ describe('web photos at the test recipient', () => {
       } catch (error) {
         if (error instanceof Error && error.message.startsWith('BLOCKED:')) throw error
         if (unavailable(error)) throw new Error(`BLOCKED: the loopback judge was unavailable during ${stage}`)
-        if (replyUnavailable) throw new Error(`BLOCKED: the loopback reply model was unavailable for ${id}`)
+        if (replyUnavailable && !(error instanceof Error && error.name === 'AssertionError'))
+          throw new Error(`BLOCKED: the loopback reply model was unavailable for ${id}`)
         // Never forward raw model responses, native messages or child-process errors into reports.
         throw new Error(`Photo acceptance failed for ${id} during ${stage}`)
       } finally {
