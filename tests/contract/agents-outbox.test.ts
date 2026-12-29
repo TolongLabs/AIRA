@@ -152,7 +152,7 @@ it('renders the current quote, share and voice only after checking the owner aga
   expect(f.claim(list)?.text).toBe('*No Sessions Shared Here*')
 })
 
-it('reads the open draft, group target and code on claim', () => {
+it('reads the open draft and group target on claim without showing a code', () => {
   const f = fixture()
   f.storage.tx((db) =>
     db
@@ -163,7 +163,8 @@ it('reads the open draft, group target and code on claim', () => {
   const text = f.claim(f.enqueue({ class: 'card', session: f.session, moment: 'confirm', about: 'draft' }))!.text
   expect(text).toContain('> Fixture request')
   expect(text).toContain('File Will Be Posted In: Fixture Room')
-  expect(text).toContain('send X4')
+  expect(text).toContain('2. No, cancel')
+  expect(text).not.toContain('send X4')
 })
 
 it('holds unresolved quotes and never retries an uncertain send after restart', () => {

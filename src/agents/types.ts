@@ -164,7 +164,9 @@ export interface InboundEvent {
   provenance: 'authored' | 'forwarded' | 'transcript' | 'unknown'
   quotedMid?: string
   mentionsBot: boolean
-  /** The sender's own time. Without it, a code is refused. */
+  /** The adapter is offering an unquoted DM for a pending decision only. */
+  approvalOnly?: true
+  /** The sender's own time. Without it, confirmation is refused. */
   eventAtMs?: number
 }
 
@@ -223,7 +225,7 @@ export interface AgentsService {
   poll(capabilities: BridgeCapabilities): {
     deliveries: { id: string; group?: string }[]
     members: string[]
-    chats: { id: string; on: boolean; outage: string }[]
+    chats: { id: string; on: boolean; outage: string; approval?: true }[]
   }
   // Turn door
   factsLine(a: Actor, enabledHere: boolean): string

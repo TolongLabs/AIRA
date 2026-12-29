@@ -77,7 +77,8 @@ function steps(input: CardOptions): string[] {
       else if (target) result.push('File Will Come To Our DM')
       if (input.quietMinutes !== undefined && input.quietMinutes > 30)
         result.push(`Last Seen ${age(input.quietMinutes)}. It Waits Up To A Day`)
-      if (input.code) result.push(`Reply ${code('send ' + input.code)} To Confirm`)
+      if (input.group || input.mentionName) result.push('Use WhatsApp Reply on this message.')
+      result.push('1. Yes, send it', '2. No, cancel')
       return result
     }
     case 'expired':

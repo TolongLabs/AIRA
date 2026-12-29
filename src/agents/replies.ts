@@ -1,5 +1,6 @@
 import { randomInt, randomUUID } from 'node:crypto'
 import type { Db } from '../storage/database.js'
+import { decision } from './approvals.js'
 import { allowedDm } from './membership.js'
 import { requireTextSlot } from './spool.js'
 import {
@@ -272,6 +273,10 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
       throw new AgentError('not_owner', 'Action unavailable.')
     if (!row || row.expires_at <= runtime.now().toISOString())
       throw new AgentError('code_expired', 'Action unavailable.')
+    settle(db, actor, event, row, cancel)
+  }
+
+  function settle(db: Db, actor: Speaker, event: InboundEvent, row: Draft, cancel: boolean) {
     authority.check(db, actor, { do: 'confirm', draft: row.draft_id })
     if (cancel) {
       requireValid(store.move(db, 'draft', row.draft_id, 'open', 'cancelled'))
@@ -280,9 +285,34 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
     else save(db, actor, event, row.session_id, row)
   }
 
+  function clarify(db: Db, actor: Speaker, event: InboundEvent, reason: 'choose_draft' | 'unclear_draft') {
+    outbox.queue(db, {
+      class: 'reply',
+      moment: 'trouble',
+      chatId: actor.chatId,
+      forSubject: actor.subjectId,
+      replyTo: event.mid,
+      reason
+    })
+    return true
+  }
+
+  function approve(db: Db, actor: Speaker, event: InboundEvent, row: Draft) {
+    const choice = decision(event.text)
+    const delivered = db
+      .prepare(
+        `SELECT 1 FROM agent_outbox
+      WHERE about=? AND moment='confirm' AND state='confirmed' AND finished_at<?`
+      )
+      .get(row.draft_id, new Date(event.eventAtMs ?? 0).toISOString())
+    if (!delivered || !choice || choice === 'unclear') return clarify(db, actor, event, 'unclear_draft')
+    settle(db, actor, event, row, choice === 'cancel')
+    return true
+  }
+
   function reply(db: Db, actor: Speaker, event: InboundEvent): Response {
     const command = /^(send|cancel)\s+([a-z]\d)$/i.exec(event.text.trim())
-    if (!command && !event.quotedMid) return false
+    if (!command && !event.quotedMid && (actor.chatType !== 'dm' || !decision(event.text))) return false
     requireValid(
       actor.door === 'whatsapp' &&
         actor.chatType === event.kind &&
@@ -294,21 +324,40 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
         event.text.trim() &&
         event.text.length <= 1000
     )
+    actor = { ...actor, quotedMid: event.quotedMid, eventAtMs: event.eventAtMs }
     if (command) {
-      act(
-        db,
-        { ...actor, quotedMid: event.quotedMid, eventAtMs: event.eventAtMs },
-        event,
-        command[2]!.toUpperCase(),
-        command[1]!.toLowerCase() === 'cancel'
-      )
+      act(db, actor, event, command[2]!.toUpperCase(), command[1]!.toLowerCase() === 'cancel')
       return true
+    }
+    if (!event.quotedMid) {
+      const now = runtime.now().toISOString()
+      const rows = db
+        .prepare<[string, string, string], Draft>(
+          `SELECT * FROM agent_draft
+        WHERE sender_subject_id=? AND chat_id=? AND state='open' AND expires_at>? LIMIT 2`
+        )
+        .all(actor.subjectId, actor.chatId, now)
+      if (!rows[0]) return false
+      if (
+        rows.length > 1 ||
+        db
+          .prepare(
+            `SELECT 1 FROM agent_login
+        WHERE subject_id=? AND state='claimed' AND expires_at>?
+        UNION ALL SELECT 1 FROM agent_message m JOIN agent_session USING(session_id)
+        JOIN agent_connection c USING(connection_id)
+        WHERE c.subject_id=? AND m.kind='question' AND m.state='open' AND m.expires_at>? LIMIT 1`
+          )
+          .get(actor.subjectId, now, actor.subjectId, now)
+      )
+        return clarify(db, actor, event, 'choose_draft')
+      return approve(db, actor, event, rows[0])
     }
     const quoted = db
       .prepare<[string, string], Card>(
         'SELECT session_id,about,moment,for_subject_id FROM agent_native WHERE chat_id=? AND native_mid=? AND session_id IS NOT NULL'
       )
-      .get(actor.chatId, event.quotedMid!)
+      .get(actor.chatId, event.quotedMid)
     if (!quoted) return false
     if (quoted.for_subject_id !== actor.subjectId) throw new AgentError('not_owner', 'Action unavailable.')
     return respond(db, actor, event, quoted)
@@ -325,7 +374,9 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
         )
         .get(quoted.about, session, actor.chatId, actor.subjectId, runtime.now().toISOString())
       if (!row) return false
-      draft(db, actor, session, row.want, row.target_chat_id, event.text)
+      const edit = /^edit\s*:\s*(.+)$/is.exec(event.text.trim())
+      if (!edit || row.want === 'group_post') return approve(db, actor, event, row)
+      draft(db, actor, session, row.want, row.target_chat_id, edit[1]!)
       return true
     }
     const result = results.has(quoted.moment)

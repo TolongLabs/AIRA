@@ -94,15 +94,22 @@ and actions outside the quote. Status-only mode drops incoming agent text before
 A short static note and a per-turn line expose counts. Only `agents_lookup` can return names, filtered before
 matching. Include `agents_prepare` only when a session is available here. Keep the added cost within 500 tokens.
 Preparing a message, file or next group result creates a draft. Return `NO_REPLY`, mark the turn declined and skip
-memory. The owner must type `send K7` or `cancel K7` in the same chat after draft creation within ten minutes.
-Check any quoted id against that card. Never reuse a code for a person within a day. Limit drafts to 100 per day.
+memory. Show the destination and two choices, `1` to send and `2` to cancel. Accept clear whole replies like
+“yes please”, “go ahead”, “no thanks” or “cancel it” regardless of case, spacing and common punctuation.
+Require the same author and chat, a confirmed card delivery before the reply and a live draft under ten minutes old.
+A short unquoted DM can decide a single pending draft. With multiple drafts, an open question or a pending login,
+ask them to use WhatsApp Reply on the intended card. Require that reply in groups. Never guess from partial matches,
+conflicting words or questions. Clarify uncertain decisions without changing the draft. Preserve explicit
+`send K7` and `cancel K7` for old cards. Check any quoted id against its card. Login still requires the exact code.
+Never reuse a code for a person within a day. Limit drafts to 100 per day.
 Only the next finished or failed result consumes a confirmed group post. It lapses after a day.
 On both transports a successful preparation ends the turn. Admit no later tool, answer or correction.
 Return the last three real problems to that speaker in a DM, with only the code, time and known disconnect cause.
 In groups return only `off_here` or `ask_in_dm`. Record no user text in diagnostics or the problem history.
 
-A quoted answer goes to that session. Editing a confirmation replaces the draft. Only a quoted result, failure or
-question starting with “explain this” may consume the text. Take it atomically, make one API-only, tool-free request
+A quoted answer goes to that session. Replying `edit: new text` to a message or file confirmation replaces the
+draft and requires fresh approval. Only a quoted result, failure or question starting with “explain this” may
+consume the text. Take it atomically, make one API-only, tool-free request
 with no history and a 20-second timeout, and send only to the DM. Enforce the optional spend gate and
 `agents.explainPerDay` (20) before consuming. Never log diagnostics or retry. Without an API role leave the text intact.
 
@@ -132,7 +139,10 @@ retry becomes due or is cancelled, without changing its state.
 | ack     | Confirm, fail or mark uncertain. Retain native ids even after deletion.                                   |
 
 Before Hermes builds any event, isolate potential bot replies, first-token `/dev` and whole code messages in marked
-chats. Check raw origin, gateway sender rules, identity and authorship in order. Never let a failed classifier pass
+chats. For an enabled DM with an open draft, poll also sets `approval: true` before card delivery. Offer short
+unquoted authored replies (up to 96 characters) to ingress with `approvalOnly: true`. Only an explicit
+`ordinary: true` refusal releases these to normal chat. Never record an agent turn for that refusal.
+Check raw origin, gateway sender rules, identity and authorship in order. Never let a failed classifier pass
 a possible agent quote to the window, autofetch or group context. Preserve ordinary chat. Persist marks before
 claiming. Poll every second. Hold a failed lookup for up to 30 seconds, then use the chat's outage line.
 Journal only ids and times. Delete temporary files at startup and after sending.
