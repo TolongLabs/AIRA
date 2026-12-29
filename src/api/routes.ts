@@ -15,7 +15,7 @@ import type { ToolRegistry } from '../tools/registry.js'
 import type { ToolMode } from '../tools/types.js'
 import { hasPortrait } from './dashboard-media.js'
 import { resolveOwnerTarget } from './owner-message.js'
-import { getStudioFooter, StudioPackError } from './studio-packs.js'
+import { getStudioFooter, packRevision, StudioPackError } from './studio-packs.js'
 
 // Read handlers for the core's site API (docs/trd/site.md#read-routes).
 // All reads go through storage.read or the verified snapshot/archive report. Nothing here writes.
@@ -333,6 +333,8 @@ function handleCharacters(deps: SiteApiDeps, dashboard: boolean): RouteResult {
       displayName: pack.card.displayName,
       ...(pack.card.aliases ? { aliases: pack.card.aliases } : {}),
       source: pack.source,
+      // Reads every byte of the pack, so only the installations whose pages use it pay for it.
+      ...(deps.installationMode === 'standalone' ? { revision: packRevision(pack) } : {}),
       languages: pack.card.languages,
       toolFooter: pack.card.toolFooter ?? {}
     }))

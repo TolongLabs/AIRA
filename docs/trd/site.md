@@ -138,12 +138,12 @@ the dashboard's down colour; the text always names the state.
 
 ### Write Routes
 
-| Route                            | Body                                                                        | Answer                                          |
-| -------------------------------- | --------------------------------------------------------------------------- | ----------------------------------------------- |
-| `PUT /api/chats/:id/status`      | `{ "status": "active" }` or `"pending"`                                     | `chatId`, `status`, and `changed` true or false |
-| `PUT /api/chats/:id/label`       | `{ "label": string }` (trimmed, max 120 chars)                              | `chatId`, `label`, and `changed` true or false  |
-| `PUT /api/settings`              | `{ "level", "scope", "key", "value" }`; `value: null` clears the row        | `level`, `scope`, `key`, `value`, `changed`     |
-| `PUT /api/characters/:id/footer` | `{ "icon"?, "labels"?: { "<kind>": string or null } }`; `null` clears a key | `id`, `toolFooter`, `changed`                   |
+| Route                            | Body                                                                                                           | Answer                                          |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `PUT /api/chats/:id/status`      | `{ "status": "active" }` or `"pending"`; activation may add a [character choice](#activation-with-a-character) | `chatId`, `status`, and `changed` true or false |
+| `PUT /api/chats/:id/label`       | `{ "label": string }` (trimmed, max 120 chars)                                                                 | `chatId`, `label`, and `changed` true or false  |
+| `PUT /api/settings`              | `{ "level", "scope", "key", "value" }`; `value: null` clears the row                                           | `level`, `scope`, `key`, `value`, `changed`     |
+| `PUT /api/characters/:id/footer` | `{ "icon"?, "labels"?: { "<kind>": string or null } }`; `null` clears a key                                    | `id`, `toolFooter`, `changed`                   |
 
 The dashboard footer editor reads `GET /owner-api/core/characters/:id/footer` for `id`, `toolFooter` and
 the full pack `revision`. Its `PUT` to the same path includes `expectedRevision`. A missing revision returns 428. A stale revision returns 409 and preserves the local draft until the owner chooses to reload. The Studio
@@ -182,6 +182,24 @@ revision and audit count intact. The classic direct API still accepts its origin
   which rewrites the gateway's `chats.json` flags; a write that changed nothing rewrites nothing. Writing the global
   `character` key also rewrites the gateway's unavailable line for that pack.
 
+### Activation With a Character
+
+`PUT /api/chats/:id/status` with `status: "active"` also accepts `character`, `characterRevision` and
+`expectedRevision` together. `characterRevision` is the opaque pack `revision` that the owner previewed. A standalone `GET /api/characters` returns it
+for each pack; a host-managed one omits it. `expectedRevision` is the chat's `settingsRevision`. The three fields are all present
+or all absent, and `"pending"` refuses them, else 400 `invalid_body`.
+
+One transaction writes the chat-level `character` and the active status, with their `setting_change` rows. The write
+is refused whole, and neither value changes, when:
+
+- the pack is no longer loaded: 400 `unknown_character`;
+- the pack's bytes differ from the preview: 409 `stale_character`;
+- the chat's settings changed: 409 `stale_revision`;
+- the pack lacks lines that an enabled feature needs: 400 `pack_lines_missing`.
+
+The core never substitutes another pack. A choice made without this write changes no chat, and a write for one chat
+changes no other chat. An activation sends no message.
+
 The site is the owner's console on the private network, so it may show a chat's WhatsApp id. Record tables and logs
 still never hold one.
 
@@ -200,6 +218,24 @@ still never hold one.
 The catalogue at `/characters` lists loaded packs and reports load failures. Create a writable pack or copy
 a repository example, then edit its card, moods, lines, expressions and tool footer. The editor previews the
 draft prompt and opens a separate simulator tab. The owner can select a saved pack in Chat Settings.
+
+### Starter Selection
+
+`example` is the bundled starter: the pack with that id and `source: "repository"`. One rule decides where it is
+offered in a standalone installation, and every picker uses that rule: Character Studio, the chat picker, Assign
+Persona, Chat Defaults and
+activation.
+
+- **Standalone:** the starter is always offered, last in the list, with the label "Example · starter". This is the
+  exception to the host rule, because a new installation has no other pack.
+- **Host-managed:** nothing changes. The chat picker and Chat Defaults hide the starter unless it is the current value
+  of that scope, Studio hides it, and Assign Persona keeps listing every loaded pack.
+- An uploaded pack with the id `example` is an ordinary pack in both modes.
+
+The label is presentation only. The id, the display name and the identity text of the pack do not change. Before
+activation, the owner sees a read-only preview: the pack's display name, id, languages and source. Selecting or
+previewing a pack activates nothing. If the selected pack disappears or changes before the owner applies it, the form
+keeps the choice visible, reports the refusal and asks the owner to choose again.
 
 The [operation contract](#character-studio-operation-contract) describes validation, revisions, expression
 conversion and recovery. The [state matrix](dashboard-state.md) identifies read-only sources and activation.
