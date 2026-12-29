@@ -79,7 +79,8 @@ Where the record came from.
 
 ## Architecture
 
-Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and social readers. 156 records, in ID order.
+Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and
+social readers. 156 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
