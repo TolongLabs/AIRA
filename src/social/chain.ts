@@ -35,6 +35,8 @@ export interface SocialReader {
   /** The fields this reader can supply. A reader runs only when one of them is still missing. */
   readonly provides: readonly PostField[]
   readonly timeoutMs: number
+  /** Leave up to a third of a short lookup for the next reader. */
+  readonly reserveMs?: number
   isConfigured(): boolean
   read(target: SocialPostTarget, ctx: ReaderContext): Promise<ReaderResult>
 }
@@ -210,7 +212,8 @@ async function runReader(
   leftMs: number
 ): Promise<ReaderResult> {
   if (run.signal.aborted) return { ok: false, reason: 'timeout' }
-  const limit = Math.max(1, Math.min(reader.timeoutMs, run.budgetMs, leftMs))
+  const reserve = Math.min(reader.reserveMs ?? 0, Math.floor(leftMs / 3))
+  const limit = Math.max(1, Math.min(reader.timeoutMs, run.budgetMs, leftMs - reserve))
   const own = new AbortController()
   const timer = setTimeout(() => own.abort(), limit)
   const signal = AbortSignal.any([run.signal, own.signal])
