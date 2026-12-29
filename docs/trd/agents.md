@@ -93,7 +93,7 @@ command ending in a question mark also shows the guide without making a change. 
 When enabled, answer conversational questions about these commands in either chat using the read-only
 `agents_lookup` help topic. Return only the generic guide. Explain the relevant example in character without
 preparing a draft, guessing identifiers or disclosing private sessions, machines or groups. Withhold the draft
-tool when an ordinary message includes a `/dev` command example.
+tool when an ordinary message includes a `/dev` command example, including quoted or formatted examples.
 
 The optional `agents` block in `lines.yml` covers all sixteen moments. Each has one to five single-line variants of
 at most 160 characters. Permit only one optional `{session}` slot and forbid it on confirmation, group-next, login,
@@ -155,7 +155,9 @@ Match complete decisions. A reply like “2 pm works” is ordinary chat. Only a
 `ordinary: true` refusal releases these to normal chat. Never record an agent turn for that refusal.
 Check raw origin, gateway sender rules, identity and authorship in order. Never let a failed classifier pass
 a possible agent quote to the window, autofetch or group context. Preserve ordinary chat. Persist marks before
-claiming. Poll every second. Hold a failed lookup for up to 30 seconds, then use the chat's outage line.
+claiming. A verified group address followed by a leading agent command stays isolated even if a second address
+prevents proof of the full text. Never execute such ambiguous text. Poll every second. Hold a failed lookup for up to
+30 seconds, then use the chat's outage line.
 Journal only ids and times. Delete temporary files at startup and after sending.
 
 ### Adapter Installation

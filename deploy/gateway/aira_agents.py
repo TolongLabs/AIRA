@@ -73,7 +73,14 @@ def _command(m):
         return False
     text = body.strip()
     if m.get("isGroup") is True:
-        text = _photo._authored_text(m, body) or text
+        authored = _photo._authored_text(m, body)
+        if not authored:
+            # A second mention can defeat full authorship proof. This check only isolates, never authorizes.
+            for bot in _photo._mention_ids(m, "botIds") & _photo._mention_ids(m, "mentionedIds"):
+                bare = re.escape(bot.split("@", 1)[0])
+                if _COMMAND.match(re.sub(rf"^@{bare}(?:[,:-]+\s*|\s+)", "", text)):
+                    return True
+        text = authored or text
     return bool(_COMMAND.match(text) or _CONFIRM.fullmatch(text)
                 or (m.get("isGroup") is False and _LOGIN.fullmatch(text)))
 
@@ -194,7 +201,9 @@ async def _take(adapter, item):
                     # Unknown quotedMid must produce gone, never execute a bare command.
                     event["text"] = ""
             elif event is None or event["provenance"] != "authored":
-                return False
+                # Never release an ambiguous addressed group command to ordinary intake.
+                return bool(event and event["kind"] == "group" and event["mentionsBot"]
+                            and event["provenance"] == "unknown")
             elif item.approval_only:
                 event["approvalOnly"] = True
             item.event = event

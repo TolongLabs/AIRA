@@ -133,6 +133,7 @@ class AgentOverlayTests(unittest.IsolatedAsyncioTestCase):
             return dict(body=body, chatId=chat, isGroup=chat != "direct", botIds=["bot@lid"], **extra)
 
         held = [
+            message("@bot /dev show @peer", mentionedIds=["bot@lid", "peer@lid"]),
             message("@bot /dev canary", mentionedIds=["bot@lid"]), message("/DEV! canary"),
             message("canary", quotedMessageId="card", quotedParticipant="bot:4@lid"),
             message("canary", "retired", quotedMessageId="card"),
@@ -140,6 +141,7 @@ class AgentOverlayTests(unittest.IsolatedAsyncioTestCase):
             *(message(word + " Q3XZ", "direct") for word in ("link", "yes", "no")),
         ]
         ordinary = [
+            message("@bot explain /dev share 1 to A @peer", mentionedIds=["bot@lid", "peer@lid"]),
             message("what does /dev status-only mean", "direct"),
             message("@bot explain /dev forget 1", mentionedIds=["bot@lid"]),
             message("fixture"), message("/help /dev"), message("link Q3XZ"),
