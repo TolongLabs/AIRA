@@ -64,7 +64,8 @@ function scenario(id: string, prompts: string[], required: string[], criterion: 
         checks.delivered = delivery.status === 'delivered' && answer.length > 0
         const normalized = answer.toLowerCase().replace(/[^a-z0-9]/g, '')
         for (const token of required) {
-          checks[`has-${token}`] = token === '391' ? /(?<!\d)391(?!\d)/.test(answer) : normalized.includes(token.toLowerCase())
+          checks[`has-${token}`] =
+            token === '391' ? /(?<!\d)391(?!\d)/.test(answer) : normalized.includes(token.toLowerCase())
         }
         for (const token of forbidden) checks[`omits-${token}`] = !normalized.includes(token.toLowerCase())
         checks.judge =
