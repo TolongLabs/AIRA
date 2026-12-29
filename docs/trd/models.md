@@ -28,7 +28,7 @@ base64 image blocks or inline data URLs on the current user message. A text resp
 or watcher evidence cannot establish a visual read.
 
 An unavailable route, authentication error or eligible request failure can switch routes inside the current
-loop. Carry completed tool results across that switch. Respect refusals, spend limits, circuit breakers, cancellation and the turn deadline.
+loop, including after a tool has run. Carry completed tool results across that switch. Respect refusals, spend limits, circuit breakers, cancellation and the turn deadline.
 If neither route succeeds, obtain [focused evidence](media-pipelines.md#media-watching) once and let an
 available text route answer. Never restart a tool or delivery. Count native image usage against the reply role.
 
@@ -366,6 +366,7 @@ credit, about one per call, not in dollars, so its prices are 0 and it does not 
 | `llm.subscription.toolServerPort`, `toolServerUrl`             | 9883                    | The core's tool server for the program                             |
 | `llm.<role>.provider`                                          | see above               | `anthropic` or `openai-compatible`, for `main` and `fallback`      |
 | `llm.<role>.model`, `baseUrl`                                  | see above               | The model id and its endpoint                                      |
+| `llm.<role>.imageInput`                                        | provider default        | [Image input](#image-input) for this role                          |
 | `llm.<role>.effort`                                            | `medium`, `high`        | Effort for `main` and `fallback`. Empty: the model's default       |
 | `llm.<role>.deepEffort`                                        | `high`, `max`           | Effort on the `deep` route. Empty: the role's `effort`             |
 | `llm.<role>.lightEffort`                                       | empty                   | Effort on the `light` route. Empty: the role's `effort`            |

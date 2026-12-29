@@ -325,6 +325,26 @@ and run `bun run test:dashboard` from the repository root. Each engine opens a n
 loopback core listener, temporary SQLite data, and a controlled owner service. The smoke journey checks summary
 values, navigation, refresh, phone drawer focus, 320-pixel reflow and automated accessibility rules.
 
+## Visual Acceptance
+
+Run `bun run test:visual` from a frozen install with Playwright Chromium and the
+[loopback models](#group-context-acceptance). The command runs the transport, intake, permission and
+replay tests before the live cases. It prints the Git revision, seeds, per-case observations and verdict.
+A skipped test, missing suite or failed comparison fails the run. Missing dependencies are blocked.
+Never use a production credential. Use only temporary storage, the example character and a fake gateway.
+
+- `vision-579-v1` draws and verifies four PNGs in an offline browser. The crowd has 40 figures. A blue
+  cap moves from row 3, column 4 to row 2, column 8, or is absent. A separate chart tests 73 and VEXLUM.
+  Only the test and grader use the answer key. The report omits provider content and image bytes.
+- Compare final answers with the hidden facts. The separate grader checks phrasing and free responses.
+  The same file must give the right count and position. Verify direct, quoted, linked and failed reads.
+- The focused reader exercises the Gemini client with a test transport. It checks the exact PNG and
+  untrusted question before sending those parts to the loopback vision model. To test a Gemini service
+  directly, set `AIRA_UAT_WATCHER` to its test model on `http://127.0.0.1:8317/v1beta`. An unavailable
+  selected service blocks the run. No test automatically switches providers.
+- `video-560-v1` checks a synthetic watcher response and live replies. Verify a bare share, a clipped
+  answer about the ending at 0:42 and a clip with no observed times. Never guess a timestamp.
+
 ## Group Context Acceptance
 
 Use a loopback OpenAI-compatible test gateway with a test credential in `AIRA_UAT_KEY`. Keep production
