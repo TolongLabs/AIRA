@@ -431,6 +431,7 @@ describe('core tools', () => {
     expect(await registry.call('web_search', { query: 'vitest' }, ctx, { callId: 'c-ws', source: 'model' })).toEqual({
       ok: true,
       data: {
+        untrusted: true,
         results: [{ title: 'Result for vitest', url: 'https://example.com/1', snippet: 'snippet', source: 's3' }]
       }
     })
