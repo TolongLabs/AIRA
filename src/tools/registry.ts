@@ -683,7 +683,11 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
           recordToolCall(db, {
             turnId: context.turnId,
             tool: name,
-            source: call.source,
+            // Attribute a skill to its command without granting the model direct command privileges.
+            source:
+              call.source === 'model' && context.kind === 'command' && context.commandTool === name
+                ? 'command'
+                : call.source,
             startedAt,
             durationMs,
             outcome: outcomeLabel,
@@ -824,13 +828,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     (name: string, context: TurnContext, prepare = false) =>
     async (args: unknown, callId: string, signal: AbortSignal) => {
       // The policy entry point exists only on the core-owned photo tool, not the model schema.
-      const source = prepare
-        ? context.photo?.plan?.source === 'forced'
-          ? 'policy'
-          : 'model'
-        : context.kind === 'command' && context.commandTool === name && !tools.get(name)?.mutates
-          ? 'command'
-          : 'model'
+      const source = prepare && context.photo?.plan?.source === 'forced' ? 'policy' : 'model'
       const result = await registry.call(name, args, context, {
         callId,
         source,

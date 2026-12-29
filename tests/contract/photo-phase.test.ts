@@ -203,6 +203,8 @@ describe('isolated photo preparation', () => {
   it('advertises only the preparation photo schema and refuses factual calls, including cached ones', async () => {
     const { registry, context, photo, invoke, search, nomination } = fixture()
     context.photo = undefined
+    // Exercise the photo phase restriction independently of the guard after a nonempty search.
+    search.mockResolvedValueOnce([])
     expect((await invoke('web_search', { query: 'fixture' }, 'fact')).ok).toBe(true)
     expect((await invoke('set_mute', { muted: false }, 'cached-mutation')).ok).toBe(true)
     context.photo = photo

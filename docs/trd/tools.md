@@ -73,6 +73,8 @@ The guarded fetcher still checks each network address.
 After a successful page or post read, or a web or social search that returns results or passages,
 the registry refuses core tools with `mutates: true` for the rest of the turn. Preserve the matching
 explicit command from code. A model cannot claim that exception by calling the same tool.
+Log the member's named skill as a command even when the model fills in its arguments.
+That audit label grants no extra permissions.
 Search results also withdraw external tools whose side effects are unknown.
 Check at execution even for tools offered earlier. Wait for pending lookups before checking.
 Empty searches and failures alone leave tools available. Further searches, source reads and replies
