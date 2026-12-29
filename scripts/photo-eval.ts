@@ -130,13 +130,13 @@ const photoSearch = serpKey ? createSerpApiPhotoSearch({ apiKey: serpKey }) : un
 
 /** Real discovery and candidate validation for one subject, with the core's preparation budget. */
 async function discover(subject: string): Promise<{ ok: boolean; reason?: string; ms: number }> {
-  const started = Date.now()
+  const started = performance.now()
   const deadline = started + 16_000
   const signal = AbortSignal.timeout(16_000)
   const product = isProductPhotoSubject(subject)
   const args = { query: subject, subject, depiction: 'photo' as const, product }
   const found = await discoverPhotoCandidates({ ...args, photoSearch, search, signal, budgetMs: 8_000 })
-  if ('reason' in found) return { ok: false, reason: found.reason, ms: Date.now() - started }
+  if ('reason' in found) return { ok: false, reason: found.reason, ms: Math.round(performance.now() - started) }
   const selection = await selectPhotoCandidateDetailed({
     ...args,
     candidates: found.candidates,
@@ -145,11 +145,11 @@ async function discover(subject: string): Promise<{ ok: boolean; reason?: string
     allowedMimes: ['image/jpeg', 'image/png', 'image/webp'],
     signal,
     deadline,
-    now: Date.now
+    now: () => performance.now()
   })
   return 'reason' in selection
-    ? { ok: false, reason: selection.reason, ms: Date.now() - started }
-    : { ok: true, ms: Date.now() - started }
+    ? { ok: false, reason: selection.reason, ms: Math.round(performance.now() - started) }
+    : { ok: true, ms: Math.round(performance.now() - started) }
 }
 
 if (values.rediscover) {
@@ -188,7 +188,7 @@ async function runCase(c: PhotoEvalCase): Promise<PhotoEvalRaw> {
     personaMs: null
   }
   if (!owned) return raw
-  const started = Date.now()
+  const started = performance.now()
   try {
     const response = await client.call({
       role,
@@ -204,12 +204,12 @@ async function runCase(c: PhotoEvalCase): Promise<PhotoEvalRaw> {
   } catch (error) {
     raw.decisionError = error instanceof Error ? error.message.slice(0, 200) : 'error'
   }
-  raw.decisionMs = Date.now() - started
+  raw.decisionMs = Math.round(performance.now() - started)
   let decision: ReturnType<typeof parsePhotoDecision>
   if (raw.decision !== null) decision = parsePhotoDecision(raw.decision)
   // The persona step runs on every owned turn; send_photo is offered only when the forced step failed.
   raw.personaRan = true
-  const personaStarted = Date.now()
+  const personaStarted = performance.now()
   try {
     const response = await client.call({
       role,
@@ -240,7 +240,7 @@ async function runCase(c: PhotoEvalCase): Promise<PhotoEvalRaw> {
         ...(typeof call.args['count'] === 'number' ? { count: call.args['count'] } : {})
       }
   } catch {}
-  raw.personaMs = Date.now() - personaStarted
+  raw.personaMs = Math.round(performance.now() - personaStarted)
   if (values.discover && c.kind === 'photo') {
     const scored = scorePhotoCase(c, raw)
     if (scored.correct && scored.subject) raw.prepared = await discover(scored.subject)

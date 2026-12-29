@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { loadPhotoEvalSet, type PhotoEvalRaw, summarizePhotoEval } from '../../src/bench/photo-eval.js'
@@ -18,6 +18,39 @@ describe('photo evaluation set', () => {
     expect(cases.filter((c) => c.heldout).length).toBeGreaterThanOrEqual(Math.floor(cases.length / 3))
     for (const lang of ['en', 'ms', 'zh', 'mixed']) expect(photo.some((c) => c.lang === lang)).toBe(true)
   })
+
+  it('measures both model phases even when the wall clock moves backwards', () => {
+    const out = tmpDir('aira-clock-')
+    const shim = join(out, 'clock.mjs')
+    writeFileSync(
+      shim,
+      'let time = Date.now(); Date.now = () => time -= 1000;\n' +
+        'globalThis.fetch = async () => { throw new Error("test model offline") }\n'
+    )
+    const result = spawnSync(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        '--import',
+        shim,
+        'scripts/photo-eval.ts',
+        '--base-url',
+        'http://127.0.0.1:1/v1',
+        '--limit',
+        '1',
+        '--out',
+        out
+      ],
+      { env: { PATH: process.env.PATH, LLM_FALLBACK_API_KEY: 'fixture-only' } }
+    )
+    expect(result.status).toBe(0)
+    const file = readdirSync(out).find((path) => path.endsWith('.json'))
+    const { raws } = JSON.parse(readFileSync(join(out, file!), 'utf8')) as { raws: PhotoEvalRaw[] }
+    expect(raws).toHaveLength(1)
+    expect(raws[0]?.decisionMs).toBeGreaterThanOrEqual(0)
+    expect(raws[0]?.personaMs).toBeGreaterThanOrEqual(0)
+  }, 15000)
 
   it.each(['fallback', 'main'])('meets the gates on the recorded %s outputs', (role) => {
     const { raws } = JSON.parse(readFileSync(`evals/recordings/photo-${role}.json`, 'utf8')) as {
