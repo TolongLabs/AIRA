@@ -378,6 +378,7 @@ interface RoleDraft {
 }
 
 interface MediaDraft {
+  keyEntered: boolean
   enabled: boolean
   model: string
   clearKey: boolean
@@ -385,7 +386,12 @@ interface MediaDraft {
 
 function mediaDraft(state: StandaloneConfigState): MediaDraft | null {
   if (!state.optionalRoles?.includes('media')) return null
-  return { enabled: state.saved?.media != null, model: state.saved?.media?.model ?? '', clearKey: false }
+  return {
+    keyEntered: false,
+    enabled: state.saved?.media != null,
+    model: state.saved?.media?.model ?? '',
+    clearKey: false
+  }
 }
 
 function mediaInput(draft: MediaDraft, apiKey: string): StandaloneMediaInput | null {
@@ -493,6 +499,7 @@ function RoleForm({
   draft,
   allowDisable,
   supportsImageInput,
+  savedTarget,
   watcherEnabled,
   disabled,
   keyInput,
@@ -502,6 +509,7 @@ function RoleForm({
   draft: RoleDraft
   allowDisable: boolean
   supportsImageInput: boolean
+  savedTarget: StandaloneModelTarget | null
   watcherEnabled: boolean
   disabled: boolean
   keyInput: RefObject<HTMLInputElement | null>
@@ -510,8 +518,13 @@ function RoleForm({
   const defaultImages = (provider: string) => watcherEnabled && provider.trim() === 'anthropic'
   const set = (patch: Partial<RoleDraft>) => {
     const next = { ...draft, ...patch }
-    if (next.provider !== draft.provider || next.model !== draft.model || next.baseUrl !== draft.baseUrl) {
-      next.imageInput = supportsImageInput && draft.imageInput !== undefined ? defaultImages(next.provider) : undefined
+    const matches = (target: RoleDraft | StandaloneModelTarget) =>
+      next.provider.trim() === target.provider.trim() &&
+      next.model.trim() === target.model.trim() &&
+      next.baseUrl.trim() === target.baseUrl.trim()
+    if (!matches(draft)) {
+      // The displayed provider default is not the owner's permission for watcher-free intake.
+      next.imageInput = supportsImageInput && savedTarget && matches(savedTarget) ? savedTarget.imageInput : undefined
     }
     onChange(next)
   }
@@ -696,6 +709,7 @@ function MediaRoleForm({
         <Field htmlFor="standalone-media-key" label="API key" hint="Empty keeps the saved key. Never shown back.">
           <Input
             id="standalone-media-key"
+            onChange={(event) => set({ keyEntered: event.target.value !== '' })}
             type="password"
             ref={keyInput}
             disabled={disabled || !draft.enabled || draft.clearKey}
@@ -707,7 +721,7 @@ function MediaRoleForm({
           disabled={disabled || !draft.enabled}
           onChange={(on) => {
             if (on && keyInput.current) keyInput.current.value = ''
-            set({ clearKey: on })
+            set({ clearKey: on, keyEntered: false })
           }}
           label="Remove the saved media key on save"
         />
@@ -848,7 +862,7 @@ export function StandaloneSettings() {
           ? {
               main: { ...current.main, clearKey: false },
               fallback: { ...current.fallback, clearKey: false },
-              media: current.media ? { ...current.media, clearKey: false } : null
+              media: current.media ? { ...current.media, clearKey: false, keyEntered: false } : null
             }
           : current
       )
@@ -896,6 +910,11 @@ export function StandaloneSettings() {
   }
 
   const state = snapshot!
+  const watcherEnabled = Boolean(
+    draft?.media?.enabled &&
+    !draft.media.clearKey &&
+    (draft.media.keyEntered || state.saved?.media?.credentialConfigured)
+  )
   const pending =
     activating ||
     state.activation !== 'idle' ||
@@ -1012,8 +1031,9 @@ export function StandaloneSettings() {
           <RoleForm
             name="main"
             draft={draft.main}
+            savedTarget={state.saved?.main ?? null}
             supportsImageInput={state.supportsImageInput === true}
-            watcherEnabled={!!draft.media?.enabled && !draft.media.clearKey}
+            watcherEnabled={watcherEnabled}
             allowDisable={false}
             disabled={saving || activating || offline || state.activation !== 'idle'}
             keyInput={mainKey}
@@ -1022,8 +1042,9 @@ export function StandaloneSettings() {
           <RoleForm
             name="fallback"
             draft={draft.fallback}
+            savedTarget={state.saved?.fallback ?? null}
             supportsImageInput={state.supportsImageInput === true}
-            watcherEnabled={!!draft.media?.enabled && !draft.media.clearKey}
+            watcherEnabled={watcherEnabled}
             allowDisable={true}
             disabled={saving || activating || offline || state.activation !== 'idle'}
             keyInput={fallbackKey}
