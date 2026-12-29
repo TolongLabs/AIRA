@@ -184,7 +184,7 @@ describe('the authenticated app, gateway and private store', () => {
     await f.gateway.send({ chat, mid: 'explain', sender: owner, text })
     expect(model.requests[0]!.tools.map((tool) => tool.name)).not.toContain('agents_prepare')
     const turn = JSON.stringify(model.requests[1]?.messages)
-    expect(turn).toContain('/dev status-only 3 off')
+    expect(turn).toContain('/dev status-only* _Session_ *off*')
     expect(turn).toContain('new reports and questions')
     expect(turn).not.toContain('payroll fix')
     expect(f.value('SELECT count(*) FROM agent_outbox')).toBe(0)
@@ -206,7 +206,7 @@ describe('the authenticated app, gateway and private store', () => {
     const text = 'How do I share my agent session to my other group chat?'
     await f.gateway.send({ chat: group, sender: owner, mid: 'sharing', text })
     const turn = JSON.stringify(model.requests[1]?.messages)
-    expect(turn).toContain('/dev share 3 to A')
+    expect(turn).toContain('/dev share* _Session_ to _Group_')
     expect(turn).toContain('name and status')
     expect(turn).not.toContain('payroll fix')
     expect(f.value('SELECT count(*) FROM agent_share')).toBe(0)
