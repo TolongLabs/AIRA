@@ -146,7 +146,7 @@ it('keeps tool results when both native routes fail and reuses evidence on later
   const runner = createApiRunner({
     model: 'a',
     limits: { maxCallsPerTurn: 4, timeBudgetMs: 5000 },
-    clientFor: (onCall, _, _effort, pin, deadline, beforeRetry, phase, _validate, _forced, input) => {
+    clientFor: ({ onCall, pin, deadline, beforeRetry, phase, vision: input }) => {
       expect(input).toBe(vision)
       return createRoutedClient({
         ...options,
@@ -186,8 +186,8 @@ it.each(['photo-prepare', 'photo-resolve', 'photo-facts'] as const)('gates visio
   const runner = createApiRunner({
     model: 'a',
     limits: { maxCallsPerTurn: 2, timeBudgetMs: 5000 },
-    clientFor: (...args) => {
-      expect(args[9]).toBe(phase === 'photo-facts' ? vision : undefined)
+    clientFor: ({ vision: input }) => {
+      expect(input).toBe(phase === 'photo-facts' ? vision : undefined)
       return model
     }
   })

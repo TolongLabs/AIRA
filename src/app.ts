@@ -436,27 +436,27 @@ export async function createApp(options: AppOptions): Promise<App> {
     /** The API runner on one model, with an optional second model behind it. */
     const apiRunner = (first: RoleTargets, second: RoleTargets | undefined, roleBreaker: Breaker): TurnRunner =>
       createApiRunner({
-        clientFor: (
+        clientFor: ({
           onCall,
           onSpendError,
-          effort,
-          route,
+          effortRoute,
+          pin,
           deadline,
           beforeRetry,
           phase,
           validateResolutionText,
           forcedTool,
           vision
-        ) =>
+        }) =>
           createRoutedClient({
-            main: phase === 'photo-resolve' ? first.resolver : first[effort],
-            fallback: second ? (phase === 'photo-resolve' ? second.resolver : second[effort]) : undefined,
+            main: phase === 'photo-resolve' ? first.resolver : first[effortRoute],
+            fallback: second ? (phase === 'photo-resolve' ? second.resolver : second[effortRoute]) : undefined,
             phase,
             validateResolutionText,
             forcedTool,
             vision,
             maxRetries: phase === 'photo-resolve' ? 0 : undefined,
-            ...(route ? { pin: route } : {}),
+            ...(pin ? { pin } : {}),
             deadline,
             beforeRetry,
             retainFallback: phase !== 'photo-resolve' && beforeRetry !== undefined,

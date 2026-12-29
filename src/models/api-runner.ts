@@ -29,27 +29,30 @@ import {
   type ToolSchema,
   type TurnState
 } from './types.js'
+import { visionForPhase } from './vision-input.js'
 
 // The API runner (docs/trd/models.md#turn-runner-interface). The agent kit owns the loop: it asks the model,
 // runs the tools the model calls, and asks again. Every model request goes through the model seam, so retries,
 // the fallback and recordings see each one. The two chain limits of docs/trd/tools.md#implicit-calls end the chain.
 
+interface ClientForOptions {
+  onCall: (record: ModelCallRecord) => void
+  onSpendError: ((error: unknown) => void) | undefined
+  /** The turn's effort route, read once per turn (docs/trd/models.md#effort-routes). */
+  effortRoute: EffortRoute
+  /** A regeneration's route, the model that gave the first reply. Absent: the normal routing. */
+  pin: ReplyRoute | undefined
+  deadline: number
+  beforeRetry?: (() => void) | undefined
+  phase?: PhotoRunPhase | undefined
+  validateResolutionText?: ((text: string) => boolean) | undefined
+  forcedTool?: ToolSchema | undefined
+  vision?: ReplyVision | undefined
+}
+
 export interface ApiRunnerOptions {
   /** Builds the client for one turn. `onCall` receives every attempt, for the model_call records. */
-  clientFor: (
-    onCall: (record: ModelCallRecord) => void,
-    onSpendError: ((error: unknown) => void) | undefined,
-    /** The turn's effort route, read once per turn (docs/trd/models.md#effort-routes). */
-    effortRoute: EffortRoute,
-    /** A regeneration's route, the model that gave the first reply. Absent: the normal routing. */
-    route: ReplyRoute | undefined,
-    deadline: number,
-    beforeRetry?: () => void,
-    phase?: PhotoRunPhase,
-    validateResolutionText?: (text: string) => boolean,
-    forcedTool?: ToolSchema,
-    vision?: ReplyVision
-  ) => RoutedModelClient
+  clientFor: (options: ClientForOptions) => RoutedModelClient
   /** The model id asked of the client. A routed client replaces it per role. */
   model: string
   limits: { maxCallsPerTurn: number; timeBudgetMs: number }
@@ -389,21 +392,21 @@ export function createApiRunner(options: ApiRunnerOptions): TurnRunner {
           throw new ModelError('transient', 'turn deadline reached')
         signal = AbortSignal.any([signal, AbortSignal.timeout(remaining)])
       }
-      const client = options.clientFor(
-        (record) => {
+      const client = options.clientFor({
+        onCall: (record) => {
           calls.push(record)
           onCall?.(record)
         },
         onSpendError,
-        phase === 'photo-resolve' ? 'normal' : effortRoute,
-        routeOf(replyTarget),
-        context.deadline,
-        sharedBudget && phase ? () => reserveModelAttempt(sharedBudget, phase) : undefined,
+        effortRoute: phase === 'photo-resolve' ? 'normal' : effortRoute,
+        pin: routeOf(replyTarget),
+        deadline: context.deadline,
+        beforeRetry: sharedBudget && phase ? () => reserveModelAttempt(sharedBudget, phase) : undefined,
         phase,
-        phase === 'photo-resolve' ? validateResolutionText : undefined,
+        validateResolutionText: phase === 'photo-resolve' ? validateResolutionText : undefined,
         forcedTool,
-        !phase || phase === 'photo-facts' ? vision : undefined
-      )
+        vision: visionForPhase(vision, phase)
+      })
       const budget = new ToolRunBudget(
         { tools, firstTools, maxToolCalls, sharedBudget, phase, signal, deadline: context.deadline },
         options.limits,

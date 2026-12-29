@@ -82,7 +82,7 @@ describe('attempt records and arrival latency', () => {
     const runner = createApiRunner({
       model: 'test-model',
       limits: { maxCallsPerTurn: 3, timeBudgetMs: 1000 },
-      clientFor: (onCall) =>
+      clientFor: ({ onCall }) =>
         createRoutedClient({
           main: {
             model: 'test-model',
@@ -121,7 +121,7 @@ describe('attempt records and arrival latency', () => {
     const runner = createApiRunner({
       model: 'test-model',
       limits: { maxCallsPerTurn: 3, timeBudgetMs: 1000 },
-      clientFor: (onCall, onSpendError) =>
+      clientFor: ({ onCall, onSpendError }) =>
         createRoutedClient({
           main: {
             model: 'test-model',

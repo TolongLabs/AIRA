@@ -222,8 +222,8 @@ describe('effort routes', () => {
     const model = fakeModel(answers)
     const routes: EffortRoute[] = []
     const runner = createApiRunner({
-      clientFor: (_onCall, _onSpendError, route) => {
-        routes.push(route)
+      clientFor: ({ effortRoute }) => {
+        routes.push(effortRoute)
         return model
       },
       model: 'fake-model',

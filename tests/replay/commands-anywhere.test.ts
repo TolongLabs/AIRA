@@ -39,7 +39,7 @@ async function setupCore(answers: Answer[]) {
   let router!: CommandRouter
   const core = await startTestCore({
     runner: createApiRunner({
-      clientFor: (onCall) => ({
+      clientFor: ({ onCall }) => ({
         async call(request, signal) {
           const startedAt = new Date()
           const res = await client.call(request, signal)
