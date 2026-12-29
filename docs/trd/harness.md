@@ -309,8 +309,9 @@ The photo evaluation set (`evals/photo.yml`, runner `scripts/photo-eval.ts`) hol
 invented cases: at least 55 photo cases across English, Malay, Chinese and mixed script, and at least
 25 must-not-send cases. One third is held out. The runner uses the real prompt builder, the example
 pack, the real cue, the forced step and the persona step on the main and fallback models, and writes
-raw outputs, per-case results and latency. CI replays recorded outputs. The live run is a release
-check. Gates per model: at least 90% correct subject on held-out photo cases, zero sends on
+raw outputs, per-case results and latency. Measure elapsed times with a monotonic clock so a host
+clock correction cannot shorten a call or extend the discovery budget. CI replays recorded outputs.
+The live release check requires at least 90% correct subject on held-out photo cases per model, zero sends on
 must-not-send cases, at least 85% of correct subjects reaching a prepared image with real discovery,
 and cue recall of at least 98% on the full set. A message with a cue that is not a photo request adds
 at most 1.5 s at the median.
