@@ -420,7 +420,9 @@ attachment mechanism, and the persona never breaks the fourth wall about it
 ([ADR-0211](../decisions/0211-let-the-persona-voice-photo-outcomes.md)). A passed turn offers no photo function.
 With the photo switch off, an ordinary request with a photo cue gets the switch status in the persona prompt.
 Keep the character's explanation of the switch in the current reply. It can still use factual search.
-Do not imply that an image search ran. Scheduled jobs, reports, reminders and notices get no such brief.
+Do not imply that an image search ran. Mention the setting only if the member wants a picture. A stray
+negation in a different sentence leaves the switch status available to the persona. Scheduled jobs, reports,
+reminders and notices get no such brief.
 
 Every owned turn carries one outcome brief, written as the character's own act, and the persona writes the words:
 
@@ -441,9 +443,9 @@ attachment in its place.
 When photos are enabled, the brief corrects earlier denials of the ability to show photos. The persona never
 claims a photo it was not told about. In the same call it writes, after a fixed delimiter, one short line for
 the case where the photo does not reach the member. Code removes the delimiter and seals the line as the unsent
-and uncertain
-variant, falling back to the pack's `error` line when it is missing. When a deferred persona-path preparation fails,
-one short extra persona call writes the "found none this time" line. Code never writes an outcome sentence.
+and uncertain variant, falling back to the pack's `error` line when it is missing. When a deferred persona-path
+preparation fails, one short extra persona call writes the "found none this time" line. Code never writes an
+outcome sentence.
 
 Keep immutable member-visible history in storage. On replay, an assistant message from a turn that delivered a photo
 carries a note that the character showed a photo of X with it. The cleaning chain removes that note wherever a new
