@@ -8,6 +8,7 @@ import type { ModelStatus } from '../config/dashboard-types.js'
 import type { InstallationMode } from '../config/installation-mode.js'
 import { StandaloneModelError, type StandaloneModelStore } from '../config/standalone-models.js'
 import { verifyStandaloneOwnerToken } from '../config/standalone-owner.js'
+import { type StandaloneSetup, StandaloneSetupError } from '../config/standalone-setup.js'
 import type { Logger } from '../records/logger.js'
 import { agentsRoute } from './agents-routes.js'
 import {
@@ -56,6 +57,7 @@ export interface SiteApiServerOptions extends SiteApiDeps, PackRoutes {
   standaloneOwnerToken?: string
   standaloneModels?: StandaloneModelStore
   onActivationRequested?: () => void
+  standaloneSetup?: StandaloneSetup
   allowedOrigins: readonly string[]
   /** The built site, served under /app/ (docs/trd/site.md#serving-the-site). Absent: no pages are served. */
   siteDir?: string
@@ -314,6 +316,20 @@ export function createSiteApiServer(options: SiteApiServerOptions): Server {
         } catch (error) {
           if (error instanceof StandaloneModelError) return json(response, error.status, { error: error.code })
           return json(response, 503, { error: 'configuration_unavailable' })
+        }
+      }
+      if (path === '/api/setup' || path === '/api/setup/confirm') {
+        const setup = options.standaloneSetup
+        if (!standalone || !setup) return json(response, 503, { error: 'capability_unavailable' })
+        const confirm = path.endsWith('/confirm')
+        if (request.method !== (confirm ? 'POST' : 'GET')) return json(response, 405, { error: 'method_not_allowed' })
+        const data = confirm ? await readJson(request) : { body: undefined }
+        if ('error' in data) return json(response, data.status, { error: data.error })
+        try {
+          return json(response, 200, confirm ? setup.confirm(data.body) : setup.read())
+        } catch (error) {
+          if (error instanceof StandaloneSetupError) return json(response, error.status, { error: error.code })
+          throw error
         }
       }
       if (path === '/api/activity') {

@@ -290,10 +290,67 @@ no authorization and contains no capability or private state. Legacy static docu
 unchanged, so their existing initial render and credential prompt order are preserved. All actual
 readiness, capability and configuration data still requires the protected owner API.
 
-Use the existing dashboard shell and design system. A standalone Overview leads with a setup task
-panel and separate service, configuration, Hermes and chatbot status; the example pack is available
-in Studio before activation. Configure Models links to System Settings, where the typed standalone
-model revision form replaces the legacy host editor. The form distinguishes saved, applied,
+Both installation modes render the same Overview and the same seven destinations. Service Health, Chats,
+Routines, Library and Activity keep their positions. One board component draws the cards; a host adapter and a
+standalone adapter supply their data. The standalone adapter calls protected core routes only. It never calls a
+host route, even to learn that the route is absent.
+
+Each card shows exactly one state:
+
+| State         | Meaning                                                              | Standalone example                         |
+| ------------- | -------------------------------------------------------------------- | ------------------------------------------ |
+| `loading`     | No answer yet                                                        | First paint                                |
+| `ready`       | Data from an authenticated answer                                    | Chats, Activity                            |
+| `empty`       | The source answered and holds nothing                                | No chats yet                               |
+| `offline`     | The source exists and did not answer. A standalone card offers Retry | The core stopped                           |
+| `denied`      | The source refused the owner credential (401 or 403)                 | A replaced owner token                     |
+| `unsupported` | This installation has no such source. The card names the reason      | Library; Routines without a host scheduler |
+
+Standalone Service Health counts three units and no others: AIRA Core, Reply Model and WhatsApp Route. A unit is
+online only when the authenticated health answer proves it: `status: ready`, `configuration: configured`, and
+`hermes.state: connected`. Chatbot readiness follows from these and is not a fourth unit. An unsupported
+integration is never counted as offline. The destination of an unsupported card, reached from the card, the
+navigation or a direct URL, shows the capability notice and makes no host request.
+
+### Setup Progress
+
+One compact strip above the cards names the next setup action. It is the only setup element on Overview. System,
+Service Health repeats the same progress with the full list and the exact host commands, so the owner can resume
+an interrupted step there. The dashboard does not run host commands.
+
+`GET /owner-api/core/setup` returns the progress. Every milestone is computed from authoritative state on each read:
+
+```json
+{
+  "schemaVersion": 1,
+  "state": "open",
+  "completedBy": null,
+  "milestones": { "model": false, "whatsapp": false, "chat": false, "reply": "none" },
+  "next": "model"
+}
+```
+
+- `model` is true when an applied model revision runs. `whatsapp` is true when the route receipt is connected.
+  `chat` is true when at least one chat is active with a loaded character.
+- `reply` is `none`, `generated` or `sent`. `generated` means that a turn in an active chat ended with an assistant
+  reply. `sent` means that the typed delivery ledger holds a `confirmed` row for such a turn. Neither value says that
+  a person received it.
+- `next` is the first unfinished item in the order `model`, `whatsapp`, `chat`, `reply`, then `confirm`. It is null
+  when `state` is `complete`.
+- `POST /owner-api/core/setup/confirm` with body `{}` records the owner's statement that the reply arrived on
+  WhatsApp. It needs `next: "confirm"`, else 409 `setup_incomplete`. Repeating it after completion changes nothing.
+- A legacy installation answers 503 `capability_unavailable` on both routes, and its Overview never requests them.
+
+The core keeps the record in the private file `<data>/standalone/setup.json` with `schemaVersion`, `state`,
+`completedBy` (`owner` or `existing`) and `at`. The first start without a record creates it once. An installation that
+already runs a model revision, has a connected route and holds an active chat with an assistant reply starts as
+`complete` with `completedBy: existing`; every other installation starts as `open`. Later starts never re-evaluate
+it, so a restart cannot finish an open setup. Completion is permanent. A later outage shows on the Service Health card
+and in System, not as a new setup. A record that cannot be read or parsed is reported as 503 `setup_unavailable`; it is
+not replaced, and the strip offers Retry without blocking the cards.
+
+The example pack is available in Studio before activation. The model step links to System Settings, where the typed
+standalone model revision form replaces the legacy host editor. The form distinguishes saved, applied,
 invalid and pending revisions and displays recoverable activation failures. It never retrieves raw
 credentials; empty key input means unchanged and a deliberate clear removes it from the saved revision.
 When the protected model DTO advertises the optional media role, the existing System Settings form offers
@@ -301,11 +358,11 @@ a separate Gemini model ID and write-only key with enable/disable and saved/appl
 control and the edit field on an older core. A configured watcher does not enable inbound transport or
 other legacy controls.
 
-The Hermes panel shows the verified profile/version/route receipt if available and exact host CLI
+The Hermes panel in Service Health shows the verified profile/version/route receipt if available and exact host CLI
 dry-run and apply instructions. It does not run host commands. Refresh the authenticated health
 readback after the operator runs them. New chat identity appears as pending and the owner must select
 a character and enable the chat. Standalone gates legacy-only library, market, routine, agents,
-file/send and host-settings views using authenticated capabilities; preserve all legacy views when
+file/send and host-settings views; the navigation still lists them. Preserve all legacy views when
 the standalone DTO is absent. A direct unsupported link shows an explicit capability-unavailable
 message, not fake empty data. The existing sign-in prompt includes the standalone TTY reveal path
 and the existing legacy credential path. See [dashboard design](../DESIGN.md#standalone-first-run).

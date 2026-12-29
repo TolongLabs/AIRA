@@ -1,0 +1,268 @@
+import { chmodSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { z } from 'zod'
+import { type App, createApp } from '../../src/app.js'
+import { createStandaloneModelStore } from '../../src/config/standalone-models.js'
+import { createLogger } from '../../src/records/logger.js'
+import { setSetting } from '../../src/settings/settings.js'
+import { queueModel } from '../support/app.js'
+import { testConfig } from '../support/core.js'
+import { tmpDir } from '../support/tmp.js'
+
+const apps: App[] = []
+const servers: Server[] = []
+afterEach(async () => {
+  for (const app of apps.splice(0)) await app.close()
+  for (const server of servers.splice(0)) await new Promise((done) => server.close(done))
+})
+
+function setupConfig(root: string) {
+  return testConfig((value) => {
+    value.storage.path = root
+    value.storage.minFreeMb = 2
+    value.storage.criticalFreeMb = 1
+    value.gateway.hostDataDir = '/host/fixture'
+    value.memory.enabled = 'off'
+    value.turn.batchMs = 20
+  })
+}
+
+function applyModel(root: string) {
+  const store = createStandaloneModelStore(root, setupConfig(root))
+  const saved = store.save({
+    expectedRevision: null,
+    main: {
+      provider: 'openai-compatible',
+      model: 'test-model',
+      baseUrl: 'http://127.0.0.1:12345/v1',
+      effort: '',
+      deepEffort: '',
+      usdPerMTokIn: 0,
+      usdPerMTokOut: 0,
+      usdPerMTokCached: 0,
+      apiKey: 'synthetic-model-key'
+    },
+    fallback: null
+  })
+  store.requestActivation({ expectedRevision: saved.savedRevision })
+}
+
+async function boot(root: string, env: NodeJS.ProcessEnv = { AIRA_INSTALL_MODE: 'standalone' }) {
+  const app = await createApp({
+    config: setupConfig(root),
+    env,
+    clients: { main: queueModel([{ text: 'fixture reply alpha' }]) },
+    logger: createLogger({ level: 'error', module: 'test', sink: () => undefined })
+  })
+  apps.push(app)
+  const gateway = await app.listen(0, '127.0.0.1')
+  const site = await app.listenSite(0, '127.0.0.1')
+  app.completeStartup()
+  const origin = `http://127.0.0.1:${site.port}`
+  const standalone = env.AIRA_INSTALL_MODE === 'standalone'
+  const owner = standalone ? readFileSync(join(root, 'standalone', 'owner.token'), 'utf8').trim() : 'legacy-fixture'
+  const gatewayToken = standalone ? readFileSync(join(root, 'standalone', 'gateway.token'), 'utf8').trim() : ''
+  async function call(path: string, init: RequestInit = {}, headers: Record<string, string> = {}) {
+    const response = await fetch(`${origin}/owner-api/core/${path}`, {
+      ...init,
+      headers: { 'x-tolongai-token': owner, 'content-type': 'application/json', ...headers }
+    })
+    return { status: response.status, body: (await response.json()) as unknown }
+  }
+  const setup = () => call('setup')
+  const confirm = (body: unknown = {}) => call('setup/confirm', { method: 'POST', body: JSON.stringify(body) })
+  async function send(path: string, body: unknown) {
+    const response = await fetch(`http://127.0.0.1:${gateway.port}${path}`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + gatewayToken, 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    })
+    expect(response.status).toBe(200)
+    return (await response.json()) as unknown
+  }
+  async function close() {
+    apps.splice(apps.indexOf(app), 1)
+    await app.close()
+  }
+  return { app, origin, call, setup, confirm, send, close }
+}
+type Core = Awaited<ReturnType<typeof boot>>
+
+const attach = (capabilities?: string[]) => ({
+  schemaVersion: capabilities ? 2 : 1,
+  adapterVersion: 'hermes-v0.23.4',
+  profile: 'fixture',
+  action: 'connect',
+  ...(capabilities ? { capabilities, deadlineMs: Date.now() + 10_000 } : {})
+})
+const turn = (mid: string) => ({
+  schemaVersion: 1,
+  profile: 'fixture',
+  platform: 'whatsapp',
+  kind: 'dm',
+  chat: 'fixture-a',
+  sender: 'fixture-a',
+  mid,
+  text: 'synthetic request'
+})
+
+async function enableChat(core: Core) {
+  setSetting(core.app.storage, { level: 'global', scope: '', key: 'character', value: 'example', actor: 'test' })
+  const chats = z.object({ chats: z.array(z.object({ chatId: z.string() })) }).parse((await core.call('chats')).body)
+  const changed = await core.call(`chats/${chats.chats[0]!.chatId}/status`, {
+    method: 'PUT',
+    body: JSON.stringify({ status: 'active' })
+  })
+  expect(changed.status).toBe(200)
+}
+
+async function replyOnce(core: Core) {
+  await core.send('/v1/aira/attach-check', attach())
+  await core.send('/v1/aira/turn', turn('m1'))
+  await enableChat(core)
+  await core.send('/v1/aira/turn', turn('m2'))
+}
+
+const record = (root: string) => join(root, 'standalone', 'setup.json')
+const stored = (root: string) => JSON.parse(readFileSync(record(root), 'utf8')) as Record<string, unknown>
+
+describe('standalone setup progress', () => {
+  it('seeds a fresh installation as open with a private record', async () => {
+    const root = tmpDir('aira-setup-')
+    const core = await boot(root)
+    expect(await core.setup()).toEqual({
+      status: 200,
+      body: {
+        schemaVersion: 1,
+        state: 'open',
+        completedBy: null,
+        milestones: { model: false, whatsapp: false, chat: false, reply: 'none' },
+        next: 'model'
+      }
+    })
+    expect(stored(root)).toMatchObject({ schemaVersion: 1, state: 'open', completedBy: null })
+    expect(statSync(record(root)).mode & 0o777).toBe(0o600)
+    expect(await core.confirm()).toEqual({ status: 409, body: { error: 'setup_incomplete' } })
+  })
+
+  it('advances from authoritative state, survives a restart and completes only by confirmation', async () => {
+    const root = tmpDir('aira-setup-')
+    applyModel(root)
+    let core = await boot(root)
+    expect((await core.setup()).body).toMatchObject({ milestones: { model: true }, next: 'whatsapp' })
+    await core.send('/v1/aira/attach-check', attach())
+    await core.send('/v1/aira/turn', turn('m1'))
+    expect((await core.setup()).body).toMatchObject({ milestones: { whatsapp: true, chat: false }, next: 'chat' })
+    await enableChat(core)
+    expect((await core.setup()).body).toMatchObject({ milestones: { chat: true, reply: 'none' }, next: 'reply' })
+    expect(await core.confirm()).toEqual({ status: 409, body: { error: 'setup_incomplete' } })
+    await core.send('/v1/aira/turn', turn('m2'))
+    expect((await core.setup()).body).toMatchObject({ milestones: { reply: 'generated' }, next: 'confirm' })
+
+    await core.close()
+    core = await boot(root)
+    expect((await core.setup()).body).toMatchObject({ state: 'open', completedBy: null, next: 'confirm' })
+    expect(await core.confirm({ sent: true })).toEqual({ status: 400, body: { error: 'invalid_body' } })
+    const done = await core.confirm()
+    expect(done).toMatchObject({ status: 200, body: { state: 'complete', completedBy: 'owner', next: null } })
+    const bytes = readFileSync(record(root), 'utf8')
+    expect(await core.confirm()).toEqual(done)
+    expect(readFileSync(record(root), 'utf8')).toBe(bytes)
+
+    await core.close()
+    core = await boot(root)
+    expect((await core.setup()).body).toMatchObject({ state: 'complete', completedBy: 'owner', next: null })
+  })
+
+  it('reports sent only from a confirmed typed delivery', async () => {
+    const root = tmpDir('aira-setup-')
+    applyModel(root)
+    const core = await boot(root)
+    const connected = await core.send('/v2/aira/attach-check', attach(['text']))
+    const routeId = z.object({ hermes: z.object({ routeId: z.uuid() }) }).parse(connected).hermes.routeId
+    const typed = (mid: string) => ({ ...turn(mid), schemaVersion: 2, routeId })
+    await core.send('/v2/aira/turn', typed('m1'))
+    await enableChat(core)
+    const reply = await core.send('/v2/aira/turn', typed('m2'))
+    const id = z.object({ deliveries: z.array(z.object({ id: z.uuid() })) }).parse(reply).deliveries[0]!.id
+    expect((await core.setup()).body).toMatchObject({ milestones: { reply: 'generated' } })
+    const binding = { schemaVersion: 2, profile: 'fixture', routeId, chat: 'fixture-a', mid: 'm2', id }
+    await core.send('/v2/aira/delivery/claim', binding)
+    expect((await core.setup()).body).toMatchObject({ milestones: { reply: 'generated' } })
+    await core.send('/v2/aira/delivery/ack', { ...binding, outcome: 'confirmed' })
+    expect((await core.setup()).body).toMatchObject({ milestones: { reply: 'sent' }, next: 'confirm' })
+  })
+
+  it('seeds an installation that already replies as complete', async () => {
+    const root = tmpDir('aira-setup-')
+    applyModel(root)
+    let core = await boot(root)
+    await replyOnce(core)
+    await core.close()
+    rmSync(record(root))
+    core = await boot(root)
+    expect((await core.setup()).body).toMatchObject({ state: 'complete', completedBy: 'existing', next: null })
+    expect(stored(root)).toMatchObject({ state: 'complete', completedBy: 'existing' })
+  })
+
+  it('keeps an unreadable record untouched and still starts the core', async () => {
+    const root = tmpDir('aira-setup-')
+    await (await boot(root)).close()
+    for (const bytes of ['{ not json', '{"schemaVersion":1,"state":"complete","completedBy":null}\n']) {
+      writeFileSync(record(root), bytes)
+      const core = await boot(root)
+      const unavailable = { status: 503, body: { error: 'setup_unavailable' } }
+      expect(await core.setup()).toEqual(unavailable)
+      expect(await core.confirm()).toEqual(unavailable)
+      expect((await core.call('health')).status).toBe(200)
+      expect(readFileSync(record(root), 'utf8')).toBe(bytes)
+      await core.close()
+    }
+  })
+
+  it('refuses a symlinked record without following or replacing it', async () => {
+    const root = tmpDir('aira-setup-')
+    await (await boot(root)).close()
+    const target = join(tmpDir('aira-setup-target-'), 'target.json')
+    const bytes = readFileSync(record(root), 'utf8')
+    writeFileSync(target, bytes)
+    chmodSync(target, 0o600)
+    rmSync(record(root))
+    symlinkSync(target, record(root))
+    const core = await boot(root)
+    expect(await core.setup()).toEqual({ status: 503, body: { error: 'setup_unavailable' } })
+    expect((await core.confirm()).status).toBe(503)
+    expect(readFileSync(target, 'utf8')).toBe(bytes)
+  })
+
+  it('applies the core prefix authentication, origin and method checks', async () => {
+    const core = await boot(tmpDir('aira-setup-'))
+    for (const path of ['setup', 'setup/confirm']) {
+      const url = `${core.origin}/owner-api/core/${path}`
+      for (const headers of [new Headers(), new Headers({ 'x-tolongai-token': 'wrong-token' })])
+        expect((await fetch(url, { headers })).status).toBe(401)
+      expect((await core.call(path, {}, { origin: 'https://untrusted.invalid' })).status).toBe(403)
+    }
+    expect((await core.call('setup', { method: 'POST', body: '{}' })).status).toBe(405)
+    expect((await core.call('setup/confirm')).status).toBe(405)
+  })
+
+  it('answers capability_unavailable on a legacy installation', async () => {
+    const owner = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ markets: {} }))
+    })
+    servers.push(owner)
+    await new Promise<void>((done) => owner.listen(0, '127.0.0.1', done))
+    const root = tmpDir('aira-setup-')
+    const core = await boot(root, {
+      AIRA_OWNER_API_ORIGIN: `http://127.0.0.1:${(owner.address() as AddressInfo).port}`
+    })
+    const unavailable = { status: 503, body: { error: 'capability_unavailable' } }
+    expect(await core.setup()).toEqual(unavailable)
+    expect(await core.confirm()).toEqual(unavailable)
+    expect(() => statSync(record(root))).toThrow()
+  })
+})
