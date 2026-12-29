@@ -6,7 +6,15 @@ import { NO_REPLY } from '../gateway/response.js'
 import type { EffortRoute } from '../prompt/situation.js'
 import { createLogger, type Logger } from '../records/logger.js'
 import { outcomePayload } from '../tools/outcomes.js'
-import type { ModelCallRecord, OfferedTool, PhotoRunPhase, ReplyTarget, RunResult, TurnRunner } from '../turn/types.js'
+import type {
+  ModelCallRecord,
+  OfferedTool,
+  PhotoRunPhase,
+  ReplyTarget,
+  ReplyVision,
+  RunResult,
+  TurnRunner
+} from '../turn/types.js'
 import { retryDelayMs } from './retry-delay.js'
 import { type ReplyRoute, type RoutedModelClient, resolutionText } from './routed-client.js'
 import { reserveModelAttempt, ToolRunBudget, waitForPreparation } from './tool-server.js'
@@ -39,7 +47,8 @@ export interface ApiRunnerOptions {
     beforeRetry?: () => void,
     phase?: PhotoRunPhase,
     validateResolutionText?: (text: string) => boolean,
-    forcedTool?: ToolSchema
+    forcedTool?: ToolSchema,
+    vision?: ReplyVision
   ) => RoutedModelClient
   /** The model id asked of the client. A routed client replaces it per role. */
   model: string
@@ -362,7 +371,8 @@ export function createApiRunner(options: ApiRunnerOptions): TurnRunner {
       sharedBudget,
       phase,
       validateResolutionText,
-      forcedTool
+      forcedTool,
+      vision
     }): Promise<RunResult> {
       if (forcedTool && phase !== 'photo-resolve')
         throw new ModelError('malformed', 'forced tool needs the photo-resolve phase')
@@ -391,7 +401,8 @@ export function createApiRunner(options: ApiRunnerOptions): TurnRunner {
         sharedBudget && phase ? () => reserveModelAttempt(sharedBudget, phase) : undefined,
         phase,
         phase === 'photo-resolve' ? validateResolutionText : undefined,
-        forcedTool
+        forcedTool,
+        !phase || phase === 'photo-facts' ? vision : undefined
       )
       const budget = new ToolRunBudget(
         { tools, firstTools, maxToolCalls, sharedBudget, phase, signal, deadline: context.deadline },

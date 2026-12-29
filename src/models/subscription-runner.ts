@@ -146,14 +146,15 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
       const answerFromFallback = async (
         fallback: TurnRunner,
         failedCall?: ModelCallRecord,
-        replyTarget?: ReplyTarget
+        replyTarget?: ReplyTarget,
+        request = input
       ): Promise<RunResult> => {
         const answer = await fallback.run({
-          ...input,
+          ...request,
           replyTarget,
           onCall: (call) => {
             call.role = 'fallback'
-            input.onCall?.(call)
+            request.onCall?.(call)
           }
         })
         return {
@@ -206,6 +207,25 @@ export function createSubscriptionRunner(options: SubscriptionRunnerOptions): Tu
           (options.model !== '' && pinned.model !== options.model))
       ) {
         throw new ModelError('transient', 'the reply route is not configured')
+      }
+      // The wrapper takes text only. A configured image-capable API fallback gets the original question
+      // first. Reuse the cross-transport guard so a failed tool step cannot restart on the wrapper.
+      const vision = input.vision
+      if (vision && (!phase || phase === 'photo-facts')) {
+        const fallback = options.fallback
+        if (fallback && !pinned && !vision.attemptedWatcher) {
+          return withSubscriptionFallback(
+            { run: (request) => answerFromFallback(fallback, undefined, undefined, request) },
+            createSubscriptionRunner({ ...options, fallback: undefined })
+          ).run(input)
+        }
+        const messages = input.messages.slice()
+        const current = messages[vision.messageIndex]
+        if (current?.role !== 'user') throw new ModelError('transient', 'missing image user message')
+        const evidence = await vision.evidence(input.signal)
+        if (input.signal.aborted) throw new ModelError('transient', 'aborted')
+        messages[vision.messageIndex] = { role: 'user', content: current.content + '\n\n' + evidence }
+        input = { ...input, messages, vision: undefined }
       }
       if (options.breaker.isOpen(options.role ?? 'main')) {
         return runFallback(new ModelError('rate_limit', 'subscription breaker is open'))

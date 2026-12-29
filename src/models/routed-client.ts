@@ -1,5 +1,5 @@
 import type { Storage } from '../storage/database.js'
-import type { ModelCallRecord, PhotoRunPhase } from '../turn/types.js'
+import type { ModelCallRecord, PhotoRunPhase, ReplyVision } from '../turn/types.js'
 import type { Breaker } from './breaker.js'
 import { retryDelayMs } from './retry-delay.js'
 import { addSpend, spendState } from './spend.js'
@@ -10,6 +10,7 @@ export interface RoutedTarget {
   client: ModelClient
   model: string
   effort?: string
+  imageInput?: boolean
 }
 
 /** One reply's route: the configured role and model that gave it. */
@@ -38,6 +39,7 @@ export interface RoutedClientOptions {
   now?: () => Date
   /** A regeneration's route. Only this role and model answer, and no other target does. */
   pin?: ReplyRoute
+  vision?: ReplyVision
   /** Gates actual retries, or every actual request for a resolver (including the first). */
   beforeRetry?: () => void
   /** A bounded photo phase keeps a fallback that has already answered; never re-probe the failed primary. */
@@ -115,6 +117,16 @@ export function createRoutedClient(options: RoutedClientOptions): RoutedModelCli
   const now = options.now ?? (() => new Date())
   const sleep = options.sleep ?? defaultSleep
   let fallbackRetained = false
+  const failedImages = new Set<ReplyRoute['role']>()
+  let evidence: Promise<string> | undefined
+
+  const remainingMs = () => (options.deadline ?? Infinity) - now().getTime()
+  const boundedSignal = (signal: AbortSignal | undefined, ms: number) => {
+    if (!Number.isFinite(ms)) return signal
+    if (ms <= 0) throw new ModelError('transient', 'turn deadline reached')
+    const timeout = AbortSignal.timeout(Math.floor(ms))
+    return signal ? AbortSignal.any([signal, timeout]) : timeout
+  }
 
   const checkBudget = () => {
     if (!spendState(options.storage, options.config.llm.monthlyBudgetUsd, now).repliesAllowed) {
@@ -128,7 +140,8 @@ export function createRoutedClient(options: RoutedClientOptions): RoutedModelCli
     baseRequest: ModelRequest,
     attemptState: { count: number; earliestAttemptAt: number },
     signal?: AbortSignal,
-    attemptSignal?: AbortSignal
+    attemptSignal?: AbortSignal,
+    vision?: ReplyVision
   ): Promise<{ ok: true; response: ModelResponse } | { ok: false; error: ModelError }> => {
     let transientRetries = 0
     let malformedRetried = false
@@ -158,6 +171,12 @@ export function createRoutedClient(options: RoutedClientOptions): RoutedModelCli
       }
 
       if (attemptState.count > 0 || options.phase === 'photo-resolve') options.beforeRetry?.()
+      if (vision) {
+        if (!vision.allowed()) return { ok: false, error: new ModelError('transient', 'image access withdrawn') }
+        if (signal?.aborted) throw new ModelError('transient', 'aborted')
+        // Leave time for the other capable role, the watcher and the text reply.
+        attemptSignal = boundedSignal(signal, remainingMs() / (role === 'main' ? 4 : 3))
+      }
       attemptState.count += 1
       const attempt = attemptState.count
       const startedAt = now()
@@ -227,7 +246,9 @@ export function createRoutedClient(options: RoutedClientOptions): RoutedModelCli
       } catch (rawErr) {
         const err =
           attemptSignal?.aborted && !signal?.aborted
-            ? new ModelError('transient', 'primary photo resolver timed out', { cause: rawErr })
+            ? new ModelError('transient', vision ? 'image request timed out' : 'primary photo resolver timed out', {
+                cause: rawErr
+              })
             : toModelError(rawErr)
         options.onCall?.({
           role,
@@ -256,6 +277,8 @@ export function createRoutedClient(options: RoutedClientOptions): RoutedModelCli
           }
           return { ok: false, error: err }
         }
+
+        if (vision) return { ok: false, error: err }
 
         if (options.phase === 'photo-resolve') {
           if (err.kind === 'malformed' && canRepairResolution()) {
@@ -309,12 +332,67 @@ export function createRoutedClient(options: RoutedClientOptions): RoutedModelCli
 
       checkBudget()
       const attemptState = { count: 0, earliestAttemptAt: now().getTime() }
+      const pinned = options.pin && options[options.pin.role]
       if (options.pin) {
         const { role, model } = options.pin
-        const target = role === 'main' ? options.main : options.fallback
-        if (!target || target.model !== model) throw new ModelError('transient', 'the reply route is not configured')
+        if (!pinned || pinned.model !== model) throw new ModelError('transient', 'the reply route is not configured')
         if (options.breaker.isOpen(role)) throw new ModelError('rate_limit', 'the reply route is rate limited')
-        const result = await callTarget(role, target, request, attemptState, signal)
+      }
+
+      // Only this boundary adds bytes. Strip any pre-attached images, including history.
+      if (request.messages.some((message) => message.role === 'user' && 'images' in message)) {
+        request = {
+          ...request,
+          messages: request.messages.map((message) =>
+            message.role === 'user' ? { role: 'user', content: message.content } : message
+          )
+        }
+      }
+      const vision = options.vision
+      if (vision?.images.length && (!options.phase || options.phase === 'photo-facts')) {
+        const current = request.messages[vision.messageIndex]
+        if (current?.role !== 'user') throw new ModelError('transient', 'missing image user message')
+        if (!evidence && !vision.attemptedWatcher && options.transport === 'api') {
+          for (const role of ['main', 'fallback'] as const) {
+            const target = options[role]
+            if (!target?.imageInput || failedImages.has(role) || options.breaker.isOpen(role)) continue
+            if (options.pin ? role !== options.pin.role : role === 'main' && fallbackRetained) continue
+            // Skip a revoked retry before reserving it. Check again at dispatch after the hook.
+            if (attemptState.count && options.beforeRetry && !vision.allowed()) break
+            const messages = request.messages.slice()
+            messages[vision.messageIndex] = { ...current, images: vision.images }
+            const result = await callTarget(
+              role,
+              target,
+              { ...request, messages },
+              attemptState,
+              signal,
+              undefined,
+              vision
+            )
+            if (result.ok) {
+              vision.onRead?.()
+              fallbackRetained ||= role === 'fallback' && options.retainFallback === true
+              return result.response
+            }
+            failedImages.add(role)
+          }
+        }
+
+        if (signal?.aborted) throw new ModelError('transient', 'aborted')
+        checkBudget()
+        const watcherSignal = boundedSignal(signal, remainingMs())
+        if (!vision.allowed()) evidence = undefined
+        evidence ??= vision.evidence(watcherSignal)
+        const text = watcherSignal ? await waitForPreparation(evidence, watcherSignal) : await evidence
+        checkBudget()
+        const textMessages = request.messages.slice()
+        textMessages[vision.messageIndex] = { role: 'user', content: current.content + '\n\n' + text }
+        request = { ...request, messages: textMessages }
+      }
+
+      if (options.pin && pinned) {
+        const result = await callTarget(options.pin.role, pinned, request, attemptState, signal)
         if (result.ok) return result.response
         throw result.error
       }

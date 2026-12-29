@@ -352,7 +352,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     // Models: one loop, one tool set. A fallback changes the model and nothing else.
     const subscription = config.llm.transport === 'subscription'
     const wrapperFallback = config.llm.fallbackTransport === 'subscription'
-    type Target = { client: ModelClient; model: string; effort: string }
+    type Target = { client: ModelClient; model: string; effort: string; imageInput?: boolean }
     type RoleTargets = { normal: Target; light: Target; deep: Target; resolver: Target }
     const buildRole = (
       targetConfig: Config['llm']['main'],
@@ -390,11 +390,15 @@ export async function createApp(options: AppOptions): Promise<App> {
         (targetConfig.provider !== 'openai-compatible' || targetConfig.effort === '')
       )
         logger.info('model.resolver_effort_unchanged', { role, provider: targetConfig.provider })
+      const imageInput =
+        targetConfig.provider === 'anthropic'
+          ? targetConfig.imageInput !== false
+          : targetConfig.provider === 'openai-compatible' && targetConfig.imageInput === true
       return {
         resolver: { client: resolverClient, model: targetConfig.model, effort: resolverEffort },
-        normal: { client: normalClient, model: targetConfig.model, effort: targetConfig.effort },
-        light: { client: lightClient, model: targetConfig.model, effort: lightEffort },
-        deep: { client: deepClient, model: targetConfig.model, effort: deepEffort }
+        normal: { imageInput, client: normalClient, model: targetConfig.model, effort: targetConfig.effort },
+        light: { imageInput, client: lightClient, model: targetConfig.model, effort: lightEffort },
+        deep: { imageInput, client: deepClient, model: targetConfig.model, effort: deepEffort }
       }
     }
     const mainRole =
@@ -433,7 +437,8 @@ export async function createApp(options: AppOptions): Promise<App> {
           beforeRetry,
           phase,
           validateResolutionText,
-          forcedTool
+          forcedTool,
+          vision
         ) =>
           createRoutedClient({
             main: phase === 'photo-resolve' ? first.resolver : first[effort],
@@ -441,6 +446,7 @@ export async function createApp(options: AppOptions): Promise<App> {
             phase,
             validateResolutionText,
             forcedTool,
+            vision,
             maxRetries: phase === 'photo-resolve' ? 0 : undefined,
             ...(route ? { pin: route } : {}),
             deadline,
@@ -928,6 +934,9 @@ export async function createApp(options: AppOptions): Promise<App> {
             mayRunPortableReminder: (scope, chatId) =>
               activationCommitted && Boolean(modelBoot?.configured) && standaloneGateway.mayRunReminder(scope, chatId)
           }
+        : {}),
+      ...(mediaWatcher && ((!subscription && mainRole?.normal.imageInput) || fallbackRole?.normal.imageInput)
+        ? { imageReader: { watcher: mediaWatcher, model: mediaModel ?? '', timeoutMs: config.media.timeoutMs } }
         : {}),
       media: createTurnMedia({
         ...(mediaWatcher ? { watcher: mediaWatcher } : {}),
