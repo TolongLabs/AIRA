@@ -251,6 +251,7 @@ social readers. 167 records, in ID order.
 | ADR-0232 | 2026-12-29 | [Check Search Queries and Limit Actions After Results][ADR-0232]                        | Accepted                                                      |
 | ADR-0233 | 2026-12-30 | [Bind Natural Replies to Agent Drafts][ADR-0233]                                        | Accepted                                                      |
 | ADR-0234 | 2026-12-30 | [Separate Agent Questions From Commands][ADR-0234]                                      | Accepted                                                      |
+| ADR-0235 | 2026-12-30 | [Keep Timed Video Evidence][ADR-0235]                                                   | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -295,6 +296,7 @@ social readers. 167 records, in ID order.
 [ADR-0232]: 0232-check-search-queries-and-limit-actions-after-results.md
 [ADR-0233]: 0233-bind-natural-replies-to-agent-drafts.md
 [ADR-0234]: 0234-separate-agent-questions-from-commands.md
+[ADR-0235]: 0235-keep-timed-video-evidence.md
 [ADR-0181]: 0181-recover-malformed-api-replies.md
 [ADR-0180]: 0180-fetch-only-verified-youtube-shorts.md
 [ADR-0001]: 0001-build-the-core-as-a-typescript-service-on-node-24.md

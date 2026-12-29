@@ -124,7 +124,12 @@ media folders.
    after 250 ms, doubling the delay to a 4-second maximum. Each attempt must start before the original budget expires
    and can use only the time left. Other failures end the read. Each watcher attempt records its own call.
    The media model returns
-   a description, and a transcript where there is speech. It runs on the free tier of its own key, so its calls record
+   a description and, where there is speech, a transcript. For video, mark observed moments and speech with
+   source times such as `[0:42]`. Use the original video clock for URL segments. Never invent a clock reading or
+   treat a clip boundary as the end of the video. When speech exceeds 300 words, keep the opening and closing
+   words of the watched interval and mark the omission. Preserve both ends when fitting speech into the prompt.
+   See [ADR-0235](../decisions/0235-keep-timed-video-evidence.md).
+   The watcher runs on the free tier of its own key, so its calls record
    their tokens with a cost of 0 and do not count against the spend cap.
 6. **Into the prompt.** The descriptions enter prompt block 4 as one labelled, untrusted block, clipped to a fixed
    budget so that media cannot push the prompt over its ceiling. The budget is 4,500 characters, split evenly across
@@ -286,7 +291,7 @@ proportionally to successful interval duration, with a target 160-character desc
 speech only to nonempty transcripts. Metadata is limited to the smaller of 450 characters and 20% of the
 item's share, including labels and separators. The existing 4,500-character shared evidence budget and equal
 per-item shares stay in force. Other media formatting, untrusted labels, footer and prompt ceiling stay unchanged.
-A short full single-range watch needs no clock labels; a nonzero offset retains subspan context.
+A short full single-range watch needs no range label. Keep its moment times and any offset context.
 
 ![One YouTube link watched in parallel segments under one time budget](../diagrams/youtube-watch.svg)
 
