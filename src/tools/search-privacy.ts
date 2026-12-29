@@ -9,7 +9,19 @@ export class PrivateSearchError extends Error {
   }
 }
 
-const CONTACT = /[^\s@]+@[^\s@]+\.[^\s@]+|(?:^|[^\p{L}\d])(?:\+?\d[\s().-]*){9,15}(?!\d)/u
+// Dates and side-by-side years, model numbers or versions are not one dialling sequence.
+export function hasPhoneNumber(query: string): boolean {
+  const text = query
+    .replace(/\b(?:19|20)\d{2}-\d{2}-\d{2}\b/g, 'date')
+    .replace(/\b\d{1,2}\.\d{1,2}(?:\s+\d{1,2}\.\d{1,2})+\b/g, 'versions')
+  for (const [run] of text.matchAll(/\+?\d(?:[\s().+-]*\d){7,}/g)) {
+    if (/^\d{4}(?:\s+\d{4})+$/.test(run) && /\b(?:19|20)\d{2}\b/.test(run)) continue
+    return true
+  }
+  return false
+}
+
+const EMAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/
 const CREDENTIAL =
   /\b(?:bearer\s+(?!authentication\b|authorization\b)[\w.-]{8,}|(?:treg_|sk-|gh[pousr]_|github_pat_|xox[baprs]-)[\w-]{12,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)/i
 const SECRET_VALUE =
@@ -19,7 +31,24 @@ const PRIVATE =
 
 // Only generalise a numbered street when the remaining locality is supplied separately.
 const STREET =
-  /\b(?:no\.?\s*)?\d{1,5}[a-z]?\s*,?\s+(?:(?:jalan|jln\.?|lorong|persiaran|lebuhraya)\s+[^,\n]+|(?:[\p{L}\d.'/-]+\s+){1,5}(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|boulevard|blvd|court|ct|way|place|pl)\b\.?)/iu
+  /\b(no\.?\s*)?(\d{1,5}[a-z]?)(,?)\s+(?:(?:jalan|jln\.?|lorong|persiaran|lebuhraya)\s+[^,\n]+|((?:[\p{L}\d.'/-]+\s+){1,5})(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|boulevard|blvd|court|ct|way|place|pl)\b\.?)/giu
+
+function streetAddress(query: string) {
+  for (const match of query.matchAll(STREET)) {
+    const [, marker, number, comma, name] = match
+    const before = query.slice(0, match.index)
+    const after = query.slice(match.index + match[0].length)
+    if (!marker && !comma) {
+      if (/^(?:19|20)\d{2}$/.test(number!)) continue
+      // A count or duration can precede a public place or phrase such as "3 day road trip".
+      if (name && /\b(?:near|from|at|in|to|by)\b/i.test(name)) continue
+      if (name && after && !after.startsWith(',') && !/\b(?:near|at|to|from|dekat|di)\s+$/i.test(before)) continue
+    }
+    return { before, after }
+  }
+  return undefined
+}
+
 const LOCALITY = /^,\s*([\p{L}][\p{L}\p{M} .'-]{1,60})$/u
 const PERSONAL =
   /\b(?:unit|apartment|apt\.?|flat|suite)\s*[:#-]?\s*\d|\b(?:home address|my address|alamat rumah)(?:\s*[:=]|\s+(?:is\s+)?\d)/i
@@ -29,7 +58,8 @@ export function publicSearchText(input: string, privacy: SearchPrivacy = 'balanc
   const check = query.normalize('NFKC').replace(/\p{Cf}/gu, '')
   if (
     !check ||
-    CONTACT.test(check) ||
+    EMAIL.test(check) ||
+    hasPhoneNumber(check) ||
     CREDENTIAL.test(check) ||
     SECRET_VALUE.test(check) ||
     PRIVATE.test(check) ||
@@ -38,9 +68,9 @@ export function publicSearchText(input: string, privacy: SearchPrivacy = 'balanc
   )
     throw new PrivateSearchError()
 
-  const street = STREET.exec(check)
+  const street = streetAddress(check)
   if (!street) return query
-  const locality = LOCALITY.exec(check.slice(street.index + street[0].length))
+  const locality = LOCALITY.exec(street.after)
   if (privacy === 'strict' || !locality) throw new PrivateSearchError()
-  return check.slice(0, street.index) + locality[1]
+  return street.before + locality[1]
 }
