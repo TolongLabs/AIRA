@@ -95,6 +95,8 @@ export interface TurnInput {
   window: WindowMessage[]
   /** The user messages this turn answers. */
   pending: WindowMessage[]
+  /** These images count for effort selection. A successful provider read is recorded separately. */
+  pendingImages?: boolean
   /** What the files those messages carried show, as labelled text for prompt block 4. Absent: no files. */
   media?: string
   /** Unaddressed group messages before this turn, oldest first, for prompt background only. */

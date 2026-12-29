@@ -365,6 +365,9 @@ export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilde
 
       const lastPending = input.pending[input.pending.length - 1]
       const newestContent = lastPending?.content ?? ''
+      const sharedKinds = input.pendingImages
+        ? [...(input.context.intakeKinds ?? []), 'media_image']
+        : input.context.intakeKinds
       const mode = options.config.judge.situational ?? 'off'
 
       let moodResult: MoodResult
@@ -395,7 +398,7 @@ export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilde
               // Mood alone reads the same text it always has; the situational state uses the speaker's own words.
               newest: askSituational ? speakerWords(newestContent) : newestContent,
               chatType: input.context.chat.type === 'group' ? 'group' : 'private',
-              shared: sharedOf(input.context.intakeKinds),
+              shared: sharedOf(sharedKinds),
               situational: askSituational
             },
             options.config.judge.timeoutMs
@@ -446,13 +449,13 @@ export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilde
       const decision = decideDepth({
         request: formatRequest,
         answers,
-        situation: situationOf(input.context.intakeKinds),
+        situation: situationOf(sharedKinds),
         chatType: input.context.chat.type === 'group' ? 'group' : 'private',
         newestText: speakerWords(newestContent),
         replyLength: decisionReplyLength,
         autoEffort: input.context.settings['features.autoEffort']?.value === true,
         ownShape: input.ownShape ?? false,
-        hasMedia: (input.context.intakeKinds?.length ?? 0) > 0,
+        hasMedia: (sharedKinds?.length ?? 0) > 0,
         mode,
         thresholds: {
           coverage: options.config.judge.coverageMinProbability ?? 0.65,

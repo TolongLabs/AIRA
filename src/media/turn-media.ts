@@ -130,8 +130,9 @@ export function createTurnMedia(options: TurnMediaOptions): TurnMedia {
     { pictures, allowPortable, nativeImages, question }: ReadOptions = {}
   ): Promise<OneRead> {
     const kind = KIND_NAME[attachment.kind]
-    // Without a watcher, only a picture that identify_image may index is checked, and nothing else is read.
-    if (!options.watcher && !(pictures && attachment.kind === 'image')) return { unreadable: { kind, reason: 'off' } }
+    // Without a watcher, only a native image or a picture that identify_image may index is checked.
+    if (!options.watcher && !((pictures || nativeImages) && attachment.kind === 'image'))
+      return { unreadable: { kind, reason: 'off' } }
 
     // Measure elapsed time independently of the turn's injected wall clock.
     const expiresAt = performance.now() + effectiveTimeout(deadline)
@@ -145,7 +146,7 @@ export function createTurnMedia(options: TurnMediaOptions): TurnMedia {
         : { ok: false, reason: 'unsupported type' }
       : await loadGatewayFile(attachment, options.gatewayDirs, options.limits.maxBytes, remainingMs())
     const picked = !portable && isPicture(attachment, loaded) ? { picture: attachment } : {}
-    if (!options.watcher) return { unreadable: { kind, reason: 'off' }, ...picked }
+    if (!options.watcher && !nativeImages) return { unreadable: { kind, reason: 'off' }, ...picked }
     if (!loaded.ok) return { unreadable: { kind, reason: loaded.reason } }
 
     const calls: ModelCallRecord[] = []
@@ -161,6 +162,7 @@ export function createTurnMedia(options: TurnMediaOptions): TurnMedia {
           return { image: deferred.image, ...picked }
         }
       }
+      if (!options.watcher) return { unreadable: { kind, reason: 'off' }, ...picked }
       const startedAt = now()
       const outcome = await readMedia(loaded.file, {
         watcher: options.watcher,
@@ -200,8 +202,8 @@ export function createTurnMedia(options: TurnMediaOptions): TurnMedia {
       const off = attachments.map((attachment) => ({ kind: KIND_NAME[attachment.kind], reason: 'off' as const }))
       if (readOptions?.enabled === false) return { readings: [], unreadable: off, calls: [] }
       const pictures = readOptions?.pictures === true
-      // Without a watcher, a file is checked only to index its picture; nothing is read otherwise.
-      if (!options.watcher && !pictures) return { readings: [], unreadable: off, calls: [] }
+      if (!options.watcher && !pictures && !readOptions?.nativeImages)
+        return { readings: [], unreadable: off, calls: [] }
       const items = await Promise.all(attachments.map((attachment) => readOne(attachment, deadline, readOptions)))
       const result: TurnMediaResult = { readings: [], unreadable: [], calls: [] }
       for (const item of items) {

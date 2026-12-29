@@ -493,6 +493,7 @@ function RoleForm({
   draft,
   allowDisable,
   supportsImageInput,
+  watcherEnabled,
   disabled,
   keyInput,
   onChange
@@ -501,15 +502,16 @@ function RoleForm({
   draft: RoleDraft
   allowDisable: boolean
   supportsImageInput: boolean
+  watcherEnabled: boolean
   disabled: boolean
   keyInput: RefObject<HTMLInputElement | null>
   onChange: (next: RoleDraft) => void
 }) {
+  const defaultImages = (provider: string) => watcherEnabled && provider.trim() === 'anthropic'
   const set = (patch: Partial<RoleDraft>) => {
     const next = { ...draft, ...patch }
     if (next.provider !== draft.provider || next.model !== draft.model || next.baseUrl !== draft.baseUrl) {
-      next.imageInput =
-        supportsImageInput && draft.imageInput !== undefined ? next.provider.trim() === 'anthropic' : undefined
+      next.imageInput = supportsImageInput && draft.imageInput !== undefined ? defaultImages(next.provider) : undefined
     }
     onChange(next)
   }
@@ -596,11 +598,11 @@ function RoleForm({
         {supportsImageInput && (
           <div className="sm:col-span-2">
             <Toggle
-              checked={draft.imageInput ?? draft.provider.trim() === 'anthropic'}
+              checked={draft.imageInput ?? defaultImages(draft.provider)}
               disabled={disabled || !draft.enabled}
               onChange={(imageInput) => set({ imageInput })}
               label={name === 'main' ? 'Send images to the main model' : 'Send images to the fallback model'}
-              hint="Enable only if the model accepts images. When off, it receives text only. Media settings still apply."
+              hint="Enable only if the model accepts images. When off, it receives text only. Chat permissions still apply."
             />
           </div>
         )}
@@ -1011,6 +1013,7 @@ export function StandaloneSettings() {
             name="main"
             draft={draft.main}
             supportsImageInput={state.supportsImageInput === true}
+            watcherEnabled={!!draft.media?.enabled && !draft.media.clearKey}
             allowDisable={false}
             disabled={saving || activating || offline || state.activation !== 'idle'}
             keyInput={mainKey}
@@ -1020,6 +1023,7 @@ export function StandaloneSettings() {
             name="fallback"
             draft={draft.fallback}
             supportsImageInput={state.supportsImageInput === true}
+            watcherEnabled={!!draft.media?.enabled && !draft.media.clearKey}
             allowDisable={true}
             disabled={saving || activating || offline || state.activation !== 'idle'}
             keyInput={fallbackKey}

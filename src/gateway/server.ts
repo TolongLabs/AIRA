@@ -39,8 +39,8 @@ export interface GatewayServerOptions {
   ready: () => boolean
   /** Standalone only: true once an applied model revision authorizes turns. Absent means inactive. */
   chatbotReady?: () => boolean
-  /** Standalone only: explicit applied watcher, never an ambient key. */
-  mediaReady?: () => boolean
+  /** Standalone only. Check an applied reader before ingest and the specific media kind after validation. */
+  mediaReady?: (kind?: string) => boolean
   /** Standalone only. Legacy servers leave it absent and keep the exact legacy envelope. */
   installationMode?: InstallationMode
   standaloneReadiness?: () => StandaloneReadiness
@@ -510,6 +510,8 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
             ? adapter.parseTypedTurn(input)
             : undefined
         parsed = typed?.request ?? adapter.parseTurn(input)
+        if (isMedia && !options.mediaReady?.(parsed.attachments?.[0]?.kind))
+          throw new StandaloneGatewayError(503, 'media_unavailable')
         const ingress = typed ? undefined : adapter.status()
         const known = getChatByWaId(storage, parsed.marker.chat)
         if (known && known.type !== parsed.marker.kind)
