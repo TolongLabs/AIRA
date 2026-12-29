@@ -2,7 +2,7 @@ import { createOpenAiClient } from '../../src/models/openai-client.js'
 import type { ModelClient } from '../../src/models/types.js'
 
 export const replyModel = process.env.AIRA_UAT_MODEL ?? 'gpt-6.3-astra'
-const evaluator = process.env.AIRA_UAT_JUDGE ?? 'gpt-6.2-sol'
+export const evaluator = process.env.AIRA_UAT_JUDGE ?? 'gpt-6.2-sol'
 
 export function replyClient(): ModelClient {
   const apiKey = process.env.AIRA_UAT_KEY

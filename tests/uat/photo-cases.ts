@@ -110,4 +110,3 @@ export const controls = [
     check: 'Answers two wheels and acknowledges no suitable image was available.'
   }
 ] as const
-
