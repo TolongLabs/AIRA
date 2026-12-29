@@ -19,12 +19,14 @@ key is switched off, and features that need it say so in character.
 Use the main API route first for a supported still image, then the configured capable fallback. Set
 `llm.main.imageInput` or `llm.fallback.imageInput` for each model. Native Anthropic accepts images by default.
 An OpenAI-compatible endpoint requires explicit opt-in because some servers silently ignore images.
-A text-only client, host router or subscription wrapper never receives raw bytes. Provider payloads carry
+On standalone, use the [role switch](dashboard-state.md#model-revision-authority) in System Settings
+or the [CLI](deployment.md#typed-configuration-and-diagnostics-commands). The existing watcher and inbound
+media permissions must still be enabled. A text-only client, host router or subscription wrapper never receives raw bytes. Provider payloads carry
 base64 image blocks or inline data URLs on the current user message. A text response without an image request
 or watcher evidence cannot establish a visual read.
 
 An unavailable route, authentication error or eligible request failure can switch routes inside the current
-loop before a tool runs. Respect refusals, spend limits, circuit breakers, cancellation and the turn deadline.
+loop. Carry completed tool results across that switch. Respect refusals, spend limits, circuit breakers, cancellation and the turn deadline.
 If neither route succeeds, obtain [focused evidence](media-pipelines.md#media-watching) once and let an
 available text route answer. Never restart a tool or delivery. Count native image usage against the reply role.
 

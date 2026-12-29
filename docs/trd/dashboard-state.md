@@ -174,6 +174,15 @@ the gap. A fallback cannot run in place of an unconfigured main. Model validatio
 paid provider request; a separate explicit model test or actual configured turn is required to establish
 provider-call success.
 
+The optional boolean `imageInput` on each reply role declares [image input](models.md#image-input).
+A core advertising `supportsImageInput: true` accepts it through the owner API and the System Settings
+switch. An omitted choice keeps the setting for the same provider, model and endpoint. A different target
+uses the provider default unless explicitly configured. New revisions store overrides in a private
+`<uuid>.images.json` file with `schemaVersion: 1` and optional boolean `main` and `fallback`. A missing
+file uses the provider defaults. Reject malformed files and values for disabled roles. The original strict
+model and credential files stay readable by previous releases. Only the applied revision may route images.
+Neither this setting nor activation enables attachments by itself.
+
 The optional standalone media-watcher role is separate from main/fallback. It has exactly provider
 `gemini` and a bare trimmed model identifier (1 to 256 ASCII letters, digits, dots, underscores or hyphens, starting with an
 alphanumeric character); no arbitrary endpoint, effort or

@@ -259,7 +259,10 @@ actual health are observed, never inferred from the manifest or tag.
 `aira config set-model --role main|fallback --provider anthropic|openai-compatible --model ID
 --base-url URL` saves the specified full role and preserves the other role, with optional
 `--effort`, `--deep-effort`, `--input-price`, `--output-price`, `--cached-price` (nonnegative USD per
-million tokens), and `--expected-revision UUID`. An omitted expected revision uses a fresh readback.
+million tokens), `--image-input on|off`, and `--expected-revision UUID`. An omitted expected revision
+uses a fresh readback. Only a core advertising `supportsImageInput: true` accepts an explicit image setting.
+Reject this option for the media role, disabled roles and older cores before reading a key. Keep the setting on
+an unchanged target and use provider defaults on a new target unless the owner explicitly sets the flag.
 `--key-stdin` reads one bounded secret from stdin, `--prompt-key` uses a protected interactive prompt,
 `--clear-key` explicitly clears, and `--disable` disables the selected role. The key is never an argument.
 Empty key input retains the previous credential. A stale revision is a conflict, not an overwrite.
