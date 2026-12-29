@@ -15,6 +15,8 @@ import {
 } from '@/lib/core'
 import { Loading } from './loading'
 import { dashboardHref } from './navigation'
+import { setupAction, setupSteps } from './setup-progress'
+import { SetupControl, SetupUnavailable, useSetup } from './setup-strip'
 
 /* Standalone first-run views (docs/trd/site.md#standalone-first-run). They use
    the existing diagnostic pane, status-list and form patterns, and they only
@@ -174,89 +176,45 @@ function StatusList({
   )
 }
 
-export function StandaloneOverview() {
-  const { health, healthError, config, configError, reload } = useStandaloneSnapshot()
-  const hermes = health?.hermes
-  const modelsDone = config?.configuration === 'configured'
-  const hermesDone = hermes?.state === 'connected'
+function SetupList() {
+  const setup = useSetup()
   return (
-    <div className="system-health">
-      <section className="dashboard-pane">
-        <h2 className="dashboard-pane-title">Setup</h2>
-        {!health && !healthError ? (
-          <Loading>Loading setup status…</Loading>
-        ) : healthError || !health ? (
-          <div role="alert">
-            <p>The core did not answer. Nothing below was checked.</p>
-            <Button size="sm" onClick={reload}>
-              Retry
-            </Button>
-          </div>
-        ) : (
-          <>
-            <StatusList health={health} config={config} configError={configError} />
-            <ol className="m-0 flex flex-col gap-2 p-0">
-              <li className="flex flex-wrap items-baseline gap-x-2">
-                <span>{modelsDone ? 'Models configured.' : 'Configure the main model.'}</span>
-                <a href={dashboardHref('system/settings')}>System Settings</a>
+    <section className="dashboard-pane">
+      <h2 className="dashboard-pane-title">Setup Progress</h2>
+      {setup.progress ? (
+        <>
+          <ol className="m-0 flex flex-col gap-2 p-0">
+            {setupSteps(setup.progress).map((step) => (
+              <li key={step.label} className="flex flex-wrap items-baseline gap-x-2">
+                <span>
+                  {step.label}: {step.done ? 'Done' : 'Not Done'}
+                </span>
+                {step.path && (
+                  <a className="underline" href={dashboardHref(step.path)}>
+                    {step.link}
+                  </a>
+                )}
               </li>
-              <li className="flex flex-wrap items-baseline gap-x-2">
-                <span>{hermesDone ? 'Hermes route verified.' : 'Attach the Hermes profile.'}</span>
-                <span className="text-[0.8rem] text-faint">Run the dry-run, then apply, on the host.</span>
-              </li>
-              <li className="flex flex-wrap items-baseline gap-x-2">
-                <span>Choose the example pack and defaults.</span>
-                <a href={dashboardHref('characters')}>Character Studio</a>
-                <a href={dashboardHref('chats/defaults')}>Chat Defaults</a>
-              </li>
-              <li className="flex flex-wrap items-baseline gap-x-2">
-                <span>Enable each pending chat.</span>
-                <a href={dashboardHref('chats')}>Chats</a>
-              </li>
-            </ol>
-          </>
-        )}
-      </section>
-      <section className="dashboard-pane">
-        <h2 className="dashboard-pane-title">Hermes</h2>
-        {!health && !healthError ? (
-          <Loading>Loading Hermes status…</Loading>
-        ) : !health || !hermes ? (
-          <>
-            <p role="status">No verified Hermes route reported.</p>
-            <HermesCommands profile={null} />
-            <Button size="sm" variant="outline" onClick={reload}>
-              Refresh status
-            </Button>
-          </>
-        ) : hermes.state === 'connected' ? (
-          <>
-            <dl className="system-facts">
-              <dt>State</dt>
-              <dd>Connected</dd>
-              <dt>Profile</dt>
-              <dd>{hermes.profile ?? '—'}</dd>
-              <dt>Adapter</dt>
-              <dd>{hermes.adapterVersion ?? '—'}</dd>
-              <dt>Verified</dt>
-              <dd>{formatTime(hermes.verifiedAt)}</dd>
-            </dl>
-            <HermesCommands profile={hermes.profile} />
-            <Button size="sm" variant="outline" onClick={reload}>
-              Refresh status
-            </Button>
-          </>
-        ) : (
-          <>
-            <p className="m-0">{hermesLabel(health)}. Verify with the dry-run first.</p>
-            <HermesCommands profile={hermes.profile} />
-            <Button size="sm" variant="outline" onClick={reload}>
-              Refresh status
-            </Button>
-          </>
-        )}
-      </section>
-    </div>
+            ))}
+          </ol>
+          <p className="m-0">
+            Choose the example pack and defaults in <a href={dashboardHref('characters')}>Character Studio</a> and{' '}
+            <a href={dashboardHref('chats/defaults')}>Chat Defaults</a>.
+          </p>
+          {setup.progress.next && (
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="m-0">{setupAction(setup.progress)}</p>
+              {/* The route step is finished on this page, with the Hermes commands below. */}
+              {setup.progress.next !== 'whatsapp' && <SetupControl setup={setup} />}
+            </div>
+          )}
+        </>
+      ) : setup.error ? (
+        <SetupUnavailable error={setup.error} reload={setup.reload} />
+      ) : (
+        <Loading>Loading setup progress…</Loading>
+      )}
+    </section>
   )
 }
 
@@ -272,13 +230,14 @@ export function StandaloneHealth() {
   }
   return (
     <div className="system-health">
+      <SetupList />
       <section className="dashboard-pane health-diagnostics">
         <h2 className="dashboard-pane-title">Core Diagnostics</h2>
         {!health && !healthError ? (
           <Loading>Loading diagnostics…</Loading>
         ) : healthError || !health ? (
           <div role="alert">
-            <p>Core diagnostics unavailable.</p>
+            <p>Core Diagnostics Unavailable</p>
             <Button size="sm" onClick={reload}>
               Retry
             </Button>
@@ -287,19 +246,15 @@ export function StandaloneHealth() {
           <>
             <StatusList health={health} config={config} configError={configError} />
             <dl className="system-facts">
-              <dt>Active turns</dt>
+              <dt>Active Turns</dt>
               <dd>{health.activeTurns}</dd>
-              <dt>Model breakers</dt>
+              <dt>Model Breakers</dt>
               <dd>{breakerCount ? breakerCount + ' open' : 'Closed'}</dd>
-              <dt>Applied revision</dt>
+              <dt>Applied Revision</dt>
               <dd title={health.appliedRevision ?? config?.appliedRevision ?? ''}>
                 <code>{shortRevision(health.appliedRevision ?? config?.appliedRevision ?? null)}</code>
               </dd>
             </dl>
-            <p className="m-0 text-[0.8rem] text-faint">
-              Next: <a href={dashboardHref('system/settings')}>System Settings</a> configures models,{' '}
-              <a href={dashboardHref('overview')}>Overview</a> walks the setup tasks.
-            </p>
           </>
         )}
       </section>
@@ -321,7 +276,13 @@ export function StandaloneHealth() {
         {!health && !healthError ? (
           <Loading>Loading Hermes status…</Loading>
         ) : !health?.hermes ? (
-          <p role="status">No verified Hermes route reported.</p>
+          <>
+            <p role="status">No Verified Hermes Route Reported</p>
+            <HermesCommands profile={null} />
+            <Button size="sm" variant="outline" onClick={reload}>
+              Refresh status
+            </Button>
+          </>
         ) : (
           <>
             <dl className="system-facts">

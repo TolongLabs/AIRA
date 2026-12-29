@@ -449,3 +449,38 @@
 .unit-matrix li[data-state='failed'] {
   background: rgb(255 132 124 / 0.26);
 }
+
+.setup-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-bottom: clamp(12px, 1.2vw, 22px);
+  padding: 10px 16px;
+  border: 1px solid var(--tile-edge);
+  border-radius: 16px;
+  background: var(--tile);
+  box-shadow: inset 0 1px var(--rim);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.setup-strip p {
+  flex: 1 1 14rem;
+  margin: 0;
+}
+section.insight > a.insight-heading {
+  color: inherit;
+  text-decoration: none;
+}
+.insight > button {
+  align-self: flex-start;
+}
+@media (max-width: 760px) {
+  .setup-strip {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .setup-strip p {
+    flex: none;
+  }
+}

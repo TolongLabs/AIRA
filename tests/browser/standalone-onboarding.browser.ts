@@ -6,7 +6,9 @@ import { chromium } from 'playwright'
 import { expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { type App, createApp } from '../../src/app.js'
+import { createStandaloneModelStore } from '../../src/config/standalone-models.js'
 import { createLogger } from '../../src/records/logger.js'
+import { setSetting } from '../../src/settings/settings.js'
 import { queueModel } from '../support/app.js'
 import { testConfig } from '../support/core.js'
 import { tmpDir } from '../support/tmp.js'
@@ -62,9 +64,11 @@ it('walks standalone setup, saves private credentials and verifies activation af
     await page.goto(origin + '/app/preview/overview')
     await page.getByPlaceholder('owner token').fill(token)
     await page.getByRole('button', { name: 'Sign in' }).click()
-    await page.getByText('Configure the main model.').waitFor()
-    await page.getByText('aira attach-hermes --profile default --dry-run', { exact: true }).waitFor()
+    await page.getByText('Configure the Main Model', { exact: true }).waitFor()
     await capture('standalone-setup')
+    await page.goto(origin + '/app/preview/system/health')
+    await page.getByText('aira attach-hermes --profile default --dry-run', { exact: true }).waitFor()
+    await page.goto(origin + '/app/preview/overview')
     await page.getByRole('link', { name: 'System Settings', exact: true }).click()
     const secret = 'synthetic-onboarding-key-canary'
     const mediaSecret = 'synthetic-onboarding-media-canary'
@@ -282,7 +286,8 @@ it('walks standalone setup, saves private credentials and verifies activation af
     // Use the existing navigation destination, not a new view.
     await page.setViewportSize({ width: 1440, height: 810 })
     await page.goto(origin + '/app/preview/overview')
-    await page.getByRole('link', { name: 'System Settings', exact: true }).click()
+    await page.getByRole('link', { name: 'System', exact: true }).click()
+    await page.getByRole('link', { name: 'System Settings', exact: true }).first().click()
     await page.locator('#standalone-main-model').waitFor()
     expect(await page.getByRole('switch', { name: 'Use a media model' }).count()).toBe(0)
     await page.getByRole('button', { name: 'Save revision' }).click()
@@ -294,5 +299,269 @@ it('walks standalone setup, saves private credentials and verifies activation af
   } finally {
     await browser.close()
     for (const app of apps) await app.close()
+  }
+}, 120_000)
+
+it('keeps the shared Overview and one setup strip from first run until the owner confirms a reply', async () => {
+  const root = tmpDir('aira-browser-overview-')
+  const config = testConfig((value) => {
+    value.storage.path = root
+    value.storage.minFreeMb = 2
+    value.storage.criticalFreeMb = 1
+    value.gateway.hostDataDir = root
+    value.memory.enabled = 'off'
+    value.turn.batchMs = 20
+  })
+  const model = queueModel([{ text: 'fixture reply alpha' }])
+  let app: App | undefined
+  let sitePort = 0
+  let gatewayPort = 0
+  async function restart() {
+    await app?.close()
+    app = await createApp({
+      config,
+      env: { AIRA_INSTALL_MODE: 'standalone' },
+      siteDir: resolve('site/dist'),
+      clients: { main: model },
+      logger: createLogger({ level: 'error', module: 'test', sink: () => undefined })
+    })
+    gatewayPort = (await app.listen(0, '127.0.0.1')).port
+    sitePort = (await app.listenSite(sitePort, '127.0.0.1')).port
+    app.completeStartup()
+  }
+  await restart()
+  const origin = `http://127.0.0.1:${sitePort}`
+  const token = readFileSync(join(root, 'standalone', 'owner.token'), 'utf8').trim()
+  const gatewayToken = readFileSync(join(root, 'standalone', 'gateway.token'), 'utf8').trim()
+  async function send(path: string, body: unknown) {
+    const response = await fetch(`http://127.0.0.1:${gatewayPort}/v1/aira/${path}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${gatewayToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    })
+    expect(response.status).toBe(200)
+  }
+  const turn = (mid: string) =>
+    send('turn', {
+      schemaVersion: 1,
+      profile: 'fixture',
+      platform: 'whatsapp',
+      kind: 'dm',
+      chat: 'fixture-overview',
+      sender: 'fixture-overview',
+      mid,
+      text: 'hello'
+    })
+  const browser = await chromium.launch()
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 810 }, reducedMotion: 'reduce' })
+    const page = await context.newPage()
+    const hostRequests: string[] = []
+    await page.route('**/*', (route) => {
+      const url = new URL(route.request().url())
+      if (url.origin !== origin) return route.abort()
+      const host = url.pathname.startsWith('/owner-api/') && !url.pathname.startsWith('/owner-api/core/')
+      if (host || url.pathname.startsWith('/api/')) {
+        hostRequests.push(url.pathname)
+        return route.abort()
+      }
+      return route.continue()
+    })
+    async function capture(name: string) {
+      const folder = process.env.AIRA_DASHBOARD_EVIDENCE_DIR
+      if (!folder) return
+      await mkdir(folder, { recursive: true })
+      await page.screenshot({ path: resolve(folder, name + '.png'), animations: 'disabled' })
+    }
+    const strip = page.getByRole('region', { name: 'Setup', exact: true })
+    const board = page.locator('.operations-board')
+    const refocus = () => page.evaluate("window.dispatchEvent(new Event('focus'))")
+    async function step(done: number, action: string) {
+      await strip.getByText(`${done} of 5 Steps Done`, { exact: true }).waitFor()
+      await strip.getByText(action, { exact: true }).waitFor()
+    }
+    const cardTitles = () => board.locator('h2').allTextContents()
+    const order = ['Service Health', 'Chats', 'Routines', 'Library', 'Activity']
+
+    await page.goto(origin + '/app/preview/overview')
+    await page.getByPlaceholder('owner token').fill(token)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    await step(0, 'Configure the Main Model')
+    await strip.getByRole('link', { name: 'System Settings', exact: true }).waitFor()
+    await page.getByRole('heading', { level: 1, name: 'Overview', exact: true }).waitFor()
+    await board.getByRole('heading', { level: 2, name: 'Service Health', exact: true }).waitFor()
+    expect(await cardTitles()).toEqual(order)
+    await board.getByText('No Host Scheduler on This Installation', { exact: true }).waitFor()
+    await board.getByText('No Host Library on This Installation', { exact: true }).waitFor()
+    await board.getByText('No Chats Yet', { exact: true }).waitFor()
+    expect(await board.locator('.unit-matrix li').count()).toBe(3)
+    expect(await page.locator('aside nav a').allTextContents()).toEqual([
+      'Overview',
+      'Chats',
+      'Character Studio',
+      'Library',
+      'Automations',
+      'Markets',
+      'System'
+    ])
+
+    const store = createStandaloneModelStore(root, config)
+    const saved = store.save({
+      expectedRevision: null,
+      main: {
+        provider: 'openai-compatible',
+        model: 'fixture-model',
+        baseUrl: 'http://127.0.0.1:12345/v1',
+        effort: '',
+        deepEffort: '',
+        usdPerMTokIn: 0,
+        usdPerMTokOut: 0,
+        usdPerMTokCached: 0,
+        apiKey: 'synthetic-overview-key'
+      },
+      fallback: null
+    })
+    store.requestActivation({ expectedRevision: saved.savedRevision })
+    await restart()
+    await page.reload()
+    await step(1, 'Attach the Hermes Profile to Connect WhatsApp')
+    await strip.getByRole('link', { name: 'Service Health', exact: true }).click()
+    await page.getByRole('heading', { name: 'Setup Progress', exact: true }).waitFor()
+    for (const [text, link, href] of [
+      ['Reply Model: Done', 'System Settings', 'system/settings'],
+      ['WhatsApp Route: Not Done', 'Service Health', 'system/health'],
+      ['Chat with a Character: Not Done', 'Chats', 'chats'],
+      ['First Reply: Not Done', 'Chats', 'chats']
+    ]) {
+      const item = page.getByRole('listitem').filter({ hasText: text })
+      await item.waitFor()
+      const resume = item.getByRole('link', { name: link, exact: true })
+      expect(await resume.getAttribute('href')).toBe('/app/preview/' + href)
+    }
+    await page.getByRole('listitem').filter({ hasText: 'Reply Received: Not Done' }).waitFor()
+    await page.getByText('Attach the Hermes Profile to Connect WhatsApp', { exact: true }).waitFor()
+    await page.getByText('aira attach-hermes --profile default --apply', { exact: true }).waitFor()
+    await capture('standalone-health')
+
+    await send('attach-check', {
+      schemaVersion: 1,
+      adapterVersion: 'hermes-v0.23.4',
+      profile: 'fixture',
+      action: 'connect'
+    })
+    await turn('m1')
+    await refocus()
+    // The profile is a dynamic value: it keeps its own spelling.
+    await page.getByRole('definition').getByText('fixture', { exact: true }).waitFor()
+    await page.goto(origin + '/app/preview/overview')
+    await step(2, 'Enable a Chat with a Character')
+    await strip.getByRole('link', { name: 'Chats', exact: true }).waitFor()
+
+    // Service Health resumes the same step.
+    await page.goto(origin + '/app/preview/system/health')
+    const progress = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Setup Progress' }) })
+    await progress.getByText('Enable a Chat with a Character', { exact: true }).waitFor()
+    expect(await progress.getByRole('link', { name: 'Chats', exact: true }).last().getAttribute('href')).toBe(
+      '/app/preview/chats'
+    )
+    await page.goto(origin + '/app/preview/overview')
+
+    setSetting(app!.storage, { level: 'global', scope: '', key: 'character', value: 'example', actor: 'test' })
+    const headers = { 'x-tolongai-token': token, 'content-type': 'application/json' }
+    const listed = await fetch(origin + '/owner-api/core/chats', { headers })
+    const chats = z.object({ chats: z.array(z.object({ chatId: z.string() })) }).parse(await listed.json()).chats
+    const enabled = await fetch(origin + '/owner-api/core/chats/' + chats[0]!.chatId + '/status', {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ status: 'active' })
+    })
+    expect(enabled.status).toBe(200)
+    await refocus()
+    await step(3, 'Send a Message in the Enabled Chat')
+
+    // A simulated reply. No WhatsApp account or send is used.
+    await turn('m2')
+    await refocus()
+    await step(4, 'Check That the Generated Reply Arrived on WhatsApp')
+    await restart()
+    await page.reload()
+    await step(4, 'Check That the Generated Reply Arrived on WhatsApp')
+    await board.getByText('3 of 3 Online', { exact: true }).waitFor()
+
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate((value) => localStorage.setItem('tolongai-theme', value), theme)
+      for (const [width, height] of [
+        [1440, 810],
+        [396, 704],
+        [320, 704]
+      ] as const) {
+        await page.setViewportSize({ width, height })
+        await page.reload()
+        await step(4, 'Check That the Generated Reply Arrived on WhatsApp')
+        await board.getByText('3 of 3 Online', { exact: true }).waitFor()
+        expect(await page.locator('html').evaluate((element) => element.scrollWidth)).toBeLessThanOrEqual(width)
+        for (const part of [strip, ...(await strip.locator('*').all())]) {
+          expect(await part.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+          const box = (await part.boundingBox())!
+          expect(box.x).toBeGreaterThanOrEqual(0)
+          expect(box.x + box.width).toBeLessThanOrEqual(width)
+        }
+        await capture(`standalone-overview-${theme}-${width}`)
+      }
+      const audit = await new AxeBuilder({ page })
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+        .analyze()
+      expect(audit.violations.map((row) => row.id)).toEqual([])
+    }
+    await page.setViewportSize({ width: 1440, height: 810 })
+
+    // A silent setup route and a silent core: each says so and offers Retry without hiding the cards.
+    const silent = /\/owner-api\/core\/(setup|health|chats|activity)$/
+    await page.route(silent, (route) => route.abort())
+    await page.reload()
+    await strip.getByText('Setup Progress Unavailable', { exact: true }).waitFor()
+    await board.getByText('Chats Unavailable', { exact: true }).waitFor()
+    await board.getByText('Traffic Unavailable', { exact: true }).waitFor()
+    expect(await board.getByRole('button', { name: 'Retry' }).count()).toBe(3)
+    expect(await board.locator('a button').count()).toBe(0)
+    expect(await cardTitles()).toEqual(order)
+    await capture('standalone-overview-offline')
+    await page.unroute(silent)
+    await board.getByRole('button', { name: 'Retry' }).first().click()
+    await board.getByText('3 of 3 Online', { exact: true }).waitFor()
+    expect(await board.getByRole('button', { name: 'Retry' }).count()).toBe(0)
+    await strip.getByRole('button', { name: 'Retry' }).click()
+    await step(4, 'Check That the Generated Reply Arrived on WhatsApp')
+
+    const refused = '**/owner-api/core/health'
+    await page.route(refused, (route) => route.fulfill({ status: 403, json: { error: 'origin_refused' } }))
+    await page.reload()
+    await board.getByText('The Core Refused the Owner Token', { exact: true }).waitFor()
+    await page.unroute(refused)
+    await page.reload()
+
+    await strip.getByRole('button', { name: 'I received the reply', exact: true }).click()
+    await strip.waitFor({ state: 'hidden' })
+    await restart()
+    await page.reload()
+    await board.getByText('3 of 3 Online', { exact: true }).waitFor()
+    expect(await strip.count()).toBe(0)
+    expect(await cardTitles()).toEqual(order)
+    await capture('standalone-overview-complete')
+
+    await board.getByRole('link', { name: /Library/ }).click()
+    await page.getByText(/Library is not available on this standalone installation/).waitFor()
+    for (const [path, label] of [
+      ['automations/routines', 'Automations'],
+      ['library', 'Library'],
+      ['markets', 'Markets']
+    ]) {
+      await page.goto(origin + '/app/preview/' + path)
+      await page.getByText(new RegExp(label + ' is not available on this standalone installation')).waitFor()
+    }
+    expect(hostRequests).toEqual([])
+  } finally {
+    await browser.close()
+    await app?.close()
   }
 }, 120_000)

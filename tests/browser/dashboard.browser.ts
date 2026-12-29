@@ -86,7 +86,7 @@ for (const engine of [chromium, firefox, webkit]) {
         await page.getByPlaceholder('owner token').fill('fixture-owner')
         await page.getByRole('button', { name: 'Sign in' }).click()
         await page.getByText('1 Pending', { exact: true }).waitFor()
-        await page.getByText('3 saved items', { exact: true }).waitFor()
+        await page.getByText('3 Saved Items', { exact: true }).waitFor()
         await capture('overview-light')
         await page.getByRole('button', { name: 'Switch to dark mode' }).click()
         await capture('overview-dark')

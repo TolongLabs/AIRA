@@ -1,8 +1,10 @@
-import { useEffect, useId, useState } from 'react'
+import { useId, useState } from 'react'
 import { Activity } from 'lucide-react'
-import { core, type CoreChat } from '@/lib/core'
+import type { core, CoreChat } from '@/lib/core'
+import type { CardState } from './card-state'
 import { ChartTooltip, useChartTooltip } from './chart-tooltip'
 import { Loading } from './loading'
+import { CardNotice } from './overview-board'
 
 // Adapted from ObsidianUI Status Bars. Each cell represents a chat rather than a day.
 // Keep the strip's single keyboard stop, pointer tracking and tap-to-pin interaction.
@@ -10,7 +12,7 @@ export function ChatStatusBars({ chats }: { chats: CoreChat[] }) {
   const tip = useChartTooltip()
   const { active } = tip
   const uid = useId()
-  if (!chats.length) return <p>No chats yet.</p>
+  if (!chats.length) return <p>No Chats Yet</p>
   function indexAt(x: number, box: DOMRect) {
     return Math.max(0, Math.min(chats.length - 1, Math.floor(((x - box.left) / box.width) * chats.length)))
   }
@@ -102,25 +104,12 @@ const fullDate = new Intl.DateTimeFormat(undefined, {
 const messages = (count: number) => count.toLocaleString() + ' inbound ' + (count === 1 ? 'message' : 'messages')
 const format = (day: string) => shortDate.format(new Date(day + 'T12:00Z'))
 
-export function ActivityCalendar() {
-  const [data, setData] = useState<Awaited<ReturnType<typeof core.activity>> | null>(null)
-  const [error, setError] = useState(false)
+export type InboundActivity = Awaited<ReturnType<typeof core.activity>>
+
+export function ActivityCalendar({ state }: { state: CardState<InboundActivity> }) {
+  const data = state.status === 'ready' || state.status === 'empty' ? state.data : null
   const tip = useChartTooltip()
   const [selected, setSelected] = useState<string | null>(null)
-  useEffect(() => {
-    let live = true
-    core.activity().then(
-      (d) => {
-        if (live) setData(d)
-      },
-      () => {
-        if (live) setError(true)
-      }
-    )
-    return () => {
-      live = false
-    }
-  }, [])
   const counts = new Map(data?.counts?.map((row) => [row.day, row.count]))
   const days: string[] = []
   if (data)
@@ -135,10 +124,8 @@ export function ActivityCalendar() {
         <Activity aria-hidden="true" />
         <h2>Activity</h2>
       </div>
-      {error ? (
-        <p>Traffic unavailable.</p>
-      ) : !data ? (
-        <Loading layout="metric" />
+      {!data ? (
+        <CardNotice state={state} loading={<Loading layout="metric" />} offline={<p>Traffic Unavailable</p>} />
       ) : (
         <>
           <div className="traffic-summary">
