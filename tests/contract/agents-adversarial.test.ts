@@ -657,6 +657,8 @@ describe('duplicate codes', () => {
     await w.service.ingress(ev)
     expect(w.waiting(w.f.session)).toBe(1)
     expect(Number(w.scalar('SELECT count(*) FROM agent_message'))).toBe(2)
+    expect(w.scalar("SELECT count(*) FROM turn WHERE source='agents'")).toBe(1)
+    expect(w.scalar("SELECT count(*) FROM agent_outbox WHERE state='pending'")).toBe(1)
   })
 })
 
@@ -679,6 +681,9 @@ describe('hostile quotes at ingress', () => {
         })
       )
       expect(w.waiting(w.f.session)).toBe(0)
+      expect(
+        w.scalar("SELECT reason FROM agent_outbox WHERE reply_to_mid=? AND moment='trouble'", 'prov-' + provenance)
+      ).toBe(provenance === 'transcript' ? 'text_only' : 'type')
     }
     expect(Number(w.scalar('SELECT count(*) FROM agent_message'))).toBe(1)
   })
