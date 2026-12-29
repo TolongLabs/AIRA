@@ -1,0 +1,280 @@
+import { spawnSync } from 'node:child_process'
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { parse } from 'yaml'
+import { tmpDir } from '../support/tmp.js'
+
+type Permissions = string | Record<string, string>
+
+interface Step {
+  name?: string
+  if?: string
+  uses?: string
+  run?: string
+}
+
+interface Job {
+  if?: string
+  needs?: string | string[]
+  uses?: string
+  secrets?: unknown
+  environment?: unknown
+  permissions?: Permissions
+  'runs-on'?: unknown
+  strategy?: { matrix?: Record<string, unknown> }
+  outputs?: Record<string, string>
+  steps?: Step[]
+}
+
+interface Workflow {
+  on: string | string[] | Record<string, unknown>
+  permissions?: Permissions
+  env?: Record<string, string>
+  jobs: Record<string, Job>
+}
+
+const directory = '.github/workflows'
+const files = Object.fromEntries(
+  readdirSync(directory).map((file) => [file, readFileSync(join(directory, file), 'utf8')])
+)
+const workflows = Object.fromEntries(Object.entries(files).map(([file, text]) => [file, parse(text) as Workflow]))
+
+const triggers = (workflow: Workflow) =>
+  typeof workflow.on === 'string' ? [workflow.on] : Array.isArray(workflow.on) ? workflow.on : Object.keys(workflow.on)
+
+/** Only a plain conjunction with a push term proves a job cannot run on a pull request. */
+function pushOnly(condition = '') {
+  const expression = condition.replace(/^\s*\$\{\{|\}\}\s*$/g, '')
+  if (/\|\||[()]/.test(expression)) return false
+  return expression.split('&&').some((term) => term.trim() === "github.event_name == 'push'")
+}
+
+const reachable = (workflow: Workflow, job: Job) => triggers(workflow).includes('pull_request') && !pushOnly(job.if)
+
+const writes = (permissions: Permissions = {}) =>
+  typeof permissions === 'string'
+    ? permissions !== 'read-all'
+    : Object.values(permissions).some((access) => access !== 'read' && access !== 'none')
+
+/** Every runner label a job can select; a label that cannot be resolved stays as its expression. */
+function runners(job: Job): string[] {
+  return [job['runs-on']].flat().flatMap((label) => {
+    const key = /^\$\{\{ *matrix\.(\w+) *\}\}$/.exec(String(label))?.[1]
+    if (!key) return [String(label)]
+    const matrix = job.strategy?.matrix ?? {}
+    const include = (matrix['include'] ?? []) as Record<string, unknown>[]
+    const values = [...[matrix[key] ?? []].flat(), ...include.flatMap((entry) => entry[key] ?? [])]
+    return values.length ? values.map(String) : [String(label)]
+  })
+}
+
+function usesSecrets(value: unknown): boolean {
+  const text = JSON.stringify(value)
+  const expressions = [...(text.match(/\$\{\{.*?\}\}/g) ?? []), ...(text.match(/"if":"(?:\\.|[^"\\])*"/g) ?? [])]
+  return expressions.some((expression) => /\bsecrets\b(?!\.GITHUB_TOKEN\b)/.test(expression))
+}
+
+function violations(all: Record<string, Workflow>): string[] {
+  const found: string[] = []
+  for (const [file, workflow] of Object.entries(all)) {
+    const report = (rule: string, job = '') => found.push(`${file}${job && `:${job}`}: ${rule}`)
+    if (workflow.permissions === undefined || writes(workflow.permissions)) report('default-permissions')
+    for (const banned of ['pull_request_target', 'workflow_run']) {
+      if (triggers(workflow).includes(banned)) report(banned)
+    }
+    if (file === 'graph.yml' && triggers(workflow).join() !== 'workflow_dispatch') report('graph-trigger')
+    if (/\/merge\b|gh pr merge|--auto\b/.test(JSON.stringify(workflow))) report('merge-call')
+
+    for (const [name, job] of Object.entries(workflow.jobs)) {
+      for (const uses of [job.uses, ...(job.steps ?? []).map((step) => step.uses)]) {
+        if (uses !== undefined && !/^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/.test(uses)) report('unpinned', name)
+      }
+      const permissions = job.permissions ?? workflow.permissions
+      const packages =
+        typeof permissions === 'string' ? permissions === 'write-all' : permissions?.['packages'] === 'write'
+      if (!reachable(workflow, job)) continue
+      if (packages) report('pr-packages-write', name)
+      if (writes(permissions)) report('pr-write', name)
+      if (runners(job).some((label) => !/^ubuntu-[\w.-]+$/.test(label))) report('pr-runner', name)
+      if (job.environment !== undefined) report('pr-environment', name)
+      if (job.secrets !== undefined || usesSecrets([workflow.env ?? {}, job])) report('pr-secrets', name)
+      const gate = /^(\$\{\{ *)?always\(\)( *\}\})?$/.test(job.if ?? '')
+      const needsPushOnly = [job.needs ?? []].flat().some((need) => !reachable(workflow, workflow.jobs[need]!))
+      if (needsPushOnly && !gate) report('pr-needs-push-only', name)
+    }
+  }
+  return found
+}
+
+const pin = `actions/checkout@${'a'.repeat(40)}`
+const push = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+
+function fixture(job: Partial<Job> = {}, workflow: Partial<Workflow> = {}, file = 'fixture.yml') {
+  return {
+    [file]: {
+      on: { push: {}, pull_request: {} },
+      permissions: { contents: 'read' },
+      jobs: {
+        publish: { if: push, 'runs-on': 'ubuntu-24.04', steps: [{ uses: pin }] },
+        test: { 'runs-on': 'ubuntu-24.04', steps: [{ uses: pin }], ...job }
+      },
+      ...workflow
+    } as Workflow
+  }
+}
+
+describe('workflow privilege policy', () => {
+  it('holds for every workflow in the repository', () => {
+    expect(Object.keys(workflows).sort()).toEqual(
+      expect.arrayContaining(['assign-issues.yml', 'ci.yml', 'graph.yml', 'pr-header.yml', 'release.yml'])
+    )
+    expect(violations(workflows)).toEqual([])
+  })
+
+  it('records the version beside every pinned action', () => {
+    for (const text of Object.values(files)) {
+      for (const line of text.split('\n').filter((entry) => /^\s*(- )?uses:/.test(entry))) {
+        expect(line).toMatch(/@[0-9a-f]{40} # v\d+\.\d+\.\d+$/)
+      }
+    }
+  })
+
+  it('accepts the unprivileged base fixture', () => {
+    expect(violations(fixture())).toEqual([])
+  })
+
+  it.each([
+    ['default-permissions', fixture({}, { permissions: undefined })],
+    ['default-permissions', fixture({}, { permissions: { contents: 'write' } })],
+    ['default-permissions', fixture({}, { permissions: 'write-all' })],
+    ['pull_request_target', fixture({}, { on: ['pull_request_target'] })],
+    ['workflow_run', fixture({}, { on: { workflow_run: {} } })],
+    ['unpinned', fixture({ steps: [{ uses: 'actions/checkout@v7' }] })],
+    ['unpinned', fixture({ uses: 'owner/repo/.github/workflows/x.yml@main' })],
+    ['pr-write', fixture({ permissions: { contents: 'write' } })],
+    ['pr-packages-write', fixture({ permissions: { packages: 'write' } })],
+    ['pr-packages-write', fixture({ if: `${push} || always()`, permissions: { packages: 'write' } })],
+    ['pr-packages-write', fixture({ if: `!(${push})`, permissions: { packages: 'write' } })],
+    ['pr-runner', fixture({ 'runs-on': ['self-hosted', 'aira-dev2'] })],
+    [
+      'pr-runner',
+      fixture({ 'runs-on': '${{ matrix.runner }}', strategy: { matrix: { include: [{ runner: 'self-hosted' }] } } })
+    ],
+    ['pr-environment', fixture({ environment: { name: 'production' } })],
+    ['pr-secrets', fixture({ steps: [{ run: 'echo ${{ secrets.AIRA_NTFY_URL }}' }] })],
+    ['pr-secrets', fixture({ if: "secrets.APP_KEY != ''" })],
+    ['pr-secrets', fixture({ secrets: 'inherit' })],
+    ['pr-needs-push-only', fixture({ needs: ['publish'] })],
+    ['merge-call', fixture({ steps: [{ run: 'gh api --method PUT "repos/o/r/pulls/1/merge"' }] })],
+    ['merge-call', fixture({ steps: [{ run: 'gh pr merge 1 --rebase' }] })],
+    ['merge-call', fixture({ steps: [{ run: 'gh pr create --auto' }] })],
+    ['graph-trigger', fixture({}, { on: { workflow_dispatch: {}, push: {} } }, 'graph.yml')]
+  ])('refuses a fixture that breaks %s', (rule, broken) => {
+    expect(violations(broken).some((violation) => violation.endsWith(`: ${rule}`))).toBe(true)
+  })
+})
+
+const ci = workflows['ci.yml']!
+const sha = 'b'.repeat(40)
+const digest = `sha256:${'c'.repeat(64)}`
+
+/** Execute a real workflow shell step, with `git` and `docker` replaced by local fixtures. */
+function runStep(job: string, name: string, overrides: Record<string, string>) {
+  const step = ci.jobs[job]!.steps!.find((entry) => entry.name === name)
+  expect(step?.run, `missing workflow step: ${name}`).toBeDefined()
+  const dir = tmpDir('aira-workflow-test-')
+  const calls = join(dir, 'calls')
+  writeFileSync(calls, '')
+  writeFileSync(
+    join(dir, 'git'),
+    `#!/bin/bash
+printf 'git %s\\n' "$*" >> "$CALLS"
+[[ "$HEAD_SHA" == unreachable ]] && exit 128
+[[ -z "$HEAD_SHA" ]] || printf '%s\\trefs/heads/main\\n' "$HEAD_SHA"
+`,
+    { mode: 0o700 }
+  )
+  writeFileSync(
+    join(dir, 'docker'),
+    `#!/bin/bash
+printf 'docker %s\\n' "$*" >> "$CALLS"
+case "$1 $2 $3" in
+  'buildx imagetools create' | 'logout ghcr.io ') ;;
+  'buildx imagetools inspect') printf '"%s"\\n' "$EDGE_DIGEST" ;;
+  *) exit 99 ;;
+esac
+`,
+    { mode: 0o700 }
+  )
+  const result = spawnSync('bash', ['-euo', 'pipefail', '-c', step!.run!], {
+    encoding: 'utf8',
+    timeout: 5000,
+    env: { PATH: `${dir}:${process.env['PATH']}`, CALLS: calls, ...overrides }
+  })
+  expect(result.error).toBeUndefined()
+  return { exit: result.status, stdout: result.stdout, calls: readFileSync(calls, 'utf8') }
+}
+
+describe('image gate', () => {
+  const gate = (overrides: Record<string, string>) =>
+    runStep('image', 'Require every native image job', {
+      DOCS_ONLY: 'false',
+      IMAGE_BUILD_RESULT: 'success',
+      QA_INSTALL_RESULT: 'success',
+      QA_ATTACHMENTS_RESULT: 'success',
+      QA_ROLLBACK_RESULT: 'success',
+      IMAGE_PUBLISH_RESULT: 'success',
+      IMAGE_INDEX_RESULT: 'success',
+      EXPECTED_PUBLISH_RESULT: 'success',
+      ...overrides
+    })
+
+  it('passes a pull request with publish and index skipped', () => {
+    const skipped = { IMAGE_PUBLISH_RESULT: 'skipped', IMAGE_INDEX_RESULT: 'skipped' }
+    expect(gate({ ...skipped, EXPECTED_PUBLISH_RESULT: 'skipped' }).exit).toBe(0)
+  })
+
+  it('requires the index on a push to main', () => {
+    expect(gate({}).exit).toBe(0)
+    const result = gate({ IMAGE_INDEX_RESULT: 'skipped' })
+    expect(result.exit).not.toBe(0)
+    expect(result.stdout).toContain('image-index finished as skipped, expected success')
+  })
+})
+
+describe('edge tag', () => {
+  const move = (overrides: Record<string, string> = {}) =>
+    runStep('image-index', 'Move edge only while this commit is the head of main', {
+      GITHUB_SHA: sha,
+      HEAD_SHA: sha,
+      DIGEST: digest,
+      EDGE_DIGEST: digest,
+      REMOTE: 'https://github.com/TolongLabs/AIRA.git',
+      ...overrides
+    })
+
+  it('writes edge once by the verified digest and reads it back', () => {
+    const result = move()
+    expect(result.exit).toBe(0)
+    const image = 'ghcr.io/tolonglabs/aira'
+    expect(result.calls).toContain('git ls-remote https://github.com/TolongLabs/AIRA.git refs/heads/main')
+    expect(result.calls.match(/imagetools create/g)).toHaveLength(1)
+    expect(result.calls).toContain(`create --prefer-index=false -t ${image}:edge ${image}@${digest}`)
+    expect(result.calls).toContain(`inspect ${image}:edge`)
+    expect(move({ EDGE_DIGEST: `sha256:${'d'.repeat(64)}` }).exit).not.toBe(0)
+  })
+
+  it.each([
+    ['stale', 'a'.repeat(40), 'edge was not moved'],
+    ['prefix-only', sha.slice(0, 7), 'Cannot resolve'],
+    ['missing', '', 'Cannot resolve'],
+    ['unreachable', 'unreachable', 'Cannot resolve']
+  ])('refuses a %s head without writing', (_, head, message) => {
+    const result = move({ HEAD_SHA: head })
+    expect(result.exit).not.toBe(0)
+    expect(result.stdout).toContain('::error::')
+    expect(result.stdout).toContain(message)
+    expect(result.calls).not.toContain('docker')
+  })
+})

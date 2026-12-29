@@ -18,13 +18,13 @@ jobs:
     # Cold ffmpeg installs can exceed ten minutes before the test suite starts.
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
@@ -56,13 +56,13 @@ jobs:
       run:
         working-directory: site
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
@@ -86,7 +86,7 @@ jobs:
       GITLEAKS_VERSION: 8.30.1
       GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -147,9 +147,8 @@ jobs:
       ARCH: ${{ matrix.arch }}
     permissions:
       contents: read
-      packages: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -157,19 +156,11 @@ jobs:
         run: echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
 
       - name: Set up Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Log in to GHCR for the build cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build and load the native candidate
         id: native-build
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: deploy/Dockerfile
@@ -180,7 +171,6 @@ jobs:
           tags: aira-onboarding-candidate:${{ env.SHORT_SHA }}
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=registry,ref=ghcr.io/tolonglabs/aira:buildcache-${{ matrix.arch }}
-          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=registry,ref=ghcr.io/tolonglabs/aira:buildcache-{0},mode=max', matrix.arch) || '' }}
 
       - name: Verify native architecture and pinned binaries
         env:
@@ -225,13 +215,58 @@ jobs:
             > "$RUNNER_TEMP/candidate/candidate.env"
 
       - name: Upload the verified native candidate
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: candidate-${{ matrix.arch }}
           path: ${{ runner.temp }}/candidate
           retention-days: 1
           compression-level: 0
           if-no-files-found: error
+
+  # Writes the registry build cache. A cache failure never blocks a deploy, so no job depends on this one.
+  image-cache:
+    needs: [image-build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR for the build cache
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Write the native build cache
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/Dockerfile
+          build-args: AIRA_BUILD_SHA=${{ github.sha }}
+          platforms: linux/${{ matrix.arch }}
+          push: false
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=registry,ref=ghcr.io/tolonglabs/aira:buildcache-${{ matrix.arch }}
+          cache-to: type=registry,ref=ghcr.io/tolonglabs/aira:buildcache-${{ matrix.arch }},mode=max
 
   qa-install:
     needs: [image-scope, image-build]
@@ -249,7 +284,7 @@ jobs:
     env:
       ARCH: ${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -257,7 +292,7 @@ jobs:
         run: echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
 
       - name: Download the native candidate
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: candidate-${{ matrix.arch }}
           path: ${{ runner.temp }}/candidate
@@ -272,7 +307,7 @@ jobs:
           test "$(docker image inspect --format '{{.Id}}' "aira-onboarding-candidate:${SHORT_SHA}")" = "$expected_id"
 
       - name: Check out the supported Hermes version for synthetic QA
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: NousResearch/hermes-agent
           ref: 8fc0374447313e276f6b9a2764bfc750190c966a
@@ -355,7 +390,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -363,7 +398,7 @@ jobs:
         run: echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
 
       - name: Download the native candidate
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: candidate-${{ matrix.arch }}
           path: ${{ runner.temp }}/candidate
@@ -378,7 +413,7 @@ jobs:
           test "$(docker image inspect --format '{{.Id}}' "aira-onboarding-candidate:${SHORT_SHA}")" = "$expected_id"
 
       - name: Check out Hermes v0.23.3 candidate for synthetic QA
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: NousResearch/hermes-agent
           ref: caafe5389ae585ef77387a962aee05b1bcf17029
@@ -386,7 +421,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out Hermes v0.23.2 candidate for synthetic QA
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: NousResearch/hermes-agent
           ref: ae2a81ccc00e9b7c06301523e5bb09608397149c
@@ -438,12 +473,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Check out the baseline for previous-core rollback QA
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: NousResearch/hermes-agent
           ref: 8fc0374447313e276f6b9a2764bfc750190c966a
@@ -451,7 +486,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out the baseline for text-only typed core rollback QA
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: NousResearch/hermes-agent
           ref: 8fc0374447313e276f6b9a2764bfc750190c966a
@@ -459,7 +494,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out the exact legacy owner photo fixture
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: NousResearch/hermes-agent
           ref: 26e0b1c12c2bbc2d1ef4640df18abff2d737445a
@@ -520,7 +555,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -528,7 +563,7 @@ jobs:
         run: echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
 
       - name: Download the native candidate
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: candidate-${{ matrix.arch }}
           path: ${{ runner.temp }}/candidate
@@ -543,7 +578,7 @@ jobs:
           test "$(docker image inspect --format '{{.Id}}' "aira-onboarding-candidate:${SHORT_SHA}")" = "$expected_id"
 
       - name: Log in to GHCR after the native tests pass
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -582,21 +617,114 @@ jobs:
             > "$RUNNER_TEMP/image-proof.json"
 
       - name: Upload exact tested native proof
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-proof-${{ matrix.arch }}
           path: ${{ runner.temp }}/image-proof.json
           if-no-files-found: error
           retention-days: 7
 
-  image:
-    needs: [image-scope, image-build, qa-install, qa-attachments, qa-rollback, image-publish]
-    if: always()
+  image-index:
+    needs: [image-publish]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-proof-*
+          path: ${{ runner.temp }}/image-proofs
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Assemble only the exact tested native children
+        id: index
+        run: |
+          image='ghcr.io/tolonglabs/aira'
+          sha_tag="$image:sha-${GITHUB_SHA::7}"
+          proofs="$RUNNER_TEMP/image-proofs"
+          proof="$(python3 scripts/native_image_proof.py --commit "$GITHUB_SHA" --proofs "$proofs")"
+          children=()
+          for arch in amd64 arm64; do
+            digest="$(jq -er --arg platform "linux/$arch" '.[$platform].manifestDigest' <<< "$proof")"
+            config="$(jq -er --arg platform "linux/$arch" '.[$platform].configDigest' <<< "$proof")"
+            docker buildx imagetools inspect "$image@$digest" --raw | \
+              jq -e --arg config "$config" '.schemaVersion == 2 and .config.digest == $config' > /dev/null
+            children+=("$image@$digest")
+          done
+          docker buildx imagetools create -t "$sha_tag" "${children[@]}"
+          docker logout ghcr.io
+          docker buildx imagetools inspect "$sha_tag" --raw > "$RUNNER_TEMP/image-index.json"
+          python3 scripts/native_image_proof.py --commit "$GITHUB_SHA" --proofs "$proofs" \
+            --index "$RUNNER_TEMP/image-index.json" > /dev/null
+          digest="$(docker buildx imagetools inspect "$sha_tag" --format '{{json .Manifest.Digest}}' | jq -er .)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          docker pull "$sha_tag"
+          pulled_id="$(docker image inspect --format '{{.Id}}' "$sha_tag")"
+          amd64_config="$(jq -er '.["linux/amd64"].configDigest' <<< "$proof")"
+          amd64_manifest="$(jq -er '.["linux/amd64"].manifestDigest' <<< "$proof")"
+          [[ "$pulled_id" = "$amd64_config" || "$pulled_id" = "$amd64_manifest" || "$pulled_id" = "$digest" ]]
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$sha_tag")" = linux/amd64
+          docker image inspect --format '{{json .RepoDigests}}' "$sha_tag" | \
+            jq -e --arg ref "$image@$digest" 'index($ref) != null' > /dev/null
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR again to move edge
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # An older run that finishes late must not move edge back.
+      - name: Move edge only while this commit is the head of main
+        env:
+          REMOTE: https://github.com/${{ github.repository }}.git
+          DIGEST: ${{ steps.index.outputs.digest }}
+        run: |
+          image='ghcr.io/tolonglabs/aira'
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          if ! refs="$(git ls-remote "$REMOTE" refs/heads/main)"; then
+            echo '::error::Cannot resolve the head of main; edge was not moved.'
+            exit 1
+          fi
+          head="$(awk '$2 == "refs/heads/main" {print $1}' <<< "$refs")"
+          if [[ ! "$head" =~ ^[0-9a-f]{40}$ ]]; then
+            echo '::error::Cannot resolve the head of main; edge was not moved.'
+            exit 1
+          fi
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "::error::main is at $head, not $GITHUB_SHA; edge was not moved."
+            exit 1
+          fi
+          docker buildx imagetools create --prefer-index=false -t "$image:edge" "$image@$DIGEST"
+          docker logout ghcr.io
+          edge_digest="$(docker buildx imagetools inspect "$image:edge" \
+            --format '{{json .Manifest.Digest}}' | jq -er .)"
+          test "$edge_digest" = "$DIGEST"
+
+  image:
+    needs: [image-scope, image-build, qa-install, qa-attachments, qa-rollback, image-publish, image-index]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - name: Require every native image job
         env:
@@ -606,6 +734,7 @@ jobs:
           QA_ATTACHMENTS_RESULT: ${{ needs.qa-attachments.result }}
           QA_ROLLBACK_RESULT: ${{ needs.qa-rollback.result }}
           IMAGE_PUBLISH_RESULT: ${{ needs.image-publish.result }}
+          IMAGE_INDEX_RESULT: ${{ needs.image-index.result }}
           EXPECTED_PUBLISH_RESULT: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'success' || 'skipped' }}
         run: |
           require_result() {
@@ -624,60 +753,7 @@ jobs:
           require_qa qa-attachments "$QA_ATTACHMENTS_RESULT"
           require_qa qa-rollback "$QA_ROLLBACK_RESULT"
           require_result image-publish "$IMAGE_PUBLISH_RESULT" "$EXPECTED_PUBLISH_RESULT"
-
-      - uses: actions/checkout@v7
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        with:
-          persist-credentials: false
-
-      - uses: actions/download-artifact@v8
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        with:
-          pattern: image-proof-*
-          path: ${{ runner.temp }}/image-proofs
-
-      - uses: docker/setup-buildx-action@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-
-      - uses: docker/login-action@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Assemble only the exact tested native children
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: |
-          image='ghcr.io/tolonglabs/aira'
-          sha_tag="$image:sha-${GITHUB_SHA::7}"
-          proofs="$RUNNER_TEMP/image-proofs"
-          proof="$(python3 scripts/native_image_proof.py --commit "$GITHUB_SHA" --proofs "$proofs")"
-          children=()
-          for arch in amd64 arm64; do
-            digest="$(jq -er --arg platform "linux/$arch" '.[$platform].manifestDigest' <<< "$proof")"
-            config="$(jq -er --arg platform "linux/$arch" '.[$platform].configDigest' <<< "$proof")"
-            docker buildx imagetools inspect "$image@$digest" --raw | \
-              jq -e --arg config "$config" '.schemaVersion == 2 and .config.digest == $config' > /dev/null
-            children+=("$image@$digest")
-          done
-          docker buildx imagetools create -t "$sha_tag" -t "$image:edge" "${children[@]}"
-          docker logout ghcr.io
-          docker buildx imagetools inspect "$sha_tag" --raw > "$RUNNER_TEMP/image-index.json"
-          python3 scripts/native_image_proof.py --commit "$GITHUB_SHA" --proofs "$proofs" \
-            --index "$RUNNER_TEMP/image-index.json" > /dev/null
-          digest="$(docker buildx imagetools inspect "$sha_tag" --format '{{json .Manifest.Digest}}' | jq -er .)"
-          edge_digest="$(docker buildx imagetools inspect "$image:edge" \
-            --format '{{json .Manifest.Digest}}' | jq -er .)"
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ && "$digest" = "$edge_digest" ]]
-          docker pull "$sha_tag"
-          pulled_id="$(docker image inspect --format '{{.Id}}' "$sha_tag")"
-          amd64_config="$(jq -er '.["linux/amd64"].configDigest' <<< "$proof")"
-          amd64_manifest="$(jq -er '.["linux/amd64"].manifestDigest' <<< "$proof")"
-          [[ "$pulled_id" = "$amd64_config" || "$pulled_id" = "$amd64_manifest" || "$pulled_id" = "$digest" ]]
-          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$sha_tag")" = linux/amd64
-          docker image inspect --format '{{json .RepoDigests}}' "$sha_tag" | \
-            jq -e --arg ref "$image@$digest" 'index($ref) != null' > /dev/null
+          require_result image-index "$IMAGE_INDEX_RESULT" "$EXPECTED_PUBLISH_RESULT"
 
   images-ok:
     needs: [image]
@@ -695,7 +771,7 @@ jobs:
           echo "Image build passed"
 
   deploy:
-    needs: [check, site, scan, image]
+    needs: [check, site, scan, image, image-index]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, aira-dev2]
     # A named environment makes each run a GitHub deployment, listed on the repository page.
@@ -709,12 +785,12 @@ jobs:
       group: aira-deploy
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       # Bun comes from the runner's tool cache; nothing is installed on the host itself.
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
       - run: bun install --frozen-lockfile --production --ignore-scripts
 
