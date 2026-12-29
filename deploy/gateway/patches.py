@@ -685,7 +685,7 @@ AGENTS_FALLBACK = r'''    @staticmethod
         except Exception:
             marks = None
 
-        _COMMAND = re.compile(r"(?:^|[ \t\r\n])/([A-Za-z][A-Za-z0-9]*)(?=$|\s|[.,!?;:](?=\s|$))")
+        _COMMAND = re.compile(r"/dev(?=$|\s|[.,!?;:](?=\s|$))", re.I)
         login = re.compile(r"(?:link|yes|no)\s+(?=[a-z0-9]*[0-9])[a-z0-9]{4}", re.I | re.ASCII)
         confirm = re.compile(r"(?:send|cancel)\s+[a-z][0-9]", re.I | re.ASCII)
 
@@ -722,8 +722,7 @@ AGENTS_FALLBACK = r'''    @staticmethod
                         cleaned = re.sub(rf"(?<!\S)@{bare}(?=$|\s|[,.!?;，。！？；]|[:\-](?=\s|$))[,:\-]*\s*", "", cleaned)
                 if cleaned.strip() and "@" not in cleaned and cleaned.strip() == stock.strip():
                     text = cleaned.strip()
-            command = _COMMAND.search(text)
-            return bool((command and command[1].lower() == "dev") or confirm.fullmatch(text)
+            return bool(_COMMAND.match(text) or confirm.fullmatch(text)
                         or (m.get("isGroup") is False and login.fullmatch(text)))
 
         ordinary = [m for m in messages if not _aira_maybe_agent(m)]

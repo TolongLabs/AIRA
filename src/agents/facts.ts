@@ -1,6 +1,7 @@
 import type { Db } from '../storage/database.js'
 import { allowedDm } from './membership.js'
 import { problems } from './problems.js'
+import { renderHelp } from './render.js'
 import type { Actor, AgentRuntime, AgentsService, Store } from './types.js'
 
 export function setupCommands(publicUrl: string): [string, string] {
@@ -39,7 +40,7 @@ export function createFacts(runtime: AgentRuntime, store: Store): Pick<AgentsSer
       return runtime.storage.read((db) => {
         if (actor.chatType === 'group') {
           const total = shared(db, actor).length
-          return `Agents: on. This speaker shares ${count(total, 'session')} here. For anything else about their agents, point them to /dev in the DM.`
+          return `Agents: on. This speaker shares ${count(total, 'session')} here. For private details, point them to /dev in the DM.`
         }
         if (!allowed(runtime, db, actor)) return 'Agents: on. The operator has not allowed this speaker yet.'
         const rows = store.sessions(db, { subjectId: actor.subjectId })
@@ -55,6 +56,7 @@ export function createFacts(runtime: AgentRuntime, store: Store): Pick<AgentsSer
     lookup(actor, topic) {
       if (actor.door === 'mcp' || runtime.config.enabled === 'off' || !runtime.enabledHere(actor.chatId))
         return { code: 'off_here' }
+      if (topic === 'help') return renderHelp()
       if (topic === 'setup') {
         return {
           commands: setupCommands(runtime.config.publicUrl),

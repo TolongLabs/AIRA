@@ -229,7 +229,7 @@ export interface AgentsService {
   }
   // Turn door
   factsLine(a: Actor, enabledHere: boolean): string
-  lookup(a: Actor, topic: 'sessions' | 'setup' | 'problem'): unknown
+  lookup(a: Actor, topic: 'sessions' | 'setup' | 'problem' | 'help'): unknown
   prepare(
     db: Db,
     a: Actor,

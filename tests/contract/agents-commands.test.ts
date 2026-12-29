@@ -100,7 +100,7 @@ function fixture() {
   return { ...f, send, dmReply, refresh, last, pending, waiting, endAccess, outbox, at }
 }
 
-it('isolates the first command and whole login tokens', () => {
+it('isolates leading commands and whole login tokens', () => {
   const f = fixture()
   for (const input of [
     'ordinary',
@@ -115,13 +115,44 @@ it('isolates the first command and whole login tokens', () => {
     expect(f.send(input)).toBe(false)
   expect(f.send('link 7K4P', 'group')).toBe(false)
   expect(f.value('SELECT count(*) FROM agent_outbox')).toBe(0)
-  expect(f.dmReply('fixture /DEV help')).toContain('Your Agent Commands')
+  expect(f.dmReply('  /DEV help')).toContain('Your Agent Commands')
   expect(f.last()).toMatchObject({
     chat_id: f.dm,
     reason: null,
     text_expires_at: new Date(+f.runtime.now() + TEXT_TTL_MS).toISOString()
   })
   expect(f.dmReply('/dev share 1 from A')).toContain('I Did Not Get That')
+})
+
+it('leaves questions in chat even with a current list and a valid command at the end', () => {
+  const f = fixture()
+  f.dmReply('/dev')
+  for (const text of [
+    'hi what does /dev status-only mean',
+    'what does /DEV status-only 1',
+    'how do I share? /dev share 1 to A',
+    'explain\n/dev forget 1',
+    'explain /dev disconnect test-box',
+    'show me /dev help'
+  ]) {
+    expect(f.send(text), text).toBe(false)
+    expect(f.send(text, 'group'), text).toBe(false)
+  }
+  expect(f.dmReply('/dev share 1 to A')).toContain('Session Shared')
+  expect(f.dmReply('/dev status-only 1')).toContain('Status Only Is On')
+})
+
+it('shows generic DM help for incomplete commands and questions without sharing or forgetting', () => {
+  const f = fixture()
+  const help = f.dmReply('/dev help')
+  expect(help).not.toContain('Fixture Room')
+  f.dmReply('/dev')
+  for (const text of ['/dev status-only', '/dev share', '/dev forget 1?', '/dev? share 1 to A', '/dev share 1 to A？'])
+    expect(f.dmReply(text), text).toBe(help)
+  expect(f.dmReply('/dev share 1 to A')).toContain('Session Shared')
+  expect(f.dmReply('/dev help')).toBe(help)
+  f.send('/dev help', 'group')
+  expect(f.last().body).toBe('*Use That In Our DM*')
 })
 
 it('keeps unknown speakers out of lists, management and login', () => {

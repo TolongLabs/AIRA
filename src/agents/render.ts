@@ -140,11 +140,34 @@ function section(title: string, rows: string[]): string {
 export function renderHelp(): string {
   return [
     '*Your Agent Commands*',
-    section('Sharing', ['/dev share 3 to A', '/dev unshare 3 from A'].map(code)),
-    section('Texts', [code('/dev status-only 3')]),
-    section('Your Data', ['/dev data', '/dev forget 3'].map(code)),
-    section('Machines', [code('/dev disconnect mac-laptop')])
-  ].join('\n\n')
+    'Send `/dev` in our DM for your list. Use your own session number, group letter and machine name in these examples.',
+    '',
+    '*Find A Session*',
+    '`/dev page 2`',
+    'See sessions 21–40. In a group, `/dev` only lists sessions you shared there.',
+    '',
+    '*Share With A Group*',
+    '`/dev share 3 to A`',
+    'Show group A the name and status of session 3.',
+    '`/dev unshare 3 from A`',
+    'Stop sharing it with group A.',
+    '',
+    '*Status Only*',
+    '`/dev status-only 3`',
+    'Keep status updates for session 3. I stop sending and saving the text of new reports and questions.',
+    '`/dev status-only 3 off`',
+    'Resume text updates for session 3.',
+    '',
+    '*Your Data*',
+    '`/dev data`',
+    'See what I store and how many messages are waiting.',
+    '`/dev forget 3`',
+    'Remove session 3 and its waiting messages from AIRA.',
+    '',
+    '*Disconnect A Machine*',
+    '`/dev disconnect mac-laptop`',
+    'Unlink this machine and remove all its sessions from AIRA.'
+  ].join('\n')
 }
 
 export interface ListInput {

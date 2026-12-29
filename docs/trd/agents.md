@@ -80,10 +80,20 @@ finished cards to six per session per hour and all cards to 30 per person per ho
 
 ## Commands
 
-Intercept `/dev` only as the first command token. List 20 sessions per page, with stable numbers and group letters for
-30 minutes. In DMs support help, page, share, unshare, status-only, data, forget and disconnect. Groups get the
-speaker's shared names and states or the same empty answer for everyone. Build group lists at delivery.
+Only a leading `/dev` runs a command. Ignore case, leading whitespace and a verified group address. An unquoted
+question such as “what does /dev status-only 3 mean?” stays in ordinary chat, even if it ends in a valid command.
+Keep the usual group addressing, quote and approval checks. List 20 sessions per page, with stable numbers and
+group letters for 30 minutes. In DMs support help, page, share, unshare, status-only, data, forget and disconnect.
+Groups get the speaker's shared names and states or the same empty answer for everyone. Build group lists at delivery.
 Direct slash replies use [Title Case labels](tools.md#direct-command-answers). Other answers use the bound pack.
+
+DM `/dev help` gives everyone the same guide. Label example values, explain each effect and show how to undo
+sharing and status-only mode. Point to `/dev` for current values. A bare subcommand missing its arguments or a
+command ending in a question mark also shows the guide without making a change. Keep group management in DMs.
+When enabled, answer conversational questions about these commands in either chat using the read-only
+`agents_lookup` help topic. Return only the generic guide. Explain the relevant example in character without
+preparing a draft, guessing identifiers or disclosing private sessions, machines or groups. Withhold the draft
+tool when an ordinary message includes a `/dev` command example.
 
 The optional `agents` block in `lines.yml` covers all sixteen moments. Each has one to five single-line variants of
 at most 160 characters. Permit only one optional `{session}` slot and forbid it on confirmation, group-next, login,

@@ -212,26 +212,22 @@ describe('session lists', () => {
 })
 
 describe('slash replies', () => {
-  it('shows command trees', () => {
-    expect(renderHelp()).toBe(
-      [
-        '*Your Agent Commands*',
-        '',
-        '*Sharing*',
-        '├ `/dev share 3 to A`',
-        '└ `/dev unshare 3 from A`',
-        '',
-        '*Texts*',
-        '└ `/dev status-only 3`',
-        '',
-        '*Your Data*',
-        '├ `/dev data`',
-        '└ `/dev forget 3`',
-        '',
-        '*Machines*',
-        '└ `/dev disconnect mac-laptop`'
-      ].join('\n')
-    )
+  it('explains the example values, each command and how to restore text', () => {
+    const help = renderHelp()
+    expect(help).toContain('*Your Agent Commands*')
+    expect(help).toContain('Send `/dev` in our DM')
+    expect(help).toContain('examples')
+    expect(help).toContain('`/dev page 2`')
+    expect(help).toContain('name and status')
+    expect(help).toContain('`/dev share 3 to A`')
+    expect(help).toContain('`/dev unshare 3 from A`')
+    expect(help).toContain('new reports and questions')
+    expect(help).toContain('`/dev status-only 3`')
+    expect(help).toContain('`/dev status-only 3 off`')
+    expect(help).toContain('`/dev data`')
+    expect(help).toContain('`/dev forget 3`')
+    expect(help).toContain('`/dev disconnect mac-laptop`')
+    expect(help).toContain('all its sessions')
   })
   const group = 'Build group'
   const cases: [SlashInput, string][] = [

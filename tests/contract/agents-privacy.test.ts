@@ -174,6 +174,45 @@ describe('the authenticated app, gateway and private store', () => {
     20000
   )
 
+  it('can explain a /dev example in chat without sending private data or making a draft', async () => {
+    const model = queueModel([
+      { toolCalls: [{ name: 'agents_lookup', id: 'guide', args: { topic: 'help' } }] },
+      { text: 'You still see the status. New reports and questions stay on your machine.' }
+    ])
+    const f = await setup(model)
+    const text = 'hi what does /dev status-only mean'
+    await f.gateway.send({ chat, mid: 'explain', sender: owner, text })
+    expect(model.requests[0]!.tools.map((tool) => tool.name)).not.toContain('agents_prepare')
+    const turn = JSON.stringify(model.requests[1]?.messages)
+    expect(turn).toContain('/dev status-only 3 off')
+    expect(turn).toContain('new reports and questions')
+    expect(turn).not.toContain('payroll fix')
+    expect(f.value('SELECT count(*) FROM agent_outbox')).toBe(0)
+    expect(f.value('SELECT status_only FROM agent_session')).toBe(0)
+    expect(f.value('SELECT count(*) FROM receipt')).toBe(0)
+    expect(lastTurn(f.app)).toMatchObject({ source: 'chat', state: 'delivered' })
+  })
+
+  it('can explain sharing to a group without revealing DM sessions or the names of other groups', async () => {
+    const model = queueModel([
+      { toolCalls: [{ name: 'agents_lookup', id: 'guide', args: { topic: 'help' } }] },
+      { text: 'DM me /dev, then use the number and letter from your list.' }
+    ])
+    const f = await setup(model)
+    const group = { waId: 'room@g.us', kind: 'group' as const }
+    const { chatId } = ensureChat(f.storage, { waId: group.waId, type: 'group' })
+    setChatStatus(f.storage, { chatId, status: 'active', actor: 'fixture' })
+    setSetting(f.storage, { level: 'chat', scope: chatId, key: 'features.agents', value: true, actor: 'fixture' })
+    const text = 'How do I share my agent session to my other group chat?'
+    await f.gateway.send({ chat: group, sender: owner, mid: 'sharing', text })
+    const turn = JSON.stringify(model.requests[1]?.messages)
+    expect(turn).toContain('/dev share 3 to A')
+    expect(turn).toContain('name and status')
+    expect(turn).not.toContain('payroll fix')
+    expect(f.value('SELECT count(*) FROM agent_share')).toBe(0)
+    expect(f.value('SELECT count(*) FROM agent_outbox')).toBe(0)
+  })
+
   it('skips memory on a scoped lookup, protects session spelling and keeps plain chat separate', async () => {
     const model = queueModel([
       { toolCalls: [{ name: 'agents_lookup', id: 'look', args: { topic: 'sessions' } }] },

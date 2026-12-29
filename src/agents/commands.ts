@@ -111,12 +111,12 @@ export function createCommands(runtime: AgentRuntime, options: Options) {
   function run(db: Db, actor: Speaker, event: InboundEvent): boolean {
     const { chatId, subjectId, chatType } = actor
     const group = chatType === 'group'
-    // Match the adapter's first command token, including sentence punctuation.
-    const command = /(?:^|[ \t\r\n])\/([A-Za-z][A-Za-z0-9]*)(?=$|\s|[.,!?;:](?=\s|$))/.exec(event.text)
+    // The adapter already removes verified group addresses. Never execute an example in prose.
+    const command = /^\s*\/dev(?=$|\s|[.,!?;:](?=\s|$))/i.exec(event.text)
     const auth = !group && /^(link|yes|no)\s+([a-z0-9]{4})$/i.exec(event.text.trim())
     const code = auth && auth[2]!.toUpperCase()
     const isLogin = code && /[0-9]/.test(code)
-    if (!isLogin && command?.[1]?.toLowerCase() !== 'dev') return false
+    if (!isLogin && !command) return false
     const now = runtime.now()
     const base = { class: 'reply', chatId, forSubject: subjectId, replyTo: event.mid } as const
     const text = (body: string) => ({ body, deadline: new Date(+now + TEXT_TTL_MS) })
@@ -179,8 +179,8 @@ export function createCommands(runtime: AgentRuntime, options: Options) {
     }
 
     const args = event.text
-      .slice(command!.index + command![0].length)
-      .replace(/^[.,!?;:]/, '')
+      .slice(command![0].length)
+      .replace(/^[.,!;:]/, '')
       .trim()
     const paging = /^page\s+([1-9]\d*)$/i.exec(args)
     const page = paging ? Number(paging[1]) : 1
@@ -193,7 +193,8 @@ export function createCommands(runtime: AgentRuntime, options: Options) {
       outbox.queue(db, { ...base, moment: 'slash', page })
       return true
     }
-    if (/^help$/i.test(args)) return slash(renderHelp())
+    if (/^(help|page|share|unshare|status-only|forget|disconnect)$/i.test(args) || /^[?？]|[?？]$/.test(args))
+      return slash(renderHelp())
     const disconnect = /^disconnect\s+(.+)$/i.exec(args)
     if (disconnect || /^data$/i.test(args)) {
       const connections = machines(db, subjectId)

@@ -71,7 +71,7 @@ describe('prompt gates', () => {
       .map(({ name, description }) => '- ' + name + ': ' + description)
       .join('\n')
     const facts =
-      'Agents: on. This speaker shares 300 sessions here. For anything else about their agents, point them to /dev in the DM.'
+      'Agents: on. This speaker shares 300 sessions here. For private details, point them to /dev in the DM.'
     const config = loadConfig('config.yml')
     const { packs } = loadPacks({ repositoryDir: 'characters' })
     for (const character of packs.values()) {
@@ -114,6 +114,8 @@ describe('prompt gates', () => {
       const other = await builder.build({ ...input, context: { ...input.context, senderId: 'other_fixture' } })
       const harness = on.system.find((block) => block.name === 'harness')
       expect(harness?.text).toContain('## Agents')
+      expect(harness?.text).toContain('agents_lookup with topic "help"')
+      expect(harness?.text).toContain('Never describe background operations as your features')
       expect(harness).toEqual(other.system.find((block) => block.name === 'harness'))
       expect(on.system.find((block) => block.name === 'context')?.text).toContain(facts)
       expect(other.system.find((block) => block.name === 'context')?.text).not.toContain(facts)
