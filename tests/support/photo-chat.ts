@@ -8,8 +8,8 @@ import type { ModelClient } from '../../src/models/types.js'
 import { ensureChat, setChatStatus } from '../../src/settings/chats.js'
 import { setSetting } from '../../src/settings/settings.js'
 import type { ToolPorts } from '../../src/tools/ports.js'
-import { CHAT, startApp } from '../support/app.js'
-import { tmpDir } from '../support/tmp.js'
+import { CHAT, startApp } from './app.js'
+import { tmpDir } from './tmp.js'
 
 const routeId = '00000000-0000-4000-8000-000000000361'
 const profile = 'default'
@@ -75,8 +75,8 @@ export async function photoChat(
   app.completeStartup()
 
   return async function send(mid: string, text: string) {
-    // Let the installed helper make real ingress, claim and ack requests. Only its native send methods are local.
-    const recipient = promisify(execFile)('python3', ['-B', '-m', 'tests.uat.photo_recipient'], {
+    // Let the production helper make real ingress, claim and ack requests. Only its native send methods are local.
+    const recipient = promisify(execFile)('python3', ['-B', '-m', 'tests.support.photo_recipient'], {
       env: {
         PATH: process.env.PATH,
         TMPDIR: dataDir,

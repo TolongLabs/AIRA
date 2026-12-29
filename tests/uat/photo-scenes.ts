@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { chromium } from 'playwright'
+import type { Scene } from '../support/photo-search.js'
 
 // photo-361-v1. Fixed geometry, no fonts, labels, downloads or random choices.
 function bicycle(color: string) {
@@ -55,9 +56,7 @@ const drawings = {
     <path fill="#192638" d="M40 54Q80 41 120 54L113 80Q80 91 47 80Z"/>
     <path d="M59 55L48 69M75 54L54 77" stroke="#7993ad" stroke-width="5"/>
     <path d="M72 100H88M80 117V160"/><path stroke="white" stroke-width="8" d="M35 118L42 160M125 118L118 160"/>`
-}
-
-export type Scene = keyof typeof drawings
+} satisfies Record<Scene, string>
 
 export function decode(bytes: Buffer) {
   return execFileSync(

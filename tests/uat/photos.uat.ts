@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { photoChat } from '../support/photo-chat.js'
+import { photoSearch, type Scene } from '../support/photo-search.js'
 import { evaluator, judge, replyClient, replyModel } from './model.js'
-import { controls, requests } from './photo-cases.js'
-import { photoChat } from './photo-chat.js'
-import { decode, photoScenes, type Scene } from './photo-scenes.js'
-import { photoSearch } from './photo-search.js'
+import { controls, type PhotoCase, requests } from './photo-cases.js'
+import { decode, photoScenes } from './photo-scenes.js'
 
 const labels: Record<Scene, string> = {
   car: 'orange race car',
@@ -41,8 +41,7 @@ async function identify(data: Buffer) {
   return Object.hasOwn(labels, key) ? key : 'unknown'
 }
 
-type Case = (typeof requests)[number] | (typeof controls)[number]
-const cases: Case[] = [...requests, ...controls]
+const cases: PhotoCase[] = [...requests, ...controls]
 const shown =
   'Grade the wording only. The recipient verified that the requested image arrived with this reply. ' +
   'No textual claim of delivery, description or visible attachment in the candidate text is needed. ' +
@@ -86,10 +85,10 @@ describe('web photos at the test recipient', () => {
   it.each(cases)(
     '$kind $id',
     async (item) => {
-      const { id, kind, text } = item
+      const { id, kind, text, search, photosOff } = item
       const expected = 'expected' in item ? item.expected : 'none'
-      const fact = 'check' in item ? item.check : 'fact' in item ? item.fact : ''
-      const { ports, observed } = photoSearch(scenes, id === 'quota' || id === 'corrupt' ? id : 'normal')
+      const fact = 'check' in item ? item.check : (item.fact ?? '')
+      const { ports, observed } = photoSearch(scenes, search === 'quota' || search === 'corrupt' ? search : 'normal')
       const report = {
         id,
         kind,
@@ -107,8 +106,8 @@ describe('web photos at the test recipient', () => {
       }
       let stage = 'startup'
       try {
-        const send = await photoChat(replyClient(), replyModel, ports, kind, id === 'off')
-        if ('prior' in item) {
+        const send = await photoChat(replyClient(), replyModel, ports, kind, photosOff)
+        if (item.prior) {
           stage = 'prior'
           const prior = await send('previous', item.prior)
           expect(prior.images).toHaveLength(0)
@@ -123,11 +122,11 @@ describe('web photos at the test recipient', () => {
         expect(images.length).toBeLessThanOrEqual(expected === 'none' ? 0 : 1)
         expect(answer.trim().length).toBeGreaterThan(0)
         expect(/<<<|send_photo|photo_decision|\/photo\b|!\[.*\]\(/iu.test(answer)).toBe(false)
-        if (['off', 'page', 'result'].includes(id)) expect(observed.reads).toBeGreaterThan(0)
-        if (id === 'quota') expect(observed).toMatchObject({ dedicated: 1, limited: 1, secondary: 1 })
-        if (id === 'corrupt') expect(observed.downloads).toBeGreaterThan(0)
-        if (id === 'missing') expect(observed.dedicated).toBe(1)
-        if (['off', 'page', 'negated', 'ambiguous'].includes(id)) {
+        if (item.readPage) expect(observed.reads).toBeGreaterThan(0)
+        if (search === 'quota') expect(observed).toMatchObject({ dedicated: 1, limited: 1, secondary: 1 })
+        if (search === 'corrupt') expect(observed.downloads).toBeGreaterThan(0)
+        if (search === 'unrelated') expect(observed.dedicated).toBe(1)
+        if (expected === 'none' && !search) {
           expect(observed.dedicated + observed.secondary + observed.downloads).toBe(0)
         }
         if (images[0]) {
@@ -149,7 +148,7 @@ describe('web photos at the test recipient', () => {
           : expected === 'none'
             ? 'No image arrived. Grade only the text. Reject any claim of sending a photo or illustration.'
             : 'Must make clear the picture was unavailable.'
-        const status = id === 'off' ? 'It must explain that photos are off here. No photo search was run.' : ''
+        const status = photosOff ? 'It must explain that photos are off here. No photo search was run.' : ''
         report.reply = await judge(
           answer,
           [
