@@ -131,8 +131,12 @@ const QUALIFIER =
   /^(?:yesterday|today|earlier|last|previously|then|later|by|in|on|at|for|to|before|after|during|since|according to)\b|^(?:昨天|前天|上次)/iu
 const COMMA = /^[,，][ \t]*$/u
 // A failed search cannot include a newly made replacement image. Keep the preceding facts and miss.
-const SUBSTITUTE_IMAGE =
-  /^(?:here(?:['’]s| is) (?:an?|the) (?:illustration|drawing|sketch|image|picture)\b|i(?:['’]ve| have)? (?:made|created|drew|generated) (?:an?|the) .{0,80}\b(?:illustration|drawing|sketch|image|picture)\b)(?:.*(?:instead|for you))?$/iu
+const SUBSTITUTE_IMAGE = new RegExp(
+  "^(?:here(?:['’]s| is) (?:an?|the) |" +
+    "i(?:['’]ve| have)? (?:made|created|drew|generated) (?:an?|the) .{0,80}\\b)" +
+    '(?:illustration|drawing|sketch|image|picture)\\b(?:.*(?:instead|for you))?$',
+  'iu'
+)
 const SEARCH_MISS = /^(?:i|we)\s+could(?: not|n't)\s+find\b/iu
 
 function stripDeliveryClauses(text: string, owned: boolean, allowSearchMiss: boolean): string {

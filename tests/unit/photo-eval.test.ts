@@ -3,7 +3,6 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { loadPhotoEvalSet, type PhotoEvalRaw, summarizePhotoEval } from '../../src/bench/photo-eval.js'
-
 import { tmpDir } from '../support/tmp.js'
 
 // Replays recorded model outputs of the invented evaluation set (docs/trd/harness.md#web-photo-acceptance).

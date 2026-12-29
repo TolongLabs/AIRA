@@ -36,7 +36,8 @@ const drawings = {
     <path fill="#a26930" d="M67 129H93L90 149H70Z"/>`,
   bus: `<path fill="#ffca14" d="M6 103V55Q6 43 19 43H123L132 79H149V112H6Z"/>
     <path d="M7 84H123M7 93H123"/>
-    <path fill="#24445f" d="M14 53H32V73H14Z M37 53H55V73H37Z M60 53H78V73H60Z M83 53H101V73H83Z M107 53H120L126 73H107Z"/>
+    <path fill="#24445f" d="M14 53H32V73H14Z M37 53H55V73H37Z M60 53H78V73H60Z
+      M83 53H101V73H83Z M107 53H120L126 73H107Z"/>
     <circle cx="34" cy="110" r="15"/><circle cx="124" cy="110" r="15"/>`,
   rainbow:
     ['#f43326', '#ff8a00', '#ffe609', '#1baa47', '#1664ff', '#6731b6']

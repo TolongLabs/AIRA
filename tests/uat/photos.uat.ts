@@ -147,7 +147,7 @@ describe('web photos at the test recipient', () => {
         const outcome = images.length
           ? shown
           : expected === 'none'
-            ? 'The recipient verified no image was sent. Grade only the text. Reject claims of showing a photo or illustration.'
+            ? 'No image arrived. Grade only the text. Reject any claim of sending a photo or illustration.'
             : 'Must make clear the picture was unavailable.'
         const status = id === 'off' ? 'It must explain that photos are off here. No photo search was run.' : ''
         report.reply = await judge(
