@@ -280,8 +280,9 @@ requests and their expected subjects before running them. Keep the same cases on
   Keep facts accurate and explain a missing photo honestly.
 - Run separate checks for ambiguity, negation, disabled photos, unrelated or failed candidates, facts
   alone, instructions on a page and retry. Require zero unauthorized sends and zero duplicates.
-- Report the revision, fixture seeds, per-case expectations, observed outcomes and total. Missing
-  dependencies block the run. A skipped check or unmet gate exits unsuccessfully.
+- Report the revision, fixture seeds, per-case expectations, observed outcomes and total. A request
+  with no delivery is a miss even if the reply explains it correctly. Missing dependencies block
+  the run with a reason. A skipped check or unmet gate exits unsuccessfully.
 
 ### Web Photo Route And Model Checks
 
