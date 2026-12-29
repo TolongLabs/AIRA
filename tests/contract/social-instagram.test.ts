@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
+import { causeFor } from '../../src/media/failure-cause.js'
+import { createLinkReader } from '../../src/media/link-intake.js'
+import { mediaPromptText } from '../../src/media/turn-media.js'
+import { recordSocialLookup } from '../../src/records/autofetch.js'
 import { parseInstagramPage, parseInstagramPageResult } from '../../src/social/instagram.js'
 import { headTags } from '../../src/social/meta.js'
 import { ReplyReader } from '../../src/social/replies/service.js'
@@ -343,6 +347,172 @@ describe('gated Instagram posts', () => {
         ]
       ]
     })}</script>`
+
+  const alert = '<div role="alert">Age&#45;restricted <strong>account</strong></div>'
+  const hydration = (value: unknown) => `<script type="application/json" data-sjs>${JSON.stringify(value)}</script>`
+  const restriction = { status: 'gated', reason: 'age_restricted' }
+  const error = { title: 'This post is age-restricted.' }
+
+  it.each([
+    alert,
+    '<main data-error><h2>Restricted profile</h2><p>You must be 18 years old or over to see this profile.</p></main>',
+    '<dialog open>This Reel is age restricted.</dialog>',
+    '<main><h1>Age-restricted account</h1><p>Log in to see this account.</p></main>',
+    hydration({ require: [['ScheduledServerJS', 'handle', null, [{ shortcode: reelTarget.id, error }]]] }),
+    hydration({ route: { path: '/reel/DGate00001/', error_page: { code: 'AGE_RESTRICTED' } } })
+  ])('accepts an active Reel error without a Polaris wrapper %s', (html) => {
+    expect(parseInstagramPageResult(html, reelTarget, 1500)).toEqual(restriction)
+  })
+
+  it('ignores inactive errors, captions, generic warnings and other routes', () => {
+    const cases = [
+      ...[
+        'hidden',
+        'inert',
+        'aria-hidden="true"',
+        'style="display: none"',
+        'style="visibility:hidden"',
+        'data-active="false"'
+      ].map((attr) => `<div ${attr}>${alert}</div>`),
+      `<template>${alert}</template>`,
+      '<main data-error><h2>Restricted profile</h2><p>Log in to continue.</p></main>',
+      '<div>'.repeat(65) + alert + '</div>'.repeat(65),
+      ' '.repeat(4 * 1024 * 1024) + alert,
+      `<dialog>${alert}</dialog>`,
+      `<article>${alert}</article>`,
+      `<script>const label = '${alert}'</script>`,
+      `<meta property="og:url" content="https://www.instagram.com/p/DGate00001/">${alert}`,
+      '<main><h1>Age-restricted account</h1></main>',
+      '<main><h1>Age-restricted account</h1><figcaption>Log in</figcaption></main>',
+      '<main><p>This account is age restricted.</p></main>',
+      '<div role="alert">Some content may be age restricted.</div>',
+      '<div role="alert">Log in to continue.</div>',
+      hydration({ shortcode: reelTarget.id, translations: { error }, caption: error.title }),
+      hydration({ shortcode: reelTarget.id, error: JSON.stringify(error) }),
+      hydration({ shortcode: reelTarget.id, active: false, error }),
+      hydration({ shortcode: reelTarget.id, error: { optional: true, ...error } }),
+      hydration({ shortcode: reelTarget.id, error: { title: 'Log in', translations: [error] } }),
+      hydration({ shortcode: reelTarget.id + 'a', error }),
+      hydration({ shortcode: reelTarget.id.toLowerCase(), error }),
+      hydration({ shortcode: reelTarget.id, path: '/reel/Other/', error }),
+      hydration({ path: '/reel/DGate00001/comments/', error }),
+      hydration({ path: '/p/DGate00001/', error }),
+      hydration({ path: 'https://other.example/reel/DGate00001/', error }),
+      hydration({ error })
+    ]
+    for (const html of cases) expect(parseInstagramPageResult(html, reelTarget, 1500), html).toEqual({ status: 'none' })
+    expect(parseInstagramPageResult(alert, post, 1500)).toEqual({ status: 'none' })
+    const open = { ...carousel, caption: { text: error.title } }
+    const reel = parseSocialPostUrl('https://www.instagram.com/reel/DPost00001/')!
+    expect(parseInstagramPageResult(pageWith(open) + alert, reel, 1500)).toMatchObject({
+      status: 'post',
+      post: { text: error.title }
+    })
+    expect(causeFor('no_post_data')).toBe('The post could not be opened.')
+    expect(causeFor('gated')).toContain('signed-in')
+    expect(causeFor('http_404', 'instagram')).toBe('The post could not be opened.')
+  })
+
+  it.each([false, true])('stops immediately and explains the restriction once with caption=%s', async (caption) => {
+    const metadata = `<meta property="og:url" content="${reelTarget.canonicalUrl}">
+      <meta property="og:title" content="Synthetic on Instagram: &quot;Verified caption&quot;">
+      <meta property="og:image" content="https://cdn.example/cover.jpg">`
+    const html = metadata + alert + (caption ? gatedBlock('XIGPolarisVideoMedia') : '')
+    const fetcher = vi.fn(async () => new Response(html))
+    const runExtractor = vi.fn(async () => ({ reason: 'exit_1' }))
+    const viewer = buildViewer(
+      { ...settings, cacheTtlMs: 5000 },
+      {
+        fetcher,
+        runExtractor,
+        lookup: async () => ['8.8.8.8'],
+        warn: vi.fn()
+      }
+    )
+    const reader = createLinkReader({
+      viewer,
+      findTarget: () => reelTarget,
+      model: 'test',
+      limits: { maxBytes: 1000, maxAudioSeconds: 60, maxVideoSeconds: 60 }
+    })
+    for (const count of [1, 0]) {
+      const run = vi.fn()
+      const result = await reader.read(
+        [reelTarget.canonicalUrl],
+        1000,
+        { social: true, media: true },
+        undefined,
+        (observation) => {
+          expect(observation.trace?.reason).toBe('age_restricted')
+          expect(observation.trace?.attempts).toHaveLength(count)
+          if (caption)
+            expect(observation.lookup).toMatchObject({
+              status: 'found',
+              post: { text: 'Verified caption', imageUrl: null, video: null }
+            })
+          else expect(observation.lookup).toMatchObject({ status: 'failed', reason: 'age_restricted' })
+          recordSocialLookup(
+            { prepare: () => ({ run }) } as unknown as Parameters<typeof recordSocialLookup>[0],
+            { runId: 1 },
+            { ...observation, emptyReason: 'no_media' }
+          )
+        }
+      )
+      expect(run.mock.calls[0]?.[7]).toBe('age_restricted')
+      if (count) expect(run.mock.calls[0]?.[8]).toContain('age_restricted')
+      expect(result.calls).toEqual([])
+      expect(result.tried).toEqual([{ url: reelTarget.canonicalUrl, failed: true }])
+      const prompt = mediaPromptText(result, 'Generic fallback')
+      expect(prompt.match(/Instagram age-restricted this Reel/g)).toHaveLength(1)
+      expect(prompt.includes('Verified caption')).toBe(caption)
+      expect(prompt).not.toMatch(/Generic fallback|cover.jpg|signed-in|18/)
+    }
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(runExtractor).not.toHaveBeenCalled()
+  })
+
+  it('requires evidence even on a refusal, respects the route and never caches extractor errors', async () => {
+    const fetcher = vi.fn(async () => new Response(alert, { status: 403 }))
+    const runExtractor = vi.fn(async () => ({ reason: 'age_restricted' }))
+    const viewer = buildViewer(
+      { ...settings, cacheTtlMs: 5000 },
+      {
+        fetcher,
+        runExtractor,
+        lookup: async () => ['8.8.8.8'],
+        warn: vi.fn()
+      }
+    )
+    expect(await viewer.lookup(reelTarget)).toMatchObject({ reason: 'age_restricted' })
+    expect(runExtractor).not.toHaveBeenCalled()
+    const otherRoute = parseSocialPostUrl('https://www.instagram.com/p/DGate00001/')!
+    for (let i = 0; i < 2; i++) expect(await viewer.lookup(otherRoute)).toMatchObject({ reason: 'no_post_data' })
+    expect(runExtractor).toHaveBeenCalledTimes(2)
+  })
+
+  it('expires and evicts confirmed restrictions and retries ordinary misses', async () => {
+    let now = 0
+    let html = alert
+    const fetcher = vi.fn(async () => new Response(html))
+    const viewer = buildViewer(
+      { ...settings, cacheTtlMs: 100, maxCacheEntries: 1 },
+      {
+        now: () => now,
+        fetcher,
+        runExtractor: vi.fn(async () => ({ reason: 'exit_1' })),
+        lookup: async () => ['8.8.8.8'],
+        warn: vi.fn()
+      }
+    )
+    await viewer.lookup(reelTarget)
+    await viewer.lookup(parseSocialPostUrl('https://www.instagram.com/reel/Other/')!)
+    await viewer.lookup(reelTarget)
+    now = 100
+    html = '<main>Content unavailable</main>'
+    for (let i = 0; i < 2; i++)
+      expect(await viewer.lookup(reelTarget)).toMatchObject({ status: 'failed', reason: 'exit_1' })
+    expect(fetcher).toHaveBeenCalledTimes(5)
+  })
 
   it('reads author and caption from metadata on a gated video post without taking og:image', async () => {
     const html = `<html><head>

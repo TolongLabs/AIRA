@@ -94,6 +94,7 @@ export interface TurnInput {
   groupChat?: { senderId: string; content: string; at: string }[]
   /** Why a shared post's media was not sent, one plain cause each. Present only on a media notice turn. */
   mediaNotice?: string[]
+  acceptsVideo?: boolean
   /** The line of each read post a media notice explains, as untrusted text (ADR-0219). */
   mediaNoticePosts?: string[]
   /** True when this turn carries its own shape (media notice, research job, hand-over): no situational coverage. */

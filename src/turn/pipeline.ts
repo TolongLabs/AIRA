@@ -623,12 +623,13 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
             now
           )
         : []
+    const acceptsVideo = deps.media?.acceptsVideo === true && settings['features.media']?.value !== false
     const input: TurnInput = {
       context,
       window: !contextOn || maxMessages === 0 ? pending : trimmed,
       pending,
       ...(groupChat.length > 0 ? { groupChat } : {}),
-      ...(notice ? { mediaNotice: notice } : {}),
+      ...(notice ? { mediaNotice: notice, acceptsVideo } : {}),
       ...(noticePosts && noticePosts.length > 0 ? { mediaNoticePosts: noticePosts } : {})
     }
     outcome.fields.windowSize = input.window.length
@@ -1160,7 +1161,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         const promptText = mediaPromptText(
           combined,
           pack.lines.unreadableMedia,
-          (url) => context.sources.find({ url })?.id
+          (url) => context.sources.find({ url })?.id,
+          acceptsVideo
         )
         if (promptText.length > 0) input.media = promptText
         outcome.calls.push(...combined.calls)

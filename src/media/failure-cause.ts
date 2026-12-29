@@ -13,6 +13,17 @@ export const SILENT_REASONS: ReadonlySet<string> = new Set([
   'cache_hit'
 ])
 
+export const AGE_RESTRICTED = 'Instagram age-restricted this Reel, so you could not watch it.'
+export function restrictionAdvice(acceptsVideo: boolean): string {
+  const suggestion = acceptsVideo
+    ? 'You may suggest attaching the video directly here.'
+    : 'Do not suggest attaching a video here.'
+  return (
+    'Explain this once in your own voice in the chat’s language. Do not infer anyone’s age or an age limit. ' +
+    suggestion
+  )
+}
+
 const GATED = 'The platform shows this post only to signed-in or age-checked viewers.'
 const GONE = 'The post looks deleted, private or the link is broken.'
 const SLOW = 'The platform did not answer in time. Sharing it again in a minute may work.'
@@ -22,6 +33,7 @@ const PREVIEW = 'Only a preview was visible, not the post’s own photos or vide
 const UNOPENED = 'The post could not be opened.'
 
 const CAUSES: Readonly<Record<string, string>> = {
+  age_restricted: AGE_RESTRICTED,
   gated: GATED,
   not_found: GONE,
   missing_post: GONE,
@@ -41,8 +53,9 @@ const CAUSES: Readonly<Record<string, string>> = {
 }
 
 /** The cause to give the character for a link that sent nothing, or null when the link stays silent. */
-export function causeFor(reason: string | null | undefined): string | null {
+export function causeFor(reason: string | null | undefined, platform?: string): string | null {
   if (!reason || SILENT_REASONS.has(reason)) return null
   if (/^http_5\d\d$/.test(reason)) return SLOW
+  if (platform === 'instagram' && CAUSES[reason] === GONE) return UNOPENED
   return CAUSES[reason] ?? UNOPENED
 }

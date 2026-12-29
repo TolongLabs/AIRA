@@ -4,6 +4,7 @@ import { retryDelayMs } from '../models/retry-delay.js'
 import type { SocialLookupObserver, SocialPost } from '../social/types.js'
 import { PLATFORM_NAME } from '../social/urls.js'
 import type { ModelCallRecord } from '../turn/types.js'
+import { AGE_RESTRICTED, restrictionAdvice } from './failure-cause.js'
 import { type GatewayDir, type LoadedFile, loadGatewayFile, type MediaUnreadable } from './files.js'
 import type { MediaReading, MediaWatcher } from './gemini-watcher.js'
 import { mediaBlock, readMedia, sanitizeMediaText } from './intake.js'
@@ -48,6 +49,8 @@ export interface TurnMediaResult {
 }
 
 export interface TurnMedia {
+  /** Whether this gateway can pass video attachments to the watcher. */
+  acceptsVideo?: boolean
   /**
    * Reads the files of a turn at once, inside the turn deadline. Never throws. Each file is checked once and the check
    * serves both the watcher and `pictures`. `pictures` also checks the pictures when no watcher reads them.
@@ -174,6 +177,7 @@ export function createTurnMedia(options: TurnMediaOptions): TurnMedia {
     attachment.kind === 'image' && loaded.ok === true && loaded.kind === 'image'
 
   return {
+    acceptsVideo: !!options.watcher && options.gatewayDirs.length > 0,
     async read(attachments, deadline, readOptions) {
       const off = attachments.map((attachment) => ({ kind: KIND_NAME[attachment.kind], reason: 'off' as const }))
       if (readOptions?.enabled === false) return { readings: [], unreadable: off, calls: [] }
@@ -375,7 +379,8 @@ function mediaIntro(hasFiles: boolean, hasLinks: boolean): string {
 export function mediaPromptText(
   result: Pick<TurnMediaResult, 'readings' | 'links' | 'unreadable'>,
   unreadableLine: string,
-  sourceForUrl?: (url: string) => string | undefined
+  sourceForUrl?: (url: string) => string | undefined,
+  acceptsVideo = false
 ): string {
   const parts: string[] = []
   const links = result.links ?? []
@@ -402,6 +407,7 @@ export function mediaPromptText(
     parts.push(
       '<media-unreadable>',
       ...result.unreadable.map((item) => {
+        if (item.cause === AGE_RESTRICTED) return `(${item.cause})`
         const displayKind = item.kind.endsWith(' link') ? `${item.kind.slice(0, -5)} post` : item.kind
         return item.cause
           ? `(The ${displayKind} could not be opened: ${item.cause})`
@@ -409,7 +415,9 @@ export function mediaPromptText(
       }),
       result.unreadable.some((item) => ATTACHMENT_KIND_NAMES.has(item.kind))
         ? 'Briefly acknowledge what you could not read in your own voice. Do not ask the sender to resend attached files.'
-        : `Tell the sender so in your own voice, in the sense of: "${unreadableLine}"`,
+        : result.unreadable.some((item) => item.cause === AGE_RESTRICTED)
+          ? restrictionAdvice(acceptsVideo)
+          : `Tell the sender so in your own voice, in the sense of: "${unreadableLine}"`,
       '</media-unreadable>'
     )
   }

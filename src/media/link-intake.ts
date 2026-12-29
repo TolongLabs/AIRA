@@ -339,13 +339,14 @@ export function createLinkReader(options: LinkReaderOptions): LinkReader {
         if (lookup.status === 'failed') {
           options.logger?.warn('media.link_failed', { platform: lookup.platform, reason: lookup.reason })
           const tried = triedFailed(target, lookup.canonicalUrl)
+          const cause = causeFor(lookup.reason, lookup.platform)
           return {
             readings: [],
             unreadable: [
               {
                 kind: `${PLATFORM_NAME[lookup.platform]} link`,
                 reason: 'link',
-                ...(causeFor(lookup.reason) ? { cause: causeFor(lookup.reason)! } : {})
+                ...(cause ? { cause } : {})
               }
             ],
             ...(tried.length > 0 ? { tried } : {}),
@@ -357,6 +358,15 @@ export function createLinkReader(options: LinkReaderOptions): LinkReader {
         // Carry the same ModelPostResult on readable and partial reads, keeping the rich post for attachments.
         const modelResult = modelPostResult(toPostPortResult(post, { missing: lookup.missing }))
         const note = modelResult.note ? { note: modelResult.note } : {}
+        if (trace?.reason === 'age_restricted' || (trace?.reason === 'gated' && post.platform === 'instagram')) {
+          return {
+            readings: [],
+            links: [{ post, result: modelResult, ...note }],
+            unreadable: [{ kind: 'Instagram link', reason: 'link', cause: causeFor(trace.reason)! }],
+            tried: triedFailed(target, post.canonicalUrl),
+            calls: []
+          }
+        }
         const tried = triedOf(target, post)
         if (controller.signal.aborted || remainingMs() <= 0) {
           if (post.platform !== 'youtube') {

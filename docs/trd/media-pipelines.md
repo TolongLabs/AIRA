@@ -506,7 +506,9 @@ search results must respect host exclusions before retrieving or passing content
   the page's metadata. The reader takes only those two, never the cover, so the lookup is partial with media missing.
   For a Reel, check the signed-out page's active error view even when the wrapper is missing. Accept only an
   explicit age restriction for the requested post, including one in the data used to render its error screen.
-  Never infer it from a route, a status, a caption, hidden translations, or a failed extractor. Stop media
+  Inspect at most 4 MiB and 64 levels of the public error view. Read active, route-bound rendering data
+  without running page scripts. Never infer a restriction from a route, a status, a caption, hidden
+  translations, or a failed extractor. Stop media
   attempts on confirmation. Do not sign in, load cookies, follow links or retry for restricted media.
   [ADR-0236](../decisions/0236-bound-social-reads-by-evidence.md) records the timing and access decisions.
   There is no third Instagram reader: a paid scraper also answered `restricted_page` for the gated post
@@ -814,7 +816,8 @@ A member who shares a post and gets nothing back learns why, in the character's 
   mirror, service, model, file path or code.
 
   Explain an age restriction in the chat's language, without inferring the member's age or a threshold. Only
-  suggest a direct attachment when video is supported. Keep the ordinary sign-in explanation for an unconfirmed
+  suggest a direct attachment when file intake is configured and enabled in this chat. Keep the ordinary
+  sign-in explanation for an unconfirmed
   gate, and a neutral cause for an ambiguous response. The same rules apply to addressed turns and notices.
 
   | Reasons                                                                                      | Cause given to the character                                                |
@@ -831,7 +834,7 @@ A member who shares a post and gets nothing back learns why, in the character's 
 - **Who explains it.** For a group message that did not address AIRA, the autofetch answer carries a `notice` for every
   counted link. In a DM, and for a group message addressed to AIRA, the normal turn reads one post link: the first whose
   platform passes the chat's `features.media` or `features.social` switch and its `social.platforms.<id>` read switch.
-  When that link's lookup fails, the reply's `<media-unreadable>` block carries the same cause, so the reply explains
+  When that link fails or supplies only gated Instagram metadata, the reply’s `<media-unreadable>` block carries the cause, so the reply explains
   it. Every other cause, from any other link or from any reason but a failed lookup, reaches the autofetch answer's
   `notice` there too. A merged burst whose reply reads a link from another message may then name a cause twice or
   leave an older message's failed link unexplained, and a direct command, which reads no link, leaves that link's

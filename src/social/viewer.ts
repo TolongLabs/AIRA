@@ -11,7 +11,7 @@ import {
   type SocialMirrorSettings
 } from './readers.js'
 import { resolveShareLink } from './share.js'
-import type { PostField, SocialLookupTrace, SocialPost, SocialPostLookup } from './types.js'
+import type { GateReason, PostField, SocialLookupTrace, SocialPost, SocialPostLookup } from './types.js'
 import type { SocialPlatform, SocialPostTarget } from './urls.js'
 import { runYtDlp } from './yt-dlp.js'
 
@@ -70,6 +70,7 @@ const FIXED_REASONS: ReadonlySet<string> = new Set([
   'spawn_error',
   'unsupported',
   'unsupported_url',
+  'age_restricted',
   'gated'
 ])
 
@@ -91,8 +92,8 @@ function isReportableFailure(attempt: ChainAttempt): boolean {
 
 /** The first reportable reason an attempt gave. Silent fallback readers stay internal so the next reader reports. */
 function reasonOf(outcome: Extract<ChainOutcome, { status: 'failed' }>): string {
-  if (outcome.attempts.some((attempt) => attempt.reason === 'gated')) return 'gated'
-  return outcome.attempts.find(isReportableFailure)?.reason ?? 'no_post_data'
+  const reason = outcome.attempts.find(isReportableFailure)?.reason
+  return reason && reason !== 'age_restricted' ? reason : 'no_post_data'
 }
 
 /** Resolves to `onAbort` as soon as the signal aborts, even when the work ignores it. */
@@ -114,11 +115,15 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal, onAbort: T): Pro
   })
 }
 
+type CachedRead = { post: SocialPost; missing: PostField[]; reason?: GateReason } | { reason: 'age_restricted' }
+
+// Instagram's lookup key alone does not distinguish /p/ from /reel/.
+function cacheKey(target: SocialPostTarget): string {
+  return target.platform === 'instagram' ? target.canonicalUrl : target.lookupKey
+}
+
 export class SocialPostViewer {
-  private readonly cache = new Map<
-    string,
-    { post: SocialPost; missing: PostField[]; gated: boolean; expiresAt: number }
-  >()
+  private readonly cache = new Map<string, CachedRead & { expiresAt: number }>()
   private readonly pending = new PendingRequests<{ result: ReadResult; trace?: SocialLookupTrace }>()
   private readonly shareCache = new Map<string, { target: SocialPostTarget; expiresAt: number }>()
   private readonly pds: BlueskyPdsDirectory
@@ -160,10 +165,11 @@ export class SocialPostViewer {
     // Without the extractor, a platform that needs it stays unreadable. That is expected, not a fault to warn about.
     if (requiresExtractor(target, this.settings.mirrors) && !this.ytDlpAvailable)
       return failure(target.platform, 'binary_missing')
-    const cached = this.getCached(target.lookupKey)
+    const cached = this.getCached(cacheKey(target))
     // The cache key ignores timestamps, so the cached post's target may carry another link's `t=`.
     if (cached) {
-      observe?.({ reason: cached.gated ? 'gated' : 'cache_hit', attempts: [] })
+      observe?.({ reason: cached.reason ?? 'cache_hit', attempts: [] })
+      if (!('post' in cached)) return failure(target.platform, cached.reason)
       return found(cached.post, cached.missing, target)
     }
     if (signal?.aborted) return failure(target.platform, 'timeout')
@@ -270,9 +276,10 @@ export class SocialPostViewer {
       if (resolved.canonicalUrl !== requested.canonicalUrl) resolvedCanonical = resolved.canonicalUrl
 
       if (requested.needsRedirect) {
-        const cached = this.getCached(resolved.lookupKey)
+        const cached = this.getCached(cacheKey(resolved))
         if (cached) {
-          observe?.({ ...resolution, attempts: [], reason: cached.gated ? 'gated' : 'cache_hit' })
+          observe?.({ ...resolution, attempts: [], reason: cached.reason ?? 'cache_hit' })
+          if (!('post' in cached)) return { status: 'failed', reason: cached.reason, canonicalUrl: resolvedCanonical }
           return { status: 'found', post: cached.post, missing: cached.missing }
         }
       }
@@ -296,12 +303,19 @@ export class SocialPostViewer {
           budgetMs: lookupTimeoutMs
         }
       )
-      const gated = outcome.status !== 'failed' && outcome.attempts.some((attempt) => attempt.reason === 'gated')
+      const gate = outcome.attempts.some(
+        (attempt) => attempt.readerId === 'instagram.page' && attempt.reason === 'age_restricted'
+      )
+        ? 'age_restricted'
+        : outcome.attempts.some((attempt) => attempt.reason === 'gated')
+          ? 'gated'
+          : undefined
       // A gated post shows its caption only, so its media is missing even when the caption completes the chain.
-      if (gated && !outcome.missing.includes('media')) outcome.missing.push('media')
-      observe?.({ ...resolution, attempts: outcome.attempts, ...(gated ? { reason: 'gated' } : {}) })
+      if (gate && outcome.status !== 'failed' && !outcome.missing.includes('media')) outcome.missing.push('media')
+      observe?.({ ...resolution, attempts: outcome.attempts, ...(gate ? { reason: gate } : {}) })
       if (outcome.status === 'failed') {
-        const reason = controller.signal.aborted ? 'timeout' : reasonOf(outcome)
+        const reason = gate ?? (controller.signal.aborted ? 'timeout' : reasonOf(outcome))
+        if (reason === 'age_restricted') this.setCached(cacheKey(resolved), { reason })
         this.logLookup(requested.platform, 'failed', outcome.attempts, reason)
         return {
           status: 'failed',
@@ -310,7 +324,7 @@ export class SocialPostViewer {
         }
       }
       this.logLookup(requested.platform, outcome.missing.length > 0 ? 'partial' : outcome.status, outcome.attempts)
-      this.setCached(resolved.lookupKey, outcome.post, outcome.missing, gated)
+      this.setCached(cacheKey(resolved), { post: outcome.post, missing: outcome.missing, reason: gate })
       return { status: 'found', post: outcome.post, missing: outcome.missing }
     } catch {
       const reason = controller.signal.aborted ? 'timeout' : 'network_error'
@@ -326,7 +340,7 @@ export class SocialPostViewer {
     }
   }
 
-  private getCached(key: string): { post: SocialPost; missing: PostField[]; gated: boolean } | null {
+  private getCached(key: string): CachedRead | null {
     const entry = this.cache.get(key)
     if (!entry) return null
     if (entry.expiresAt <= this.now()) {
@@ -338,10 +352,10 @@ export class SocialPostViewer {
     return entry
   }
 
-  private setCached(key: string, post: SocialPost, missing: PostField[], gated = false): void {
+  private setCached(key: string, entry: CachedRead): void {
     if (this.settings.cacheTtlMs === 0) return
     this.cache.delete(key)
-    this.cache.set(key, { post, missing, gated, expiresAt: this.now() + this.settings.cacheTtlMs })
+    this.cache.set(key, { ...entry, expiresAt: this.now() + this.settings.cacheTtlMs })
     while (this.cache.size > this.settings.maxCacheEntries) {
       const oldest = this.cache.keys().next().value
       if (oldest === undefined) break

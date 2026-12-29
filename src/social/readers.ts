@@ -499,15 +499,19 @@ function instagramPageReader(env: ReaderEnv, onGated: () => void): SocialReader 
     async read(target, ctx): Promise<ReaderResult> {
       try {
         const response = await ctx.fetcher(target.canonicalUrl, { headers: META_PAGE_HEADERS, signal: ctx.signal })
-        if (!response.ok) {
+        if (!response.ok && (response.status < 400 || !target.canonicalUrl.includes('/reel/'))) {
           await response.body?.cancel()
           return { ok: false, reason: `http_${response.status}` }
         }
         const result = parseInstagramPageResult(await response.text(), target, ctx.maxTextChars)
+        if (!response.ok && !(result.status === 'gated' && result.reason === 'age_restricted')) {
+          return { ok: false, reason: `http_${response.status}` }
+        }
         if (result.status === 'post') return { ok: true, post: result.post }
         if (result.status === 'gated') {
           onGated()
-          return result.post ? { ok: true, post: result.post, reason: 'gated' } : { ok: false, reason: 'gated' }
+          const reason = result.reason ?? 'gated'
+          return result.post ? { ok: true, post: result.post, reason } : { ok: false, reason }
         }
         return { ok: false, reason: 'no_post_data' }
       } catch {

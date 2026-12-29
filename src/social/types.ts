@@ -56,6 +56,8 @@ export interface SocialPost {
 /** A field a post can lack. Its readers and the chain's completeness rules use the same names. */
 export type PostField = 'text' | 'author' | 'media' | 'video'
 
+export type GateReason = 'gated' | 'age_restricted'
+
 export type SocialPostLookup =
   | { status: 'found'; post: SocialPost; missing?: PostField[] }
   | { status: 'failed'; platform: SocialPlatform; reason: string; canonicalUrl?: string }
