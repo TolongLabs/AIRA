@@ -215,6 +215,7 @@ export interface ReplyVision {
   images: readonly ModelImage[]
   onRead?: () => void
   readonly attemptedWatcher?: boolean
+  readonly hasWatcher?: boolean
   allowed: () => boolean
   evidence: (signal?: AbortSignal) => Promise<string>
   messageIndex: number
