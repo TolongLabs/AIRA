@@ -7,6 +7,8 @@ services:
     image: '@IMAGE@'
     command: ['node', 'dist/src/whatsapp-runtime/main.js']
     restart: unless-stopped
+    labels:
+      io.tolonglabs.aira.link-credential: '@TOKEN_ID@'
     user: '@USER@'
     read_only: true
     tmpfs:
