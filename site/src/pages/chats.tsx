@@ -1,7 +1,7 @@
 import { TimeField } from '@/dashboard/form-select'
 import { Loading } from '@/dashboard/loading'
 import { ChatAccess } from '@/dashboard/chat-access'
-import { ChatActivation, type PageRead, useActivation } from '@/dashboard/chat-activation'
+import { ChatActivation, chatFacts, type PageRead, useActivation } from '@/dashboard/chat-activation'
 import { InstallationContext } from '@/dashboard/context'
 import { useStandaloneCapabilities } from '@/dashboard/standalone-capability'
 import type { StandaloneControls } from '@/lib/core'
@@ -18,6 +18,7 @@ import {
   ChatSettingsViewModel,
   personaChoices,
   personaLabel,
+  pinnedStarter,
   standaloneChatFeature
 } from '@/lib/chat-view-model'
 import {
@@ -42,32 +43,39 @@ import { cn, midTrunc } from '@/lib/utils'
    set here can be cleared, and the level above applies again. Writes go one key
    at a time through PUT /api/settings, and on/off through the status route. */
 
-type Load<T> = PageRead & { data?: T }
+type Load<T> = PageRead<T>
 
 function useCore<T>(fetcher: () => Promise<T>): Load<T> {
-  const [state, setState] = useState<{ data?: T; error?: string; loading: boolean; read: number }>({
+  const [state, setState] = useState<{ data?: T; error?: string; loading: boolean; read: number; settled: number }>({
     loading: true,
-    read: 0
+    read: 0,
+    settled: 0
   })
   const [tick, setTick] = useState(0)
   const reads = useRef(0)
+  // Answers are applied in the order their reads started: an older one never replaces a newer one.
+  const reread = useCallback(async () => {
+    const n = ++reads.current
+    setState((s) => ({ ...s, loading: true }))
+    try {
+      const data = await fetcher()
+      setState((s) => (n > s.settled ? { data, loading: n < reads.current, read: n, settled: n } : s))
+      return { n, data }
+    } catch (error) {
+      setState((s) => (n > s.settled ? { ...s, error: reasonText(error), loading: n < reads.current, settled: n } : s))
+      throw error
+    }
+  }, [fetcher])
   // biome-ignore lint/correctness/useExhaustiveDependencies: tick is the reload signal
   useEffect(() => {
-    let live = true
-    const read = ++reads.current
-    setState((s) => ({ ...s, loading: true }))
-    fetcher().then(
-      (data) => live && setState({ data, loading: false, read }),
-      (error: unknown) => live && setState((previous) => ({ ...previous, error: reasonText(error), loading: false }))
-    )
-    return () => {
-      live = false
-    }
-  }, [tick])
+    // The failure is in the state.
+    reread().catch(() => undefined)
+  }, [tick, reread])
   return {
     ...state,
     started: useCallback(() => reads.current, []),
-    reload: useCallback(() => setTick((n) => n + 1), [])
+    reload: useCallback(() => setTick((n) => n + 1), []),
+    reread
   }
 }
 
@@ -727,8 +735,8 @@ function ChatRow({
   toolCatalog: Load<CoreToolCatalog>
   controls: StandaloneControls
   characters: CoreCharacter[]
-  chatsRead: PageRead
-  charactersRead: PageRead
+  chatsRead: Load<{ chats: CoreChat[] }>
+  charactersRead: Load<{ characters: CoreCharacter[] }>
   onChanged: () => void
   /** Kept by the page, so a chat that moves between On and Off stays open. */
   open: boolean
@@ -819,14 +827,13 @@ function ChatRow({
      is gated, or turns out to be on a fresh read, gets the choice staged and nothing written. */
   const saveCharacter = async (id: string | null): Promise<boolean> => {
     if (!standalone) return write('character', id)
-    let revision = chat.activationRevision
     if (!gated) {
       setBusy(true)
       try {
-        const now = (await core.chats()).chats.find((item) => item.chatId === chat.chatId)
+        const { n, data } = await chatsRead.reread()
+        const now = data.chats.find((item) => item.chatId === chat.chatId)
         if (now?.status === 'active') return await write('character', id)
-        revision = now?.activationRevision
-        onChanged()
+        if (now) activation.seen(n, chatFacts(now))
       } catch (error) {
         toast(reasonText(error), false)
         return false
@@ -835,17 +842,17 @@ function ChatRow({
       }
     }
     setConflict((value) => (value?.key === 'character' ? null : value))
-    const staged = characters.find((item) => item.id === id)
-    if (staged) activation.choose(staged, revision)
+    const known = characters.some((item) => item.id === id)
+    if (known) activation.choose(id as string)
     else if (id === null)
       toast('This chat is not answering, so its character was not cleared. Choose one and turn replies on.', false)
     else toast(reasonText(new CoreError(400, 'unknown_character')), false)
-    return staged !== undefined
+    return known
   }
   const save = (key: string, value: unknown) =>
     key === 'character' ? saveCharacter(value as string | null) : write(key, value)
   const clear = (key: string) => save(key, null)
-  const pickedCharacter = (gated ? activation.preview?.pack.id : undefined) ?? character
+  const pickedCharacter = (gated ? activation.state.preview?.pack.id : undefined) ?? character
 
   const facts = [
     pack?.displayName ?? (character ? `${character} (not loaded)` : 'no character'),
@@ -855,14 +862,7 @@ function ChatRow({
   const accessControls = (
     <>
       {gated ? (
-        <ChatActivation
-          activation={activation}
-          chat={chat}
-          current={character}
-          characters={characters}
-          loading={charactersRead.loading}
-          error={charactersError}
-        />
+        <ChatActivation activation={activation} />
       ) : (
         <div className="border-b border-line-2 px-4 py-4">
           <Toggle
@@ -1084,7 +1084,7 @@ function ChatRow({
                               name={'persona-' + chat.chatId}
                               value={persona.id}
                               checked={pickedCharacter === persona.id}
-                              disabled={busy || activation.busy || unread}
+                              disabled={busy || !activation.canChoose}
                               onChange={() => void save('character', persona.id)}
                             />
                             <ProfileImage
@@ -1106,11 +1106,12 @@ function ChatRow({
                         options={personaChoices(characters, character, installation).map((c) => ({
                           value: c.id,
                           label: personaLabel(c, installation),
+                          keep: pinnedStarter(c, installation),
                           hint: `${c.id} · ${c.source === 'data' ? 'uploaded' : 'built in'}`
                         }))}
                         value={pickedCharacter ?? null}
                         onChange={(id) => void save('character', id)}
-                        disabled={busy || activation.busy || unread}
+                        disabled={busy || !activation.canChoose}
                       />
                     ) : charactersError ? (
                       <Empty>Character list unavailable: {charactersError}</Empty>
@@ -1519,8 +1520,8 @@ function Group({
   toolCatalog: Load<CoreToolCatalog>
   controls: StandaloneControls
   characters: CoreCharacter[]
-  chatsRead: PageRead
-  charactersRead: PageRead
+  chatsRead: Load<{ chats: CoreChat[] }>
+  charactersRead: Load<{ characters: CoreCharacter[] }>
   onChanged: () => void
   openId: string | null
   setOpenId: (id: string | null) => void
@@ -1920,10 +1921,11 @@ export default function ChatsPage({
 
   footerId
 }: { selectedId?: string; footerId?: string } = {}) {
-  const chats = useCore(core.chats)
-  const packs = useCore(core.characters)
-  const tools = useCore(core.tools)
   const standalone = useContext(InstallationContext) === 'standalone'
+  // Standalone activation rests on these reads, so there an unreadable or malformed answer is a failed read.
+  const chats = useCore(standalone ? core.settingsChats : core.chats)
+  const packs = useCore(standalone ? core.checkedCharacters : core.characters)
+  const tools = useCore(core.tools)
   const controls = useStandaloneCapabilities(standalone)
   const all = chats.data?.chats ?? []
   const on = useMemo(() => all.filter((c) => c.status === 'active'), [all])

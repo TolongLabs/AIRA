@@ -1,163 +1,153 @@
-import { useCallback, useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Button, Empty, Picker } from '@/components/ui'
 import { Loading } from '@/dashboard/loading'
-import { ACTIVATION_REFUSAL_CODES, personaChoices, personaLabel } from '@/lib/chat-view-model'
+import { personaChoices, personaLabel, pinnedStarter } from '@/lib/chat-view-model'
 import { type CoreCharacter, type CoreChat, CoreError, core, reasonText } from '@/lib/core'
 import { toast } from '@/lib/hooks'
+import {
+  type Activation,
+  type ActivationEvent,
+  type Answer,
+  canActivate,
+  canChoose,
+  type ChatFacts,
+  gated,
+  initialActivation,
+  isRefusal,
+  notice,
+  readError,
+  reduce,
+  unread
+} from './activation-state'
 
 /* Standalone activation of one pending chat (docs/trd/site.md#starter-selection). Choosing only previews:
-   the one write binds the previewed pack and turns replies on. */
+   the one write binds the previewed pack and turns replies on. The states are in activation-state.ts. */
 
 /** One of the page's reads, numbered so that a caller can tell a later read from one already on its way. */
-export interface PageRead {
+export interface PageRead<T> {
+  data?: T
   loading: boolean
   error?: string
-  /** The number of the latest read that succeeded. */
+  /** The number of the latest read that succeeded, and of the latest that settled either way. */
   read: number
+  settled: number
   /** The number of the latest read that started. */
   started: () => number
   reload: () => void
+  /** Reads now, applies the answer to the page and also returns it. */
+  reread: () => Promise<{ n: number; data: T }>
 }
 
-type ActivationChat = Pick<CoreChat, 'chatId' | 'status' | 'activationRevision'>
+type ChatsRead = PageRead<{ chats: CoreChat[] }>
+type CharactersRead = PageRead<{ characters: CoreCharacter[] }>
 
-/** What the owner reviewed: the pack as shown, and the chat as it stood then. */
-interface Preview {
-  pack: CoreCharacter
-  revision: string | undefined
+export function chatFacts(chat: CoreChat): ChatFacts {
+  const character = chat.settings.character?.value
+  return {
+    status: chat.status,
+    activationRevision: chat.activationRevision,
+    ...(typeof character === 'string' && character !== '' ? { character } : {})
+  }
 }
 
-interface Refusal {
-  text: string
-  reload: boolean
-  /** The reads that had started when Reload was asked. */
-  after?: { chats: number; characters: number }
+/** What the page has read, as the events the state has not seen yet leave it. */
+function observe(state: Activation, chat: CoreChat, chats: ChatsRead, characters: CharactersRead): Activation {
+  const events: ActivationEvent[] = [
+    { type: 'started', source: 'chats', n: chats.started() },
+    { type: 'started', source: 'characters', n: characters.started() }
+  ]
+  if (chats.read) events.push({ type: 'succeeded', source: 'chats', n: chats.read, chat: chatFacts(chat) })
+  if (chats.error) events.push({ type: 'failed', source: 'chats', n: chats.settled, error: chats.error })
+  const packs = characters.data?.characters
+  if (packs) events.push({ type: 'succeeded', source: 'characters', n: characters.read, packs })
+  if (characters.error)
+    events.push({ type: 'failed', source: 'characters', n: characters.settled, error: characters.error })
+  return events.reduce(reduce, state)
 }
 
-/** An activation the page has not read back. Unconfirmed: the answer was lost, so it may or may not have landed. */
-interface Written {
-  after: number
-  unconfirmed: boolean
-}
+/** The activation state of one chat, fed by the page's reads. The caller keys its component by chat id. */
+export function useActivation(standalone: boolean, chat: CoreChat, chats: ChatsRead, characters: CharactersRead) {
+  const [, render] = useState(0)
+  // Held in a ref, so that a second click in the same frame sees the first one's state.
+  const store = useRef<Activation | null>(null)
+  const state = observe(store.current ?? initialActivation(chatFacts(chat)), chat, chats, characters)
+  store.current = state
 
-/** The preview, the refusal and the unread write of one chat. The caller keys its component by chat id. */
-export function useActivation(standalone: boolean, chat: ActivationChat, chats: PageRead, characters: PageRead) {
-  // The previewed copy, not the id: it stays on screen and keeps both revisions when the lists change.
-  const [preview, setPreview] = useState<Preview | null>(null)
-  const [refusal, setRefusal] = useState<Refusal | null>(null)
-  const [written, setWritten] = useState<Written | null>(null)
-  const [busy, setBusy] = useState(false)
-  const after = refusal?.after
-  const reread = after !== undefined && chats.read > after.chats && characters.read > after.characters
-  const preselect = useCallback(
-    (pack: CoreCharacter) => setPreview((previous) => previous ?? { pack, revision: chat.activationRevision }),
-    [chat.activationRevision]
-  )
+  const dispatch = useCallback((event: ActivationEvent) => {
+    const before = store.current as Activation
+    const next = reduce(before, event)
+    if (next !== before) {
+      store.current = next
+      render((n) => n + 1)
+    }
+    return next !== before
+  }, [])
+  /** The reads that have started by now, told to the state before an event that depends on them. */
+  const mark = () => {
+    dispatch({ type: 'started', source: 'chats', n: chats.started() })
+    dispatch({ type: 'started', source: 'characters', n: characters.started() })
+  }
 
-  /** No read that started after the activation's answer has succeeded. */
-  const unread = written !== null && chats.read <= written.after
+  useEffect(() => {
+    if (state.phase.name === 'done') toast('Replies are on for this chat.')
+  }, [state.phase])
 
   return {
-    /** The one test of whether this chat's character and replies go through the block. It holds while an
-     *  activation is unanswered or unread, whatever status the page holds by then. */
-    gated: standalone && (chat.status === 'pending' || busy || unread),
-    preview,
-    refusal,
-    busy,
-    reread,
-    reading: chats.loading || characters.loading,
-    readError: chats.error ?? characters.error,
-    unread,
-    unconfirmed: unread && written?.unconfirmed === true,
-    preselect,
-    choose(pack: CoreCharacter | undefined, revision = chat.activationRevision) {
-      setPreview(pack ? { pack, revision } : null)
-      if (!refusal?.reload || reread) setRefusal(null)
-    },
+    state,
+    gated: standalone && gated(state),
+    unread: unread(state),
+    canChoose: canChoose(state),
+    preselect: useCallback(() => dispatch({ type: 'preselect' }), [dispatch]),
+    choose: (id: string) => dispatch({ type: 'choose', id }),
+    /** A read made outside the page's own cycle, so that what it returned cannot be lost. */
+    seen: (n: number, facts: ChatFacts) => dispatch({ type: 'succeeded', source: 'chats', n, chat: facts }),
     reload() {
-      setRefusal((value) => value && { ...value, after: { chats: chats.started(), characters: characters.started() } })
+      mark()
+      dispatch({ type: 'reload' })
       characters.reload()
       chats.reload()
     },
     async activate() {
-      if (!preview?.pack.revision || !preview.revision) return
-      setBusy(true)
-      setRefusal(null)
+      if (!dispatch({ type: 'activate' })) return
+      // What is sent is what the state shows.
+      const { preview } = store.current as Activation
+      let answer: Answer = { kind: 'accepted' }
       try {
         await core.activateChat(chat.chatId, {
-          character: preview.pack.id,
-          characterRevision: preview.pack.revision,
-          expectedRevision: preview.revision
+          character: preview!.pack.id,
+          characterRevision: preview!.pack.revision!,
+          expectedRevision: preview!.revision!
         })
-        setWritten({ after: chats.started(), unconfirmed: false })
-        toast('Replies are on for this chat.')
-        chats.reload()
       } catch (cause) {
-        // Only a 4xx says that nothing was written.
-        if (cause instanceof CoreError && cause.status < 500)
-          setRefusal({ text: reasonText(cause), reload: ACTIVATION_REFUSAL_CODES.includes(cause.code) })
-        else {
-          setWritten({ after: chats.started(), unconfirmed: true })
-          chats.reload()
-        }
-      } finally {
-        setBusy(false)
+        answer =
+          cause instanceof CoreError && isRefusal(cause.status)
+            ? { kind: 'refused', code: cause.code, text: reasonText(cause) }
+            : { kind: 'unknown' }
       }
+      mark()
+      dispatch({ type: 'answered', answer })
+      if (answer.kind !== 'refused') chats.reload()
     }
   }
 }
 
-export function ChatActivation({
-  activation,
-  chat,
-  current,
-  characters,
-  loading,
-  error
-}: {
-  activation: ReturnType<typeof useActivation>
-  chat: ActivationChat
-  /** The chat's effective character, previewed without a choice when it is loaded. */
-  current?: string
-  characters: CoreCharacter[]
-  loading: boolean
-  error?: string
-}) {
-  const { preview, refusal, busy, reread, reading, readError, unread, unconfirmed, preselect } = activation
+export function ChatActivation({ activation }: { activation: ReturnType<typeof useActivation> }) {
+  const { state, preselect } = activation
+  const { packs: characters, preview, phase, characters: source } = state
   const chosen = preview?.pack ?? null
+  const shown = notice(state)
   const headingId = useId()
   const previewId = useId()
-  const inherited = characters.find((pack) => pack.id === current)
 
+  // The block is on screen, so the chat's own character is previewed.
   useEffect(() => {
-    if (inherited) preselect(inherited)
-  }, [inherited, preselect])
-
-  let outdated: string | undefined
-  if (chosen && !characters.some((pack) => pack.id === chosen.id && pack.revision === chosen.revision))
-    outdated = 'This character changed or is no longer loaded. Choose a character again.'
-  else if (preview && preview.revision !== chat.activationRevision)
-    outdated = 'This chat changed since the preview. Choose a character again.'
-  else if (chosen && !chosen.revision)
-    outdated = 'This character’s files could not be read in full, so it cannot be activated.'
-
-  let notice: { text: string; action?: string } | undefined
-  const failed = readError ? ' This page could not refresh. ' + readError : ''
-  if (unconfirmed) {
-    const next = readError ? failed : ' Reading the chat again…'
-    notice = { text: 'The activation result is not confirmed.' + next, action: readError ? 'Retry' : undefined }
-  } else if (unread) {
-    if (readError) notice = { text: 'Replies are on, but the chat is unread.' + failed, action: 'Retry' }
-  } else if (refusal) {
-    const again = refusal.reload && reread ? ' Choose a character again.' : ''
-    notice = { text: refusal.text + again + failed, action: refusal.reload && !reread ? 'Reload' : undefined }
-  } else if (readError) notice = { text: failed.trim(), action: 'Reload' }
-  else if (outdated && !busy) notice = { text: outdated }
+    preselect()
+  })
 
   let body = null
   if (!chosen && !characters.length) {
-    if (loading) body = <Loading>Loading characters…</Loading>
-    else if (error) body = <Empty>Character list unavailable: {error}</Empty>
+    if (source.settled < source.started) body = <Loading>Loading characters…</Loading>
+    else if (source.error) body = <Empty>Character list unavailable: {source.error}</Empty>
     else body = <Empty>No character pack is loaded.</Empty>
   }
   return (
@@ -168,19 +158,20 @@ export function ChatActivation({
         </h3>
         <p className="m-0 text-[0.92rem] text-muted">Choose Who Answers This Chat</p>
       </div>
-      {unread && !unconfirmed && !readError && <Loading>Refreshing this chat…</Loading>}
+      {phase.name === 'unread' && phase.confirmed && !readError(state) && <Loading>Refreshing this chat…</Loading>}
       {body ?? (
         <Picker
           ariaLabel="Character"
           options={personaChoices(characters, null, 'standalone').map((pack) => ({
             value: pack.id,
             label: personaLabel(pack, 'standalone'),
-            hint: `${pack.id} · ${pack.source === 'data' ? 'uploaded' : 'built in'}`
+            hint: `${pack.id} · ${pack.source === 'data' ? 'uploaded' : 'built in'}`,
+            keep: pinnedStarter(pack, 'standalone')
           }))}
           value={chosen?.id ?? null}
           placeholder={chosen ? personaLabel(chosen, 'standalone') : 'Choose a character'}
-          onChange={(id) => activation.choose(characters.find((pack) => pack.id === id))}
-          disabled={busy || unread}
+          onChange={activation.choose}
+          disabled={!activation.canChoose}
         />
       )}
       {chosen && (
@@ -200,31 +191,18 @@ export function ChatActivation({
           </dl>
         </div>
       )}
-      {notice && (
+      {shown && (
         <div role="alert" className="flex flex-wrap items-center gap-3">
-          <p className="m-0 text-[0.92rem] text-down">{notice.text}</p>
-          {notice.action && (
+          <p className="m-0 text-[0.92rem] text-down">{shown.text}</p>
+          {shown.action && (
             <Button size="sm" variant="outline" onClick={activation.reload}>
-              {notice.action}
+              {shown.action}
             </Button>
           )}
         </div>
       )}
       <div>
-        <Button
-          size="sm"
-          disabled={
-            busy ||
-            unread ||
-            reading ||
-            readError !== undefined ||
-            refusal?.reload === true ||
-            outdated !== undefined ||
-            !chosen?.revision ||
-            !preview?.revision
-          }
-          onClick={() => void activation.activate()}
-        >
+        <Button size="sm" disabled={!canActivate(state)} onClick={() => void activation.activate()}>
           Turn replies on
         </Button>
       </div>

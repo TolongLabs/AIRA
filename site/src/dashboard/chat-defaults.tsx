@@ -4,7 +4,13 @@ import { useContext, useEffect, useRef, useState } from 'react'
 import { Button, Card, Empty, Field, Input, Picker, Section, Segmented, Toggle } from '@/components/ui'
 import { dashboardHref } from '@/dashboard/navigation'
 import { authHeaders, requestToken } from '@/lib/api'
-import { CHAT_FEATURE_DEFINITIONS, personaChoices, personaLabel, standaloneChatFeature } from '@/lib/chat-view-model'
+import {
+  CHAT_FEATURE_DEFINITIONS,
+  personaChoices,
+  personaLabel,
+  pinnedStarter,
+  standaloneChatFeature
+} from '@/lib/chat-view-model'
 import { CoreError, core, reasonText, type CoreCharacter, type CoreChat, type Resolved } from '@/lib/core'
 import { toast, Toaster } from '@/lib/hooks'
 import { cn } from '@/lib/utils'
@@ -380,6 +386,7 @@ function CharacterRow({
       options={personaChoices(characters, current, installation).map((c) => ({
         value: c.id,
         label: personaLabel(c, installation),
+        keep: pinnedStarter(c, installation),
         hint: `${c.id} · ${c.source === 'data' ? 'uploaded' : 'built in'}`
       }))}
       value={current ?? null}

@@ -3,7 +3,7 @@ import { Slot } from '@radix-ui/react-slot'
 import * as React from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { DashboardContext } from '@/dashboard/context'
-import { useEffect, useRef, useState, useId } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useId } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
@@ -98,6 +98,8 @@ export interface PickerOption {
   label: string
   /** Second line — a jid, a last-seen, whatever tells two apart. */
   hint?: string
+  /** Stays in view when an unfiltered list is too long to show in full. */
+  keep?: boolean
 }
 
 export function Picker({
@@ -123,7 +125,8 @@ export function Picker({
 }) {
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
-  const [active, setActive] = useState(0)
+  // The highlighted option by its value, so that it stays the same one when the options change.
+  const [activeValue, setActiveValue] = useState<string>()
   const searchRef = useRef<HTMLInputElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -151,8 +154,26 @@ export function Picker({
           (o.hint ?? '').toLowerCase().includes(needle)
       )
     : options
-  const shown = matches.slice(0, MAX_RENDERED)
+  let shown = matches.slice(0, MAX_RENDERED)
+  const kept = needle ? undefined : matches.slice(MAX_RENDERED).find((o) => o.keep)
+  if (kept) shown = [...shown.slice(0, -1), kept]
   const hidden = matches.length - shown.length
+  const active = Math.max(
+    0,
+    shown.findIndex((o) => o.value === activeValue)
+  )
+  const highlighted = shown[active]?.value
+  const shownKey = JSON.stringify(shown.map((o) => o.value))
+
+  // New options: the highlight settles on one that is shown, and focus that was in the list goes with it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: shownKey is the change to react to
+  useLayoutEffect(() => {
+    if (!open) return
+    setActiveValue(highlighted)
+    const at = document.activeElement
+    if (at === document.body || listRef.current?.contains(at))
+      listRef.current?.querySelector<HTMLElement>('[data-active="true"]')?.focus({ preventScroll: true })
+  }, [shownKey])
 
   function close() {
     setOpen(false)
@@ -166,12 +187,7 @@ export function Picker({
 
   function toggle() {
     if (open) return setOpen(false)
-    setActive(
-      Math.max(
-        0,
-        options.slice(0, MAX_RENDERED).findIndex((o) => o.value === value)
-      )
-    )
+    setActiveValue(value ?? undefined)
     setOpen(true)
   }
 
@@ -185,7 +201,7 @@ export function Picker({
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
       const next = Math.max(0, Math.min(shown.length - 1, e.key === 'ArrowDown' ? active + 1 : active - 1))
-      setActive(next)
+      setActiveValue(shown[next]?.value)
       const option = listRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[next]
       if (e.target === searchRef.current) option?.scrollIntoView({ block: 'nearest' })
       else option?.focus()
@@ -227,7 +243,7 @@ export function Picker({
               aria-activedescendant={shown[active] ? `${listId}-${active}` : undefined}
               onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
                 setQ(e.target.value)
-                setActive(0)
+                setActiveValue(undefined)
               }}
               className="mb-1"
             />
@@ -244,12 +260,12 @@ export function Picker({
                 key={o.value}
                 id={`${listId}-${i}`}
                 data-active={i === active}
-                onFocus={() => setActive(i)}
+                onFocus={() => setActiveValue(o.value)}
                 type="button"
                 role="option"
                 aria-selected={o.value === value}
                 onMouseMove={(e) => {
-                  setActive(i)
+                  setActiveValue(o.value)
                   // Focus already on an option follows the pointer, so Enter takes the option shown.
                   if (listRef.current?.contains(document.activeElement)) e.currentTarget.focus({ preventScroll: true })
                 }}

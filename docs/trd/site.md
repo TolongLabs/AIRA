@@ -256,24 +256,28 @@ or the pack disappears, the form keeps the choice visible, says why and asks the
 
 - The block stays while an activation is unanswered or unread, whatever status the page holds by then.
 - Activation is disabled while the page is reading chats or characters, and after such a read fails.
-- A 4xx answer is a refusal. Each refusal code above stays until Reload has read both again and the owner has chosen
-  again.
-- A 5xx answer, a lost response or a network failure leaves the result unknown, not refused. The page says it is not
-  confirmed, reads the chat again, offers Retry if that read fails and allows no activation until a read that started
-  afterwards succeeds.
-- After an activation, the chat is not shown as pending until a read that started after the answer succeeds. A failed
-  read reports the failed refresh, offers Retry and keeps activation disabled.
+- Only a 400 to 499 answer is a refusal. The refusal and its preview stay, also on a chat that is active by then, until
+  the owner has asked for Reload and both reads made after it succeed. A pending chat then needs a new choice; an active
+  one closes the block.
+- Any other answer, an unreadable or malformed one, a lost response or a network failure leaves the result unknown, not
+  refused. The page says it is not confirmed, reads the chat again, offers Retry if that read fails and allows no
+  activation until a read that started afterwards succeeds.
+- The page says replies are on only after a read that started after the answer shows the chat active.
+- A finished activation clears its preview, so the next one previews the chat's character as it is then.
+- A successful answer that is unreadable or malformed is a failed read: the page keeps what it had and reports it.
 
 Every character write from a standalone Chat Settings page obeys the same rule, including a draft applied after a
 conflict. Before it writes to a chat it shows as active, the page reads the status again. A chat that needs the block
-gets the choice staged in the preview and nothing written; a clear writes nothing and says why.
+gets the choice staged in the preview and nothing written; a clear writes nothing and says why. What that read returned
+stays on the page even if a later read fails.
 
 Character Studio's Import source list and the Simulator's saved persona list follow the same rule in standalone; a
 host-managed installation lists every pack there.
 
 A shared picker changes a value only from its open list. Enter on a closed picker opens it. Its button never submits a
 form, its highlighted option is the one the keyboard takes, also after the pointer moves, its list has an accessible
-name and a disabled picker has no open list.
+name and a disabled picker has no open list. The highlight and the focus follow one option by its value when the options
+change. A list too long to show in full keeps the standalone starter in view until a filter is typed.
 
 The [operation contract](#character-studio-operation-contract) describes validation, revisions, expression
 conversion and recovery. The [state matrix](dashboard-state.md) identifies read-only sources and activation.

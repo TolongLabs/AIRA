@@ -515,9 +515,11 @@ it('stages a conflicting character draft, and writes nothing, once another tab t
     other.language('ms')
     await radio.click()
     const apply = page.getByRole('button', { name: 'Apply my draft', exact: true })
-    await page.getByRole('button', { name: 'Reload to compare', exact: true }).waitFor()
+    await apply.waitFor()
     other.off()
-    await page.getByRole('button', { name: 'Reload to compare', exact: true }).click()
+    await page.getByRole('tab', { name: 'Access' }).click()
+    await renameChat(page, 'Fixture Chat', 'Fixture Renamed')
+    await page.getByRole('switch', { name: 'Replies in this chat' }).waitFor({ state: 'hidden' })
     await apply.click()
     await apply.waitFor({ state: 'hidden' })
     await page.getByRole('tab', { name: 'Access' }).click()
@@ -542,10 +544,12 @@ it('drops a conflicting clear with a reason once another tab turned replies off'
     await clear.waitFor()
     other.language('ms')
     await clear.click()
-    await page.getByRole('button', { name: 'Reload to compare', exact: true }).waitFor()
-    other.off()
-    await page.getByRole('button', { name: 'Reload to compare', exact: true }).click()
     const apply = page.getByRole('button', { name: 'Apply my draft', exact: true })
+    await apply.waitFor()
+    other.off()
+    await page.getByRole('tab', { name: 'Access' }).click()
+    await renameChat(page, 'Fixture Chat', 'Fixture Renamed')
+    await page.getByRole('switch', { name: 'Replies in this chat' }).waitFor({ state: 'hidden' })
     await apply.click()
     await page.getByText('its character was not cleared', { exact: false }).waitFor()
     await apply.waitFor({ state: 'hidden' })
@@ -682,6 +686,185 @@ it('allows another activation after an unknown result only once a later read suc
     await block.getByText('not confirmed', { exact: false }).waitFor({ state: 'hidden' })
     await expect.poll(() => approve.isEnabled()).toBe(true)
     expect(at.status()).toBe('pending')
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+const STATUS = '**/owner-api/core/chats/*/status'
+const CHATS = '**/owner-api/core/chats'
+const down = { status: 500, json: { error: 'internal' } }
+/** A 200 answer cut off inside its body. */
+const truncated = { status: 200, contentType: 'application/json', body: '{"cha' }
+
+async function renameChat(page: Page, from: string, to: string) {
+  const label = page.getByLabel('Label for ' + from)
+  await label.fill(to)
+  await label.press('Enter')
+  await page.getByLabel('Label for ' + to).waitFor()
+}
+
+it('keeps a late refusal and its preview on a chat that another tab activated', async () => {
+  const at = await standalone()
+  try {
+    const { page, block, approve } = at
+    addPack(at.root, 'sample')
+    await page.goto(at.settings + '#access')
+    await at.choose('example · built in')
+    const answer = gate()
+    await page.route(STATUS, async (route) => {
+      // The other tab wins the race; this write is then really refused, and its answer is slow.
+      answering(at)
+      const response = await route.fetch()
+      await answer.opened
+      await route.fulfill({ response })
+    })
+    await approve.click()
+    await renameChat(page, 'Fixture Chat', 'Fixture Renamed')
+    answer.open()
+    const refusal = block.getByRole('alert')
+    await refusal.getByText('Replies are already on for this chat.', { exact: false }).waitFor({ timeout: 8_000 })
+    expect(await block.locator('dd').nth(1).textContent()).toBe('example')
+    expect(await page.getByRole('switch', { name: 'Replies in this chat' }).count()).toBe(0)
+    await refusal.getByRole('button', { name: 'Reload', exact: true }).click()
+    await block.waitFor({ state: 'hidden' })
+    await page.getByRole('switch', { name: 'Replies in this chat' }).waitFor()
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('takes a truncated readback as a failed read, not as a deleted chat', async () => {
+  const at = await standalone()
+  try {
+    const { page, block, approve } = at
+    await page.goto(at.settings + '#access')
+    await at.choose('example · built in')
+    await page.route(CHATS, (route) => route.fulfill(truncated))
+    await approve.click()
+    await block.getByText('could not refresh', { exact: false }).waitFor({ timeout: 8_000 })
+    expect(await page.getByText('Chat no longer exists.').count()).toBe(0)
+    expect(await page.getByText('Replies are on', { exact: false }).count()).toBe(0)
+    await page.unroute(CHATS)
+    await block.getByRole('button', { name: 'Retry', exact: true }).click()
+    await page.getByText('Replies are on for this chat.').waitFor()
+    await block.waitFor({ state: 'hidden' })
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+for (const [name, answer] of [
+  ['a truncated answer', truncated],
+  ['a 200 answer of the wrong shape', { status: 200, json: {} }],
+  ['a 300 answer', { status: 300, json: { error: 'unexpected' } }]
+] as const) {
+  it(`calls an activation unconfirmed after ${name}`, async () => {
+    const at = await standalone()
+    try {
+      const { page, block, approve } = at
+      await page.goto(at.settings + '#access')
+      await at.choose('example · built in')
+      await page.route(STATUS, (route) => route.fulfill(answer))
+      await page.route(CHATS, (route) => route.fulfill(down))
+      await approve.click()
+      await block.getByText('not confirmed', { exact: false }).waitFor({ timeout: 8_000 })
+      expect(await approve.isDisabled()).toBe(true)
+    } finally {
+      await at.close()
+    }
+  }, 120_000)
+}
+
+it('keeps what the status reread returned when the next read fails', async () => {
+  const at = await standalone()
+  try {
+    const { page, block } = at
+    addPack(at.root, 'sample')
+    const character = answering(at)
+    await page.goto(at.settings + '#character')
+    const radio = page.getByRole('radio', { name: /sample$/ })
+    await radio.waitFor()
+    elsewhere(at).off()
+    let reads = 0
+    await page.route(CHATS, (route) => (reads++ ? route.fulfill(down) : route.continue()))
+    await radio.click()
+    await expect.poll(() => radio.isChecked(), { timeout: 8_000 }).toBe(true)
+    await page.getByText('Nothing is saved until you turn replies on', { exact: false }).waitFor()
+    expect(await page.getByText(/Replies On/).count()).toBe(0)
+    expect(character()).toBe('"example"')
+    await page.getByRole('tab', { name: 'Access' }).click()
+    expect(await block.locator('dd').nth(1).textContent()).toBe('sample')
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('previews the current character after a finished activation, not the one it activated', async () => {
+  const at = await standalone()
+  try {
+    const { page, block, approve } = at
+    addPack(at.root, 'sample')
+    await page.goto(at.settings + '#access')
+    await at.choose('example · built in')
+    await approve.click()
+    await page.getByRole('switch', { name: 'Replies in this chat' }).waitFor()
+    const chatId = at.chat.chatId
+    setSetting(at.app.storage, { level: 'chat', scope: chatId, key: 'character', value: 'sample', actor: 'fixture' })
+    elsewhere(at).off()
+    await renameChat(page, 'Fixture Chat', 'Fixture Renamed')
+    await block.locator('dd').nth(1).getByText('sample', { exact: true }).waitFor({ timeout: 8_000 })
+    expect(await block.getByRole('alert').count()).toBe(0)
+    expect(await approve.isEnabled()).toBe(true)
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+for (const gone of ['other', 'sample'])
+  it(`keeps focus and highlight on one option when a reload removes ${gone}, with sample focused`, async () => {
+    const at = await standalone()
+    try {
+      const { page, block, approve } = at
+      addPack(at.root, 'other')
+      addPack(at.root, 'sample')
+      await page.goto(at.settings + '#access')
+      await at.choose('sample · uploaded')
+      await page.route(STATUS, (route) => route.fulfill({ status: 409, json: { error: 'stale_character' } }))
+      await approve.click()
+      const held = gate()
+      await page.route('**/owner-api/core/characters', async (route) => {
+        await held.opened
+        await route.continue()
+      })
+      await block.getByRole('button', { name: 'Reload', exact: true }).click()
+      await block.getByRole('button', { name: /^Character, / }).click()
+      const option = (id: string) => page.getByRole('option').filter({ hasText: id + ' · ' })
+      await expect.poll(() => option('sample').evaluate((node) => node === node.ownerDocument.activeElement)).toBe(true)
+      rmSync(join(at.root, 'characters', gone), { recursive: true })
+      held.open()
+      await option(gone).waitFor({ state: 'hidden' })
+      // One option is highlighted, and it is the one with the focus, so Enter takes what is shown.
+      await expect.poll(() => page.locator('[role="option"][data-active="true"]:focus').count()).toBe(1)
+      expect(await page.locator('[role="option"][data-active="true"]').count()).toBe(1)
+      if (gone === 'other') expect(await option('sample').getAttribute('data-active')).toBe('true')
+    } finally {
+      await at.close()
+    }
+  }, 120_000)
+
+it('keeps the starter in view when the uploaded packs fill the list', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    for (let i = 0; i < 50; i++) addPack(at.root, 'pack' + String(i).padStart(2, '0'))
+    await page.goto(at.settings + '#access')
+    await at.block.getByRole('button', { name: /^Character, / }).click()
+    await page.getByRole('option').filter({ hasText: 'example · built in' }).waitFor({ timeout: 8_000 })
+    expect(await page.getByRole('option').count()).toBe(50)
+    await page.goto(at.origin + '/app/preview/chats/defaults')
+    await page.getByRole('button', { name: /^character, / }).click()
+    await page.getByRole('option', { name: new RegExp('^' + STARTER) }).waitFor({ timeout: 8_000 })
   } finally {
     await at.close()
   }
