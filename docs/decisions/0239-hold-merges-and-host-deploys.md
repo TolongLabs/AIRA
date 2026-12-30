@@ -9,7 +9,7 @@
 
 No workflow or bot merges a pull request, and nobody turns on auto-merge. Every pull request needs an independent
 verdict on its exact head and base. The graph workflow runs by hand and only opens a pull request. Jobs that run on a pull
-request have read permissions only; package writes move to jobs that run only on a push to `main`. Actions are pinned to
+request have read permissions only; package writes move to jobs that run only on a push to `main` or, for a release, by hand. Actions are pinned to
 full commits.
 
 No workflow deploys to the maintained host until a deploy that cannot replace a busy or unknown core has passed review.
