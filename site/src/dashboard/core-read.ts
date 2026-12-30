@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { CoreError } from '@/lib/core'
 import { createAnswerGuard } from './answer-guard'
 import { credentialFeed } from './credential'
@@ -40,13 +40,24 @@ export function useCoreRead<T>(read: () => Promise<T>, tick = 0) {
   return result
 }
 
-/** A tick that advances on Retry and whenever the window regains focus. */
+const rechecks = new Set<() => void>()
+
+/** Every reading on the page again. One that is repeated alone could contradict the others. */
+function recheck() {
+  for (const again of rechecks) again()
+}
+
+/** A tick that advances on any Retry on the page and whenever the window regains focus. */
 export function useRecheck() {
   const [tick, setTick] = useState(0)
-  const reload = useCallback(() => setTick((n) => n + 1), [])
   useEffect(() => {
-    window.addEventListener('focus', reload)
-    return () => window.removeEventListener('focus', reload)
-  }, [reload])
-  return [tick, reload] as const
+    const again = () => setTick((n) => n + 1)
+    rechecks.add(again)
+    window.addEventListener('focus', again)
+    return () => {
+      rechecks.delete(again)
+      window.removeEventListener('focus', again)
+    }
+  }, [])
+  return [tick, recheck] as const
 }

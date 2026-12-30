@@ -394,6 +394,8 @@ The strip and the progress list follow these rules:
   it, also an overtaken or failed one or one sent under an earlier credential, and then no view offers the confirmation
   again. A later failed or malformed read still shows on Service Health with Retry, without the milestones of the
   earlier answer.
+- Retry on any card or on the strip repeats every reading on the page, as a return to the window does. One reading
+  repeated alone could contradict the others.
 - The Service Health refresh control reads progress and diagnostics together. A failed health refresh withdraws the
   model roles and the Hermes receipt of the earlier answer.
 - A 401 withdraws the standalone readbacks that came with the refused credential before the sign-in prompt waits.

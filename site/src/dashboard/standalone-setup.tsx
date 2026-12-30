@@ -195,12 +195,8 @@ function SetupList({ setup, refresh }: { setup: ReturnType<typeof useSetup>; ref
 }
 
 export function StandaloneHealth() {
-  const { health, healthError, config, configError, reload } = useStandaloneSnapshot()
+  const { health, healthError, config, configError, reload: refresh } = useStandaloneSnapshot()
   const setup = useSetup()
-  const refresh = () => {
-    reload()
-    setup.reload()
-  }
   const roles = health ? Object.entries(health.roles ?? {}) : []
   const breakerCount = roles.filter(([, role]) => role.breakerOpen).length
   const roleLabels: Record<string, string> = {
