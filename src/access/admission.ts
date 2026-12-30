@@ -49,17 +49,30 @@ export interface Grant {
   cutoff: number
 }
 
+type ScopeKeys = Pick<ScopeRow, 'kind' | 'address' | 'lid' | 'binding_key' | 'lid_key' | 'chat_id'>
+
 export function createAdmission(context: AccessContext) {
   const { now, limits } = context
   const refuse = (code: Refusal): Admission => ({ ok: false, code })
 
+  const scopeKey = ({ key, binding }: Current, kind: string, address: string) =>
+    keyedHash(key, 'scope', binding.installationId, binding.account, binding.generation, kind, address)
+
+  /** The stored addresses are the ones that the scope is keyed by, and its chat has a history floor. */
+  function intact(db: Db, current: Current, scope: ScopeKeys): boolean {
+    const fits = (address: string, expected: string | null) => scopeKey(current, scope.kind, address) === expected
+    if (!scope.address || !fits(scope.address, scope.binding_key)) return false
+    if (scope.lid !== null && !fits(scope.lid, scope.lid_key)) return false
+    const floor = db.prepare('SELECT history_floor FROM access_chat WHERE chat_id = ?').pluck().get(scope.chat_id)
+    return typeof floor === 'number' && floor >= 0
+  }
+
   function check(db: Db, current: Current, turn: z.output<typeof turnSchema>): Admission {
-    const { key, binding, link } = current
+    const { key, link } = current
     const chat = parseAddress(turn.chat)
     const sender = parseAddress(turn.sender)
     if (!chat || !sender || turn.kind !== 'dm') return refuse('not_granted')
-    const hash = (value: string) =>
-      keyedHash(key, 'scope', binding.installationId, binding.account, binding.generation, turn.kind, value)
+    const hash = (value: string) => scopeKey(current, turn.kind, value)
     const chatKey = hash(chat.value)
     const found = db
       .prepare('SELECT * FROM access_scope WHERE binding_key = ? OR lid_key = ?')
@@ -67,6 +80,7 @@ export function createAdmission(context: AccessContext) {
     const scope = found[0]
     if (found.length !== 1 || !scope || scope.state !== 'active' || scope.link_key !== link || scope.ambiguity)
       return refuse('not_granted')
+    if (!intact(db, current, scope)) return refuse('not_granted')
     if (scope.epoch !== turn.epoch) return refuse('stale_epoch')
     const senderKey = hash(sender.value)
     if (senderKey !== scope.binding_key && senderKey !== scope.lid_key) return refuse('not_granted')
@@ -117,15 +131,25 @@ export function createAdmission(context: AccessContext) {
     const key = context.key()
     const current = key && context.current(key)
     if (!current?.binding.ready) return []
-    return context.storage.read(
-      (db) =>
+    return context.storage.read((db) =>
+      (
         db
           .prepare(
-            `SELECT s.id AS requestId, s.kind, s.chat_id AS chatId, s.address, s.lid, s.epoch, s.cutoff
-             FROM access_scope s JOIN chat c ON c.chat_id = s.chat_id AND c.status = 'active'
+            `SELECT s.* FROM access_scope s JOIN chat c ON c.chat_id = s.chat_id AND c.status = 'active'
              WHERE s.state = 'active' AND s.link_key = ? AND s.ambiguity IS NULL ORDER BY s.id`
           )
-          .all(current.link) as Grant[]
+          .all(current.link) as ScopeRow[]
+      )
+        .filter((scope) => intact(db, current, scope))
+        .map((scope) => ({
+          requestId: scope.id,
+          kind: scope.kind,
+          chatId: scope.chat_id!,
+          address: scope.address!,
+          lid: scope.lid,
+          epoch: scope.epoch,
+          cutoff: scope.cutoff!
+        }))
     )
   }
 

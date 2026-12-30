@@ -36,7 +36,7 @@ export const bodySchemas = {
   report: z.strictObject({
     ...envelope,
     reports: z
-      .array(reportMessage.omit({ type: true }))
+      .array(reportMessage.omit({ type: true, closes: true }))
       .min(1)
       .max(MAX_REPORTS)
   }),

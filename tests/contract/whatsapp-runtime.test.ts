@@ -614,7 +614,16 @@ describe('managed WhatsApp runtime', () => {
 
   it.each([
     ['missing', () => join(tmpDir(), 'aira-gate.mjs')],
-    ['reviewed for another bridge', () => fakeGate('another bridge')]
+    ['reviewed for another bridge', () => fakeGate('another bridge')],
+    [
+      'present but not the reviewed module',
+      () => {
+        // An empty module installs no hash check, so the closed bridge would start unobserved.
+        const gate = fakeGate(readFileSync('tests/fixtures/whatsapp-runtime/fake-bridge.mjs', 'utf8'))
+        writeFileSync(gate, '')
+        return gate
+      }
+    ]
   ])('keeps the run bridge stopped when the gate is %s', async (_name, gate) => {
     const f = await setup()
     f.start(500, 20, 300, gate())

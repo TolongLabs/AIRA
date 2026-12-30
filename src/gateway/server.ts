@@ -545,7 +545,8 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
         if (isMedia && !options.mediaReady?.(parsed.attachments?.[0]?.kind))
           throw new StandaloneGatewayError(503, 'media_unavailable')
         // A managed chat is reached through its own route only (docs/trd/access-requests.md#access-rules).
-        if (parsed.marker.kind === 'dm' && storage.read((db) => isManagedAddress(db, parsed!.marker.chat)))
+        // Whatever kind the caller declares.
+        if (storage.read((db) => isManagedAddress(db, parsed!.marker.chat)))
           throw new StandaloneGatewayError(409, 'managed_chat')
         const ingress = typed ? undefined : adapter.status()
         const known = getChatByWaId(storage, parsed.marker.chat)

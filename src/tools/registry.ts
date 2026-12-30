@@ -353,6 +353,8 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
       if (ended) {
         throw new Error(`tool ${def.name} tried to commit after its call ended`)
       }
+      // A grant can end while the handler waits.
+      if (context.mayAct?.() === false) throw new Error(`tool ${def.name} tried to commit without its approval`)
       commitCalled = true
       const out = deps.storage.tx((db) => {
         checkPhotoCommit(db)
@@ -1053,7 +1055,8 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     },
 
     async call(name, args, context, call): Promise<ToolResult> {
-      if (context.mayAct?.() === false) return { ok: false, kind: 'refused', reason: 'this chat is no longer approved' }
+      const unapproved = (): ToolResult => ({ ok: false, kind: 'refused', reason: 'this chat is no longer approved' })
+      if (context.mayAct?.() === false) return unapproved()
       const def = tools.get(name)
       const startedPhoto = context.photo
       const startedPhase = startedPhoto?.phase
@@ -1072,6 +1075,8 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
         (name !== 'send_photo' || !startedPhoto || reserved)
       )
         await context.sources.settled()
+      // The grant can end during that wait.
+      if (context.mayAct?.() === false) return unapproved()
       const run = dispatch(name, args, context, call, startedPhoto, startedPhase, reserved)
       if (RESEARCH_TOOLS.has(name)) context.sources.track(run)
       return run

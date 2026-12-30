@@ -74,7 +74,7 @@ export function createManagedGateway(options: ManagedGatewayOptions) {
       mid: data.mid,
       text
     })
-    const reply = await options.turns().handle({ ...request, typedRouteId: route })
+    const reply = await options.turns().handle({ ...request, typedRouteId: route, grantEpoch: admitted.epoch })
     const binding =
       reply.turnId && granted(admitted.chatId, admitted.epoch)
         ? { routeId: route, chatId: admitted.chatId, mid: data.mid, turnId: reply.turnId }
@@ -104,7 +104,10 @@ export function createManagedGateway(options: ManagedGatewayOptions) {
     if (verdict !== 'ok') return refused(409, verdict)
 
     if (action === 'report') {
-      for (const report of (parsed.data as z.output<(typeof bodySchemas)['report']>).reports) access.report(report)
+      const { reports } = parsed.data as z.output<(typeof bodySchemas)['report']>
+      // Every report is tried. One that could not be judged keeps the runtime sending.
+      const outcomes = reports.map((report) => access.report(report))
+      if (outcomes.includes('unapplied')) return refused(503, 'access_unavailable')
       return ok({ schemaVersion: 3, accepted: true })
     }
     if (action === 'answer') {
@@ -136,9 +139,9 @@ export function createManagedGateway(options: ManagedGatewayOptions) {
         return refused(500, 'gateway_failed')
       }
     },
-    /** For the turn pipeline: false for a managed route that is not the current one, or a chat without a grant. */
-    mayRun(chatId: string, route: string): boolean {
-      return route === routeId() && access.grant(chatId) !== undefined
+    /** For the turn pipeline: false for another managed route than the current one, or another epoch of the grant. */
+    mayRun(chatId: string, route: string, epoch: number | undefined): boolean {
+      return route === routeId() && epoch !== undefined && granted(chatId, epoch) !== undefined
     }
   }
 }

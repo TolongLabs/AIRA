@@ -270,7 +270,7 @@ function Panel({ requests, row, card }: { requests: Requests; row: AccessRow; ca
       <p className="m-0">
         {block
           ? 'The block lasts until you lift it, also after a new link.'
-          : 'Replies that are not sent yet are stopped. A reply that already left cannot be recalled.'}
+          : 'New replies stop. One reply that was already on its way can still arrive.'}
       </p>
       <div className="flex flex-wrap gap-2">
         <Button

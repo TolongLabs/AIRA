@@ -390,7 +390,9 @@ read changes nothing.
 - `connected` is true only while a bridge is connected now, and only about the bridge run that the `account` of the same
   sync came from. `online` needs it and the bound account. In a pairing it means that the code was scanned, and it stays
   true until the attempt ends: the runtime drops its queued codes, takes no further one and reports it at once. `online`
-  also needs the `attemptId` and `generation` of that synchronization to be those of the record.
+  also needs the `attemptId` and `generation` of that synchronization to be those of the record. A bridge for which all
+  of this holds, in the phase `running`, is **confirmed**. Only a confirmed bridge gets
+  [access](access-requests.md#runtime-connection): `run` alone lets a bridge start, not answer.
 - **One bridge:** the runtime starts to stop the bridge after five seconds without a valid answer. It ends it by force
   no later than eight seconds after it sent the last answered request, and at once when that moment has passed, also
   when its own timers ran late. The core admits another runtime only after ten seconds without contact. It first ends

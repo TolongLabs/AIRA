@@ -44,7 +44,9 @@ export const fromGateSchema = z.discriminatedUnion('type', [
     twin: address.optional(),
     mid,
     sentAt: seconds,
-    name: z.string().min(1).max(160).optional()
+    name: z.string().min(1).max(160).optional(),
+    /** The grants that this event is evidence against. The runtime closes them and does not pass this on. */
+    closes: z.array(z.strictObject({ address, epoch })).min(1).max(MAX_GRANTS).optional()
   }),
   z.strictObject({
     type: z.literal('message'),

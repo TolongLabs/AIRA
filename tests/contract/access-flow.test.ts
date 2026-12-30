@@ -109,6 +109,55 @@ describe('managed access end to end', () => {
     expect(await post('claim', claim)).toMatchObject({ status: 409, body: { error: { code: 'runtime_conflict' } } })
   }, 60_000)
 
+  it('refuses a Hermes turn for a held address whatever kind it declares', async () => {
+    const f = await accessFlow()
+    await f.link()
+    await f.emit([f.message('first')])
+    await until(async () => expect((await f.requests()).requests).toHaveLength(1))
+    const core = f.core()
+    await f.stop()
+    core.advance(10_000)
+    const hermes = await f.attachHermes()
+    const answer = await hermes!.post('/v2/aira/turn', {
+      schemaVersion: 2,
+      profile: 'fixture',
+      routeId: hermes!.routeId,
+      platform: 'whatsapp',
+      kind: 'group',
+      chat: PHONE,
+      sender: PHONE,
+      mid: randomUUID(),
+      text: 'from the other route'
+    })
+    expect(answer).toMatchObject({ status: 409, body: { error: { code: 'managed_chat' } } })
+    expect(f.rows('SELECT * FROM chat')).toEqual([])
+    expect(f.rows('SELECT * FROM identity')).toEqual([])
+  }, 60_000)
+
+  it('answers a report with 503 while the access key cannot be read', async () => {
+    const f = await accessFlow()
+    await f.link()
+    const core = f.core()
+    const { generation } = await core.view()
+    let runtimeId = ''
+    await f.emit([f.message('first')])
+    await until(() => expect(f.asked.some((a) => a.path === 'report')).toBe(true))
+    runtimeId = f.asked.find((a) => a.path === 'report')!.body['runtimeId'] as string
+    f.run(`UPDATE access_meta SET key_check = '${'0'.repeat(64)}'`)
+    const response = await fetch(core.gatewayUrl + '/v3/aira/access/report', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + core.linkToken, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        schemaVersion: 3,
+        runtimeId,
+        generation,
+        reports: [{ kind: 'dm', address: OTHER, mid: 'm', sentAt: 1 }]
+      })
+    })
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ error: { code: 'access_unavailable' } })
+  }, 60_000)
+
   it('refuses a v2 turn that names a managed chat', async () => {
     const f = await accessFlow()
     await f.link()

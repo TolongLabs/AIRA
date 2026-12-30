@@ -788,7 +788,7 @@ describe('private key', () => {
       expect(() => restarted.access.list()).toThrow(code('access_unavailable'))
       expect(restarted.turn()).toEqual({ ok: false, code: 'access_unavailable' })
       expect(restarted.access.grant(h.chatId)).toBeUndefined()
-      expect(restarted.report()).toBe('dropped')
+      expect(restarted.report()).toBe('unapplied')
       if (after === undefined) expect(() => readFileSync(file)).toThrow()
       else expect(readFileSync(file, 'utf8')).toBe(after)
     })

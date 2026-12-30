@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { fromGateSchema, type ToGate, toGateSchema } from '../../src/access/gate-protocol.js'
+import { parseIdentity } from '../../src/whatsapp/protocol.js'
 import { tmpDir } from '../support/tmp.js'
 
 const GATE = resolve('src/whatsapp-runtime/gate/aira-gate.mjs')
@@ -24,6 +25,7 @@ const module = (await import(pathToFileURL(GATE).href)) as {
   plainText(message: unknown): string | null
   parseRuntimeMessage(message: unknown): unknown
   serverSeconds(value: unknown): number | null
+  parseIdentity(id: unknown): { number: string; server: string } | undefined
 }
 
 const NOW = 1_800_000_000
@@ -112,11 +114,11 @@ describe('decision order', () => {
     expect(h.of('report')).toEqual([])
   })
 
-  it('names a chat by the form the grant knows', () => {
+  it('names a chat by the form that the message came by', () => {
     const h = harness()
-    h.list([{ ...grant, lid: null }])
+    h.list([grant])
     h.emit({}, { remoteJid: LID, remoteJidAlt: PHONE })
-    expect(h.of('message')[0]).toMatchObject({ chat: PHONE, sender: PHONE })
+    expect(h.of('message')[0]).toMatchObject({ chat: LID, sender: LID })
     h.emit({}, { remoteJid: OTHER_LID })
     expect(h.of('report')[0]).toMatchObject({ address: OTHER_LID })
   })
@@ -132,6 +134,85 @@ describe('decision order', () => {
       expect(h.of('message')).toEqual([])
       expect(h.of('report')).toHaveLength(1)
     }
+  })
+
+  it('hands over nothing for a form that the grant does not hold, until a later epoch', () => {
+    const h = harness()
+    h.list([{ ...grant, lid: null }])
+    h.emit({}, { remoteJidAlt: LID })
+    expect(h.of('message')).toEqual([])
+    expect(h.of('report')[0]).toMatchObject({ address: PHONE, twin: LID, closes: [{ address: PHONE, epoch: 3 }] })
+    h.emit()
+    h.list([{ ...grant, lid: null }])
+    h.emit()
+    expect(h.of('message')).toEqual([])
+    h.list([{ ...grant, epoch: 4 }])
+    h.emit({}, { remoteJidAlt: LID })
+    expect(h.of('message')).toHaveLength(1)
+  })
+
+  it('suspends every grant that contradicting evidence names, past the ten second limit', () => {
+    const h = harness()
+    const second = { ...grant, address: OTHER, lid: OTHER_LID }
+    h.list()
+    // This chat was reported a moment ago.
+    h.emit()
+    h.list([grant, second])
+    h.emit({}, { remoteJid: PHONE, remoteJidAlt: OTHER_LID })
+    expect(h.of('report')).toHaveLength(2)
+    expect(h.of('report')[1]!['closes']).toEqual([
+      { address: PHONE, epoch: 3 },
+      { address: OTHER, epoch: 3 }
+    ])
+    // A later event of the same batch shows one form only.
+    h.emit({}, { remoteJid: LID })
+    h.emit({}, { remoteJid: OTHER })
+    expect(h.of('message')).toEqual([])
+    for (const message of h.of('report')) expect(fromGateSchema.parse(message)).toEqual(message)
+  })
+
+  it('suspends a grant that is still loading', () => {
+    const h = harness()
+    h.list()
+    h.gate.receive({ type: 'load', requestId: 'r', epoch: 3, kind: 'dm', address: PHONE, lid: LID })
+    h.emit({}, { remoteJid: OTHER, remoteJidAlt: LID })
+    expect(h.of('report')[0]!['closes']).toEqual([{ address: PHONE, epoch: 3 }])
+    h.gate.receive({ type: 'open', requestId: 'r', epoch: 3, cutoff: NOW - 1 })
+    h.emit()
+    expect(h.of('message')).toEqual([])
+  })
+})
+
+describe('the linked account', () => {
+  // The grammar of the link protocol, which the gate repeats because it imports nothing.
+  const IDENTITIES = [
+    '12345678901@s.whatsapp.net',
+    '12345678901:3@s.whatsapp.net',
+    '12345678901_1@s.whatsapp.net',
+    '12345678901_1:7@s.whatsapp.net',
+    '12345678901:7@lid',
+    '12345678901_1@hosted',
+    '12345678901@hosted.lid',
+    '12345678901@g.us',
+    '1234@s.whatsapp.net',
+    '12345678901:@s.whatsapp.net',
+    ':3@s.whatsapp.net',
+    ''
+  ]
+
+  it('is read as the link protocol reads it', () => {
+    for (const id of IDENTITIES) expect(module.parseIdentity(id), id).toEqual(parseIdentity(id))
+  })
+
+  it('takes a message for an account with an agent suffix', () => {
+    const h = harness()
+    h.list([grant])
+    h.gate.inbound(
+      'notify',
+      { key: { remoteJid: PHONE, fromMe: false, id: 'a' }, messageTimestamp: NOW, message: { conversation: 'x' } },
+      { id: '12345678901_1:7@s.whatsapp.net' }
+    )
+    expect(h.of('message')).toHaveLength(1)
   })
 })
 

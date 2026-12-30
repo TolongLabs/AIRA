@@ -30,6 +30,8 @@ export interface RoleHealth {
 export interface SiteApiDeps {
   /** Runs after a write that changed something, such as rewriting the gateway's chat flags. */
   onWrite?: () => void
+  /** After the owner set a chat to pending. */
+  onPending?: (chatId: string) => void
   /** Optional read-only gateway channel directory JSON for fallback chat names. */
   channelDirectoryPath?: string
   /** Standalone authority. Only standalone answers the extended health shape. */

@@ -1005,8 +1005,8 @@ export async function createApp(options: AppOptions): Promise<App> {
       ...(standalone
         ? {
             // Asked only during turns, long after the managed gateway below exists.
-            mayRunRoute: (routeId: string, chatId: string) =>
-              !isManagedRoute(routeId) || managed?.mayRun(chatId, routeId) === true
+            mayRunRoute: (routeId: string, chatId: string, grantEpoch: number | undefined) =>
+              !isManagedRoute(routeId) || managed?.mayRun(chatId, routeId, grantEpoch) === true
           }
         : {}),
       alerter,
@@ -1554,7 +1554,16 @@ export async function createApp(options: AppOptions): Promise<App> {
       ...(standaloneSetup ? { standaloneSetup } : {}),
       ...(standaloneOwnerToken !== undefined ? { standaloneOwnerToken } : {}),
       ...(whatsapp ? { whatsapp } : {}),
-      ...(access ? { access } : {}),
+      ...(access
+        ? {
+            access,
+            // A managed chat that was set to pending has lost its grant, so its turn ends at once.
+            onPending: (chatId: string) => {
+              const managedChat = 'SELECT 1 FROM access_chat WHERE chat_id = ?'
+              if (storage.read((db) => db.prepare(managedChat).get(chatId))) turns.cancel(chatId)
+            }
+          }
+        : {}),
       ...(env.AIRA_OWNER_API_SOCKET ? { ownerApiSocket: env.AIRA_OWNER_API_SOCKET } : {}),
       ...(env.AIRA_OWNER_API_ORIGIN ? { ownerApiOrigin: env.AIRA_OWNER_API_ORIGIN } : {}),
       ...(options.channelDirectoryPath !== undefined ? { channelDirectoryPath: options.channelDirectoryPath } : {}),

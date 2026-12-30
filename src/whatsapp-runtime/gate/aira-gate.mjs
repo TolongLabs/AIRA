@@ -23,6 +23,8 @@ const MAX_TEXT = 32_768
 const MAX_MID = 200
 
 const JID = /^([0-9]{5,20})(?::[0-9]{1,4})?@(s\.whatsapp\.net|lid)$/
+// The grammar of src/whatsapp/protocol.ts, repeated because this module imports nothing. A test pins both.
+const IDENTITY = /^([0-9]{5,20})(?:_[0-9]+)?(?::[0-9]+)?@(s\.whatsapp\.net|lid|hosted|hosted\.lid)$/
 const PHONE = /^[0-9]{5,20}@s\.whatsapp\.net$/
 const LID = /^[0-9]{5,20}@lid$/
 
@@ -31,6 +33,12 @@ export function parseJid(value) {
   const match = typeof value === 'string' ? JID.exec(value) : null
   if (!match) return null
   return { type: match[2] === 'lid' ? 'lid' : 'phone', value: `${match[1]}@${match[2]}` }
+}
+
+/** The number and server of a device identity of the linked account, or nothing. */
+export function parseIdentity(id) {
+  const [, number, server] = (typeof id === 'string' && IDENTITY.exec(id)) || []
+  return number ? { number, server } : undefined
 }
 
 /** A whole second from a number or a protobuf Long, or null. */
@@ -46,14 +54,19 @@ export function serverSeconds(value) {
 /** Steps 2 and 3: the metadata of a message from one other person, or null. */
 export function directEvent(msg, account) {
   const key = msg?.key
-  const own = parseJid(account?.id)
+  // Each form of the account without its agent and device parts.
+  const [phoneOwn, lidOwn] = [account?.id, account?.lid].map((id) => {
+    const identity = parseIdentity(id)
+    return identity && `${identity.number}@${identity.server}`
+  })
+  const own = phoneOwn?.endsWith('@s.whatsapp.net') ? phoneOwn : undefined
   if (!key || !own || key.fromMe || msg.broadcast || !msg.message) return null
   const chat = parseJid(key.remoteJid)
   if (!chat) return null
   const alt = parseJid(key.remoteJidAlt)
   const twin = alt && alt.type !== chat.type ? alt : null
   const forms = [chat.value, twin?.value]
-  if (forms.includes(own.value) || forms.includes(parseJid(account.lid)?.value ?? own.value)) return null
+  if (forms.includes(own) || forms.includes(lidOwn ?? own)) return null
   if (key.participant && !forms.includes(parseJid(key.participant)?.value)) return null
   const mid = key.id
   const sentAt = serverSeconds(msg.messageTimestamp)
@@ -63,16 +76,18 @@ export function directEvent(msg, account) {
   return { chat: chat.value, twin: twin?.value, phone, lid, mid, sentAt }
 }
 
-/** The one grant of this event, with the address to name the chat by. Contradicting evidence matches none. */
-export function matchGrant(grants, event) {
-  const hits = grants.filter(
+/**
+ * The open and loaded grants that this event names by either form. It fits when it names one of them and that one
+ * holds every form of the event; anything else is evidence against all of them.
+ */
+export function touched(grants, event) {
+  const found = grants.filter(
     (grant) => (event.phone && grant.address === event.phone) || (event.lid && grant.lid === event.lid)
   )
-  const [grant] = hits
-  if (hits.length !== 1) return null
-  if (event.phone && grant.address !== event.phone) return null
-  if (event.lid && grant.lid && grant.lid !== event.lid) return null
-  return { grant, chat: event.chat === grant.address || event.chat === grant.lid ? event.chat : event.twin }
+  const [grant] = found
+  const fits =
+    found.length === 1 && (!event.phone || grant.address === event.phone) && (!event.lid || grant.lid === event.lid)
+  return { found, fits }
 }
 
 /** The words of a plain or linked text, also a disappearing one. No other field of the message is read. */
@@ -151,6 +166,9 @@ export function createGate({ send, monotonic, wall }) {
   let unsent = false
   let seenAt = Number.NEGATIVE_INFINITY
   const reported = new Map()
+  /** Epochs that evidence has closed. Only a later epoch of the core opens the chat again. */
+  const suspended = new Set()
+  const epochKey = (grant) => `${grant.address} ${grant.epoch}`
 
   const fresh = () => !dead && grants !== null && monotonic() - listAt <= STALE_MS
 
@@ -204,26 +222,36 @@ export function createGate({ send, monotonic, wall }) {
     const event = directEvent(msg, account)
     if (!event) return
     const { mid, sentAt } = event
-    const match = matchGrant(grants, event)
-    if (match) {
-      const { grant, chat } = match
-      if (sentAt <= grant.cutoff) return
-      const text = plainText(msg.message)
-      if (text === null) return
-      post({ type: 'message', kind: 'dm', chat, sender: chat, mid, sentAt, epoch: grant.epoch, text })
+    const { found, fits } = touched(pending ? [...grants, pending] : grants, event)
+    if (found.length > 0 && !fits) {
+      // Before anything else, and past the ten second limit: the runtime keeps this one.
+      for (const grant of found) suspended.add(epochKey(grant))
+      report(msg, event, { closes: found.map(({ address, epoch }) => ({ address, epoch })) })
       return
     }
+    const [grant] = found
+    if (grant && grant !== pending) {
+      if (suspended.has(epochKey(grant)) || sentAt <= grant.cutoff) return
+      const text = plainText(msg.message)
+      if (text === null) return
+      post({ type: 'message', kind: 'dm', chat: event.chat, sender: event.chat, mid, sentAt, epoch: grant.epoch, text })
+      return
+    }
+    if (mayReport(event.phone ?? event.lid)) report(msg, event)
+  }
+
+  function report(msg, event, extra = {}) {
     const pushName = msg.pushName
     const name = typeof pushName === 'string' ? [...pushName.slice(0, 2 * MAX_NAME)].slice(0, MAX_NAME).join('') : ''
-    if (!mayReport(event.phone ?? event.lid)) return
     post({
       type: 'report',
       kind: 'dm',
       address: event.chat,
       ...(event.twin ? { twin: event.twin } : {}),
-      mid,
-      sentAt,
-      ...(name ? { name } : {})
+      mid: event.mid,
+      sentAt: event.sentAt,
+      ...(name ? { name } : {}),
+      ...extra
     })
   }
 

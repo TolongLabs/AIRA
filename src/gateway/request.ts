@@ -54,6 +54,8 @@ export type GatewayRequest =
       attachments: TurnAttachment[]
       /** Internal route authority assigned only by the authenticated typed gateway, never parsed from a message. */
       typedRouteId?: string
+      /** The epoch of the managed grant that admitted this message. Assigned by the managed gateway only. */
+      grantEpoch?: number
       stream: boolean
       includeUsage: boolean
     }

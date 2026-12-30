@@ -238,7 +238,7 @@ export interface TurnServiceDeps {
   /** The reply length a turn records, when it is not the returned length (docs/trd/records.md#turn-record). */
   replyLength?: (content: string) => number
   /** False for a managed route whose chat has no open grant. Other routes are not its business. */
-  mayRunRoute?: (routeId: string, chatId: string) => boolean
+  mayRunRoute?: (routeId: string, chatId: string, grantEpoch: number | undefined) => boolean
   footerLinks?: (reply: CleanedReply, timeLeftMs: number) => Promise<string>
   nativePhotos?: {
     delivery: ReturnType<typeof createPhotoDelivery>
@@ -312,6 +312,8 @@ interface Waiter {
   /** The files the gateway saved for this message. Kept in memory: a restart answers from the text alone. */
   attachments?: TurnAttachment[]
   typedRouteId?: string
+  /** The managed grant's epoch that admitted this message. */
+  grantEpoch?: number
   portableReminder?: ReminderScope
   photoBinding?: PhotoBinding
   photoAttempt?: PhotoAttempt
@@ -1789,7 +1791,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     const newest = batch[batch.length - 1] as Waiter
     const revoked = (): boolean =>
       cancelled.aborted ||
-      (newest.typedRouteId !== undefined && deps.mayRunRoute?.(newest.typedRouteId, chat.chatId) === false)
+      (newest.typedRouteId !== undefined &&
+        deps.mayRunRoute?.(newest.typedRouteId, chat.chatId, newest.grantEpoch) === false)
     if (newest.photoBinding) newest.photoAttempt = { ...newest.photoBinding, turnId, fence: randomUUID() }
     const log = logger.child({ turnId, module: 'turn' })
     const defaultErrorLine = (): string | undefined => {
@@ -2433,7 +2436,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         agentPerson: deps.agentPerson ? () => deps.agentPerson!(request.marker.sender) : undefined,
         attachments: request.attachments,
         command: COMMAND_TEXT.test(request.text) || offerAnswer(request.text) !== undefined,
-        typedRouteId: request.typedRouteId
+        typedRouteId: request.typedRouteId,
+        grantEpoch: request.grantEpoch
       }
     )
   }
@@ -2453,6 +2457,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       attachments,
       command,
       typedRouteId,
+      grantEpoch,
       portableReminder,
       photoBinding
     }: {
@@ -2461,6 +2466,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       attachments?: TurnAttachment[] | undefined
       command?: boolean
       typedRouteId?: string | undefined
+      grantEpoch?: number | undefined
       portableReminder?: ReminderScope
       photoBinding?: PhotoBinding
     } = {}
@@ -2503,6 +2509,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         ...(scheduled ? { scheduled } : {}),
         ...(command ? { command } : {}),
         ...(typedRouteId ? { typedRouteId } : {}),
+        ...(grantEpoch !== undefined ? { grantEpoch } : {}),
         ...(portableReminder ? { portableReminder } : {}),
         ...(photoBinding ? { photoBinding } : {}),
         ...(admittedAttachments && admittedAttachments.length > 0 ? { attachments: admittedAttachments } : {})
