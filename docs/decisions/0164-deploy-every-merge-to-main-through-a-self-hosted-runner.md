@@ -1,7 +1,7 @@
 # ADR-0164: Deploy Every Merge to `main` Through a Self-Hosted Runner
 
 - **Date:** 2026-11-17
-- **Status:** Accepted. [ADR-0250](0250-rehearse-on-a-copy-then-switch-the-host.md) changes how a deploy runs
+- **Status:** Accepted. [ADR-0252](0252-rehearse-on-a-copy-then-switch-the-host.md) changes how a deploy runs
 - **Group:** [Deployment](README.md#deployment)
 - **Supersedes:** [ADR-0163](0163-build-one-container-image-per-tagged-release.md)
 

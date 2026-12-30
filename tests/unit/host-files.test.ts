@@ -2,7 +2,7 @@ import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createHostFiles } from '../../scripts/updater/host-files.js'
+import { createHostFiles, RestoreIncomplete } from '../../scripts/updater/host-files.js'
 import { createSpawnRun, type RunFn } from '../../scripts/updater/ops.js'
 import { tmpDir } from '../support/tmp.js'
 
@@ -12,7 +12,7 @@ const OFF = { enabled: 'disabled', active: false }
 afterEach(() => vi.restoreAllMocks())
 
 /** systemctl kept in memory. python3 runs for real, inside the temporary home. */
-function host(options: { fail?: string; units?: Record<string, typeof OFF> } = {}) {
+function host(options: { fail?: string; stuck?: string; units?: Record<string, typeof OFF> } = {}) {
   const home = tmpDir()
   const bundle = join(tmpDir(), 'settings.mjs')
   writeFileSync(bundle, 'new bundle')
@@ -32,6 +32,8 @@ function host(options: { fail?: string; units?: Record<string, typeof OFF> } = {
     if (verb === 'is-enabled') return { code: 0, stdout: `${unit.enabled}\n`, stderr: '' }
     if (verb === 'is-active') return { code: 0, stdout: unit.active ? 'active\n' : 'inactive\n', stderr: '' }
     calls.push(`${verb} ${rest.join(' ')}`.trim())
+    // A verb that is always refused and changes nothing.
+    if (verb === options.stuck) return { code: 1, stdout: '', stderr: 'refused' }
     if (verb === options.fail && !failed) {
       failed = true
       return { code: 1, stdout: '', stderr: 'canary-secret-value' }
@@ -120,6 +122,21 @@ describe('host files', () => {
       expect(calls.at(-1)).toBe('restart aira-owner-api.service')
     }
   )
+
+  it.each(['disable', 'stop'])('reports a restore that a refused %s left incomplete', async (stuck) => {
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    const { files } = host({ fail: 'python3', stuck })
+    await expect(files.install()).rejects.toBeInstanceOf(RestoreIncomplete)
+  })
+
+  it('reports no incomplete restore when a refused enable changed nothing', async () => {
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    const units = { 'aira-directory.path': { enabled: 'enabled', active: true } }
+    const { files } = host({ stuck: 'enable', units })
+    const error = await files.install().catch((err: unknown) => err)
+    expect(error).toBeInstanceOf(Error)
+    expect(error).not.toBeInstanceOf(RestoreIncomplete)
+  })
 
   it('writes nothing through a linked file or folder', async () => {
     for (const path of ['.local/bin/aira', '.local/lib']) {

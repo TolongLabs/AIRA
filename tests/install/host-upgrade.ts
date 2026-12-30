@@ -11,6 +11,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
+import net, { type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -34,9 +35,11 @@ const REPO = resolve(import.meta.dirname, '../..')
 /** Cases of one group run one after another on one install. */
 const GROUPS = [
   ['busy', 'stale', 'stopped', 'install-drift', 'low-disk', 'bad-candidate', 'slow-start'],
-  ['open-work', 'late-commit', 'failed-unit', 'site-down'],
+  ['open-work', 'autofetch', 'late-commit', 'failed-unit', 'site-down'],
   ['killed-rehearsal', 'killed-paused', 'killed-pause-in-flight'],
   ['killed-switch', 'fails-after-switch', 'upgrade'],
+  ['inspect-fails', 'late-kill'],
+  ['killed-hung', 'slow-alert'],
   ['agents-on']
 ]
 
@@ -54,7 +57,7 @@ async function orchestrate(): Promise<void> {
   try {
     const dist = join(root, 'dist')
     execFileSync('bunx', ['tsc', '-p', 'tsconfig.build.json', '--outDir', dist], { cwd: REPO })
-    cpSync(join(REPO, 'src/storage/migrations'), join(dist, 'src/storage/migrations'), { recursive: true })
+    execFileSync('node', ['scripts/copy-assets.mjs', dist], { cwd: REPO })
     const groups = GROUPS.map((names) => names.filter((name) => !chosen || chosen.includes(name))).filter(
       (names) => names.length
     )
@@ -234,6 +237,17 @@ if (process.env.AIRA_STANDBY !== '1') {
       `args=()
 for a in "$@"; do case "$a" in ${IMAGE}@sha256:*) args+=("\${a#*@}") ;; *) args+=("$a") ;; esac; done
 if [ "\${args[0]}" = pull ]; then exec ${realDocker} image inspect --format pulled "\${args[1]}"; fi
+# A kill that lands late: only the first one.
+if [ "\${args[0]}" = kill ] && [ -e ${root}/late-kill ]; then
+  delay=$(cat ${root}/late-kill); rm ${root}/late-kill; sleep "$delay"
+  ${realDocker} "\${args[@]}" >/dev/null 2>&1; touch ${root}/landed; exit 0
+fi
+# Once the started core answers ready, no inspection of a container succeeds.
+if [ -e ${root}/break-inspect ]; then
+  case "$*" in *"-f ${install}/compose.yml up "*) touch ${root}/upped ;; esac
+  if [ "\${args[0]}" = inspect ] && [ -e ${root}/upped ] && curl -s -m 1 http://127.0.0.1:${core}/health | grep -q '"ready"'
+  then touch ${root}/broke; exit 1; fi
+fi
 if [ "\${args[0]}" = pause ] && [ -e ${root}/slow-pause ]; then
   delay=$(cat ${root}/slow-pause); rm ${root}/slow-pause; touch ${root}/pausing; sleep "$delay"
   ${realDocker} "\${args[@]}" >/dev/null && touch ${root}/paused; exit 0
@@ -261,13 +275,16 @@ exit 0
 
   const MODEL = `
 import http from 'node:http'; import { rmSync } from 'node:fs'
-const calls = {}; let delay = 30
+const calls = {}, traces = []; let delay = 30
 const text = 'Synthetic reply.'
 http.createServer((q, r) => { let b = ''; q.on('data', (d) => (b += d)); q.on('end', () => {
   r.setHeader('content-type', 'application/json')
   if (q.url.startsWith('/set/')) { delay = Number(q.url.slice(5)); return r.end('{}') }
   if (q.url === '/calls') return r.end(JSON.stringify(calls))
-  const mid = (b.match(/token (m[0-9]+)/g) ?? ['?']).at(-1).slice(6); calls[mid] = (calls[mid] ?? 0) + 1
+  if (q.url === '/traces') return r.end(JSON.stringify(traces))
+  const tokens = (b.match(/token (m[0-9]+)/g) ?? ['?']).map((t) => t.slice(6))
+  const mid = tokens.at(-1); calls[mid] = (calls[mid] ?? 0) + 1
+  traces.push({ at: Date.now(), last: tokens.slice(-4) })
   const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
   const base = { id: 'x', model: 'fixture' }
   setTimeout(() => {
@@ -511,7 +528,13 @@ await app.close()
   function deploy(
     version: string,
     image: string,
-    settings: { idleMs?: number; on?: Record<string, () => void>; killAt?: string; killWhen?: () => boolean } = {}
+    settings: {
+      idleMs?: number
+      on?: Record<string, () => void>
+      killAt?: string
+      killWhen?: () => boolean
+      env?: Record<string, string>
+    } = {}
   ) {
     const env = {
       HOME: home,
@@ -521,7 +544,8 @@ await app.close()
       AIRA_HEALTH_TIMEOUT_MS: '20000',
       // Two minutes on a host.
       AIRA_GUARD_WINDOW_MS: '8000',
-      AIRA_IMAGE: IMAGE
+      AIRA_IMAGE: IMAGE,
+      ...settings.env
     }
     const args = ['scripts/deploy-host.ts', '--version', version, '--commit', HEAD, '--digest', image]
     args.push('--settings-bundle', join(root, 'bundle.mjs'), '--install', install)
@@ -612,7 +636,20 @@ await app.close()
     expect(delivered[0]![0] === sent.length, `delivered ${JSON.stringify(delivered)}`)
     const calls = (await modelCall('/calls')) as Record<string, number>
     const twice = sent.filter((entry) => (calls[entry.mid] ?? 0) > 1)
-    expect(twice.length === 0, `model asked twice: ${twice.map((entry) => entry.mid).join(' ')}`)
+    if (twice.length) {
+      const traces = (await modelCall('/traces')) as { at: number; last: string[] }[]
+      const seen = twice.map((entry) => ({
+        mid: entry.mid,
+        trail: entry.trail,
+        calls: traces.filter((trace) => trace.last.at(-1) === entry.mid),
+        rows: query(
+          `SELECT i.mid, i.state, i.received_at, t.state, t.received_at FROM inbound_message i
+           LEFT JOIN turn t ON t.turn_id = i.turn_id WHERE i.chat_id =
+           (SELECT chat_id FROM inbound_message WHERE mid = '${entry.mid}') ORDER BY i.received_at DESC LIMIT 6`
+        )
+      }))
+      expect(false, `model asked twice: ${JSON.stringify(seen)}`)
+    }
     const retried = sent.filter((entry) => entry.attempts > 1).length
     return `${sent.length} messages (${retried} retried), none lost, repeated or answered twice`
   }
@@ -834,6 +871,95 @@ await app.close()
       expect(runsCurrent() && installState() === before && !journal(), running())
       expect(sent.silent <= 12_000, `the port was unanswered for ${sent.silent} ms`)
       return `rehearsal passed, never ready in public, previous image back; ${sent.summary}`
+    },
+    async autofetch() {
+      // A version of its own: the case before this one deployed the good one.
+      const good = candidate('auto')
+      const now = new Date().toISOString()
+      const later = new Date(Date.now() + 600_000).toISOString()
+      // An unfinished run, then a key the gateway has not completed, as the core's own tables hold them.
+      execute(`INSERT INTO job_run (id, kind, started_at) VALUES (900001, 'autofetch', '${now}')`)
+      const before = state()
+      outcome(await deploy(good.version, good.image, { idleMs: 2000 }), 'deferred', 'busy')
+      execute(`UPDATE job_run SET ended_at = '${now}', outcome = 'ready' WHERE id = 900001;
+        INSERT INTO autofetch_delivery (job_run_id, started_at, slots) VALUES (900001, '${now}', '["image"]');
+        INSERT INTO autofetch_delivery_key (job_run_id, digest, expires_at) VALUES (900001, 'fixture', '${later}')`)
+      outcome(await deploy(good.version, good.image, { idleMs: 2000 }), 'deferred', 'busy')
+      expect(state() === before && !journal(), 'a busy core was touched')
+      execute('DELETE FROM autofetch_delivery_key WHERE job_run_id = 900001')
+      return 'an autofetch run and then its delivery key each defer; untouched'
+    },
+    async 'inspect-fails'() {
+      const made = candidate('blind')
+      writeFileSync(join(root, 'break-inspect'), '')
+      const stop = traffic()
+      const result = await deploy(made.version, made.image)
+      for (const name of ['break-inspect', 'upped']) rmSync(join(root, name), { force: true })
+      const sent = await stop()
+      outcome(result, 'deployed')
+      current = made.version
+      expect(existsSync(join(root, 'broke')), 'no inspection failed')
+      expect(runsCurrent() && inspect('{{.Image}}') === made.image && !journal(), running())
+      expect(sent.silent <= 12_000, `the port was unanswered for ${sent.silent} ms`)
+      return `inspections failed after the ready answer, the new core stayed; ${sent.summary}`
+    },
+    async 'late-kill'() {
+      const made = candidate('latekill')
+      const before = installState()
+      writeFileSync(join(root, 'late-kill'), '9')
+      const stop = traffic()
+      const result = await deploy(made.version, made.image)
+      const restarted = life()
+      await until('the first kill lands', () => existsSync(join(root, 'landed')), 15_000)
+      const sent = await stop(2000)
+      outcome(result, 'rolled_back', 'kill_failed')
+      expect(runsCurrent() && life() === restarted, `the late kill reached the previous core: ${running()}`)
+      expect(installState() === before && !journal(), 'the files are not back')
+      expect(sent.silent <= 12_000, `the port was unanswered for ${sent.silent} ms`)
+      return `the kill was sent again, the previous version outlived the late one; ${sent.summary}`
+    },
+    async 'killed-hung'() {
+      const made = candidate('hung', undefined, HANG)
+      const before = installState()
+      const stop = traffic()
+      // The deploy dies once the candidate runs on the public port.
+      const hangs = () => {
+        try {
+          return inspect('{{.Image}} {{.State.Status}}') === `${made.image} running`
+        } catch {
+          return false
+        }
+      }
+      const env = { AIRA_GUARD_WINDOW_MS: '5000' }
+      const result = await deploy(made.version, made.image, { killWhen: hangs, env })
+      expect(result.action === 'killed', result.out)
+      await until('the guard replaces the hung candidate', runsCurrent, 30_000)
+      await coreReady()
+      const sent = await stop(3000)
+      await recovers(before)
+      return `the guard replaced a candidate that never opened its port; ${sent.summary}`
+    },
+    async 'slow-alert'() {
+      const made = candidate('alert', undefined, HANG)
+      const file = join(install, 'config.yml')
+      const config = readFileSync(file, 'utf8')
+      let posts = 0
+      // A notification service that takes every post and never answers: each one hangs for the full 10 s.
+      const ntfy = net.createServer(() => posts++)
+      await new Promise<void>((done) => ntfy.listen(0, '127.0.0.1', done))
+      const env = { AIRA_NTFY_URL: `http://127.0.0.1:${(ntfy.address() as AddressInfo).port}/t` }
+      const stop = traffic()
+      // An owner's edit makes the rollback raise an alert of its own.
+      const on = { 'deploy: files done': () => writeFileSync(file, `${readFileSync(file, 'utf8')}# owner edit\n`) }
+      const result = await deploy(made.version, made.image, { env, on })
+      const sent = await stop()
+      ntfy.close()
+      writeFileSync(file, config)
+      outcome(result, 'rolled_back', 'unhealthy')
+      expect(posts >= 2 && result.seconds >= 10, `${posts} posts in ${result.seconds} s`)
+      expect(runsCurrent() && !journal(), running())
+      expect(sent.silent <= 12_000, `the port was unanswered for ${sent.silent} ms`)
+      return `${posts} hung notifications changed nothing; ${sent.summary}`
     },
     async upgrade() {
       const good = candidate('good')

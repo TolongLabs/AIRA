@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parse } from 'yaml'
-import { createHostFiles } from './updater/host-files.js'
+import { createHostFiles, RestoreIncomplete } from './updater/host-files.js'
 import { type Core, createHostOps, type HostOps, installDataRoot, WrongImage } from './updater/host-ops.js'
 import { nextFiles } from './updater/install-files.js'
 import {
@@ -18,6 +18,7 @@ import {
   restorePrevious,
   runs,
   SETTLE_WINDOW_MS,
+  type SwitchJournal,
   settle,
   writeJournal
 } from './updater/journal.js'
@@ -43,6 +44,10 @@ const REPAIR_BACKUP_MS = 120_000
 /** The head is read while the core is frozen, so this read is short. */
 const FROZEN_HEAD_MS = 3000
 const WATCH_MS = 100
+/** The last ready probe before a kill. It is part of the outage. */
+const LAST_LOOK_MS = 500
+/** `docker compose up` is never given less than this, so that it is not cut off half way. */
+const MIN_UP_MS = 5000
 const STOPPED = ['exited', 'created', 'dead']
 
 export interface DeployHostConfig {
@@ -115,12 +120,25 @@ async function step<T>(ops: HostOps, name: string, fn: () => Promise<T>): Promis
   }
 }
 
+/** Sends what the run collected. A notification that fails or hangs changes nothing. */
+async function notify(ops: HostOps, messages: string[]): Promise<void> {
+  const send = async (message: string) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<void>((done) => {
+      timer = setTimeout(done, NTFY_TIMEOUT_MS)
+    })
+    await Promise.race([ops.alert(message).catch(() => {}), late])
+    clearTimeout(timer)
+  }
+  await Promise.all(messages.map(send))
+}
+
 /** Records the outcome, tells the owner and returns it. Neither can change what happened. */
 async function end(run: Run, action: Action, reason?: string): Promise<DeployHostResult> {
   const { ops, config, from } = run
   const why = reason === undefined ? {} : { reason }
   await ops.record({ at: ops.now().toISOString(), from, to: config.version, outcome: action, ...why }).catch(() => {})
-  await ops.alert(`Deploy of ${config.version} ${action}${reason ? `: ${reason}` : ''}`).catch(() => {})
+  await ops.alert(`Deploy of ${config.version} ${action}${reason ? `: ${reason}` : ''}`)
   return { action, ...why, from, to: config.version }
 }
 
@@ -136,31 +154,49 @@ async function until(ops: HostOps, deadline: number, test: (leftMs: number) => P
   }
 }
 
+/** The core that may take the port: its image, and the mounts it must have been created with. */
+interface Expected {
+  imageId: string
+  mounts?: string[]
+}
+
+const isExpected = (core: Core, want: Expected) =>
+  core.status === 'running' &&
+  core.imageId === want.imageId &&
+  (want.mounts === undefined || core.mounts.join('\n') === want.mounts.join('\n'))
+
 /**
- * Starts the version the files select and waits for the port: a ready answer from a container of that image. A start
- * that fails is tried again, because Docker may not have released the port yet.
+ * Starts the version the files select and waits for the port. A ready answer counts only after the container that
+ * gives it was seen to be the expected one; a later failed inspection does not take that back. A start that fails is
+ * tried again, because Docker may not have released the port yet.
  */
-function startAndWait(ops: HostOps, imageId: string, deadline: number): Promise<boolean> {
+function startAndWait(ops: HostOps, want: Expected, deadline: number): Promise<boolean> {
   let failed = true
+  let seen = false
   return until(ops, deadline, async (left) => {
     if (failed) {
       failed = false
-      // Not awaited: a slow answer must not lengthen the outage. Its own bound ends it by the deadline.
-      ops.up(left).catch(() => {
+      // Not awaited: a slow answer must not lengthen the outage. Its own bound ends it.
+      ops.up(Math.max(left, MIN_UP_MS)).catch(() => {
         failed = true
       })
     }
-    if (!(await ops.coreReady(Math.min(left, 1000)))) return false
-    return (await ops.containers(left)).some((core) => core.status === 'running' && core.imageId === imageId)
+    await ops.containers(left).then(
+      (cores) => {
+        seen = cores.some((core) => isExpected(core, want))
+      },
+      () => {}
+    )
+    return seen && ops.coreReady(Math.min(left, 1000))
   })
 }
 
 /** Kills without waiting for the answer, and watches the container until it no longer runs. */
-function killAndWatch(run: Run, ids: string[]): Promise<boolean> {
-  const { ops, config } = run
+function killAndWatch(run: Run, ids: string[], deadline: number): Promise<boolean> {
+  const { ops } = run
   for (const id of ids) ops.kill(id).catch(() => {})
   say('kill sent')
-  return until(ops, ops.now().getTime() + config.healthTimeoutMs, async () => {
+  return until(ops, deadline, async () => {
     const cores = await ops.containers(2000)
     return !cores.some((core) => ids.includes(core.id) && runs(core))
   })
@@ -172,8 +208,8 @@ async function afterCommit(run: Run, keep: string | undefined): Promise<DeployHo
   try {
     await step(ops, 'host-files', () => ops.hostFiles.install())
   } catch (err) {
-    await ops.alert(`Host files were not installed: ${errorMessage(err)}`).catch(() => {})
-    return end(run, 'deployed_host_files_failed')
+    await ops.alert(`Host files were not installed: ${errorMessage(err)}`)
+    return end(run, 'deployed_host_files_failed', err instanceof RestoreIncomplete ? 'restore_incomplete' : undefined)
   }
   const site = await until(ops, ops.now().getTime() + config.healthTimeoutMs, () => ops.siteReady())
   if (!site) return end(run, 'deployed_site_failed')
@@ -218,21 +254,24 @@ class LeaveToGuard extends Error {
 async function freeze(run: Run, core: Core): Promise<Frozen> {
   const { ops, config } = run
   if (!(await unchanged(run, core, config.recover ? 'stopped' : 'running'))) return 'container_changed'
-  const backUp = (limit: number) =>
-    ops.backup(core.dataRoot, limit).then(
-      (): Frozen => 'frozen',
-      (): Frozen => 'backup_failed'
-    )
+  const backUp = async (limit: number): Promise<Frozen> => {
+    try {
+      await step(ops, 'backup', () => ops.backup(core.dataRoot, limit))
+    } catch {
+      return 'backup_failed'
+    }
+    // The last network read before the switch.
+    return (await ops.targetCurrent(config.commit, FROZEN_HEAD_MS)) ? 'frozen' : 'superseded'
+  }
   // A stopped core holds no work and needs no pause.
-  if (config.recover) return step(ops, 'backup', () => backUp(REPAIR_BACKUP_MS))
+  if (config.recover) return backUp(REPAIR_BACKUP_MS)
   await step(ops, 'pause', () => ops.pause(core.id)).catch(() => {
     throw new LeaveToGuard('pause_failed')
   })
   let verdict: Frozen
   try {
     if ((await ops.openWork(core.dataRoot)) > 0) verdict = 'busy'
-    else if (!(await ops.targetCurrent(config.commit, FROZEN_HEAD_MS))) verdict = 'superseded'
-    else verdict = await step(ops, 'backup', () => backUp(FROZEN_BACKUP_MS))
+    else verdict = await backUp(FROZEN_BACKUP_MS)
   } catch {
     verdict = 'open_work_unknown'
   }
@@ -243,29 +282,39 @@ async function freeze(run: Run, core: Core): Promise<Frozen> {
   return verdict
 }
 
-/** Step 11's way back, and the only one: before the commit point, so the new core has answered nothing. */
+/**
+ * Step 11's way back, and the only one: before the commit point. It kills what runs, the frozen core again if its kill
+ * has not landed, and never thaws one. A core of the previous image that runs unpaused was thawed by someone else.
+ */
 async function rollback(
   run: Run,
   reason: string,
-  journal: Journal,
-  disarm: () => Promise<void>,
-  stopNew: boolean
+  journal: SwitchJournal,
+  previous: Expected,
+  deadline: number,
+  disarm: () => Promise<void>
 ): Promise<DeployHostResult> {
   const { ops, config } = run
-  const previous = journal.previous!
+  const { container } = journal.previous
   try {
-    if (stopNew) {
-      const ids = (await ops.containers()).filter(runs).map((core) => core.id)
-      if (!(await killAndWatch(run, ids))) return end(run, 'rollback_failed', reason)
-    }
+    const cores = await ops.containers()
+    const doomed = cores.filter((core) => runs(core) && !(core.id === container && core.status === 'running'))
+    if (
+      !(await killAndWatch(
+        run,
+        doomed.map((core) => core.id),
+        deadline
+      ))
+    )
+      return end(run, 'rollback_failed', reason)
+    // A late kill would hit a restarted container, so the dead one is removed before the previous version starts.
+    if (journal.phase === 'killing') for (const core of doomed) if (core.id === container) await ops.remove(core.id)
     await restorePrevious(ops, config.installDir, journal)
-    if (!stopNew) await ops.unpause(previous.container)
-    const deadline = ops.now().getTime() + config.healthTimeoutMs
     // A previous version that is merely slow is left to finish: killing it would leave nothing at all.
-    if (!(await step(ops, 'rollback', () => startAndWait(ops, previous.imageId, deadline))))
+    if (!(await step(ops, 'rollback', () => startAndWait(ops, previous, deadline))))
       return end(run, 'rollback_failed', reason)
   } catch (err) {
-    await ops.alert(`Rollback step failed: ${errorMessage(err)}`).catch(() => {})
+    await ops.alert(`Rollback step failed: ${errorMessage(err)}`)
     return end(run, 'rollback_failed', reason)
   }
   await removeJournal(config.installDir)
@@ -273,8 +322,14 @@ async function rollback(
   return end(run, 'rolled_back', reason)
 }
 
+/** One more look before a new core is given up: it is kept if it is identified and answers. */
+async function answersNow(ops: HostOps, want: Expected): Promise<boolean> {
+  const cores = await ops.containers()
+  return cores.some((core) => isExpected(core, want)) && ops.coreReady(LAST_LOOK_MS).catch(() => false)
+}
+
 /** Steps 7 to 12. */
-async function switchCore(run: Run, core: Core, journal: Journal, keep: string): Promise<DeployHostResult> {
+async function switchCore(run: Run, core: Core, journal: SwitchJournal, keep: string): Promise<DeployHostResult> {
   const { ops, config } = run
   const { installDir, recover } = config
   let guard: Awaited<ReturnType<HostOps['armGuard']>> | undefined
@@ -309,43 +364,69 @@ async function switchCore(run: Run, core: Core, journal: Journal, keep: string):
         return end(run, 'failed', err.reason)
       }
       if (verdict === 'frozen') break
-      if (verdict === 'superseded' || verdict === 'container_changed') return giveUp('deferred', verdict)
+      // A backup that failed or was late once would do so again, with the core frozen each time.
+      if (verdict === 'superseded' || verdict === 'container_changed' || verdict === 'backup_failed')
+        return giveUp('deferred', verdict)
       why = verdict
     }
     if (ops.now().getTime() >= deadline) return giveUp('deferred', why)
     await ops.sleep(config.pollMs ?? DEFAULT_POLL_MS)
   }
 
-  const switched: Journal = { ...journal, phase: 'switched' }
+  const switched: SwitchJournal = { ...journal, phase: 'switched' }
+  // Only before the `killing` phase: no kill has been sent.
   const abandon = async (action: Action, reason: string) => {
     try {
       await restorePrevious(ops, installDir, journal)
       await ops.unpause(core.id)
     } catch (err) {
       // The journal and the guard stay, and finish this.
-      await ops.alert(`The core may still be paused: ${errorMessage(err)}`).catch(() => {})
+      await ops.alert(`The core may still be paused: ${errorMessage(err)}`)
       return end(run, 'failed', reason)
     }
     return giveUp(action, reason)
   }
+  let planned: string[]
   try {
-    await step(ops, 'files', async () => {
+    planned = await step(ops, 'files', async () => {
       await installFiles(installDir, journal)
       await ops.tag(journal.targetImageId, ops.ref(journal.target))
       await writeJournal(installDir, switched)
+      const next = await ops.installed()
+      return next.imageId === journal.targetImageId && next.mounts.includes(`${core.dataRoot}>/data`) ? next.mounts : []
     })
   } catch {
     return abandon('failed', 'files_failed')
   }
+  if (!planned.length) return abandon('deferred', 'install_drift')
   // Checked last, so that nothing slow stands between the check and the kill.
   if (!(await unchanged(run, core, recover ? 'stopped' : 'paused'))) return abandon('deferred', 'container_changed')
 
+  const killing: SwitchJournal = { ...switched, phase: 'killing' }
+  if (!recover) {
+    try {
+      await writeJournal(installDir, killing)
+    } catch {
+      return abandon('failed', 'files_failed')
+    }
+  }
   const killedAt = ops.now().getTime()
-  if (!recover && !(await killAndWatch(run, [core.id]))) return rollback(run, 'kill_failed', switched, disarm, false)
-  const limit = recover ? ops.now().getTime() + config.healthTimeoutMs : killedAt + SWITCH_READY_MS
-  const ready = await step(ops, 'start', () => startAndWait(ops, journal.targetImageId, limit))
-  if (!ready) return rollback(run, 'unhealthy', switched, disarm, true)
-  return commit(run, switched, disarm, keep)
+  // One budget for the outage: the kill, the new start and any way back.
+  const outage = killedAt + config.healthTimeoutMs
+  const previous = { imageId: core.imageId, mounts: core.mounts }
+  // The repair starts from a service that is already down, so its way back gets a budget of its own.
+  const back = (reason: string) => {
+    const deadline = recover ? ops.now().getTime() + config.healthTimeoutMs : outage
+    return rollback(run, reason, recover ? switched : killing, previous, deadline, disarm)
+  }
+  // A kill that takes longer than the new start may take is sent again by the way back, within the same budget.
+  if (!recover && !(await killAndWatch(run, [core.id], killedAt + SWITCH_READY_MS))) return back('kill_failed')
+  const target = { imageId: journal.targetImageId, mounts: planned }
+  const limit = recover ? outage : killedAt + SWITCH_READY_MS
+  const ready = await step(ops, 'start', () => startAndWait(ops, target, limit))
+  if (ready || (await answersNow(ops, target).catch(() => false)))
+    return commit(run, recover ? switched : killing, disarm, keep)
+  return back('unhealthy')
 }
 
 async function stage(run: Run): Promise<string | DeployHostResult> {
@@ -353,21 +434,20 @@ async function stage(run: Run): Promise<string | DeployHostResult> {
   try {
     return await step(ops, 'pull', () => ops.stage(config.version, config.digest, config.commit))
   } catch (err) {
-    await ops.alert(errorMessage(err)).catch(() => {})
+    await ops.alert(errorMessage(err))
     return end(run, 'failed', err instanceof WrongImage ? 'wrong_image' : 'pull_failed')
   }
 }
 
-async function plan(run: Run, targetImageId: string, previous?: Journal['previous']): Promise<Journal> {
+async function plan(run: Run, targetImageId: string) {
   const { ops, config } = run
   const next = await nextFiles(config.installDir, ops.selection(config.version), config.repoDir)
   return {
-    schemaVersion: 1,
+    schemaVersion: 1 as const,
     id: randomUUID(),
-    phase: 'armed',
+    phase: 'armed' as const,
     target: config.version,
     targetImageId,
-    ...(previous ? { previous } : {}),
     files: await journalFiles(config.installDir, next)
   }
 }
@@ -386,22 +466,53 @@ async function provision(run: Run): Promise<DeployHostResult> {
   const imageId = await stage(run)
   if (typeof imageId !== 'string') return imageId
   if (!(await ops.targetCurrent(config.commit))) return end(run, 'deferred', 'superseded')
-  const journal = await plan(run, imageId)
+  const journal: Journal = { ...(await plan(run, imageId)), kind: 'provision' }
   if ((await ops.containers()).length) return end(run, 'deferred', 'container_changed')
   await writeJournal(config.installDir, journal)
   let ready = false
+  let stale = false
   try {
     await installFiles(config.installDir, journal)
     await ops.tag(imageId, ops.ref(config.version))
     await writeJournal(config.installDir, { ...journal, phase: 'switched' })
-    const deadline = ops.now().getTime() + config.healthTimeoutMs
-    ready = await step(ops, 'start', () => startAndWait(ops, imageId, deadline))
+    const target = { imageId, mounts: (await ops.installed()).mounts }
+    stale = !(await ops.targetCurrent(config.commit))
+    if (!stale) {
+      const deadline = ops.now().getTime() + config.healthTimeoutMs
+      ready = await step(ops, 'start', () => startAndWait(ops, target, deadline))
+      ready ||= await answersNow(ops, target)
+    }
   } catch (err) {
-    await ops.alert(`Provisioning failed: ${errorMessage(err)}`).catch(() => {})
+    await ops.alert(`Provisioning failed: ${errorMessage(err)}`)
   }
   if (ready) return commit(run, journal, async () => {})
-  await removeProvision(run, journal)
-  return end(run, 'failed', 'provision_failed')
+  try {
+    await removeProvision(run, journal)
+  } catch (err) {
+    await ops.alert(`The failed provisioning was not removed: ${errorMessage(err)}`)
+    return end(run, 'rollback_failed', 'provision_failed')
+  }
+  return stale ? end(run, 'deferred', 'superseded') : end(run, 'failed', 'provision_failed')
+}
+
+/** A dead provisioning's core is adopted once it answers. One that never answers is left, not killed. */
+async function recoverProvision(run: Run, journal: Journal): Promise<DeployHostResult> {
+  const { ops, config } = run
+  const started = async () =>
+    (await ops.containers()).some((core) => core.status === 'running' && core.imageId === journal.targetImageId)
+  try {
+    if (await started()) {
+      const deadline = ops.now().getTime() + (config.guardWindowMs ?? SETTLE_WINDOW_MS)
+      const ready = async () => (await started()) && ops.coreReady(1000)
+      if (!(await step(ops, 'recovery', () => until(ops, deadline, ready))))
+        return end(run, 'rollback_failed', 'recovery_failed')
+      await removeJournal(config.installDir)
+    } else await removeProvision(run, journal)
+  } catch (err) {
+    await ops.alert(`Recovery step failed: ${errorMessage(err)}`)
+    return end(run, 'rollback_failed', 'recovery_failed')
+  }
+  return end(run, 'recovered')
 }
 
 /** An earlier run left a journal. Undefined when this run may go on to deploy. */
@@ -411,19 +522,12 @@ async function recoverEarlier(run: Run, journal: Journal): Promise<DeployHostRes
     await removeJournal(config.installDir)
     return undefined
   }
-  if (journal.previous) {
-    run.from = versionOf(journal.previous.ref)
-    const window = config.guardWindowMs ?? SETTLE_WINDOW_MS
-    if (!(await step(ops, 'recovery', () => settle(ops, config.installDir, journal, window))))
-      return end(run, 'rollback_failed', 'recovery_failed')
-    await removeJournal(config.installDir)
-    return end(run, 'recovered')
-  }
-  const adopted = (await ops.containers()).some(
-    (core) => core.status === 'running' && core.imageId === journal.targetImageId
-  )
-  if (adopted) await removeJournal(config.installDir)
-  else await removeProvision(run, journal)
+  if (journal.kind === 'provision') return recoverProvision(run, journal)
+  run.from = versionOf(journal.previous.ref)
+  const window = config.guardWindowMs ?? SETTLE_WINDOW_MS
+  if (!(await step(ops, 'recovery', () => settle(ops, config.installDir, journal, window))))
+    return end(run, 'rollback_failed', 'recovery_failed')
+  await removeJournal(config.installDir)
   return end(run, 'recovered')
 }
 
@@ -436,6 +540,15 @@ async function room(run: Run, dataRoot: string, journal: Journal): Promise<boole
   const stopMb = Math.max(threshold(file.before?.data), threshold(file.after.data))
   const needed = 2 * (await ops.databaseBytes(dataRoot)) + 2 * stopMb * 1024 * 1024
   return Math.min(await ops.freeBytes(dataRoot), await ops.freeBytes(config.installDir)) >= needed
+}
+
+/** What the installed files resolve to, when that is exactly what the running core was created from. */
+async function matching(ops: HostOps, core: Core) {
+  const installed = await ops.installed().catch(() => undefined)
+  const same = (a: string[], b: string[]) => a.join('\n') === b.join('\n')
+  const equal =
+    installed?.imageId === core.imageId && same(installed.mounts, core.mounts) && same(installed.ports, core.ports)
+  return equal ? installed : undefined
 }
 
 /** Steps 2 to 6. Nothing here changes production. */
@@ -453,17 +566,17 @@ async function deploy(run: Run): Promise<DeployHostResult> {
     return end(run, 'deferred', 'service_not_stopped')
   if (!config.recover && (cores.length !== 1 || core.status !== 'running'))
     return end(run, 'deferred', 'service_not_running')
-  const installed = await ops.installed().catch(() => undefined)
-  const same = (a: string[], b: string[]) => a.join('\n') === b.join('\n')
-  if (installed?.imageId !== core.imageId || !same(installed.mounts, core.mounts) || !same(installed.ports, core.ports))
-    return end(run, 'deferred', 'install_drift')
+  const installed = await matching(ops, core)
+  if (!installed) return end(run, 'deferred', 'install_drift')
   run.from = versionOf(installed.imageRef)
   if (await ops.photoRouteActive(core.dataRoot)) return end(run, 'deferred', 'photo_route_active')
 
   const imageId = await stage(run)
   if (typeof imageId !== 'string') return imageId
   const previous = { container: core.id, imageId: core.imageId, ref: installed.imageRef }
-  const journal = await plan(run, imageId, previous)
+  const journal: SwitchJournal = { ...(await plan(run, imageId)), kind: 'switch', previous }
+  // Again, after the plan was made from the files: they may have changed during the pull.
+  if (!(await matching(ops, core))) return end(run, 'deferred', 'install_drift')
   const nothingToSwitch =
     imageId === core.imageId && journal.files.every((file) => file.before?.data === file.after.data)
   if (!config.recover && nothingToSwitch && (await ops.coreReady(10_000).catch(() => false)))
@@ -487,7 +600,7 @@ async function deploy(run: Run): Promise<DeployHostResult> {
       })
     )
   } catch (err) {
-    await ops.alert(`Rehearsal failed: ${errorMessage(err)}`).catch(() => {})
+    await ops.alert(`Rehearsal failed: ${errorMessage(err)}`)
     return end(run, 'failed', 'rehearsal_failed')
   }
   say(`the new version was ready in ${readyMs} ms`)
@@ -513,33 +626,45 @@ async function deployLocked(run: Run): Promise<DeployHostResult> {
   const { ops, config } = run
   // First of all: a stale run touches nothing, not even an earlier run's journal.
   if (!(await ops.targetCurrent(config.commit))) return end(run, 'deferred', 'superseded')
-  try {
-    await checkWritten(run)
-  } catch (err) {
-    await ops.alert(`Unsafe install: ${errorMessage(err)}`).catch(() => {})
-    return end(run, 'failed', 'unsafe_install')
-  }
   let journal: Journal | undefined
   try {
     journal = await readJournal(config.installDir)
   } catch (err) {
-    await ops.alert(`Deploys are stopped until an owner looks: ${errorMessage(err)}`).catch(() => {})
+    await ops.alert(`Deploys are stopped until an owner looks: ${errorMessage(err)}`)
     return end(run, 'failed', 'journal_unreadable')
   }
   return (journal && (await recoverEarlier(run, journal))) || deploy(run)
 }
 
-/** Runs the host deploy transaction under the deploy lock. */
-export async function runDeployHost(ops: HostOps, config: DeployHostConfig): Promise<DeployHostResult> {
+/** Runs the host deploy transaction under the deploy lock. Notifications go out after it, once the lock is free. */
+export async function runDeployHost(host: HostOps, config: DeployHostConfig): Promise<DeployHostResult> {
+  const messages: string[] = []
+  const ops: HostOps = {
+    ...host,
+    async alert(message) {
+      messages.push(message)
+    }
+  }
   const run: Run = { ops, config, from: undefined }
-  const lock = await step(ops, 'lock', () =>
-    waitForDeployLock(ops, join(config.installDir, 'deploy.lock'), config.lockWaitMs ?? DEPLOY_LOCK_WAIT_MS)
-  )
-  if (!lock) return end(run, 'failed', 'locked')
   try {
-    return await deployLocked(run)
+    // Before the lock, the .env read and any record: each of them would follow a planted link.
+    try {
+      await checkWritten(run)
+    } catch (err) {
+      await ops.alert(`Unsafe install: ${errorMessage(err)}`)
+      return { action: 'failed', reason: 'unsafe_install', from: undefined, to: config.version }
+    }
+    const lock = await step(ops, 'lock', () =>
+      waitForDeployLock(ops, join(config.installDir, 'deploy.lock'), config.lockWaitMs ?? DEPLOY_LOCK_WAIT_MS)
+    )
+    if (!lock) return await end(run, 'failed', 'locked')
+    try {
+      return await deployLocked(run)
+    } finally {
+      await lock.release().catch(() => {})
+    }
   } finally {
-    await lock.release().catch(() => {})
+    await notify(host, messages)
   }
 }
 
@@ -584,6 +709,16 @@ async function main(args: DeployHostArgs): Promise<never> {
   const env = process.env
   const ntfyUrl = env['AIRA_NTFY_URL'] || undefined
   const repoDir = fileURLToPath(new URL('..', import.meta.url))
+  // Before createHostOps, which reads .env.
+  try {
+    await checkInstall(args.install)
+  } catch (err) {
+    const message = `Unsafe install: ${errorMessage(err)}`
+    say(message)
+    await sendNtfy(ntfyUrl, message).catch(() => {})
+    process.stdout.write(JSON.stringify({ action: 'failed', reason: 'unsafe_install', to: args.version }) + '\n')
+    process.exit(1)
+  }
   const base = await createHostOps({
     image: env['AIRA_IMAGE'] || DEFAULT_IMAGE,
     repository: env['AIRA_REPOSITORY'] || 'TolongLabs/AIRA',

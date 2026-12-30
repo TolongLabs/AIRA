@@ -10,21 +10,27 @@ def stamp(minutes_ago=0):
     return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
 
 
-# Each query counts one kind of work. The claim times are the core's own: standalone-delivery.ts holds a claim for
-# 10 minutes and agents/outbox.ts for 2.
+# Each query counts one kind of work that a core start would drop, reset or repeat (docs/trd/deployment.md#open-work).
+# Each has a limit, taken from the core's own times, so that no row defers deploys for good.
 def queries():
     return (
-        "SELECT count(*) FROM turn WHERE state = 'running'",
-        # A pending batch. A row an interrupted turn left behind is finished, and one older than 10 minutes is
-        # abandoned: a batch waits for one turn deadline at most.
-        ("SELECT count(*) FROM inbound_message m LEFT JOIN turn t ON t.turn_id = m.turn_id "
-         "WHERE m.state = 'received' AND m.received_at > ? AND (t.state IS NULL OR t.state = 'running')", stamp(10)),
-        "SELECT count(*) FROM research_job WHERE state = 'running'",
-        "SELECT count(*) FROM memory_job WHERE state = 'leased'",
+        ("SELECT count(*) FROM turn WHERE state = 'running' AND received_at > ?", stamp(10)),
+        # A waiting batch, or a message an interrupted turn gave back for the gateway to send again.
+        ("SELECT count(*) FROM inbound_message WHERE state = 'received' AND received_at > ?", stamp(10)),
+        ("SELECT count(*) FROM research_job WHERE state = 'running' AND lease_expires_at > ?", stamp()),
+        ("SELECT count(*) FROM memory_job WHERE state = 'leased' AND lease_expires_at > ?", stamp()),
+        # A start ends every unfinished autofetch run and drops every delivery key and its files.
+        ("SELECT count(*) FROM job_run WHERE kind = 'autofetch' AND ended_at IS NULL AND started_at > ?", stamp(2)),
+        # A run with no media may still be writing its notice, which lives in memory.
+        ("SELECT count(*) FROM job_run WHERE kind = 'autofetch' AND outcome = 'nothing' AND started_at > ?", stamp(1)),
+        ("SELECT count(*) FROM autofetch_delivery_key WHERE expires_at > ?", stamp()),
+        ("SELECT count(*) FROM owner_message WHERE outcome = 'unknown' AND created_at > ?", stamp(1)),
         ("SELECT count(*) FROM standalone_delivery WHERE state = 'claimed' AND claimed_at > ?", stamp(10)),
+        # A start settles every checkpoint as if its delivery time had passed.
+        ("SELECT count(*) FROM web_photo_checkpoint WHERE dispatch_deadline > ?", stamp()),
         ("SELECT count(*) FROM agent_outbox WHERE state = 'claimed' AND claimed_at > ?", stamp(2)),
         ("SELECT count(*) FROM agent_file WHERE state = 'uploading' AND upload_expires_at > ?", stamp()),
-        "SELECT count(*) FROM agent_message WHERE state = 'reserved'",
+        ("SELECT count(*) FROM agent_message WHERE state = 'reserved' AND expires_at > ?", stamp()),
     )
 
 
@@ -36,7 +42,7 @@ def open_work(root):
     try:
         total = 0
         for query in queries():
-            sql, *values = query if isinstance(query, tuple) else (query,)
+            sql, *values = query
             try:
                 total += src.execute(sql, values).fetchone()[0]
             except sqlite3.OperationalError as error:

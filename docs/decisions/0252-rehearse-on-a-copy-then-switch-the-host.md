@@ -1,4 +1,4 @@
-# ADR-0250: Rehearse on a Copy, Then Switch the Host
+# ADR-0252: Rehearse on a Copy, Then Switch the Host
 
 - **Date:** 2026-12-30
 - **Status:** Accepted
@@ -10,6 +10,9 @@
 A deploy verifies the new version on a private copy of the data while the running core serves. It then freezes the core,
 reads its database for open work, backs it up, and replaces it in one step of at most 12 seconds. The first ready answer
 is the commit point. After it, no automatic step kills the new core.
+
+A journal phase marks the kill, so that no later step thaws a core that a kill may still reach. Recovery needs a core
+that answers ready. It replaces a target that never did only when its log proves that it never opened its port.
 
 ## Rationale
 

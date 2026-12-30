@@ -1,7 +1,8 @@
 // The new version on a private copy, while the running core serves (docs/trd/deployment.md#deploy, steps 5 and 6).
 import { createHash } from 'node:crypto'
-import { cp, mkdir, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, rmdir, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRealOps, execChecked, installValue, type RunFn } from './ops.js'
 import { SafeError, writeAtomic } from './safe.js'
@@ -30,21 +31,39 @@ interface Service {
 
 const BACKUP_TIMEOUT_MS = 120_000
 const POLL_MS = 100
+const STUB_WAIT_MS = 5000
+/** The file that says a rehearsal folder is this tool's to remove. */
+const MARKER = '.aira-rehearsal'
+/** In the container's own temporary folder. The real owner socket is not mounted. */
+const STUB_SOCKET = '/tmp/owner-stub.sock'
+/** Stands in for the owner service, for the owner checks. It reads nothing, changes nothing and sends nothing. */
+const OWNER_STUB = `require('node:http').createServer((q, r) => {
+  r.setHeader('content-type', 'application/json')
+  if (q.method !== 'GET') return r.writeHead(405).end('{}')
+  r.end(JSON.stringify({ markets: {}, services: {}, recent: [] }))
+}).listen('${STUB_SOCKET}')`
+/** Compose keys that would reach the host or another network. */
+const HOST_REACH = ['container_name', 'network_mode', 'networks', 'devices', 'volumes_from', 'secrets', 'configs']
+
+const inside = (path: string, folder: string) => path === folder || path.startsWith(folder + sep)
+const real = (path: string) => realpath(path).catch(() => resolve(path))
 
 /** Changes the resolved compose file so that nothing it can write or reach belongs to production. */
 export function isolate(config: Record<string, unknown>, project: string, dir: string, imageId: string) {
   const service = (config['services'] as Record<string, Service>)['aira']!
+  // The copies are the only host files the checks need. Every other mount is an empty folder.
   const volumes = (service.volumes ?? []).map((volume) => {
     if (volume.target === '/data') return { type: 'bind', source: join(dir, 'data'), target: volume.target }
-    if (volume.target === '/app/config.yml') return { ...volume, source: join(dir, 'config.yml'), read_only: true }
-    if (volume.read_only) return volume
-    return { type: 'bind', source: join(dir, 'empty'), target: volume.target }
+    if (volume.target === '/app/config.yml')
+      return { type: 'bind', source: join(dir, 'config.yml'), target: volume.target, read_only: true }
+    return { ...volume, type: 'bind', source: join(dir, 'empty') }
   })
-  delete service['container_name']
+  for (const key of HOST_REACH) delete service[key]
+  const { AIRA_OWNER_API_ORIGIN: _origin, ...environment } = service.environment ?? {}
   Object.assign(service, {
     image: imageId,
     restart: 'no',
-    environment: { ...service.environment, AIRA_STANDBY: '1' },
+    environment: { ...environment, AIRA_STANDBY: '1', AIRA_OWNER_API_SOCKET: STUB_SOCKET },
     // No published number: Docker picks a free loopback port.
     ports: [9881, 9890].map((target) => ({ target, host_ip: '127.0.0.1', protocol: 'tcp' })),
     volumes
@@ -70,11 +89,45 @@ export async function rehearse(tools: RehearsalTools, input: RehearsalInput): Pr
     if (ids.length) await docker(['rm', '-f', '-v', ...ids])
     const networks = (await docker(['network', 'ls', '-q', '--filter', filter])).split(/\s+/).filter(Boolean)
     if (networks.length) await docker(['network', 'rm', ...networks])
-    await rm(dir, { recursive: true, force: true })
+    if (!(await lstat(dir).catch(() => undefined))) return
+    if ((await readFile(join(dir, MARKER), 'utf8').catch(() => '')) === project)
+      return rm(dir, { recursive: true, force: true })
+    // A run that died between making the folder and marking it leaves it empty. rmdir removes nothing else.
+    await rmdir(dir).catch(() => {
+      throw new SafeError('The rehearsal folder is not one of a rehearsal')
+    })
   }
 
-  async function prepare(): Promise<void> {
-    for (const folder of [dir, join(dir, 'data'), join(dir, 'empty')]) await mkdir(folder, { mode: 0o700 })
+  /** The planned compose file, resolved from a private scratch folder, before anything is removed or made. */
+  async function plan(): Promise<Record<string, unknown>> {
+    const scratch = await mkdtemp(join(tmpdir(), 'aira-plan-'))
+    try {
+      const env = join(scratch, 'next.env')
+      const next = join(scratch, 'next.yml')
+      await writeAtomic(env, input.files['.env'], 0o600)
+      await writeAtomic(next, input.files['compose.yml'], 0o600)
+      const args = ['compose', '-f', next, '--project-directory', input.installDir, '--env-file', env]
+      return JSON.parse(await docker([...args, 'config', '--format', 'json'])) as Record<string, unknown>
+    } finally {
+      await rm(scratch, { recursive: true, force: true })
+    }
+  }
+
+  /** No configured host path may be inside the rehearsal folder or hold it: the folder is removed. */
+  async function apart(config: Record<string, unknown>): Promise<void> {
+    const service = (config['services'] as Record<string, Service>)['aira']!
+    const binds = (service.volumes ?? []).flatMap((volume) => (volume.type === 'bind' ? [volume.source!] : []))
+    const own = join(await real(input.installDir), 'deploy-rehearsal')
+    for (const path of [input.dataRoot, ...binds]) {
+      const other = await real(path)
+      if (inside(other, own) || inside(own, other)) throw new SafeError('A host path overlaps the rehearsal folder')
+    }
+  }
+
+  async function prepare(config: Record<string, unknown>): Promise<void> {
+    await mkdir(dir, { mode: 0o700 })
+    await writeFile(join(dir, MARKER), project, { mode: 0o600, flag: 'wx' })
+    for (const folder of [join(dir, 'data'), join(dir, 'empty')]) await mkdir(folder, { mode: 0o700 })
     const snapshot = fileURLToPath(new URL('./offline-snapshot.py', import.meta.url))
     const copy = [snapshot, input.dataRoot, join(dir, 'data', 'aira.db')]
     await execChecked(run, 'python3', copy, undefined, BACKUP_TIMEOUT_MS)
@@ -87,26 +140,10 @@ export async function rehearse(tools: RehearsalTools, input: RehearsalInput): Pr
         }
       )
     await writeAtomic(join(dir, 'config.yml'), input.files['config.yml'], 0o644)
-    const env = join(dir, 'next.env')
-    await writeAtomic(env, input.files['.env'], 0o600)
     // Beside compose.json, Compose loads this file by itself. It holds only what the owner console check reads.
     const entry = installValue(input.files['.env'], 'AIRA_DASHBOARD_ENTRY')
     await writeAtomic(join(dir, '.env'), entry ? `AIRA_DASHBOARD_ENTRY=${entry}\n` : '', 0o600)
-    const next = join(dir, 'next.yml')
-    await writeAtomic(next, input.files['compose.yml'], 0o600)
-    const resolved = await docker([
-      'compose',
-      '-f',
-      next,
-      '--project-directory',
-      input.installDir,
-      '--env-file',
-      env,
-      'config',
-      '--format',
-      'json'
-    ])
-    const isolated = isolate(JSON.parse(resolved), project, dir, input.imageId)
+    const isolated = isolate(config, project, dir, input.imageId)
     await writeAtomic(composeFile, JSON.stringify(isolated), 0o600)
   }
 
@@ -139,15 +176,21 @@ export async function rehearse(tools: RehearsalTools, input: RehearsalInput): Pr
       recordFile: join(dir, 'unused')
     })
     if (!(await ops.healthy())) throw new SafeError('The new site is not healthy')
-    const console = await ops.ownerConsole!().catch(() => false)
-    if (!console) throw new SafeError('The new owner console check failed')
+    await docker(['exec', '-d', id, 'node', '-e', OWNER_STUB])
+    const stubbed = Date.now() + STUB_WAIT_MS
+    while (!(await ops.ownerConsole!().catch(() => false))) {
+      if (Date.now() >= stubbed) throw new SafeError('The new owner console check failed')
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS))
+    }
     if (!(await ops.syntheticTurn())) throw new SafeError('The new synthetic turn failed')
     return readyMs
   }
 
+  const config = await plan()
+  await apart(config)
   await remove()
   try {
-    await prepare()
+    await prepare(config)
     return await check()
   } finally {
     await remove()

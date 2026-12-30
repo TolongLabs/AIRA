@@ -35,6 +35,7 @@ const GUARD_ENV = [
   'DOCKER_CONTEXT',
   'DOCKER_CONFIG',
   'AIRA_PORT',
+  'AIRA_CORE_URL',
   'AIRA_GUARD_WINDOW_MS'
 ]
 
@@ -107,7 +108,7 @@ async function main(args: GuardArgs): Promise<void> {
   try {
     const journal = await readJournal(args.installDir)
     // Another run closed it, or opened its own.
-    if (journal?.id !== args.journalId) return
+    if (journal?.id !== args.journalId || journal.kind !== 'switch') return
     await settle(ops, args.installDir, journal, Number(process.env['AIRA_GUARD_WINDOW_MS'] || SETTLE_WINDOW_MS))
   } finally {
     await lock.release()

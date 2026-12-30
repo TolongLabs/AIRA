@@ -13,7 +13,10 @@ def snapshot(root, copy=None):
         raise ValueError("Missing core database")
     out = copy.parent if copy else root / "deploy-recovery"
     out.mkdir(mode=0o700, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=out, suffix=".partial")
+    # A backup that was killed leaves its partial file. Every caller holds the deploy lock, so none is in use.
+    for left in out.glob("deploy-backup-*.partial*"):
+        left.unlink(missing_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=out, prefix="deploy-backup-", suffix=".partial")
     os.close(fd)
     try:
         src = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=5)

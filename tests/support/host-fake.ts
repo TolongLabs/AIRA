@@ -15,6 +15,7 @@ export const TARGET_IMAGE = `sha256:${'2'.repeat(64)}`
 export const IMAGE = 'ghcr.io/tolonglabs/aira'
 export const DATA_ROOT = '/srv/data'
 const MB = 1024 * 1024
+export const MOUNTS = [`${DATA_ROOT}>/data`]
 
 export const ENV_BEFORE = `LLM_API_KEY=fixture-secret\nAIRA_IMAGE=${IMAGE}\nAIRA_VERSION=${PREVIOUS}\n`
 const CONFIG_BEFORE = 'storage:\n  criticalFreeMb: 100\n'
@@ -44,6 +45,8 @@ export interface Controls {
   killAnswers: boolean
   site: boolean
   hostFiles: boolean
+  /** What `docker logs` of a container gives. Unset: a ready line once it answers, else nothing. */
+  logs?: string | Error
   /** Call labels that throw, each time they are made. */
   throws: string[]
 }
@@ -110,7 +113,7 @@ export function createFake(overrides: Partial<Controls> = {}) {
     const id = `c${made}`
     const delay = imageId === PREVIOUS_IMAGE ? controls.previousReadyMs : controls.newReadyMs
     readyAt.set(id, clock + delay)
-    return { id, status, startedAt: `t${made}`, imageId, dataRoot: DATA_ROOT, mounts: ['m'], ports: ['p'] }
+    return { id, status, startedAt: `t${made}`, imageId, dataRoot: DATA_ROOT, mounts: [...MOUNTS], ports: ['p'] }
   }
   if (controls.state !== 'absent') world.cores = [{ ...make(PREVIOUS_IMAGE, controls.state) }]
   if (controls.state !== 'absent') readyAt.set('c1', clock)
@@ -147,7 +150,7 @@ export function createFake(overrides: Partial<Controls> = {}) {
     async installed() {
       await call('installed')
       const imageRef = selected()
-      return { imageRef, imageId: tags.get(imageRef)!, mounts: [controls.drift ? 'other' : 'm'], ports: ['p'] }
+      return { imageRef, imageId: tags.get(imageRef)!, mounts: controls.drift ? ['other'] : [...MOUNTS], ports: ['p'] }
     },
     ref: (version) => `${IMAGE}:${version}`,
     selection: (version) => ({ AIRA_IMAGE: IMAGE, AIRA_VERSION: version }),
@@ -222,12 +225,22 @@ export function createFake(overrides: Partial<Controls> = {}) {
       const imageId = tags.get(ref)
       if (!imageId) throw new Error('no image')
       const [core] = world.cores
-      if (core?.imageId === imageId && core.status === 'running') return
+      if (core?.imageId === imageId) {
+        if (core.status === 'running') return
+        made += 1
+        readyAt.set(core.id, clock + (imageId === PREVIOUS_IMAGE ? controls.previousReadyMs : controls.newReadyMs))
+        world.cores = [{ ...core, status: 'running', startedAt: `t${made}` }]
+        return
+      }
       world.cores = [make(imageId, 'running')]
     },
     async coreReady() {
       const core = world.cores.find((item) => item.status === 'running')
       return core !== undefined && clock >= readyAt.get(core.id)!
+    },
+    async logs(id: string) {
+      if (controls.logs instanceof Error) throw controls.logs
+      return controls.logs ?? (clock >= readyAt.get(id)! ? '{"event":"core.ready"}' : '')
     },
     async siteReady() {
       await call('siteReady')

@@ -11,7 +11,7 @@ import {
   updateEnvContent,
   writeInstallEnv
 } from '../../scripts/deploy-host.js'
-import { type Journal, readJournal, settle, writeJournal } from '../../scripts/updater/journal.js'
+import { type Journal, readJournal, type SwitchJournal, settle, writeJournal } from '../../scripts/updater/journal.js'
 import {
   COMMIT,
   createFake,
@@ -52,7 +52,7 @@ function restored(fake: Fake) {
 }
 
 async function guard(fake: Fake, windowMs = 5000): Promise<boolean> {
-  const journal = (await readJournal(fake.installDir)) as Journal
+  const journal = (await readJournal(fake.installDir)) as SwitchJournal
   return settle(fake.ops, fake.installDir, journal, windowMs)
 }
 
@@ -70,6 +70,7 @@ describe('a deploy', () => {
       'targetCurrent',
       'installed',
       'stage',
+      'installed',
       `tag:${ROLLBACK_TAG}`,
       'rehearse',
       'activeTurns',
@@ -77,9 +78,10 @@ describe('a deploy', () => {
       'armGuard',
       'pause',
       'openWork',
-      'targetCurrent',
       'backup',
+      'targetCurrent',
       `tag:${TARGET}`,
+      'installed',
       'kill',
       `up:${TARGET}`,
       'disarm',
@@ -91,8 +93,8 @@ describe('a deploy', () => {
       'armGuard=armed',
       'pause=armed',
       `tag:${TARGET}=armed`,
-      'kill=switched',
-      `up:${TARGET}=switched`,
+      'kill=killing',
+      `up:${TARGET}=killing`,
       'hostFiles=none'
     ])
     expect(running(fake)).toEqual([`${TARGET_IMAGE} running`])
@@ -107,7 +109,7 @@ describe('a deploy', () => {
     const fake = createFake()
     await fake.dieAt('kill')
     expect(statSync(join(fake.installDir, 'deploy-journal.json')).mode & 0o777).toBe(0o600)
-    expect(fake.phase()).toBe('switched')
+    expect(fake.phase()).toBe('killing')
   })
 
   it('only finishes the host files when the version already runs as installed', async () => {
@@ -162,7 +164,6 @@ describe('deferrals leave the core serving', () => {
 
   it.each([
     ['work that appears between idle and the pause', { work: [1, 0] }],
-    ['a backup that is too slow once', { backup: [false, true] }],
     ['turns in flight', { turns: [2, 1, 0] }]
   ])('%s thaws and tries again', async (_name, controls) => {
     const fake = createFake(controls)
@@ -315,14 +316,8 @@ describe('the switch', () => {
     const fake = createFake({ newReadyMs: Number.POSITIVE_INFINITY, previousReadyMs: 60_000 })
     expect(await fake.run()).toMatchObject({ action: 'rollback_failed' })
     expect(running(fake)).toEqual([`${PREVIOUS_IMAGE} running`])
-    expect(fake.phase()).toBe('switched')
+    expect(fake.phase()).toBe('killing')
     expect(fake.calls).not.toContain('disarm')
-  })
-
-  it('thaws the core when the kill never takes effect', async () => {
-    const fake = createFake({ killMs: 10 * 60_000 })
-    expect(await fake.run()).toMatchObject({ action: 'rolled_back', reason: 'kill_failed' })
-    restored(fake)
   })
 
   it("keeps the owner's later edit and takes back only the two version lines of .env", async () => {
@@ -361,7 +356,8 @@ describe('a deploy that dies, the guard and the next deploy', () => {
     expect(await guard(fake)).toBe(true)
     expect(running(fake)).toEqual([`${PREVIOUS_IMAGE} running`])
     expect(fake.file('.env')).toBe(ENV_BEFORE)
-    expect(fake.calls.filter((entry) => entry === 'kill').length).toBeLessThanOrEqual(1)
+    // A kill that was due is sent once more; nothing else is ever killed.
+    expect(fake.calls.filter((entry) => entry === 'kill').length).toBeLessThanOrEqual(2)
 
     const next = await fake.run()
     expect(next).toMatchObject({ action: 'recovered', from: PREVIOUS })
@@ -394,8 +390,7 @@ describe('a deploy that dies, the guard and the next deploy', () => {
   it('never kills a new core that runs, and lets the files select it', async () => {
     const fake = createFake({ newReadyMs: 3000 })
     await fake.dieAt(`up:${TARGET}`)
-    fake.world.cores = [{ ...fake.world.cores[0]!, id: 'late', imageId: TARGET_IMAGE, status: 'running' }]
-    fake.tags.set(fake.ops.ref(TARGET), TARGET_IMAGE)
+    await fake.ops.up()
     expect(await guard(fake)).toBe(true)
     expect(running(fake)).toEqual([`${TARGET_IMAGE} running`])
     expect(fake.file('.env')).toContain(TARGET)
@@ -451,7 +446,7 @@ describe('a deploy that dies, the guard and the next deploy', () => {
     await fake.dieAt('kill')
     fake.ops.targetCurrent = async () => false
     expect(await fake.run()).toMatchObject({ reason: 'superseded' })
-    expect(fake.phase()).toBe('switched')
+    expect(fake.phase()).toBe('killing')
   })
 })
 
@@ -506,7 +501,7 @@ describe('first provisioning', () => {
   })
 
   it('adopts the running container of a run that died, and never kills it', async () => {
-    const fake = createFake({ ...empty, newReadyMs: Number.POSITIVE_INFINITY })
+    const fake = createFake(empty)
     await fake.dieAt(`up:${TARGET}`)
     fake.tags.set(fake.ops.ref(TARGET), TARGET_IMAGE)
     await fake.ops.up()

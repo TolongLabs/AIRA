@@ -42,6 +42,7 @@ esac
   const file = { data, sha256: sha256(data), mode: 0o600 }
   const journal: Journal = {
     schemaVersion: 1,
+    kind: 'switch',
     id: ID,
     phase: 'armed',
     target: 'sha-2',
@@ -56,7 +57,7 @@ esac
   for (const { name } of journal.files) writeFileSync(join(dir, name), data)
   await writeJournal(dir, journal)
   const args = { installDir: dir, image: 'aira', repository: 'TolongLabs/AIRA', journalId: ID }
-  const env = { PATH: `${dir}:${process.env['PATH']}`, HOME: dir, AIRA_GUARD_WINDOW_MS: '600' }
+  const env = { PATH: `${dir}:${process.env['PATH']}`, HOME: dir, AIRA_GUARD_WINDOW_MS: '600', AIRA_PORT: '1' }
   return { dir, args, env, calls: () => readFileSync(log, 'utf8') }
 }
 

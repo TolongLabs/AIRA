@@ -183,7 +183,7 @@ what the pull request list, the notification, and the reviewer see first.
 | `.github/workflows/ci.yml` `site`     | A site that does not build                                                             |
 | `.github/workflows/ci.yml` `scan`     | A secret in the history (gitleaks)                                                     |
 | `.github/workflows/ci.yml` `image`    | An image that does not build or cannot be pulled anonymously                           |
-| `.github/workflows/ci.yml` `deploy`   | Nothing; on a push to `main` it deploys, and goes back on failure                      |
+| `.github/workflows/ci.yml` `deploy`   | Nothing; on a push to `main` it deploys. A red job does not say what runs              |
 | `.github/workflows/assign-issues.yml` | An unassigned issue — assigns the author or owner                                      |
 | `.github/workflows/pr-header.yml`     | A pull request missing its header or visual                                            |
 | `.github/pull_request_template.md`    | Nothing; it reminds you                                                                |
