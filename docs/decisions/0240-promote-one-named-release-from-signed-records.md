@@ -27,6 +27,7 @@ do not expire with the run, and need no new key.
 
 - Merging a release pull request no longer publishes. Someone must start promotion.
 - Releases up to v1.8.0 have no provenance and cannot be promoted again by the job.
+- Writers of this repository's packages and refs are trusted: promotion detects some interference and prevents none.
 
 ## Source
 

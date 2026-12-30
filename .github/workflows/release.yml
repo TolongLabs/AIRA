@@ -19,10 +19,15 @@ jobs:
     env:
       HAS_APP_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY != '' }}
     steps:
-      # A PR opened with GITHUB_TOKEN never triggers CI, so the release App's token opens it
-      # (docs/references/git-workflow.md#release-pull-requests). Without the App the fallback still runs.
+      # Only the release App may open it: a GITHUB_TOKEN pull request starts no CI, and promotion refuses its author
+      # (docs/references/git-workflow.md#release-pull-requests).
+      - name: Require the release App
+        if: github.event_name == 'push' && (vars.RELEASE_APP_ID == '' || env.HAS_APP_KEY != 'true')
+        run: |
+          echo '::error::Set RELEASE_APP_ID and RELEASE_APP_PRIVATE_KEY; no release pull request was opened.'
+          exit 1
       - id: app-token
-        if: github.event_name == 'push' && vars.RELEASE_APP_ID != '' && env.HAS_APP_KEY == 'true'
+        if: github.event_name == 'push'
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.RELEASE_APP_ID }}
@@ -31,7 +36,7 @@ jobs:
         if: github.event_name == 'push'
         uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
-          token: ${{ steps.app-token.outputs.token || github.token }}
+          token: ${{ steps.app-token.outputs.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
           # Publication is promote.yml's job (docs/trd/deployment.md#exact-promotion).

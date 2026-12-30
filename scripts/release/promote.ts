@@ -2,6 +2,8 @@
  * Exact promotion (docs/trd/deployment.md#exact-promotion). Pure logic over `Ops`; it builds and deploys nothing.
  * Each phase verifies everything again, compares before every write and reads back after it, so any run can resume.
  */
+import { parse } from 'yaml'
+
 export const REPO = 'TolongLabs/AIRA'
 export const IMAGE = 'ghcr.io/tolonglabs/aira'
 export const ASSET = 'release-record.json'
@@ -20,6 +22,8 @@ export const BUDGET = {
   recordWaitMs: 3 * 60_000,
   recordPollMs: 10_000,
   attestStepMinutes: 3,
+  /** Between the two channel reads of a run that follows an unfinished one. */
+  settleMs: 30_000,
   records: 2,
   /** Version tag, git tag, release, minor tag, stable, the release asset and the two label changes. */
   writes: 8,
@@ -45,6 +49,9 @@ export interface Release {
 
 export interface CiRun {
   id: number
+  /** The latest attempt of the run. */
+  attempt: number
+  path: string
   headSha: string
   headBranch: string
   event: string
@@ -54,6 +61,8 @@ export interface CiRun {
 
 export interface CiJob {
   name: string
+  run: number
+  headSha: string
   conclusion: string | null
   attempt: number
   /** Epoch milliseconds. A re-run copies a kept job with its old times. */
@@ -178,6 +187,25 @@ export function releaseNotes(changelog: string, version: string): string {
 export const releaseBody = (ops: Pick<Ops, 'readFile'>, commit: string, version: string) =>
   releaseNotes(ops.readFile(commit, 'CHANGELOG.md'), version)
 
+const CI = '.github/workflows/ci.yml'
+const INDEX_OUTPUT = '${{needs.image-index.outputs.digest}}'
+
+/** An uncommented `deploy-host.ts` command and the value of its `--digest`. */
+const DIGEST_FLAG = /^[^#\n]*\bscripts\/deploy-host\.ts\b[^\n]*\s--digest[ =]"?(\$\{\{[^}]*\}\}|\$\{?\w+\}?)/m
+
+/** Whether the deploy job hands `deploy-host.ts --digest` the digest that the run's own index job published. */
+function deploysByDigest(ci: string): boolean {
+  const job = parse(ci)?.jobs?.deploy
+  if (![job?.needs].flat().includes('image-index')) return false
+  return [job.steps ?? []].flat().some((step) => {
+    const command = String(step?.run ?? '').replace(/\\\n/g, ' ')
+    const passed = DIGEST_FLAG.exec(command)?.[1]
+    if (!passed) return false
+    const value = passed.startsWith('${{') ? passed : { ...job.env, ...step.env }[passed.replace(/[${}]/g, '')]
+    return String(value).replace(/\s/g, '') === INDEX_OUTPUT
+  })
+}
+
 export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
   const { tag, commit, digest } = inputs
   if (!VERSION_TAG.test(tag)) fail('The tag input must be vX.Y.Z')
@@ -221,7 +249,10 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
     if (ops.latestTag() !== tag) fail(`${tag} is published but is not the latest release`)
   }
 
-  /** Points 1 and 2, repeated before every write. */
+  /** One check for each destination this run has written or found written, newest first. */
+  const written: (() => void)[] = []
+
+  /** Before every write: points 1 and 2, and every destination written so far. */
   function guard(): { body: string; release: Release | undefined } {
     const body = checkSource()
     const { mine } = listed()
@@ -231,6 +262,7 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
       checkRelease(mine, body)
       if (ops.tagCommit(tag) !== commit) fail(`Release ${tag} has no git tag at ${commit}`)
     }
+    for (const check of written) check()
     return { body, release: mine }
   }
 
@@ -239,8 +271,11 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
     const none = `No successful main push CI run with a successful deploy job exists for ${commit}`
     const runs = ops
       .ciRuns(commit)
-      .filter((run) => run.headSha === commit && run.headBranch === 'main' && run.event === 'push')
+      .filter((run) => run.path === CI && run.headSha === commit && run.headBranch === 'main' && run.event === 'push')
       .map((run) => ({ run, jobs: ops.ciJobs(run.id) }))
+    for (const { run, jobs } of runs)
+      if (jobs.some((job) => job.run !== run.id || job.headSha !== commit || job.attempt > run.attempt))
+        fail(`CI run ${run.id} returned an inconsistent job`)
     const builds = runs.flatMap(({ run, jobs }) =>
       jobs
         .filter((job) => job.name === 'image-index' && job.conclusion === 'success')
@@ -251,11 +286,17 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
     const newest = builds.filter((entry) => entry.done === done)
     const owners = runs.filter(({ run }) => newest.some((entry) => entry.id === run.id))
     const { run, jobs } = owners[0]!
+    const built = Math.min(...newest.map((entry) => entry.attempt))
     const deployed = jobs.some(
-      (job) => job.name === 'deploy' && job.conclusion === 'success' && job.startedAt !== null && job.startedAt >= done
+      (job) =>
+        job.name === 'deploy' &&
+        job.conclusion === 'success' &&
+        job.attempt >= built &&
+        job.startedAt !== null &&
+        job.startedAt >= done
     )
     if (owners.length !== 1 || run.status !== 'completed' || run.conclusion !== 'success' || !deployed) fail(none)
-    return { run: run.id, attempt: Math.min(...newest.map((entry) => entry.attempt)) }
+    return { run: run.id, attempt: built }
   }
 
   function platforms(): Record<string, string> {
@@ -328,6 +369,8 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
   function verify() {
     inTime()
     checkSource()
+    if (!deploysByDigest(ops.readFile(commit, CI)))
+      fail(`deploy_not_by_digest: the deploy job in ${CI} at ${commit} does not pull the index job's digest`)
     const ciBuild = build()
     const children = platforms()
     const deployed = `sha-${commit.slice(0, 7)}`
@@ -362,7 +405,19 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
     const content = attached(release)
     if (content !== null && content !== serialize(readyFor(candidate)))
       fail(`Release asset ${ASSET} already holds a different value`)
-    return { candidate, candidateSigned }
+    return { candidate, candidateSigned, readySigned }
+  }
+
+  /**
+   * An earlier attempt left a candidate record and no ready record, so one of its writes may still be landing. Two
+   * reads of the channels must agree before this run writes anything.
+   */
+  function settle() {
+    const read = () => canonical([minor, 'stable'].map((channel) => ops.imageDigest(channel)))
+    const first = read()
+    ops.sleep(BUDGET.settleMs)
+    inTime()
+    if (read() !== first) fail('A channel tag changed while settling; an earlier write may be landing. Run again')
   }
 
   function signed(type: string, expected: Candidate): boolean {
@@ -393,11 +448,16 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
    * it is read until the deadline and nothing else is written. Only a refused, unchanged write is tried again.
    */
   function effect(name: string, { before, read, expected, write }: Effect) {
+    const done = () => {
+      written.unshift(() => {
+        if (read() !== expected) fail(`${name} no longer holds what this run verified`)
+      })
+    }
     let reason = ''
     for (let attempt = 0; attempt < BUDGET.attempts; attempt++) {
       inTime()
       const current = before()
-      if (current === expected) return
+      if (current === expected) return done()
       let refused = false
       try {
         write()
@@ -413,7 +473,7 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
         } catch (error) {
           if (error instanceof PromotionError) throw error
         }
-        if (after === expected) return
+        if (after === expected) return done()
         if (after !== undefined && after !== current) fail(`${name} holds an unexpected value after the write`)
         if (refused && after === current) break
         if (ops.now() >= deadline) fail(`The state of ${name} is unknown after the write${reason}`)
@@ -464,7 +524,11 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
         const state = guard()
         body = state.body
         if (state.release) return commit
-        if (ownTag() !== commit) fail(`Git tag ${tag} is missing`)
+        if (ops.mainHead() !== commit) fail(`${tag} is not published and ${commit} is no longer the head of main`)
+        // The last reads before the release exists: the version image, then the git tag.
+        if (ops.imageDigest(tag) !== digest) fail(`Image tag ${tag} does not hold the promoted digest`)
+        const tagged = ops.tagCommit(tag)
+        if (tagged !== commit) fail(tagged ? `Git tag ${tag} resolves to ${tagged}` : `Git tag ${tag} is missing`)
         return null
       },
       read: releaseCommit,
@@ -475,23 +539,18 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
   }
 
   /**
-   * A channel tag moves only from a known older owner. The reads run in a fixed order and the channel is read last,
-   * so the write follows it with nothing between. The registry has no compare-and-swap.
+   * A channel tag moves only from a known older owner. `guard` ends with the version image and the channel is read
+   * last, so the write follows it with nothing between. The registry has no compare-and-swap.
    */
   function writeChannel(channel: string) {
     let owner: { tag: string; digest: string } | undefined
     effect(`Image tag ${channel}`, {
       before() {
-        const body = checkSource()
         owner = olderOwner(channel, ops.imageDigest(channel))
-        const { releases, mine } = listed()
-        if (!mine) fail(`Release ${tag} is not published`)
-        checkRelease(mine, body)
-        if (ops.tagCommit(tag) !== commit) fail(`Release ${tag} has no git tag at ${commit}`)
-        if (ops.imageDigest(tag) !== digest) fail(`Image tag ${tag} does not hold the promoted digest`)
+        if (!guard().release) fail(`Release ${tag} is not published`)
         const held = ops.imageDigest(channel)
-        const older = held === owner?.digest && releases.some((release) => release.tag === owner?.tag)
-        if (held !== null && held !== digest && !older) fail(`Image tag ${channel} already holds ${held}`)
+        if (held !== null && held !== digest && held !== owner?.digest)
+          fail(`Image tag ${channel} already holds ${held}`)
         return held
       },
       read: () => ops.imageDigest(channel),
@@ -527,7 +586,8 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
 
   return {
     prepare() {
-      const { candidate, candidateSigned } = verify()
+      const { candidate, candidateSigned, readySigned } = verify()
+      if (candidateSigned && !readySigned) settle()
       return { candidate, signed: candidateSigned }
     },
     publish() {
