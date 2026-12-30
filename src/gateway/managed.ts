@@ -112,7 +112,15 @@ export function createManagedGateway(options: ManagedGatewayOptions) {
     if (action === 'report') {
       const { reports } = parsed.data as z.output<(typeof bodySchemas)['report']>
       // Every report is tried. One that could not be judged keeps the runtime sending.
-      const outcomes = reports.map((report) => access.report(report))
+      const outcomes = reports.map((report) => {
+        try {
+          return access.report(report)
+        } catch {
+          options.logger.error('access.route_failed', { action })
+          return 'failed'
+        }
+      })
+      if (outcomes.includes('failed')) return refused(500, 'gateway_failed')
       if (outcomes.includes('unapplied')) return refused(503, 'access_unavailable')
       return ok({ schemaVersion: 3, accepted: true })
     }

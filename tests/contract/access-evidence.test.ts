@@ -202,6 +202,163 @@ describe('a repeated closing report', () => {
   })
 })
 
+// The runtime sends a report again when it got no answer, so the core may have judged it already.
+describe('a repeated ordinary report', () => {
+  const states = (h: ReturnType<typeof harness>) => h.access.list().requests.map((r) => r.state)
+
+  it.each([
+    ['stored', 0],
+    ['dropped by the ten-second limit', 3000]
+  ])('takes no room from a later message when it was %s', (_name, after) => {
+    const h = harness()
+    if (after) h.report({ address: LID })
+    h.advance(after)
+    const event = { address: LID, mid: 'again' }
+    expect(h.report(event)).toBe(after ? 'dropped' : 'stored')
+    h.advance(11_000)
+    expect(h.report(event)).toBe('ignored')
+    h.advance(1000)
+    expect(h.report({ twin: LID })).toBe('stored')
+    expect(h.scope().identity).toMatchObject({ verified: true })
+  })
+
+  it('makes no request after an unblock', () => {
+    const h = harness()
+    h.report()
+    h.access.block(h.scope().requestId, h.decision())
+    expect(h.report({ mid: 'again' })).toBe('ignored')
+    h.access.unblock(h.scope().requestId, h.decision())
+    h.advance(11_000)
+    expect(h.report({ mid: 'again' })).toBe('ignored')
+    expect(states(h)).toEqual(['unblocked'])
+    expect(h.report()).toBe('stored')
+    expect(states(h)).toEqual(['requested'])
+  })
+
+  it('makes no request after an unblock for another form of the address', () => {
+    const h = harness()
+    h.report({ twin: LID })
+    h.access.block(h.scope().requestId, h.decision())
+    h.bind({ generation: 2 })
+    h.report({ address: LID })
+    expect(h.report({ mid: 'again' })).toBe('ignored')
+    h.access.unblock(h.scope().requestId, h.decision())
+    expect(h.report({ mid: 'again' })).toBe('ignored')
+    expect(states(h)).toEqual(['unblocked'])
+  })
+
+  it('makes no request after a decline has ended', () => {
+    const h = harness()
+    h.report()
+    h.access.decline(h.scope().requestId, h.decision())
+    h.advance(86_399_000)
+    expect(h.report({ mid: 'again' })).toBe('ignored')
+    h.advance(2000)
+    expect(h.report({ mid: 'again' })).toBe('ignored')
+    expect(h.scope().state).toBe('declined')
+    expect(h.report()).toBe('stored')
+  })
+
+  it('brings back no address of an expired request', () => {
+    const h = harness()
+    const event = { twin: LID, mid: 'again' }
+    h.report(event)
+    h.advance(7 * 86_400_000)
+    h.access.list()
+    const kept = () => h.rows('SELECT state, address, lid FROM access_scope')
+    expect(kept()).toEqual([{ state: 'expired', address: null, lid: null }])
+    expect(h.report(event)).toBe('ignored')
+    expect(kept()).toEqual([{ state: 'expired', address: null, lid: null }])
+  })
+
+  it('is not mistaken for the message of a stranger with the same id', () => {
+    const h = harness()
+    h.report({ twin: LID })
+    h.access.block(h.scope().requestId, h.decision())
+    h.bind({ generation: 2 })
+    h.report({ address: LID })
+    h.report({ mid: 'again' })
+    expect(h.report({ address: OTHER_PHONE, mid: 'again' })).toBe('stored')
+  })
+
+  it('is known also when most marks belong to accepted messages', () => {
+    const h = harness({ limits: { marks: 10 } })
+    h.report()
+    h.access.block(h.scope().requestId, h.decision())
+    h.storage.tx((db) => {
+      const insert = db.prepare(
+        "INSERT INTO access_seen SELECT id, ?, 1, 1, '2027-04-01T00:00:00.000Z' FROM access_scope"
+      )
+      for (let i = 0; i < 6; i++) insert.run(i.toString(16).padStart(64, '0'))
+    })
+    h.report({ mid: 'again' })
+    h.access.unblock(h.scope().requestId, h.decision())
+    expect(h.report({ mid: 'again' })).toBe('ignored')
+    expect(states(h)).toEqual(['unblocked'])
+  })
+
+  it('makes no request after an unblock when a later message joined the forms', () => {
+    const h = harness()
+    h.report({ twin: LID })
+    h.access.block(h.scope().requestId, h.decision())
+    h.bind({ generation: 2 })
+    h.report()
+    const event = { address: LID, mid: 'again' }
+    expect(h.report(event)).toBe('ignored')
+    h.report({ twin: LID })
+    h.access.unblock(h.scope().requestId, h.decision())
+    expect(h.report(event)).toBe('ignored')
+    expect(states(h)).toEqual(['unblocked'])
+  })
+
+  it('makes no request after a revocation when it had taught a new form', async () => {
+    const h = await opened()
+    const event = { twin: LID, mid: 'again' }
+    expect(h.report(event)).toBe('stored')
+    h.access.revoke(h.scope().requestId, h.decision())
+    h.advance(11_000)
+    expect(h.report(event)).toBe('ignored')
+    expect(states(h)).toEqual(['revoked'])
+  })
+
+  it('changes no blocked identity, and its other form is blocked all the same', () => {
+    const h = harness()
+    h.report({ address: LID })
+    const event = { twin: LID, mid: 'again' }
+    // The first report with the phone is never dropped: it can be the only one that shows the pair.
+    expect(h.report(event)).toBe('stored')
+    h.access.block(h.scope().requestId, h.decision())
+    const before = h.scope()
+    expect(h.report(event)).toBe('ignored')
+    expect(h.scope()).toEqual(before)
+    expect(h.report()).toBe('ignored')
+    expect(states(h)).toEqual(['blocked'])
+  })
+
+  it('brings back no address of a blocked sender', () => {
+    const h = harness()
+    const event = { twin: LID, mid: 'again' }
+    h.report({ twin: LID })
+    h.access.block(h.scope().requestId, h.decision())
+    h.report(event)
+    h.storage.tx((db) => db.exec('UPDATE access_scope SET address = NULL, lid = NULL'))
+    expect(h.report(event)).toBe('ignored')
+    expect(h.rows('SELECT state, address, lid FROM access_scope')).toEqual([
+      { state: 'blocked', address: null, lid: null }
+    ])
+  })
+
+  it('leaves room for a request after many messages while blocked', () => {
+    const h = harness({ limits: { marks: 6 } })
+    h.report()
+    h.access.block(h.scope().requestId, h.decision())
+    for (let i = 0; i < 20; i++) h.report()
+    h.access.unblock(h.scope().requestId, h.decision())
+    expect(h.report()).toBe('stored')
+    expect(h.scope().state).toBe('requested')
+  })
+})
+
 describe('a report that the core cannot keep', () => {
   it('creates no request when there is no room for its mark', () => {
     const h = harness({ limits: { marks: 1 } })

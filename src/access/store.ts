@@ -59,6 +59,9 @@ export interface AccessRequest {
   chatId?: string
 }
 
+/** Far more than the runtime keeps for another try, also while a blocked sender writes a lot. */
+const JUDGED = 5000
+
 const isOpen = (state: ScopeRow['state']) => state === 'requested' || state === 'activating' || state === 'active'
 
 /** The `sent_at` of a mark that takes no room: of a join, or of the message that ended an approval. */
@@ -75,6 +78,12 @@ export function markCount(db: Db, scopeId: string): number {
 export function createRequestStore(context: AccessContext) {
   const { limits, now } = context
   let dropped = 0
+  /**
+   * Keyed hashes of the private reports judged since the start, oldest first. The runtime sends a report again when its
+   * answer was lost, and what the owner decided in between must stand. Scopes join and close, so this is not kept with
+   * them. After a restart only the marks of a scope tell a repeat.
+   */
+  const judged = new Set<string>()
 
   function underLimits(db: Db, link: string, at: Date): boolean {
     const open = db
@@ -184,6 +193,7 @@ export function createRequestStore(context: AccessContext) {
     current: Current,
     input: z.output<typeof directReportSchema>,
     chats: string[],
+    judgedBefore: boolean,
     phone?: Address,
     lid?: Address
   ): ReportOutcome {
@@ -245,6 +255,16 @@ export function createRequestStore(context: AccessContext) {
     const recent = scope && at.getTime() - Date.parse(scope.last_seen) < limits.reportEveryMs
     // And the first one that contradicts it: a later pair could otherwise make it approvable.
     const spoils = contradiction && known !== 'contradiction'
+    const marked = (hash: string) =>
+      scope !== undefined &&
+      db.prepare('SELECT 1 FROM access_seen WHERE scope_id = ? AND mid_hash = ?').get(scope.id, hash) !== undefined
+    // A mark says that the message was judged, not which forms its report named. So it does not stop a join.
+    const repeat = judgedBefore || marked(joinHash) || (!joins && marked(midHash))
+    // A repeat ends what it must end, here, above or below, and changes nothing else.
+    if (repeat && !teaches && !(block && scope && isOpen(scope.state))) {
+      if (block && !contradiction) blockForms(db, owner, [phone?.value, lid?.value], at, block)
+      return 'ignored'
+    }
     if (!block && !teaches && !joins && !learns && !spoils && recent && isOpen(scope!.state)) return 'dropped'
 
     if (phoneKey && lidKey && lidOnly && !(contradiction && byPhone)) {
@@ -343,13 +363,6 @@ export function createRequestStore(context: AccessContext) {
       })
     }
 
-    const seen = (...hashes: string[]) =>
-      scope !== undefined &&
-      hashes.some((each) =>
-        db.prepare('SELECT 1 FROM access_seen WHERE scope_id = ? AND mid_hash = ?').get(scope.id, each)
-      )
-    // The join itself has just left its mark.
-    const repeated = !joins && seen(joinHash)
     if (scope && isOpen(scope.state)) {
       if (phone && scope.ambiguity === 'lid_only') {
         db.prepare('UPDATE access_scope SET address = ?, ambiguity = NULL, nonce = NULL WHERE id = ?').run(
@@ -357,12 +370,8 @@ export function createRequestStore(context: AccessContext) {
           scope.id
         )
       }
-      // A repeat is no new contact, whatever it still showed of the address.
-      if (repeated) return 'ignored'
       db.prepare('UPDATE access_scope SET last_seen = ? WHERE id = ?').run(iso, scope.id)
     } else {
-      // A message that was seen reopens nothing: its report is a repeat.
-      if (repeated || seen(midHash)) return 'ignored'
       if (!mayRequest(db, link, at, scope, midHash)) return 'dropped'
       if (scope) {
         db.prepare(
@@ -579,7 +588,11 @@ export function createRequestStore(context: AccessContext) {
     const phone = address.type === 'phone' ? address : twin
     const lid = address.type === 'lid' ? address : twin
 
-    return apply((db) => store(db, current, direct, chats, phone, lid))
+    const event = keyedHash(key, 'report', current.link, direct.mid, phone?.value ?? '', lid?.value ?? '')
+    const outcome = apply((db) => store(db, current, direct, chats, judged.has(event), phone, lid))
+    judged.add(event)
+    if (judged.size > JUDGED) judged.delete(judged.values().next().value!)
+    return outcome
   }
 
   function list(): { policyRevision: string; requests: AccessRequest[] } {

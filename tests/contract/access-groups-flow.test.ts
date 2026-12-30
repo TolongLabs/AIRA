@@ -44,8 +44,12 @@ const REMOVE = 28
 
 async function groupFlow(model = queueModel([{ text: 'reply one' }, { text: 'reply two' }])) {
   const f = await accessFlow(model)
-  const members = (list: string[], name = 'Sample Group') =>
-    writeFileSync(join(f.control, 'group.json'), JSON.stringify({ name, participants: list }))
+  const members = (list: string[], name = 'Sample Group') => {
+    // Renamed into place: the bridge can read it at any time.
+    const path = join(f.control, 'group.json')
+    writeFileSync(path + '.tmp', JSON.stringify({ name, participants: list }))
+    renameSync(path + '.tmp', path)
+  }
   members([OWN, MEMBER, SECOND])
   await f.link()
   const notice = (stub: number) =>
