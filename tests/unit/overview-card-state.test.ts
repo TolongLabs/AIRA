@@ -222,9 +222,18 @@ describe('checked Overview answers', () => {
       bad({ ...health, appliedRevision: undefined }),
       bad({ ...health, hermes: { ...health.hermes, ...typedRoute, routeId: undefined } }),
       bad({ ...health, hermes: { ...health.hermes, ...typedRoute, routeId: 'r1' } }),
-      ...[undefined, {}, [], ['document'], ['text', 5], ['text', 'text'], ['text', 'everything']].map((capabilities) =>
-        bad({ ...health, hermes: { ...health.hermes, ...typedRoute, capabilities } })
-      )
+      ...[
+        undefined,
+        {},
+        [],
+        ['document'],
+        ['text', 5],
+        ['text', 'text'],
+        ['text', 'everything'],
+        ['text', 'scheduler'],
+        ['document', 'text'],
+        ['text', 'document', 'receive-image']
+      ].map((capabilities) => bad({ ...health, hermes: { ...health.hermes, ...typedRoute, capabilities } }))
     ]) {
       answer(body)
       await expect(core.checkedHealth(), body).rejects.toMatchObject({ code: 'invalid_answer' })
@@ -303,6 +312,7 @@ describe('credential transport', () => {
     credentialFeed.subscribe({
       refused: () => events.push('refused'),
       renewed: () => events.push('renewed'),
+      replaced: () => events.push('replaced'),
       written: () => {}
     })
     const send = signedTransport(
@@ -370,6 +380,27 @@ describe('credential transport', () => {
     expect(late.sent).toEqual(['old', 'new'])
     expect(t.prompts()).toBe(1)
     expect(t.events).toHaveLength(seen)
+  })
+
+  it('sends a late refusal once more after another tab went to a second credential and back', async () => {
+    let prompts = 0
+    let calls = 0
+    let release = () => {}
+    const gate = new Promise<void>((done) => (release = done))
+    const send = signedTransport(
+      () => 'a',
+      async () => void prompts++
+    )
+    const answer = send(async () => {
+      if (calls++) return new Response('{}', { status: 200 })
+      await gate
+      return new Response('{}', { status: 401 })
+    })
+    credentialFeed.replaced()
+    credentialFeed.replaced()
+    release()
+    expect((await answer).status).toBe(200)
+    expect([calls, prompts]).toEqual([2, 0])
   })
 
   it('asks again when the current credential is refused as well', async () => {

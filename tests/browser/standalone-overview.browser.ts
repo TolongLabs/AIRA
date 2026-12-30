@@ -685,13 +685,43 @@ step('takes a sign-in from another tab and drops what the old credential left', 
   )
   await page.unroute(setupRoute + '/confirm')
 
-  // A prompt that is open here ends with the sign-in there, and the confirmation goes on.
-  await store('b'.repeat(64))
+  // A read that is out belongs to the old credential too, and a confirmation that hangs holds back no newer read.
+  const fresh = page.waitForResponse(setupRoute)
+  await core.refocus()
+  const old = await (await fresh).json()
+  let answer = () => {}
+  const held = new Promise<void>((done) => (answer = done))
+  let reads = 0
+  await page.route(setupRoute, async (r) => {
+    if (reads++) return r.continue()
+    await held
+    await r.fulfill({ json: { ...old, milestones: { ...old.milestones, model: false }, next: 'model' } })
+  })
+  await page.route(setupRoute + '/confirm', () => undefined)
+  await core.refocus()
+  await expect.poll(() => reads).toBe(1)
   await confirm.click()
+  await core.route('disconnect')
+  await store('b'.repeat(64))
+  await store(token)
+  await core.listed('WhatsApp Route: Not Done').waitFor({ timeout: 5_000 })
+  answer()
+  await page.waitForTimeout(300)
+  expect(await core.listed('Reply Model: Not Done').count()).toBe(0)
+  await page.unroute(setupRoute)
+  await page.unroute(setupRoute + '/confirm')
+  await core.route('connect')
+  await page.reload()
+
+  // A refused credential withdraws the page at once, and a sign-in there answers the prompt that is open here.
+  await confirm.waitFor()
+  await store('b'.repeat(64))
   const prompt = page.getByPlaceholder('owner token')
   await prompt.waitFor()
+  expect(await confirm.count()).toBe(0)
   await store(token)
   await prompt.waitFor({ state: 'hidden', timeout: 5_000 })
+  await confirm.click()
   await core.listed('Reply Received: Done').waitFor()
   await other.close()
 })

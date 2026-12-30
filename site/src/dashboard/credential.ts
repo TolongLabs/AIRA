@@ -4,6 +4,7 @@
 interface Listener {
   refused(): void
   renewed(): void
+  replaced(): void
   written(read: unknown): void
 }
 
@@ -23,6 +24,7 @@ export const credentialFeed = {
   /** Another tab changed the stored credential, even if it is the same again by now. */
   replaced() {
     replacements++
+    for (const listener of listeners) listener.replaced()
   },
   refused() {
     refusals++
@@ -44,7 +46,7 @@ export const credentialFeed = {
 export function signedTransport(token: () => string | null, signIn: () => Promise<void>) {
   held = token
   let signIns = 0
-  const current = () => `${signIns}:${token() ?? ''}`
+  const current = () => `${signIns}:${replacements}:${token() ?? ''}`
   return async (load: () => Promise<Response>): Promise<Response> => {
     let asked = false
     for (;;) {
