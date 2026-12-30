@@ -20,7 +20,15 @@ export const credentialFeed = {
   },
   /** Changes when the credential is refused, or replaced here or by another tab: an answer that outlived that belongs
    *  to the old one. */
-  epoch: () => `${refusals}:${replacements}:${held() ?? ''}`,
+  epoch: () => {
+    let token = ''
+    try {
+      token = held() ?? ''
+    } catch {
+      // The browser refuses its storage. Requests fail and say so; a view must still render.
+    }
+    return `${refusals}:${replacements}:${token}`
+  },
   /** Another tab changed the stored credential, even if it is the same again by now. */
   replaced() {
     replacements++
@@ -59,10 +67,12 @@ export function signedTransport(
       const sent = current()
       const result = await load()
       if (result.status !== 401) return result
-      if (sent !== current()) continue
-      credentialFeed.refused()
-      dropped = token() ?? dropped
-      forget()
+      if (sent === current()) {
+        credentialFeed.refused()
+        dropped = token() ?? dropped
+        forget()
+      } else if (token()) continue
+      // Refused, or refused late with nothing stored by now: nothing is sent without a credential.
       if (asked) return result
       asked = true
       const prompted = signIns

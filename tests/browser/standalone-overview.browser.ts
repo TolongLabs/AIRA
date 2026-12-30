@@ -324,12 +324,18 @@ it('keeps the setup views truthful and the cards still while the installation ch
     )
     await refocus()
     const day = (label: RegExp) => board.getByRole('button', { name: label })
-    await day(/^Jan 2 \(UTC\)/).focus()
+    // The arrow key makes the focus visible, so the day also has its tooltip.
+    await day(/^Jan 1 \(UTC\)/).focus()
+    await page.keyboard.press('ArrowDown')
+    const described = board.locator('.traffic-grid button[aria-describedby]')
+    expect(await described.count()).toBe(1)
     month = '02'
     await refocus()
     await day(/^Feb 10 /).waitFor()
     expect(await board.locator('.traffic-grid button[tabindex="0"]').count()).toBe(1)
     expect(await day(/^Feb 10 /).getAttribute('tabindex')).toBe('0')
+    // Its tooltip goes with it, not to the day that took its place.
+    expect(await described.count()).toBe(0)
     await page.unroute('**/owner-api/core/activity')
 
     // The cards keep their size when the strip leaves.
@@ -644,6 +650,22 @@ step('drops the refusal of a confirmation after another tab replaced the credent
   await fresh
   await page.waitForTimeout(300)
   expect((await toasts.allInnerTexts()).join(' ')).not.toMatch(/earlier setup steps/)
+})
+
+step('shows a confirmation from another tab while its own hangs', async (core) => {
+  const { page, token } = core
+  await core.reply()
+  await core.nav('System')
+  await page.route(setupRoute + '/confirm', () => undefined)
+  await page.getByRole('button', { name: 'I received the reply' }).click()
+  const response = await fetch(new URL('/owner-api/core/setup/confirm', page.url()), {
+    method: 'POST',
+    headers: { 'x-tolongai-token': token, 'content-type': 'application/json' },
+    body: '{}'
+  })
+  expect(response.status).toBe(200)
+  await core.refocus()
+  await core.listed('Reply Received: Done').waitFor({ timeout: 5_000 })
 })
 
 step('shows a typed route and names its protocol in the commands', async (core) => {

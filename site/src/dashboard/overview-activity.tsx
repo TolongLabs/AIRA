@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useId, useLayoutEffect, useState } from 'react'
 import { Activity } from 'lucide-react'
 import { ACTIVITY_DAYS, type CoreChat, type InboundActivity } from '@/lib/core'
 import type { CardState } from './card-state'
@@ -116,6 +116,10 @@ export function ActivityCalendar({ state }: { state: CardState<InboundActivity> 
   const max = Math.max(1, ...counts.values())
   // A selection that left the returned range hands the tab stop back to the latest day.
   const day = selected && days.includes(selected) ? selected : days.at(-1)
+  // The tooltip belongs to a place in this range. Another range moves the days beneath it.
+  const { hide } = tip
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the first day is the change to react to
+  useLayoutEffect(() => hide(), [days[0], hide])
   const activeDay = tip.active === null ? undefined : days[tip.active]
   return (
     <section className="insight insight-traffic" aria-label="Activity">

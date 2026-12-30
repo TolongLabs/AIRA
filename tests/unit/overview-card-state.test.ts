@@ -136,6 +136,19 @@ describe('answer order', () => {
     expect(guard.read()()).toBe(true)
   })
 
+  it('lets a fresh read through a write that hangs, and tells the write that it did', () => {
+    const guard = createAnswerGuard({ readsDuringWrites: true })
+    const early = guard.read()
+    const settle = guard.write()
+    const fresh = guard.read()
+    expect(fresh()).toBe(true)
+    expect(early()).toBe(false)
+    const late = guard.read()
+    expect(settle()).toBe(false)
+    expect(late()).toBe(false)
+    expect(guard.write()()).toBe(true)
+  })
+
   it('forgets every read and write of a withdrawn credential', () => {
     const guard = createAnswerGuard()
     const oldRead = guard.read()
@@ -165,7 +178,7 @@ describe('checked Overview answers', () => {
     chatbot: 'ready',
     hermes: {
       state: 'connected',
-      adapterVersion: '0.21.0',
+      adapterVersion: 'hermes-v0.23.4',
       profile: 'fixture',
       verifiedAt: '2026-01-01T00:00:00.000Z'
     }
@@ -212,6 +225,9 @@ describe('checked Overview answers', () => {
       bad({ ...health, hermes: { ...health.hermes, adapterVersion: 1 } }),
       bad({ ...health, hermes: { ...health.hermes, verifiedAt: 'yesterday' } }),
       bad({ ...health, hermes: { ...health.hermes, verifiedAt: '2026-02-30T12:00:00.000Z' } }),
+      bad({ ...health, hermes: { ...health.hermes, verifiedAt: '2026-01-01' } }),
+      bad({ ...health, hermes: { ...health.hermes, profile: 'two words' } }),
+      bad({ ...health, hermes: { ...health.hermes, adapterVersion: ' ' } }),
       bad({ ...health, hermes: { ...health.hermes, protocolVersion: '2' } }),
       bad({ ...health, hermes: { state: 'connected' } }),
       bad({ ...health, chatbot: 'maybe' }),
@@ -420,6 +436,56 @@ describe('credential transport', () => {
     expect(prompts).toBe(1)
     // Nothing went out without a credential in between.
     expect(seen).toEqual(['wrong', 'wrong', 'right', 'right'])
+  })
+
+  it('waits for the sign-in instead of asking without a credential', async () => {
+    let token: string | null = 'a'
+    const seen: (string | null)[] = []
+    const prompts: (() => void)[] = []
+    let open: Promise<void> | undefined
+    const send = signedTransport(
+      () => token,
+      () => (open ??= new Promise<void>((done) => prompts.push(done)).finally(() => (open = undefined))),
+      () => (token = null)
+    )
+    const held: (() => void)[] = []
+    const request = () =>
+      send(async () => {
+        const used = token
+        seen.push(used)
+        await new Promise<void>((done) => held.push(done))
+        return new Response('{}', { status: used === 'c' ? 200 : 401 })
+      })
+    const turn = () => new Promise((done) => setTimeout(done))
+    const first = request()
+    const late = request()
+    held.shift()!()
+    await turn()
+    // A wrong token is refused as well, and only then the second refusal of the first one arrives.
+    token = 'b'
+    prompts.shift()!()
+    await turn()
+    held.pop()!()
+    expect((await first).status).toBe(401)
+    held.shift()!()
+    await turn()
+    expect(seen).toEqual(['a', 'a', 'b'])
+    token = 'c'
+    prompts.shift()!()
+    await turn()
+    held.shift()!()
+    expect((await late).status).toBe(200)
+    expect(seen).toEqual(['a', 'a', 'b', 'c'])
+  })
+
+  it('has an epoch when the browser refuses its storage', () => {
+    signedTransport(
+      () => {
+        throw new Error('SecurityError')
+      },
+      async () => undefined
+    )
+    expect(credentialFeed.epoch()).toEqual(expect.any(String))
   })
 
   it('sends a late refusal once more after another tab went to a second credential and back', async () => {
