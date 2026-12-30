@@ -133,6 +133,8 @@ it('keeps every spelling of a command or code from chat, drafts and agents', asy
   const edits = setup()
   await edits.send({ text: 'Water', approvalOnly: true })
   edits.flush('offer')
+  // Its random code can be one that a spelling below names, which would rightly send or cancel this draft.
+  edits.storage.tx((db) => db.exec("UPDATE agent_draft SET confirm_code = 'Z9'"))
   const drafts = (f: ReturnType<typeof setup>) => f.value('SELECT group_concat(draft_id||state) FROM agent_draft')
   const before = drafts(edits)
   const leaks: string[] = []
