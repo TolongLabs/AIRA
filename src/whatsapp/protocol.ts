@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { z } from 'zod'
+import { accessSchema } from '../access/wire.js'
 
 // The link protocol shared by the core and the runtime (docs/trd/whatsapp-runtime.md#link-protocol).
 
@@ -76,14 +77,18 @@ export const syncSchema = z.strictObject({
   /** True only while that bridge is connected now. */
   connected: z.boolean(),
   attemptId: z.uuid().nullable(),
-  generation: generation.nullable()
+  generation: generation.nullable(),
+  /** What the runtime can enforce. Without exactly `admission` it never gets `run`. */
+  capabilities: z.array(z.string().max(32)).max(8).optional()
 })
 
 export const answerSchema = z
   .strictObject({
     desired: z.enum(['idle', 'pair', 'run', 'unlink']),
     attemptId: z.uuid().nullable(),
-    generation
+    generation,
+    /** Only with `run`. Without it the runtime holds no grant. */
+    access: accessSchema.optional()
   })
   // An instruction that starts a bridge names what it is for. One that does not is no answer at all.
   .refine(

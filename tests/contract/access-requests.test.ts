@@ -158,7 +158,7 @@ describe('blocks', () => {
 
   it('holds no address', () => {
     const h = blocked()
-    expect(JSON.stringify(h.rows('SELECT * FROM access_block'))).not.toMatch(/10000000001|20000000001/)
+    expect(JSON.stringify(h.rows('SELECT * FROM access_block'))).not.toMatch(/1234567|12345678/)
   })
 })
 
@@ -597,7 +597,7 @@ describe('limits', () => {
     const h = harness({ limits: { open: 2 } })
     h.report()
     h.report({ address: OTHER_PHONE })
-    expect(h.report({ address: '10000000003@s.whatsapp.net' })).toBe('dropped')
+    expect(h.report({ address: '12345@s.whatsapp.net' })).toBe('dropped')
     expect(h.rows('SELECT * FROM access_scope')).toHaveLength(2)
     expect(h.access.dropped()).toBe(1)
   })
@@ -743,7 +743,7 @@ describe('private data', () => {
       h.rows('SELECT * FROM access_change'),
       h.rows('SELECT * FROM access_seen')
     ])
-    for (const secret of ['10000000001', '10000000002', '20000000001', 'Secret Name', 'secret-mid'])
+    for (const secret of ['1234567', '123456', '12345678', 'Secret Name', 'secret-mid'])
       expect(text).not.toContain(secret)
     expect(h.rows('SELECT * FROM access_change').length).toBeGreaterThan(3)
   })

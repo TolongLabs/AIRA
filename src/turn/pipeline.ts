@@ -237,6 +237,8 @@ export interface TurnServiceDeps {
   cleaner: ReplyCleaner
   /** The reply length a turn records, when it is not the returned length (docs/trd/records.md#turn-record). */
   replyLength?: (content: string) => number
+  /** False for a managed route whose chat has no open grant. Other routes are not its business. */
+  mayRunRoute?: (routeId: string, chatId: string) => boolean
   footerLinks?: (reply: CleanedReply, timeLeftMs: number) => Promise<string>
   nativePhotos?: {
     delivery: ReturnType<typeof createPhotoDelivery>
@@ -282,6 +284,8 @@ export interface TurnService {
   drain(graceMs: number): Promise<void>
   /** How many chats have a turn running or waiting. */
   active(): number
+  /** Ends what this chat has running or waiting. Nothing of it is answered. */
+  cancel(chatId: string): void
 }
 
 /** A message that holds a slash command anywhere, by the parser's own shape. An unknown name runs alone too. */
@@ -320,6 +324,8 @@ interface ChatQueue {
   timer?: NodeJS.Timeout
   firstPendingAt?: number
   current?: Promise<void>
+  /** Ends the current turn. */
+  abort?: AbortController
 }
 
 interface Outcome {
@@ -429,7 +435,14 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
   let draining = false
   const runningPhotos = new Set<string>()
 
-  async function execute(turnId: string, chat: Chat, batch: Waiter[], outcome: Outcome): Promise<Outcome> {
+  async function execute(
+    turnId: string,
+    chat: Chat,
+    batch: Waiter[],
+    outcome: Outcome,
+    cancelled: AbortSignal,
+    revoked: () => boolean
+  ): Promise<Outcome> {
     const newest = batch[batch.length - 1] as Waiter
     const stage = (name: string) => advanceTurn(storage, turnId, name)
     const stamp = (name: TurnStage) => {
@@ -486,6 +499,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     if (hasPortable && !allowPortable()) return decline('declined')
     if (newest.portableReminder && !deps.mayRunPortableReminder?.(newest.portableReminder, chat.chatId))
       return decline('declined')
+    if (revoked()) return decline('declined')
     const context: TurnContext = {
       turnId,
       chat,
@@ -503,7 +517,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           : now().getTime() + config.llm.turnDeadlineMs,
       ...(deps.nativePhotos ? { nativePhotoMode: true } : {}),
       sources: createTurnSources(),
-      ...(typedRouteId ? { typedRouteId } : {}),
+      ...(typedRouteId ? { typedRouteId, mayAct: () => !revoked() } : {}),
       ...(newest.portableReminder ? { portableReminder: true } : {})
     }
     outcome.context = context
@@ -1276,9 +1290,11 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       }
 
       // 6. Run: one loop, inside the turn deadline.
+      if (revoked()) return decline('declined')
       stage('run')
       const maxToolCalls = photoBudget?.maxToolCalls ?? toolLimit()
       const abort = new AbortController()
+      cancelled.addEventListener('abort', () => abort.abort(), { once: true })
       const timer = setTimeout(() => abort.abort(), Math.max(0, context.deadline - now().getTime()))
       const runStartedAt = now().getTime()
       const factCallsAtEntry = outcome.calls.length
@@ -1523,8 +1539,9 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       const remaining = context.deadline - now().getTime()
       // A run with tools can hold several calls, so one call's own time is the estimate for another.
       const estimate = last?.durationMs ?? modelMs
-      if (photoRequested || !replyTarget || remaining <= 0 || remaining < estimate) return undefined
+      if (photoRequested || !replyTarget || remaining <= 0 || remaining < estimate || revoked()) return undefined
       const abort = new AbortController()
+      cancelled.addEventListener('abort', () => abort.abort(), { once: true })
       const timer = setTimeout(() => abort.abort(), Math.max(0, remaining))
       try {
         return await Promise.race([
@@ -1767,9 +1784,12 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     return outcome
   }
 
-  async function runTurn(chat: Chat, batch: Waiter[]): Promise<void> {
+  async function runTurn(chat: Chat, batch: Waiter[], cancelled: AbortSignal): Promise<void> {
     const turnId = newId()
     const newest = batch[batch.length - 1] as Waiter
+    const revoked = (): boolean =>
+      cancelled.aborted ||
+      (newest.typedRouteId !== undefined && deps.mayRunRoute?.(newest.typedRouteId, chat.chatId) === false)
     if (newest.photoBinding) newest.photoAttempt = { ...newest.photoBinding, turnId, fence: randomUUID() }
     const log = logger.child({ turnId, module: 'turn' })
     const defaultErrorLine = (): string | undefined => {
@@ -1847,7 +1867,9 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       }
       outcome = currentOutcome
       try {
-        currentOutcome = await modelRecordContext.run({ turnId }, () => execute(turnId, chat, batch, currentOutcome))
+        currentOutcome = await modelRecordContext.run({ turnId }, () =>
+          execute(turnId, chat, batch, currentOutcome, cancelled, revoked)
+        )
         outcome = currentOutcome
       } catch (error) {
         // An uncaught exception ends the turn with the pack's error line. The process stays up.
@@ -2009,10 +2031,12 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           sealedClosed = true
         }
       }
+      const gone = revoked()
       const closed = sealedClosed
         ? true
         : storage.tx((db) => {
             if (
+              gone ||
               (newest.photoAttempt && !photoReplyEpochCurrent(db, newest.photoAttempt)) ||
               (currentOutcome.countReplyCurrent && !currentOutcome.countReplyCurrent(db))
             ) {
@@ -2158,7 +2182,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     queue.timer = undefined
     queue.firstPendingAt = undefined
     const batch = queue.pending.splice(0, batchLength(queue.pending))
-    queue.current = runTurn(queue.chat, batch).finally(() => {
+    queue.abort = new AbortController()
+    queue.current = runTurn(queue.chat, batch, queue.abort.signal).finally(() => {
       queue.current = undefined
       // Messages that arrived while the turn ran have waited already: the next turn starts at once.
       if (queue.pending.length > 0) start(queue)
@@ -2686,6 +2711,16 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     handleMediaNotice,
     handleStandaloneReminder,
     active: () => queues.size,
+    cancel: (chatId) => {
+      const queue = queues.get(chatId)
+      if (!queue) return
+      if (queue.timer) clearTimeout(queue.timer)
+      queue.timer = undefined
+      for (const waiter of queue.pending.splice(0))
+        for (const settler of waiter.settlers) settler.resolve({ content: '', replayed: true })
+      if (queue.current) queue.abort?.abort()
+      else queues.delete(chatId)
+    },
     drain: async (graceMs) => {
       draining = true
       for (const queue of queues.values()) if (!queue.current && queue.pending.length > 0) start(queue)

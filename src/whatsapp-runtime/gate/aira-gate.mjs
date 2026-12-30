@@ -1,9 +1,17 @@
 // AIRA's gate inside the pinned bridge's process (docs/trd/access-requests.md#bridge-gate). Loaded with
-// `node --import` before bridge.js; one reviewed line in the bridge's inbound loop calls `globalThis.airaGate`.
+// `node --import` before bridge.js; while Node loads it, the gate inserts one reviewed line into the bridge's
+// inbound loop, in memory, which calls `globalThis.airaGate`. The hashes of both forms are in registry.json.
 // The bridge stays closed by its own rules. This observer never throws into it, and writes nothing anywhere.
 // No dependency. The shapes on the channel are those of src/access/gate-protocol.ts.
 
+import { createHash } from 'node:crypto'
+import { readFileSync, realpathSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import { basename } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const ANCHOR = '      if (!msg.message) continue;\n'
+const LINE = '      globalThis.airaGate(type, msg, sock.user);\n'
 
 const STALE_MS = 10_000
 const REPORT_EVERY_MS = 10_000
@@ -293,4 +301,31 @@ export function install(host) {
   host.channel?.unref()
 }
 
-if (basename(process.argv[1] ?? '') === 'bridge.js') install(process)
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
+
+/** The reviewed source with the one line inserted. Anything else throws, which ends the process. */
+function patchSource(source, registry) {
+  if (sha256(source) !== registry.source) throw new Error('unreviewed bridge source')
+  const parts = Buffer.from(source).toString('utf8').split(ANCHOR)
+  if (parts.length !== 2) throw new Error('no single place for the gate')
+  const patched = parts.join(LINE + ANCHOR)
+  if (sha256(patched) !== registry.result) throw new Error('unreviewed patched bridge')
+  return patched
+}
+
+/** Patches the entry, and no other module, while Node loads it. A missing registry ends the process here. */
+function patchEntry(path) {
+  const registry = JSON.parse(readFileSync(new URL('./registry.json', import.meta.url), 'utf8'))
+  const entry = pathToFileURL(realpathSync(path)).href
+  registerHooks({
+    load(url, context, nextLoad) {
+      const loaded = nextLoad(url, context)
+      return url === entry ? { ...loaded, source: patchSource(loaded.source, registry) } : loaded
+    }
+  })
+}
+
+if (basename(process.argv[1] ?? '') === 'bridge.js') {
+  patchEntry(process.argv[1])
+  install(process)
+}

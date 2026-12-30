@@ -52,7 +52,7 @@ export function makeWASocket() {
   const socket = {
     ev,
     ws: new EventEmitter(),
-    user: { id: '10000000999:3@s.whatsapp.net', lid: '20000000999:3@lid', name: 'fixture' },
+    user: { id: '12345678901:3@s.whatsapp.net', lid: '123456789012:3@lid', name: 'fixture' },
     sendMessage: async () => {
       record('send')
       return {}

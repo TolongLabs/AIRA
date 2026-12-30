@@ -39,8 +39,10 @@ Contents:
 The runtime loads one AIRA module, `aira-gate.mjs`, into the bridge's process before `bridge.js` starts. One reviewed
 line in the inbound loop of `bridge.js` calls it as an observer. The files on the host stay the original ones. The
 module is part of the image. While Node loads `bridge.js`, the module checks the SHA-256 of the original source, inserts
-the line at its one place in memory and checks the SHA-256 of the result. The registry holds both. Any other bytes, no
-place or more than one, or a missing module end the process before the bridge runs. A pairing bridge loads no gate.
+the line at its one place in memory and checks the SHA-256 of the result. A small registry beside the module,
+`gate/registry.json`, holds both; the bundle registry stays as it is, because its bytes are the bundle id. Any other
+bytes, no place or more than one, or a missing module or registry end the process before the bridge runs. The runtime
+starts no `run` bridge unless the gate registry names the bridge of the bundle. A pairing bridge loads no gate.
 
 The pinned bridge itself stays [closed](whatsapp-runtime.md#closed-by-default), also for an approved chat: its own code
 drops every inbound message. The gate alone hands an approved message to the runtime, over a private process channel. So
@@ -110,7 +112,12 @@ activation ends, and the runtime carries out each command once.
 | `/v3/aira/access/claim`  | `epoch`, `mid` and `deliveryId`                                                |
 | `/v3/aira/access/ack`    | `epoch`, `mid`, `deliveryId` and `outcome`: `confirmed`, `failed` or `unknown` |
 
-All are `POST` with a strict body. A body that breaks its shape gets 400 `invalid_body`. A runtime that is not the
+All are `POST` with a strict body and `schemaVersion: 3` in the answer. A turn that admission refuses, also a repeat,
+gets 200 with `no_reply`; without an applied model it gets 503 `model_setup_required` before admission. `claim` returns
+the grant's phone address as `chat`. A claim or ack without an open grant for that epoch gets 409
+`delivery_unavailable`. The core hands the runtime one activation at a time, from `load` to `open`.
+
+A body that breaks its shape gets 400 `invalid_body`. A runtime that is not the
 current one gets 409 `runtime_conflict`, and a closed link or another generation gets 409 `stale_binding`. No refusal
 says whether a chat is known. The runtime keeps at most 50 reports and drops the oldest; a lost report returns with the
 sender's next message. It writes no address, name, message id or text to its log or to a file.
@@ -252,7 +259,9 @@ before activation is refused for the life of its mark, also after a restart. Mar
 
 A managed chat has no Hermes route and no attached profile. Its turns use the same pipeline and the same private
 delivery ledger as the typed route, under a route id that the core derives from the binding, so an unlink or another
-account ends every claim. The capabilities of the route are exactly `['text']`: no document, photo, sticker, reaction or
+account ends every claim. That id starts with `wa-` and is no UUID, so no version 2 request names it. A version 1 or 2
+turn, and a photo ingress, for an address that a request or grant holds is refused; the turn routes answer 409
+`managed_chat`. The capabilities of the route are exactly `['text']`: no document, photo, sticker, reaction or
 scheduled reminder is offered or promised in a managed chat, and the reply says so where a tool needs one.
 
 The turn's answer holds `disposition` and `deliveries`, a list of at most one `text` descriptor. The core checks the

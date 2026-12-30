@@ -14,14 +14,14 @@ import {
 } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LINK_LOSS_MS } from '../../src/whatsapp/protocol.js'
 import { bridgeEnv, drawCode, lineReader, startBridge } from '../../src/whatsapp-runtime/bridge.js'
 import { createLinkClient, type LinkClient } from '../../src/whatsapp-runtime/client.js'
 import { deleteSession, sessionAttempt, treeId } from '../../src/whatsapp-runtime/files.js'
 import { createRuntime, KILL_AFTER_MS, STOP_AFTER_MS } from '../../src/whatsapp-runtime/runtime.js'
-import { fakeBundle } from '../fixtures/whatsapp-runtime/bundle.js'
+import { fakeBundle, fakeGate } from '../fixtures/whatsapp-runtime/bundle.js'
 import { startCore } from '../fixtures/whatsapp-runtime/core.js'
 import { syntheticCreds } from '../fixtures/whatsapp-runtime/creds.mjs'
 import { tmpDir } from '../support/tmp.js'
@@ -187,7 +187,7 @@ async function setup() {
       return real.event(body)
     }
   }
-  const start = (lossMs = 500, syncMs = 20, killMs = 300) => {
+  const start = (lossMs = 500, syncMs = 20, killMs = 300, gate = bundle.gate) => {
     const runtime = createRuntime({
       client,
       bridgeDir: bundle.dir,
@@ -204,6 +204,7 @@ async function setup() {
         if (draw.failures-- > 0) throw failure()
         return drawCode(bundle.dir, payload)
       },
+      gate,
       afterBundleCheck: () => {
         skew += bundleCheck.slowMs
         bundleCheck.slowMs = 0
@@ -609,6 +610,38 @@ describe('managed WhatsApp runtime', () => {
     f.net.down = false
     await until(() => expect(f.bridge().pid).not.toBe(pid))
     await until(async () => expect((await f.core.view()).online).toBe(true))
+  })
+
+  it.each([
+    ['missing', () => join(tmpDir(), 'aira-gate.mjs')],
+    ['reviewed for another bridge', () => fakeGate('another bridge')]
+  ])('keeps the run bridge stopped when the gate is %s', async (_name, gate) => {
+    const f = await setup()
+    f.start(500, 20, 300, gate())
+    const attempt = await f.pair()
+    await until(async () => expect((await f.core.owner('/code', { attemptId: attempt.attemptId })).status).toBe(200))
+    f.trigger('scan')
+    await f.state('linked_unapproved')
+    rmSync(join(f.control, 'started.json'))
+    await f.core.owner('/confirm', { attemptId: attempt.attemptId })
+    await f.state('failed', 'bundle_mismatch')
+    expect(existsSync(join(f.control, 'started.json'))).toBe(false)
+  })
+
+  it('ends a run bridge before it runs when the patched bytes are not the reviewed ones', async () => {
+    const f = await setup()
+    const gate = fakeGate(readFileSync(join(f.bundle.dir, 'bridge.js'), 'utf8'))
+    const path = join(dirname(gate), 'registry.json')
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), result: 'a'.repeat(64) }))
+    f.start(500, 20, 300, gate)
+    const attempt = await f.pair()
+    await until(async () => expect((await f.core.owner('/code', { attemptId: attempt.attemptId })).status).toBe(200))
+    f.trigger('scan')
+    await f.state('linked_unapproved')
+    rmSync(join(f.control, 'started.json'))
+    await f.core.owner('/confirm', { attemptId: attempt.attemptId })
+    await f.state('failed', 'bridge_exited')
+    expect(existsSync(join(f.control, 'started.json'))).toBe(false)
   })
 
   it('keeps a bridge stopped when a bundle file or a package differs', async () => {

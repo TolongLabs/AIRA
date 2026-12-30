@@ -9,16 +9,14 @@ import { fromGateSchema } from '../../src/access/gate-protocol.js'
 import { bridgeEnv } from '../../src/whatsapp-runtime/bridge.js'
 import { tmpDir } from '../support/tmp.js'
 
-// The real pinned bridge.js, with the one-line gate patch, over a fake Baileys. It needs a prepared bundle
+// The real pinned bridge.js, unchanged on disk and patched in memory by the gate, over a fake Baileys. It needs a prepared bundle
 // directory with its packages: AIRA_BRIDGE_FIXTURE=<dir>. The upstream files are never part of this repository.
 const fixture = process.env['AIRA_BRIDGE_FIXTURE']
 const GATE = pathToFileURL(resolve('src/whatsapp-runtime/gate/aira-gate.mjs')).href
-const ANCHOR = '      if (!msg.message) continue;\n'
-const PATCH = '      globalThis.airaGate(type, msg, sock.user);\n'
 const MARKER = 'marker-7f3a91c2'
-const PHONE = '10000000001@s.whatsapp.net'
-const LID = '20000000001@lid'
-const UNKNOWN = '10000000002@s.whatsapp.net'
+const PHONE = '1234567@s.whatsapp.net'
+const LID = '12345678@lid'
+const UNKNOWN = '123456@s.whatsapp.net'
 const children: ChildProcess[] = []
 
 afterEach(async () => {
@@ -56,9 +54,6 @@ async function start() {
   const dir = tmpDir('aira-gate-')
   cpSync(fixture!, dir, { recursive: true })
   const bridge = join(dir, 'bridge.js')
-  const source = readFileSync(bridge, 'utf8')
-  expect(source.split(ANCHOR)).toHaveLength(2)
-  writeFileSync(bridge, source.replace(ANCHOR, PATCH + ANCHOR))
 
   const baileys = join(dir, 'node_modules', '@whiskeysockets', 'baileys')
   rmSync(baileys, { recursive: true, force: true })
@@ -95,7 +90,7 @@ async function start() {
       requestId,
       epoch: 1,
       kind: 'dm',
-      address: '19999999999@s.whatsapp.net',
+      address: '1234567890123@s.whatsapp.net',
       lid: null
     })
     await until(() => expect(received.some((m) => m['requestId'] === requestId)).toBe(true))
@@ -159,7 +154,7 @@ describe.skipIf(!fixture)('pinned bridge with the gate (set AIRA_BRIDGE_FIXTURE 
       message('status@broadcast', image, { key: { participant: PHONE } }),
       message('123456789012@broadcast', image, { key: { participant: PHONE } }),
       message(PHONE, image, { key: { fromMe: true } }),
-      message('10000000999@s.whatsapp.net', text)
+      message('12345678901@s.whatsapp.net', text)
     ]
     await bridge.emit(refused)
     await bridge.emit([message(PHONE, text), message(PHONE, image)], 'append')
@@ -225,6 +220,24 @@ describe.skipIf(!fixture)('pinned bridge with the gate (set AIRA_BRIDGE_FIXTURE 
     await bridge.barrier()
     expect(bridge.of('message')).toHaveLength(1)
     await bridge.noMarker()
+  }, 60_000)
+
+  it('ends before a bridge of other bytes runs', async () => {
+    const dir = tmpDir('aira-gate-')
+    cpSync(fixture!, dir, { recursive: true })
+    const bridge = join(dir, 'bridge.js')
+    writeFileSync(bridge, readFileSync(bridge, 'utf8') + '\n')
+    const home = tmpDir('aira-gate-home-')
+    const child = spawn(process.execPath, ['--import', GATE, bridge, '--session', home, '--port', '1'], {
+      cwd: dir,
+      env: { ...bridgeEnv(), HOME: home, TMPDIR: home },
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc']
+    })
+    children.push(child)
+    let stdout = ''
+    child.stdout?.on('data', (chunk) => (stdout += chunk))
+    expect(await new Promise((done) => child.once('exit', done))).toBe(1)
+    expect(stdout).toBe('')
   }, 60_000)
 
   it('closes when the runtime is silent for ten seconds', async () => {

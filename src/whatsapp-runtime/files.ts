@@ -11,7 +11,7 @@ import {
   rmSync,
   writeFileSync
 } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { z } from 'zod'
 import {
   assertPrivateDirectory,
@@ -51,6 +51,22 @@ export function bundleMatches(bridgeDir: string, bundleId: string, registry: Bun
     })
   } catch (error) {
     return differs(error)
+  }
+}
+
+const gateSchema = z.object({ source: z.string() })
+
+/** The gate is present and was reviewed for exactly this bridge. It checks the patched bytes itself. */
+export function gateMatches(gate: string, registry: BundleRegistry): boolean {
+  try {
+    if (!lstatSync(gate).isFile()) return false
+    const raw = readFileSync(join(dirname(gate), 'registry.json'), 'utf8')
+    return gateSchema.parse(JSON.parse(raw)).source === registry.files['bridge.js']
+  } catch (error) {
+    // Absent or not a registry is proof. A read that failed proves nothing, and the caller reads again.
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== undefined && code !== 'ENOENT' && code !== 'ENOTDIR') throw error
+    return false
   }
 }
 

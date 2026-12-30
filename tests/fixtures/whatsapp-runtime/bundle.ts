@@ -7,6 +7,21 @@ import { tmpDir } from '../../support/tmp.js'
 
 const FIXTURES = 'tests/fixtures/whatsapp-runtime'
 
+const ANCHOR = '      if (!msg.message) continue;\n'
+const LINE = '      globalThis.airaGate(type, msg, sock.user);\n'
+
+/** A copy of the real gate whose registry reviews the stand-in bridge instead of the pinned one. */
+export function fakeGate(source: string) {
+  const dir = tmpDir('aira-wa-gate-')
+  const sha = (value: string) => createHash('sha256').update(value).digest('hex')
+  cpSync('src/whatsapp-runtime/gate/aira-gate.mjs', join(dir, 'aira-gate.mjs'))
+  writeFileSync(
+    join(dir, 'registry.json'),
+    JSON.stringify({ schemaVersion: 1, source: sha(source), result: sha(source.replace(ANCHOR, LINE + ANCHOR)) })
+  )
+  return join(dir, 'aira-gate.mjs')
+}
+
 /** A bundle directory around the fake bridge and the fake code encoder, with its registry and tree id. */
 export function fakeBundle() {
   const dir = tmpDir('aira-wa-bundle-')
@@ -26,5 +41,5 @@ export function fakeBundle() {
     id: loadBundleRegistry().id,
     files: { 'bridge.js': hash('bridge.js'), 'package.json': hash('package.json') }
   }
-  return { dir, registry, tree: treeId(dir) }
+  return { dir, registry, tree: treeId(dir), gate: fakeGate(readFileSync(join(dir, 'bridge.js'), 'utf8')) }
 }

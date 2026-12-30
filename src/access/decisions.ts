@@ -1,6 +1,6 @@
 import type { Db } from '../storage/database.js'
 import { blockForms, liftBlock } from './blocks.js'
-import type { AccessContext, Current, ScopeRow } from './context.js'
+import type { AccessContext, BindingId, Current, ScopeRow } from './context.js'
 import { AccessError, type ChangeAction, recordChange } from './managed.js'
 import { REQUEST_TTL_MS } from './store.js'
 
@@ -82,7 +82,18 @@ export function createDecisions(context: AccessContext) {
     context.cancel(context.storage.tx((db) => context.closeOtherBindings(db, null)))
   }
 
+  /** Ends every grant and request of exactly this binding. Without the key, those of every binding. */
+  function revokeBinding(binding: BindingId): void {
+    const key = context.key()
+    if (!key) {
+      revokeAll()
+      return
+    }
+    context.cancel(context.storage.tx((db) => context.closeBinding(db, context.linkKey(key, binding))))
+  }
+
   return {
+    revokeBinding,
     decline: (id: string, decision: Decision) => settle(id, decision, 'requested', 'declined', 'declined'),
     block: (id: string, decision: Decision) => settle(id, decision, 'requested', 'blocked', 'blocked'),
     unblock: (id: string, decision: Decision) => settle(id, decision, 'blocked', 'unblocked', 'unblocked'),

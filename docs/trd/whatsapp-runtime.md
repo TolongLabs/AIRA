@@ -355,7 +355,8 @@ forgetting one would let its late reports count again.
 rises with each synchronization of one runtime; one that is not higher than the highest one seen from that runtime is
 refused with 409 `stale_event` and changes nothing. The answer is `desired` (`idle`, `pair`, `run` or `unlink`),
 `attemptId` and `generation`. A `pair` or `run` answer names an attempt and a positive generation. The runtime treats
-one that does not as no answer: it refreshes no contact and touches no session.
+one that does not as no answer: it refreshes no contact and touches no session. The body may also name `capabilities`;
+`run` needs exactly `["admission"]`, and its answer then holds [`access`](access-requests.md#runtime-connection).
 
 A synchronization that cannot be read, because its body is not JSON or breaks the schema, counts as far as its sender
 and `seq` can be read. When it names another runtime than the holder of the lease, or a `seq` that the holder has
@@ -449,8 +450,9 @@ With these values the pinned bridge rejects every direct message, group message 
 downloads media or queues an event. The runtime reads the bridge's output to detect its state. It writes none of that
 output anywhere, because the bridge names chats in it. Runtime logs hold fixed event names and reason codes.
 
-In this module the runtime has no route that sends a message and forwards none. Requests and approvals are a separate
-capability with their own contract.
+This module alone sends and forwards no message. A `run` bridge also loads the
+[bridge gate](access-requests.md#bridge-gate) and has a process channel to the runtime; approved chats follow
+[their own contract](access-requests.md).
 
 ## Recovery and Removal
 

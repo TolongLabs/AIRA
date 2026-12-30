@@ -1,6 +1,7 @@
 // Stands in for the pinned bridge.js: the same stdout events and exit codes, driven by files beside it.
 // Every value is invented. The sentinel lines must never reach a log or a file of the runtime.
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
 import { syntheticCreds } from './creds.mjs'
 
@@ -30,6 +31,43 @@ else if (!existsSync(join(home, 'mute'))) {
   connected()
   // The connection is gone again before the runtime can report it.
   if (existsSync(join(home, 'flap'))) emit({ event: 'disconnected', reason: 408 })
+}
+
+// The gate's one place in the inbound loop, and the bridge's send route. A closed bridge keeps nothing itself.
+// biome-ignore lint/correctness/noUnusedVariables: the line that the gate inserts reads it.
+const sock = { user: { id: '1234567890:7@s.whatsapp.net' } }
+// The loop keeps the pinned bridge's indentation: the gate looks for this exact line.
+// prettier-ignore
+// biome-ignore lint/correctness/noUnusedFunctionParameters: the line that the gate inserts reads `type`.
+function inbound({ type, messages }) {
+  for (const msg of messages) {
+      if (!msg.message) continue;
+  }
+}
+
+if (!pairOnly) {
+  createServer((request, response) => {
+    let body = ''
+    request.on('data', (chunk) => (body += chunk))
+    request.on('end', () => {
+      const allowed = request.headers.authorization === 'Bearer ' + process.env.HERMES_WHATSAPP_BRIDGE_TOKEN
+      if (!allowed) return response.writeHead(401).end('{}')
+      appendFileSync(join(home, 'sent.log'), body + '\n')
+      // `send` names a fault: no answer at all, or an error after the message may have left.
+      const fault = existsSync(join(home, 'send')) ? readFileSync(join(home, 'send'), 'utf8') : ''
+      if (fault === 'hang') return
+      if (fault === 'drop') return response.socket.destroy()
+      response.writeHead(fault === 'error' ? 500 : 200).end(JSON.stringify({ success: fault === '' }))
+    })
+  }).listen(Number(value('port')), '127.0.0.1')
+
+  setInterval(() => {
+    const path = join(home, 'inbox.json')
+    if (!existsSync(path)) return
+    const batch = JSON.parse(readFileSync(path, 'utf8'))
+    rmSync(path)
+    inbound(batch)
+  }, 10)
 }
 
 setInterval(() => {

@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { type AccessAnswer, ADMISSION } from '../access/wire.js'
 import { readPrivateText, writePrivateText } from '../config/private-store.js'
 import { ensurePrivateToken, verifyStandaloneOwnerToken } from '../config/standalone-owner.js'
 import {
@@ -152,6 +153,8 @@ export interface LinkOptions {
    * or a failed write, and must reach the same state each time.
    */
   onBindingInvalidated?: (binding: Binding) => void
+  /** The grants and commands of the current binding, for a `run` answer. */
+  access?: () => Omit<AccessAnswer, 'generation'>
 }
 
 interface Runtime {
@@ -166,6 +169,8 @@ interface Runtime {
   connected: boolean
   attemptId: string | null
   generation: number | null
+  /** It can enforce admission. */
+  capable: boolean
 }
 
 type Sync = z.infer<typeof syncSchema>
@@ -375,6 +380,7 @@ export function createWhatsAppLink(options: LinkOptions) {
       pending === undefined &&
       current.judged &&
       current.compatible &&
+      current.capable &&
       record.state === 'ready' &&
       !contradicted(record.binding) &&
       current.session === record.attemptId &&
@@ -571,16 +577,26 @@ export function createWhatsAppLink(options: LinkOptions) {
         account: null,
         connected: false,
         attemptId: null,
-        generation: null
+        generation: null,
+        capable: false
       }
     return runtime
   }
 
-  const answer = (desired: LinkAnswer['desired']): LinkAnswer => ({
-    desired,
-    attemptId: record.attemptId,
-    generation: record.generation
-  })
+  function grantedAccess(): AccessAnswer | undefined {
+    try {
+      const granted = options.access?.()
+      return granted && { generation: record.binding!.generation, ...granted }
+    } catch {
+      // Closed: an answer without access holds no grant.
+      return undefined
+    }
+  }
+
+  const answer = (desired: LinkAnswer['desired']): LinkAnswer => {
+    const access = desired === 'run' ? grantedAccess() : undefined
+    return { desired, attemptId: record.attemptId, generation: record.generation, ...(access ? { access } : {}) }
+  }
 
   /** Everything a synchronization changes in the record. */
   function judge(current: Runtime): void {
@@ -709,7 +725,8 @@ export function createWhatsAppLink(options: LinkOptions) {
       account: data.account,
       connected: data.connected,
       attemptId: data.attemptId,
-      generation: data.generation
+      generation: data.generation,
+      capable: data.capabilities?.join() === ADMISSION.join()
     })
     reportPairing(data, arrived)
     requireIntact()
@@ -786,7 +803,26 @@ export function createWhatsAppLink(options: LinkOptions) {
     guarded(() => apply(data, arrived))
   }
 
+  /** The stored binding, for the keys of grants. Reading it judges nothing. */
+  function binding(): (Binding & { ready: boolean }) | undefined {
+    return record.binding ? { ...record.binding, ready: pending === undefined && record.state === 'ready' } : undefined
+  }
+
+  /** The one check of the access routes: the current, fresh, judged runtime of an open link and this binding. */
+  function admits(runtimeId: string, generation: number): 'ok' | 'runtime_conflict' | 'stale_binding' {
+    if (runtime?.id !== runtimeId || !alive()) return 'runtime_conflict'
+    try {
+      requireIntact()
+    } catch {
+      return 'stale_binding'
+    }
+    quietRefresh()
+    return open(runtime) && record.binding!.generation === generation ? 'ok' : 'stale_binding'
+  }
+
   return {
+    binding,
+    admits,
     /** The loaded link credential, for the one comparison with the other two. */
     credential: token,
     authorized(header: string | undefined): boolean {

@@ -1,5 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { z } from 'zod'
+import { isManagedAddress } from '../access/managed.js'
+import { ACCESS_ACTIONS, ACCESS_PATH, type AccessAction } from '../access/wire.js'
 import type { AgentsGateway } from '../agents/gateway.js'
 import type { InstallationMode, StandaloneReadiness } from '../config/installation-mode.js'
 import type { Autofetch, AutofetchBatch } from '../media/autofetch.js'
@@ -13,10 +15,11 @@ import type { GroupContextInput } from '../turn/group-context.js'
 import type { TurnService } from '../turn/pipeline.js'
 import { LinkError, type WhatsAppLink } from '../whatsapp/link.js'
 import { LINK_EVENT_PATH, LINK_SYNC_PATH } from '../whatsapp/protocol.js'
+import type { ManagedGateway } from './managed.js'
 import { type GatewayRequest, MalformedRequestError, parseGatewayRequest } from './request.js'
 import { NO_REPLY, openStream, writeReply } from './response.js'
 import { type StandaloneGateway, StandaloneGatewayError } from './standalone.js'
-import { standaloneReplyText } from './standalone-delivery.js'
+import { standaloneReplyText, typedAnswer } from './standalone-delivery.js'
 import { MAX_MEDIA_BODY } from './standalone-media.js'
 import { gatewayAuthorized, type TokenMode } from './token.js'
 import type { PhotoAction, PhotoGateway } from './web-photo-gateway.js'
@@ -52,6 +55,8 @@ export interface GatewayServerOptions {
   whatsapp?: WhatsAppLink
   /** Set when that link could not be loaded: true while a bridge of an earlier process may still run. */
   whatsappUnloadedStart?: () => boolean
+  /** Standalone only. The managed runtime's access routes, with the link's credential. */
+  managed?: ManagedGateway
   /** More fields for the health report, such as the newest snapshot. The updater reads them. */
   health?: () => Record<string, unknown>
   /** Called after each turn request has been answered. It must not throw. */
@@ -76,6 +81,8 @@ const LEGACY_ROUTES = new Set([
 ])
 
 const DEFAULT_MAX_BODY = 20 * 1024 * 1024
+/** One turn's text, escaped, or a full batch of reports. */
+const ACCESS_MAX_BODY = 256 * 1024
 /** A link event holds at most one drawn code of 177 modules a side. */
 const LINK_MAX_BODY = 64 * 1024
 const AUTOFETCH_MAX_BODY = 64 * 1024
@@ -533,6 +540,9 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
         parsed = typed?.request ?? adapter.parseTurn(input)
         if (isMedia && !options.mediaReady?.(parsed.attachments?.[0]?.kind))
           throw new StandaloneGatewayError(503, 'media_unavailable')
+        // A managed chat is reached through its own route only (docs/trd/access-requests.md#access-rules).
+        if (parsed.marker.kind === 'dm' && storage.read((db) => isManagedAddress(db, parsed!.marker.chat)))
+          throw new StandaloneGatewayError(409, 'managed_chat')
         const ingress = typed ? undefined : adapter.status()
         const known = getChatByWaId(storage, parsed.marker.chat)
         if (known && known.type !== parsed.marker.kind)
@@ -542,15 +552,12 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
         const binding =
           chat && reply.turnId ? { chatId: chat.chatId, mid: parsed.marker.mid, turnId: reply.turnId } : null
         if (typed) {
-          const deliveries = binding
-            ? adapter.delivery.issue({ ...binding, routeId: typed.routeId, replayed: reply.replayed })
-            : []
-          json(
-            response,
-            200,
-            { schemaVersion: 2, disposition: deliveries.length ? 'reply' : 'no_reply', deliveries },
-            log
+          const answered = typedAnswer(
+            adapter.delivery,
+            binding && { ...binding, routeId: typed.routeId },
+            reply.replayed
           )
+          json(response, 200, { schemaVersion: 2, ...answered }, log)
         } else {
           const attemptedByTyped = binding && adapter.delivery.hasIssued(binding)
           const content =
@@ -577,18 +584,46 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
     }
   }
 
-  async function linkRequest(request: IncomingMessage, response: ServerResponse, event: boolean): Promise<void> {
-    const link = options.whatsapp
+  /** The runtime's routes take the link credential and nothing else. */
+  function linkRefused(request: IncomingMessage, response: ServerResponse): boolean {
     response.setHeader('cache-control', 'no-store')
-    if (!link?.authorized(request.headers.authorization)) {
+    if (!options.whatsapp?.authorized(request.headers.authorization)) {
       response.setHeader('connection', 'close')
       json(response, 401, { error: { code: 'gateway_auth_required' } }, log)
-      return
+      return true
     }
     if (!options.ready()) {
       json(response, 503, { error: { code: 'service_unavailable' } }, log)
+      return true
+    }
+    return false
+  }
+
+  async function accessRequest(request: IncomingMessage, response: ServerResponse, action: AccessAction) {
+    if (linkRefused(request, response)) return
+    let input: unknown
+    try {
+      input = JSON.parse(await readBody(request, ACCESS_MAX_BODY))
+    } catch {
+      json(response, 400, { error: { code: 'invalid_body' } }, log)
       return
     }
+    try {
+      const { status, body } = options.managed
+        ? await options.managed.handle(action, input)
+        : { status: 503, body: { error: { code: 'access_unavailable' } } }
+      json(response, status, body, log)
+      if (action === 'turn' && status === 200) options.afterTurn?.()
+    } catch {
+      // The body names a chat and holds its words, so the error is not logged.
+      log.error('gateway.access_failed', { action })
+      json(response, 500, { error: { code: 'gateway_failed' } }, log)
+    }
+  }
+
+  async function linkRequest(request: IncomingMessage, response: ServerResponse, event: boolean): Promise<void> {
+    if (linkRefused(request, response)) return
+    const link = options.whatsapp!
     try {
       let input: unknown
       try {
@@ -694,6 +729,11 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
     }
     if (standalone && request.method === 'POST' && (path === LINK_SYNC_PATH || path === LINK_EVENT_PATH)) {
       void linkRequest(request, response, path === LINK_EVENT_PATH).catch(() => response.destroy())
+      return
+    }
+    const access = ACCESS_ACTIONS.find((name) => path === ACCESS_PATH + name)
+    if (standalone && request.method === 'POST' && access) {
+      void accessRequest(request, response, access).catch(() => response.destroy())
       return
     }
     const photo = PHOTO_ENDPOINTS.get(path)

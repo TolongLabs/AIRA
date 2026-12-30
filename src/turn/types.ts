@@ -39,6 +39,8 @@ export interface TurnContext {
   delivery: DeliveryKind
   /** Core-validated route shared by every admitted waiter in this turn; absent for legacy or mixed routes. */
   typedRouteId?: string
+  /** False once the grant of this managed chat has ended. Asked before each tool call. */
+  mayAct?: () => boolean
   /** A core-owned standalone reminder may return text only; never offer or execute tools. */
   portableReminder?: true
   /** Native delivery requires an isolated, member-authorized preparation grant. */
