@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   appendFileSync,
@@ -9,6 +9,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync
 } from 'node:fs'
 import { join } from 'node:path'
@@ -16,7 +17,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LINK_LOSS_MS, loadBundleRegistry } from '../../src/whatsapp/protocol.js'
 import { bridgeEnv, lineReader } from '../../src/whatsapp-runtime/bridge.js'
 import { createLinkClient, type LinkClient } from '../../src/whatsapp-runtime/client.js'
-import { createRuntime } from '../../src/whatsapp-runtime/runtime.js'
+import { treeId } from '../../src/whatsapp-runtime/files.js'
+import { createRuntime, KILL_AFTER_MS, STOP_AFTER_MS } from '../../src/whatsapp-runtime/runtime.js'
 import { startCore } from '../fixtures/whatsapp-runtime/core.js'
 import { tmpDir } from '../support/tmp.js'
 
@@ -59,22 +61,45 @@ function fakeBundle() {
     id: loadBundleRegistry().id,
     files: { 'bridge.js': hash('bridge.js'), 'package.json': hash('package.json') }
   }
-  return { dir, registry }
+  return { dir, registry, tree: treeId(dir) }
 }
 
 async function setup() {
   const core = await startCore()
   const bundle = fakeBundle()
-  const session = join(tmpDir('aira-wa-session-'), 'session')
+  const home = tmpDir('aira-wa-session-')
+  const session = join(home, 'session')
+  const control = join(home, 'control')
   mkdirSync(session, { mode: 0o700 })
+  mkdirSync(control)
   const events: string[] = []
   const real = createLinkClient(core.gatewayUrl, core.linkToken)
-  const net = { down: false }
+  const net = { down: false, slowMs: 0, dropCodes: 0 }
+  const sent: Record<string, unknown>[] = []
+  let skew = 0
   const client: LinkClient = {
-    sync: (body) => (net.down ? Promise.resolve(undefined) : real.sync(body)),
-    event: (body) => (net.down ? Promise.resolve(false) : real.event(body))
+    async sync(body) {
+      if (net.down) return undefined
+      const answer = await real.sync(body)
+      if (net.slowMs) {
+        // One answer that took this long to arrive, and nothing after it.
+        skew += net.slowMs
+        net.slowMs = 0
+        net.down = true
+      }
+      return answer
+    },
+    async event(body) {
+      if (net.down) return false
+      sent.push(body as Record<string, unknown>)
+      if ((body as { type: string }).type === 'code' && net.dropCodes > 0) {
+        net.dropCodes--
+        return false
+      }
+      return real.event(body)
+    }
   }
-  const start = () => {
+  const start = (lossMs = 500) => {
     const runtime = createRuntime({
       client,
       bridgeDir: bundle.dir,
@@ -82,9 +107,11 @@ async function setup() {
       bundleId: bundle.registry.id,
       buildSha: 'unknown',
       registry: bundle.registry,
+      treeId: bundle.tree,
+      monotonic: () => performance.now() + skew,
       log: (event, reason) => events.push(reason ? `${event} ${reason}` : event),
       syncMs: 20,
-      lossMs: 500,
+      lossMs,
       killMs: 300
     })
     runtimes.push(runtime)
@@ -92,18 +119,18 @@ async function setup() {
     return runtime
   }
   const bridge = () =>
-    JSON.parse(readFileSync(join(bundle.dir, 'started.json'), 'utf8')) as {
+    JSON.parse(readFileSync(join(control, 'started.json'), 'utf8')) as {
       pid: number
       args: string[]
       env: Record<string, string>
       pairOnly: boolean
     }
-  const trigger = (name: string) => writeFileSync(join(bundle.dir, 'trigger'), name)
+  const trigger = (name: string) => writeFileSync(join(control, 'trigger'), name)
   const state = (expected: string, reason: string | null = null) =>
     until(async () => expect(await core.view()).toMatchObject({ state: expected, reason }))
   const pair = async () => {
     await until(async () => expect((await core.view()).state).not.toBe('absent'))
-    rmSync(join(bundle.dir, 'started.json'), { force: true })
+    rmSync(join(control, 'started.json'), { force: true })
     let attempt = { status: 0, body: {} as Awaited<ReturnType<typeof core.view>> }
     await until(async () => {
       attempt = await core.owner('/pair', { expectedGeneration: (await core.view()).generation })
@@ -122,7 +149,7 @@ async function setup() {
     await until(async () => expect(await core.view()).toMatchObject({ state: 'ready', online: true }))
     return attempt
   }
-  return { core, bundle, session, events, net, start, bridge, trigger, state, pair, ready }
+  return { core, bundle, session, control, events, sent, net, start, bridge, trigger, state, pair, ready }
 }
 
 function gone(pid: number): boolean {
@@ -170,6 +197,9 @@ describe('managed WhatsApp runtime', () => {
     expect(gone(pairPid)).toBe(true)
     await f.core.owner('/confirm', { attemptId: attempt.attemptId })
     await until(async () => expect(await f.core.view()).toMatchObject({ state: 'ready', online: true }))
+    const marker = join(f.session, 'aira-attempt.json')
+    expect(JSON.parse(readFileSync(marker, 'utf8'))).toEqual({ attemptId: attempt.attemptId })
+    expect(statSync(marker).mode & 0o777).toBe(0o600)
 
     const run = f.bridge()
     expect(run.pairOnly).toBe(false)
@@ -229,7 +259,7 @@ describe('managed WhatsApp runtime', () => {
     const attempt = await f.pair()
     const { pid } = f.bridge()
     f.trigger('stubborn')
-    await until(() => expect(existsSync(join(f.bundle.dir, 'trigger'))).toBe(false))
+    await until(() => expect(existsSync(join(f.control, 'trigger'))).toBe(false))
     await f.core.owner('/cancel', { attemptId: attempt.attemptId })
     await until(() => expect(gone(pid)).toBe(true))
     await f.state('cancelled', 'owner_cancelled')
@@ -259,14 +289,13 @@ describe('managed WhatsApp runtime', () => {
     f.start()
     await f.ready()
     const { pid } = f.bridge()
-    writeFileSync(join(f.bundle.dir, 'account'), '123456789')
+    writeFileSync(join(f.control, 'account'), '123456789')
     f.trigger('reconnect')
     await f.state('failed', 'wrong_account')
     await until(() => expect(gone(pid)).toBe(true))
   })
 
   it('stops the bridge when the core is silent and starts it again on an answer', async () => {
-    expect(LINK_LOSS_MS).toBe(10_000)
     const f = await setup()
     f.start()
     await f.ready()
@@ -281,14 +310,67 @@ describe('managed WhatsApp runtime', () => {
     await until(async () => expect((await f.core.view()).online).toBe(true))
   })
 
-  it('keeps a bridge with a modified bundle file stopped', async () => {
+  it('keeps a bridge stopped when a bundle file or a package differs', async () => {
+    for (const change of [
+      (dir: string) => appendFileSync(join(dir, 'bridge.js'), '// changed\n'),
+      (dir: string) => appendFileSync(join(dir, 'node_modules/qrcode-terminal/vendor/QRCode/index.js'), '\n'),
+      (dir: string) => writeFileSync(join(dir, 'node_modules/added.js'), ''),
+      (dir: string) => symlinkSync('../bridge.js', join(dir, 'node_modules/added-link'))
+    ]) {
+      const f = await setup()
+      change(f.bundle.dir)
+      const runtime = f.start()
+      await until(async () => expect((await f.core.view()).state).toBe('prepared'))
+      await f.core.owner('/pair', { expectedGeneration: 0 })
+      await f.state('failed', 'bundle_mismatch')
+      expect(existsSync(join(f.control, 'started.json'))).toBe(false)
+      await runtime.stop()
+    }
+  })
+
+  it('refuses to pair over anything that is not a session file, and leaves it alone', async () => {
     const f = await setup()
-    appendFileSync(join(f.bundle.dir, 'bridge.js'), '// changed\n')
+    writeFileSync(join(f.session, 'notes.txt'), 'kept')
+    writeFileSync(join(f.session, 'old.json'), '{}')
+    mkdirSync(join(f.session, 'folder.json'))
+    writeFileSync(join(f.session, 'folder.json', 'inner.json'), '{}')
+    symlinkSync('notes.txt', join(f.session, 'link.json'))
     f.start()
     await until(async () => expect((await f.core.view()).state).toBe('prepared'))
     await f.core.owner('/pair', { expectedGeneration: 0 })
-    await f.state('failed', 'bundle_mismatch')
-    expect(existsSync(join(f.bundle.dir, 'started.json'))).toBe(false)
+    await f.state('failed', 'bridge_exited')
+    expect(readdirSync(f.session).sort()).toEqual(['folder.json', 'link.json', 'notes.txt'])
+    expect(readdirSync(join(f.session, 'folder.json'))).toEqual(['inner.json'])
+  })
+
+  it('removes the credentials on unlink even when something else is beside them', async () => {
+    const f = await setup()
+    f.start()
+    await f.ready()
+    writeFileSync(join(f.session, 'notes.txt'), 'kept')
+    await f.core.owner('/unlink', { expectedGeneration: (await f.core.view()).generation })
+    await until(() => expect(readdirSync(f.session)).toEqual(['notes.txt']))
+  })
+
+  it('sends one expiry per code, however often the code is retried', async () => {
+    const f = await setup()
+    f.net.dropCodes = 2
+    f.start()
+    const attempt = await f.pair()
+    await until(async () => expect((await f.core.owner('/code', { attemptId: attempt.attemptId })).status).toBe(200))
+    const codes = f.sent.filter((event) => event['type'] === 'code')
+    expect(codes.length).toBeGreaterThanOrEqual(3)
+    expect(new Set(codes.map((event) => event['expiresAt'])).size).toBe(1)
+  })
+
+  it('counts the silence from when the last answered request was sent', async () => {
+    const f = await setup()
+    f.start(5000)
+    await f.ready()
+    const { pid } = f.bridge()
+    f.net.slowMs = 4500
+    // Half a second is left of the five: an answer's arrival must not restart them.
+    await vi.waitFor(() => expect(gone(pid)).toBe(true), { timeout: 3000, interval: 20 })
   })
 
   it('keeps the bridge stopped when the session directory holds anything else', async () => {
@@ -296,13 +378,13 @@ describe('managed WhatsApp runtime', () => {
     const runtime = f.start()
     await f.ready()
     await runtime.stop()
-    rmSync(join(f.bundle.dir, 'started.json'))
+    rmSync(join(f.control, 'started.json'))
     mkdirSync(join(f.session, 'extra'))
     f.core.advance(10_000)
     f.start()
     await f.state('failed', 'bridge_exited')
     expect(f.events).toContain('session.refused')
-    expect(existsSync(join(f.bundle.dir, 'started.json'))).toBe(false)
+    expect(existsSync(join(f.control, 'started.json'))).toBe(false)
   })
 
   it('reports a missing session, and deletes the session on unlink', async () => {
@@ -324,7 +406,30 @@ describe('managed WhatsApp runtime', () => {
   })
 })
 
+describe('bundle tree id', () => {
+  it('hashes one line per file and link, sorted by the bytes of the relative path', () => {
+    const dir = tmpDir('aira-wa-tree-')
+    mkdirSync(join(dir, 'a'))
+    mkdirSync(join(dir, 'empty'))
+    for (const name of ['aB', 'a/c', 'a-b']) writeFileSync(join(dir, name), name)
+    symlinkSync('../aB', join(dir, 'a/link'))
+    const sha = (value: string) => createHash('sha256').update(value).digest('hex')
+    const lines = [`f ${sha('a-b')} a-b\n`, `f ${sha('a/c')} a/c\n`, `l ../aB a/link\n`, `f ${sha('aB')} aB\n`]
+    expect(treeId(dir)).toBe(sha(lines.join('')))
+  })
+
+  it('refuses any other entry type', () => {
+    const dir = tmpDir('aira-wa-tree-')
+    execFileSync('mkfifo', [join(dir, 'pipe')])
+    expect(() => treeId(dir)).toThrow()
+  })
+})
+
 describe('bridge process boundary', () => {
+  it('starts to stop after five seconds of silence and forces three later', () => {
+    expect([STOP_AFTER_MS, KILL_AFTER_MS, LINK_LOSS_MS]).toEqual([5000, 3000, 10_000])
+  })
+
   it('stops at start-up on a missing setting and names no value', () => {
     const run = spawnSync(process.execPath, ['--import', 'tsx', 'src/whatsapp-runtime/main.ts'], {
       env: { AIRA_LINK_TOKEN_FILE: '/nonexistent/sentinel-path' },

@@ -27,6 +27,8 @@ try {
   process.umask(0o077)
   const token = readPrivateText(required('AIRA_LINK_TOKEN_FILE'), 65)?.trim()
   if (!token || !/^[0-9a-f]{64}$/.test(token)) throw new Error('invalid link credential')
+  const treeId = required('AIRA_TREE_ID')
+  if (!/^[0-9a-f]{64}$/.test(treeId)) throw new Error('invalid tree id')
   const runtime = createRuntime({
     client: createLinkClient(required('AIRA_LINK_URL'), token),
     bridgeDir: directory('AIRA_BRIDGE_DIR'),
@@ -34,6 +36,7 @@ try {
     bundleId: required('AIRA_BUNDLE_ID'),
     buildSha: process.env['AIRA_BUILD_SHA'] ?? 'unknown',
     registry: loadBundleRegistry(),
+    treeId,
     log
   })
   for (const signal of ['SIGTERM', 'SIGINT'] as const)

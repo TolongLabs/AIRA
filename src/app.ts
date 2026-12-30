@@ -1275,7 +1275,8 @@ export async function createApp(options: AppOptions): Promise<App> {
           dataRoot: paths.root,
           bundleId: loadBundleRegistry().id,
           buildSha: options.env.AIRA_BUILD_SHA ?? 'unknown',
-          now
+          now,
+          hermesActive: () => standaloneGateway!.status().state !== 'disconnected'
         })
       } catch {
         // Damaged private state closes WhatsApp only. The error can quote the file, so it is not logged.

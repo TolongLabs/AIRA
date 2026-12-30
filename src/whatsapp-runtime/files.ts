@@ -1,7 +1,13 @@
 import { createHash } from 'node:crypto'
-import { lstatSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { lstatSync, readdirSync, readFileSync, readlinkSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { assertPrivateDirectory, ensurePrivateDirectory } from '../config/private-store.js'
+import { z } from 'zod'
+import {
+  assertPrivateDirectory,
+  ensurePrivateDirectory,
+  readPrivateText,
+  writePrivateText
+} from '../config/private-store.js'
 import type { BundleRegistry } from '../whatsapp/protocol.js'
 
 // What must be true on disk before the bridge starts (docs/trd/whatsapp-runtime.md#closed-by-default).
@@ -13,6 +19,47 @@ export function bundleMatches(bridgeDir: string, bundleId: string, registry: Bun
       const path = join(bridgeDir, name)
       return lstatSync(path).isFile() && createHash('sha256').update(readFileSync(path)).digest('hex') === hash
     })
+  } catch {
+    return false
+  }
+}
+
+/**
+ * One line per file and symbolic link below `root`, `f <sha256> <path>` or `l <target> <path>`, sorted by the bytes of
+ * the relative path, hashed together. Directories are not listed and any other entry type throws. The host CLI
+ * computes the same value.
+ */
+export function treeId(root: string): string {
+  const entries: { path: Buffer; line: Buffer }[] = []
+  const slash = Buffer.from('/')
+  const base = Buffer.from(root)
+  const walk = (prefix: Buffer): void => {
+    const directory = prefix.length ? Buffer.concat([base, slash, prefix]) : base
+    for (const name of readdirSync(directory, { encoding: 'buffer' })) {
+      const path = prefix.length ? Buffer.concat([prefix, slash, name]) : name
+      const full = Buffer.concat([base, slash, path])
+      const stats = lstatSync(full)
+      if (stats.isDirectory()) {
+        walk(path)
+        continue
+      }
+      let head: Buffer
+      if (stats.isSymbolicLink()) head = Buffer.concat([Buffer.from('l '), readlinkSync(full, { encoding: 'buffer' })])
+      else if (stats.isFile()) head = Buffer.from('f ' + createHash('sha256').update(readFileSync(full)).digest('hex'))
+      else throw new Error('unexpected bundle entry')
+      entries.push({ path, line: Buffer.concat([head, Buffer.from(' '), path, Buffer.from('\n')]) })
+    }
+  }
+  walk(Buffer.alloc(0))
+  entries.sort((a, b) => Buffer.compare(a.path, b.path))
+  const hash = createHash('sha256')
+  for (const { line } of entries) hash.update(line)
+  return hash.digest('hex')
+}
+
+export function treeMatches(bridgeDir: string, expected: string): boolean {
+  try {
+    return treeId(bridgeDir) === expected
   } catch {
     return false
   }
@@ -30,7 +77,7 @@ export function checkSession(sessionDir: string): void {
  * Whether `creds.json` is usable. A running bridge rewrites the file in place, so then its presence is enough: a
  * half-written read must not end the binding.
  */
-export function hasCredentials(sessionDir: string, beingWritten: boolean): boolean {
+function hasCredentials(sessionDir: string, beingWritten: boolean): boolean {
   const path = join(sessionDir, 'creds.json')
   try {
     if (!lstatSync(path).isFile()) return false
@@ -42,8 +89,29 @@ export function hasCredentials(sessionDir: string, beingWritten: boolean): boole
   }
 }
 
-/** Empties the directory and keeps it: it is a mount point. Links are removed, never followed. */
+/** Beside the bridge's own files: the pairing attempt that created this session. */
+const ATTEMPT_FILE = 'aira-attempt.json'
+const attemptSchema = z.strictObject({ attemptId: z.uuid() })
+
+export function markSession(sessionDir: string, attemptId: string): void {
+  writePrivateText(join(sessionDir, ATTEMPT_FILE), JSON.stringify({ attemptId }) + '\n', true)
+}
+
+/** The attempt that created the usable session, or null. */
+export function sessionAttempt(sessionDir: string, beingWritten: boolean): string | null {
+  if (!hasCredentials(sessionDir, beingWritten)) return null
+  try {
+    const raw = readPrivateText(join(sessionDir, ATTEMPT_FILE), 256)
+    return raw === undefined ? null : attemptSchema.parse(JSON.parse(raw)).attemptId
+  } catch {
+    return null
+  }
+}
+
+/** Removes the session files: regular `*.json` files at the top level. Anything else is left alone. */
 export function deleteSession(sessionDir: string): void {
   ensurePrivateDirectory(sessionDir)
-  for (const name of readdirSync(sessionDir)) rmSync(join(sessionDir, name), { recursive: true, force: true })
+  for (const entry of readdirSync(sessionDir, { withFileTypes: true })) {
+    if (entry.isFile() && entry.name.endsWith('.json')) rmSync(join(sessionDir, entry.name), { force: true })
+  }
 }

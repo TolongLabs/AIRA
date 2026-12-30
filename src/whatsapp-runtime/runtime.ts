@@ -2,16 +2,19 @@ import { randomUUID } from 'node:crypto'
 import {
   accountSchema,
   type BundleRegistry,
-  LINK_LOSS_MS,
   type LinkAnswer,
   type LinkReason,
   type RuntimePhase
 } from '../whatsapp/protocol.js'
 import { type Bridge, type BridgeMode, type DrawnCode, drawCode, startBridge } from './bridge.js'
 import type { LinkClient } from './client.js'
-import { bundleMatches, checkSession, deleteSession, hasCredentials } from './files.js'
+import { bundleMatches, checkSession, deleteSession, markSession, sessionAttempt, treeMatches } from './files.js'
 
 // The runtime does what the core asks and nothing on its own (docs/trd/whatsapp-runtime.md#link-protocol).
+
+/** Without a valid answer for this long, the bridge is told to stop, and forced if it has not gone this much later. */
+export const STOP_AFTER_MS = 5000
+export const KILL_AFTER_MS = 3000
 
 export interface RuntimeOptions {
   client: LinkClient
@@ -20,12 +23,15 @@ export interface RuntimeOptions {
   bundleId: string
   buildSha: string
   registry: BundleRegistry
+  /** The expected `treeId` of the whole bridge directory. */
+  treeId: string
   /** Fixed event names and reason codes only. */
   log: (event: string, reason?: LinkReason) => void
   encode?: (payload: string) => DrawnCode
   syncMs?: number
   lossMs?: number
   killMs?: number
+  monotonic?: () => number
 }
 
 interface Attempt {
@@ -57,17 +63,19 @@ function accountOf(user: unknown): string | undefined {
 export function createRuntime(options: RuntimeOptions) {
   const runtimeId = randomUUID()
   const syncMs = options.syncMs ?? 1000
-  const lossMs = options.lossMs ?? LINK_LOSS_MS
+  const lossMs = options.lossMs ?? STOP_AFTER_MS
+  const monotonic = options.monotonic ?? (() => performance.now())
   const encode = options.encode ?? ((payload: string) => drawCode(options.bridgeDir, payload))
   const outbox: Outgoing[] = []
   let running: Running | undefined
   /** Settles when the last stopped child has gone, so that two bridges never overlap. */
   let stopping: Promise<void> = Promise.resolve()
+  let isStopping = false
   /** The request already carried out or failed. The same one never starts the bridge again. */
   let finished: (Attempt & { key: string; phase: RuntimePhase }) | undefined
   let stopped = false
-  let lastAnswer = 0
-  let missed = false
+  /** When the last answered request was sent. The core saw it no earlier than that. */
+  let lastContact = 0
   let loop: Promise<void> | undefined
   let watchdog: NodeJS.Timeout | undefined
   let wake: (() => void) | undefined
@@ -88,7 +96,13 @@ export function createRuntime(options: RuntimeOptions) {
   function stopBridge(): Promise<void> {
     const bridge = running?.bridge
     running = undefined
-    if (bridge) stopping = bridge.stop().then(() => options.log('bridge.stopped'))
+    if (bridge) {
+      isStopping = true
+      stopping = bridge.stop().then(() => {
+        isStopping = false
+        options.log('bridge.stopped')
+      })
+    }
     return stopping
   }
 
@@ -109,7 +123,8 @@ export function createRuntime(options: RuntimeOptions) {
       if (typeof event['qr'] !== 'string') return
       try {
         // WhatsApp keeps the first code for a minute and each later one for twenty seconds.
-        send(current, 'code', { ...encode(event['qr']), ttlMs: current.codes++ === 0 ? 60_000 : 20_000 })
+        const expiresAt = new Date(Date.now() + (current.codes++ === 0 ? 60_000 : 20_000)).toISOString()
+        send(current, 'code', { ...encode(event['qr']), expiresAt })
       } catch {
         abandon(current, 'bridge_exited')
       }
@@ -121,7 +136,6 @@ export function createRuntime(options: RuntimeOptions) {
       }
       current.account = account
       current.connected = true
-      if (current.mode === 'run') send(current, 'connected', { account })
     } else if (event['event'] === 'disconnected') {
       current.connected = false
       current.codes = 0
@@ -144,11 +158,16 @@ export function createRuntime(options: RuntimeOptions) {
 
   async function start(mode: BridgeMode, answer: LinkAnswer): Promise<void> {
     const attempt = { key: keyOf(answer), attemptId: answer.attemptId, generation: answer.generation }
-    if (!bundleMatches(options.bridgeDir, options.bundleId, options.registry)) return fail(attempt, 'bundle_mismatch')
+    if (
+      !bundleMatches(options.bridgeDir, options.bundleId, options.registry) ||
+      !treeMatches(options.bridgeDir, options.treeId)
+    )
+      return fail(attempt, 'bundle_mismatch')
     try {
       // A new pairing starts from nothing, or the bridge would reuse an earlier login without a code.
       if (mode === 'pair') deleteSession(options.sessionDir)
       checkSession(options.sessionDir)
+      if (mode === 'pair') markSession(options.sessionDir, answer.attemptId!)
     } catch {
       options.log('session.refused')
       return fail(attempt, 'bridge_exited')
@@ -157,7 +176,7 @@ export function createRuntime(options: RuntimeOptions) {
     running = current
     try {
       current.bridge = await startBridge(
-        { ...options, mode, killMs: options.killMs ?? 3000 },
+        { ...options, mode, killMs: options.killMs ?? KILL_AFTER_MS },
         { event: (event) => onEvent(current, event), exit: (code) => onExit(current, code) }
       )
       options.log('bridge.started')
@@ -196,32 +215,27 @@ export function createRuntime(options: RuntimeOptions) {
   }
 
   function phase(): RuntimePhase {
-    if (!running) return finished?.phase ?? 'idle'
-    if (running.mode === 'pair') return 'pairing'
-    return running.connected ? 'running' : 'paired'
+    // `pairing` and `running` mean that a bridge process exists.
+    if (running) return running.mode === 'pair' ? 'pairing' : 'running'
+    return isStopping ? 'stopping' : (finished?.phase ?? 'idle')
   }
 
   async function tick(): Promise<void> {
     const about = running ?? finished
+    const sentAt = monotonic()
     const answer = await options.client.sync({
       schemaVersion: 3,
       runtimeId,
       bundleId: options.bundleId,
       buildSha: options.buildSha,
       phase: phase(),
-      hasSession: hasCredentials(options.sessionDir, running !== undefined),
+      session: sessionAttempt(options.sessionDir, running !== undefined || isStopping),
+      account: running?.mode === 'run' && running.connected ? running.account : null,
       attemptId: about?.attemptId ?? null,
       generation: about?.generation ?? null
     })
-    if (stopped) return
-    if (!answer) {
-      missed = true
-      return
-    }
-    lastAnswer = performance.now()
-    // The core may have restarted and forgotten that the bridge is connected.
-    if (missed && running?.mode === 'run' && running.connected) send(running, 'connected', { account: running.account })
-    missed = false
+    if (stopped || !answer) return
+    lastContact = sentAt
     // Events about an earlier generation would only be refused.
     for (let i = outbox.length - 1; i >= 0; i--) if (outbox[i]!.generation !== answer.generation) outbox.splice(i, 1)
     await apply(answer)
@@ -260,9 +274,8 @@ export function createRuntime(options: RuntimeOptions) {
       // Apart from the sync loop, which can hang on a request.
       watchdog = setInterval(
         () => {
-          if (!running || performance.now() - lastAnswer < lossMs) return
+          if (!running || monotonic() - lastContact < lossMs) return
           options.log('link.lost')
-          missed = true
           void stopBridge()
         },
         Math.min(lossMs / 10, 500)

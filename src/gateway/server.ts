@@ -466,7 +466,11 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
         return
       }
       let parsed: Extract<GatewayRequest, { type: 'turn' }> | undefined
+      const attaches = action === 'v1Attach' || action === 'v2Attach' || action === 'v3AttachPhoto'
       try {
+        // Disconnect and downgrade stay allowed (docs/trd/whatsapp-runtime.md#runtime-at-a-glance).
+        if (attaches && (input as { action?: unknown } | null)?.action === 'connect' && options.whatsapp?.active())
+          throw new StandaloneGatewayError(409, 'whatsapp_runtime_active')
         if (action === 'v1Attach') {
           if (response.destroyed) return
           json(response, 200, { schemaVersion: 1, hermes: adapter.attach(input) }, log)

@@ -2,13 +2,13 @@
 // Every value is invented. The sentinel lines must never reach a log or a file of the runtime.
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
-const home = dirname(fileURLToPath(import.meta.url))
 const args = process.argv.slice(2)
 const value = (name) => args[args.indexOf('--' + name) + 1]
 const pairOnly = args.includes('--pair-only')
 const session = value('session')
+// Control files sit beside the session: the bundle directory must stay as it was hashed.
+const home = join(dirname(session), 'control')
 const emit = (event) => process.stdout.write(JSON.stringify({ ts: Date.now(), ...event }) + '\n')
 const account = () => (existsSync(join(home, 'account')) ? readFileSync(join(home, 'account'), 'utf8') : '1234567890')
 const connected = () =>

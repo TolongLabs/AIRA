@@ -7,7 +7,7 @@ import { z } from 'zod'
 export const LINK_SYNC_PATH = '/v3/aira/link/sync'
 export const LINK_EVENT_PATH = '/v3/aira/link/event'
 export const LINK_TOKEN_FILE = 'whatsapp-link.token'
-/** The runtime stops the bridge, and the core counts it as gone, after this long without contact. */
+/** The core counts a runtime as gone, and admits another, after this long without contact. */
 export const LINK_LOSS_MS = 10_000
 export const CODE_MAX_TTL_MS = 60_000
 
@@ -38,7 +38,10 @@ export const syncSchema = z.strictObject({
   bundleId: bundleIdSchema,
   buildSha: z.string().min(1).max(64),
   phase,
-  hasSession: z.boolean(),
+  /** The attempt that created the stored session, or null without usable credentials. */
+  session: z.uuid().nullable(),
+  /** The account of a bridge that is connected in `run`. */
+  account: accountSchema.nullable(),
   attemptId: z.uuid().nullable(),
   generation: generation.nullable()
 })
@@ -69,11 +72,10 @@ export const eventSchema = z.discriminatedUnion('type', [
         .string()
         .max(177 * 177)
         .regex(/^[01]+$/),
-      ttlMs: z.number().int().positive().max(CODE_MAX_TTL_MS)
+      expiresAt: z.iso.datetime()
     })
     .refine((value) => value.modules.length === value.size * value.size),
   z.strictObject({ ...event, type: z.literal('linked'), account: accountSchema }),
-  z.strictObject({ ...event, type: z.literal('connected'), account: accountSchema }),
   z.strictObject({ ...event, type: z.literal('failed'), reason: reasonSchema }),
   z.strictObject({ ...event, type: z.literal('unlinked') })
 ])
@@ -83,7 +85,9 @@ const registrySchema = z.strictObject({
   schemaVersion: z.literal(1),
   revision: z.string().regex(/^[0-9a-f]{40}$/),
   source: z.string(),
-  files: z.array(z.strictObject({ path: z.string().regex(/^[A-Za-z0-9_-]+\.(js|json)$/), sha256: bundleIdSchema }))
+  files: z
+    .array(z.strictObject({ path: z.string().regex(/^[A-Za-z0-9_-]+\.(js|json)$/), sha256: bundleIdSchema }))
+    .refine((files) => new Set(files.map((file) => file.path)).size === files.length)
 })
 
 export interface BundleRegistry {

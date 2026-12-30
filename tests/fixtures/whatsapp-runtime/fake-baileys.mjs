@@ -2,10 +2,10 @@
 // bridge must reject, and records any download or send. Every id is invented.
 import { EventEmitter } from 'node:events'
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
 
-const home = fileURLToPath(new URL('.', import.meta.url))
+// Control files sit beside the session: the bundle directory must stay as it was hashed.
+const home = join(dirname(process.argv[process.argv.indexOf('--session') + 1]), 'control')
 const record = (line) => appendFileSync(join(home, 'calls.log'), line + '\n')
 const own = '1234567890'
 let session
@@ -60,6 +60,8 @@ export function makeWASocket() {
       return {}
     },
     readMessages: async () => record('read'),
+    sendReceipt: async () => record('receipt'),
+    sendReceipts: async () => record('receipt'),
     sendPresenceUpdate: async () => record('presence'),
     updateMediaMessage: unused,
     groupMetadata: unused
@@ -69,7 +71,6 @@ export function makeWASocket() {
   const open = () => {
     ev.emit('creds.update', {})
     ev.emit('connection.update', { connection: 'open' })
-    if (pairOnly) return
     ev.emit('messages.upsert', {
       type: 'notify',
       messages: [
@@ -81,7 +82,7 @@ export function makeWASocket() {
       ]
     })
     // The handler is asynchronous and nothing reports its end.
-    setTimeout(() => writeFileSync(join(home, 'offered'), ''), 200)
+    setTimeout(() => writeFileSync(join(home, pairOnly ? 'offered-pair' : 'offered-run'), ''), 200)
   }
   setTimeout(() => {
     if (!pairOnly) return open()
