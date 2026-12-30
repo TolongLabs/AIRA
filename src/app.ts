@@ -10,7 +10,12 @@ import { loadPacks, type PackSet } from './character/loader.js'
 import { previewPack } from './character/preview.js'
 import { writeUnavailableLine } from './character/unavailable.js'
 import { credentialPurposes, deploymentSettings } from './config/dashboard-settings.js'
-import { type InstallationMode, installationModeFromEnv, type StandaloneReadiness } from './config/installation-mode.js'
+import {
+  type InstallationMode,
+  installationModeFromEnv,
+  type RepliesBlocked,
+  type StandaloneReadiness
+} from './config/installation-mode.js'
 import { ConfigError, requireDeployable } from './config/loader.js'
 import { createModelStatus } from './config/model-status.js'
 import type { Config } from './config/schema.js'
@@ -1203,6 +1208,15 @@ export async function createApp(options: AppOptions): Promise<App> {
       serviceReady &&
       (!standalone ||
         (activationCommitted && Boolean(modelBoot?.configured) && standaloneGateway?.status().state === 'connected'))
+    const repliesBlocked = (): RepliesBlocked | null => {
+      if (storage.writeFailing()) return 'storage_failing'
+      try {
+        if (packs().packs.size === 0) return 'no_characters'
+      } catch {
+        return 'no_characters'
+      }
+      return spendState(storage, config.llm.monthlyBudgetUsd, now).repliesAllowed ? null : 'budget_reached'
+    }
     const standaloneReadiness = (): StandaloneReadiness => {
       const snapshot = standaloneModels?.snapshot()
       const hermes = standaloneGateway?.status()
@@ -1354,7 +1368,7 @@ export async function createApp(options: AppOptions): Promise<App> {
             standaloneModels,
             standaloneReadiness,
             outboundPhotosReady: () => chatbotReadyNow() && !!standaloneGateway?.photoStatus(),
-            repliesAllowed: () => spendState(storage, config.llm.monthlyBudgetUsd, now).repliesAllowed
+            repliesBlocked
           }
         : {}),
       ...(options.onActivationRequested ? { onActivationRequested: options.onActivationRequested } : {}),

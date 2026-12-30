@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { Button } from '@/components/ui'
 import type { CronJob } from '@/lib/api'
 import type { CoreChat, InboundActivity } from '@/lib/core'
-import { type CardState, refusalText } from './card-state'
+import { type CardState, refusalText, unitLabel } from './card-state'
 import { dashboardHref } from './navigation'
 import { Loading } from './loading'
 import { ActivityCalendar, ChatStatusBars } from './overview-activity'
@@ -127,9 +127,7 @@ function HealthCard({ state }: { state: BoardCards['health'] }) {
                 {unit === 'active' ? <CircleCheck aria-hidden="true" /> : <CirclePause aria-hidden="true" />}
                 <span>
                   {name}
-                  <small>
-                    {unit === 'active' ? 'Online' : unit.replace(/[-_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())}
-                  </small>
+                  <small>{unitLabel(unit)}</small>
                 </span>
               </li>
             ))}

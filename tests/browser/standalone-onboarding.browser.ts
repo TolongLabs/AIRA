@@ -394,7 +394,7 @@ it('keeps the shared Overview and one setup strip from first run until the owner
     await board.getByText('No Host Scheduler on This Installation', { exact: true }).waitFor()
     await board.getByText('No Host Library on This Installation', { exact: true }).waitFor()
     await board.getByText('No Chats Yet', { exact: true }).waitFor()
-    expect(await board.locator('.unit-matrix li').count()).toBe(3)
+    await expect.poll(() => board.locator('.unit-matrix li').count()).toBe(3)
     expect(await page.locator('aside nav a').allTextContents()).toEqual([
       'Overview',
       'Chats',
@@ -522,7 +522,7 @@ it('keeps the shared Overview and one setup strip from first run until the owner
     await strip.getByText('Setup Progress Unavailable', { exact: true }).waitFor()
     await board.getByText('Chats Unavailable', { exact: true }).waitFor()
     await board.getByText('Traffic Unavailable', { exact: true }).waitFor()
-    expect(await board.getByRole('button', { name: 'Retry' }).count()).toBe(3)
+    await expect.poll(() => board.getByRole('button', { name: 'Retry' }).count()).toBe(3)
     expect(await board.locator('a button').count()).toBe(0)
     expect(await cardTitles()).toEqual(order)
     await capture('standalone-overview-offline')

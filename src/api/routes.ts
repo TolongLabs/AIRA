@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import type { PackSet } from '../character/loader.js'
-import type { InstallationMode, StandaloneReadiness } from '../config/installation-mode.js'
+import type { InstallationMode, RepliesBlocked, StandaloneReadiness } from '../config/installation-mode.js'
 import { readFeedback } from '../feedback/view.js'
 import { DEFAULT_TOOL_LABELS, plainLabel } from '../format/footer.js'
 import { hasDocumentCapability, hasMediaCapability, hasSchedulerCapability } from '../gateway/standalone.js'
@@ -34,8 +34,7 @@ export interface SiteApiDeps {
   installationMode?: InstallationMode
   standaloneReadiness?: () => StandaloneReadiness
   outboundPhotosReady?: () => boolean
-  /** Standalone only: false once the monthly spend cap stops replies. */
-  repliesAllowed?: () => boolean
+  repliesBlocked?: () => RepliesBlocked | null
   registry: ToolRegistry
   extractorAvailable?: boolean
   socialMirrors?: SocialMirrorSettings
@@ -118,7 +117,7 @@ function handleHealth(deps: SiteApiDeps): RouteResult {
     chatbot: 'inactive',
     chatbotReason: 'model_setup_required',
     ...readiness,
-    repliesAllowed: deps.repliesAllowed?.() === true,
+    repliesBlocked: deps.repliesBlocked?.() ?? null,
     capabilities: {
       hostOwnerService: false,
       subscriptionRunner: false,

@@ -11,6 +11,9 @@ export function installationModeFromEnv(env: NodeJS.ProcessEnv = process.env): I
   throw new ConfigError('AIRA_INSTALL_MODE must be "legacy" or "standalone"')
 }
 
+/** What stops every ordinary reply although the service answers (docs/trd/site.md#standalone-first-run). */
+export type RepliesBlocked = 'storage_failing' | 'no_characters' | 'budget_reached'
+
 export interface StandaloneReadiness {
   configuration: 'setup_required' | 'configured' | 'invalid' | 'pending_activation'
   chatbot: 'inactive' | 'ready' | 'degraded'
