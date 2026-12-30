@@ -10,6 +10,7 @@ services:
     labels:
       io.tolonglabs.aira.link-credential: '@TOKEN_ID@'
       io.tolonglabs.aira.session-directory: '@SESSION_ID@'
+      io.tolonglabs.aira.bundle-directory: '@BUNDLE_DIR_ID@'
     user: '@USER@'
     read_only: true
     tmpfs:
