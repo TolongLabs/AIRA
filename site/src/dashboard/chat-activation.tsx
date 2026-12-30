@@ -84,6 +84,14 @@ export function useActivation(standalone: boolean, chat: CoreChat, chats: ChatsR
     if (state.phase.name === 'done') toast('Replies are on for this chat.')
   }, [state.phase])
 
+  // A chat that is left takes every character action still out with it.
+  useEffect(
+    () => () => {
+      dispatch({ type: 'action' })
+    },
+    [dispatch]
+  )
+
   return {
     state,
     gated: standalone && gated(state),

@@ -257,7 +257,8 @@ or the pack disappears, the form keeps the choice visible, says why and asks the
 - The block stays while an activation is unanswered or unread, whatever status the page holds by then.
 - Activation is disabled while any read of chats or characters is out, and after such a read fails.
 - Each character action on a chat (a choice, a clear, a draft applied or discarded, a Reload) has a number. An action
-  that a newer one has overtaken by the time its status reread ends neither stages nor writes, and says nothing.
+  that a newer one has overtaken by the time its status reread ends neither stages nor writes, and says nothing. Leaving
+  the chat's page overtakes every action still out.
 - An activation refusal is worded about the past, so that it stays true whatever a later read shows.
 - A refusal has a readable `error` code only when the server itself supplied a nonblank one.
 - Reads are ordered by when they started. A success newer than the last success is applied even when a newer read has
@@ -278,13 +279,17 @@ or the pack disappears, the form keeps the choice visible, says why and asks the
   That includes each setting it reads, with a source level that setting can have, and the two portrait flags.
   A failed refresh is reported on an active chat too, and on a pending one whenever the block is not on screen.
 
+A platform switch that the tools catalogue advertises and the chat's answer does not hold is drawn off and disabled,
+with that reason.
+
 Every character write from a standalone Chat Settings page obeys the same rule, including a draft applied after a
 conflict. Before it writes to a chat it shows as active, the page reads the status again. A chat that needs the block
-gets the choice staged in the preview and nothing written; a clear writes nothing and says why. What that read returned
+gets the choice staged in the preview and nothing written; a clear writes nothing, says why and stays a draft. What that read returned
 stays on the page even if a later read fails.
 
 A conflicting character draft can be applied only while the preview accepts a choice. A conflict closes only when its
-own key was written, its choice was accepted or the owner discards it; a write of another key leaves it. A draft whose
+own key was written, its choice was accepted or the owner discards it; a write of another key leaves it, and so does the
+late answer of a write sent before the draft's own. A draft whose
 pack is no longer loaded stays, says why and offers Discard.
 
 Character Studio's Import source list and the Simulator's saved persona list follow the same rule in standalone; a

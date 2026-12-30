@@ -295,6 +295,20 @@ it('keeps the bundled starter out of the chat picker and Chat Defaults on a host
     await page.keyboard.press('Enter')
     await expect.poll(global).toEqual({ value: '"sample"', changes: before.changes + 2 })
 
+    // A filter that matches every option moves the highlight to the first one, which comes into view.
+    for (let i = 0; i < 10; i++) addPack(dataDir, 'z' + i)
+    setSetting(app.storage, { level: 'global', scope: '', key: 'character', value: 'z9', actor: 'fixture' })
+    await page.reload()
+    await trigger.click()
+    const highlighted = page.locator('[role="option"][data-active="true"]')
+    await highlighted.filter({ hasText: 'z9 · ' }).waitFor()
+    await page.getByLabel('filter the list').fill('u')
+    await highlighted.filter({ hasText: 'other · ' }).waitFor()
+    const outer = (await page.getByRole('listbox').boundingBox())!
+    const inner = (await highlighted.boundingBox())!
+    expect(inner.y).toBeGreaterThanOrEqual(outer.y - 1)
+    expect(inner.y + inner.height).toBeLessThanOrEqual(outer.y + outer.height + 1)
+
     // A long list on a host keeps one scrolling box, with the note about the rest inside it.
     for (let i = 0; i < 55; i++) addPack(dataDir, 'pack' + String(i).padStart(2, '0'))
     await page.reload()
@@ -549,7 +563,7 @@ it('stages a conflicting character draft, and writes nothing, once another tab t
   }
 }, 120_000)
 
-it('drops a conflicting clear with a reason once another tab turned replies off', async () => {
+it('keeps a conflicting clear that wrote nothing, and says why, once another tab turned replies off', async () => {
   const at = await standalone()
   try {
     const { page } = at
@@ -570,8 +584,12 @@ it('drops a conflicting clear with a reason once another tab turned replies off'
     await page.getByRole('switch', { name: 'Replies in this chat' }).waitFor({ state: 'hidden' })
     await apply.click()
     await page.getByText('its character was not cleared', { exact: false }).waitFor()
-    await apply.waitFor({ state: 'hidden' })
     expect(character()).toBe('"example"')
+    // Nothing was written, so the draft stays until the owner discards it.
+    await page.waitForTimeout(500)
+    expect(await apply.count()).toBe(1)
+    await page.getByRole('button', { name: 'Discard draft', exact: true }).click()
+    await apply.waitFor({ state: 'hidden' })
   } finally {
     await at.close()
   }
@@ -710,6 +728,7 @@ it('allows another activation after an unknown result only once a later read suc
 }, 120_000)
 
 const STATUS = '**/owner-api/core/chats/*/status'
+const SETTINGS = '**/owner-api/core/settings'
 const CHATS = '**/owner-api/core/chats'
 const down = { status: 500, json: { error: 'internal' } }
 /** A 200 answer cut off inside its body. */
@@ -1238,6 +1257,112 @@ it('keeps the highlighted option in a cut list and in view', async () => {
     await page.getByRole('option').filter({ hasText: 'example · built in' }).waitFor()
     await page.keyboard.press('Enter')
     expect(await block.locator('dd').nth(1).textContent()).toBe('pack48')
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('lets no late answer of an earlier save discard the draft of a later one', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    answering(at)
+    await page.goto(at.settings + '#character')
+    const field = page.getByPlaceholder('auto')
+    await field.waitFor()
+    const first = gate()
+    let writes = 0
+    await page.route(SETTINGS, async (route) => {
+      if (writes++) return route.continue()
+      const response = await route.fetch()
+      await first.opened
+      await route.fulfill({ response })
+    })
+    const save = page.getByRole('button', { name: 'Save language', exact: true })
+    await field.fill('en')
+    await save.click()
+    await expect.poll(() => writes).toBe(1)
+    // The language controls stay live, so a second save is sent against the same revision and refused.
+    await field.fill('ms')
+    await save.click()
+    const draft = page.getByText('Your draft for language: "ms"')
+    await draft.waitFor()
+    first.open()
+    await page.getByText('Saved for this chat.').waitFor()
+    await expect.poll(() => field.inputValue()).toBe('en')
+    expect(await draft.count()).toBe(1)
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('lets a character action of a page that was left neither write nor speak', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    addPack(at.root, 'other')
+    addPack(at.root, 'sample')
+    const character = answering(at)
+    await page.goto(at.settings + '#character')
+    await page.getByRole('radio', { name: /other$/ }).waitFor()
+    const held = [gate(), gate()]
+    let reads = 0
+    let hold = true
+    await page.route(CHATS, async (route) => {
+      const mine = hold ? reads++ : -1
+      const response = await route.fetch()
+      await held[mine]?.opened
+      await route.fulfill({ response })
+    })
+    const writes: string[] = []
+    page.on('request', (request) => {
+      if (request.method() === 'PUT') writes.push(request.postData() ?? '')
+    })
+    await page.getByRole('radio', { name: /other$/ }).click()
+    await expect.poll(() => reads).toBe(1)
+    // Leave within the app and come back: the old page is gone, its read is still out.
+    hold = false
+    await page.getByRole('link', { name: 'Chat Directory', exact: true }).first().click()
+    await page.getByRole('radio', { name: /sample$/ }).waitFor({ state: 'hidden' })
+    await page.goBack()
+    await page.getByRole('radio', { name: /sample$/ }).waitFor()
+    hold = true
+    await page.getByRole('radio', { name: /sample$/ }).click()
+    await expect.poll(() => reads).toBe(2)
+    held[0]!.open()
+    await page.waitForTimeout(500)
+    expect(writes).toEqual([])
+    held[1]!.open()
+    await expect.poll(character).toBe('"sample"')
+    expect(writes).toHaveLength(1)
+    await page.getByText('Saved for this chat.').waitFor()
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('draws a platform switch the chat did not report as off and unavailable', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    let omitted = ''
+    await page.route(CHATS, async (route) => {
+      const response = await route.fetch()
+      const body = (await response.json()) as { chats: { settings: Record<string, unknown> }[] }
+      for (const chat of body.chats) {
+        omitted ||= Object.keys(chat.settings).find((key) => key.startsWith('social.platforms.'))!
+        delete chat.settings[omitted]
+      }
+      await route.fulfill({ response, json: body })
+    })
+    await page.goto(at.settings + '#features')
+    const group = page.getByRole('group', { name: 'Social post platforms' })
+    await group.waitFor()
+    const row = group.locator(':scope > div').filter({ hasText: 'This chat did not report this switch.' })
+    await row.waitFor({ timeout: 8_000 })
+    const toggle = row.getByRole('switch')
+    expect(await toggle.isChecked()).toBe(false)
+    expect(await toggle.isDisabled()).toBe(true)
   } finally {
     await at.close()
   }

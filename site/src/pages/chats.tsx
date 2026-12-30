@@ -11,7 +11,7 @@ import Composer from '@/dashboard/composer'
 import { chatHref, dashboardHref } from '@/dashboard/navigation'
 import * as Tooltip from '@radix-ui/react-tooltip'
 import { ChevronRight, X } from 'lucide-react'
-import { Fragment, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { Fragment, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Shell } from '@/components/shell'
 import { Badge, Button, Card, Empty, Field, Input, Picker, Section, Segmented, Spinner, Toggle } from '@/components/ui'
 import {
@@ -78,6 +78,7 @@ function SocialPlatforms({
   catalog,
   feature,
   vm,
+  standalone,
   disabled,
   save,
   clear
@@ -85,6 +86,7 @@ function SocialPlatforms({
   catalog: Load<CoreToolCatalog>
   feature: SocialCapabilityKey
   vm: ChatSettingsViewModel
+  standalone: boolean
   disabled: boolean
   save: (key: string, value: boolean) => void
   clear: (key: string) => void
@@ -112,8 +114,11 @@ function SocialPlatforms({
         >
           {platforms.map(({ id, name, operations }) => {
             const key = `${feature === 'features.social' ? 'social' : 'autofetch'}.platforms.${id}`
+            // A standalone answer without the switch says nothing about it, so it is not drawn as on.
+            const missing = standalone && chat.settings[key] === undefined
             const level = chat.settings[key]?.level ?? 'default'
             const hint = [operations.join(', '), sourceText(level, chat.type)]
+            if (missing) hint[1] = 'This chat did not report this switch. Reload the page.'
             if (
               id === 'youtube' &&
               !vm.settingValue('features.social', false) &&
@@ -127,8 +132,8 @@ function SocialPlatforms({
                 className="flex flex-wrap items-center justify-between gap-2 border-b border-line-2 py-2 last:border-b-0"
               >
                 <Toggle
-                  checked={vm.settingValue(key, true)}
-                  disabled={disabled}
+                  checked={!missing && vm.settingValue(key, true)}
+                  disabled={disabled || missing}
                   onChange={(on) => save(key, on)}
                   label={name}
                   hint={hint.join(' · ')}
@@ -764,9 +769,11 @@ function ChatRow({
   }
   const [busy, setBusy] = useState(false)
   // Drafts that met a change made elsewhere. A standalone page holds one per key until that key is settled.
-  const [conflicts, setConflicts] = useState<{ key: string; value: unknown; revision?: string }[]>([])
-  const dropConflict = (key: string) =>
-    setConflicts((list) => (standalone ? list.filter((item) => item.key !== key) : []))
+  const [conflicts, setConflicts] = useState<{ key: string; value: unknown; revision?: string; sent: number }[]>([])
+  // Writes are numbered as they are sent, so that a late answer leaves the draft of a later write alone.
+  const sent = useRef(0)
+  const dropConflict = (key: string, upTo = sent.current) =>
+    setConflicts((list) => (standalone ? list.filter((item) => item.key !== key || item.sent > upTo) : []))
   const name = chat.label || (onToggle ? midTrunc(chat.waId, 28) : 'Unnamed Chat')
   const character = vm.effectiveCharacterId
   const pack = vm.boundPack
@@ -799,16 +806,19 @@ function ChatRow({
   const write = (key: string, value: unknown) =>
     run(
       async () => {
+        const number = ++sent.current
         try {
           const result = await core.setSetting('chat', chat.chatId, key, value, chat.settingsRevision)
-          dropConflict(key)
+          dropConflict(key, number)
           return result
         } catch (error) {
           if (error instanceof CoreError && error.code === 'stale_revision')
-            setConflicts((list) => [
-              ...(standalone ? list.filter((item) => item.key !== key) : []),
-              { key, value, revision: chat.settingsRevision }
-            ])
+            setConflicts((list) => {
+              const draft = { key, value, revision: chat.settingsRevision, sent: number }
+              if (!standalone) return [draft]
+              if (list.some((item) => item.key === key && item.sent > number)) return list
+              return [...list.filter((item) => item.key !== key), draft]
+            })
           throw error
         }
       },
@@ -842,7 +852,7 @@ function ChatRow({
     if (outcome.name === 'refused') toast(reasonText(new CoreError(400, 'unknown_character')), false)
     if (outcome.name === 'kept')
       toast('This chat is not answering, so its character was not cleared. Choose one and turn replies on.', false)
-    if (outcome.name === 'staged' || outcome.name === 'kept') dropConflict('character')
+    if (outcome.name === 'staged') dropConflict('character')
     return outcome.name === 'written' || outcome.name === 'staged'
   }
   const save = (key: string, value: unknown) =>
@@ -916,7 +926,7 @@ function ChatRow({
           !characters.some((item) => item.id === conflict.value)
         return (
           <section role="alert" key={conflict.key}>
-            <h3>Settings changed in another session</h3>
+            <h3>Settings Changed in Another Session</h3>
             <p>
               Your draft for {conflict.key}: {conflict.value === null ? 'Inherit' : JSON.stringify(conflict.value)}
             </p>
@@ -1433,6 +1443,7 @@ function ChatRow({
                                   catalog={toolCatalog}
                                   feature={socialKey}
                                   vm={vm}
+                                  standalone={standalone}
                                   disabled={busy || !vm.settingValue(f.key, false)}
                                   save={save}
                                   clear={clear}

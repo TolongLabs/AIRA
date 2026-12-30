@@ -101,6 +101,12 @@ describe('activation refusals', () => {
     expect(isRefusal(await refusalOf(500, { error: 'internal' }))).toBe(false)
   })
 
+  it('calls a code its own when the answer supplied none', async () => {
+    expect((await refusalOf(200, { chatId: 'c_1', status: 'active' })).coded).toBe(false)
+    expect(new CoreError(502, 'invalid_answer').coded).toBe(false)
+    expect((await refusalOf(409, { error: 'stale_revision' })).coded).toBe(true)
+  })
+
   it('words every refusal about the past', () => {
     const worded = Object.fromEntries(
       Object.entries(ACTIVATION_REFUSALS).map(([code, status]) => [code, activationReason(new CoreError(status, code))])
