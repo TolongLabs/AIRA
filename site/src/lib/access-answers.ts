@@ -1,5 +1,3 @@
-import type { CoreCharacter } from './core.js'
-
 /* The answers of the access owner routes (docs/trd/access-requests.md#owner-decisions), checked whole. A
    malformed or truncated success gives undefined, never an empty list and never a success. */
 
@@ -72,21 +70,4 @@ export function accessAnswer(action: AccessAction, value: unknown): { state: Acc
   if (!isRecord(value) || value.state !== RESULTS[action]) return undefined
   if (action === 'approve' && !text(value.chatId)) return undefined
   return { state: RESULTS[action] }
-}
-
-export function characterList(value: unknown): { characters: CoreCharacter[] } | undefined {
-  const valid =
-    isRecord(value) &&
-    Array.isArray(value.characters) &&
-    value.characters.every(
-      (pack) =>
-        isRecord(pack) &&
-        text(pack.id) &&
-        typeof pack.displayName === 'string' &&
-        (pack.source === 'repository' || pack.source === 'data') &&
-        (pack.revision === undefined || typeof pack.revision === 'string') &&
-        Array.isArray(pack.languages) &&
-        pack.languages.every((language) => typeof language === 'string')
-    )
-  return valid ? (value as unknown as { characters: CoreCharacter[] }) : undefined
 }

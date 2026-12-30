@@ -1,4 +1,4 @@
-import { accessAnswer, accessList, characterList, type AccessAction } from './access-answers.js'
+import { accessAnswer, accessList, type AccessAction } from './access-answers.js'
 
 /* The chatbot's own API, served by the core on this origin (docs/trd/site.md#serving-the-site).
  *
@@ -786,7 +786,6 @@ export const core = {
     call<{ characters: CoreCharacter[]; faults: { id: string; reason: string }[]; footerKinds: FooterKindInfo[] }>(
       '/api/characters'
     ),
-  checkedCharacters: () => call<unknown>('/api/characters').then((value) => checked(characterList(value))),
   /** Silent chat requests of the managed runtime (docs/trd/access-requests.md#owner-decisions). */
   access: () => call<unknown>('/api/access').then((value) => checked(accessList(value))),
   decideAccess: (id: string, action: AccessAction, body: Record<string, string>) =>
