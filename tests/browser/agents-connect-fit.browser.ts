@@ -133,8 +133,7 @@ it('fits every sign-in view in any window without scrolling', async () => {
         'names, projects, computers, apps, status and times',
         'seven silent days',
         '30 more days',
-        'a week if you sent them',
-        'a year after the session ends',
+        'up to a year after the session ends',
         'WhatsApp keeps',
         'backups after you delete',
         'history',
@@ -218,7 +217,7 @@ it('recovers from faults, stops at the deadline and stays quiet between changes'
     await page.route(url + 'oauth/connect', (route) => route.fulfill({ status: 503, json: {} }), { times: 1 })
     await page.getByRole('checkbox').check()
     await connect.click()
-    await expect(alert).toHaveText('AIRA did not answer. Try again.')
+    await expect(alert).toHaveText('No answer. Try again, or start a new login in your agent.')
     await connect.click()
     const live = page.locator('#status')
     await expect(live).toHaveText('Waiting for your message')
@@ -325,6 +324,32 @@ it('keeps one deadline whatever the network does', async () => {
     await approved.page.clock.runFor(600_000)
     await expect(approved.expired).toBeVisible()
     await expect(approved.finish).toBeHidden()
+
+    // A Finish answered after the deadline must not connect behind an expired page.
+    const held = await waiting(browser)
+    let answer = () => {}
+    let navigated = false
+    await held.page.route(url + 'oauth/finish', async (route) => {
+      await new Promise<void>((done) => (answer = done))
+      await route.fulfill({ json: { location: url + 'connected' } })
+    })
+    await held.page.route(url + 'connected', (route) => {
+      navigated = true
+      return route.fulfill({ body: 'connected' })
+    })
+    held.state.status = 'approved'
+    await held.page.clock.runFor(2000)
+    const sent = held.page.waitForRequest(url + 'oauth/finish')
+    await held.page.getByRole('button', { name: 'Finish' }).click()
+    await sent
+    await held.page.clock.runFor(600_000)
+    await expect(held.expired).toBeVisible()
+    const answered = held.page.waitForResponse(url + 'oauth/finish')
+    answer()
+    await (await answered).finished()
+    await held.page.clock.runFor(1000)
+    expect(navigated).toBe(false)
+    await expect(held.expired).toBeVisible()
   } finally {
     await browser.close()
   }
