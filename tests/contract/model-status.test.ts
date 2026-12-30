@@ -328,6 +328,12 @@ describe('model status on a standalone core', () => {
     expect(calls).toHaveLength(1)
   })
 
+  it('names the revision it runs', async () => {
+    const config = testConfig()
+    const status = createModelStatus({ config, env: () => ({}), storage: tmpStorage(), revision: 'fixture-revision' })
+    expect((await status.get(false)).revision).toBe('fixture-revision')
+  })
+
   it('keeps the reason a role cannot be checked', async () => {
     const { status, calls } = setup(
       () => {},

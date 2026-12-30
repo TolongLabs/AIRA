@@ -1342,7 +1342,12 @@ export async function createApp(options: AppOptions): Promise<App> {
       })
     })
 
-    const modelStatus = createModelStatus({ config, env: () => env, storage, liveOnRefreshOnly: standalone })
+    const modelStatus = createModelStatus({
+      config,
+      env: () => env,
+      storage,
+      ...(standalone ? { liveOnRefreshOnly: true, revision: modelBoot?.revision ?? null } : {})
+    })
     const siteServer = createSiteApiServer({
       agents: agents?.admin,
       packValidation: { ceiling: config.prompt.maxSystemTokens, harnessRules },

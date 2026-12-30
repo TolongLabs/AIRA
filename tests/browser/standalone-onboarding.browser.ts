@@ -124,6 +124,7 @@ it('walks standalone setup, saves private credentials and verifies activation af
     await choose('Anthropic')
     expect(await images.getAttribute('aria-checked')).toBe('true')
     await images.click()
+    await page.getByRole('switch', { name: 'Keep the saved key for the new endpoint', exact: true }).click()
     await page.getByRole('button', { name: 'Save revision' }).click()
     await page.getByText('anthropic · fixture-model · key saved · images off', { exact: true }).waitFor()
     await modelField.fill('edited-model')

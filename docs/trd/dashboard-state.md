@@ -233,7 +233,29 @@ confirms is Unknown, never Failed or Active.
 
 The standalone adapter also names the revision that still runs, stops waiting for an activation after 60 seconds, drops
 an answer that is older than the one shown, and keeps the draft of a stale save with a comparison by role. The host
-adapter keeps its own save and apply behaviour.
+adapter keeps its own save and apply behaviour. A failed host settings read shows Unknown, keeps a pending Apply
+control and reports the read error separately.
+
+The 60 seconds cover the activation request too: after them the page reads again on request and ignores a late answer.
+An activation that times out shows Unknown, also after an earlier failure. So does a refused stale save until a new
+readback arrives.
+
+A standalone draft moves onto a newer revision only when the other session changed no role that the owner changed,
+where a typed key counts as a change. Then the page offers **Save my draft over the new revision**. When both changed
+the same role, it shows the differing fields, keeps the draft visible to copy from and offers only **Discard draft**. A
+key, an image choice and an on or off state are never combined with a target that the owner did not see. An image choice
+belongs to one exact provider, model and endpoint.
+
+When the owner changes the provider or endpoint of a role with a saved key and types no new key, the page says next to
+the key field that the saved key would be sent to the new endpoint. It saves only after the owner chooses to keep it,
+enters another or removes it. On a role without a saved target, leaving Anthropic clears the untouched recommended
+endpoint.
+
+The draft keeps the last complete valid readback. The page refuses to save while the newest readback is invalid or
+incomplete, and after a capability it offered earlier in the same visit (image input or the media role) disappears,
+because an older writer could drop those settings. A card is **Configured** only when the core runs that model: without
+a primary key neither role runs. A card shows a model status only when the status answer names the applied revision and
+the card's model.
 
 On a standalone page the model status shows the last call only. The live check of
 [Model Status](site.md#model-status) runs when the owner presses **Refresh status**, never on opening the page or

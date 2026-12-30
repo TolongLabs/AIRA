@@ -116,6 +116,7 @@ one entry per role that has a model set (`main`, then `fallback`). Both roles ar
   never reaches another host. The check is free: it never calls a model.
   On a standalone installation only `?refresh=1` makes the live request. Without it, the core returns the last check of
   this process, or `unsupported` with the detail "Not checked yet", and contacts no provider.
+  The standalone answer also names `revision`, the model revision that process runs, or `null`.
 - `lastCall`: the newest `model_call` row of that role (`at`, `ok`, and its `failureKind` when it failed), or `null`.
 - `balance`: OpenRouter only. `remainingUsd` (credits less usage) comes from `GET /api/v1/credits`, which OpenRouter
   may refuse to a key that cannot manage the account; `keyLimitRemainingUsd` and `keyLimitReset` (an interval such as

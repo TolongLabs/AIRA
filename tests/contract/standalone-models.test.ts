@@ -357,14 +357,5 @@ describe('standalone model revision authority', () => {
     )
     for (const suffix of ['.credentials.json', '.images.json', '.media.json', '.media.credentials.json'])
       expect(file(second.savedRevision!, suffix)).toBe(file(first.savedRevision!, suffix))
-
-    // Capabilities that vanish between the load and the save must not reset the roles they described.
-    const older = { ...second, optionalRoles: undefined, supportsImageInput: undefined }
-    const body = saveBody(editRole(seedDraft(second), 'main', { effort: '' }), older)
-    expect(body).not.toHaveProperty('media')
-    expect(body.fallback).not.toHaveProperty('imageInput')
-    const third = store.save(body)
-    for (const suffix of ['.json', '.credentials.json', '.images.json', '.media.json', '.media.credentials.json'])
-      expect(file(third.savedRevision!, suffix)).toBe(file(first.savedRevision!, suffix))
   })
 })

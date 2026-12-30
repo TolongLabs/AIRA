@@ -32,6 +32,8 @@ export interface ModelRoleStatus {
   balance?: { remainingUsd?: number; keyLimitRemainingUsd?: number; keyLimitReset?: string }
 }
 export interface ModelStatus {
+  /** Standalone only: the model revision of the process that answered. */
+  revision?: string | null
   roles: ModelRoleStatus[]
 }
 
