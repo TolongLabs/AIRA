@@ -3,6 +3,7 @@ import { createServer, get } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { core, useCoreTransport } from '../../site/src/lib/core.js'
 import { type App, createApp } from '../../src/app.js'
 import { createLogger } from '../../src/records/logger.js'
 import { queueModel } from '../support/app.js'
@@ -39,6 +40,45 @@ async function start(root: string, env?: NodeJS.ProcessEnv, siteDir?: string) {
 const tokenFile = (root: string) => join(root, 'standalone', 'owner.token')
 const localToken = (root: string) => readFileSync(tokenFile(root), 'utf8').trim()
 const auth = (token: string) => ({ 'x-tolongai-token': token })
+
+describe('standalone dashboard readers', () => {
+  it('accept every answer that the core really sends', async () => {
+    const root = tmpDir('aira-owner-')
+    const { app, url } = await start(root)
+    app.completeStartup()
+    const gateway = `http://127.0.0.1:${(await app.listen(0, '127.0.0.1')).port}`
+    const bearer = readFileSync(join(root, 'standalone', 'gateway.token'), 'utf8').trim()
+    useCoreTransport((path, init) =>
+      fetch(url + path.replace(/^\/api\//, '/owner-api/core/'), { ...init, headers: auth(localToken(root)) })
+    )
+    const attach = async (version: 1 | 2, extra: object) => {
+      const response = await fetch(`${gateway}/v${version}/aira/attach-check`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          schemaVersion: version,
+          adapterVersion: 'hermes-v0.23.4',
+          profile: 'fixture',
+          action: 'connect',
+          ...extra
+        })
+      })
+      expect(response.status).toBe(200)
+    }
+    expect((await core.checkedHealth()).hermes?.state).toBe('disconnected')
+    await attach(1, {})
+    expect((await core.checkedHealth()).hermes).toMatchObject({ state: 'connected', profile: 'fixture' })
+    const media = ['text', 'document', 'receive-image', 'receive-audio', 'receive-video', 'receive-pdf']
+    for (const capabilities of [['text'], ['text', 'document'], media, [...media, 'scheduler']]) {
+      await attach(2, { capabilities, deadlineMs: Date.now() + 10_000 })
+      expect((await core.checkedHealth()).hermes).toMatchObject({ protocolVersion: 2, capabilities })
+    }
+    await core.setup()
+    await core.standaloneConfig()
+    await core.checkedActivity()
+    await core.checkedChats()
+  })
+})
 
 describe('standalone owner authentication', () => {
   it('serves no classic entry document under any spelling, and leaves legacy serving alone', async () => {

@@ -445,6 +445,21 @@ async function installation(browser: Browser, height = 900) {
   }
   const route = (action: 'connect' | 'disconnect') =>
     send('attach-check', { schemaVersion: 1, adapterVersion: 'hermes-v0.23.4', profile: 'fixture', action })
+  async function typedRoute(capabilities: string[]) {
+    const response = await fetch(`http://127.0.0.1:${gatewayPort}/v2/aira/attach-check`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${gatewayToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        schemaVersion: 2,
+        adapterVersion: 'hermes-v0.23.4',
+        profile: 'fixture',
+        action: 'connect',
+        capabilities,
+        deadlineMs: Date.now() + 10_000
+      })
+    })
+    expect(response.status).toBe(200)
+  }
   const turn = (mid: string) =>
     send('turn', {
       schemaVersion: 1,
@@ -471,6 +486,7 @@ async function installation(browser: Browser, height = 900) {
     page,
     token,
     route,
+    typedRoute,
     turn,
     faults,
     strip,
@@ -630,29 +646,54 @@ step('drops the refusal of a confirmation after another tab replaced the credent
   expect((await toasts.allInnerTexts()).join(' ')).not.toMatch(/earlier setup steps/)
 })
 
-step('names the typed protocol in the commands for a typed route', async (core) => {
+step('shows a typed route and names its protocol in the commands', async (core) => {
   const { page } = core
-  await page.route('**/owner-api/core/health', async (r) => {
-    const response = await r.fetch()
-    const health = await response.json()
-    await r.fulfill({
-      response,
-      json: {
-        ...health,
-        hermes: {
-          ...health.hermes,
-          protocolVersion: 2,
-          routeId: '22222222-2222-4222-8222-222222222222',
-          capabilities: { delivery: 'text-v1' }
-        }
-      }
-    })
-  })
+  await core.typedRoute(['text'])
   await core.nav('System')
+  await page.getByRole('definition').getByText('fixture', { exact: true }).waitFor({ timeout: 5_000 })
   for (const mode of ['--dry-run', '--apply'])
-    await page
-      .getByText(`aira attach-hermes --profile fixture --protocol v2 ${mode}`, { exact: true })
-      .waitFor({ timeout: 5_000 })
+    await page.getByText(`aira attach-hermes --profile fixture --protocol v2 ${mode}`, { exact: true }).waitFor()
+  await core.nav('Overview')
+  await core.board.getByText('3 of 3 Online', { exact: true }).waitFor()
+})
+
+step('takes a sign-in from another tab and drops what the old credential left', async (core) => {
+  const { page, token } = core
+  await core.reply()
+  await core.nav('System')
+  const other = await page.context().newPage()
+  await other.goto(new URL('/app/preview/system/appearance', page.url()).href)
+  const store = (value: string) => other.evaluate((next) => localStorage.setItem('tolongai-token', next), value)
+  const confirm = page.getByRole('button', { name: 'I received the reply' })
+
+  // The other tab passes through a wrong credential and ends on the first one.
+  let release = () => {}
+  const gate = new Promise<void>((done) => (release = done))
+  await page.route(setupRoute + '/confirm', async (r) => {
+    await gate
+    await r.fulfill({ status: 409, json: { error: 'setup_incomplete' } })
+  })
+  await confirm.click()
+  await store('b'.repeat(64))
+  await store(token)
+  const settled = page.waitForResponse(setupRoute + '/confirm')
+  release()
+  await settled
+  await page.waitForTimeout(300)
+  expect((await page.locator('[role="status"], [role="alert"]').allInnerTexts()).join(' ')).not.toMatch(
+    /earlier setup steps/
+  )
+  await page.unroute(setupRoute + '/confirm')
+
+  // A prompt that is open here ends with the sign-in there, and the confirmation goes on.
+  await store('b'.repeat(64))
+  await confirm.click()
+  const prompt = page.getByPlaceholder('owner token')
+  await prompt.waitFor()
+  await store(token)
+  await prompt.waitFor({ state: 'hidden', timeout: 5_000 })
+  await core.listed('Reply Received: Done').waitFor()
+  await other.close()
 })
 
 step('gives no wrong chat instruction from an unavailable or malformed chat list', async (core) => {

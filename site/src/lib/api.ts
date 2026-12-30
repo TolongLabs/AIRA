@@ -51,7 +51,7 @@ export async function ownerImage(path: string, signal: AbortSignal): Promise<Blo
   }
 })()
 
-const pending = new Map<string, Promise<void>>()
+const pending = new Map<string, { asking: Promise<void>; settle: () => void }>()
 
 /** Ask for a token, once per storage key, no matter how many calls 401 at once. */
 export function requestToken(
@@ -59,7 +59,8 @@ export function requestToken(
   message = 'Sign in: on the AIRA host, run `aira login` and open the link it prints. Or paste the owner token here.'
 ): Promise<void> {
   const open = pending.get(key)
-  if (open) return open
+  if (open) return open.asking
+  let settle = () => {}
   const asking = new Promise<void>((resolve) => {
     const done = (value: string) => {
       if (value) localStorage.setItem(key, value)
@@ -68,6 +69,7 @@ export function requestToken(
       resolve()
     }
 
+    settle = () => done('')
     const bar = document.createElement('div')
     bar.className =
       'fixed inset-x-0 bottom-0 z-50 flex flex-wrap items-center gap-3 ' +
@@ -93,8 +95,17 @@ export function requestToken(
     document.body.appendChild(bar)
     input.focus()
   })
-  pending.set(key, asking)
+  pending.set(key, { asking, settle })
   return asking
+}
+
+/** Runs `changed` when another tab stores another owner token. A new one also answers a prompt that is open here. */
+export function onTokenFromOtherTab(changed: () => void) {
+  window.addEventListener('storage', (event) => {
+    if (event.key !== TOKEN_KEY && event.key !== null) return
+    changed()
+    if (event.newValue) pending.get(TOKEN_KEY)?.settle()
+  })
 }
 
 export function authHeaders(base: Record<string, string> = {}) {
