@@ -116,7 +116,8 @@ export function ActivityCalendar({ state }: { state: CardState<InboundActivity> 
     for (let ms = Date.parse(data.start); ms <= Date.parse(data.today) && days.length < 91; ms += 86400000)
       days.push(new Date(ms).toISOString().slice(0, 10))
   const max = Math.max(1, ...counts.values())
-  const day = selected ?? days.at(-1)
+  // A selection that left the returned range hands the tab stop back to the latest day.
+  const day = selected && days.includes(selected) ? selected : days.at(-1)
   const activeDay = tip.active === null ? undefined : days[tip.active]
   return (
     <section className="insight insight-traffic" aria-label="Activity">

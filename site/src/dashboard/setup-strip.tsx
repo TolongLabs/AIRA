@@ -1,21 +1,27 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui'
 import { core, reasonText, type SetupProgress } from '@/lib/core'
 import { toast } from '@/lib/hooks'
 import { isDenied } from './card-state'
 import { useCoreRead, useRecheck } from './core-read'
 import { dashboardHref } from './navigation'
-import { setupAction, setupSteps } from './setup-progress'
+import { latestProgress, setupAction, setupSteps } from './setup-progress'
 
 export function useSetup() {
   const [tick, reload] = useRecheck()
   const read = useCoreRead(core.setup, tick)
-  const [confirmed, setConfirmed] = useState<SetupProgress>()
+  const chats = useCoreRead(core.chats, tick)
+  const [answer, setAnswer] = useState<SetupProgress>()
   const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    const next = read.data
+    if (next) setAnswer((previous) => latestProgress(previous, next))
+  }, [read.data])
   async function confirm() {
     setBusy(true)
     try {
-      setConfirmed(await core.confirmSetup())
+      const next = await core.confirmSetup()
+      setAnswer((previous) => latestProgress(previous, next))
     } catch (error) {
       toast(reasonText(error), false)
       reload()
@@ -23,8 +29,11 @@ export function useSetup() {
       setBusy(false)
     }
   }
-  // Completion is permanent, so a confirmed answer outlives any older readback.
-  return { progress: confirmed ?? read.data, error: confirmed ? undefined : read.error, reload, confirm, busy }
+  const complete = answer?.state === 'complete'
+  const error = complete ? undefined : read.error
+  const progress = error ? undefined : answer
+  const action = progress ? setupAction(progress, chats.data?.chats.length === 0) : ''
+  return { progress, error, action, reload, confirm, busy }
 }
 
 export function SetupUnavailable({ error, reload }: { error: unknown; reload: () => void }) {
@@ -71,7 +80,7 @@ export function SetupStrip() {
           <strong>
             {steps.filter((step) => step.done).length} of {steps.length} Steps Done
           </strong>
-          <p>{setupAction(progress)}</p>
+          <p>{setup.action}</p>
           <SetupControl setup={setup} />
         </>
       ) : (

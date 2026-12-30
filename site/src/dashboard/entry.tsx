@@ -103,10 +103,11 @@ applyLegacyBookmark()
 
 type ListPosition = { address: string; top: number; href: string; index: number }
 
+// Non-secret mode hint from the static document, read once. Authenticated routes remain the authority.
+const standalone = document.documentElement.dataset.airaInstallMode === 'standalone'
+
 function Dashboard() {
   const [address, setAddress] = useState(() => location.pathname + location.search)
-  // Non-secret mode hint from the static document. Authenticated routes remain the authority.
-  const standalone = document.documentElement.dataset.airaInstallMode === 'standalone'
   const path = address.split('?')[0]!.slice(previewMount.length + 1)
   const section = path.split('/')[0]
   const routeTitles: Record<string, string> = {

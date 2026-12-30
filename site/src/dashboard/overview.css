@@ -468,6 +468,13 @@
   flex: 1 1 14rem;
   margin: 0;
 }
+/* With the strip above it the board keeps the height it has without one, so no card resizes when it leaves. */
+@media (min-width: 761px) {
+  .setup-strip ~ .operations-board {
+    flex: none;
+    min-height: 100%;
+  }
+}
 section.insight > a.insight-heading {
   color: inherit;
   text-decoration: none;
