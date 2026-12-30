@@ -49,7 +49,11 @@ TEMP_NAME = re.compile(r"^\.(?:compose\.yml|runtime\.json)\.[a-z0-9_]{8}$")
 TOKEN = re.compile(rb"[0-9a-f]{64}\n")
 # The runtime's own marker, killed between its write and its rename.
 MARKER_TEMP = re.compile(r"^\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$")
+# Names the pairing that a session belongs to (src/whatsapp-runtime/files.ts).
+ATTEMPT_FILE = "aira-attempt.json"
 DAEMON = re.compile(r"^[A-Za-z0-9:_-]{8,128}$")
+# Normally one, and up to three while a replacement runs. Each kill between a receipt and its cleanup can add one.
+MAX_BUNDLES = 8
 CREDENTIALS = ("whatsapp-link.token", "owner.token", "gateway.token")
 
 
@@ -146,9 +150,20 @@ def _discard_container(name):
         pass
 
 
-def _conflict(message="The WhatsApp runtime directory or project has foreign content."):
-    return conflict_error("whatsapp_state_conflict", message,
-                          recovery="Move the foreign content aside, then repeat the command.")
+def _conflict(message="The WhatsApp runtime directory or project has foreign content.",
+              recovery="Move the foreign content aside, then repeat the command."):
+    return conflict_error("whatsapp_state_conflict", message, recovery=recovery)
+
+
+def _present(path):
+    """Only a missing entry is absent. One that cannot be looked up is an error, never absence."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise _conflict("The WhatsApp runtime directory could not be read.") from exc
+    return True
 
 
 def _owned(path, kind, mode=None):
@@ -234,14 +249,7 @@ def _check_session(root):
 
 
 def receipt_present(home):
-    """Only a missing file or directory is an absent receipt. One that cannot be looked up is not."""
-    try:
-        (home / "whatsapp" / "runtime.json").lstat()
-    except FileNotFoundError:
-        return False
-    except OSError as exc:
-        raise _conflict("The WhatsApp runtime directory could not be read.") from exc
-    return True
+    return _present(home / "whatsapp" / "runtime.json")
 
 
 def read_receipt(home, manifest):
@@ -255,7 +263,7 @@ def read_receipt(home, manifest):
             set(value) == {"schemaVersion", "installId", "daemonId", "bundleId", "imageId", "bundles", "stage"}
             and value["schemaVersion"] == 1 and value["installId"] == manifest.installId
             and DAEMON.fullmatch(value["daemonId"]) and value["bundleId"] in value["bundles"]
-            and len(value["bundles"]) <= 2
+            and len(value["bundles"]) <= MAX_BUNDLES
             and all(HEX64.fullmatch(part) for pair in value["bundles"].items() for part in pair)
             and install.DIGEST_RE.fullmatch(value["imageId"])
             and value["stage"] in ("prepared", "installed")
@@ -269,8 +277,16 @@ def read_receipt(home, manifest):
 
 def scan(home, manifest):
     """Read-only ownership check of <home>/whatsapp. Returns the host receipt or None."""
+    try:
+        return _scan(home, manifest)
+    except FileNotFoundError as exc:
+        # Another command renames and deletes its staging directories.
+        raise _conflict("The WhatsApp runtime directory changed while it was read. Repeat the command.") from exc
+
+
+def _scan(home, manifest):
     root = home / "whatsapp"
-    if not os.path.lexists(root):
+    if not _present(root):
         return None
     _owned(root, "dir", 0o700)
     _refuse_mounts(root)
@@ -403,24 +419,25 @@ def containers(home, manifest, receipt):
     ours = {e["ID"] for e in entries}
     if ours - set(mounts):
         raise _unverified()
-    if any(_reaches_session(home, source) for cid in set(mounts) - ours for source in mounts[cid]):
+    if _present(home / "whatsapp") and any(
+            _reaches_session(home, source) for cid in set(mounts) - ours for source in mounts[cid]):
         raise _conflict("Another container mounts the WhatsApp session directory.")
     return entries
 
 
 def _mounts():
     """The mount sources of every container of the daemon, running or not, by full id."""
-    for _ in range(3):
+    for _ in range(5):
         code, out, _ = _docker(["docker", "ps", "--all", "--no-trunc", "--format", "{{.ID}}"], 30)
         ids = out.split()
         if code != 0 or not all(HEX64.fullmatch(cid) for cid in ids):
             raise _unverified()
-        if not ids:
-            # A blank listing counts only when the daemon itself knows no container.
-            code, out, _ = _docker(["docker", "info", "--format", "{{.Containers}}"], 20)
-            if code == 0 and out.strip() == "0":
-                return {}
+        # A listing counts only when the daemon itself knows as many containers. One may have come or gone meanwhile.
+        code, out, _ = _docker(["docker", "info", "--format", "{{.Containers}}"], 20)
+        if code != 0 or out.strip() != str(len(ids)):
             continue
+        if not ids:
+            return {}
         code, out, _ = _docker(["docker", "inspect", "--format", '{"id":{{json .Id}},"mounts":{{json .Mounts}}}', *ids],
                                30)
         # A container that has gone since the listing fails the whole answer, so list again.
@@ -437,25 +454,52 @@ def _mounts():
 
 def _reaches_session(home, source):
     """The session itself, something in it, or a directory above it up to the installation. A wider mount, as a host
-    monitor has of `/`, does not show a use of this session."""
+    monitor has of `/`, does not show a use of this session.
+
+    A bind mount shows the session under a path of its own, so directories are compared by device and inode as well. A
+    source that this account cannot look up, as the volumes of other users, is judged by its path."""
     if not source.startswith("/"):
         return False
     path, session = Path(os.path.realpath(source)), Path(os.path.realpath(home / "whatsapp" / "session"))
-    return path == session or session in path.parents or path in (session.parent, session.parent.parent)
+    above = (session.parent, session.parent.parent)
+    if path == session or session in path.parents or path in above:
+        return True
+    itself = _directory_id(session)
+    return _directory_id(path) in {_directory_id(p) for p in above} - {None} or (
+        itself is not None and any(_directory_id(p) == itself for p in (path, *path.parents)))
+
+
+def _directory_id(path):
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino
 
 
 def _identity(root, receipt, entries):
-    """What a confirmation covers: the receipt, the containers, and every entry of the runtime directory by inode."""
+    """What a confirmation covers: the receipt, the containers, every entry of the runtime directory by inode, and the
+    pairing in the session. A running bridge rewrites its other session files all the time."""
     found = []
+
+    def walk(path):
+        info = path.lstat()
+        found.append((str(path), info.st_dev, info.st_ino))
+        if not stat.S_ISDIR(info.st_mode):
+            return
+        if path == root / "session":
+            attempt = path / ATTEMPT_FILE
+            found.append(("pairing", _present(path / "creds.json"),
+                          hashlib.sha256(attempt.read_bytes()).hexdigest() if _present(attempt) else None))
+            return
+        for entry in path.iterdir():
+            walk(entry)
     try:
-        if os.path.lexists(root):
-            below = root / "runtime"
-            for path in (root, *root.iterdir(), *(below.iterdir() if below.is_dir() else ())):
-                info = path.lstat()
-                found.append((str(path), info.st_dev, info.st_ino))
+        if _present(root):
+            walk(root)
     except OSError as exc:
         raise _conflict("The WhatsApp runtime directory changed while it was read.") from exc
-    return receipt, sorted(e["ID"] for e in entries), sorted(found)
+    return receipt, sorted(e["ID"] for e in entries), sorted(found, key=repr)
 
 
 def _container_image(entries):
@@ -581,7 +625,7 @@ def plan(args, home, manifest):
     root = home / "whatsapp"
     published = root / "runtime" / bundle["id"]
     # A directory exists only under a receipt that names it; scan() has refused any other.
-    present = os.path.lexists(published)
+    present = _present(published)
     if present and (receipt is None or bundle["id"] not in receipt["bundles"]):
         # Another command has published it since scan().
         raise _conflict("The WhatsApp runtime changed while it was checked. Repeat the command.")
@@ -592,8 +636,8 @@ def plan(args, home, manifest):
     daemon, bundles = daemon_id(), receipt["bundles"] if receipt else {}
     unchanged = bool(
         present and receipt == _receipt(manifest, bundle, daemon, bundles, "installed")
-        and os.path.lexists(root / "session")
-        and os.path.lexists(root / "compose.yml")
+        and _present(root / "session")
+        and _present(root / "compose.yml")
         and (root / "compose.yml").read_text(encoding="utf-8")
         == render_compose(args.repo_root, home, manifest, bundle["id"], tree, manifest.imageId)
         and _container_current(entries, manifest.imageId))
@@ -705,7 +749,7 @@ def _prune(manifest, root, bundles, keep):
     """Delete published bundles that are no longer needed. Returns those the receipt still names."""
     for old in set(bundles) - keep:
         path = root / "runtime" / old
-        if os.path.lexists(path):
+        if _present(path):
             # It takes the place of an empty staging directory first, so an interruption never leaves half a bundle.
             aside = Path(tempfile.mkdtemp(prefix=_stage_prefix(manifest), dir=root))
             path.rename(aside)
@@ -718,7 +762,7 @@ def apply(home, manifest, planned):
     if planned["unchanged"]:
         return
     root, bundle = home / "whatsapp", planned["bundle"]
-    if os.path.lexists(root):
+    if _present(root):
         for entry in root.iterdir():
             if entry.name.startswith(_stage_prefix(manifest)):
                 shutil.rmtree(entry)
@@ -730,14 +774,9 @@ def apply(home, manifest, planned):
         install.atomic_write_text(root / "runtime.json", json.dumps(value, sort_keys=True) + "\n")
 
     def announce(tree):
-        """The new bundle is verified. Only now anything of the earlier runtime goes."""
-        nonlocal bundles
-        mounted = planned["mounted"]
-        if planned["halfReplaced"]:
-            _take_down(home, manifest)
-            mounted = set()
-        # Earlier failed preparations leave no pile: only the bundle that the container mounts and the new one stay.
-        bundles = _prune(manifest, root, bundles, mounted | {bundle["id"]})
+        if len({**bundles, bundle["id"]: tree}) > MAX_BUNDLES:
+            raise _conflict("The WhatsApp runtime holds too many bundles of interrupted preparations.",
+                            "Run aira whatsapp remove --apply, then prepare again.")
         write_receipt(tree, "prepared")
 
     # The receipt comes before anything it names, so any interruption from here reads as `prepared` and ours.
@@ -746,6 +785,14 @@ def apply(home, manifest, planned):
         announce(tree)
     else:
         tree = _publish(manifest, bundle, root, announce)
+    # The new bundle is in place under its receipt. Only now anything of the earlier runtime goes.
+    mounted = planned["mounted"]
+    if planned["halfReplaced"]:
+        _take_down(home, manifest)
+        mounted = set()
+    # Earlier failed preparations leave no pile: only the bundle that the container mounts and the new one stay.
+    bundles = _prune(manifest, root, bundles, mounted | {bundle["id"]})
+    write_receipt(tree, "prepared")
     install.ensure_private_dir(root / "session")
     rendered = render_compose(planned["repoRoot"], home, manifest, bundle["id"], tree, manifest.imageId)
     install.atomic_write_text(root / "compose.yml", rendered)
@@ -769,7 +816,7 @@ def remove(home, manifest, entries):
     root = home / "whatsapp"
     if entries:
         _take_down(home, manifest)
-    if not os.path.lexists(root):
+    if not _present(root):
         return
     # The receipt goes last, so an interrupted removal stays provably ours.
     for entry in sorted(root.iterdir(), key=lambda p: p.name == "runtime.json"):
@@ -806,6 +853,10 @@ def _status(home, manifest):
         if entries:
             container = "running" if compose.service_running(entries) else "stopped"
             image = _container_image(entries)
+        root = home / "whatsapp"
+        if receipt is None and _present(root) and any(entry.name != "runtime" for entry in root.iterdir()):
+            raise _conflict("An interrupted preparation of the WhatsApp runtime left files.",
+                            "Repeat aira whatsapp prepare --apply, or run aira whatsapp remove --apply.")
     report = install.observe(home, manifest)
     return report, {
         "stage": receipt["stage"] if receipt else "absent", "container": container,
@@ -864,11 +915,11 @@ def _run(args, home, manifest):
         # The same names can stand for a newer runtime. Approval covers exactly these containers and directories.
         return entries, _identity(root, receipt, entries), {
             "applied": False, "directory": str(root), "project": project_name(manifest) if entries else None,
-            "paths": sorted(str(p) for p in root.iterdir()) if os.path.lexists(root) else [],
+            "paths": sorted(str(p) for p in root.iterdir()) if _present(root) else [],
         }
 
     entries, shown, detail = inventory()
-    if args.apply and (entries or os.path.lexists(root)):
+    if args.apply and (entries or _present(root)):
         _confirm(args, "Remove the WhatsApp runtime and delete its session?", detail)
         with install.DeployLock(home):
             manifest = install.read_manifest(home)

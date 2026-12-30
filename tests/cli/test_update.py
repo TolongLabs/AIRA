@@ -387,6 +387,22 @@ class UpdateTests(unittest.TestCase):
                 self.assertEqual(install.read_manifest(self.home).imageId, self.NEW)
                 self.assertEqual(self.active, self.NEW)
 
+    def test_a_repeated_update_moves_a_runtime_that_was_left_behind(self):
+        self.runtime_receipt()
+        self.assertEqual(self.run_update()["outcome"], "ok")
+        # The process died after the commit: the image is current and the runtime is not.
+        moved = []
+        with patch.object(whatsapp, "plan", return_value="planned"), \
+                patch.object(whatsapp, "apply", lambda home, manifest, planned: moved.append(manifest.imageId)):
+            result = update.update_command(SimpleNamespace(image=None), self.home,
+                                           install.read_manifest(self.home), uuid.uuid4().hex)
+        self.assertEqual((result["outcome"], moved), ("ok", [self.NEW]))
+        with patch.object(whatsapp, "receipt_present", side_effect=OSError("fixture")):
+            result = update.update_command(SimpleNamespace(image=None), self.home,
+                                           install.read_manifest(self.home), uuid.uuid4().hex)
+        self.assertEqual(result["outcome"], "ok")
+        self.assertTrue(any("whatsapp_move_failed" in w for w in result["warnings"]), result)
+
     def test_an_interrupt_at_the_first_look_is_a_warning(self):
         self.runtime_receipt()
         with patch.object(whatsapp, "receipt_present", side_effect=KeyboardInterrupt):

@@ -39,6 +39,7 @@ class Docker:
         self.daemon, self.listing = "daemon-fixture-1", None
         self.other_mounts, self.ps_code, self.ps_out, self.total = {}, 0, None, None
         self.up_error, self.compose_ps, self.bundle = False, None, None
+        self.totals = []
         self.container, self.second, self.session = "c" * 64, None, None
 
     def read_output(self, argv, limit, timeout_s):
@@ -63,6 +64,8 @@ class Docker:
             return self.npm_code, SECRET, self.npm_error + SECRET
         elif argv[1] == "info":
             known = len(self.entries()) + len(self.other_mounts) if self.total is None else self.total
+            if self.totals and "{{.Containers}}" in argv:
+                known = self.totals.pop(0)
             out = str(known) if "{{.Containers}}" in argv else self.daemon
         elif argv[1] == "ps":
             ids = [e["ID"] for e in self.entries()] + list(self.other_mounts)
@@ -626,6 +629,156 @@ class WhatsAppTests(unittest.TestCase):
         self.assertEqual(self.prepare()[0], 0)
         self.assertEqual(len(self.docker.ran("down")), 1)
 
+    def test_a_failed_receipt_write_keeps_every_earlier_bundle(self):
+        self.prepare()
+        self.docker.up_error = True
+        second = self.next_bundle()
+        self.assertEqual(self.prepare()[0], 1)
+        self.docker.up_error = False
+        for both in (False, True):
+            if both:
+                self.docker.second = str(self.home / "whatsapp/runtime" / second)
+            else:
+                # No container is left, so nothing but the receipt says what the bundles are for.
+                shown, self.docker.project = self.docker.project, None
+            before = tree(self.home / "whatsapp")
+            self.next_bundle()
+            self.docker.calls.clear()
+            real = install.atomic_write_text
+
+            def full(path, text):
+                if path.name == "runtime.json":
+                    raise OSError(28, "No space left on device")
+                return real(path, text)
+            with patch.object(install, "atomic_write_text", full):
+                self.assertNotEqual(self.prepare()[0], 0)
+            self.assertEqual(tree(self.home / "whatsapp"), before)
+            self.assertFalse(self.docker.ran("down"))
+            if not both:
+                self.docker.project = shown
+        self.assertEqual(self.prepare()[0], 0)
+        self.assertEqual(self.published(), {self.receipt()["bundleId"]})
+
+    def test_a_pairing_after_the_prompt_stops_the_command(self):
+        self.prepare()
+        self.docker.registry += b"\n"
+        session, real = self.home / "whatsapp/session", install.DeployLock
+        changes = {
+            "first pairing": lambda: (session / "creds.json").write_text("{}"),
+            "new pairing": lambda: (session / "aira-attempt.json").write_text('{"attempt":"2"}'),
+            "unlinked": lambda: (session / "creds.json").unlink(),
+        }
+        for name, change in changes.items():
+            for action in ("prepare", "remove") if name == "new pairing" else ("remove",):
+                (session / "aira-attempt.json").write_text('{"attempt":"1"}')
+
+                def lock(home, change=change):
+                    change()
+                    return real(home)
+                with patch.object(install, "DeployLock", lock):
+                    self.assertEqual(self.attended(action, "--apply"), (4, 1), (name, action))
+                self.assertTrue(session.is_dir())
+        # What a running bridge does all the time is no new pairing.
+        (session / "creds.json").write_text("{}")
+
+        def running(home):
+            (session / "fresh").write_text('{"next":1}')
+            (session / "fresh").rename(session / "creds.json")
+            (session / "pre-key-7.json").write_text("{}")
+            return real(home)
+        with patch.object(install, "DeployLock", running):
+            self.assertEqual(self.attended("remove", "--apply"), (0, 1))
+
+    def test_a_confirmation_covers_what_lies_deeper_in_a_bundle(self):
+        self.prepare()
+        modules, real = self.home / "whatsapp/runtime" / self.bundle_id / "node_modules", install.DeployLock
+
+        def lock(home):
+            (modules / ".bin" / "mine").write_text("keep")
+            return real(home)
+        with patch.object(install, "DeployLock", lock):
+            self.assertEqual(self.attended("remove", "--apply"), (4, 1))
+        self.assertTrue((modules / ".bin" / "mine").exists())
+
+    def test_a_session_mounted_through_another_path_stops_removal(self):
+        self.prepare()
+        session = self.home / "whatsapp/session"
+        (session / "creds.json").write_text("{}")
+        real = os.stat
+        # A bind mount shows the same directory, by device and inode, under a path that shares nothing with it.
+        for alias, target in (("/srv/wa", session), ("/srv/wa-home", self.home)):
+            def aliased(path, *rest, alias=alias, target=target, **options):
+                text = os.fspath(path)
+                if isinstance(text, str) and (text == alias or text.startswith(alias + "/")):
+                    return real(str(target) + text[len(alias):], *rest, **options)
+                return real(path, *rest, **options)
+            for source in (alias, alias + ("/creds.json" if target == session else "/whatsapp/session")):
+                self.docker.other_mounts = {"9" * 64: [source]}
+                with patch.object(os, "stat", aliased):
+                    self.assert_error(self.cli("remove", "--apply", "--yes"), "whatsapp_state_conflict", 4)
+                self.assertTrue((session / "creds.json").exists())
+        # Volumes of other users cannot be looked up, or are gone. They are judged by their path.
+        self.docker.other_mounts = {"9" * 64: ["/var/lib/docker/volumes/x/_data", "/gone/away"]}
+        self.assertEqual(self.cli("remove", "--apply", "--yes")[0], 0)
+
+    def test_a_listing_that_misses_a_container_is_unverified(self):
+        self.prepare()
+        self.docker.total = 2
+        before = tree(self.home / "whatsapp")
+        self.assert_error(self.cli("remove", "--apply", "--yes"), "docker_unreachable", 1)
+        self.assertEqual(tree(self.home / "whatsapp"), before)
+        self.assertFalse(self.docker.ran("down"))
+        # One that came or went between the two answers is listed again.
+        self.docker.total, self.docker.totals = None, [2]
+        self.assertEqual(self.cli("remove", "--apply", "--yes")[0], 0)
+
+    def test_a_lookup_that_fails_is_never_absence(self):
+        self.prepare()
+        self.docker.up_error = True
+        self.next_bundle()
+        self.assertEqual(self.prepare()[0], 1)
+        self.docker.up_error = False
+        receipt, real = self.receipt(), Path.lstat
+        root = self.home / "whatsapp"
+        for broken in (root, root / "runtime" / self.bundle_id):
+            def failing(path, *rest, broken=broken, **options):
+                if path == broken:
+                    raise OSError(5, "Input/output error")
+                return real(path, *rest, **options)
+            with patch.object(Path, "lstat", failing):
+                for action in (("status",), ("prepare", "--apply", "--yes"), ("remove", "--apply", "--yes")):
+                    self.assertNotEqual(self.cli(*action)[0], 0, (broken, action))
+                if broken != root:
+                    with self.assertRaises(CommandError):
+                        whatsapp._prune(self.manifest, root, {self.bundle_id: "0" * 64}, set())
+            self.assertEqual(self.receipt(), receipt)
+            self.assertEqual(self.published(), set(receipt["bundles"]))
+
+    def test_status_reports_a_killed_first_preparation(self):
+        for leave in (lambda root: (root / f".stage-{self.manifest.installId}-x").mkdir(mode=0o700),
+                      lambda root: (root / ".runtime.json.abcdefgh").write_text("{}")):
+            root = self.home / "whatsapp"
+            root.mkdir(mode=0o700)
+            (root / "runtime").mkdir(mode=0o700)
+            self.assertEqual(self.cli("status")[1]["whatsapp"]["stage"], "absent")
+            leave(root)
+            self.assert_error(self.cli("status"), "whatsapp_state_conflict", 4)
+            self.assertEqual(self.prepare()[0], 0)
+            self.assertEqual(self.cli("remove", "--apply", "--yes")[0], 0)
+
+    def test_an_entry_that_goes_while_it_is_read_is_a_conflict(self):
+        self.prepare()
+        stage = self.home / "whatsapp" / f".stage-{self.manifest.installId}-x"
+        stage.mkdir(mode=0o700)
+        real = whatsapp._owned
+
+        def gone(path, *rest):
+            if path == stage:
+                raise FileNotFoundError(2, "gone")
+            return real(path, *rest)
+        with patch.object(whatsapp, "_owned", gone):
+            self.assert_error(self.cli("prepare", "--dry-run"), "whatsapp_state_conflict", 4)
+
     def test_a_confirmation_covers_exactly_the_shown_operation(self):
         self.prepare()
         self.docker.up_error = True
@@ -692,11 +845,11 @@ class WhatsAppTests(unittest.TestCase):
         shutil.rmtree(self.home / "whatsapp")
         self.assert_error(self.cli("status"), "whatsapp_state_conflict", 4)
 
-    def test_a_receipt_with_three_bundles_or_a_linked_credential_is_refused(self):
+    def test_a_receipt_with_too_many_bundles_or_a_linked_credential_is_refused(self):
         self.prepare()
         path = self.home / "whatsapp/runtime.json"
         good, value = path.read_text(), self.receipt()
-        value["bundles"].update({"1" * 64: "2" * 64, "3" * 64: "4" * 64})
+        value["bundles"].update({f"{n:064x}": "2" * 64 for n in range(whatsapp.MAX_BUNDLES)})
         path.write_text(json.dumps(value))
         self.docker.calls.clear()
         self.downloads.clear()
