@@ -133,7 +133,7 @@ it('fits every sign-in view in any window without scrolling', async () => {
         'names, projects, computers, apps, status and times',
         'seven silent days',
         '30 more days',
-        'up to a year after the session ends',
+        'a year after the session ends or a late delivery',
         'WhatsApp keeps',
         'backups after you delete',
         'history',
@@ -339,10 +339,13 @@ it('keeps one deadline whatever the network does', async () => {
     })
     held.state.status = 'approved'
     await held.page.clock.runFor(2000)
+    await expect(held.finish).toBeVisible()
+    await held.page.clock.runFor(590_000)
+    await expect(held.finish).toBeVisible()
     const sent = held.page.waitForRequest(url + 'oauth/finish')
     await held.page.getByRole('button', { name: 'Finish' }).click()
     await sent
-    await held.page.clock.runFor(600_000)
+    await held.page.clock.runFor(10_000)
     await expect(held.expired).toBeVisible()
     const answered = held.page.waitForResponse(url + 'oauth/finish')
     answer()
@@ -375,6 +378,26 @@ it('counts down and stops in an outage', async () => {
     state.http = 503
     await page.clock.runFor(400_000)
     await expect(expired).toBeVisible()
+  } finally {
+    await browser.close()
+  }
+})
+
+it('gives up on a request that never answers', async () => {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    await page.addInitScript(
+      'AbortSignal.timeout = ((limit) => (ms) => limit.call(AbortSignal, ms / 50))(AbortSignal.timeout)'
+    )
+    await open(page)
+    await page.route(url + 'oauth/connect', () => {}, { times: 1 })
+    const connect = page.getByRole('button', { name: 'Connect', exact: true })
+    await page.getByRole('checkbox').check()
+    await connect.click()
+    await expect(page.locator('#error')).toHaveText('No answer. Try again, or start a new login in your agent.')
+    await connect.click()
+    await expect(page.locator('#approval code')).toHaveText('link K7M4')
   } finally {
     await browser.close()
   }
