@@ -448,6 +448,10 @@ it('treats a reply to a request answer as ordinary chat', async () => {
   expect(ack()).toBe(true)
   expect(f.agents.outbox.quoted('peer@lid', 'native', '')).toBe('other')
   expect(f.mark()).toBeUndefined()
+  // A second answer whose claim was lost does not hold the reply either.
+  await f.send('/dev')
+  expect(f.agents.outbox.claim(f.poll().deliveries[0]!.id, f.runtime.now())).toBeTruthy()
+  expect(f.agents.outbox.quoted('peer@lid', 'native', '')).toBe('other')
 })
 
 it('reports a request as changed when its only DM went inactive', async () => {
@@ -456,4 +460,5 @@ it('reports a request as changed when its only DM went inactive', async () => {
   const { at } = f.person().request!
   f.storage.tx((db) => db.exec("UPDATE chat SET status='pending' WHERE wa_id='peer@lid'"))
   expect(() => f.decide('allow', at)).toThrow('This request has changed')
+  expect(() => f.agents.admin.setPerson('peer', 'clear_conflict', 'site')).toThrow('Unknown person')
 })

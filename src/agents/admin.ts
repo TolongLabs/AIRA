@@ -100,10 +100,7 @@ export function createAgentsAdmin(
         const pending = open?.state === 'pending' ? open : undefined
         const wanted = change === 'unblock' ? (open?.state === 'blocked' ? open : undefined) : pending
         // Bind the decision to the request the owner saw. Access starts only from a waiting one.
-        if (
-          ['allow', 'decline', 'block', 'unblock'].includes(change) &&
-          (!wanted || wanted.requested_at !== requestedAt)
-        )
+        if (decision && (!wanted || wanted.requested_at !== requestedAt))
           throw new AgentError('stale_request', 'This request has changed')
         const audit = (writer: Db, next = previous) => {
           writer
