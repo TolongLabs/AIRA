@@ -173,7 +173,7 @@ describe('checked Overview answers', () => {
   const typedRoute = {
     protocolVersion: 2,
     routeId: '22222222-2222-4222-8222-222222222222',
-    capabilities: { delivery: 'text-v1' }
+    capabilities: ['text', 'document']
   }
   const activity = { start: '2026-01-01', today: '2026-01-02', counts: [{ day: '2026-01-01', count: 2 }] }
   const answer = (body: string) => useCoreTransport(async () => new Response(body, { status: 200 }))
@@ -217,10 +217,14 @@ describe('checked Overview answers', () => {
       bad({ ...health, chatbot: 'maybe' }),
       bad({ ...health, chatbot: undefined }),
       bad({ ...health, appliedRevision: 'a1' }),
+      bad({ ...health, appliedRevision: '12345678-1234-f000-8000-123456789abc' }),
+      bad({ ...health, appliedRevision: '12345678-1234-4000-0000-123456789abc' }),
       bad({ ...health, appliedRevision: undefined }),
       bad({ ...health, hermes: { ...health.hermes, ...typedRoute, routeId: undefined } }),
       bad({ ...health, hermes: { ...health.hermes, ...typedRoute, routeId: 'r1' } }),
-      bad({ ...health, hermes: { ...health.hermes, ...typedRoute, capabilities: undefined } })
+      ...[undefined, {}, [], ['document'], ['text', 5], ['text', 'text'], ['text', 'everything']].map((capabilities) =>
+        bad({ ...health, hermes: { ...health.hermes, ...typedRoute, capabilities } })
+      )
     ]) {
       answer(body)
       await expect(core.checkedHealth(), body).rejects.toMatchObject({ code: 'invalid_answer' })

@@ -214,7 +214,7 @@ const oneOf = (value: unknown, allowed: readonly string[]) => typeof value === '
 const isTextOrNone = (value: unknown): value is string | null | undefined =>
   value === undefined || value === null || typeof value === 'string'
 const isUuid = (value: unknown) =>
-  typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)
+  typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
 const isRevision = (value: unknown) => value === null || isUuid(value)
 const isTimeOrNone = (value: unknown) =>
   isTextOrNone(value) && (!value || (isDay(value.slice(0, 10)) && !Number.isNaN(Date.parse(value))))
@@ -230,6 +230,15 @@ export interface InboundActivity {
   today: string
   counts: { day: string; count: number }[]
 }
+
+const typedCapabilities = 'text document receive-image receive-audio receive-video receive-pdf scheduler'.split(' ')
+
+/** What a typed route negotiated (docs/trd/system.md#standalone-typed-delivery): always text, each name once. */
+const isCapabilityList = (value: unknown) =>
+  Array.isArray(value) &&
+  value[0] === 'text' &&
+  new Set(value).size === value.length &&
+  value.every((name) => oneOf(name, typedCapabilities))
 
 /** The health fields the standalone views draw. Anything else is a failed read, never a unit shown as down. */
 function standaloneHealth(value: unknown): CoreHealth {
@@ -256,7 +265,7 @@ function standaloneHealth(value: unknown): CoreHealth {
         (value.hermes.protocolVersion === undefined ||
           (value.hermes.protocolVersion === 2 &&
             isUuid(value.hermes.routeId) &&
-            isRecord(value.hermes.capabilities))) &&
+            isCapabilityList(value.hermes.capabilities))) &&
         (value.hermes.state !== 'connected' ||
           Boolean(value.hermes.profile && value.hermes.adapterVersion && value.hermes.verifiedAt))))
   if (!valid) throw new CoreError(502, 'invalid_answer')

@@ -9,6 +9,7 @@ interface Listener {
 
 const listeners = new Set<Listener>()
 let refusals = 0
+let replacements = 0
 let held = (): string | null => null
 
 export const credentialFeed = {
@@ -18,7 +19,11 @@ export const credentialFeed = {
   },
   /** Changes when the credential is refused, or replaced here or by another tab: an answer that outlived that belongs
    *  to the old one. */
-  epoch: () => `${refusals}:${held() ?? ''}`,
+  epoch: () => `${refusals}:${replacements}:${held() ?? ''}`,
+  /** Another tab changed the stored credential, even if it is the same again by now. */
+  replaced() {
+    replacements++
+  },
   refused() {
     refusals++
     for (const listener of listeners) listener.refused()

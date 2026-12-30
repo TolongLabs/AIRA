@@ -1,4 +1,4 @@
-import { authHeaders, requestToken } from '@/lib/api'
+import { authHeaders, onTokenFromOtherTab, requestToken } from '@/lib/api'
 import { core, onAgentRequests, useCoreTransport } from '@/lib/core'
 import { lazy, startTransition, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
@@ -17,7 +17,7 @@ import {
   Sun
 } from 'lucide-react'
 import { DashboardContext, InstallationContext } from './context'
-import { signedTransport } from './credential'
+import { credentialFeed, signedTransport } from './credential'
 import { CapabilityUnavailable, StandaloneHealth, StandaloneSettings } from './standalone-setup'
 import { SidebarLinks } from './sidebar-links'
 import { WorkspaceToolsContext, WorkspaceTabs } from './workspace-tools'
@@ -36,6 +36,7 @@ import './shell.css'
 const standalone = document.documentElement.dataset.airaInstallMode === 'standalone'
 
 const signed = signedTransport(() => authHeaders()['X-TolongAI-Token'] ?? null, requestToken)
+if (standalone) onTokenFromOtherTab(credentialFeed.replaced)
 
 useCoreTransport(async (path, init) => {
   const url = path.replace(/^\/api\//, '/owner-api/core/')
