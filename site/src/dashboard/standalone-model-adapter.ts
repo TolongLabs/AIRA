@@ -373,7 +373,7 @@ export function saveState(
   const view = (word: SaveStateView['word'], message: string): SaveStateView => ({
     word,
     message,
-    running: runningLine(state, word, runs)
+    running: runningLine(state, runs, word, unconfirmed || timedOut)
   })
   if (unconfirmed) return view('Unknown', 'No readback confirms the current state. Refresh to read it again.')
   // An expired deadline outranks what was read before it.
@@ -389,8 +389,18 @@ export function saveState(
   return view('Saved', 'The saved revision is not applied yet. Apply it, then wait for the readback to confirm.')
 }
 
-function runningLine(state: StandaloneConfigState, word: SaveStateView['word'], runs?: boolean): string {
+function runningLine(
+  state: StandaloneConfigState,
+  runs: boolean | undefined,
+  word: SaveStateView['word'],
+  doubted: boolean | undefined
+): string {
   const id = state.appliedRevision
+  // In doubt, the last readback says what was applied then and nothing about now.
+  if (doubted) {
+    const last = id ? `Last confirmed applied revision ${shortRevision(id)}. ` : ''
+    return last + 'Which revision runs now is not known.'
+  }
   if (state.configuration === 'invalid') {
     if (!id) return 'The saved state cannot be read, so it is not known which revision runs.'
     const confirmed = runs ? 'The core confirms that it still runs.' : 'The core has not confirmed that it runs.'

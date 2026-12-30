@@ -280,6 +280,13 @@ describe('standalone save state', () => {
       'The saved state cannot be read, so it is not known which revision runs.'
     )
   })
+  it('claims no running revision from a readback that is in doubt', () => {
+    const none = state({ savedRevision: 'revision-two', appliedRevision: null, applied: null })
+    expect(saveState(none, { ...idle, timedOut: true })?.running).toBe('Which revision runs now is not known.')
+    expect(saveState(state(), { ...idle, unconfirmed: true })?.running).toBe(
+      'Last confirmed applied revision revision-one. Which revision runs now is not known.'
+    )
+  })
   it('puts doubt above a pending activation', () => {
     const pending = state({ savedRevision: 'revision-two', activation: 'requested' })
     expect(saveState(pending, { ...idle, unconfirmed: true })?.word).toBe('Unknown')
