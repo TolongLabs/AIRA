@@ -118,8 +118,8 @@ export function ActivityCalendar({ state }: { state: CardState<InboundActivity> 
   const day = selected && days.includes(selected) ? selected : days.at(-1)
   // The tooltip belongs to a place in this range. Another range moves the days beneath it.
   const { hide } = tip
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the first day is the change to react to
-  useLayoutEffect(() => hide(), [days[0], hide])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the range is the change to react to
+  useLayoutEffect(() => hide(), [data?.start, data?.today, hide])
   const activeDay = tip.active === null ? undefined : days[tip.active]
   return (
     <section className="insight insight-traffic" aria-label="Activity">

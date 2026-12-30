@@ -396,11 +396,13 @@ The strip and the progress list follow these rules:
   newer read.
 - Each request belongs to the credential it was sent with. A late 401 for a replaced credential withdraws nothing
   and asks nothing: the request is sent again with the current one. A request asks for a sign-in once; when the new
-  credential is refused too, its readbacks are withdrawn and the request fails. No request is sent again without one. Several refusals at once share one
-  prompt.
+  credential is refused too, its readbacks are withdrawn and the request fails. No request is sent again without one:
+  a sign-in that stores nothing opens the prompt again. Several refusals at once share one prompt.
 - A 403 for the page's address or origin says that the core refused the address, on every card, on Service Health and
   after a confirmation. It never blames the owner token.
-- The refusal of a confirmation is not shown once its credential has been refused or replaced, also by another tab.
+- The refusal of a confirmation is not shown once its credential has been refused or replaced, also by another tab, or
+  once the page knows of the completion. After any other newer read, the page says only that the confirmation may not
+  have been recorded.
 - A sign-in in another tab answers the prompt that is open here, and the waiting requests go on with it. Every
   credential change there also retires the reads and confirmations that are out here and reads again. A confirmation
   that hangs holds its button only under the credential it was sent with.

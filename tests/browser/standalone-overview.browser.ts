@@ -65,6 +65,14 @@ async function signIn(page: Page, origin: string, token: string) {
   await page.getByText('1 Active', { exact: true }).waitFor()
 }
 
+/** Reloads until the setup answer has arrived and is drawn, so that an absent strip is an answer and not a wait. */
+async function reloadWithSetup(page: Page) {
+  const setup = page.waitForResponse('**/owner-api/core/setup')
+  await page.reload()
+  await (await setup).finished()
+  await page.evaluate('new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))')
+}
+
 async function cards(page: Page) {
   await page.locator('.operations-board .workspace-loading').waitFor({ state: 'detached' })
   await page.evaluate('document.fonts.ready.then(() => true)')
@@ -135,7 +143,7 @@ it('matches the host Overview and navigation, and keeps unsupported views off th
       const measured = []
       for (const [index, view] of [hostPage, page].entries()) {
         await view.setViewportSize(viewport)
-        await view.reload()
+        await (index ? reloadWithSetup(view) : view.reload())
         await view.getByText('1 of 3 Online', { exact: true }).waitFor()
         expect(await view.locator('.operations-board h2').allTextContents()).toEqual(headings)
         expect(await view.locator('aside nav a').allTextContents()).toEqual(destinations)
@@ -319,8 +327,9 @@ it('keeps the setup views truthful and the cards still while the installation ch
 
     // A selected day that leaves the returned range hands the tab stop to the latest day.
     let month = '01'
+    let last = '10'
     await page.route('**/owner-api/core/activity', (r) =>
-      r.fulfill({ json: { start: `2026-${month}-01`, today: `2026-${month}-10`, counts: [] } })
+      r.fulfill({ json: { start: `2026-${month}-01`, today: `2026-${month}-${last}`, counts: [] } })
     )
     await refocus()
     const day = (label: RegExp) => board.getByRole('button', { name: label })
@@ -329,7 +338,16 @@ it('keeps the setup views truthful and the cards still while the installation ch
     await page.keyboard.press('ArrowDown')
     const described = board.locator('.traffic-grid button[aria-describedby]')
     expect(await described.count()).toBe(1)
+    // A new day at the end of the range takes the tooltip away as well.
+    last = '11'
+    await refocus()
+    await day(/^Jan 11 /).waitFor()
+    expect(await described.count()).toBe(0)
+    await day(/^Jan 2 /).focus()
+    await page.keyboard.press('ArrowUp')
+    expect(await described.count()).toBe(1)
     month = '02'
+    last = '10'
     await refocus()
     await day(/^Feb 10 /).waitFor()
     expect(await board.locator('.traffic-grid button[tabindex="0"]').count()).toBe(1)
@@ -668,6 +686,57 @@ step('shows a confirmation from another tab while its own hangs', async (core) =
   await core.listed('Reply Received: Done').waitFor({ timeout: 5_000 })
 })
 
+step('does not contradict a completion with the late refusal of its own confirmation', async (core) => {
+  const { page, token } = core
+  await core.reply()
+  await core.nav('System')
+  let release = () => {}
+  const gate = new Promise<void>((done) => (release = done))
+  await page.route(setupRoute + '/confirm', async (r) => {
+    await gate
+    await r.fulfill({ status: 409, json: { error: 'setup_incomplete' } })
+  })
+  await page.getByRole('button', { name: 'I received the reply' }).click()
+  const response = await fetch(new URL('/owner-api/core/setup/confirm', page.url()), {
+    method: 'POST',
+    headers: { 'x-tolongai-token': token, 'content-type': 'application/json' },
+    body: '{}'
+  })
+  expect(response.status).toBe(200)
+  await core.refocus()
+  await core.listed('Reply Received: Done').waitFor({ timeout: 5_000 })
+  const fresh = page.waitForResponse(setupRoute)
+  release()
+  await fresh
+  await page.waitForTimeout(300)
+  expect((await page.locator('[role="status"], [role="alert"]').allInnerTexts()).join(' ')).not.toMatch(
+    /earlier setup steps|may not have been recorded/
+  )
+  await core.listed('Reply Received: Done').waitFor()
+})
+
+step('keeps the sign-in open after an empty submission', async (core) => {
+  const { page, token } = core
+  const seen: (string | undefined)[] = []
+  page.on('request', (request) => {
+    if (request.url().includes('/owner-api/core/')) seen.push(request.headers()['x-tolongai-token'])
+  })
+  await page.evaluate((value) => localStorage.setItem('tolongai-token', value), 'a'.repeat(64))
+  await core.refocus()
+  await prompt(page).waitFor()
+  await page.waitForTimeout(300)
+  seen.length = 0
+  await prompt(page).fill('  ')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await prompt(page).waitFor()
+  await page.waitForTimeout(300)
+  expect(seen).toEqual([])
+  await prompt(page).fill(token)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await core.board.getByText('3 of 3 Online', { exact: true }).waitFor()
+  expect(await prompt(page).count()).toBe(0)
+})
+
 step('shows a typed route and names its protocol in the commands', async (core) => {
   const { page } = core
   await core.typedRoute(['text'])
@@ -822,7 +891,7 @@ step(
     /** The board's columns as laid out. */
     async function layout(state: 'open' | 'complete') {
       core.record(state)
-      await page.reload()
+      await reloadWithSetup(page)
       await core.board.getByText('3 of 3 Online', { exact: true }).waitFor()
       if (state === 'open') await strip.waitFor()
       else await expect.poll(() => strip.count()).toBe(0)

@@ -76,7 +76,9 @@ export function signedTransport(
       if (asked) return result
       asked = true
       const prompted = signIns
-      await signIn()
+      // An empty submission stores nothing, so the prompt opens again.
+      do await signIn()
+      while (!token())
       // The first request to resume announces the sign-in for all of them.
       if (prompted === signIns) {
         signIns++

@@ -243,12 +243,14 @@ const isCapabilityList = (value: unknown) =>
 const isName = (value: unknown) => typeof value === 'string' && !value.includes(' ')
 
 const isMatch = (value: unknown, form: RegExp) => typeof value === 'string' && form.test(value)
+/** The adapter versions of src/gateway/standalone.ts, which a unit test compares with these. */
+export const ADAPTER_VERSIONS = ['hermes-v0.23.2', 'hermes-v0.23.3', 'hermes-v0.23.4']
 const receiptFields = ['profile', 'adapterVersion', 'verifiedAt']
 /** A connected route has its whole receipt. A typed one adds its protocol, route id and capabilities, all or none. */
 const isReceipt = (hermes: Record<string, unknown>) =>
   isMatch(hermes.profile, /^[a-z0-9][a-z0-9_-]{0,63}$/) &&
-  isMatch(hermes.adapterVersion, /^hermes-v\d+\.\d+\.\d+$/) &&
-  isMatch(hermes.verifiedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/) &&
+  oneOf(hermes.adapterVersion, ADAPTER_VERSIONS) &&
+  isMatch(hermes.verifiedAt, /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3])(:[0-5]\d){2}(\.\d+)?Z$/) &&
   isTimeOrNone(hermes.verifiedAt) &&
   (hermes.protocolVersion === undefined
     ? hasNoTypedFields(hermes)
