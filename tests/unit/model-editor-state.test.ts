@@ -472,6 +472,30 @@ describe('what an operation may claim', () => {
     expect([read.notice?.text, editorView(read)?.word]).toEqual(['Model revision applied.', 'Active'])
   })
 
+  it('credits no activation from a store that cannot be read', () => {
+    const world = worldAfter('apply', 'answer')
+    const revision = world.state.operation!.revision
+    const broken: StandaloneConfigState = {
+      ...answerOf(world.server),
+      configuration: 'invalid',
+      savedRevision: null,
+      appliedRevision: revision,
+      activation: 'idle',
+      saved: null,
+      applied: null
+    }
+    const asked = reduce(world.state, { type: 'read', id: 99, now: 0 })
+    const read = reduce(asked, { type: 'answered', id: 99, answer: broken, now: 0 })
+    expect([read.notice, read.operation, editorView(read)?.word]).toEqual([null, null, 'Failed'])
+  })
+
+  it('says why a refused Save counts for nothing after the credential changed', () => {
+    const world = worldAfter('save', 'replaced')
+    const id = world.state.operation!.id
+    const told = reduce(world.state, { type: 'failed', id, error: 'invalid', now: world.now })
+    expect(told.error).toMatch(/owner token changed/)
+  })
+
   it.each(['editMain', 'typeKey', 'discard'])('ends an expired operation before %s is handled', (name) => {
     const late = worldAfter('apply', 'answer', 'lateTimer')
     const event: EditorInput =

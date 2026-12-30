@@ -254,13 +254,13 @@ when the timer itself runs late. A status refresh stops waiting after 60 seconds
 sign-in is not sent again. An activation that times out shows Unknown, also after an earlier failure.
 
 A timeout, a refused or lost write and a replaced credential leave the state Unknown until a valid readback that started
-afterwards. A new Save does not end that. After a timeout the readback must also show no activation, and no later
-failure, refusal or sign-in weakens that: the activation that timed out can still be on its way. The page shows
-**Applying** only while an answer or a readback shows the activation accepted. The answer to Apply never ends it, also
-when it names the revision as applied already: only a readback that started afterwards reports success or failure, and
-until then the page shows the applied revision and the cards of the last readback. While
-an accepted activation is pending the fields can be edited, and Save and Apply wait. Every event is handled after the
-clock has been checked.
+afterwards. A new Save does not end that. A new Apply that the core accepts does, because the core accepts none while
+another is under way. After a timeout the readback must also show no activation, and no later failure, refusal or
+sign-in weakens that: the activation that timed out can still be on its way. The page shows **Applying** only while an
+answer or a readback shows the activation accepted. The answer to Apply never ends it, also when it names the revision
+as applied already: only a readback that started afterwards reports success or failure, and until then the page shows
+the applied revision and the cards of the last readback. While an accepted activation is pending the fields can be
+edited, and Save and Apply wait. Every event is handled after the clock has been checked.
 
 A claim never outlasts what supports it:
 
@@ -325,13 +325,15 @@ its first word and again after each answer that says it is applying, so the page
 When a minute passes without one, the controls return and the state is Unknown until a new read succeeds; no answer that
 arrives later ends the Apply. **Changes are active** stands only while the newest read shows the confirmed revision. A
 host read that no longer counts is not shown at all, so no control acts on its revision. The host's fields, those of
-every settings group included, are disabled while its Save is out. Once an Apply has ended with a word from the host,
-the page shows no running model, status or limit from before it: they return with the next successful read of the
-running settings. The page looks at the host no later than the deadline, and not again after it.
+every settings group included, are disabled while its Save is out. Once an Apply has ended in any way, a lost, refused
+or silent one included, the page shows no running model, status or limit from before it: they return with a read of the
+running settings that started after the settings read had settled what the host does. A manual refresh has no deadline:
+its answer counts, however late, unless a newer read or write came first. The page looks at the host no later than the
+deadline, and not again after it.
 
-On a standalone page the model status shows the last call only. The live check of
-[Model Status](site.md#model-status) runs when the owner presses **Refresh status**, never on opening the page or
-during setup, because it contacts the provider. Setup makes no model call.
+On a standalone page the model status shows the last call, and the check and balance that an earlier refresh left in the
+core. The live check of [Model Status](site.md#model-status) runs when the owner presses **Refresh status**, never on
+opening the page or during setup, because it contacts the provider. Setup makes no model call.
 
 ### Typed Owner Operations
 
