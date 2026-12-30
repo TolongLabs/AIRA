@@ -7,7 +7,6 @@ replaces exactly these of its functions:
 - ``_home`` and ``_post``: the profile home, core port and gateway credential come from the verified typed
   marker, never from the environment.
 - ``_marks``: any chat may be marked until a poll of this process has saved its marks, and again after a failed save.
-- ``_command`` and ``_request``: the white space that the core's parser accepts around a command.
 - ``_take``, ``_send`` and ``_bridge``: queued work stays on the route generation it arrived on, and nothing
   is sent to a group.
 
@@ -78,22 +77,7 @@ def _decides(message):
     return chose
 
 
-_helper_marks, _helper_command, _helper_request = agents._marks, agents._command, agents._request
-
-
-def _plain(message):
-    """The message with JavaScript's white space read as a space. Python's ``strip`` keeps a byte order mark."""
-    body = message.get("body")
-    return {**message, "body": body.translate(agents._SPACES).strip(" ")} if isinstance(body, str) else message
-
-
-def _command(message):
-    # A group command keeps its bytes: the helper proves the address against them.
-    return _helper_command(message if message.get("isGroup") is True else _plain(message))
-
-
-def _request(message):
-    return _helper_request(_plain(message))
+_helper_marks = agents._marks
 
 
 class _Unpolled(dict):
@@ -396,8 +380,6 @@ async def _take(adapter, item):
 agents._home = lambda: _HOME.get()
 agents._post = _post
 agents._marks = _marks
-agents._command = _command
-agents._request = _request
 agents._take = _take
 agents._send = _send
 agents._bridge = _bridge

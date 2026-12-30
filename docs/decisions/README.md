@@ -80,7 +80,7 @@ Where the record came from.
 ## Architecture
 
 Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and
-social readers. 175 records, in ID order.
+social readers. 176 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -257,6 +257,7 @@ social readers. 175 records, in ID order.
 | ADR-0238 | 2026-12-30 | [Verify Web Photos at the Recipient][ADR-0238]                                          | Accepted                                                      |
 | ADR-0250 | 2026-12-30 | [Let People Request Agent Access From Their DM][ADR-0250]                               | Accepted                                                      |
 | ADR-0256 | 2026-12-30 | [Run Only the Pinned Bridge for WhatsApp Pairing][ADR-0256]                             | Accepted                                                      |
+| ADR-0260 | 2026-12-30 | [Offer Unquoted Answers and Free Replies to Notices][ADR-0260]                          | Accepted                                                      |
 | ADR-0261 | 2026-12-30 | [Let an Ended Session Leave Without a Login][ADR-0261]                                  | Accepted                                                      |
 | ADR-0264 | 2026-12-30 | [Offer an Optional Claude Code Plugin With Shell Hooks][ADR-0264]                       | Accepted                                                      |
 
@@ -308,6 +309,7 @@ social readers. 175 records, in ID order.
 [ADR-0237]: 0237-answer-image-questions-with-pixels.md
 [ADR-0238]: 0238-verify-web-photos-at-the-recipient.md
 [ADR-0250]: 0250-let-people-request-agent-access-from-their-dm.md
+[ADR-0260]: 0260-offer-unquoted-answers-and-free-notice-replies.md
 [ADR-0261]: 0261-let-an-ended-session-leave-without-a-login.md
 [ADR-0264]: 0264-offer-an-optional-claude-code-plugin-with-shell-hooks.md
 [ADR-0181]: 0181-recover-malformed-api-replies.md

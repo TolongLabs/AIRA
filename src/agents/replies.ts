@@ -1,6 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto'
 import type { Db } from '../storage/database.js'
-import { decision } from './approvals.js'
+import { decision, mentionsDevCommand, SHORT_REPLY } from './approvals.js'
+import { isPrivateText, readCommand } from './commands.js'
 import { allowedDm } from './membership.js'
 import { requireTextSlot } from './spool.js'
 import {
@@ -90,7 +91,7 @@ function resolveSession(db: Db, store: Store, actor: Speaker, query: string) {
   return (matches.length ? matches : visible).map((row) => row.name)
 }
 
-function openQuestion(db: Db, card: Card, at: string) {
+function openQuestion(db: Db, card: Omit<Card, 'for_subject_id'>, at: string) {
   if (card.moment !== 'question' || !card.about) return null
   return db
     .prepare(
@@ -100,6 +101,35 @@ function openQuestion(db: Db, card: Card, at: string) {
     .get(card.about, card.session_id, at)
     ? card.about
     : null
+}
+
+/** The one question that a short unquoted DM may answer. Each question gets a single offer. */
+export function waitingQuestion(db: Db, subject: string, chat: string, at: string) {
+  const rows = db
+    .prepare<[string, string], { id: string; session: string }>(
+      `SELECT m.message_id AS id,m.session_id AS session FROM agent_message m JOIN agent_session USING(session_id)
+      JOIN agent_connection c USING(connection_id)
+      WHERE c.subject_id=? AND m.kind='question' AND m.state='open' AND m.expires_at>? LIMIT 2`
+    )
+    .all(subject, at)
+  const question = rows[0]
+  if (!question || rows.length > 1) return
+  const busy = db
+    .prepare(
+      `SELECT 1 FROM agent_login WHERE subject_id=? AND state='claimed' AND expires_at>?
+      UNION ALL SELECT 1 FROM agent_draft WHERE sender_subject_id=? AND state='open' AND expires_at>?
+      UNION ALL SELECT 1 FROM agent_outbox WHERE moment IN ('confirm','trouble') AND reason=? LIMIT 1`
+    )
+    .get(subject, at, subject, at, question.id)
+  if (busy) return
+  const card = db
+    .prepare<[string, string, string], { id: string; state: string; at: string }>(
+      `SELECT delivery_id AS id,state,finished_at AS at FROM agent_outbox WHERE about=? AND chat_id=? AND for_subject_id=?
+      AND moment='question' AND state IN ('pending','claimed','confirmed')`
+    )
+    .get(question.id, chat, subject)
+  // The poll needs the question before its card is sent, or it would miss a quick answer.
+  return card && { ...question, card, shownAt: card.state === 'confirmed' ? card.at : null }
 }
 
 export function createReplies(runtime: AgentRuntime, options: Options) {
@@ -116,9 +146,18 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
     actor: Speaker,
     session: string,
     moment: 'confirm' | 'saved' | 'groupNext' | 'cancelled',
-    about?: string
+    about?: string,
+    reason?: string
   ) {
-    outbox.queue(db, { class: 'card', moment, session, chatId: actor.chatId, forSubject: actor.subjectId, about })
+    outbox.queue(db, {
+      class: 'card',
+      moment,
+      session,
+      chatId: actor.chatId,
+      forSubject: actor.subjectId,
+      about,
+      reason
+    })
   }
 
   // Never remove the original draft on a failed confirmation. A savepoint cannot undo an unlink.
@@ -136,8 +175,28 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
     }
   }
 
-  function draft(db: Db, actor: Speaker, session: string, want: Draft['want'], target: string, text?: string) {
+  // The confirmation's outbox row links a draft to the question it answers.
+  function linkedQuestion(db: Db, row: Draft) {
+    const about = db
+      .prepare<[string], string | null>("SELECT reason FROM agent_outbox WHERE about=? AND moment='confirm'")
+      .pluck()
+      .get(row.draft_id)
+    if (!about) return null
+    const source = { session_id: row.session_id, moment: 'question', about }
+    return { id: about, open: !!openQuestion(db, source, runtime.now().toISOString()) }
+  }
+
+  function draft(
+    db: Db,
+    actor: Speaker,
+    session: string,
+    want: Draft['want'],
+    target: string,
+    text?: string,
+    question?: string
+  ) {
     authority.check(db, actor, { do: 'draft', session })
+    requireValid(text === undefined || !isPrivateText(text))
     requireValid(want === 'group_post' ? actor.chatType === 'group' && target === actor.chatId : text !== undefined)
     const now = runtime.now()
     const code = nextCode(db, actor.subjectId, now)
@@ -157,7 +216,7 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
         expires_at: new Date(+now + 600_000).toISOString()
       })
       db.prepare("INSERT INTO agent_event VALUES (?,'draft',?)").run(actor.subjectId, now.toISOString())
-      card(db, actor, session, 'confirm', draftId)
+      card(db, actor, session, 'confirm', draftId, question)
       return { status: 'ready', draftId } as const
     })
   }
@@ -190,6 +249,10 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
       `UPDATE agent_session SET state='idle',state_at=? WHERE session_id=? AND state='needs_you'
           AND NOT EXISTS (SELECT 1 FROM agent_message WHERE session_id=? AND state='open')`
     ).run(at, session, session)
+    db.prepare(
+      `UPDATE agent_draft SET state='cancelled' WHERE state='open'
+      AND draft_id IN (SELECT about FROM agent_outbox WHERE moment='confirm' AND reason=?)`
+    ).run(question)
   }
 
   function save(
@@ -212,6 +275,8 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
     const at = now.toISOString()
     const text = source ? spool.read(source.draft_id, now) : event.text
     if (!text) throw new AgentError('text_gone', 'Action unavailable.')
+    // A command or code never reaches an agent, also where the core would not run it.
+    requireValid(!isPrivateText(text))
     const deadline = new Date((source ? Date.parse(source.created_at) : +now) + TEXT_TTL_MS)
     const expires = new Date(+now + 23 * 3600_000).toISOString()
     const id = 'message_' + randomUUID()
@@ -279,14 +344,27 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
 
   function settle(db: Db, actor: Speaker, event: InboundEvent, row: Draft, cancel: boolean) {
     authority.check(db, actor, { do: 'confirm', draft: row.draft_id })
+    const question = linkedQuestion(db, row)
+    if (!cancel && question && !question.open) return closed(db, actor, event, row)
     if (cancel) {
       requireValid(store.move(db, 'draft', row.draft_id, 'open', 'cancelled'))
       card(db, actor, row.session_id, 'cancelled', row.draft_id)
     } else if (row.want === 'group_post') arm(db, actor, event, row)
-    else save(db, actor, event, row.session_id, row)
+    else save(db, actor, event, row.session_id, row, question?.id)
   }
 
-  function clarify(db: Db, actor: Speaker, event: InboundEvent, reason: 'choose_draft' | 'unclear_draft') {
+  // An answer to a question that ended must never turn into a new instruction.
+  function closed(db: Db, actor: Speaker, event: InboundEvent, row: Draft) {
+    requireValid(store.move(db, 'draft', row.draft_id, 'open', 'cancelled'))
+    clarify(db, actor, event, 'question_closed')
+  }
+
+  function clarify(
+    db: Db,
+    actor: Speaker,
+    event: InboundEvent,
+    reason: 'choose_draft' | 'unclear_draft' | 'question_closed'
+  ) {
     outbox.queue(db, {
       class: 'reply',
       moment: 'trouble',
@@ -314,9 +392,9 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
   }
 
   function reply(db: Db, actor: Speaker, event: InboundEvent): Response {
-    const command = !event.approvalOnly && /^(send|cancel)\s+([a-z]\d)$/i.exec(event.text.trim())
+    const command = !event.approvalOnly && readCommand(event.text).send
     const choice = !event.quotedMid && actor.chatType === 'dm' ? decision(event.text) : undefined
-    if (!command && !event.quotedMid && !choice) return false
+    if (!command && !event.quotedMid && !choice && !event.approvalOnly) return false
     requireValid(
       actor.door === 'whatsapp' &&
         actor.chatType === event.kind &&
@@ -341,7 +419,8 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
         WHERE sender_subject_id=? AND chat_id=? AND state='open' AND expires_at>? LIMIT 2`
         )
         .all(actor.subjectId, actor.chatId, now)
-      if (!rows[0]) return false
+      if (!rows[0]) return !!event.approvalOnly && offer(db, actor, event, now)
+      if (!choice) return false
       if (
         rows.length > 1 ||
         db
@@ -350,9 +429,10 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
         WHERE subject_id=? AND state='claimed' AND expires_at>?
         UNION ALL SELECT 1 FROM agent_message m JOIN agent_session USING(session_id)
         JOIN agent_connection c USING(connection_id)
-        WHERE c.subject_id=? AND m.kind='question' AND m.state='open' AND m.expires_at>? LIMIT 1`
+        WHERE c.subject_id=? AND m.kind='question' AND m.state='open' AND m.expires_at>?
+        AND m.message_id IS NOT ? LIMIT 1`
           )
-          .get(actor.subjectId, now, actor.subjectId, now)
+          .get(actor.subjectId, now, actor.subjectId, now, linkedQuestion(db, rows[0])?.id ?? null)
       )
         return clarify(db, actor, event, 'choose_draft')
       return approve(db, actor, event, rows[0], choice)
@@ -365,6 +445,32 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
     if (!quoted) return false
     if (quoted.for_subject_id !== actor.subjectId) throw new AgentError('not_owner', 'Action unavailable.')
     return respond(db, actor, event, quoted)
+  }
+
+  /** Nothing reaches the agent here. The owner still has to confirm. */
+  function offer(db: Db, actor: Speaker, event: InboundEvent, now: string) {
+    requireValid(!isPrivateText(event.text))
+    const text = event.text.trim()
+    // The helpers offer no longer text than this.
+    if ([...event.text].length > SHORT_REPLY) return false
+    if (text.startsWith('/') || /[?？]/.test(text) || mentionsDevCommand(text)) return false
+    const question = waitingQuestion(db, actor.subjectId, actor.chatId, now)
+    if (!question?.shownAt || question.shownAt >= new Date(event.eventAtMs ?? 0).toISOString()) return false
+    try {
+      // A savepoint, so that a failed offer leaves no draft to catch the next message.
+      db.transaction(() => draft(db, actor, question.session, 'message', actor.chatId, event.text, question.id))()
+    } catch {
+      // Whatever failed, the person hears it. The id marks the one offer as used.
+      outbox.queue(db, {
+        class: 'reply',
+        moment: 'trouble',
+        chatId: actor.chatId,
+        forSubject: actor.subjectId,
+        replyTo: event.mid,
+        reason: question.id
+      })
+    }
+    return true
   }
 
   function respond(db: Db, actor: Speaker, event: InboundEvent, quoted: Card): Response {
@@ -380,7 +486,9 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
       if (!row) return false
       const edit = /^edit\s*:\s*(.+)$/is.exec(event.text.trim())
       if (!edit || row.want === 'group_post') return approve(db, actor, event, row)
-      draft(db, actor, session, row.want, row.target_chat_id, edit[1]!)
+      const question = linkedQuestion(db, row)
+      if (question && !question.open) closed(db, actor, event, row)
+      else draft(db, actor, session, row.want, row.target_chat_id, edit[1]!, question?.id)
       return true
     }
     const result = results.has(quoted.moment)
@@ -389,6 +497,8 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
     if (trigger) {
       authority.check(db, actor, { do: 'explain', session })
       if (!quoted.about) return false
+      // The request goes to a model.
+      requireValid(!isPrivateText(event.text.slice(trigger[0].length)))
       return { messageId: quoted.about, request: event.text.slice(trigger[0].length).trim(), dmChatId: dm(db, actor) }
     }
     save(db, actor, event, session, undefined, openQuestion(db, quoted, runtime.now().toISOString()))

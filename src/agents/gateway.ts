@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isPrivateText } from './commands.js'
 import type { AgentsService, Membership, Outbox } from './types.js'
 
 const id = z
@@ -53,7 +54,7 @@ const members = z.strictObject({
 /** The adapter is authenticated before the HTTP server reads a body. No validation details leave this door. */
 export function createAgentsGateway(
   service: Pick<AgentsService, 'ingress' | 'poll'>,
-  outbox: Pick<Outbox, 'claim' | 'ack' | 'quoted'>,
+  outbox: Pick<Outbox, 'claim' | 'ack' | 'quoted' | 'sessionless'>,
   membership: Pick<Membership, 'put'>,
   now: () => Date
 ) {
@@ -62,13 +63,18 @@ export function createAgentsGateway(
     switch (action) {
       case 'quote': {
         const data = quote.safeParse(body).data
-        return data ? { is: outbox.quoted(data.chat, data.quotedMid, data.quotedHash) } : undefined
+        if (!data) return
+        const is = outbox.quoted(data.chat, data.quotedMid, data.quotedHash)
+        // An older adapter ignores the extra field and keeps the refusal.
+        return is === 'agent' && outbox.sessionless(data.chat, data.quotedMid) ? { is, ordinary: true } : { is }
       }
       case 'ingress': {
         const data = ingress.safeParse(body).data
         if (!data) return
         const accepted = await service.ingress(data)
-        return data.approvalOnly && !accepted ? { accepted, ordinary: true } : { accepted }
+        // Never release a command or code to chat, whatever the adapter offered it as.
+        const ordinary = data.approvalOnly && !accepted && !isPrivateText(data.text)
+        return ordinary ? { accepted, ordinary } : { accepted }
       }
       case 'poll': {
         const data = poll.safeParse(body).data

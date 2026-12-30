@@ -230,6 +230,27 @@ ask them to use WhatsApp Reply on the intended card. Require that reply in group
 conflicting words or questions. Clarify uncertain decisions without changing the draft. Preserve explicit
 `send K7` and `cancel K7` for old cards. Check any quoted id against its card. Login still requires the exact code.
 Never reuse a code for a person within a day. Limit drafts to 100 per day.
+
+A short unquoted DM can also be meant for a waiting question. When the person has exactly one open question, its card
+arrived before the message, and no draft or claimed login is open, make a message draft from that text. Confirming it
+saves an answer to that question. Nothing reaches the agent before that. Offer this once per question, so later
+messages are ordinary chat. A leading slash, a send code, a `/dev` example or a question mark is ordinary chat too. If
+making the draft fails for any reason, keep no draft, answer with the usual notice, and count that as the one offer.
+`edit: new text` keeps the question. An answer to the question cancels the draft. If the question closes or expires
+before the confirmation is sent, cancel the draft instead of sending it and say that nothing was sent. If it ends
+later, a yes or an edit says the same. The text never becomes an instruction.
+The confirmation's outbox `reason` holds the question id. Only that question is exempt from the open question rule.
+
+A command or code is a leading `/dev`, a sign-in code or a send code, also beside a mention, with style marks, or with
+the white space of either parser. It never becomes a draft, an edited draft, an agent message or an explain request,
+also as a quoted answer or in a group. A refused edit leaves the draft as it was. The core never releases such a text
+as ordinary chat, whatever the adapter offered it as. It runs it as a command or code, or refuses it with the usual
+notice. The core offers no unquoted text longer than the 96 characters that the helpers send.
+
+A confirmation of an offered answer is lost when it ends unsent or unproven, or lapses before it is confirmed. A missing
+draft file ends it unsent. Then cancel the draft, say once that nothing was sent, and allow a new offer for the next
+message while the question is open. Never send the answer without a yes.
+
 Only the next finished or failed result consumes a confirmed group post. It lapses after a day.
 On both transports a successful preparation ends the turn. Admit no later tool, answer or correction.
 Return the last three real problems to that speaker in a DM, with only the code, time and known disconnect cause.
@@ -266,12 +287,18 @@ retry becomes due or is cancelled, without changing its state.
 | claim   | Recheck authority and render current data into a five-second lease.                                       |
 | ack     | Confirm, fail or mark uncertain. Retain native ids even after deletion.                                   |
 
+A command answer or a notice has no session to act on. For a reply to one, the quote answer adds `ordinary: true`. The
+adapter then releases the reply to ordinary chat without the quoted text, because a list can name private sessions.
+A command or code in such a reply still goes to ingress, in groups too. The helper reads the raw text, its authored and
+ordinary-chat parses, and each with mentions removed. An older adapter ignores the field and keeps the refusal. A reply
+to a session card never gets it, even after the session is deleted.
+
 Before Hermes builds any event, isolate potential bot replies, first-token `/dev` and whole code messages in marked
 chats.
 
 A code message is a DM that the core's login parser accepts: ignore the style marks, any JavaScript white space around
-it and between its two words, and letter case. Hold it from any DM, and judge it only by the marks of a poll that
-started after it arrived. If they enable its chat, send it to ingress without a quote lookup or a quoted id, and drop it
+it and between its two words, and letter case. Commands and send codes accept the same white space. Hold a code from any
+DM, and judge it only by the marks of a poll that started after it arrived. If they enable its chat, send it to ingress without a quote lookup or a quoted id, and drop it
 unless its authorship is proven. Otherwise it is ordinary chat. A code that replies to an agent card in a chat with
 agents off stays an agent event, because the card may hold agent content. Codes have their own ordered queue per chat
 and never delay other messages or their batch. A code wakes the poll, so the wait is usually under a second, plus the
@@ -281,15 +308,16 @@ starts if that is later. Drop a code that no poll has judged within 30 seconds, 
 ingress text limit of 16,384 UTF-16 units. A failed helper cannot know newer marks: the offline filter drops every code
 from a DM, whatever the saved marks say.
 
-For an enabled DM with an open draft, poll also sets `approval: true` before card delivery. Offer short unquoted
+For an enabled DM with an open draft, poll also sets `approval: true` before card delivery. It does the same while a
+question card that is due with this poll, claimed or sent can still take an unquoted answer. Offer short unquoted
 authored replies (up to 96 Unicode characters before trimming) to ingress with `approvalOnly: true`. Match complete
 decisions. A reply like “2 pm works” is ordinary chat. Only an explicit `ordinary: true` refusal releases these to
 normal chat. Never record an agent turn for that refusal. Check raw origin, gateway sender rules, identity and
 authorship in order. Never let a failed classifier pass a possible agent quote to the window, autofetch or group
 context. Preserve ordinary chat. Persist marks before claiming. A verified group address followed by a leading agent
-command stays isolated even if a second address prevents proof of the full text. Never execute such ambiguous text. Poll
-every second. Hold a failed lookup for up to 30 seconds, then use the chat's outage line. Journal only ids and times.
-Delete temporary files at startup and after sending.
+command stays isolated even if a second address prevents proof of the full text. Never execute such ambiguous text.
+Poll every second. Hold a failed lookup for up to 30 seconds, then use the chat's outage line. Journal only ids and
+times. Delete temporary files at startup and after sending.
 
 ### Adapter Installation
 

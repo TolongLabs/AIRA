@@ -14,9 +14,12 @@ const phrases: [RegExp, Decision | 'polite'][] = [
   [/^(?:maybe|wait|not yet|later|not now|yet|but|or|hold on)(?: |$)/, 'unclear']
 ]
 
+/** The longest unquoted text, in characters, that can answer anything. The gateway helpers use the same. */
+export const SHORT_REPLY = 96
+
 /** Consume whole phrases. Unrelated words belong to ordinary chat, even after “ok” or “2”. */
 export function decision(text: string): Decision | undefined {
-  if ([...text].length > 96) return
+  if ([...text].length > SHORT_REPLY) return
   let rest = text
     .normalize('NFKC')
     .toLowerCase()
@@ -35,4 +38,18 @@ export function decision(text: string): Decision | undefined {
     choice = choice && choice !== meaning ? 'unclear' : meaning
   }
   return choice && /[?？]/u.test(text) ? 'unclear' : choice
+}
+
+/** Whether the text names `/dev` as a command, not as a path. */
+export function mentionsDevCommand(text: string): boolean {
+  const token = /(?<![\p{L}\p{N}/])\/dev(?![\p{L}\p{N}/-]|\.[\p{L}\p{N}])/giu
+  for (const { index } of text.matchAll(token)) {
+    const before = text.slice(0, index)
+    // Only path prefixes ./ and ../ count. An ellipsis can precede an example.
+    if (/(?<![\p{L}\p{N}.])\.{1,2}$/u.test(before)) continue
+    // A paired tilde marks WhatsApp strikethrough. A lone ~/ starts a home path.
+    if (before.endsWith('~') && !/^[^\n]*\S~(?!\/)/.test(text.slice(index))) continue
+    return true
+  }
+  return false
 }

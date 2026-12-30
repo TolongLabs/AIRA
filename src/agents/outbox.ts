@@ -13,6 +13,7 @@ import {
   type AgentRuntime,
   type Authority,
   type Delivery,
+  NOTICES,
   type Outbox,
   type OutboxItem,
   type Spool,
@@ -151,6 +152,8 @@ function message(db: Db, row: Row, card: CardOptions, spool: Spool, now: Date, t
 const troubleHints = new Map([
   ['choose_draft', 'Use WhatsApp Reply on the draft you want. Send 1 for yes or 2 to cancel.'],
   ['unclear_draft', 'Nothing sent. Reply to the draft with 1 to send or 2 to cancel.'],
+  ['question_closed', 'Nothing Sent. That Question Is Closed'],
+  ['not_sent', 'Nothing Sent. Please Send It Again'],
   ['code_expired', 'That Code Is Not Valid Now'],
   ['group_post_stopped', 'Result Could Not Be Posted In The Group'],
   ['group_file_stopped', 'File Could Not Be Posted In The Group'],
@@ -250,6 +253,42 @@ function render(runtime: AgentRuntime, options: Options, db: Db, row: Row, now: 
   }
   delivery.text = renderCard(card)
   return { delivery, variant }
+}
+
+/** Cancels the draft of an unsent confirmation whose question has closed or expired. */
+function ended(db: Db, row: Row, at: string) {
+  if (row.moment !== 'confirm' || !row.reason) return false
+  return !!db
+    .prepare(
+      `UPDATE agent_draft SET state='cancelled' WHERE draft_id=? AND state='open' AND NOT EXISTS (
+      SELECT 1 FROM agent_message WHERE message_id=? AND kind='question' AND state='open' AND expires_at>?)`
+    )
+    .run(row.about, row.reason, at).changes
+}
+
+/**
+ * Offered answers whose confirmation can no longer arrive: it ended unsent or unproven, or lapsed before it was
+ * confirmed. Each gets one notice, and its question may be offered again.
+ */
+function lost(db: Db, at: string) {
+  const rows = db
+    .prepare<[number, string], { id: string; draft: string; chat_id: string; for_subject_id: string }>(
+      `SELECT o.delivery_id AS id,d.draft_id AS draft,o.chat_id,o.for_subject_id FROM agent_outbox o
+      JOIN agent_draft d ON d.draft_id=o.about
+      WHERE o.moment='confirm' AND o.reason IS NOT NULL AND o.state<>'confirmed' AND d.state IN ('open','lapsed')
+      AND (o.state IN ('unknown','cancelled') OR (o.state='failed' AND o.attempts>?) OR d.state='lapsed'
+      OR d.expires_at<=?)`
+    )
+    .all(delays.length, at)
+  for (const row of rows) {
+    db.prepare("UPDATE agent_draft SET state='cancelled' WHERE draft_id=?").run(row.draft)
+    // Without its reason the card no longer counts as the question's one offer.
+    db.prepare(
+      `UPDATE agent_outbox SET reason=NULL,state=CASE WHEN state IN ('pending','failed') THEN 'cancelled' ELSE state END,
+      finished_at=coalesce(finished_at,?) WHERE delivery_id=?`
+    ).run(at, row.id)
+  }
+  return rows
 }
 
 function settleFile(db: Db, file: string | null, confirmed: boolean) {
@@ -436,6 +475,14 @@ export function createOutbox(
     due(now) {
       const removed: Row[] = []
       const due = storage.tx((db) => {
+        for (const row of lost(db, now.toISOString()))
+          queue(db, {
+            class: 'reply',
+            moment: 'trouble',
+            chatId: row.chat_id,
+            forSubject: row.for_subject_id,
+            reason: 'not_sent'
+          })
         const rows = db
           .prepare(
             `${select} WHERE o.state='pending' AND o.not_before<=?
@@ -473,6 +520,18 @@ export function createOutbox(
         } catch (error) {
           if (!(error instanceof AgentError)) throw error
           cancel(db, row, now, removed, true)
+          return null
+        }
+        if (ended(db, row, at)) {
+          cancel(db, row, now, removed)
+          // The person's words made this draft, so its end is said out loud.
+          queue(db, {
+            class: 'reply',
+            moment: 'trouble',
+            chatId: row.chat_id,
+            forSubject: row.for_subject_id,
+            reason: 'question_closed'
+          })
           return null
         }
         const rendered = render(runtime, options, db, row, now)
@@ -546,6 +605,17 @@ export function createOutbox(
       cleanup(runtime, removed, spool)
       if (outcome === 'failed' && removed.length) runtime.alert('agents_delivery_stuck')
       return accepted
+    },
+    sessionless(chat, mid) {
+      return storage.read(
+        (db) =>
+          !!db
+            .prepare(
+              `SELECT 1 FROM agent_native JOIN chat USING(chat_id) WHERE wa_id=? AND native_mid=? AND session_id IS NULL
+              AND moment IN (${NOTICES.map(() => '?').join()}) AND (moment<>'cancelled' OR about IS NULL)`
+            )
+            .get(chat, mid, ...NOTICES)
+      )
     },
     quoted(chat, mid, hash) {
       return storage.read((db) => {

@@ -630,6 +630,49 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(self.retry(), 0.5)
         self.assertEqual(self.bodies("ingress") + self.bodies("quote"), [])
 
+    async def test_reply_to_a_notice_is_ordinary_without_its_quote(self):
+        self.answers["quote"] = {"is": "agent", "ordinary": True}
+        for chat, text in ((DM, "fixture chat"), (GROUP, "@fixture-bot yes please"), (DM, "yes baby")):
+            reply = dict(message(text, "fixture-list", chat=chat), quotedText="Private session",
+                         mentionedIds=[BOT])
+            self.assertEqual(await self.before(reply), [reply], text)
+            self.assertEqual((reply["quotedText"], reply["quotedMessageId"]), ("", "fixture-list"))
+        self.assertFalse(self.bodies("ingress"))
+        # Each row is a reply to a notice that must reach core: chat, text, whether the bridge proves the mention.
+        rows = [(DM, "/dev"), (DM, "yes ab2d"), (DM, "send K7"), (DM, "yes\u00a0ab2d"), (DM, "\ufeff*yes* `ab2d`"),
+                (DM, "send\u00a0K7"), (DM, "cancel\u2003K7"), (DM, "\ufeff/dev data"), (DM, "/dev\u3000data"),
+                (GROUP, "yes ab2d"), (GROUP, "@123 yes\u2003ab2d"), (GROUP, "@fixture-bot,yes 7K4P"),
+                (GROUP, "@fixture-bot:yes 7K4P"), (GROUP, "@fixture-bot- *link* 7K4P"), (GROUP, "yes 7K4P @123,"),
+                (GROUP, "*@fixture-bot*,no 7K4P"), (GROUP, "@fixture-bot.\u00a0yes\u00a07K4P"),
+                (GROUP, "\ufeff@fixture-bot send\u00a0K7")]
+        for proven in (True, False):
+            private = [dict(message(text, "fixture-list", mid=f"private-{proven}-{i}", chat=chat),
+                            mentionedIds=[BOT] if proven else []) for i, (chat, text) in enumerate(rows)]
+            for m in private:
+                self.assertEqual(await self.before(m), [], ascii(m["body"]))
+                self.assertEqual(await self.judged(), [], ascii(m["body"]))
+        events = {e["mid"]: e for e in self.bodies("ingress")}
+        for i, (chat, text) in enumerate(rows):
+            event = events[f"private-True-{i}"]
+            self.assertEqual(event["kind"], "group" if chat == GROUP else "dm", ascii(text))
+            if chat == DM:
+                # A sign-in code goes without the quote; a command keeps it, so that core can refuse it.
+                code = agents._login(message(text))
+                self.assertEqual((event["text"], event["provenance"], event.get("quotedMid")),
+                                 (text, "authored", None if code else "fixture-list"), ascii(text))
+        self.answers["quote"] = {"is": "agent", "ordinary": 1}
+        self.assertEqual(await self.before(message("fixture chat", "fixture-list")), [])
+
+    async def test_command_white_space_matches_the_core(self):
+        spaces = "\t\n\x0b\x0c\r \xa0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff"
+        spaces += "".join(map(chr, range(0x2000, 0x200b)))
+        for space in spaces:
+            for text in (f"send{space}K7", f"{space}cancel{space}a2{space}", f"{space}/dev", f"/dev{space}data"):
+                self.assertTrue(agents.maybe_agent(message(text)), ascii(text))
+        for space in "\x1c\x1d\x1e\x1f\x85\u180e\u200b":
+            for text in (f"send{space}K7", f"{space}send K7", f"{space}/dev", f"/dev{space}data"):
+                self.assertFalse(agents.maybe_agent(message(text)), ascii(text))
+
     async def retry(self):
         await asyncio.wait_for(asyncio.gather(*self.adapter._aira_agents.drains), 2)
 
