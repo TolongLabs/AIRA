@@ -5,7 +5,9 @@ import { Input } from '@/components/ui'
 import { ChatGlyph } from './profile-image'
 import { FormSelect } from './form-select'
 import { WorkspaceTools } from './workspace-tools'
-import { core, reasonText, type CoreCharacter, type CoreChat } from '@/lib/core'
+import { core, CoreError, reasonText, type CoreCharacter, type CoreChat } from '@/lib/core'
+import { pageReads, type ReadsState, unreadState } from '@/lib/page-reads'
+import { Unconfirmed } from './selection-result'
 import { personaChoices, personaLabel, STARTER_ID } from '@/lib/chat-view-model'
 import { InstallationContext } from './context'
 import { chatHref } from './navigation'
@@ -19,14 +21,23 @@ function inbound(iso: string | null | undefined): string {
     : 'Unknown'
 }
 
+const isUnconfirmed = (error: unknown) => error instanceof CoreError && error.code === 'unconfirmed_write'
+
 export default function Directory() {
-  const [rows, setRows] = useState<CoreChat[] | null>(null)
+  const [hostRows, setRows] = useState<CoreChat[] | null>(null)
   const installation = useContext(InstallationContext)
+  /* A standalone directory draws only what the checked reader answered, in the order its reads started. */
+  const standalone = installation === 'standalone'
+  const [read, setRead] = useState<ReadsState<{ chats: CoreChat[] }>>(unreadState)
+  const [reads] = useState(() => pageReads(core.settingsChats, setRead, reasonText))
+  const rows = standalone ? (read.data?.chats ?? null) : hostRows
   const [packs, setPacks] = useState<CoreCharacter[] | null>(null)
   const personas = packs && new Map(packs.map((pack) => [pack.id, pack.displayName]))
-  const [error, setError] = useState(false)
+  const [hostError, setError] = useState(false)
   const [personaId, setPersonaId] = useState('')
-  const [readbackFailed, setReadbackFailed] = useState(false)
+  const [hostReadbackFailed, setReadbackFailed] = useState(false)
+  const error = standalone ? !read.data && read.error !== undefined : hostError
+  const readbackFailed = standalone ? !!read.data && read.error !== undefined : hostReadbackFailed
   const params = new URLSearchParams(location.search)
   const [query, setQuery] = useState(params.get('search') ?? '')
   const [status, setStatus] = useState(params.get('status') ?? 'all')
@@ -35,14 +46,17 @@ export default function Directory() {
 
   useEffect(() => {
     let live = true
-    core.chats().then(
-      (data) => {
-        if (live) setRows(data.chats)
-      },
-      () => {
-        if (live) setError(true)
-      }
-    )
+    // A failure is in the state.
+    if (standalone) reads.reread().catch(() => undefined)
+    else
+      core.chats().then(
+        (data) => {
+          if (live) setRows(data.chats)
+        },
+        () => {
+          if (live) setError(true)
+        }
+      )
     core.characters().then(
       (data) => {
         if (live) setPacks(data.characters)
@@ -54,7 +68,7 @@ export default function Directory() {
     return () => {
       live = false
     }
-  }, [])
+  }, [standalone, reads])
 
   const named = new Map<string, string>()
   const unnamed = { group: 0, dm: 0 }
@@ -76,10 +90,17 @@ export default function Directory() {
         label(a).localeCompare(label(b), undefined, { numeric: true })
     )
   async function changeAccess(chat: CoreChat, status: CoreChat['status']) {
+    // The read after the action draws a standalone row.
+    if (standalone)
+      return void (await core.confirmStatus(chat.chatId, status).catch((error: unknown) => {
+        if (isUnconfirmed(error)) throw new Unconfirmed(reasonText(error))
+        throw error
+      }))
     await core.setStatus(chat.chatId, status)
     setRows((previous) => previous?.map((row) => (row.chatId === chat.chatId ? { ...row, status } : row)) ?? null)
   }
   async function reloadAssignments() {
+    if (standalone) return void (await reads.reread().catch(() => undefined))
     try {
       setRows((await core.chats()).chats)
       setReadbackFailed(false)
@@ -90,9 +111,9 @@ export default function Directory() {
   async function assignPersona(chat: CoreChat) {
     if (!chat.settingsRevision) throw new Error('Chat revision unavailable. Refresh the directory.')
     const args = ['chat', chat.chatId, 'character', personaId, chat.settingsRevision] as const
-    if (installation !== 'standalone') return void (await core.setSetting(...args))
+    if (!standalone) return void (await core.setSetting(...args))
     await core.confirmSetting(...args).catch((error: unknown) => {
-      throw new Error(reasonText(error))
+      throw new (isUnconfirmed(error) ? Unconfirmed : Error)(reasonText(error))
     })
   }
 
@@ -261,13 +282,15 @@ export default function Directory() {
               id: 'activate',
               label: 'Activate',
               confirmMessage: 'Allow AIRA to respond in these selected chats under their sender policies?',
-              run: (chat) => changeAccess(chat, 'active')
+              run: (chat) => changeAccess(chat, 'active'),
+              onFinish: standalone ? reloadAssignments : undefined
             },
             {
               id: 'pending',
               label: 'Set Pending',
               confirmMessage: 'Stop AIRA from answering in these selected chats?',
-              run: (chat) => changeAccess(chat, 'pending')
+              run: (chat) => changeAccess(chat, 'pending'),
+              onFinish: standalone ? reloadAssignments : undefined
             }
           ]}
         />

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { CoreError } from '../../site/src/lib/core.js'
-import { type Draft, draftBook } from '../../site/src/lib/drafts.js'
+import { type Draft, draftBook, draftHeading, packRefusal } from '../../site/src/lib/drafts.js'
 
 /* The drafts of one Chat Settings page over every order of two writes of one key, one of another key, a discard, an
    apply and leaving the page. What should be on screen and what the owner was told are counted from what this test
@@ -200,5 +200,19 @@ describe('drafts of one page', () => {
     await at.waiting.get(2)!.answer(true)
     expect(at.drafts()).toEqual([])
     expect(at.told).toEqual(['refused 3', 'refused 1', 'saved 2'])
+  })
+})
+
+describe('what a standalone draft says and rereads', () => {
+  it('rereads the characters for every refusal that says the shown pack is wrong', () => {
+    for (const code of ['stale_character', 'unverifiable_character', 'unknown_character'])
+      expect(packRefusal(new CoreError(409, code)), code).toBe(true)
+    expect(packRefusal(new CoreError(409, 'stale_revision'))).toBe(false)
+  })
+
+  it('claims no other session for a draft that no refused write made', () => {
+    const draft = { key: 'character', value: null, sent: 1, origin: 1 }
+    expect(draftHeading(draft)).toBe('Unsaved Draft')
+    expect(draftHeading({ ...draft, revision: 'r' })).toBe('Settings Changed in Another Session')
   })
 })

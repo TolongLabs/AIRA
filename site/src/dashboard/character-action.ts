@@ -17,12 +17,15 @@ export interface CharacterPage {
   choose: (id: string, action: number) => boolean
   /** Given when a draft is applied: reads the characters again and tells whether the chosen pack is still the same. */
   verify?: () => Promise<boolean>
+  /** Whether no choice is accepted now, which keeps a draft from being applied. */
+  blocked?: () => boolean
 }
 
 /** `kept`: a clear of a gated chat, which writes nothing. `refused`: the preview did not take the pack. `changed`:
- *  the pack is no longer the one the draft chose. */
+ *  the pack is no longer the one the draft chose. `taken`: the draft's status read showed another session's activation
+ *  over the preview. */
 export type CharacterOutcome =
-  | { name: 'written' | 'unwritten' | 'staged' | 'kept' | 'refused' | 'changed' | 'overtaken' }
+  | { name: 'written' | 'unwritten' | 'staged' | 'kept' | 'refused' | 'changed' | 'overtaken' | 'taken' }
   /** `unsent`: a clear whose status read failed, so nothing was sent. */
   | { name: 'failed'; error: unknown; unsent?: boolean }
 
@@ -46,7 +49,10 @@ export async function characterAction(page: CharacterPage, id: string | null): P
     } catch (error) {
       return page.overtaken(action) ? { name: 'overtaken' } : { name: 'failed', error, unsent: id === null }
     }
-    if (!page.gated()) return { name: (await page.write(id)) ? 'written' : 'unwritten' }
+    if (!page.gated()) {
+      if (page.verify && page.blocked?.()) return { name: 'taken' }
+      return { name: (await page.write(id)) ? 'written' : 'unwritten' }
+    }
   }
   if (id === null) return { name: 'kept' }
   return { name: page.choose(id, action) ? 'staged' : 'refused' }

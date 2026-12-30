@@ -135,6 +135,28 @@ describe('a clear whose status read fails', () => {
   })
 })
 
+describe('a draft applied over another session’s activation', () => {
+  it('writes nothing once its own status read shows the takeover', async () => {
+    let taken = false
+    const written: (string | null)[] = []
+    const surface: CharacterPage & { blocked: () => boolean } = {
+      gated: () => false,
+      begin: () => 1,
+      overtaken: () => false,
+      reread: async () => ({ n: 1, chat: found(1) }),
+      seen: () => {
+        taken = true
+      },
+      blocked: () => taken,
+      write: async (id) => written.push(id) > 0,
+      choose: () => false,
+      verify: async () => true
+    }
+    await expect(characterAction(surface, 'a')).resolves.toEqual({ name: 'taken' })
+    expect(written).toEqual([])
+  })
+})
+
 /* Two character actions that overlap each other, a language save and a Reload. The chat was turned off elsewhere
    while the page still showed it active: the first status reread may predate that, every later read sees it. */
 

@@ -3,6 +3,7 @@ import { X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import './selection-table.css'
+import { bulkSummary, type RowFailure, runRows } from './selection-result'
 
 export const SELECTION_PAGE_SIZE = 20
 
@@ -42,12 +43,7 @@ type ActionResult = {
   label: string
   succeeded: number
   failures: { key: string; label: string; message: string }[]
-}
-
-function failureMessage(reason: unknown): string {
-  if (reason instanceof Error && reason.message) return reason.message
-  if (typeof reason === 'string' && reason) return reason
-  return 'Unknown error'
+  unconfirmed: { key: string; label: string; message: string }[]
 }
 
 export default function SelectionTable<T>({
@@ -163,22 +159,18 @@ export default function SelectionTable<T>({
     setPendingId(null)
     setRunningId(action.id)
     setResult(null)
-    const succeeded = new Set<string>()
-    const failures: ActionResult['failures'] = []
-    for (const key of keys) {
-      const row = lookup.get(key)
-      if (!row) continue
-      try {
-        await action.run(row)
-        succeeded.add(key)
-      } catch (reason) {
-        failures.push({ key, label: labelFor(key), message: failureMessage(reason) })
-      }
-    }
+    const run = await runRows(keys, (key) => action.run(lookup.get(key)!))
+    const { succeeded } = run
+    const named = (rows: RowFailure[]) => rows.map((row) => ({ ...row, label: labelFor(row.key) }))
     await action.onFinish?.()
     setSelected((prev) => new Set([...prev].filter((key) => !succeeded.has(key))))
     setRunningId(null)
-    setResult({ label: action.label, succeeded: succeeded.size, failures })
+    setResult({
+      label: action.label,
+      succeeded: succeeded.size,
+      failures: named(run.failures),
+      unconfirmed: named(run.unconfirmed)
+    })
     if (succeeded.size === keys.length) headerBox.current?.focus()
   }
 
@@ -372,17 +364,11 @@ export default function SelectionTable<T>({
       </Dialog.Root>
       <div id={statusId} className="selection-status" role="status">
         {selected.size > 0 ? selected.size + ' selected. ' : ''}
-        {result
-          ? result.label +
-            ': ' +
-            result.succeeded +
-            ' succeeded' +
-            (result.failures.length ? ', ' + result.failures.length + ' failed and kept selected for review.' : '.')
-          : ''}
+        {result ? bulkSummary(result.label, result.succeeded, result.failures.length, result.unconfirmed.length) : ''}
       </div>
-      {result && result.failures.length > 0 && (
+      {result && result.failures.length + result.unconfirmed.length > 0 && (
         <ul className="selection-failures" aria-label="Rows needing review">
-          {result.failures.map((failure) => (
+          {[...result.failures, ...result.unconfirmed].map((failure) => (
             <li key={failure.key}>
               {failure.label}: {failure.message}
             </li>

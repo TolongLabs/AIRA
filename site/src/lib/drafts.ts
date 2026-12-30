@@ -1,4 +1,4 @@
-import { CoreError } from './core.js'
+import { type CoreCharacter, CoreError } from './core.js'
 
 /* The drafts of one Chat Settings page: writes that met a change made elsewhere, and clears that wrote nothing. No
    React, so a test can answer the writes in any order. A host-managed page keeps one draft, settled as it always was. */
@@ -14,6 +14,27 @@ export interface Draft {
   /** The source and revision of the pack a character draft chose. */
   about?: string
 }
+
+/** A refusal because the pack is not as the page shows it, so the characters are read again. */
+export const packRefusal = (error: unknown) =>
+  error instanceof CoreError && ['unknown_character', 'stale_character', 'unverifiable_character'].includes(error.code)
+
+/** The heading of a standalone draft. One that no refused write made blames no other session. */
+export const draftHeading = (draft: Draft) =>
+  draft.revision === undefined ? 'Unsaved Draft' : 'Settings Changed in Another Session'
+
+/** What tells one pack's content from another's under the same id. A pack without a revision cannot be told apart. */
+export const packIdentity = (pack?: CoreCharacter) => (pack?.revision ? `${pack.source}:${pack.revision}` : undefined)
+
+/** Why a character draft cannot be applied to the packs as read, if it cannot. */
+export function draftPack({ value, about }: Pick<Draft, 'value' | 'about'>, packs: CoreCharacter[]) {
+  const now = packs.find((pack) => pack.id === value)
+  if (!now) return 'gone' as const
+  return about !== undefined && about === packIdentity(now) ? undefined : ('changed' as const)
+}
+
+/** The revision in a draft's `source:revision`, which the write that applies it carries. */
+export const reviewedRevision = (about?: string) => about?.split(':')[1]
 
 /** How a finished write reaches the owner. */
 export interface Heard<T> {

@@ -3,6 +3,7 @@ import { Loading } from '@/dashboard/loading'
 import { ChatAccess } from '@/dashboard/chat-access'
 import { ChatActivation, chatFacts, type PageRead, useActivation } from '@/dashboard/chat-activation'
 import { characterAction } from '@/dashboard/character-action'
+import { type AccessOutcome, accessOutcomes, type AccessValue } from '@/dashboard/chat-access-outcome'
 import { InstallationContext } from '@/dashboard/context'
 import { useStandaloneCapabilities } from '@/dashboard/standalone-capability'
 import type { StandaloneControls } from '@/lib/core'
@@ -35,7 +36,15 @@ import {
   reasonText
 } from '@/lib/core'
 import { toast, Toaster } from '@/lib/hooks'
-import { type Draft, draftBook } from '@/lib/drafts'
+import {
+  type Draft,
+  draftBook,
+  draftHeading,
+  draftPack,
+  packIdentity,
+  packRefusal,
+  reviewedRevision
+} from '@/lib/drafts'
 import { pageReads, type ReadsState, unreadState } from '@/lib/page-reads'
 import { cn, midTrunc } from '@/lib/utils'
 
@@ -711,9 +720,6 @@ function ChatLabelField({
   )
 }
 
-/** What tells one pack's content from another's under the same id. A pack without a revision cannot be told apart. */
-const packIdentity = (pack?: CoreCharacter) => (pack?.revision ? `${pack.source}:${pack.revision}` : undefined)
-
 function ChatRow({
   chat,
   characters,
@@ -785,6 +791,9 @@ function ChatRow({
   const pack = vm.boundPack
   const charactersError = charactersRead.error
   const activation = useActivation(standalone, chat, chatsRead, charactersRead, drafts)
+  // What a standalone page's sender-access editor follows (dashboard/chat-access-outcome.ts).
+  const [access, setAccess] = useState<AccessOutcome | null>(null)
+  const [accessWrites] = useState(() => accessOutcomes(setAccess))
   // A gated chat is activated only by the preview's one write, so it has no switch.
   const { gated } = activation
 
@@ -810,22 +819,23 @@ function ChatRow({
           unconfirmed?.()
           onChanged()
         }
-        // The pack is not the reviewed one, which the draft then shows.
-        if (error instanceof CoreError && ['stale_character', 'unverifiable_character'].includes(error.code))
-          charactersRead.reload()
+        // The pack is not as this page shows it.
+        if (standalone && packRefusal(error)) charactersRead.reload()
       }
     })
     if (ok) onChanged()
     setBusy(false)
     return ok
   }
-  const write = (
+  const write = async (
     key: string,
     value: unknown,
     of?: { about?: string; origin?: number },
-    { characterRevision, unconfirmed }: { characterRevision?: string; unconfirmed?: () => void } = {}
-  ) =>
-    run(
+    characterRevision?: string
+  ) => {
+    const tell = standalone && key === 'allowedSenders' ? accessWrites.begin(value as AccessValue) : undefined
+    let unconfirmed = false
+    const ok = await run(
       () =>
         drafts.write(
           key,
@@ -838,8 +848,13 @@ function ChatRow({
           of
         ),
       value === null ? 'This chat now inherits it.' : 'Saved for this chat.',
-      unconfirmed
+      () => {
+        unconfirmed = true
+      }
     )
+    tell?.(ok ? 'saved' : unconfirmed ? 'unconfirmed' : 'refused')
+    return ok
+  }
   /* Every character write from this page passes here (docs/trd/site.md#starter-selection). A standalone chat that
      is gated, or turns out to be on a fresh read, gets the choice staged and nothing written. */
   const saveCharacter = async (id: string | null, applied?: Draft): Promise<boolean> => {
@@ -863,15 +878,16 @@ function ChatRow({
             'character',
             value,
             { about, origin: applied?.origin },
-            // `about` is `source:revision`. A draft applied sends the revision the owner reviewed.
-            { characterRevision: value === null ? undefined : applied?.about?.split(':')[1] }
+            // A draft applied sends the revision the owner reviewed.
+            value === null ? undefined : reviewedRevision(applied?.about)
           ),
+        blocked: () => !activation.acceptsNow(),
         choose: activation.choose,
         verify:
           applied && id !== null
             ? async () => {
                 const { data } = await charactersRead.reread()
-                return about !== undefined && about === packIdentity(data.characters.find((item) => item.id === id))
+                return draftPack({ value: id, about }, data.characters) === undefined
               }
             : undefined
       },
@@ -915,7 +931,7 @@ function ChatRow({
             disabled={!vm.canToggleReplies(busy)}
             onChange={(on) =>
               run(
-                () => core.setStatus(chat.chatId, on ? 'active' : 'pending'),
+                () => (standalone ? core.confirmStatus : core.setStatus)(chat.chatId, on ? 'active' : 'pending'),
                 on ? 'Replies are on for this chat.' : 'Replies are off for this chat.'
               )
             }
@@ -959,12 +975,12 @@ function ChatRow({
         // A character draft whose pack is gone or changed cannot be applied, and stays until it is discarded.
         const picked =
           standalone && conflict.key === 'character' && conflict.value !== null && charactersRead.data !== undefined
-        const now = picked ? characters.find((item) => item.id === conflict.value) : undefined
-        const gone = picked && !now
-        const changed = picked && !!now && (conflict.about === undefined || packIdentity(now) !== conflict.about)
+        const wrong = picked ? draftPack(conflict, characters) : undefined
+        const gone = wrong === 'gone'
+        const changed = wrong === 'changed'
         return (
           <section role="alert" key={conflict.key}>
-            <h3>Settings Changed in Another Session</h3>
+            <h3>{standalone ? draftHeading(conflict) : 'Settings Changed in Another Session'}</h3>
             <p>
               Your draft for {conflict.key}: {conflict.value === null ? 'Inherit' : JSON.stringify(conflict.value)}
             </p>
@@ -978,7 +994,7 @@ function ChatRow({
                 {gone && <p>That character is no longer loaded, so this draft cannot be applied.</p>}
                 {changed && <p>That character changed since you chose it, so this draft cannot be applied.</p>}
                 <Button
-                  disabled={busy || gone || changed || (conflict.key === 'character' && !activation.canChoose)}
+                  disabled={busy || gone || changed || (conflict.key === 'character' && !activation.accepts)}
                   onClick={() => void save(conflict.key, conflict.value, conflict)}
                 >
                   Apply my draft
@@ -989,6 +1005,7 @@ function ChatRow({
               onClick={() => {
                 if (standalone && conflict.key === 'character') activation.begin()
                 drafts.discard(conflict.key)
+                if (standalone && conflict.key === 'allowedSenders') accessWrites.discard()
                 onChanged()
               }}
             >
@@ -1155,7 +1172,7 @@ function ChatRow({
                               name={'persona-' + chat.chatId}
                               value={persona.id}
                               checked={pickedCharacter === persona.id}
-                              disabled={busy || !activation.canChoose}
+                              disabled={busy || !activation.accepts}
                               onChange={() => void save('character', persona.id)}
                             />
                             <ProfileImage
@@ -1182,7 +1199,7 @@ function ChatRow({
                         }))}
                         value={pickedCharacter ?? null}
                         onChange={(id) => void save('character', id)}
-                        disabled={busy || !activation.canChoose}
+                        disabled={busy || !activation.accepts}
                       />
                     ) : charactersError ? (
                       <Empty>Character list unavailable: {charactersError}</Empty>
@@ -1543,13 +1560,8 @@ function ChatRow({
                         current={vm.settingValue<'all' | string[]>('allowedSenders', 'all')}
                         chatType={chat.type}
                         inherited={chat.settings.allowedSenders?.level !== 'chat'}
-                        save={async (value) => {
-                          let unconfirmed = false
-                          const ok = await write('allowedSenders', value, undefined, {
-                            unconfirmed: () => (unconfirmed = true)
-                          })
-                          return unconfirmed ? 'unconfirmed' : ok
-                        }}
+                        save={(value) => save('allowedSenders', value)}
+                        follows={standalone ? access : undefined}
                       />
                     ) : (
                       <p className="m-0 text-[0.95rem]">

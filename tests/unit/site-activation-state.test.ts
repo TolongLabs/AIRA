@@ -3,6 +3,7 @@ import {
   type Activation,
   type ActivationEvent,
   type Answer,
+  acceptsChoice,
   type ChatFacts,
   canActivate,
   gated,
@@ -68,6 +69,8 @@ interface World {
   reads: Record<SourceName, { started: number; open: Read[] }>
   /** The write on its way: what was sent, and the core's answer once it has handled it. */
   write?: { sent: Preview; answer?: Answer }
+  /** The characters reads that had started when an unknown result arrived, and what was sent. */
+  unknown?: { sent: Preview; packs: number }
   /** A character action still rereading the status: the number it took and the pack it picked. */
   held?: { action: number; id: 'a' | 'b' }
   /** The chats reads that had started when the last answer arrived, while it is not read back. */
@@ -158,7 +161,9 @@ function arrive(world: World, answer: Answer): World {
   next = send(next, { type: 'answered', answer })
   if (answer.kind === 'refused') return { ...next, refusal: { sent, chosen: false } }
   next = { ...next, unreadSince: next.reads.chats.started }
-  return startRead(next, 'chats')
+  if (answer.kind !== 'unknown') return startRead(next, 'chats')
+  next = { ...next, unknown: { sent, packs: next.reads.characters.started } }
+  return startRead(startRead(next, 'characters'), 'chats')
 }
 
 interface Step {
@@ -237,6 +242,7 @@ const steps: Step[] = [
   ]),
   { name: 'other tab turns off', run: (world) => other(world, 'active', { status: 'pending' }) },
   { name: 'other tab activates b', run: (world) => other(world, 'pending', { status: 'active', character: 'b' }) },
+  { name: 'other tab activates a', run: (world) => other(world, 'pending', { status: 'active', character: 'a' }) },
   {
     name: 'settings change',
     run: (world) => (world.server.settings < 1 ? { ...world, server: { ...world.server, settings: 1 } } : undefined)
@@ -273,14 +279,29 @@ function check(before: World, after: World, step: string): World {
 
   if (world.unreadSince !== undefined && page.chats.read > world.unreadSince)
     world = { ...world, unreadSince: undefined }
-  if (before.unreadSince !== undefined && world.unreadSince === undefined)
+  // An unknown result on an active chat also waits for a characters read that started after the answer.
+  const waiting = world.unknown && page.chat.status === 'active' && page.characters.read <= world.unknown.packs
+  if (world.unknown && world.unreadSince === undefined) {
+    const { sent } = world.unknown
+    if (page.phase.name === 'unread') expect(waiting, 'read back, still unread').toBe(true)
+    else {
+      if (before.page.phase.name === 'unread' && page.chat.status === 'active') {
+        expect(waiting, 'settled on characters read before the answer').toBe(false)
+        const same =
+          page.chat.character === sent.pack.id &&
+          page.packs.some((item) => item.id === sent.pack.id && item.revision === sent.pack.revision)
+        expect(page.preview, 'success is the previewed pack at the previewed revision').toBe(same ? null : sent)
+      }
+      world = { ...world, unknown: undefined }
+    }
+  } else if (before.unreadSince !== undefined && world.unreadSince === undefined)
     expect(page.phase.name, 'read back, still unread').not.toBe('unread')
 
   if (world.write || world.unreadSince !== undefined) {
     expect(enabled, 'enabled while unknown or unread').toBe(false)
     expect(replies(page), 'a header claim while unknown or unread').toBe('unconfirmed')
   }
-  if (world.unreadSince !== undefined) expect(gated(page), 'block gone while unread').toBe(true)
+  if (page.phase.name === 'unread') expect(gated(page), 'block gone while unread').toBe(true)
 
   // "Replies are on" is the done state: only a later read that shows the chat active reaches it.
   if (page.phase.name === 'done' && before.page.phase.name !== 'done') {
@@ -336,8 +357,10 @@ function after(names: string[]): World {
   }, start())
 }
 
-/** The page once the read that follows the last answer has succeeded. */
-const readBack = (names: string[]) => settleRead(after(names), 'chats', 0, true).page
+/** The page once the reads that follow a lost answer have succeeded. */
+/** `after` by a name that the linter does not take for a test hook. */
+const reach = (names: string[]) => after(names)
+const readBack = (names: string[]) => settleRead(settleRead(after(names), 'chats', 0, true), 'characters', 0, true).page
 
 /** Every order of every enabled step up to `depth`. Worlds that are alike are walked once and counted as many. */
 function explore(from: string[], depth: number, reached: Set<string>) {
@@ -403,6 +426,29 @@ describe('activation state', () => {
     const page = readBack(['preselect', 'activate', 'core handles', 'answer lost'])
     expect(page.preview).toBeNull()
     expect(notice(page)).toBeUndefined()
+  })
+
+  it('takes no unknown result for a success on a pack edited under the same id', () => {
+    const lost = ['preselect', 'activate', 'pack changes', 'other tab activates a', 'core handles', 'answer lost']
+    const chatsOnly = settleRead(after(lost), 'chats', 0, true).page
+    expect(chatsOnly.phase.name).toBe('unread')
+    const page = readBack(lost)
+    expect(page.preview?.pack.revision).toBe('a0')
+    expect(notice(page)?.action).toBe('Dismiss')
+  })
+
+  it('settles earlier character drafts once an unknown result is verified', () => {
+    let world = reach(['preselect'])
+    world = send(world, { type: 'activate', draft: 3 } as ActivationEvent)
+    world = handle({ ...world, write: { sent: world.page.preview! } })
+    world = arrive(world, { kind: 'unknown' })
+    world = settleRead(settleRead(world, 'chats', 0, true), 'characters', 0, true)
+    expect((world.page as Activation & { settles?: number }).settles).toBe(3)
+  })
+
+  it('accepts no character choice while another activation stands over the preview', () => {
+    const world = reach(['preselect', 'other tab activates b', 'read chats', 'chats 0 succeeds'])
+    expect(acceptsChoice(world.page)).toBe(false)
   })
 
   it('keeps activation disabled while an older read is still out', () => {

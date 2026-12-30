@@ -3,7 +3,7 @@ import { request as httpRequest } from 'node:http'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { CHAT_SETTINGS, core, useCoreTransport } from '../../site/src/lib/core.js'
+import { CHAT_SETTINGS, core, defaultsSnapshot, useCoreTransport } from '../../site/src/lib/core.js'
 import { CharacterFooterWriter } from '../../src/api/footer-writer.js'
 import { dispatchWrite, hostAllowed, originAllowed } from '../../src/api/writes.js'
 import { type App, createApp } from '../../src/app.js'
@@ -1736,6 +1736,21 @@ describe('activation with a character', () => {
     // The listed value is still the one an activation compares, with and without a status history.
     expect((await activate(siteUrl, chats[0]!.chatId, await choice(siteUrl, chats[0]!.chatId))).status).toBe(200)
     expect((await activate(siteUrl, chats[1]!.chatId, await choice(siteUrl, chats[1]!.chatId))).status).toBe(200)
+  })
+
+  it('answers Chat Defaults with a snapshot the standalone form accepts, at every level', async () => {
+    const { app, siteUrl } = await setup()
+    setSetting(app.storage, { level: 'global', scope: '', key: 'character', value: 'sample', actor: 'test' })
+    setSetting(app.storage, { level: 'type', scope: 'group', key: 'language', value: 'ms', actor: 'test' })
+    for (const [level, scope] of [
+      ['global', ''],
+      ['type', 'group'],
+      ['type', 'dm']
+    ] as const) {
+      const res = await ownerFetch(siteUrl, `settings?level=${level}&scope=${scope}`)
+      const body: unknown = await res.json()
+      expect(() => defaultsSnapshot(body, level), level + ' ' + scope).not.toThrow()
+    }
   })
 
   it('keeps the effective character after a restart', async () => {
