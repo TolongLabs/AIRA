@@ -196,8 +196,12 @@ async def _take(adapter, item):
     """True consumes, False releases, None defers. Only core can release after ingress."""
     m, mark = item.message, item.mark
     chat = m["chatId"]
+    if _login(m) and len(m["body"].encode("utf-16-le", "surrogatepass")) > 2 * _TEXT_LIMIT:
+        _LOG.warning("Dropped 1 held agent event")
+        return True
     if time.monotonic() >= item.deadline:
-        if item.request:
+        # A code that a poll judged in time as ordinary chat is still released.
+        if item.request or item.marks is not None and not maybe_agent(m, item.marks):
             return False
         await _drop(adapter, mark, chat)
         return True
@@ -205,16 +209,12 @@ async def _take(adapter, item):
         if item.event is None:
             code = _login(m)
             if code:
-                if len(m["body"].encode("utf-16-le", "surrogatepass")) > 2 * _TEXT_LIMIT:
-                    _LOG.warning("Dropped 1 held agent event")
-                    return True
                 # Only the marks of a poll that started after the code arrived may judge it.
-                state = adapter._aira_agents
-                if state.answered <= item.after:
+                if item.marks is None:
                     return None
-                mark = item.mark = state.marks.get(chat)
+                mark = item.mark = item.marks.get(chat)
                 if not (mark and mark["on"]):
-                    if not maybe_agent(m, state.marks):
+                    if not maybe_agent(m, item.marks):
                         return False
                     code = False  # it quotes an agent card: the ordinary rule for that applies
             event = _event(adapter, m)
@@ -282,9 +282,7 @@ class _State:
         self.capabilities = None
         self.journal = home / "aira-agents-attempts.json"
         self.pending = {}
-        # Polls started, the newest one answered, and its marks. A code waits for a poll that started after it.
-        self.started = self.answered = 0
-        self.marks = {}
+        self.started = 0  # Polls started. A code waits for one that started after it arrived.
         self.wake = asyncio.Event()
         # DMs where the person may ask for access. Memory only: without a fresh poll /dev is ordinary chat.
         self.requests = frozenset()
@@ -307,7 +305,7 @@ async def _drain(adapter, state, key, first):
         taken = await _take(adapter, item)
         if taken is None:
             first.set()
-            waiting = item.event is None and state.answered <= item.after and _login(item.message)
+            waiting = item.marks is None and _login(item.message)
             await asyncio.sleep(max(0, min(0.05 if waiting else 1, item.deadline - time.monotonic())))
             continue
         if not taken:
@@ -348,7 +346,7 @@ async def before_hermes(adapter, messages):
         if code:
             state.wake.set()
         state.pending[key].append(SimpleNamespace(message=m, mark=mark, event=None, request=request,
-                                                   approval_only=approval_only and not request, after=state.started,
+                                                   approval_only=approval_only and not request, after=state.started, marks=None,
                                                    deadline=time.monotonic() + (5 if request else 30)))
     # Bound the whole batch, including replies in the same chat. An "other"
     # released later rejoins Hermes on the next fetch, including empty fetches.
@@ -554,7 +552,13 @@ async def poll_once(adapter):
         }})
         marks = _index(poll["chats"])
         state.requests = frozenset(chat for chat in poll.get("requests") or [] if isinstance(chat, str))
-        state.marks, state.answered = marks, started
+        now = time.monotonic()
+        for (_, kind), queue in state.pending.items():
+            if kind == "code":
+                for item in queue:
+                    # The first such poll to answer in time judges the code, however late its queue reaches it.
+                    if item.marks is None and item.after < started and now < item.deadline:
+                        item.marks = marks
         if marks != _marks():
             _save(_home() / "aira-agents-chats.json", poll["chats"])
         groups = {due.get("group") for due in poll["deliveries"]}
