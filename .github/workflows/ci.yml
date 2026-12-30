@@ -675,18 +675,19 @@ jobs:
           done
           docker buildx imagetools create -t "$sha_tag" "${children[@]}"
           docker logout ghcr.io
-          docker buildx imagetools inspect "$sha_tag" --raw > "$RUNNER_TEMP/image-index.json"
-          python3 scripts/native_image_proof.py --commit "$GITHUB_SHA" --proofs "$proofs" \
-            --index "$RUNNER_TEMP/image-index.json" > /dev/null
+          # Read the tag once. Everything after this checks and publishes that one digest, not what the tag says later.
           digest="$(docker buildx imagetools inspect "$sha_tag" --format '{{json .Manifest.Digest}}' | jq -er .)"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          docker pull "$sha_tag"
-          pulled_id="$(docker image inspect --format '{{.Id}}' "$sha_tag")"
+          docker buildx imagetools inspect "$image@$digest" --raw > "$RUNNER_TEMP/image-index.json"
+          python3 scripts/native_image_proof.py --commit "$GITHUB_SHA" --proofs "$proofs" \
+            --index "$RUNNER_TEMP/image-index.json" > /dev/null
+          docker pull "$image@$digest"
+          pulled_id="$(docker image inspect --format '{{.Id}}' "$image@$digest")"
           amd64_config="$(jq -er '.["linux/amd64"].configDigest' <<< "$proof")"
           amd64_manifest="$(jq -er '.["linux/amd64"].manifestDigest' <<< "$proof")"
           [[ "$pulled_id" = "$amd64_config" || "$pulled_id" = "$amd64_manifest" || "$pulled_id" = "$digest" ]]
-          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$sha_tag")" = linux/amd64
-          docker image inspect --format '{{json .RepoDigests}}' "$sha_tag" | \
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image@$digest")" = linux/amd64
+          docker image inspect --format '{{json .RepoDigests}}' "$image@$digest" | \
             jq -e --arg ref "$image@$digest" 'index($ref) != null' > /dev/null
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
