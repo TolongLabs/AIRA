@@ -183,13 +183,24 @@ async def _bridge(adapter, route, body=None):
         return await response.json()
 
 
-async def _drop(adapter, mark, chat):
+async def _notice(adapter, chat, text):
+    try:
+        await _bridge(adapter, "send", {"chatId": chat, "message": text})
+    except Exception:
+        pass
+
+
+async def _drop(adapter, mark, m):
     _LOG.warning("Dropped 1 held agent event")
     if mark and mark["outage"]:
-        try:
-            await _bridge(adapter, "send", {"chatId": chat, "message": mark["outage"]})
-        except Exception:
-            pass
+        notice = _notice(adapter, m["chatId"], mark["outage"])
+        if not _login(m):
+            return await notice
+        # The code is decided, and the next message in its queue may be ordinary: a slow send must not hold it.
+        notices = _state(adapter).notices
+        task = asyncio.create_task(notice)
+        notices.add(task)
+        task.add_done_callback(notices.discard)
 
 
 async def _take(adapter, item):
@@ -205,7 +216,7 @@ async def _take(adapter, item):
     if time.monotonic() >= item.deadline:
         if item.request:
             return False
-        await _drop(adapter, mark, chat)
+        await _drop(adapter, mark, m)
         return True
     try:
         if item.event is None:
@@ -251,7 +262,7 @@ async def _take(adapter, item):
         if accepted is False:
             if item.request or item.approval_only and answer.get("ordinary") is True:
                 return False
-            await _drop(adapter, mark, chat)
+            await _drop(adapter, mark, m)
         return True if type(accepted) is bool else None
     except Exception:
         return None
@@ -292,6 +303,7 @@ class _State:
         self.lock = asyncio.Lock()
         self.worker = None
         self.drains = set()
+        self.notices = set()  # Outage notices of dropped codes, sent beside the queues.
 
 
 def _state(adapter):
@@ -380,9 +392,10 @@ async def _worker(adapter, state):
                 for task in pause:
                     task.cancel()
     finally:
-        for task in state.drains:
+        tasks = [*state.drains, *state.notices]
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(*state.drains, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def _probe(adapter, route, body=None):
