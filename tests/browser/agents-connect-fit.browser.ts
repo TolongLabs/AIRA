@@ -2,11 +2,9 @@ import { chromium, type Page } from 'playwright'
 import { expect } from 'playwright/test'
 import { it } from 'vitest'
 import type { Client } from '../../src/agents/clients.js'
-import { consentPage } from '../../src/agents/connect-page.js'
+import { consentPage, errorPage, pagePolicy, waitingPage } from '../../src/agents/connect-page.js'
 
 const url = 'https://sign-in.invalid/'
-const policy =
-  "default-src 'none'; connect-src 'self'; font-src data:; style-src 'nonce-fit'; script-src 'nonce-fit'; form-action 'self'"
 const sizes = [
   [1440, 810],
   [2560, 1080],
@@ -30,20 +28,32 @@ const sizes = [
 
 async function open(page: Page, source: Client['source'] = 'registered') {
   const client: Client = { id: 'fixture', app: 'codex', redirects: [], source }
-  const state = { status: 'waiting' }
+  const state = { status: 'waiting', left: 600, http: 200 }
   await page.route(url + '**', async (route) => {
     const { pathname } = new URL(route.request().url())
     if (pathname === '/oauth/connect') return route.fulfill({ json: { code: 'K7M4' } })
     if (pathname === '/oauth/connect/status')
-      return route.fulfill({ json: { ...state, name: 'Example Owner', machine: 'W'.repeat(64), csrf: 'x' } })
+      return route.fulfill({
+        status: state.http,
+        json: { ...state, name: 'Example Owner', machine: 'W'.repeat(64), csrf: 'x' }
+      })
     return route.fulfill({
       contentType: 'text/html',
-      headers: { 'Content-Security-Policy': policy },
-      body: consentPage('fit', client, 'request', 'token', 'login', 'https://fixture.workers.dev')
+      headers: { 'Content-Security-Policy': pagePolicy('fit') },
+      body:
+        pathname === '/error'
+          ? errorPage('fit')
+          : pathname === '/waiting'
+            ? waitingPage('fit', 'login', 'K7M4', 'codex')
+            : consentPage('fit', client, 'request', 'token', 'login', 'https://fixture.workers.dev')
     })
   })
   await page.goto(url)
-  await page.evaluate('document.fonts.ready.then(() => true)')
+  // Resolves only when the page policy lets both embedded fonts load.
+  expect(
+    await page.evaluate(`Promise.all(['Outfit', 'Geist Mono'].map((f) => document.fonts.load('16px "' + f + '"')))
+    .then((faces) => faces.every(([face]) => face?.status === 'loaded'))`)
+  ).toBe(true)
   return state
 }
 
@@ -82,7 +92,22 @@ it('fits every sign-in view in any window without scrolling', async () => {
   try {
     const page = await browser.newPage()
     const state = await open(page)
-    await everySize(page, 'consent')
+    for (const [width, height] of sizes) {
+      await resize(page, width, height)
+      const at = `consent at ${width}x${height}`
+      expect(await problems(page), at).toEqual([])
+      // Nobody can agree before seeing what AIRA gets, where it goes, how long it stays and the warning.
+      const seen = (await page.locator('#consent').innerText()).replace(/\s+/g, ' ')
+      for (const part of [
+        /names?.*status.*short messages/i,
+        /your( own)? DM/i,
+        /24 hours/,
+        /30 days/,
+        /sensitive/,
+        /Cloudflare/
+      ])
+        expect(seen, at).toMatch(part)
+    }
 
     const back = page.getByRole('button', { name: 'Back' })
     const next = page.getByRole('button', { name: 'Next' })
@@ -100,6 +125,16 @@ it('fits every sign-in view in any window without scrolling', async () => {
         await next.click()
       }
       // Whatever the size, nobody loses a disclosure.
+      const all = [...seen].join(' ')
+      for (const part of [
+        'cannot open your session',
+        'explain this',
+        'WhatsApp keeps',
+        'backups after you delete',
+        'history',
+        'strongest protection'
+      ])
+        expect(all, at).toContain(part)
       expect(seen.size, at).toBe(summarized ? 6 : 9)
       while (await back.isVisible()) await back.click()
       await expect(page.getByRole('button', { name: 'Privacy Details' })).toBeFocused()
@@ -115,6 +150,8 @@ it('fits every sign-in view in any window without scrolling', async () => {
     state.status = 'approved'
     await expect(page.getByRole('button', { name: 'Finish' })).toBeVisible()
     await everySize(page, 'finish')
+    await page.goto(url + 'error')
+    await everySize(page, 'error')
     for (const status of ['expired', 'denied']) {
       state.status = status
       await page.goto(url)
@@ -136,6 +173,8 @@ it.each(['light', 'dark'] as const)('keeps text readable in the %s theme', async
     await expect(page.getByRole('textbox')).toHaveValue(/\w/)
     // The approved desktop design is one column at this size.
     await expect(page.locator('html')).toHaveAttribute('data-mode', 'full')
+    await resize(page, 396, 704)
+    await expect(page.locator('html')).toHaveAttribute('data-mode', 'compact')
     const ratios = await page.evaluate<number[]>(`(() => {
       const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
       const luminance = (color) => {
@@ -156,6 +195,59 @@ it.each(['light', 'dark'] as const)('keeps text readable in the %s theme', async
     })()`)
     expect(ratios).toHaveLength(4)
     for (const ratio of ratios) expect(ratio).toBeGreaterThanOrEqual(4.5)
+  } finally {
+    await browser.close()
+  }
+})
+
+it('recovers from faults, stops at the deadline and stays quiet between changes', async () => {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    const state = await open(page)
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    const connect = page.getByRole('button', { name: 'Connect', exact: true })
+    const alert = page.locator('#error')
+    await page.route(url + 'oauth/connect', (route) => route.fulfill({ status: 503, json: {} }), { times: 1 })
+    await page.getByRole('checkbox').check()
+    await connect.click()
+    await expect(alert).toHaveText('AIRA did not answer. Try again.')
+    await connect.click()
+    const live = page.locator('#status')
+    await expect(live).toHaveText('Waiting for your message')
+    await expect(alert).toBeEmpty()
+    await page.evaluate(
+      `new MutationObserver((list) => (window.writes = (window.writes ?? 0) + list.length)).observe(document.getElementById('status'), { childList: true, characterData: true, subtree: true })`
+    )
+    await page.waitForTimeout(2700)
+    expect(await page.evaluate('window.writes ?? 0')).toBe(0)
+    state.http = 503
+    await expect(live).toHaveText('Cannot check. Retrying…')
+    await expect(page.locator('#expired')).toBeHidden()
+    state.http = 200
+    state.status = 'approved'
+    await page.route(url + 'oauth/finish', (route) => route.fulfill({ status: 400, json: {} }))
+    await page.getByRole('button', { name: 'Finish' }).click()
+    await expect(alert).toBeVisible()
+    await expect(alert).toHaveText('Cannot connect. Start a new login in your agent.')
+
+    // This page has no consent form. An outage must not keep a dead code on screen.
+    state.status = 'waiting'
+    state.left = 4
+    await page.goto(url + 'waiting')
+    await expect(page.locator('#clock')).toContainText('0:0')
+    state.http = 503
+    await expect(page.locator('#expired')).toBeVisible({ timeout: 15000 })
+
+    // Going back must ask for consent again.
+    state.http = 200
+    await page.goto(url)
+    await page.getByRole('checkbox').check()
+    await page.goto(url + 'error')
+    await page.goBack()
+    await expect(page.getByRole('checkbox')).not.toBeChecked()
+    expect(errors).toEqual([])
   } finally {
     await browser.close()
   }

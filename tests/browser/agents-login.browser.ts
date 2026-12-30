@@ -103,8 +103,8 @@ for (const engine of [chromium, firefox, webkit]) {
       await expect(page.locator('#approval code')).toBeVisible()
       const link = (await page.locator('#approval code').textContent()) ?? ''
       expect(link).toMatch(/^link [A-Z0-9]{4}$/)
-      for (const text of [link, link.replace('link', 'yes')]) {
-        await service.ingress({
+      const say = (text: string) =>
+        service.ingress({
           chat: 'owner@lid',
           kind: 'dm',
           sender: 'owner@lid',
@@ -114,10 +114,14 @@ for (const engine of [chromium, firefox, webkit]) {
           provenance: 'authored',
           eventAtMs: +f.runtime.now()
         })
-      }
+      await say(link)
+      const command = page.locator('#approval code')
+      await expect(command).toHaveText(link.replace('link', 'yes'))
+      await expect(page.locator('#approval')).toContainText('Read AIRA’s message in WhatsApp first')
+      await say((await command.textContent()) ?? '')
       const finish = page.getByRole('button', { name: 'Finish' })
       await expect(finish).toBeVisible()
-      await expect(page.locator('#name')).toHaveText('Example Owner')
+      await expect(page.locator('#finish dd')).toHaveText(['Example Owner', 'Your App', 'test-machine'])
       expect(new URL(page.url()).origin).toBe(issuer)
       await finish.click()
       await page.waitForURL(redirect + '?**')

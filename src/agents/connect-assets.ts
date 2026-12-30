@@ -71,7 +71,7 @@ code{font:600 26px/1.2 'Geist Mono',ui-monospace,monospace;user-select:all}.code
 dl{display:grid;gap:8px;padding:18px;border-radius:12px;background:var(--inset)}
 dl div{display:flex;justify-content:space-between;gap:16px}dt{color:var(--muted)}dd{font-weight:600;text-align:right}
 .whole{white-space:nowrap}.hint{font-size:13px;color:var(--muted)}.center{text-align:center}
-#error{color:var(--down);font-size:13px}#error:empty{display:none}
+#error{margin-top:12px;color:var(--down);font-size:13px}.brief{display:none}#error:empty{display:none}
 @media(max-width:560px){main{padding:14px}.card{padding:20px}}
 [data-mode=compact] main,[data-mode=small] main,[data-mode=columns] main{padding:14px;gap:12px}
 [data-mode=compact] .card,[data-mode=small] .card,[data-mode=columns] .card{padding:16px 20px}
@@ -80,7 +80,8 @@ dl div{display:flex;justify-content:space-between;gap:16px}dt{color:var(--muted)
 :is([data-mode=compact],[data-mode=small],[data-mode=columns]) .field small{display:none}
 [data-mode=compact] h1,[data-mode=columns] h1{font-size:22px}
 [data-mode=small] main{padding:8px 14px;gap:8px}[data-mode=small] h1{font-size:19px}
-[data-mode=small] #consent .summary{display:none}
+[data-mode=small] #consent :is(.summary,h1+p){display:none}
+[data-mode=small] #consent .brief{display:block;font-size:13px;color:var(--muted)}
 [data-mode=columns] main{max-width:908px}
 [data-mode=columns] .split{grid-template-columns:repeat(2,minmax(0,1fr));gap:28px;align-items:start}
 [data-mode=columns] .details{display:block;columns:2;column-gap:41px}
@@ -114,12 +115,17 @@ function paginate(extra) {
     for (const item of items.slice(from, to)) item.hidden = false
   }
   const label = get('details-page')
+  const held = document.activeElement
   const next = get('next')
   label.textContent = 'What happens to your messages.'
   next.hidden = true
   show(0)
   choose()
-  if (fits()) return void (page = 0)
+  if (fits()) {
+    page = 0
+    if (held === next) get('back').focus()
+    return
+  }
   next.hidden = false
   const pages = []
   for (let from = 0; from < items.length; ) {
@@ -132,6 +138,7 @@ function paginate(extra) {
   show(...pages[page])
   label.textContent = 'Page ' + (page + 1) + ' of ' + pages.length
   next.hidden = page === pages.length - 1
+  if (held === next) (next.hidden ? get('back') : next).focus()
 }
 function fit() {
   shell.style.transform = ''
@@ -159,8 +166,11 @@ document.fonts.ready.then(fit)
 for (const button of document.querySelectorAll('.copy'))
   button.addEventListener('click', async () => {
     const code = button.parentElement.querySelector('code')
+    const text = code.textContent
     try {
-      await navigator.clipboard.writeText(code.textContent)
+      await navigator.clipboard.writeText(text)
+      // The command can change while the browser copies.
+      if (code.textContent !== text) return
       button.textContent = 'Copied'
       setTimeout(() => (button.textContent = 'Copy'), 2000)
     } catch {
@@ -176,6 +186,8 @@ function computer() {
 if (consent) {
   const field = consent.querySelector('[name=machine]')
   field.value ||= computer()
+  // A page restored by Back must ask for consent again.
+  addEventListener('pageshow', () => (consent.querySelector('[name=consent]').checked = false))
   if (!field.value) field.nextElementSibling.textContent = 'You will see this name in WhatsApp.'
   const close = () => show('consent', '.toggle')
   get('open-details').addEventListener('click', () => {
@@ -193,20 +205,34 @@ if (consent) {
   })
   details.addEventListener('keydown', (event) => event.key === 'Escape' && close())
 }
-const form = get('finish').querySelector('form')
-let code = approval.dataset.code
+const form = get('finish')?.querySelector('form')
+let code = approval?.dataset.code
 let ends = 0
-let asked = false
+let ticking
+let state = 'waiting'
 function clock() {
   const left = Math.max(0, Math.ceil((ends - Date.now()) / 1000))
   get('clock').textContent = 'Expires in ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0')
+  if (!left) end('expired')
+}
+function end(view) {
+  if (state === 'ended') return
+  state = 'ended'
+  clearInterval(ticking)
+  fail('')
+  show(view, 'h1')
+}
+function fail(text) {
+  if (get('error').textContent === text) return
+  get('error').textContent = text
+  fit()
 }
 function wait() {
-  ends = Date.now() + 600000
-  clock()
-  setInterval(clock, 1000)
   approval.querySelector('code').textContent = 'link ' + code
+  ends = Date.now() + 600000
   show('approval', 'h1')
+  clock()
+  ticking = setInterval(clock, 1000)
   poll()
 }
 async function submit(event) {
@@ -215,12 +241,16 @@ async function submit(event) {
   const button = target.querySelector('[type=submit]')
   if (button.disabled) return
   button.disabled = true
+  fail('')
   try {
     const response = await fetch(target.action, {
       method: 'POST', mode: 'cors', redirect: 'error',
       headers: { Accept: 'application/json' },
       body: new URLSearchParams(new FormData(target))
     })
+    // A refusal is final. A server or network fault can be tried again.
+    if (response.status >= 400 && response.status < 500 && response.status !== 429)
+      return fail('Cannot connect. Start a new login in your agent.')
     if (!response.ok) throw new Error()
     const result = await response.json()
     if (target === form) {
@@ -230,41 +260,52 @@ async function submit(event) {
     code = result.code
     wait()
   } catch {
-    get('error').textContent = 'Cannot connect. Start a new login in your agent.'
-    fit()
+    button.disabled = false
+    fail('AIRA did not answer. Try again.')
   }
 }
-form.addEventListener('submit', submit)
+function status(text) {
+  // A screen reader repeats every rewrite, so write only a change.
+  if (get('status').textContent !== text) get('status').textContent = text
+}
 async function poll() {
+  if (state === 'ended') return
   try {
     const response = await fetch('/oauth/connect/status?login_id=' + encodeURIComponent(form.elements.login_id.value))
     if (response.status === 429) return setTimeout(poll, 1200)
+    if (response.status === 400) return end('expired')
+    if (!response.ok) throw new Error()
     const result = await response.json()
+    if (state === 'ended') return
     if (result.status === 'claimed' || result.status === 'waiting') {
+      ends = Date.now() + result.left * 1000
       const claimed = result.status === 'claimed'
-      get('status').textContent = claimed ? 'Waiting for your reply' : 'Waiting for your message'
-      if (claimed && !asked) {
-        asked = true
+      if (claimed && state !== 'claimed') {
+        state = 'claimed'
         approval.querySelector('h1').textContent = 'Now Confirm It'
-        approval.querySelector('h1+p').textContent = 'AIRA has your code. Reply with this in the same DM.'
+        approval.querySelector('h1+p').textContent =
+          'Read AIRA’s message in WhatsApp first. If everything there is right, reply with this.'
         approval.querySelector('code').textContent = 'yes ' + code
+        approval.querySelector('.copy').textContent = 'Copy'
         fit()
       }
+      status(claimed ? 'Waiting for your reply' : 'Waiting for your message')
       return setTimeout(poll, 1200)
     }
     if (result.status === 'approved') {
       get('name').textContent = result.name
       get('machine').textContent = result.machine
       form.elements.csrf.value = result.csrf
-      show('finish', 'h1')
-    } else show(result.status === 'denied' ? 'denied' : 'expired', 'h1')
+      end('finish')
+    } else end(result.status === 'denied' ? 'denied' : 'expired')
   } catch {
-    get('status').textContent = 'Cannot check. Retrying…'
+    if (state === 'ended') return
+    status('Cannot check. Retrying…')
     setTimeout(poll, 3000)
   }
 }
-if (consent) {
-  consent.querySelector('form').addEventListener('submit', submit)
-  fit()
-} else wait()
+form?.addEventListener('submit', submit)
+if (consent) consent.querySelector('form').addEventListener('submit', submit)
+if (approval && !consent) wait()
+else fit()
 `

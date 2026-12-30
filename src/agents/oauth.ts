@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import type { Db } from '../storage/database.js'
 import { type Client, createClients, matches, OAuthError, requireValid, saveClient } from './clients.js'
-import { consentPage, errorPage, waitingPage } from './connect-page.js'
+import { consentPage, errorPage, pagePolicy, waitingPage } from './connect-page.js'
 import { allowedDm, displayLabel } from './membership.js'
 import type { AgentRuntime, ClientApp, EndAccess, Login } from './types.js'
 
@@ -345,8 +345,10 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
       requireValid(login)
       pollLimit(id, now, 1, 1000)
       if (login.expires_at <= iso(now)) return { status: 'expired' }
-      if (login.state === 'coded') return { status: 'waiting' }
-      if (login.state === 'denied' || login.state === 'claimed') return { status: login.state }
+      const left = Math.ceil((Date.parse(login.expires_at) - now) / 1000)
+      if (login.state === 'coded') return { status: 'waiting', left }
+      if (login.state === 'claimed') return { status: 'claimed', left }
+      if (login.state === 'denied') return { status: 'denied' }
       if (login.state !== 'approved') return { status: 'expired' }
       const name = approver(runtime, db, login.subject_id)
       if (!name) return { status: 'denied' }
@@ -496,7 +498,7 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
       'Cache-Control': 'no-store',
       'Referrer-Policy': 'no-referrer',
       'X-Frame-Options': 'DENY',
-      'Content-Security-Policy': `default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' http://localhost:* http://127.0.0.1:* http://[::1]:* https://localhost:* https://127.0.0.1:* https://[::1]:*; connect-src 'self'; font-src data:; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'`
+      'Content-Security-Policy': pagePolicy(nonce)
     }
     function send(status: number, data: unknown, html = false) {
       runtime.log('agents.login', { route, status })

@@ -39,11 +39,13 @@ unverified. Use secure, HttpOnly, SameSite=Lax per-login cookies, signed forms, 
 Evict only unclaimed logins and unused registrations under pressure.
 
 Explain app scope, sensitive text, data retention, operator access, WhatsApp copies, model exposure and history.
-Name Cloudflare as a carrier only when the public address is under `workers.dev`. The first view shows a summary and
-one warning. Privacy Details replaces the card's contents with the rest. The sign-in pages never scroll. The card
+Name Cloudflare as a carrier only when the public address is under `workers.dev`. The first view always shows a
+summary of what AIRA gets, where it goes and how long it stays, and one warning. The smallest layout shortens it. Privacy Details replaces the card's contents with the rest. The sign-in pages never scroll. The card
 changes layout, splits the details into pages and shrinks last, so every disclosure stays reachable in any window.
 Follow the system theme, embed the dashboard fonts and load nothing from another origin. Suggest an editable computer
 name from the browser's operating system. Show the approver, app and computer before Finish.
+Offer the `yes` command only after the claim, and ask the person to read the WhatsApp message first. Stop at the
+server's deadline, even in an outage. Let a server or network fault be tried again.
 Use same-origin fetch requests in CORS mode for both browser forms. This preserves the page origin even under
 `no-referrer`. Keep the exact origin check for all requests. The forms request JSON explicitly, receiving the
 link code at Connect and the checked loopback destination at Finish. Navigate only after the second user click.
