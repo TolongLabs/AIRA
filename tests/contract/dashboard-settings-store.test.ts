@@ -118,6 +118,58 @@ describe('host deployment settings', () => {
     expect(readFileSync(path, 'utf8')).toBe(repair)
     expect(store.snapshot(down).state).toBe('failed')
   })
+  it.each(['.env', 'config.yml.previous'])(
+    'ends a rollback as failed when %s changed while the service was down',
+    async (changed) => {
+      const { root, store } = setup()
+      const original = readFileSync(join(root, 'config.yml'), 'utf8')
+      store.save(
+        { revision: store.snapshot(down).revision, group: 'memory', changes: { recallTokenBudget: 373 } },
+        down
+      )
+      let calls = 0
+      let interrupted = () => {}
+      const reached = new Promise<void>((done) => (interrupted = done))
+      void store.apply(store.snapshot(down).revision, () => {
+        if (calls++ === 0) return Promise.reject(Error())
+        interrupted()
+        return new Promise(() => {})
+      })
+      await reached
+      const path = changed === '.env' ? join(root, changed) : join(store.dir, changed)
+      const edited = readFileSync(path, 'utf8') + '# changed by hand\n'
+      writeFileSync(path, edited)
+      const next = new DashboardSettingsStore(root, Buffer.from('synthetic-owner-token'))
+      let recreated = 0
+      await expect(next.resume(async () => void recreated++)).rejects.toThrow(/attention/)
+      expect(recreated).toBe(0)
+      expect(readFileSync(path, 'utf8')).toBe(edited)
+      expect(readFileSync(join(root, 'config.yml'), 'utf8')).toBe(original)
+      expect(next.snapshot(down).state).toBe('failed')
+    }
+  )
+  it.each(['.env', 'config.yml'] as const)(
+    'does not call the earlier settings restored when %s changed while they started',
+    async (changed) => {
+      const { root, store } = setup()
+      store.save(
+        { revision: store.snapshot(down).revision, group: 'memory', changes: { recallTokenBudget: 373 } },
+        down
+      )
+      const path = join(root, changed)
+      let calls = 0
+      let edited = ''
+      const apply = store.apply(store.snapshot(down).revision, async () => {
+        if (calls++ === 0) throw Error()
+        edited = readFileSync(path, 'utf8') + '# changed by hand\n'
+        writeFileSync(path, edited)
+      })
+      await expect(apply).rejects.toThrow(/attention/)
+      expect(calls).toBe(2)
+      expect(readFileSync(path, 'utf8')).toBe(edited)
+      expect(store.snapshot(down).state).toBe('failed')
+    }
+  )
   it('resumes an Apply that a restart interrupted, and nothing else', async () => {
     const { root, store } = setup()
     let recreated = 0

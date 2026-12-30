@@ -229,7 +229,8 @@ separate switch. A credential never returns to the page.
 
 The page shows one save state in words: Saved, Applying, Active, Failed or Unknown. **Active** needs an authoritative
 readback: the applied revision equals the saved one, or the host service reports `current`. A state that no readback
-confirms is Unknown, never Failed or Active.
+confirms is Unknown, never Failed or Active. When the host reports `current` but the running settings report
+`pending_restart`, `config.yml` was changed by hand: the state is Saved, and the page says that a core restart is needed.
 
 The standalone adapter also names the applied revision, stops waiting for an activation after 60 seconds, drops
 an answer that is older than the one shown, and keeps the draft of a stale save with a comparison by role. The host
@@ -333,8 +334,9 @@ ones they were read under: another session can have activated something in betwe
 host. The model status is first read once the running settings are, and a later revision drops it. The host reports an
 accepted Apply as `applying` from its first check on, also while it still prepares the container. It stores a rollback
 before it puts the earlier files back, and after a restart of its service it goes on with the activation or the rollback
-that was interrupted. A rollback replaces only content that it knows, the failed or the earlier one. A file that
-somebody repaired meanwhile stays, and the state is `failed`. An activation in its store that nothing works on is
+that was interrupted. A rollback replaces only content that it knows, the failed or the earlier one. It checks both
+installed files and the stored earlier content before it replaces anything, and both files again once the containers
+have started. A file that somebody repaired meanwhile stays, and the state is `failed`. An activation in its store that nothing works on is
 reported as `failed`. A manual refresh has no deadline: its answer counts, however late, unless a newer read or write
 came first. The page looks at the host no later than the deadline, and not again after it.
 

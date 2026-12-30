@@ -168,6 +168,8 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
   /** The host's word when the shown running settings were asked for. Undefined once an Apply has ended, in any way. */
   const [basis, setBasis] = useState<string>()
   const stale = basis !== word
+  /** The host has nothing to apply, but its file was changed by hand after the core had read it. */
+  const behind = host?.state === 'current' && !stale && data?.activation === 'pending_restart'
   const { reload: reloadRunning, forget: forgetRunning } = result
   const withdrawRunning = useCallback(() => {
     forgetRunning()
@@ -330,7 +332,7 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
               ? 'Unknown'
               : applying || found
                 ? 'Applying'
-                : host?.state === 'pending'
+                : host?.state === 'pending' || behind
                   ? 'Saved'
                   : host?.state === 'current'
                     ? 'Active'
@@ -354,19 +356,24 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
                   ? 'The last settings read failed.'
                   : unconfirmed
                     ? 'The last change is unconfirmed. Refresh to read the host again.'
-                    : host?.state === 'current'
-                      ? 'The core runs the saved settings.'
-                      : host?.state === 'restored'
-                        ? 'The previous settings still run.'
-                        : 'The running settings are not confirmed.'}
+                    : behind
+                      ? 'The installed file has changes that need a core restart.'
+                      : host?.state === 'current'
+                        ? 'The core runs the saved settings.'
+                        : host?.state === 'restored'
+                          ? 'The previous settings still run.'
+                          : 'The running settings are not confirmed.'}
           </span>
         </SaveState>
       )}
       {file.error && <p role="alert">The host settings middleware is unavailable. Refresh to reconnect.</p>}
       {notice && <p role="status">{notice}</p>}
-      {confirmed && host?.state === 'current' && host.revision === confirmed && !file.error && !unconfirmed && (
-        <p role="status">Changes are active.</p>
-      )}
+      {confirmed &&
+        host?.state === 'current' &&
+        host.revision === confirmed &&
+        !behind &&
+        !file.error &&
+        !unconfirmed && <p role="status">Changes are active.</p>}
       {failure && <p role="alert">{failure}</p>}
       {host?.state === 'restored' && !failure && (
         <p role="status">The previous settings were restored after a failed health check.</p>
