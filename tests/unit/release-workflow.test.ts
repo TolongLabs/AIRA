@@ -47,21 +47,43 @@ const arm = `sha256:${'2'.repeat(64)}`
 /** Run the workflow's own `prepare` command, with `gh`, `git` and `docker` replaced by local fixtures. */
 function prepare(tagCommit: string) {
   const dir = tmpDir('aira-release-test-')
-  const release = { tag_name: 'v1.6.1', draft: false, prerelease: false, body: '', assets: [] }
+  const notes = '## [1.6.1](https://example.test) (2026-11-26)'
+  const release = { tag_name: 'v1.6.1', draft: false, prerelease: false, body: notes, assets: [] }
   const files: Record<string, string> = {
     'package.json': '{"version":"1.6.1"}',
     '.release-please-manifest.json': '{".":"1.6.1"}',
-    'CHANGELOG.md': '## [1.6.1](https://example.test) (2026-11-26)\n'
+    'CHANGELOG.md': `${notes}\n`
   }
   const run = { id: 7, head_sha: sha, head_branch: 'main', event: 'push', status: 'completed', conclusion: 'success' }
+  const job = (name: string, start: string, end: string) => ({
+    name,
+    run_attempt: 1,
+    conclusion: 'success',
+    started_at: `2026-11-26T${start}:00Z`,
+    completed_at: `2026-11-26T${end}:00Z`
+  })
+  const pull = {
+    number: 9,
+    merged_at: '2026-11-26T09:00:00Z',
+    merge_commit_sha: sha,
+    base: { ref: 'main' },
+    head: { ref: 'release-please--branches--main--components--aira' },
+    user: { login: 'tolonglabs-release[bot]' },
+    labels: [{ name: 'autorelease: pending' }]
+  }
+  const invocationId = 'https://github.com/TolongLabs/AIRA/actions/runs/7/attempts/1'
+  const verification = [
+    { verificationResult: { statement: { predicate: { runDetails: { metadata: { invocationId } } } } } }
+  ]
   const answers: [string, unknown][] = [
     ['compare/', { status: 'ahead' }],
     ['matching-refs', [{ ref: 'refs/tags/v1.6.1', object: { type: 'commit', sha: tagCommit } }]],
     ['releases/latest', release],
     ['releases?', [[release]]],
-    ['git/ref/heads/main', { object: { sha: later } }],
-    ['/jobs?', { jobs: [{ name: 'deploy', conclusion: 'success' }] }],
-    ['workflows/ci.yml/runs', { workflow_runs: [run] }],
+    ['git/ref/heads/main', { object: { type: 'commit', sha: later } }],
+    ['/jobs?', [{ total_count: 2, jobs: [job('image-index', '10:00', '10:01'), job('deploy', '10:02', '10:03')] }]],
+    ['workflows/ci.yml/runs', [{ total_count: 1, workflow_runs: [run] }]],
+    ['commits/', [pull]],
     ['attestations/', { attestations: [] }]
   ]
   const index = {
@@ -77,11 +99,12 @@ require('node:fs').appendFileSync(process.env.CALLS, process.argv[1].split('/').
 ${body}
 `
   const bin = {
-    gh: `if (args[0] === 'attestation') console.log('[{"verificationResult":{"statement":{"predicate":{}}}}]')
+    gh: `if (args[0] === 'attestation') console.log(JSON.stringify(${JSON.stringify(verification)}))
 else console.log(JSON.stringify(${JSON.stringify(answers)}.find(([part]) => args.at(-1).includes(part))[1]))`,
     git: `if (args[0] === 'rev-parse') console.log('${'e'.repeat(40)}')
 else process.stdout.write(${JSON.stringify(files)}[args[1].split(':')[1]])`,
     docker: `if (args.includes('--raw')) console.log(JSON.stringify(${JSON.stringify(index)}))
+else if (args[3].endsWith(':sha-${sha.slice(0, 7)}')) console.log('"${digest}"')
 else { console.error('ERROR: ' + args[3] + ': not found'); process.exit(1) }`
   }
   for (const [name, body] of Object.entries(bin)) writeFileSync(join(dir, name), fixture(body), { mode: 0o700 })

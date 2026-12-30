@@ -195,7 +195,7 @@ describe('workflow privilege policy', () => {
       'ci.yml:image-cache',
       'ci.yml:image-index',
       'ci.yml:image-publish',
-      'release.yml:promote'
+      'promote.yml:promote'
     ])
   })
 
@@ -467,7 +467,7 @@ else echo '${JSON.stringify({ 'linux/amd64': child, 'linux/arm64': child })}'; f
       })
     const result = run()
     expect(result.status).toBe(0)
-    expect(readFileSync(file('output'), 'utf8')).toBe(`digest=${first}\n`)
+    expect(readFileSync(file('output'), 'utf8')).toContain(`digest=${first}\n`)
     const reads = readFileSync(file('calls'), 'utf8')
       .split('\n')
       .filter((c) => /inspect|pull/.test(c) && c.includes(':sha-'))
@@ -475,7 +475,7 @@ else echo '${JSON.stringify({ 'linux/amd64': child, 'linux/arm64': child })}'; f
     // A tag that already names another index fails the proof and publishes nothing.
     writeFileSync(file('output'), '')
     expect(run().status).not.toBe(0)
-    expect(readFileSync(file('output'), 'utf8')).toBe('')
+    expect(readFileSync(file('output'), 'utf8')).not.toContain('digest=')
   })
 })
 

@@ -1,0 +1,56 @@
+[
+  {
+    "attestation": {},
+    "verificationResult": {
+      "mediaType": "application/vnd.dev.sigstore.verificationresult+json;version=0.1",
+      "statement": {
+        "_type": "https://in-toto.io/Statement/v1",
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "subject": [
+          {
+            "name": "ghcr.io/tolonglabs/aira",
+            "digest": {
+              "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+            }
+          }
+        ],
+        "predicate": {
+          "buildDefinition": {
+            "buildType": "https://actions.github.io/buildtypes/workflow/v1",
+            "externalParameters": {
+              "workflow": {
+                "path": ".github/workflows/ci.yml",
+                "ref": "refs/heads/main",
+                "repository": "https://github.com/TolongLabs/AIRA"
+              }
+            },
+            "internalParameters": {
+              "github": {
+                "event_name": "push",
+                "repository_id": "1",
+                "repository_owner_id": "2",
+                "runner_environment": "github-hosted"
+              }
+            },
+            "resolvedDependencies": [
+              {
+                "digest": {
+                  "gitCommit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                },
+                "uri": "git+https://github.com/TolongLabs/AIRA@refs/heads/main"
+              }
+            ]
+          },
+          "runDetails": {
+            "builder": {
+              "id": "https://github.com/TolongLabs/AIRA/.github/workflows/ci.yml@refs/heads/main"
+            },
+            "metadata": {
+              "invocationId": "https://github.com/TolongLabs/AIRA/actions/runs/7/attempts/3"
+            }
+          }
+        }
+      }
+    }
+  }
+]
