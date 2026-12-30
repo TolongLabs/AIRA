@@ -67,13 +67,18 @@ if (!pairOnly) {
     })
   }).listen(Number(value('port')), '127.0.0.1')
 
-  setInterval(() => {
-    const path = join(home, 'inbox.json')
-    if (!existsSync(path)) return
-    const batch = JSON.parse(readFileSync(path, 'utf8'))
-    rmSync(path)
-    inbound(batch)
-  }, 10)
+  const receive = () =>
+    setInterval(() => {
+      const path = join(home, 'inbox.json')
+      if (!existsSync(path)) return
+      const batch = JSON.parse(readFileSync(path, 'utf8'))
+      rmSync(path)
+      inbound(batch)
+    }, 10)
+  // A real connection hands nothing over before the event loop runs. Without this, a process that the machine pauses
+  // during its start reads a test's message before the runtime's first list, and the gate drops it.
+  if (process.send) process.once('message', receive)
+  else receive()
 }
 
 setInterval(() => {
