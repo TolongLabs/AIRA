@@ -14,17 +14,6 @@ export function setupSteps({ state, completedBy, milestones }: SetupProgress) {
   ]
 }
 
-/** What a failed confirmation may still say. `counts`: its credential is the current one. `latest`: nothing newer was
- *  read since it was sent, so its reason still describes what the page shows. */
-export function confirmFailure(
-  { counts, latest }: { counts: boolean; latest: boolean },
-  completed: boolean,
-  reason: string
-): string | undefined {
-  if (!counts || completed) return undefined
-  return latest ? reason : 'That confirmation may not have been recorded. Check the setup steps.'
-}
-
 export function setupAction(progress: SetupProgress, noChats = false): string {
   switch (progress.next) {
     case 'model':

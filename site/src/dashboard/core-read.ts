@@ -6,7 +6,7 @@ import { credentialFeed } from './credential'
 /** One core readback. A later tick keeps the last answer on screen until the next one arrives. */
 export function useCoreRead<T>(read: () => Promise<T>, tick = 0) {
   const [result, setResult] = useState<{ data?: T; error?: unknown }>({})
-  const [guard] = useState(() => createAnswerGuard({ readsDuringWrites: true }))
+  const [guard] = useState(() => createAnswerGuard())
   const [renewals, setRenewals] = useState(0)
   useEffect(() => {
     const again = () => setRenewals((n) => n + 1)
@@ -37,21 +37,7 @@ export function useCoreRead<T>(read: () => Promise<T>, tick = 0) {
       }
     )
   }, [read, tick, renewals, guard])
-  /** Holds back every read that a write overtakes. Once it settles, every mounted view of this read reads again.
-   *  The settling call tells whether the answer still counts, and whether nothing newer was read since. */
-  const write = useCallback(() => {
-    const written = guard.write()
-    const epoch = credentialFeed.epoch()
-    return (data?: T) => {
-      const latest = written()
-      // An answer that outlived its credential restores nothing.
-      const counts = epoch === credentialFeed.epoch()
-      if (data !== undefined && counts && latest) setResult({ data })
-      credentialFeed.written(read)
-      return { counts, latest }
-    }
-  }, [guard, read])
-  return { ...result, write }
+  return result
 }
 
 /** A tick that advances on Retry and whenever the window regains focus. */

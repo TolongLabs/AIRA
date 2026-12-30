@@ -257,9 +257,8 @@ export function StandaloneHealth() {
           <Loading>Loading Hermes status…</Loading>
         ) : !health?.hermes ? (
           <>
-            <p role="status">{healthError ? 'Hermes Route Unavailable' : 'No Verified Hermes Route Reported'}</p>
             {/* Without an answer nobody knows which profile and protocol a command would need. */}
-            {!healthError && <HermesCommands profile={null} />}
+            <p role="status">Hermes Route Unavailable</p>
             <Button size="sm" variant="outline" onClick={refresh}>
               Refresh status
             </Button>

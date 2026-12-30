@@ -1,45 +1,38 @@
-import { useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Button } from '@/components/ui'
-import { core, type CoreChat, CoreError, reasonText } from '@/lib/core'
+import { type CoreChat, reasonText } from '@/lib/core'
 import { toast } from '@/lib/hooks'
 import { isAddressRefused, isDenied, refusalText } from './card-state'
 import { credentialFeed } from './credential'
-import { useCoreRead, useRecheck } from './core-read'
+import { useRecheck } from './core-read'
 import { dashboardHref } from './navigation'
-import { confirmFailure, setupAction, setupSteps } from './setup-progress'
-
-// Completion is permanent, so once seen it outlives a later failed read. Nothing else from an old answer does.
-let completionSeen = false
+import { setupAction, setupSteps } from './setup-progress'
+import { setupProgress, setupStore } from './setup-store'
 
 export function useSetup() {
   const [tick, reload] = useRecheck()
-  const { data: progress, error, write } = useCoreRead(core.setup, tick)
-  // A confirmation holds its control only under the credential it was sent with.
-  const [out, setOut] = useState<{ epoch: string }>()
-  if (progress?.state === 'complete' || (error instanceof CoreError && error.completed)) completionSeen = true
+  const state = useSyncExternalStore(setupStore.subscribe, setupStore.get)
+  // A view shows what was read since it opened, and never an older answer as if it were current.
+  const [opened] = useState(() => setupStore.get().version)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new tick asks again
+  useEffect(() => void setupStore.read(), [tick])
+  const fresh = state.version > opened
   async function confirm() {
-    const mine = { epoch: credentialFeed.epoch() }
-    setOut(mine)
-    const written = write()
-    try {
-      const answer = await core.confirmSetup()
-      if (written(answer).counts && answer.state === 'complete') completionSeen = true
-    } catch (failure) {
-      const reason = isAddressRefused(failure) ? refusalText(true) : reasonText(failure)
-      const text = confirmFailure(written(), completionSeen, reason)
-      if (text) toast(text, false)
-    } finally {
-      setOut((held) => (held === mine ? undefined : held))
-    }
+    const failed = await setupStore.confirm()
+    if (!failed) return
+    const { failure, latest } = failed
+    const reason = isAddressRefused(failure) ? refusalText(true) : reasonText(failure)
+    // The reason describes the page as it was sent from, so a newer read leaves only the open question.
+    toast(latest ? reason : 'That confirmation may not have been recorded. Check the setup steps.', false)
   }
   return {
-    progress,
-    error,
-    completed: completionSeen,
+    progress: fresh ? setupProgress(state) : undefined,
+    error: fresh ? state.error : undefined,
+    completed: state.completedBy !== undefined,
     tick,
     reload,
     confirm,
-    busy: out?.epoch === credentialFeed.epoch()
+    busy: state.confirming === credentialFeed.epoch()
   }
 }
 
