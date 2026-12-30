@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# An explicit `bash` runs with pipefail: a failed command in a pipe must not read as an empty answer.
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   # One group per commit on main, so a later push never cancels or replaces a commit's own checks and images.
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
@@ -196,7 +201,8 @@ jobs:
           BUILD_METADATA: ${{ steps.native-build.outputs.metadata }}
         run: |
           candidate="aira-onboarding-candidate:${SHORT_SHA}"
-          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$candidate")" = "linux/$ARCH"
+          actual="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$candidate")"
+          test "$actual" = "linux/$ARCH"
           image_id="$(docker image inspect --format '{{.Id}}' "$candidate")"
           config="$(jq -er '.["containerimage.config.digest"]' <<< "$BUILD_METADATA")"
           [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ && "$config" =~ ^sha256:[a-f0-9]{64}$ ]]
@@ -290,7 +296,7 @@ jobs:
   qa-install:
     needs: [image-scope, image-build]
     if: >-
-      ${{ !cancelled() && needs.image-build.result == 'success' && 
+      ${{ !cancelled() && needs.image-build.result == 'success' &&
       !(needs.image-scope.result == 'success' && needs.image-scope.outputs.graph_only == 'true' && needs.image-scope.outputs.graph_refused == 'false') }}
     strategy:
       fail-fast: false
@@ -325,7 +331,8 @@ jobs:
           zstd -dc "$candidate/candidate.tar.zst" | docker load
           cat "$candidate/candidate.env" >> "$GITHUB_ENV"
           expected_id="$(sed -n 's/^TESTED_IMAGE_ID=//p' "$candidate/candidate.env")"
-          test "$(docker image inspect --format '{{.Id}}' "aira-onboarding-candidate:${SHORT_SHA}")" = "$expected_id"
+          actual="$(docker image inspect --format '{{.Id}}' "aira-onboarding-candidate:${SHORT_SHA}")"
+          test "$actual" = "$expected_id"
 
       - name: Check out the supported Hermes version for synthetic QA
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -400,7 +407,7 @@ jobs:
   qa-attachments:
     needs: [image-scope, image-build]
     if: >-
-      ${{ !cancelled() && needs.image-build.result == 'success' && 
+      ${{ !cancelled() && needs.image-build.result == 'success' &&
       !(needs.image-scope.result == 'success' && needs.image-scope.outputs.graph_only == 'true' && needs.image-scope.outputs.graph_refused == 'false') }}
     strategy:
       fail-fast: false
@@ -433,7 +440,8 @@ jobs:
           zstd -dc "$candidate/candidate.tar.zst" | docker load
           cat "$candidate/candidate.env" >> "$GITHUB_ENV"
           expected_id="$(sed -n 's/^TESTED_IMAGE_ID=//p' "$candidate/candidate.env")"
-          test "$(docker image inspect --format '{{.Id}}' "aira-onboarding-candidate:${SHORT_SHA}")" = "$expected_id"
+          actual="$(docker image inspect --format '{{.Id}}' "aira-onboarding-candidate:${SHORT_SHA}")"
+          test "$actual" = "$expected_id"
 
       - name: Check out Hermes v0.23.3 candidate for synthetic QA
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -493,7 +501,7 @@ jobs:
   qa-rollback:
     needs: [image-scope]
     if: >-
-      ${{ !cancelled() && 
+      ${{ !cancelled() &&
       !(needs.image-scope.result == 'success' && needs.image-scope.outputs.graph_only == 'true' && needs.image-scope.outputs.graph_refused == 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -600,7 +608,8 @@ jobs:
           zstd -dc "$candidate/candidate.tar.zst" | docker load
           cat "$candidate/candidate.env" >> "$GITHUB_ENV"
           expected_id="$(sed -n 's/^TESTED_IMAGE_ID=//p' "$candidate/candidate.env")"
-          test "$(docker image inspect --format '{{.Id}}' "aira-onboarding-candidate:${SHORT_SHA}")" = "$expected_id"
+          actual="$(docker image inspect --format '{{.Id}}' "aira-onboarding-candidate:${SHORT_SHA}")"
+          test "$actual" = "$expected_id"
 
       - name: Log in to GHCR after the native tests pass
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -616,7 +625,8 @@ jobs:
           child="$image:sha-${SHORT_SHA}-${ARCH}"
           platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$candidate")"
           test "$platform" = "linux/$ARCH"
-          test "$(docker image inspect --format '{{.Id}}' "$candidate")" = "$TESTED_IMAGE_ID"
+          actual="$(docker image inspect --format '{{.Id}}' "$candidate")"
+          test "$actual" = "$TESTED_IMAGE_ID"
           config="$TESTED_CONFIG_DIGEST"
           docker tag "$TESTED_IMAGE_ID" "$child"
           media="$(docker image inspect "$child" | jq -r '.[0].Descriptor.mediaType // empty')"
@@ -633,7 +643,8 @@ jobs:
           docker pull --platform "$platform" "$image@$digest"
           pulled_id="$(docker image inspect --format '{{.Id}}' "$image@$digest")"
           [[ "$pulled_id" = "$config" || "$pulled_id" = "$digest" ]]
-          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image@$digest")" = "$platform"
+          actual="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image@$digest")"
+          test "$actual" = "$platform"
           docker image inspect --format '{{json .RepoDigests}}' "$image@$digest" | \
             jq -e --arg ref "$image@$digest" 'index($ref) != null' > /dev/null
           jq -n --arg commit "$GITHUB_SHA" --arg platform "$platform" --arg imageId "$TESTED_IMAGE_ID" \
@@ -710,7 +721,8 @@ jobs:
           amd64_config="$(jq -er '.["linux/amd64"].configDigest' <<< "$proof")"
           amd64_manifest="$(jq -er '.["linux/amd64"].manifestDigest' <<< "$proof")"
           [[ "$pulled_id" = "$amd64_config" || "$pulled_id" = "$amd64_manifest" || "$pulled_id" = "$digest" ]]
-          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image@$digest")" = linux/amd64
+          actual="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image@$digest")"
+          test "$actual" = linux/amd64
           docker image inspect --format '{{json .RepoDigests}}' "$image@$digest" | \
             jq -e --arg ref "$image@$digest" 'index($ref) != null' > /dev/null
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
@@ -734,7 +746,7 @@ jobs:
             echo '::error::Cannot resolve the head of main; edge was not moved.'
             exit 1
           fi
-          head="$(awk '$2 == "refs/heads/main" {print $1}' <<< "$refs")"
+          head="$(awk -F '\t' '$2 == "refs/heads/main" {print $1}' <<< "$refs")"
           if [[ ! "$head" =~ ^[0-9a-f]{40}$ ]]; then
             echo '::error::Cannot resolve the head of main; edge was not moved.'
             exit 1

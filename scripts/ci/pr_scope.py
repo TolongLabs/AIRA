@@ -79,8 +79,11 @@ def check_parent(env, base, head):
 def check_remote_tip(env, base):
     """The base branch may have moved while the graph was rebuilt, so ask the remote and not the checkout."""
     ref = f"refs/heads/{env.get('BASE_REF', '')}"
-    lines = run(["git", "ls-remote", "--exit-code", "--refs", "origin", ref]).decode().splitlines()
-    if f"{base}\t{ref}" not in lines:
+    # Git also lists refs that only end like this one, and a ref name may hold a Unicode line break. So split the
+    # bytes on the newline alone and compare whole names.
+    records = run(["git", "ls-remote", "--exit-code", "--refs", "origin", ref]).split(b"\n")
+    tips = [sha for sha, _, name in (record.partition(b"\t") for record in records) if name == ref.encode()]
+    if tips != [base.encode()]:
         raise Refused("the base is no longer the head of its branch on the remote")
 
 

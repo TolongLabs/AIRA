@@ -34,7 +34,9 @@ jobs:
           persist-credentials: false
 
       - name: Install Graphify
-        run: pipx install "$(cat scripts/ci/graphify-requirement.txt)"
+        run: |
+          requirement="$(cat scripts/ci/graphify-requirement.txt)"
+          pipx install "$requirement"
 
       - name: Rebuild and validate the graph
         id: rebuild
@@ -60,8 +62,12 @@ jobs:
           base=$(git rev-parse HEAD^)
           tree=$(git rev-parse 'HEAD^{tree}')
           remote_refs=$(git ls-remote --refs origin refs/heads/main "$ref")
-          latest=$(awk '$2 == "refs/heads/main" {print $1}' <<< "$remote_refs")
-          previous=$(awk -v ref="$ref" '$2 == ref {print $1}' <<< "$remote_refs")
+          latest=$(awk -F '\t' '$2 == "refs/heads/main" {print $1}' <<< "$remote_refs")
+          previous=$(awk -F '\t' -v ref="$ref" '$2 == ref {print $1}' <<< "$remote_refs")
+          if [[ ! "$latest" =~ ^[0-9a-f]{40}$ ]]; then
+            echo '::error::Cannot read the head of main.'
+            exit 1
+          fi
           if [[ "$base" != "$latest" ]]; then
             echo '::error::main moved during the rebuild. Rerun the workflow on the latest main.'
             exit 1
@@ -106,8 +112,17 @@ jobs:
           if [[ -z "$pr" ]]; then
             gh api --method POST "$repo/pulls" -f base=main -f head="$GRAPH_BRANCH" \
               -f title="$GRAPH_TITLE" -f body="$body" --jq .html_url
-          elif ! jq -e --arg title "$GRAPH_TITLE" --arg body "$body" \
-            '.title == $title and .body == $body' <<< "$pr" > /dev/null; then
-            number=$(jq -r .number <<< "$pr")
-            gh api --method PATCH "$repo/pulls/$number" -f title="$GRAPH_TITLE" -f body="$body" --jq .html_url
+          else
+            # 0 is equal and 1 differs. Anything else is a failure, not a difference.
+            differs=0
+            jq -e --arg title "$GRAPH_TITLE" --arg body "$body" \
+              '.title == $title and .body == $body' <<< "$pr" > /dev/null || differs=$?
+            if ((differs > 1)); then
+              echo "::error::Cannot compare the graph pull request: jq exit status $differs."
+              exit 1
+            fi
+            if ((differs == 1)); then
+              number=$(jq -er .number <<< "$pr")
+              gh api --method PATCH "$repo/pulls/$number" -f title="$GRAPH_TITLE" -f body="$body" --jq .html_url
+            fi
           fi

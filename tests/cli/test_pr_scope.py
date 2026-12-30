@@ -174,6 +174,25 @@ class PrScopeTest(unittest.TestCase):
         self.publish(head)
         self.assert_refused(head, "no longer the head")
 
+    def test_another_ref_cannot_stand_in_for_the_base(self):
+        """Git allows Unicode line breaks in a ref name, and lists every ref whose name ends like the one asked for."""
+        head = self.refresh()
+        moved = self.git("commit-tree", "-p", self.base, "-m", "moved", f"{self.base}^{{tree}}")
+        self.git("push", "-q", "origin", f"{moved}:refs/heads/side")
+        for separator in ("\u2028", "\u2029", "\x85", ""):
+            with self.subTest(separator=repr(separator)):
+                self.publish(self.base)
+                ref = f"refs/heads/main{separator}/refs/heads/main" if separator else "refs/heads/x/refs/heads/main"
+                self.git("push", "-q", "origin", f"{self.base}:{ref}")
+                self.assert_refused(head, "no longer the head", MOVE=moved)
+                self.git("push", "-q", "origin", f":{ref}")
+
+    def test_other_refs_do_not_refuse_a_current_base(self):
+        head = self.refresh()
+        self.git("push", "-q", "origin", f"{head}:refs/heads/main\u2028/refs/heads/main")
+        refused, allowed, decision, _ = self.scope(head)
+        self.assertEqual((refused, allowed), (False, True), decision)
+
     def test_base_that_moves_during_the_rebuild(self):
         head = self.refresh()
         moved = self.git("commit-tree", "-p", self.base, "-m", "moved", f"{self.base}^{{tree}}")

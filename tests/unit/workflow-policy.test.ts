@@ -12,6 +12,7 @@ interface Step {
   if?: string
   uses?: string
   run?: string
+  shell?: string
   with?: Record<string, unknown>
 }
 
@@ -27,6 +28,7 @@ interface Job {
   strategy?: { matrix?: Record<string, unknown> }
   outputs?: Record<string, string>
   steps?: Step[]
+  defaults?: { run?: { shell?: string } }
 }
 
 interface Workflow {
@@ -35,6 +37,7 @@ interface Workflow {
   concurrency?: { group: string }
   env?: Record<string, string>
   jobs: Record<string, Job>
+  defaults?: { run?: { shell?: string } }
 }
 
 const directory = '.github/workflows'
@@ -250,6 +253,7 @@ function runStep(job: string, name: string, overrides: Record<string, string>) {
     join(dir, 'git'),
     `#!/bin/bash
 printf 'git %s\\n' "$*" >> "$CALLS"
+printf '%s' "\${OTHER_REFS:-}"
 [[ "$HEAD_SHA" == unreachable ]] && exit 128
 [[ -z "$HEAD_SHA" ]] || printf '%s\\trefs/heads/main\\n' "$HEAD_SHA"
 `,
@@ -430,7 +434,8 @@ describe('graph refresh exception', () => {
 
   it('takes the Graphify version from one file', () => {
     const file = 'scripts/ci/graphify-requirement.txt'
-    expect(files['graph.yml']).toContain(`pipx install "$(cat ${file})"`)
+    expect(files['graph.yml']).toContain(`requirement="$(cat ${file})"`)
+    expect(files['graph.yml']).toContain('pipx install "$requirement"')
     expect(readFileSync('scripts/ci/pr_scope.py', 'utf8')).toContain(`REQUIREMENT = "${file}"`)
     expect(`${files['graph.yml']}${files['ci.yml']}`).not.toContain('graphifyy')
   })
@@ -553,6 +558,14 @@ describe('edge tag', () => {
     expect(move({ EDGE_DIGEST: `sha256:${'d'.repeat(64)}` }).exit).not.toBe(0)
   })
 
+  it('reads only the exact ref of main', () => {
+    const other = `${'a'.repeat(40)}\trefs/heads/x/refs/heads/main\n${'a'.repeat(40)}\trefs/heads/main\u2028/refs/heads/main\n`
+    expect(move({ OTHER_REFS: other }).calls).toContain('imagetools create')
+    const without = move({ OTHER_REFS: other, HEAD_SHA: '' })
+    expect(without.exit).not.toBe(0)
+    expect(without.calls).not.toContain('docker')
+  })
+
   it('leaves edge alone and passes when a later commit is the head', () => {
     const result = move({ HEAD_SHA: 'a'.repeat(40) })
     expect(result.exit).toBe(0)
@@ -570,5 +583,113 @@ describe('edge tag', () => {
     expect(result.stdout).toContain('::error::')
     expect(result.stdout).toContain(message)
     expect(result.calls).not.toContain('docker')
+  })
+})
+
+// A failed command must never read as an answer (docs/trd/deployment.md#workflow-privileges).
+describe('failed commands in the image and graph workflows', () => {
+  const steps = ['ci.yml', 'graph.yml'].flatMap((file) =>
+    Object.entries(workflows[file]!.jobs).flatMap(([name, job]) =>
+      (job.steps ?? []).filter((step) => step.run).map((step) => ({ where: `${file}:${name}`, job, file, step }))
+    )
+  )
+
+  it('fails a pipe in every step', () => {
+    for (const { where, file, job, step } of steps) {
+      const shell = step.shell ?? job.defaults?.run?.shell ?? workflows[file]!.defaults?.run?.shell
+      // GitHub adds pipefail only for an explicit `bash`.
+      expect(shell, where).toBe('bash')
+    }
+  })
+
+  it('keeps the status of every command substitution, by assigning it', () => {
+    for (const { where, step } of steps) {
+      for (const match of step.run!.matchAll(/\$\((?!\()/g)) {
+        expect(step.run!.slice(0, match.index), `${where}: ${step.name}`).toMatch(/[A-Za-z_]\w*="?$/)
+      }
+    }
+  })
+})
+
+describe('graph pull request step', () => {
+  const step = workflows['graph.yml']!.jobs['refresh']!.steps!.find((s) => s.name === 'Publish the graph pull request')!
+  const [base, tree, old] = ['1'.repeat(40), '2'.repeat(40), '3'.repeat(40)]
+
+  function publish(overrides: Record<string, string> = {}) {
+    const dir = tmpDir('aira-publish-test-')
+    const file = (name: string) => join(dir, name)
+    const tool = (name: string, body: string) => writeFileSync(file(name), `#!/bin/bash\n${body}`, { mode: 0o700 })
+    writeFileSync(file('calls'), '')
+    tool(
+      'git',
+      `case "$*" in
+  'rev-parse HEAD^') echo ${base} ;;
+  'rev-parse HEAD^{tree}') echo ${tree} ;;
+  'ls-remote '*) [[ -z "$FAIL_REMOTE" ]] || exit 128; printf '%b' "$REFS" ;;
+  *) echo "git $*" >> '${file('calls')}' ;;
+esac
+`
+    )
+    tool(
+      'gh',
+      `echo "gh $*" >> '${file('calls')}'
+case "$*" in
+  *'/git/commits/'*) echo stale ;;
+  *'--method GET'*) [[ -z "$FAIL_LIST" ]] || exit 1; printf '%s' "$PR" ;;
+  *) echo url ;;
+esac
+`
+    )
+    const jq = spawnSync('bash', ['-c', 'command -v jq'], { encoding: 'utf8' }).stdout.trim()
+    tool('jq', `if [[ -n "$COMPARE" && "$*" == *'--arg title'* ]]; then exit "$COMPARE"; fi\nexec '${jq}' "$@"\n`)
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run!], {
+      encoding: 'utf8',
+      timeout: 5000,
+      env: {
+        PATH: `${dir}:${process.env['PATH']}`,
+        GRAPH_BRANCH: 'automation/graph',
+        GRAPH_TITLE: 'chore(graph): refresh',
+        GITHUB_REPOSITORY: 'o/r',
+        GITHUB_REPOSITORY_OWNER: 'o',
+        REFS: `${base}\\trefs/heads/main\\n${old}\\trefs/heads/automation/graph\\n`,
+        PR: '{"number":7,"title":"old","body":"old"}',
+        FAIL_REMOTE: '',
+        FAIL_LIST: '',
+        COMPARE: '',
+        ...overrides
+      }
+    })
+    return { exit: result.status, stdout: result.stdout, calls: readFileSync(file('calls'), 'utf8') }
+  }
+
+  it('updates a pull request whose text differs, and creates a missing one', () => {
+    const update = publish()
+    expect(update.exit).toBe(0)
+    expect(update.calls).toContain('--method PATCH repos/o/r/pulls/7')
+    expect(update.calls).toContain(`--force-with-lease=refs/heads/automation/graph:${old}`)
+    expect(publish({ PR: '' }).calls).toContain('--method POST')
+    const same = publish({ COMPARE: '0' })
+    expect(same.exit).toBe(0)
+    expect(same.calls).not.toMatch(/PATCH|POST/)
+  })
+
+  it.each([
+    ['the comparison fails', { COMPARE: '5' }],
+    ['the comparison gives no output', { COMPARE: '4' }],
+    ['the listing fails', { FAIL_LIST: '1' }],
+    ['the pull request has no number', { PR: '{"title":"old"}' }],
+    ['the remote cannot be read', { FAIL_REMOTE: '1' }],
+    ['the remote names no main', { REFS: '' }]
+  ])('stops without writing to a pull request when %s', (_, overrides) => {
+    const result = publish(overrides)
+    expect(result.exit).not.toBe(0)
+    expect(result.calls).not.toMatch(/PATCH|POST/)
+  })
+
+  it('reads only the exact refs', () => {
+    const lure = `${old}\\trefs/heads/x/refs/heads/main\\n${old}\\trefs/heads/main\u2028/refs/heads/main\\n`
+    const result = publish({ REFS: `${lure}${base}\\trefs/heads/main\\n` })
+    expect(result.exit).toBe(0)
+    expect(result.calls).toContain('--force-with-lease=refs/heads/automation/graph: ')
   })
 })

@@ -538,7 +538,7 @@ The owner site: its front end, write protection, hosting and footer editing. 11 
 
 ## Deployment
 
-Images, deploys, repository process, records of failures and retention checks. 23 records, in ID order.
+Images, deploys, repository process, records of failures and retention checks. 24 records, in ID order.
 
 | ID       | Date       | Decision                                                               | Status                   |
 | -------- | ---------- | ---------------------------------------------------------------------- | ------------------------ |
