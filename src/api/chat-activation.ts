@@ -1,7 +1,7 @@
+import { activationRevision } from '../character/revision.js'
 import { getChat, setChatStatus } from '../settings/chats.js'
 import { scopeSnapshot, setSetting } from '../settings/settings.js'
 import type { RouteResult, SiteApiDeps } from './routes.js'
-import { packRevision } from './studio-packs.js'
 
 // Activation with a character (docs/trd/site.md#activation-with-a-character).
 
@@ -18,7 +18,9 @@ export function activateWithCharacter(deps: SiteApiDeps, choice: CharacterChoice
   const result = deps.storage.tx((db): { status: number; error: string } | { changed: boolean } => {
     const pack = deps.packs().packs.get(character)
     if (!pack) return { status: 400, error: 'unknown_character' }
-    if (packRevision(pack) !== choice.characterRevision) return { status: 409, error: 'stale_character' }
+    const current = activationRevision(pack)
+    if (current === undefined) return { status: 409, error: 'unverifiable_character' }
+    if (current !== choice.characterRevision) return { status: 409, error: 'stale_character' }
     const snapshot = scopeSnapshot(db, 'chat', chatId)
     if (snapshot.revision !== choice.expectedRevision) return { status: 409, error: 'stale_revision' }
     if (snapshot.effective['features.agents']?.value === true && !pack.lines.agents)

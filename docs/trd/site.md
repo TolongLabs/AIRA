@@ -184,16 +184,23 @@ revision and audit count intact. The classic direct API still accepts its origin
 
 ### Activation With a Character
 
-`PUT /api/chats/:id/status` with `status: "active"` also accepts `character`, `characterRevision` and
-`expectedRevision` together. `characterRevision` is the opaque pack `revision` that the owner previewed. A standalone `GET /api/characters` returns it
-for each pack; a host-managed one omits it. `expectedRevision` is the chat's `settingsRevision`. The three fields are all present
-or all absent, and `"pending"` refuses them, else 400 `invalid_body`.
+In a standalone installation, `PUT /api/chats/:id/status` with `status: "active"` also accepts `character`,
+`characterRevision` and `expectedRevision` together. The three fields are all present or all absent, and `"pending"`
+refuses them, else 400 `invalid_body`. A host-managed installation accepts none of them: its body stays
+`{ "status" }` alone, and anything more is 400 `invalid_body`.
+
+`characterRevision` is the opaque pack `revision` that the owner previewed. A standalone `GET /api/characters`
+returns it for each pack; a host-managed one omits it. It covers the pack's source (bundled or uploaded), its id,
+`card.yml`, `moods.yml`, `lines.yml` and every sticker a mood names: all that the pack loader reads. Other files in
+the folder do not count. A pack whose revision cannot be computed in full has none. It is separate from the Studio
+revision. `expectedRevision` is the chat's `settingsRevision`.
 
 One transaction writes the chat-level `character` and the active status, with their `setting_change` rows. The write
-is refused whole, and neither value changes, when:
+is refused whole, and neither value changes, when, checked in this order:
 
 - the pack is no longer loaded: 400 `unknown_character`;
-- the pack's bytes differ from the preview: 409 `stale_character`;
+- the pack's revision cannot be computed in full: 409 `unverifiable_character`;
+- the pack differs from the preview: 409 `stale_character`;
 - the chat's settings changed: 409 `stale_revision`;
 - the pack lacks lines that an enabled feature needs: 400 `pack_lines_missing`.
 
@@ -211,6 +218,8 @@ still never hold one.
 - Setting a value writes one row at the chosen level. Clearing it deletes the row and restores inheritance.
 - Feature switches are listed as a group with their inherited state.
 - The Replies switch requires a loaded effective character to activate a chat. An active chat can always be switched off.
+  A pending standalone chat has no Replies switch: Chat Settings activates it only through
+  [the preview](#starter-selection).
 - A change that binds a chat to a pack that is not loaded is refused with 400 `unknown_character`.
 
 ## Character Studio
@@ -232,10 +241,17 @@ activation.
   of that scope, Studio hides it, and Assign Persona keeps listing every loaded pack.
 - An uploaded pack with the id `example` is an ordinary pack in both modes.
 
-The label is presentation only. The id, the display name and the identity text of the pack do not change. Before
-activation, the owner sees a read-only preview: the pack's display name, id, languages and source. Selecting or
-previewing a pack activates nothing. If the selected pack disappears or changes before the owner applies it, the form
-keeps the choice visible, reports the refusal and asks the owner to choose again.
+The label is presentation only. The id, the display name and the identity text of the pack do not change.
+
+Chat Settings activates every pending standalone chat through one block, so the character and the status are one
+write. It preselects the chat's effective character when that pack is loaded. Before activation, the owner sees a
+read-only preview: the pack's display name, id, languages and source. Selecting or previewing a pack activates
+nothing. The preview holds the pack's revision and the chat's `settingsRevision` from the moment it was made. If
+either changes, or the pack disappears, the form keeps the choice visible, says why and asks the owner to choose
+again. After an activation, a chat that cannot be read back is not shown as pending: the page reports the failed
+refresh, offers Retry and keeps activation disabled.
+
+A shared picker changes a value only from its open list. Enter on a closed picker opens it.
 
 The [operation contract](#character-studio-operation-contract) describes validation, revisions, expression
 conversion and recovery. The [state matrix](dashboard-state.md) identifies read-only sources and activation.
