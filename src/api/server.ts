@@ -123,10 +123,8 @@ function siteFilePath(siteDir: string, pathname: string): string | undefined {
   return file.startsWith(root + sep) ? file : undefined
 }
 
-/** One file of the build, or undefined. */
-async function siteFile(siteDir: string, pathname: string): Promise<{ body: Buffer; type: string } | undefined> {
-  const file = siteFilePath(siteDir, pathname)
-  if (!file) return undefined
+/** The bytes and type of one resolved build file, or undefined. */
+async function siteFile(file: string): Promise<{ body: Buffer; type: string } | undefined> {
   const type = TYPES[extname(file).toLowerCase()]
   if (!type) return undefined
   try {
@@ -134,13 +132,6 @@ async function siteFile(siteDir: string, pathname: string): Promise<{ body: Buff
   } catch {
     return undefined
   }
-}
-
-/** The plain path of the HTML document a spelling resolves to, or the path itself for anything else. */
-function documentPath(siteDir: string, pathname: string): string {
-  const file = pathname.startsWith('/app/') ? siteFilePath(siteDir, pathname) : undefined
-  if (!file || extname(file).toLowerCase() !== '.html') return pathname
-  return '/app/' + relative(resolve(siteDir), file).split(sep).join('/')
 }
 
 const MAX_BODY_BYTES = 16 * 1024
@@ -542,8 +533,6 @@ export function createSiteApiServer(options: SiteApiServerOptions): Server {
     if (options.siteDir) {
       const standalone = options.installationMode === 'standalone'
       const dashboard = options.dashboardEntry || standalone
-      // Standalone matches the file, so no spelling of a classic entry document can serve it.
-      if (standalone) path = documentPath(options.siteDir, path)
       let redirect = dashboard ? entryAliases.get(path) : undefined
       if (path === '/app/notices.html' || path === '/automations/notices')
         redirect = dashboard ? '/automations/routines' : '/app/cron.html'
@@ -552,15 +541,27 @@ export function createSiteApiServer(options: SiteApiServerOptions): Server {
         response.writeHead(302, { location: redirect + query, 'cache-control': 'no-store' }).end()
         return
       }
-      if (standalone && /^\/app\/.*\.html$/i.test(path) && path !== '/app/preview.html')
-        return json(response, 404, { error: 'not_found' })
       if (dashboard && dashboardPage(path)) path = '/app/preview.html'
     }
     if (path === '/' && options.siteDir) {
       response.writeHead(302, { location: '/app/' }).end()
       return
     }
-    const file = options.siteDir && path.startsWith('/app/') ? await siteFile(options.siteDir, path) : undefined
+    // Resolved once: what is decided below is exactly what is served.
+    const target = options.siteDir && path.startsWith('/app/') ? siteFilePath(options.siteDir, path) : undefined
+    // The only HTML standalone serves is the dashboard document, under whatever spelling the request used.
+    if (
+      options.installationMode === 'standalone' &&
+      target &&
+      TYPES[extname(target).toLowerCase()]?.startsWith('text/html') &&
+      target !== resolve(options.siteDir!, 'preview.html')
+    ) {
+      const alias = entryAliases.get('/app/' + relative(resolve(options.siteDir!), target).split(sep).join('/'))
+      if (!alias) return json(response, 404, { error: 'not_found' })
+      response.writeHead(302, { location: alias + query, 'cache-control': 'no-store' }).end()
+      return
+    }
+    const file = target ? await siteFile(target) : undefined
     if (!file) {
       json(response, 404, { error: 'not_found' })
       return

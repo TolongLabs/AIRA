@@ -211,8 +211,9 @@ workspaces on demand. The [site build instructions](../../site/README.md) cover 
 - The selected dashboard entry sends `/` and `/app/` to `/overview`. Known deep links load the dashboard
   document. Legacy HTML bookmarks map to their corresponding destinations. Selecting the classic entry restores
   the original site under `/app/`. The [route matrix](dashboard-routes.md) lists both sets of paths.
-- Standalone matches the resolved file, not the request's spelling, so no escaped or dotted path serves a classic
-  entry document. A known one redirects to its dashboard destination; any other returns 404.
+- Standalone resolves a request to one file, once, and serves that file. The only HTML it serves is `preview.html`,
+  so no spelling of a path serves a classic entry document. A known one redirects to its dashboard destination; any
+  other returns 404.
 - Static files support GET and HEAD. Fingerprinted files under `/app/assets/` use an immutable year-long cache.
   Other static files use `no-cache`. Unknown assets and API paths keep their error status.
 - The browser stores the owner credential under `tolongai-token` and sends it in the `X-TolongAI-Token` header.
@@ -335,11 +336,15 @@ an interrupted step there. The dashboard does not run host commands.
 
 - `model` is true when an applied model revision runs. `whatsapp` is true when the route receipt is connected.
   `chat` is true when at least one chat is active with a loaded character.
-- `reply` is `none`, `generated` or `sent`. `generated` means that a turn in an active chat returned a reply: it
-  ended `delivered`, or `failed` with a fallback reply. A muted, declined or unanswered turn returns none. `sent`
-  means that the typed delivery ledger holds a `confirmed` row for such a turn. Neither value says that a person
-  received it. Both come from turn, inbound and delivery records, never from conversation rows, which are pruned
-  earlier ([retention](records.md#retention)).
+- `reply` is `none`, `generated` or `sent`. `generated` means that a turn in an active chat returned a reply that the
+  standalone route would send: it ended `delivered`, or `failed` with a fallback reply. A muted, declined or
+  unanswered turn returns none, and so does the no-reply sentinel `NO_REPLY`. `sent` means that the typed delivery
+  ledger holds a `confirmed` row for such a turn. Neither value says that a person received it. Both come from turn,
+  inbound and delivery records, never from conversation rows, which are pruned earlier
+  ([retention](records.md#retention)).
+- A ledger row proves that the reply passed the delivery filter. A route without receipts leaves none, and the turn
+  record keeps the reply's length but not its text. There a reply of exactly 8 characters, the sentinel's length, or
+  of no recorded length does not count. The next reply does.
 - `next` is the first unfinished item in the order `model`, `whatsapp`, `chat`, `reply`, then `confirm`. It is null
   when `state` is `complete`.
 - `POST /owner-api/core/setup/confirm` with body `{}` records the owner's statement that the reply arrived on
@@ -358,16 +363,26 @@ Health card and in System, not as a new setup.
 A record that cannot be read or parsed is reported as 503 `setup_unavailable`; it is not replaced, and the strip
 offers Retry without blocking the cards. A first write that fails does not stop start-up. The core keeps that decision
 in memory, answers 503 `setup_unavailable`, and tries the write again on each later read or confirm. Only a missing
-file is written. If the decision could never be stored, the next start decides again.
+file is written. A file that appears meanwhile must be a valid record before the kept decision is dropped. If the
+decision could never be stored, the next start decides again.
 
 The strip and the progress list follow these rules:
 
-- With no chat yet, the `chat` step tells the owner to message the bot first, then enable the chat with a character.
+- With no chat known, the `chat` step tells the owner to message the bot first, then enable the chat with a
+  character. This covers an empty, unavailable or malformed chat list. On Overview the strip and the Chats card use
+  one checked read of that list.
 - `completedBy: existing` is not shown as a reply that the owner received. It reads as setup skipped because AIRA was
   already in use.
-- The dashboard checks the shape of each setup answer. A malformed one is a failed read with Retry.
+- The dashboard checks the shape of each setup answer, including that `next` is the first unfinished item. A
+  malformed one is a failed read with Retry.
+- Readbacks and confirmations are ordered. An answer that is older than one already applied is dropped, and a
+  confirmation is followed by a fresh read.
+- Completion alone is permanent: the strip stays hidden afterwards. A later failed or malformed read still shows on
+  Service Health with Retry, without the milestones of the earlier answer.
 - The Service Health refresh control reads progress and diagnostics together. A failed health refresh withdraws the
   model roles and the Hermes receipt of the earlier answer.
+- A 401 withdraws the standalone readbacks that came with the refused credential before the sign-in prompt waits.
+  They are read again after sign-in.
 
 The example pack is available in Studio before activation. The model step links to System Settings, where the typed
 standalone model revision form replaces the legacy host editor. The form distinguishes saved, applied,

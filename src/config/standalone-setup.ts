@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { z } from 'zod'
 import type { PackSet } from '../character/loader.js'
+import { NO_REPLY } from '../gateway/response.js'
 import type { Logger } from '../records/logger.js'
 import { listChats } from '../settings/chats.js'
 import { resolveSettings } from '../settings/settings.js'
@@ -56,7 +57,8 @@ export function createStandaloneSetup(deps: StandaloneSetupDeps) {
   const path = join(deps.dataRoot, 'standalone', 'setup.json')
   const now = deps.now ?? (() => new Date())
 
-  /** Turn, inbound and delivery records only: conversation rows are pruned long before these. */
+  /** Turn, inbound and delivery records only: conversation rows are pruned long before these. A ledger row passed
+   *  the delivery filter. Without one, a length equal to the no-reply sentinel's cannot be told from it. */
   const reply = (): SetupMilestones['reply'] => {
     const sent = deps.storage.read((db) =>
       db
@@ -64,16 +66,18 @@ export function createStandaloneSetup(deps: StandaloneSetupDeps) {
           `WITH replied AS (
              SELECT EXISTS(SELECT 1 FROM standalone_delivery d
                            WHERE d.turn_id = t.turn_id AND d.state = 'confirmed') AS sent,
-                    EXISTS(SELECT 1 FROM inbound_message i
-                           WHERE i.turn_id = t.turn_id AND i.chat_id = t.chat_id AND i.state = 'answered') AS answered
+                    EXISTS(SELECT 1 FROM standalone_delivery d WHERE d.turn_id = t.turn_id) AS issued,
+                    t.reply_chars > 0 AND t.reply_chars <> @sentinel AND EXISTS(
+                      SELECT 1 FROM inbound_message i
+                      WHERE i.turn_id = t.turn_id AND i.chat_id = t.chat_id AND i.state = 'answered') AS answered
              FROM turn t
              JOIN chat c ON c.chat_id = t.chat_id AND c.status = 'active'
              WHERE t.state IN ('delivered', 'failed')
            )
-           SELECT max(sent) FROM replied WHERE sent OR answered`
+           SELECT max(sent) FROM replied WHERE issued OR answered`
         )
         .pluck()
-        .get()
+        .get({ sentinel: NO_REPLY.length })
     )
     return sent === null ? 'none' : sent === 1 ? 'sent' : 'generated'
   }
@@ -103,7 +107,8 @@ export function createStandaloneSetup(deps: StandaloneSetupDeps) {
   const store = (): void => {
     if (unstored === undefined) return
     try {
-      writePrivateText(path, unstored)
+      // A file that got there first replaces the decision only if it is a valid record.
+      if (!writePrivateText(path, unstored)) recordSchema.parse(JSON.parse(readPrivateText(path, 4096) ?? ''))
       unstored = undefined
     } catch {
       deps.logger.warn('setup.unavailable')

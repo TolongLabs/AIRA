@@ -15,7 +15,8 @@ import {
 } from '@/lib/core'
 import { Loading } from './loading'
 import { dashboardHref } from './navigation'
-import { setupSteps } from './setup-progress'
+import { useCoreRead, useRecheck } from './core-read'
+import { setupAction, setupSteps } from './setup-progress'
 import { SetupControl, SetupUnavailable, useSetup } from './setup-strip'
 
 /* Standalone first-run views (docs/trd/site.md#standalone-first-run). They use
@@ -33,47 +34,18 @@ function formatTime(value: string | null): string {
   return Number.isFinite(parsed) ? new Date(value).toLocaleString() : value
 }
 
+/** A failed read drops the earlier answer, and so does a refused credential. */
 function useStandaloneSnapshot() {
-  const [health, setHealth] = useState<CoreHealth | null>(null)
-  const [healthError, setHealthError] = useState(false)
-  const [config, setConfig] = useState<StandaloneConfigState | null>(null)
-  const [configError, setConfigError] = useState(false)
-  const [tick, setTick] = useState(0)
-  const generation = useRef(0)
-  const reload = useCallback(() => setTick((n) => n + 1), [])
-  useEffect(() => {
-    let live = true
-    const id = ++generation.current
-    setHealthError(false)
-    setConfigError(false)
-    core.health().then(
-      (value) => {
-        if (live && id === generation.current) setHealth(value)
-      },
-      () => {
-        if (!live || id !== generation.current) return
-        // The earlier answer no longer describes the core: its roles and route receipt go with it.
-        setHealth(null)
-        setHealthError(true)
-      }
-    )
-    core.standaloneConfig().then(
-      (value) => {
-        if (live && id === generation.current) setConfig(value)
-      },
-      () => {
-        if (live && id === generation.current) setConfigError(true)
-      }
-    )
-    return () => {
-      live = false
-    }
-  }, [tick])
-  useEffect(() => {
-    window.addEventListener('focus', reload)
-    return () => window.removeEventListener('focus', reload)
-  }, [reload])
-  return { health, healthError, config, configError, reload }
+  const [tick, reload] = useRecheck()
+  const health = useCoreRead(core.health, tick)
+  const config = useCoreRead(core.standaloneConfig, tick)
+  return {
+    health: health.data ?? null,
+    healthError: Boolean(health.error),
+    config: config.data ?? null,
+    configError: Boolean(config.error),
+    reload
+  }
 }
 
 function serviceLabel(health: CoreHealth | null): string {
@@ -180,6 +152,7 @@ function StatusList({
 }
 
 function SetupList({ setup, refresh }: { setup: ReturnType<typeof useSetup>; refresh: () => void }) {
+  const chats = useCoreRead(core.checkedChats, setup.tick)
   return (
     <section className="dashboard-pane">
       <h2 className="dashboard-pane-title">Setup Progress</h2>
@@ -203,7 +176,7 @@ function SetupList({ setup, refresh }: { setup: ReturnType<typeof useSetup>; ref
           </p>
           {setup.progress.next && (
             <div className="flex flex-wrap items-center gap-2">
-              <p className="m-0">{setup.action}</p>
+              <p className="m-0">{setupAction(setup.progress, !chats.data?.chats.length)}</p>
               {/* The route step is finished on this page, with the Hermes commands below. */}
               {setup.progress.next !== 'whatsapp' && <SetupControl setup={setup} />}
             </div>

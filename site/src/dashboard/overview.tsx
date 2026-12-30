@@ -16,7 +16,7 @@ const noEntries = (record: object) => Object.keys(record).length === 0
 export function Overview() {
   const host = useApi<Dashboard>('/api/dashboard')
   const routines = useApi<{ jobs: CronJob[] }>('/api/cron')
-  const chats = useCoreRead(core.chats)
+  const chats = useCoreRead(core.checkedChats)
   const activity = useCoreRead(core.activity)
   return (
     <OverviewBoard
@@ -34,11 +34,11 @@ export function Overview() {
 export function StandaloneOverview() {
   const [tick, reload] = useRecheck()
   const health = useCoreRead(core.health, tick)
-  const chats = useCoreRead(core.chats, tick)
+  const chats = useCoreRead(core.checkedChats, tick)
   const activity = useCoreRead(core.activity, tick)
   return (
     <>
-      <SetupStrip />
+      <SetupStrip chats={chats.data?.chats} />
       <OverviewBoard
         health={cardState({ data: health.data && standaloneUnits(health.data), error: health.error }, none, reload)}
         chats={cardState({ data: chats.data?.chats, error: chats.error }, noRows, reload)}

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { createAnswerGuard } from '../../site/src/dashboard/answer-guard.js'
 import { cardState, standaloneUnits } from '../../site/src/dashboard/card-state.js'
 import { setupAction, setupSteps } from '../../site/src/dashboard/setup-progress.js'
 import { CoreError, type CoreHealth, core, type SetupProgress, useCoreTransport } from '../../site/src/lib/core.js'
@@ -82,6 +83,19 @@ describe('setup progress', () => {
     await expect(core.setup()).resolves.toEqual(answer)
   })
 
+  it('requires next to be the first unfinished milestone', async () => {
+    const done = { model: true, whatsapp: true, chat: true, reply: 'sent' as const }
+    for (const [milestones, next] of [
+      [{ ...done, model: false }, 'confirm'],
+      [{ ...done, whatsapp: false }, 'chat'],
+      [{ ...done, reply: 'none' as const }, 'confirm'],
+      [done, 'reply']
+    ] as const) {
+      useCoreTransport(async () => new Response(JSON.stringify({ ...answer, milestones, next }), { status: 200 }))
+      await expect(core.setup()).rejects.toMatchObject({ code: 'setup_unavailable' })
+    }
+  })
+
   it('names a skipped setup instead of claiming the owner received a reply', () => {
     const steps = setupSteps({ ...answer, state: 'complete', completedBy: 'existing', next: null })
     expect(steps.map((step) => step.label)).not.toContain('Reply Received')
@@ -95,5 +109,23 @@ describe('setup progress', () => {
   it('asks for a first message while there is no chat', () => {
     expect(setupAction(answer, true)).toBe('Message the Bot First, Then Enable the Chat with a Character')
     expect(setupAction(answer, false)).toBe('Enable a Chat with a Character')
+  })
+})
+
+describe('answer order', () => {
+  it('drops an older read, and any read that a write overtook', () => {
+    const guard = createAnswerGuard()
+    const older = guard.read()
+    const newer = guard.read()
+    expect(newer()).toBe(true)
+    expect(older()).toBe(false)
+    const before = guard.read()
+    const written = guard.write()
+    const during = guard.read()
+    expect(during()).toBe(false)
+    written()
+    expect(before()).toBe(false)
+    expect(during()).toBe(false)
+    expect(guard.read()()).toBe(true)
   })
 })

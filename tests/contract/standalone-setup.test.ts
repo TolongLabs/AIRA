@@ -11,6 +11,7 @@ import { createStandaloneSetup } from '../../src/config/standalone-setup.js'
 import { createStandaloneDeliveryLedger } from '../../src/gateway/standalone-delivery.js'
 import { createLogger } from '../../src/records/logger.js'
 import { pruneRecords } from '../../src/records/retention.js'
+import { updateTurnRecord } from '../../src/records/turn-record.js'
 import { ensureChat, setChatStatus } from '../../src/settings/chats.js'
 import { setSetting } from '../../src/settings/settings.js'
 import type { Storage } from '../../src/storage/database.js'
@@ -349,7 +350,14 @@ function finishTurn(
   const turnId = 'turn-' + mid
   receiveInbound(storage, { chatId, mid, senderId: 'synthetic-subject' })
   openTurn(storage, { turnId, chatId, senderId: 'synthetic-subject', kind: 'reply', mids: [mid] })
-  closeTurn(storage, { turnId, state, replyMid: mid, ...(reply === undefined ? {} : { reply }) })
+  closeTurn(storage, {
+    turnId,
+    state,
+    replyMid: mid,
+    ...(reply === undefined ? {} : { reply }),
+    // The pipeline records the reply length with the close.
+    also: (db) => updateTurnRecord(db, turnId, { replyChars: reply?.length ?? 0 })
+  })
   return turnId
 }
 
@@ -369,6 +377,29 @@ describe('standalone setup evidence', () => {
     ledger.claim({ ...binding, id })
     expect(ledger.ack({ ...binding, id, outcome: 'confirmed' })).toBe(true)
     expect(setup.read().milestones.reply).toBe('sent')
+  })
+
+  it('does not count a stored no-reply sentinel, which the delivery filter never sends', () => {
+    const { storage, chatId, setup } = bareSetup()
+    setup.seed()
+    finishTurn(storage, chatId, 'sentinel', 'failed', 'NO_REPLY')
+    expect(setup.read()).toMatchObject({ milestones: { reply: 'none' }, next: 'reply' })
+    finishTurn(storage, chatId, 'sent', 'delivered', 'a reply that would be sent')
+    expect(setup.read().milestones.reply).toBe('generated')
+  })
+
+  it('keeps the decision when a damaged file takes its place, and stores it once that file is gone', () => {
+    const root = tmpDir('aira-setup-bare-')
+    const directory = join(root, 'standalone')
+    mkdirSync(directory, { mode: 0o500 })
+    const { storage, chatId, setup } = bareSetup(root)
+    setup.seed()
+    chmodSync(directory, 0o700)
+    writeFileSync(record(root), '{ not json', { mode: 0o600 })
+    expect(() => setup.read()).toThrow('setup_unavailable')
+    finishTurn(storage, chatId, 'later', 'delivered', 'a reply during this run')
+    rmSync(record(root))
+    expect(setup.read()).toMatchObject({ state: 'open', completedBy: null, next: 'confirm' })
   })
 
   it('keeps the first decision in memory until it can be stored', () => {

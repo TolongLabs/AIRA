@@ -170,17 +170,39 @@ function setupAnswer(value: unknown): SetupProgress {
   const answer = value as Partial<SetupProgress> | null
   const done = answer?.milestones
   const open = answer?.state === 'open'
+  const first = !done?.model
+    ? 'model'
+    : !done.whatsapp
+      ? 'whatsapp'
+      : !done.chat
+        ? 'chat'
+        : done.reply === 'none'
+          ? 'reply'
+          : 'confirm'
   const valid =
     answer?.schemaVersion === 1 &&
     (open || answer.state === 'complete') &&
     (open ? answer.completedBy === null : ['owner', 'existing'].includes(answer.completedBy!)) &&
-    (open ? ['model', 'whatsapp', 'chat', 'reply', 'confirm'].includes(answer.next!) : answer.next === null) &&
+    answer.next === (open ? first : null) &&
     typeof done?.model === 'boolean' &&
     typeof done.whatsapp === 'boolean' &&
     typeof done.chat === 'boolean' &&
     ['none', 'generated', 'sent'].includes(done.reply)
   if (!valid) throw new CoreError(502, 'setup_unavailable')
   return answer as SetupProgress
+}
+
+/** The chat fields the Overview draws. Anything else is a failed read, never a partly drawn card. */
+function chatList(value: unknown): { chats: CoreChat[] } {
+  const answer = value as { chats?: unknown } | null
+  const valid =
+    Array.isArray(answer?.chats) &&
+    answer.chats.every((row: Partial<CoreChat> | null) => {
+      const text = [row?.chatId, row?.waId, row?.label].every((field) => typeof field === 'string')
+      return text && ['dm', 'group'].includes(row!.type!) && ['pending', 'active'].includes(row!.status!)
+    })
+  if (!valid) throw new CoreError(502, 'invalid_answer')
+  return answer as { chats: CoreChat[] }
 }
 
 export interface CoreConfigStatus {
@@ -301,6 +323,7 @@ export const core = {
     put<{ saved: boolean }>(`/api/${kind}/${encodeURIComponent(id)}/profile-image`, { image, mime }),
   tools: () => call<CoreToolCatalog>('/api/tools'),
   chats: () => call<{ chats: CoreChat[] }>('/api/chats'),
+  checkedChats: () => call<unknown>('/api/chats').then(chatList),
   characters: () =>
     call<{ characters: CoreCharacter[]; faults: { id: string; reason: string }[]; footerKinds: FooterKindInfo[] }>(
       '/api/characters'

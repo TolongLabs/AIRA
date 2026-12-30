@@ -83,6 +83,59 @@ describe('standalone owner authentication', () => {
     }
   })
 
+  it('decides on the one file a standalone request resolves to, and serves only preview.html as HTML', async () => {
+    const site = tmpDir('aira-owner-site-')
+    mkdirSync(join(site, 'assets'))
+    writeFileSync(join(site, 'preview.html'), '<!doctype html><title>Fixture dashboard</title>')
+    for (const name of ['index', 'library']) writeFileSync(join(site, name + '.html'), '<title>Classic fixture</title>')
+    // An upper-case name that exists, and a directory a newline can hide in.
+    writeFileSync(join(site, 'UPPER.HTML'), '<title>Classic fixture</title>')
+    mkdirSync(join(site, '\n%2F..%2F'), { recursive: true })
+    const table = [
+      '/app/%0A%252F..%252Flibrary.html',
+      '/app/%0D%252F..%252Flibrary.html',
+      '/app/%250A%252F..%252Flibrary.html',
+      '/app/%252F..%252Flibrary.html',
+      '/app/lib%2572ary.html',
+      '/app/library%252ehtml',
+      '/app/assets%252F..%252Flibrary.html',
+      '/app/library.html%00',
+      '/app/library%00.html',
+      '/app/%0A/../library.html',
+      '/app/..%5Clibrary.html',
+      '/app/assets%5C..%5Clibrary.html',
+      '/app/assets/../library.html',
+      '/app/assets/%2E%2E/library.html',
+      '/app//library.html',
+      '/app/library.html.',
+      '/app/library.html%20',
+      '/app/LIBRARY.HTML',
+      '/app/library.HTML',
+      '/app/UPPER.HTML'
+    ]
+    const raw = (url: string, path: string) =>
+      new Promise<{ status: number; body: string }>((done, fail) => {
+        get(url, { path }, (response) => {
+          let body = ''
+          response.on('data', (chunk) => (body += chunk))
+          response.on('end', () => done({ status: response.statusCode!, body }))
+        }).on('error', fail)
+      })
+    const standalone = await start(tmpDir('aira-owner-'), { AIRA_INSTALL_MODE: 'standalone' }, site)
+    for (const path of table) {
+      const answer = await raw(standalone.url, path)
+      expect([302, 404], path).toContain(answer.status)
+      expect(answer.body, path).not.toContain('Classic fixture')
+    }
+    expect((await raw(standalone.url, '/overview')).body).toContain('Fixture dashboard')
+    expect((await raw(standalone.url, '/app/preview.html')).body).toContain('Fixture dashboard')
+    // Legacy still decodes once and serves what that names.
+    const legacy = await start(tmpDir('aira-owner-'), {}, site)
+    expect((await raw(legacy.url, '/app/%0A%252F..%252Flibrary.html')).status).toBe(404)
+    for (const path of ['/app/library.html', '/app/UPPER.HTML', '/app/assets/../library.html'])
+      expect((await raw(legacy.url, path)).body, path).toContain('Classic fixture')
+  })
+
   it('protects every core and host route using its private per-install credential', async () => {
     const root = tmpDir('aira-owner-')
     const site = tmpDir('aira-owner-site-')
