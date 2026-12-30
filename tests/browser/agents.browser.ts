@@ -39,6 +39,18 @@ it('manages agent access on the signed-in dashboard through confirmation and can
     }
     const id = add('Owner fixture', 'owner')
     add('Review fixture', 'review')
+    const quiet = add('Quiet fixture', 'quiet')
+    function ask(subject: string) {
+      app.storage.tx((db) =>
+        db
+          .prepare(
+            `INSERT OR REPLACE INTO agent_request SELECT subject_id,chat_id,'pending',?,NULL
+            FROM identity JOIN chat USING(wa_id) WHERE subject_id=?`
+          )
+          .run(new Date().toISOString(), subject)
+      )
+    }
+    ask(id)
     const origin = 'http://127.0.0.1:' + (await app.listenSite(0, '127.0.0.1')).port
     const browser = await chromium.launch()
     try {
@@ -52,21 +64,46 @@ it('manages agent access on the signed-in dashboard through confirmation and can
       await page.goto(origin + '/app/preview/automations/routines')
       await page.getByPlaceholder('owner token').fill(token)
       await page.getByRole('button', { name: 'Sign in' }).click()
-      await page.getByRole('link', { name: 'Agents', exact: true }).click()
+      await page.getByRole('link', { name: 'Agents (1)', exact: true }).click()
       const table = page.getByRole('table', { name: 'Agent access' })
       const row = table.getByRole('row').filter({ hasText: 'Owner fixture' })
-      await expect(row).toContainText('No access')
+      await expect(row).toContainText('Requested access')
+      // Someone who never asked is not listed, and a table with no bulk action has no checkboxes.
+      await expect(table).not.toContainText('Review fixture')
+      await expect(table.getByRole('checkbox')).toHaveCount(0)
       await page.route(
         '**/owner-api/core/agents/people/*',
         (route) => route.fulfill({ status: 400, json: { error: 'pack_lines_missing' } }),
         { times: 1 }
       )
-      await row.getByRole('button', { name: 'Allow' }).click()
+      await row.getByRole('button', { name: 'Approve' }).click()
       await expect(page.getByRole('alert')).toContainText('Add agent lines')
-      await expect(row).toContainText('No access')
-      await row.getByRole('button', { name: 'Allow' }).click()
+      await expect(row).toContainText('Requested access')
+      await row.getByRole('button', { name: 'Approve' }).click()
       await expect(page.getByText(/Add agent lines/)).toHaveCount(0)
       await expect(row).toContainText('Allowed')
+      await expect(page.getByRole('link', { name: 'Agents', exact: true })).toBeVisible()
+      const other = table.getByRole('row').filter({ hasText: 'Quiet fixture' })
+      const refresh = page.getByRole('button', { name: 'Refresh', exact: true })
+      ask(quiet)
+      await refresh.click()
+      // A decision on a request that changed meanwhile is refused.
+      await expect(other).toBeVisible()
+      app.storage.tx((db) => db.exec("UPDATE agent_request SET requested_at='2020-01-01T00:00:00.000Z'"))
+      await other.getByRole('button', { name: 'Decline' }).click()
+      await expect(page.getByRole('alert')).toContainText('This request has changed')
+      ask(quiet)
+      await refresh.click()
+      await expect(page.getByRole('alert')).toHaveCount(0)
+      await other.getByRole('button', { name: 'Decline' }).click()
+      await expect(other).toHaveCount(0)
+      ask(quiet)
+      await refresh.click()
+      await other.getByRole('button', { name: 'Block' }).click()
+      await page.getByRole('dialog').getByRole('button', { name: 'Block', exact: true }).click()
+      await expect(other).toContainText('Blocked')
+      await other.getByRole('button', { name: 'Unblock' }).click()
+      await expect(other).toHaveCount(0)
       const at = new Date().toISOString()
       app.storage.tx((db) => {
         db.prepare("INSERT INTO agent_client VALUES ('app','registered','codex','[]',?,?)").run(at, at)
@@ -107,13 +144,16 @@ it('manages agent access on the signed-in dashboard through confirmation and can
       await page.setViewportSize({ width: 375, height: 812 })
       await snapshot(page, 'agents-mobile')
       await action('Remove')
-      await expect(row).toContainText('No access')
+      await expect(row).toHaveCount(0)
+      ask(id)
+      await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+      await expect(row).toContainText('Requested access')
       const query = page.getByRole('searchbox', { name: 'Search people' })
       await query.fill('no such fixture')
       await expect(page.getByText(/No matching people/)).toBeVisible()
       await query.clear()
       await page.reload()
-      await expect(row).toContainText('No access')
+      await expect(row).toContainText('Requested access')
       await checkDirectory(page)
       expect(errors).toEqual([])
     } finally {
@@ -147,7 +187,8 @@ async function checkDirectory(page: Page) {
       machines: 1234,
       apps: 3,
       connections: 1234,
-      lastUsedAt: time
+      lastUsedAt: time,
+      request: null
     }))
   }
   let count = 0
@@ -155,7 +196,7 @@ async function checkDirectory(page: Page) {
     route.fulfill({ json: { ...fixture, people: fixture.people.slice(0, count) } })
   )
   await refresh.click()
-  await expect(page.getByText(/Activate a direct chat/)).toBeVisible()
+  await expect(page.getByText(/Nobody has asked yet/)).toBeVisible()
   count = 1
   await refresh.click()
   await expect(table).toContainText(longName)
@@ -189,13 +230,8 @@ async function checkDirectory(page: Page) {
   await page.locator('html').evaluate((element) => element.setAttribute('style', 'zoom: 2'))
   await fits()
   await page.locator('html').evaluate((element) => element.removeAttribute('style'))
-  await rows.first().getByRole('checkbox').check()
   await page.getByRole('button', { name: 'Next page' }).click()
   await expect(rows.first()).toContainText('Synthetic 20')
-  await page.getByRole('button', { name: 'Review', exact: true }).click()
-  await expect(dialog).toContainText(longName)
-  await page.keyboard.press('Escape')
-  await page.getByRole('button', { name: 'Clear selection' }).click()
   await page.getByRole('searchbox', { name: 'Search people' }).fill('Synthetic 999')
   await expect(rows).toHaveCount(1)
   await expect(rows.first()).toContainText('Synthetic 999')

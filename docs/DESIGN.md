@@ -81,11 +81,11 @@ loading, offline, error, retry and keyboard states follow the shared controls.
 
 ## Tables and bulk actions
 
-Tables support multi-select with pagination once the page limit is exceeded, and selection
+Tables with a bulk action support multi-select with pagination once the page limit is exceeded, and selection
 survives page changes within the view. Bulk actions appear in a viewport-centered bottom
 island that is 36 pixels tall and visually thin, with 44-pixel hit areas and a 16-pixel
 bottom inset. The island only offers actions relevant to its table and dismisses when
-selection clears.
+selection clears. A table without a bulk action shows no checkboxes.
 
 ## Surfaces, layout, and modality
 

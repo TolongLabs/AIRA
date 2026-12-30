@@ -1,5 +1,5 @@
 import { authHeaders, requestToken } from '@/lib/api'
-import { useCoreTransport } from '@/lib/core'
+import { core, onAgentRequests, useCoreTransport } from '@/lib/core'
 import { lazy, startTransition, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -231,6 +231,14 @@ function Dashboard() {
     document.documentElement.dataset.theme = theme
     persist(themeKey, theme)
   }, [theme])
+  const [requests, setRequests] = useState(0)
+  useEffect(() => {
+    if (section !== 'automations' || standalone) return
+    const stop = onAgentRequests(setRequests)
+    // The Agents page loads and reports its own list. Elsewhere, only the count is needed.
+    if (path !== 'automations/agents') void core.agents().catch(() => {})
+    return stop
+  }, [path, section, standalone])
   useEffect(() => {
     document.title = title + ' · AIRA'
   }, [title])
@@ -342,7 +350,7 @@ function Dashboard() {
                           active: path !== 'automations/agents'
                         },
                         {
-                          label: 'Agents',
+                          label: requests ? `Agents (${requests})` : 'Agents',
                           href: dashboardHref('automations/agents'),
                           active: path === 'automations/agents'
                         }

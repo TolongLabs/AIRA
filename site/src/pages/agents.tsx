@@ -78,16 +78,20 @@ export default function AgentsPage() {
     return request(core.agents)
   }
   function changeAccess(person: AgentPerson, change: AgentChange) {
+    const asked = person.request?.state === 'pending'
     const messages = {
       allow: 'Access allowed',
       remove: 'Access removed',
       disconnect: 'Agents disconnected',
-      clear_conflict: 'Conflict cleared'
+      clear_conflict: 'Conflict cleared',
+      decline: 'Request declined',
+      block: 'Requests blocked',
+      unblock: 'Requests unblocked'
     }
     return request(
-      () => core.changeAgentPerson(person.subjectId, change),
+      () => core.changeAgentPerson(person.subjectId, change, asked ? person.request?.at : undefined),
       messages[change] + ' for ' + person.name + '.',
-      change !== 'allow'
+      !['allow', 'decline', 'unblock'].includes(change)
     )
   }
   useEffect(() => {
@@ -97,7 +101,8 @@ export default function AgentsPage() {
     }
   }, [])
   function actions(person: AgentPerson) {
-    const { allowed, conflicted, name, connections } = person
+    const { allowed, conflicted, name, connections, request } = person
+    const asked = request?.state === 'pending'
     return (
       <div className="agent-actions" role="group" aria-label={'Access for ' + name}>
         {conflicted && (
@@ -129,16 +134,42 @@ export default function AgentsPage() {
             failureText={error}
             onConfirm={() => changeAccess(person, 'remove')}
           />
-        ) : (
-          <Button size="sm" disabled={pending || conflicted} onClick={() => void changeAccess(person, 'allow')}>
-            Allow
+        ) : null}
+        {request?.state === 'blocked' && (
+          <Button size="sm" disabled={pending} onClick={() => void changeAccess(person, 'unblock')}>
+            Unblock
           </Button>
+        )}
+        {asked && (
+          <>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={pending || conflicted}
+              onClick={() => void changeAccess(person, 'allow')}
+            >
+              Approve
+            </Button>
+            <Button size="sm" disabled={pending} onClick={() => void changeAccess(person, 'decline')}>
+              Decline
+            </Button>
+            <ConfirmAction
+              label="Block"
+              question={'Block agent requests from ' + name + '?'}
+              warning="They can still chat with AIRA. You can unblock them here later."
+              disabled={pending}
+              failureText={error}
+              onConfirm={() => changeAccess(person, 'block')}
+            />
+          </>
         )}
       </div>
     )
   }
   const search = query.trim().toLocaleLowerCase()
-  const people = data?.people.filter((p) => p.name.toLocaleLowerCase().includes(search)) ?? []
+  // Someone who has no access and has not asked has nothing to act on here.
+  const listed = data?.people.filter((p) => p.allowed || p.conflicted || p.request) ?? []
+  const people = listed.filter((p) => p.name.toLocaleLowerCase().includes(search))
   return (
     <div className="automations-wrap agent-access">
       <section className="automations-list" aria-busy={pending}>
@@ -148,7 +179,10 @@ export default function AgentsPage() {
             Refresh
           </Button>
         </div>
-        <p>Allow someone to connect their own coding agents. This also turns on Agents in their direct chat.</p>
+        <p>
+          People ask for access by sending <code>/dev</code> to AIRA. Approving someone also turns on Agents in their
+          direct chat.
+        </p>
         {error && (
           <p className="automations-alert" role="alert">
             {error}
@@ -158,7 +192,7 @@ export default function AgentsPage() {
         {!data && pending && <Loading>Loading people…</Loading>}
         {data && (
           <>
-            {data.people.length > 0 && (
+            {listed.length > 0 && (
               <Field label="Search people">
                 <Input
                   type="search"
@@ -186,7 +220,7 @@ export default function AgentsPage() {
               emptyMessage={
                 search
                   ? 'No matching people. Clear the search to see everyone.'
-                  : 'Activate a direct chat to make that person available here.'
+                  : 'Nobody has asked yet. People you chat with can send /dev to AIRA.'
               }
               columns={[
                 {
@@ -196,7 +230,13 @@ export default function AgentsPage() {
                     <>
                       <bdi>{p.name}</bdi>
                       <small>
-                        {p.allowed ? 'Allowed' : 'No access'}
+                        {p.request?.state === 'pending' ? (
+                          <span className="agent-request">Requested access · {time(p.request.at)}</span>
+                        ) : p.allowed ? (
+                          'Allowed'
+                        ) : (
+                          'Blocked'
+                        )}
                         {p.conflicted ? ' · Identity conflict' : ''}
                       </small>
                     </>
@@ -205,14 +245,15 @@ export default function AgentsPage() {
                 {
                   id: 'usage',
                   header: 'Connections',
-                  render: (p) => (
-                    <>
-                      {numbers.format(p.machines)} {p.machines === 1 ? 'machine' : 'machines'} ·{' '}
-                      {numbers.format(p.apps)} {p.apps === 1 ? 'app' : 'apps'}
-                    </>
-                  )
+                  render: (p) =>
+                    p.allowed ? (
+                      <>
+                        {numbers.format(p.machines)} {p.machines === 1 ? 'machine' : 'machines'} ·{' '}
+                        {numbers.format(p.apps)} {p.apps === 1 ? 'app' : 'apps'}
+                      </>
+                    ) : null
                 },
-                { id: 'last', header: 'Last used', render: (p) => time(p.lastUsedAt) },
+                { id: 'last', header: 'Last used', render: (p) => (p.allowed ? time(p.lastUsedAt) : null) },
                 { id: 'access', header: 'Actions', render: actions }
               ]}
             />

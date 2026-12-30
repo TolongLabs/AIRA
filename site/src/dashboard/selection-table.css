@@ -19,7 +19,7 @@
 .selection-table tbody tr:focus-within {
   scroll-margin-bottom: 76px;
 }
-.selection-table :is(th, td):first-child {
+.selection-table[data-selectable='true'] :is(th, td):first-child {
   width: 44px;
   padding: 0;
 }
