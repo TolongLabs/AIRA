@@ -175,7 +175,7 @@ paid provider request; a separate explicit model test or actual configured turn 
 provider-call success.
 
 The optional boolean `imageInput` on each reply role declares [image input](models.md#image-input).
-A core advertising `supportsImageInput: true` accepts it through the owner API and the System Settings
+A core advertising `supportsImageInput: true` accepts it through the owner API and the Host Settings
 switch. An omitted choice keeps the setting for the same provider, model and endpoint. A different target
 uses the provider default unless explicitly configured. New revisions store overrides in a private
 `<uuid>.images.json` file with `schemaVersion: 1` and optional boolean `main` and `fallback`. A missing
@@ -200,6 +200,44 @@ Explicit `media:null` disables it; a nonnull target has optional write-only `api
 empty and explicit-null semantics. Only the applied revision and a configured main may supply the media
 watcher model/key at runtime; never inherit a legacy environment key, base config target or host media directory. Preparing and
 applying a role does not negotiate an inbound transport capability and makes no provider call.
+
+### Shared Model Editor
+
+Both installation modes edit reply models at **System**, **Host Settings**, **Models** (`/system/settings#models`). The
+page shows a Primary Model card and a Fallback Model card, a status refresh, and one route editor, in that order. The
+cards, the editor controls and the save states are shared components. Each mode has its own adapter, and an adapter
+offers a control only when its backend supports it.
+
+| Part                                   | Host-managed adapter                            | Standalone adapter                                         |
+| -------------------------------------- | ----------------------------------------------- | ---------------------------------------------------------- |
+| Source and writer                      | Host settings service and its file revision     | `standalone-config` and its revision ids                   |
+| Routes                                 | Model API, AIRA router, core Claude Code runner | Model API only. Other routes are not listed                |
+| Provider, model, effort, endpoint      | Yes                                             | Yes                                                        |
+| Credential                             | Separate Credentials tab, by variable name      | Write-only field in the role's own form                    |
+| Prices and image input                 | Core Configuration tab                          | In the role's form. Image input needs `supportsImageInput` |
+| Media role                             | Core Configuration tab                          | Own form, only when `optionalRoles` holds `media`          |
+| Turning the fallback off               | By route                                        | A switch. It saves `fallback: null`                        |
+| Core Configuration and Credentials tab | Yes                                             | Not listed. A direct hash opens Models                     |
+
+The standalone form offers **Anthropic** and **OpenAI-Compatible** as providers. On a first setup it preselects
+Anthropic with its public endpoint and names it as the recommended choice; nothing is saved until the owner saves. The
+primary model comes first, and the fallback stays off until the owner turns it on.
+
+One save writes one revision with all roles. Changing one role sends the other roles as they were read, so a save never
+resets a setting that the owner did not change. An empty credential field keeps the saved value; removing it is a
+separate switch. A credential never returns to the page.
+
+The page shows one save state in words: Saved, Applying, Active, Failed or Unknown. **Active** needs an authoritative
+readback: the applied revision equals the saved one, or the host service reports `current`. A state that no readback
+confirms is Unknown, never Failed or Active.
+
+The standalone adapter also names the revision that still runs, stops waiting for an activation after 60 seconds, drops
+an answer that is older than the one shown, and keeps the draft of a stale save with a comparison by role. The host
+adapter keeps its own save and apply behaviour.
+
+On a standalone page the model status shows the last call only. The live check of
+[Model Status](site.md#model-status) runs when the owner presses **Refresh status**, never on opening the page or
+during setup, because it contacts the provider. Setup makes no model call.
 
 ### Typed Owner Operations
 

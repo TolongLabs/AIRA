@@ -103,7 +103,7 @@ inheritance still come from `GET /api/chats` and writes use the existing setting
 
 ### Model Status
 
-The Models tab of System Settings shows, on each reply model card, whether that model can answer now, and its
+The Models tab of Host Settings shows, on each reply model card, whether that model can answer now, and its
 balance where the provider reports one. `GET /owner-api/core/model-status` (owner token required) answers `roles`,
 one entry per role that has a model set (`main`, then `fallback`). Both roles are checked at the same time:
 
@@ -114,6 +114,8 @@ one entry per role that has a model set (`main`, then `fallback`). Both roles ar
   checked with `GET <baseUrl>/v1/models`; OpenRouter with `GET /api/v1/key`; any other OpenAI-compatible endpoint
   with `GET <baseUrl>/models`, which some servers answer without checking the key. Redirects are not followed, so a key
   never reaches another host. The check is free: it never calls a model.
+  On a standalone installation only `?refresh=1` makes the live request. Without it, the core returns the last check of
+  this process, or `unsupported` with the detail "Not checked yet", and contacts no provider.
 - `lastCall`: the newest `model_call` row of that role (`at`, `ok`, and its `failureKind` when it failed), or `null`.
 - `balance`: OpenRouter only. `remainingUsd` (credits less usage) comes from `GET /api/v1/credits`, which OpenRouter
   may refuse to a key that cannot manage the account; `keyLimitRemainingUsd` and `keyLimitReset` (an interval such as
@@ -459,11 +461,12 @@ The example pack is the only character of a new installation. Studio shows it re
 Chat Settings and Chat Defaults leave it out until it is assigned. So Service Health sends the owner to the Chats
 directory for this step: select the chat, Assign Persona, Example, then select it again, Review, Activate.
 
-The model step links to System Settings, where the typed
+The model step links to the
+[shared model editor](dashboard-state.md#shared-model-editor), where the typed
 standalone model revision form replaces the legacy host editor. The form distinguishes saved, applied,
 invalid and pending revisions and displays recoverable activation failures. It never retrieves raw
 credentials; empty key input means unchanged and a deliberate clear removes it from the saved revision.
-When the protected model DTO advertises the optional media role, the existing System Settings form offers
+When the protected model DTO advertises the optional media role, the existing Host Settings form offers
 a separate Gemini model ID and write-only key with enable/disable and saved/applied readback. Omit the
 control and the edit field on an older core. A configured watcher does not enable inbound transport or
 other legacy controls.

@@ -12,6 +12,8 @@ export interface ModelStatusDeps {
   storage: Storage
   fetch?: typeof fetch
   now?: () => number
+  /** A standalone core contacts a provider only for a refresh. */
+  liveOnRefreshOnly?: boolean
 }
 
 type Role = 'main' | 'fallback'
@@ -234,8 +236,12 @@ export function createModelStatus(deps: ModelStatusDeps): { get(refresh: boolean
                   : 'No API key here'
               check = { state: 'unsupported', checkedAt: new Date(now()).toISOString(), detail }
             } else {
-              cachedResult = await checked(def, key, refresh)
-              check = cachedResult.check
+              cachedResult = deps.liveOnRefreshOnly && !refresh ? cache.get(def.role) : await checked(def, key, refresh)
+              check = cachedResult?.check ?? {
+                state: 'unsupported',
+                checkedAt: new Date(now()).toISOString(),
+                detail: 'Not checked yet'
+              }
             }
             return {
               role: def.role,
