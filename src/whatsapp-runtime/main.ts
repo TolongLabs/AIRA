@@ -25,8 +25,9 @@ function directory(name: string): string {
 try {
   // The bridge inherits this, so its session files are private.
   process.umask(0o077)
-  const token = readPrivateText(required('AIRA_LINK_TOKEN_FILE'), 65)?.trim()
-  if (!token || !/^[0-9a-f]{64}$/.test(token)) throw new Error('invalid link credential')
+  const stored = readPrivateText(required('AIRA_LINK_TOKEN_FILE'), 65)
+  if (!stored || !/^[0-9a-f]{64}\n$/.test(stored)) throw new Error('invalid link credential')
+  const token = stored.slice(0, 64)
   const treeId = required('AIRA_TREE_ID')
   if (!/^[0-9a-f]{64}$/.test(treeId)) throw new Error('invalid tree id')
   const runtime = createRuntime({

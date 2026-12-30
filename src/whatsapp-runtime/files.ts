@@ -6,6 +6,7 @@ import {
   assertPrivateDirectory,
   ensurePrivateDirectory,
   readPrivateText,
+  syncDirectory,
   writePrivateText
 } from '../config/private-store.js'
 import type { BundleRegistry } from '../whatsapp/protocol.js'
@@ -82,15 +83,24 @@ export function checkSession(sessionDir: string): void {
 }
 
 /** Bytes as the library stores them. */
+const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
 const bytes = (length: number) =>
-  z.object({ type: z.literal('Buffer'), data: z.string().refine((d) => Buffer.from(d, 'base64').length === length) })
+  z.object({
+    type: z.literal('Buffer'),
+    data: z
+      .string()
+      .regex(BASE64)
+      .refine((data) => Buffer.from(data, 'base64').length === length)
+  })
+/** The device identity as the pinned library's `jidEncode` writes it. */
+const IDENTITY = /^[0-9]{5,20}(_[0-9]+)?(:[0-9]+)?@(s\.whatsapp\.net|lid|hosted|hosted\.lid)$/
 const keyPair = z.object({ private: bytes(32), public: bytes(32) })
 /**
  * What the pinned library needs to log in again instead of showing a code: the account and device it logs in as, the
  * noise key of the handshake, and the Signal identity, signed pre-key and registration id of its sessions.
  */
 const credsSchema = z.object({
-  me: z.object({ id: z.string().regex(/^[0-9]+([_:][0-9]+)*@[a-z.]+$/) }),
+  me: z.object({ id: z.string().regex(IDENTITY) }),
   noiseKey: keyPair,
   signedIdentityKey: keyPair,
   signedPreKey: z.object({ keyPair, signature: bytes(64), keyId: z.number().int().nonnegative() }),
@@ -139,7 +149,7 @@ const ownStaging = (path: string, name: string): boolean =>
 
 /**
  * Removes the session files: regular `*.json` files at the top level, and the marker's own staging files. Anything else
- * is left alone.
+ * is left alone. It returns only once the removal is on the disk.
  */
 export function deleteSession(sessionDir: string): void {
   ensurePrivateDirectory(sessionDir)
@@ -149,4 +159,5 @@ export function deleteSession(sessionDir: string): void {
     const path = join(sessionDir, entry.name)
     if (entry.isFile() && (entry.name.endsWith('.json') || ownStaging(path, entry.name))) rmSync(path, { force: true })
   }
+  syncDirectory(sessionDir)
 }

@@ -17,6 +17,8 @@ export const STOP_AFTER_MS = 5000
 export const KILL_AFTER_MS = 3000
 /** A running bridge rewrites its credentials in place. Unreadable for this long, they are missing. */
 const REWRITE_TOLERANCE_MS = 5000
+/** Events that wait for the core. There are only a few kinds, and the oldest goes first. */
+const MAX_OUTBOX = 16
 
 export interface RuntimeOptions {
   client: LinkClient
@@ -32,6 +34,10 @@ export interface RuntimeOptions {
   /** Fixed event names and reason codes only. */
   log: (event: string, reason?: LinkReason) => void
   encode?: (payload: string) => DrawnCode
+  /** The bridge process. A simulation replaces it. */
+  startBridge?: typeof startBridge
+  /** Runs between the session check and the last freshness check. Tests make the check slow with it. */
+  afterSessionCheck?: () => void
   syncMs?: number
   lossMs?: number
   killMs?: number
@@ -71,6 +77,7 @@ export function createRuntime(options: RuntimeOptions) {
   const monotonic = options.monotonic ?? (() => performance.now())
   const encode = options.encode ?? ((payload: string) => drawCode(options.bridgeDir, payload))
   const outbox: Outgoing[] = []
+  const spawnBridge = options.startBridge ?? startBridge
   /** Accounts a bridge showed that the core has not answered yet. */
   const unreported: string[] = []
   let running: Running | undefined
@@ -88,11 +95,16 @@ export function createRuntime(options: RuntimeOptions) {
   let watchdog: NodeJS.Timeout | undefined
   let wake: (() => void) | undefined
 
+  /** A code is worth nothing once its bridge is gone, or once a newer one exists. */
+  function dropCodes(): void {
+    for (let i = outbox.length - 1; i >= 0; i--) if (outbox[i]!.type === 'code') outbox.splice(i, 1)
+  }
+
   function send(attempt: Attempt, type: string, extra: Record<string, unknown> = {}): void {
-    // Only the newest code is worth sending.
-    for (let i = outbox.length - 1; i >= 0; i--) if (type === 'code' && outbox[i]!.type === 'code') outbox.splice(i, 1)
+    if (type === 'code') dropCodes()
     const { attemptId, generation } = attempt
     outbox.push({ type, attemptId, generation, ...extra })
+    if (outbox.length > MAX_OUTBOX) outbox.shift()
   }
 
   function fail(attempt: Attempt & { key: string }, reason: LinkReason): void {
@@ -107,6 +119,7 @@ export function createRuntime(options: RuntimeOptions) {
   function stopBridge(): Promise<void> {
     const bridge = running?.bridge
     running = undefined
+    dropCodes()
     if (bridge) {
       isStopping = true
       stopping = bridge.stop().then(() => {
@@ -167,6 +180,7 @@ export function createRuntime(options: RuntimeOptions) {
   function onExit(current: Running, code: number | null): void {
     if (running !== current) return
     running = undefined
+    dropCodes()
     if (current.mode === 'pair' && code === 0 && current.account) {
       finished = { ...current, phase: 'paired' }
       options.log('bridge.linked')
@@ -203,13 +217,18 @@ export function createRuntime(options: RuntimeOptions) {
       if (!fresh()) options.log('link.stale')
       else if (mode === 'run' && sessionAttempt(options.sessionDir, false) !== answer.attemptId)
         options.log('session.unusable')
-      else return true
+      else {
+        options.afterSessionCheck?.()
+        // Reading the session takes time too.
+        if (fresh()) return true
+        options.log('link.stale')
+      }
       return false
     }
     const current: Running = { ...attempt, mode, connected: false, codes: 0 }
     running = current
     try {
-      current.bridge = await startBridge(
+      current.bridge = await spawnBridge(
         { ...options, mode, killMs: options.killMs ?? KILL_AFTER_MS, mayStart },
         { event: (event) => onEvent(current, event), exit: (code) => onExit(current, code) }
       )
@@ -240,6 +259,11 @@ export function createRuntime(options: RuntimeOptions) {
     }
     await stopBridge()
     if (desired !== 'unlink' || outbox.some((event) => event.type === 'unlinked')) return
+    // Deleting cannot be undone, and stopping the bridge took time.
+    if (!fresh()) {
+      options.log('link.stale')
+      return
+    }
     try {
       // The pinned bridge has no logout route: the device stays listed on the phone until the owner removes it.
       deleteSession(options.sessionDir)
@@ -335,6 +359,8 @@ export function createRuntime(options: RuntimeOptions) {
         () => {
           if (!running || monotonic() - lastContact < lossMs) return
           options.log('link.lost')
+          // The attempt of a pairing bridge ends with it: the same one never starts another.
+          if (running.mode === 'pair') fail(running, 'runtime_lost')
           void stopBridge()
         },
         Math.min(lossMs / 10, 500)

@@ -29,9 +29,10 @@ export function createLinkClient(url: string, token: string, timeoutMs = 3000): 
     async event(body) {
       try {
         const response = await post(LINK_EVENT_PATH, body)
-        await response.text()
-        // A refusal of the event itself is final.
-        return response.ok || response.status === 400 || response.status === 409
+        const text = await response.text()
+        if (response.ok || response.status === 400) return true
+        // A refusal of the event itself is final. A lease held by another runtime says nothing about the event.
+        return response.status === 409 && JSON.parse(text)?.error?.code !== 'runtime_conflict'
       } catch {
         return false
       }

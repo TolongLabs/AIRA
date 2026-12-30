@@ -82,13 +82,20 @@ to stop that account from deceiving its own installation.
 - `aira whatsapp remove --apply` stops and removes the runtime and deletes its session after the same confirmation.
   `--dry-run` lists what it would remove. It needs the same Docker daemon as preparation, by its id, checked again under
   the lock. A Docker answer that cannot be read, or lacks a field that the check needs, is an error, never an empty
-  list. Before it deletes anything, no container of any project may still mount the session.
+  list. Before it deletes anything, no container of any project may still mount the session, something in it or a
+  directory above it up to `<home>`. A wider mount, such as a host monitor's of `/`, does not count as a use of it.
 
-The receipt names at most two bundles: the one that the existing container mounts and the one being prepared. A finished
-preparation deletes the other. When the state has changed between the shown plan and the lock, an attended command stops
-with `whatsapp_state_conflict` and asks the owner to repeat it. Approval of a removal covers exactly the containers,
-directories and receipt that were shown, not later ones with the same names. When a stopped replacement left two
-containers, preparation takes both down and starts one; the session stays.
+The Compose project must have exactly the rendered file, without an override. The receipt names at most two bundles: the
+one that the existing container mounts and the one being prepared. Preparation deletes an earlier bundle only after the
+new one is downloaded and verified, and a finished one deletes the other. When the state has changed between the shown
+plan and the lock, an attended command stops with `whatsapp_state_conflict` and asks the owner to repeat it. A
+confirmation covers exactly the containers, directories and receipt that were found, not later ones with the same names.
+When a stopped replacement left two containers, preparation takes both down once the new bundle is verified and starts
+one; the session stays.
+
+Only a receipt that does not exist is absent. One that cannot be looked up stops `prepare`, `remove`, `status` and
+`attach-hermes` with `whatsapp_state_conflict`, and gives `aira update` a warning. `status` also refuses to report
+absence while a project or files of a runtime remain without their receipt.
 
 Staging directories carry the installation id in their name. The command deletes nothing below a mount point and
 nothing that it cannot prove to be its own.
@@ -140,16 +147,17 @@ stored record that breaks this is [damaged](#recovery-and-removal). So is a link
 lower-case hexadecimal digits and a newline. The host and the core apply the same form. When any two of the owner,
 gateway and link credentials are equal, the core refuses to start before it accepts any of them, because the runtime
 could otherwise act as the owner. The host refuses to mount the link credential in both cases. Preparation recreates the
-container when that credential or the session directory has been replaced.
+container when that credential or the session directory has been replaced, also by one with the same content.
 
 **Doubt closes the link.** The core may answer `run` only while all of this holds: the stored record, read again for
 that answer, equals the one in memory, the latest synchronization of this runtime was judged completely, and no
 contradiction is open. A contradiction is a wrong account or a missing session. The core notes it before any step that
-can fail, and it outranks a pending result: a later recovery never opens the link over it. A
-failed or uncertain write, a failed invalidation of grants, a wrong account or an unexpected error closes the link in
-memory first, before any other step. The core then answers `idle`, shows `online: false`, and opens the link again only
-after it has read the stored record back, checked it and written the pending result. A wrong account opens again only
-through a new pairing.
+can fail, and it outranks a pending result: a later recovery never opens the link over it. A failed or uncertain write,
+a failed invalidation of grants, a wrong account or an unexpected error closes the link in memory first, before any
+other step. The core then answers `idle`, shows `online: false`, and opens the link again only after it has read the
+stored record back, checked it and written the pending result. A wrong account opens again only through a new pairing.
+Recovery settles every noted contradiction against the pending binding first, ends its grants, and writes only the final
+state: it never publishes a pending state that a contradiction has already overtaken.
 
 Two limits are accepted. A contradiction whose result could not be stored is kept in memory only: if the core also
 restarts, the bridge can start once more until the runtime reports the contradiction again. And one bridge at a time
@@ -159,10 +167,10 @@ continues can overlap with its successor until its next check.
 An attempt and a code end at their stored time or after the same span on the monotonic clock, whichever comes first. A
 changed wall clock never extends them.
 
-The core keeps a code in memory only. It drops the code on replacement, expiry, scan, cancel and shutdown. A restart
-during `awaiting_scan` becomes `failed` with `interrupted`. The reason codes are `interrupted`, `timeout`,
-`owner_cancelled`, `wrong_account`, `logged_out`, `passkey_required`, `runtime_lost`, `bundle_mismatch`,
-`session_missing` and `bridge_exited`.
+The core keeps a code in memory only. It drops the code on replacement, when the pairing bridge is gone, expiry, scan,
+cancel and shutdown. A restart during `awaiting_scan` becomes `failed` with `interrupted`. The reason codes are
+`interrupted`, `timeout`, `owner_cancelled`, `wrong_account`, `logged_out`, `passkey_required`, `runtime_lost`,
+`bundle_mismatch`, `session_missing` and `bridge_exited`.
 
 The binding holds the installation id, the bundle id, the generation and the linked account. When a new link names a
 different account, the core invalidates every grant of the earlier binding before the bridge can start. When the running
@@ -221,7 +229,8 @@ answer is `desired` (`idle`, `pair`, `run` or `unlink`), `attemptId` and `genera
   without a bridge gets 503 `starting`, so the runtime keeps it and reports it again. In that window the core also
   refuses Hermes attachments when a binding is `ready`. Both sides measure these times with a monotonic clock. The
   runtime checks that its answer is still fresh after the bundle check, before it touches the session or starts the
-  bridge.
+  bridge. When it stops a pairing bridge for lack of contact, it ends that attempt with `runtime_lost` and drops its
+  queued codes.
 - **New bundle:** after an update, a compatible runtime with a reviewed newer bundle keeps the binding, and the core
   stores the new bundle id.
 
@@ -234,12 +243,13 @@ answer is `desired` (`idle`, `pair`, `run` or `unlink`), `attemptId` and `genera
 | `failed`   | `reason`                         | Ends the attempt or the run with a reason code |
 | `unlinked` |                                  | Confirms that the session is deleted           |
 
-`expiresInMs` is what remains of the code when the event is sent, at most 60,000. The runtime takes it from its monotonic
-clock and the moment the bridge showed the code, so neither a retry nor a changed wall clock extends it. The core
-forgets an expired code. It keeps a fingerprint of each code of the attempt, so an earlier code never comes back.
+`expiresInMs` is what remains of the code when the event is sent, at most 60,000. The runtime takes it from its
+monotonic clock and the moment the bridge showed the code, so neither a retry nor a changed wall clock extends it. The
+core forgets an expired code. It keeps a fingerprint of each code of the attempt, so an earlier code never comes back.
 
 A second runtime id within ten seconds of the first is refused with 409 `runtime_conflict`. One installation never runs
-two bridges for one account.
+two bridges for one account. A runtime keeps an event that got `runtime_conflict` or `starting` and sends it again after
+its next accepted synchronization; every other refusal of an event is final.
 
 ## Closed by Default
 
@@ -262,12 +272,17 @@ capability with their own contract.
 - **Restart:** the bridge starts only after the core confirms `ready`, the same generation and the same bundle.
 - **Core stopped:** the bridge ends within ten seconds.
 - **Unlink:** the core invalidates grants and leaves `ready` first. The runtime then stops the bridge, deletes the
-  session, with any staging file of its own marker, and reports `unlinked`. The pinned bridge cannot log a device out,
-  so the phone keeps listing it. The page always tells the owner to remove the device on the phone.
+  session, with any staging file of its own marker, writes the deletion through to the disk, and only then reports
+  `unlinked`. The pinned bridge cannot log a device out, so the phone keeps listing it. The page always tells the owner
+  to remove the device on the phone.
 - **Damaged state:** when the binding file or the link credential is unreadable, invalid or no longer the one the core
   loaded, WhatsApp closes. The core checks both files again before every answer to the runtime and to the owner, in
   every state, so damage during a pairing or a run counts too. It still runs otherwise and never replaces a file. The
-  owner routes answer 503 `whatsapp_unavailable`. The runtime gets no valid answer, so the bridge stops.
+  owner routes answer 503 `whatsapp_unavailable`. The runtime gets no valid answer, so the bridge stops. The core
+  creates the link credential only while no binding is stored: a binding without its credential is damage. After damage,
+  a pairing event or a new attempt needs a newly judged synchronization. To recover, restore `whatsapp.json` and
+  `whatsapp-link.token` in `<data>/standalone` from one backup, or move both aside to start without a binding. Then
+  restart AIRA and run `aira whatsapp prepare --apply`.
 - **Remove:** touches only the paths and the Compose project in the host receipt. It leaves chats and settings intact.
 - **Restore:** a backup holds the binding and the link credential, never the session. When a runtime reports
   another `session`, or none, for a linked binding, the core moves it to `unlinked` with `session_missing` and
