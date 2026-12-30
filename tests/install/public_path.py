@@ -258,7 +258,7 @@ class Run:
         changed = [key for key in ("ports", "token", "settings") if after[key] != before[key]]
         if after["image"] != image or not after["running"] or changed:
             raise Fail("state_not_kept", same_image=after["image"] == image, running=after["running"], changed=changed)
-        expect("status", *self.cli(self.launcher(home), ["status"], home), service="running", installation="installed")
+        expect("status", *self.cli(self.launcher(home), ["status"], home), service="running")
 
     def bundle_sha(self, home="home") -> str:
         """SHA-256 over the runtime bundle that the installed launcher imports."""
@@ -425,11 +425,17 @@ class Run:
         if code != 4 or "error [owner_auth_failed]:" not in err or state["token"] in out + err:
             raise Fail("no_terminal_not_refused", exit=code)
         code, shown = self.pty_output(reveal)
-        if code != 0 or "ok: dashboard" not in shown or "service=running" not in shown:
+        if code != 0 or "ok: dashboard" not in shown \
+                or "installation=installed service=running" not in shown:
             raise Fail("terminal_reveal_failed", exit=code)
         if state["token"] not in shown.split():
             raise Fail("terminal_did_not_print_the_token")
         site = state["ports"][0]
+        # What the owner is told to open and to forward must be where Docker really listens.
+        printed = shown.splitlines()
+        if f"dashboard: http://127.0.0.1:{site}/overview" not in printed \
+                or f"forwarding: ssh -N -L 127.0.0.1:9890:127.0.0.1:{site} <user>@<host>" not in printed:
+            raise Fail("printed_address_differs_from_the_mapping", port=site)
         status, _, page = smoke.http_call(site, "GET", "/overview")
         script = re.search(rb'<script[^>]*\ssrc="(/[^"]+)"', page)
         if status != 200 or not script:
@@ -615,7 +621,7 @@ class Run:
         except Fail as exc:
             observed, result = exc.observed, "fail"
         except smoke.SmokeError as exc:
-            observed, result = note("smoke_error", code=exc.code), "fail"
+            observed, result = note("smoke_error", reason=exc.code), "fail"
         except Exception as exc:  # A harness fault is a failure, never a pass.
             observed, result = note("harness_fault", type=type(exc).__name__), "fail"
         if any(secret in output for secret in self.secrets for output in self.outputs):

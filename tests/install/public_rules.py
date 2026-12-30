@@ -50,30 +50,67 @@ class Blocked(Stop):
     pass
 
 
-def code_snippets(text: str) -> list[str]:
-    """Command lines of the shell blocks, then the inline code spans."""
-    lines, prose, fence, pending = [], [], None, ""
+def read_markdown(text: str, strict: str | None = None) -> list[tuple[tuple[str, ...], str | None, list[str]]]:
+    """The one reader of both documents: (headings above, fence language or None for prose, lines).
+
+    Fenced lines stay verbatim; comments are dropped only outside fences. A code block that it cannot read fails,
+    and so does an indented one under the `strict` heading. Elsewhere indented lines are read as commands.
+    """
+    parts, headings, comment, fence = [], [], False, None
     for line in text.splitlines():
-        if line.lstrip().startswith("```"):
-            fence = line.strip()[3:].strip() if fence is None else None
-        elif fence is None:
-            prose.append(line)
-        elif fence in SHELL_FENCES:
-            pending += line.strip()
-            if pending.endswith("\\"):
-                pending = pending[:-1] + " "
+        if fence:
+            marker, indent, block = fence
+            end = line.strip()
+            if end.startswith(marker) and not end.strip(marker[0]):
+                fence = None
             else:
-                lines.append(pending)
-                pending = ""
-    if fence is not None:
+                block.append(line if line[:indent].strip() else line[indent:])
+            continue
+        shown = ""
+        while line:
+            before, found, line = line.partition("-->" if comment else "<!--")
+            shown += "" if comment else before
+            if found and not comment and shown.count("`") % 2:
+                raise Fail("unreadable_code_span")  # A reader sees a comment mark quoted as code.
+            comment = comment != bool(found)
+        quote = re.match(r" {0,3}(?:> ?)+", shown)
+        rest = shown[quote.end():] if quote else shown
+        indented = bool(rest.strip()) and rest.startswith(("    ", "\t"))
+        opener = re.match(r"( {0,3})(`{3,}|~{3,})([^`]*)$", rest)
+        if re.search(r"<(pre|code)\b", rest, re.I) or (quote and (indented or opener)) \
+                or (indented and (strict in headings or rest.lstrip().startswith(("```", "~~~")))):
+            raise Fail("unreadable_code_block")
+        if opener:
+            block = []
+            parts.append((tuple(headings), opener.group(3).strip(), block))
+            fence = (opener.group(2), len(opener.group(1)), block)
+            continue
+        if title := re.match(r"(#{1,6}) ", rest):
+            level = len(title.group(1))
+            headings = [h for h in headings if len(h) - len(h.lstrip("#")) < level] + [rest.rstrip()]
+        parts.append((tuple(headings), "" if indented else None, [rest.strip() if indented else shown]))
+    if fence or comment:
         raise Fail("unclosed_code_fence")
-    # A code span may wrap over two prose lines.
-    return lines + [" ".join(span.split()) for span in re.findall(r"`([^`]+)`", "\n".join(prose))]
+    return parts
 
 
-def shell_commands(text: str) -> list[list[str]]:
+def prose(parts) -> str:
+    return "\n".join(lines[0] for _, language, lines in parts if language is None)
+
+
+def shell_commands(text: str, strict: str | None = None) -> list[list[str]]:
+    """Every command of every code block, whatever its language, and of every inline code span."""
+    parts, snippets = read_markdown(text, strict), []
+    for _, language, lines in parts:
+        if language is not None:
+            snippets += "\n".join(lines).replace("\\\n", " ").splitlines()
+    # A code span may wrap over two lines of its paragraph. A stray backtick would shift every later pair.
+    for paragraph in re.split(r"\n[ \t]*\n", prose(parts)):
+        if paragraph.count("`") % 2:
+            raise Fail("unreadable_code_span")
+        snippets += [" ".join(span.split()) for span in re.findall(r"`([^`]+)`", paragraph)]
     commands = []
-    for snippet in code_snippets(text):
+    for snippet in snippets:
         lexer = shlex.shlex(snippet, posix=True, punctuation_chars=";&|")
         lexer.whitespace_split = True
         try:
@@ -86,34 +123,33 @@ def shell_commands(text: str) -> list[list[str]]:
                 if current:
                     commands.append(current)
                 current = []
-            elif current or not (word in ("$", "sudo") or re.match(r"[A-Z_]+=", word)):
+            else:
                 current.append(word)
     return commands
 
 
-def guide_commands(text: str) -> list[list[str]]:
-    """Arguments of every `aira` command. A bare path mention has none and is not a command."""
-    found = [argv[1:] for argv in shell_commands(text)
-             if argv[0] in ("aira", "./aira") or argv[0].endswith("/bin/aira")]
-    return [argv for index, argv in enumerate(found) if argv and argv not in found[:index]]
+def guide_commands(text: str, strict: str | None = None) -> list[list[str]]:
+    """The arguments after any path whose base name is `aira`. A bare path mention has none."""
+    found = []
+    for words in shell_commands(text, strict):
+        if words[0][0] in "├└│":  # A drawing of a folder tree.
+            continue
+        at = next((i for i, word in enumerate(words) if word.rsplit("/", 1)[-1] == "aira"), None)
+        if at is not None and words[at + 1:] and words[at + 1:] not in found:
+            found.append(words[at + 1:])
+    return found
 
 
-def clone_branches(text: str) -> list[str | None]:
+def clone_branches(text: str, strict: str | None = None) -> list[str | None]:
     """The branch of every documented clone of this repository."""
-    return [argv[argv.index("--branch") + 1] if "--branch" in argv[:-1] else None for argv in shell_commands(text)
-            if argv[:2] == ["git", "clone"] and any("tolonglabs/aira" in word.lower() for word in argv)]
-
-
-def quick_start(readme: str) -> str:
-    match = re.search(r"^### Quick Setup$(.*?)^### Try The Simulator", readme, re.M | re.S)
-    if not match:
-        raise Fail("no_quick_start")
-    return match.group(1)
+    return [argv[argv.index("--branch") + 1] if "--branch" in argv[:-1] else None
+            for argv in shell_commands(text, strict)
+            if ("git", "clone") in zip(argv, argv[1:]) and any("tolonglabs/aira" in word.lower() for word in argv)]
 
 
 def unreleased(text: str, release: str) -> set[str]:
-    """Commands named in a `**Not in <release>:** ...` sentence."""
-    return {name for tag, names in MARK_RE.findall(text) if tag == release
+    """Commands named in a `**Not in <release>:** ...` sentence that a reader sees."""
+    return {name for tag, names in MARK_RE.findall(prose(read_markdown(text))) if tag == release
             for name in re.findall(r"`([a-z-]+)`", names)}
 
 
@@ -141,58 +177,50 @@ def check_guide(commands: list[list[str]], marked: set[str], judge) -> None:
         raise Fail("guide_differs_from_release", refused=refused, marked_but_released=stale)
 
 
-def install_block(text: str, heading: str) -> list[str]:
-    """The lines of the first code block a reader sees under the heading; empty unless it is a shell block."""
-    lines, found, fence = [], False, None
-    for line in re.sub(r"<!--.*?-->", "", text, flags=re.S).splitlines():
-        if line.lstrip().startswith(("```", "~~~")):
-            if fence is not None and found:
-                return lines
-            fence = line.strip()[3:].strip() if fence is None else None
-            if found and fence not in SHELL_FENCES:
-                return []
-        elif fence is None and line.startswith("#"):
-            if found:
-                return []
-            found = line == heading
-        elif found and fence is not None and line.strip():
-            lines.append(line.strip())
+def install_block(text: str, heading: str, section: str) -> list[str]:
+    """The lines of the first code block under the heading; empty unless it is a shell block."""
+    for headings, language, lines in read_markdown(text, section):
+        if language is not None and headings and headings[-1] == heading:
+            return [line.rstrip() for line in lines if line.strip()] if language in SHELL_FENCES else []
     return []
 
 
 def check_documents(guide: str, readme: str, release: str, url: str, judge) -> tuple[int, set[str]]:
-    """What a new user would copy. Returns the number of commands judged and the guide's exempt names."""
+    """Both whole documents. Returns the number of commands judged and the guide's exempt names."""
     fresh = [f"git clone --branch {release} {url}", "cd AIRA", "./aira setup"]
-    wrong = [name for name, text, heading in (("guide", guide, "## Install and Open the Dashboard"),
-                                              ("readme", readme, "### Quick Setup"))
-             if install_block(text, heading) != fresh]
+    guide_section, readme_section = "## Install and Open the Dashboard", "## Getting Started"
+    wrong = [name for name, text, heading, section in (("guide", guide, guide_section, guide_section),
+                                                       ("readme", readme, "### Quick Setup", readme_section))
+             if install_block(text, heading, section) != fresh]
     if wrong:
         raise Fail("fresh_install_block_differs", documents=wrong, release=release)
-    quick = quick_start(readme)
-    branches = clone_branches(guide) + clone_branches(quick)
-    if any(branch != release for branch in clone_branches(quick)) \
-            or any(branch not in (release, "vX.Y.Z") for branch in branches):
-        raise Fail("documented_clone_is_not_the_release", branches=branches, release=release)
+    in_readme, readme_clones = guide_commands(readme, readme_section), clone_branches(readme, readme_section)
+    in_guide, guide_clones = guide_commands(guide, guide_section), clone_branches(guide, guide_section)
+    if any(branch != release for branch in readme_clones) \
+            or any(branch not in (release, "vX.Y.Z") for branch in guide_clones):
+        raise Fail("documented_clone_is_not_the_release", branches=guide_clones + readme_clones, release=release)
     marked = unreleased(guide, release)
-    in_guide, in_quick = guide_commands(guide), guide_commands(quick)
-    if not in_guide or not in_quick:
+    if not in_guide or not in_readme:
         raise Fail("no_documented_commands")
-    check_guide(in_quick, set(), judge)  # The quick start has no exemption.
+    check_guide(in_readme, set(), judge)  # The README has no exemption.
     check_guide(in_guide, marked, judge)
-    return len(in_guide) + len(in_quick), marked
+    return len(in_guide) + len(in_readme), marked
 
 
 def expect(command: str, code: int, envelope: dict, *, exit: int = 0, error: str | None = None,
-           cause: str | None = None, stage: str | None = None, service: str | None = None,
-           installation: str | None = None) -> None:
-    """Assert one launcher result: exit, outcome, error code, recorded rollback cause and service state."""
+           cause: str | None = None, stage: str | None = None, service: str | None = None) -> None:
+    """Assert one launcher result: exit, outcome, error code, recorded rollback cause and service state.
+
+    A result that describes a running service must also describe a complete installation.
+    """
     failure = envelope.get("error") or {}
     recorded = re.match(r"Update failed \(([a-z_]+)\);", str(failure.get("message", "")))
     got = {"exit": code, "outcome": envelope.get("outcome"), "error": failure.get("code")}
     want = {"exit": exit, "outcome": "error" if error else "ok", "error": error}
     for key, wanted, value in (("cause", cause, recorded and recorded.group(1)), ("stage", stage, failure.get("stage")),
                                ("state", service, (envelope.get("state") or {}).get("service")),
-                               ("installation", installation, (envelope.get("state") or {}).get("installation"))):
+                               ("installation", "installed" if service == "running" else None,
+                                (envelope.get("state") or {}).get("installation"))):
         if wanted:
             want[key], got[key] = wanted, value
     if got != want:
