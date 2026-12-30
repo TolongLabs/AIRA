@@ -64,7 +64,11 @@ function clock() {
   }
 }
 
+/** An account as a bridge reports it: with the attempt and generation of that bridge. */
+const observed = (id: string, attemptId: unknown, generation = 1) => ({ id, attemptId, generation })
+
 function syncBody(runtimeId: string, over: Record<string, unknown> = {}) {
+  const account = typeof over['account'] === 'string' ? observed(over['account'], over['session']) : over['account']
   return {
     schemaVersion: 3,
     runtimeId,
@@ -76,7 +80,8 @@ function syncBody(runtimeId: string, over: Record<string, unknown> = {}) {
     connected: false,
     attemptId: null,
     generation: null,
-    ...over
+    ...over,
+    ...(account === undefined ? {} : { account })
   }
 }
 
@@ -99,9 +104,12 @@ function setup(root = tmpDir('aira-wa-'), time = clock(), hermes = { active: fal
   const runtimeId = randomUUID()
   // The runtime reports the session of the latest attempt unless a test says otherwise, also over a damaged file.
   let known: string | null = null
+  let generation = 0
   const attempted = (): string | null => {
     try {
-      known = link.view().attemptId
+      const view = link.view()
+      known = view.attemptId
+      generation = view.generation
     } catch {
       // The runtime keeps what it knew.
     }
@@ -111,7 +119,8 @@ function setup(root = tmpDir('aira-wa-'), time = clock(), hermes = { active: fal
     const session = attempted()
     // A runtime that reports a pairing bridge names its attempt.
     const pairing = over['phase'] === 'pairing' ? { attemptId: session } : {}
-    return link.sync(syncBody(id, { session, ...pairing, ...over }))
+    const account = typeof over['account'] === 'string' ? { account: observed(over['account'], known, generation) } : {}
+    return link.sync(syncBody(id, { session, ...pairing, ...over, ...account }))
   }
   /** A sync from a connected bridge. */
   const connected = (account = ACCOUNT) => sync({ phase: 'running', account, connected: true })
@@ -128,6 +137,8 @@ function setup(root = tmpDir('aira-wa-'), time = clock(), hermes = { active: fal
     sync()
     const attempt = link.pair({ expectedGeneration: link.view().generation })
     known = attempt.attemptId
+    // Its bridge starts and reports itself.
+    sync({ phase: 'pairing' })
     return attempt
   }
   const linked = (account = ACCOUNT) => {
@@ -166,7 +177,7 @@ describe('managed WhatsApp pairing states', () => {
     const attempt = pair()
     expect(attempt).toMatchObject({ state: 'awaiting_scan', generation: 1, expiresAt: '2030-01-01T00:03:00.000Z' })
     const attemptId = attempt.attemptId!
-    expect(sync()).toEqual({ desired: 'pair', attemptId, generation: 1 })
+    expect(sync({ phase: 'pairing' })).toEqual({ desired: 'pair', attemptId, generation: 1 })
     expect(refusal(() => link.pair({ expectedGeneration: 1 }))).toEqual([409, 'pairing_in_progress'])
     expect(refusal(() => link.pair({ expectedGeneration: 0 }))).toEqual([409, 'stale_generation'])
     expect(refusal(() => link.code({ attemptId }))).toEqual([409, 'code_pending'])
@@ -489,6 +500,7 @@ describe('managed WhatsApp pairing states', () => {
     send({ ...code, expiresInMs: 20_000 })
     time.advance(5_000)
     send({ ...code, expiresInMs: 20_000 })
+    sync({ phase: 'pairing' })
     expect(link.code({ attemptId }).expiresAt).toBe(expiresAt)
     for (const step of [8_000, 7_000]) {
       sync({ phase: 'pairing' })
@@ -814,6 +826,7 @@ describe('managed WhatsApp pairing states', () => {
     link.sync(syncBody(id))
     const { attemptId, generation } = link.pair({ expectedGeneration: 0 })
     const event = { schemaVersion: 3, runtimeId: id, attemptId, generation, type: 'code', size: 21, modules: MODULES }
+    link.sync(syncBody(id, { phase: 'pairing', attemptId }))
     link.event({ ...event, expiresInMs: 20_000 })
     wall -= 3_600_000
     const pass = (ms: number) => {
@@ -976,6 +989,7 @@ describe('managed WhatsApp pairing states', () => {
     const { attemptId, generation } = link.pair({ expectedGeneration: 0 })
     wall -= 3_600_000
     const event = { schemaVersion: 3, runtimeId: id, attemptId, generation, type: 'code', size: 21, modules: MODULES }
+    link.sync(syncBody(id, { phase: 'pairing', attemptId }))
     link.event({ ...event, expiresInMs: 8_000 })
     expect(link.code({ attemptId }).expiresAt).toBe(new Date(wall + 8_000).toISOString())
     mono += 8_000
@@ -1238,6 +1252,7 @@ describe('managed WhatsApp routes', () => {
     const base = { schemaVersion: 3, runtimeId, attemptId, generation }
     expect((await owner('/code', { attemptId })).status).toBe(409)
     const drawn = { ...base, type: 'code', size: 21, modules: MODULES, expiresInMs: 60_000 }
+    expect((await link('sync', syncBody(runtimeId, { phase: 'pairing', attemptId }))).status).toBe(200)
     expect((await link('event', drawn)).status).toBe(200)
     const code = await owner('/code', { attemptId })
     expect(code.headers.get('cache-control')).toBe('no-store')
@@ -1254,6 +1269,107 @@ describe('managed WhatsApp routes', () => {
     expect(logs.join('\n')).not.toContain(MODULES)
     expect(logs.join('\n')).not.toContain(ACCOUNT)
     expect(logs.join('\n')).not.toContain(f.link)
+  })
+
+  it('gives a new runtime no lease until the attempt of the lost one has ended', () => {
+    const { root, link, time, pair } = setup()
+    const attempt = pair()
+    time.advance(10_000)
+    const next = randomUUID()
+    const report = () => link.sync(syncBody(next))
+    chmodSync(join(root, 'standalone', 'whatsapp.json'), 0)
+    expect(refusal(report)).toEqual(UNAVAILABLE)
+    chmodSync(join(root, 'standalone', 'whatsapp.json'), 0o600)
+    chmodSync(join(root, 'standalone'), 0o500)
+    try {
+      expect(report().desired).toBe('idle')
+    } finally {
+      chmodSync(join(root, 'standalone'), 0o700)
+    }
+    expect(report().desired).not.toBe('pair')
+    expect(link.view()).toMatchObject({ state: 'failed', reason: 'runtime_lost', attemptId: attempt.attemptId })
+  })
+
+  it('judges an observed account against the binding of the bridge that saw it, and no other', () => {
+    const { link, ready, sync, send, connected, invalidated } = setup()
+    const first = ready()
+    send({ type: 'failed', reason: 'logged_out' })
+    const second = ready()
+    for (const stale of [
+      observed(OTHER, first.attemptId, first.generation),
+      observed(OTHER, second.attemptId, first.generation),
+      observed(OTHER, first.attemptId, second.generation)
+    ]) {
+      expect(sync({ phase: 'running', account: stale, connected: true }).desired).toBe('run')
+      expect(link.view()).toMatchObject({ state: 'ready', online: false })
+    }
+    expect(invalidated).toEqual([])
+    expect(connected(OTHER).desired).toBe('idle')
+    expect(invalidated).toEqual([ACCOUNT])
+  })
+
+  it('ends the grants when a report about an ended run of the same binding arrives late', () => {
+    const { link, ready, send, sync, invalidated } = setup()
+    const { attemptId, generation } = ready()
+    send({ type: 'failed', reason: 'bridge_exited' })
+    sync({ phase: 'idle', account: observed(OTHER, attemptId, generation) })
+    expect(link.view()).toMatchObject({ state: 'failed', reason: 'wrong_account' })
+    expect(invalidated).toEqual([ACCOUNT])
+  })
+
+  it('shows a code only while the pairing bridge is known to be alive', () => {
+    const { link, time, sync, send } = setup()
+    sync()
+    const { attemptId } = link.pair({ expectedGeneration: 0 })
+    const code = () => send({ type: 'code', size: 21, modules: MODULES, expiresInMs: 60_000 })
+    const read = () => link.code({ attemptId })
+    // Before any synchronization reported this bridge, its code is not judged yet.
+    expect(refusal(code)).toEqual([503, 'starting'])
+    sync({ phase: 'pairing' })
+    code()
+    time.advance(4_999)
+    expect(read().size).toBe(21)
+    time.advance(1)
+    expect(refusal(read)).toEqual([409, 'code_pending'])
+    sync({ phase: 'pairing' })
+    expect(read().size).toBe(21)
+    for (const gone of [{ phase: 'idle' }, { phase: 'pairing', connected: true }]) {
+      sync({ phase: 'pairing' })
+      sync(gone)
+      expect(refusal(read)).toEqual([409, 'code_pending'])
+      expect(refusal(code)).toEqual([409, 'stale_event'])
+    }
+  })
+
+  it('ends the grants of every binding that one recovery overtakes', () => {
+    const { root, link, runtimeId, invalidated, ready, send, pair } = setup()
+    ready()
+    send({ type: 'failed', reason: 'logged_out' })
+    const attempt = pair()
+    disk.failDirectorySync = true
+    expect(() => send({ type: 'linked', account: OTHER })).toThrow()
+    disk.failDirectorySync = false
+    // The session of the new link is gone before the write of unknown durability is recovered.
+    // Sent directly: an owner read in between would recover the write first.
+    expect(link.sync(syncBody(runtimeId)).desired).not.toBe('run')
+    expect(link.view()).toMatchObject({ state: 'unlinked', reason: 'session_missing' })
+    expect(invalidated).toEqual([ACCOUNT, OTHER])
+    expect(JSON.parse(stored(root)).attemptId).toBe(attempt.attemptId)
+  })
+
+  it('never starts with equal credentials, also when the first read of one fails', async () => {
+    const { root } = setup()
+    for (const name of ['owner.token', 'gateway.token'])
+      writeFileSync(join(root, 'standalone', name), 'c'.repeat(64) + '\n', { mode: 0o600 })
+    for (let k = 1; k <= 3; k++) {
+      disk.failOpen = k
+      const failure = await start(root).then(
+        () => 'started',
+        (error: Error) => error.message
+      )
+      disk.failOpen = 0
+      expect(failure, `read ${k}`).not.toBe('started')
+    }
   })
 
   it('refuses to start when the link credential equals another one, and says nothing about it', async () => {

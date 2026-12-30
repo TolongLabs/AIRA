@@ -25,7 +25,7 @@ import { syntheticCreds } from '../fixtures/whatsapp-runtime/creds.mjs'
 import { tmpDir } from '../support/tmp.js'
 
 // A session directory that cannot be synced: the files are gone, their removal is not durable.
-const disk = vi.hoisted(() => ({ failSessionSync: false }))
+const disk = vi.hoisted(() => ({ failSessionSync: false, onSessionList: undefined as (() => void) | undefined }))
 vi.mock('node:fs', async (load) => {
   const fs = await load<typeof import('node:fs')>()
   const sessions = new Set<number>()
@@ -39,7 +39,11 @@ vi.mock('node:fs', async (load) => {
     if (disk.failSessionSync && sessions.has(fd)) throw new Error('EIO')
     fs.fsyncSync(fd)
   }
-  return { ...fs, openSync, fsyncSync }
+  const readdirSync = ((path: string, options?: { withFileTypes?: boolean }) => {
+    if (options?.withFileTypes && String(path).endsWith('/session')) disk.onSessionList?.()
+    return fs.readdirSync(path, options as never)
+  }) as typeof fs.readdirSync
+  return { ...fs, openSync, fsyncSync, readdirSync }
 })
 
 const ENV_KEYS = [
@@ -60,6 +64,7 @@ afterEach(async () => {
   for (const runtime of runtimes.splice(0)) await runtime.stop()
   vi.unstubAllEnvs()
   disk.failSessionSync = false
+  disk.onSessionList = undefined
 })
 
 const until = (check: () => unknown) => vi.waitFor(check, { timeout: 8000, interval: 20 })
@@ -74,7 +79,13 @@ async function setup() {
   mkdirSync(control)
   const events: string[] = []
   const real = createLinkClient(core.gatewayUrl, core.linkToken)
-  const net = { down: false, slowMs: 0, dropCodes: 0, hold: undefined as Promise<unknown> | undefined }
+  const net = {
+    down: false,
+    slowMs: 0,
+    dropCodes: 0,
+    hold: undefined as Promise<unknown> | undefined,
+    pause: undefined as Promise<unknown> | undefined
+  }
   let held = 0
   const bundleCheck = { slowMs: 0 }
   const sessionCheck = { slowMs: 0 }
@@ -84,6 +95,13 @@ async function setup() {
     async sync(body) {
       if (net.down) return undefined
       const answer = await real.sync(body)
+      const pause = net.pause
+      if (pause) {
+        // This answer is slow. The ones after it are not.
+        net.pause = undefined
+        held++
+        await pause
+      }
       const hold = net.hold
       if (hold) {
         // This answer arrives late, and nothing is answered after it.
@@ -332,6 +350,57 @@ describe('managed WhatsApp runtime', () => {
     f.trigger('reconnect')
     await f.state('failed', 'wrong_account')
     await until(() => expect(gone(pid)).toBe(true))
+  })
+
+  it('reports an account before the failure of the bridge that showed it', async () => {
+    const f = await setup()
+    f.start(5000)
+    const attempt = await f.pair()
+    f.trigger('scan')
+    await f.state('linked_unapproved')
+    writeFileSync(join(f.control, 'mute'), '')
+    writeFileSync(join(f.control, 'account'), '123456789')
+    rmSync(join(f.control, 'started.json'), { force: true })
+    await f.core.owner('/confirm', { attemptId: attempt.attemptId })
+    await until(() => expect(f.bridge().pairOnly).toBe(false))
+    let release = () => {}
+    f.net.pause = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await until(() => expect(f.held()).toBe(1))
+    // A synchronization is on its way while the bridge shows another account and dies.
+    f.trigger('connect-and-die')
+    await until(() => expect(f.events).toContain('bridge.failed bridge_exited'))
+    release()
+    await f.state('failed', 'wrong_account')
+  })
+
+  it('takes the code back as soon as it was scanned, while the pairing process still runs', async () => {
+    const f = await setup()
+    f.start(5000)
+    const { attemptId } = await f.pair()
+    await until(async () => expect((await f.core.owner('/code', { attemptId })).status).toBe(200))
+    f.trigger('scanned')
+    await until(async () => expect((await f.core.owner('/code', { attemptId })).status).toBe(409))
+    expect(gone(f.bridge().pid)).toBe(false)
+  })
+
+  it('stops deleting as soon as its answer is stale, and finishes on a fresh one', async () => {
+    const f = await setup()
+    f.start()
+    await f.ready()
+    disk.onSessionList = () => {
+      // Listing the directory takes six seconds, and nothing is answered after it.
+      disk.onSessionList = undefined
+      f.elapse(6000)
+      f.net.down = true
+    }
+    await f.core.owner('/unlink', { expectedGeneration: (await f.core.view()).generation })
+    await until(() => expect(f.events).toContain('link.stale'))
+    expect(readdirSync(f.session).sort()).toEqual(['aira-attempt.json', 'creds.json'])
+    expect(f.sent.map((event) => event['type'])).not.toContain('unlinked')
+    f.net.down = false
+    await until(() => expect(readdirSync(f.session)).toEqual([]))
   })
 
   it('stops the bridge when the core is silent and starts it again on an answer', async () => {
@@ -791,6 +860,19 @@ describe('bridge process boundary', () => {
     })
     expect(run.status).toBe(1)
     expect(run.stdout).toContain('runtime.configuration_invalid')
+  })
+
+  it('asks before each removal whether it may still delete', () => {
+    const session = join(tmpDir('aira-wa-delete-'), 'session')
+    mkdirSync(session, { mode: 0o700 })
+    for (const name of ['a.json', 'b.json', 'c.json']) writeFileSync(join(session, name), '{}')
+    expect(deleteSession(session, () => false)).toBe(false)
+    let allowed = 2
+    expect(deleteSession(session, () => allowed-- > 0)).toBe(false)
+    expect(readdirSync(session).length).toBeGreaterThan(0)
+    expect(readdirSync(session).length).toBeLessThan(3)
+    expect(deleteSession(session, () => true)).toBe(true)
+    expect(readdirSync(session)).toEqual([])
   })
 
   it('stops at start-up on a missing setting and names no value', () => {

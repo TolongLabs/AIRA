@@ -13,6 +13,7 @@ import {
   type LinkReason,
   type RuntimePhase,
   reasonSchema,
+  STOP_AFTER_MS,
   syncSchema
 } from './protocol.js'
 
@@ -48,6 +49,9 @@ const recordSchema = z.strictObject({
   cleanup: z.boolean()
 })
 const isLinked = (state: string): boolean => state === 'linked_unapproved' || state === 'ready'
+/** A record that still holds an account, and so its grants: linked, or an ended run that kept it. */
+const holdsAccount = (record: { state: string; account: string | null }): boolean =>
+  record.account !== null && record.state !== 'awaiting_scan'
 /** The fields each state allows. A record that breaks this is damaged and is never replaced. */
 const storedSchema = recordSchema.refine((value) => {
   const { state, attemptId, bundleId, account, expiresAt, cleanup } = value
@@ -61,9 +65,11 @@ const storedSchema = recordSchema.refine((value) => {
 })
 type LinkRecord = z.infer<typeof recordSchema>
 export type LinkState = LinkRecord['state']
-type Binding = { installationId: string; account: string }
-/** A record still to be stored, and the binding whose grants end before it is. */
-type Plan = { next: LinkRecord; ends?: Binding }
+type Binding = { installationId: string; account: string; generation: number }
+/** A record still to be stored, and the bindings whose grants all end before it is. */
+type Plan = { next: LinkRecord; ends: Binding[] }
+const keyOf = ({ installationId, account, generation }: Binding): string => `${installationId}:${account}:${generation}`
+const unique = (bindings: Binding[]): Binding[] => [...new Map(bindings.map((b) => [keyOf(b), b])).values()]
 
 export interface LinkView {
   schemaVersion: 1
@@ -82,6 +88,12 @@ export class LinkError extends Error {
     readonly code: string
   ) {
     super(code)
+  }
+}
+
+export class CredentialsNotSeparate extends Error {
+  constructor() {
+    super('private credentials are not separate')
   }
 }
 
@@ -107,10 +119,8 @@ interface Runtime {
   compatible: boolean
   phase: RuntimePhase
   session: string | null
-  account: string | null
+  account: Sync['account']
   connected: boolean
-  /** The attempt of the pairing bridge that runs now, or null. */
-  pairing: string | null
 }
 
 type Sync = z.infer<typeof syncSchema>
@@ -137,7 +147,7 @@ export function createWhatsAppLink(options: LinkOptions) {
   const tokens = ['owner.token', 'gateway.token', LINK_TOKEN_FILE].map((name) =>
     ensurePrivateToken(options.dataRoot, name)
   )
-  if (new Set(tokens).size !== tokens.length) throw new Error('private credentials are not separate')
+  if (new Set(tokens).size !== tokens.length) throw new CredentialsNotSeparate()
   const token = tokens[2]!
   const startedAt = monotonic()
 
@@ -163,7 +173,7 @@ export function createWhatsAppLink(options: LinkOptions) {
    * closed. Only `recover` clears it.
    */
   let pending: Plan | undefined
-  /** Accounts whose grants already ended, so that a failed write never ends them twice. */
+  /** Bindings whose grants already ended, so that a failed write never ends them twice. */
   const endedGrants = new Set<string>()
   /** A file was damaged. Events and a new attempt wait for a newly judged synchronization. */
   let suspect = false
@@ -177,6 +187,8 @@ export function createWhatsAppLink(options: LinkOptions) {
   let runtime: Runtime | undefined
   let code: { size: number; modules: string; expiresAt: number; deadline: number } | 'expired' | undefined
   const shown = new Set<string>()
+  /** The last word on the pairing bridge of an attempt: when it was reported, and whether it is past showing codes. */
+  let pairing: { attemptId: string; at: number; gone: boolean } | undefined
 
   /**
    * The same result, unless a noted contradiction has overtaken it: that ends the linked binding, stored or pending, so
@@ -184,13 +196,14 @@ export function createWhatsAppLink(options: LinkOptions) {
    */
   function overtaken(plan: Plan): Plan {
     const { next } = plan
-    const linked = isLinked(next.state)
+    const linked = holdsAccount(next)
       ? next
-      : isLinked(record.state) && next.generation === record.generation
+      : holdsAccount(record) && next.generation === record.generation
         ? record
         : undefined
     if (!linked || (lost !== linked.generation && refused !== linked.generation)) return plan
-    const ends = plan.ends ?? { installationId: linked.installationId, account: linked.account! }
+    const { installationId, account, generation } = linked
+    const ends = unique([...plan.ends, { installationId, account: account!, generation }])
     const end = { ...next, expiresAt: null, account: null }
     return {
       ends,
@@ -212,14 +225,14 @@ export function createWhatsAppLink(options: LinkOptions) {
     published = current
     pending = overtaken(pending)
     const { next, ends } = pending
-    if (ends && !endedGrants.has(ends.account)) {
-      options.onBindingInvalidated?.(ends)
-      endedGrants.add(ends.account)
+    for (const binding of ends) {
+      if (endedGrants.has(keyOf(binding))) continue
+      options.onBindingInvalidated?.(binding)
+      endedGrants.add(keyOf(binding))
     }
     const body = encode(next)
     writePrivateText(path, body, true)
     if (next.generation !== record.generation) shown.clear()
-    if (isLinked(next.state)) endedGrants.delete(next.account!)
     record = next
     published = body
     pending = undefined
@@ -228,7 +241,7 @@ export function createWhatsAppLink(options: LinkOptions) {
   function publish(change: Partial<LinkRecord>, ends?: Binding): void {
     const next = storedSchema.parse({ ...record, ...change })
     if (!ends && encode(next) === encode(record)) return
-    pending = { next, ends }
+    pending = { next, ends: ends ? [ends] : [] }
     if (next.state !== 'awaiting_scan') code = undefined
     recover()
   }
@@ -238,13 +251,15 @@ export function createWhatsAppLink(options: LinkOptions) {
     try {
       return operation()
     } catch (error) {
-      if (!(error instanceof LinkError)) pending ??= { next: record }
+      if (!(error instanceof LinkError)) pending ??= { next: record, ends: [] }
       throw error
     }
   }
 
   const binding = (): Binding | undefined =>
-    record.account === null ? undefined : { installationId: record.installationId, account: record.account }
+    record.account === null
+      ? undefined
+      : { installationId: record.installationId, account: record.account, generation: record.generation }
 
   /** An attempt that ends without a confirmed account leaves no session behind. */
   function endAttempt(state: 'expired' | 'failed' | 'cancelled', reason: LinkReason): void {
@@ -256,6 +271,10 @@ export function createWhatsAppLink(options: LinkOptions) {
   const alive = (): boolean => runtime !== undefined && monotonic() - runtime.lastSeen < LINK_LOSS_MS
   const starting = (): boolean => monotonic() - startedAt < START_WAIT_MS
 
+  /** An observation counts against the binding of the bridge that saw it, and against no other. */
+  const about = (seen: Sync['account'], binding: LinkRecord): string | null =>
+    seen && seen.attemptId === binding.attemptId && seen.generation === binding.generation ? seen.id : null
+
   /** The one place that opens the link: `run` and `online` both come from here. */
   function open(current: Runtime): boolean {
     return (
@@ -266,7 +285,7 @@ export function createWhatsAppLink(options: LinkOptions) {
       refused !== record.generation &&
       lost !== record.generation &&
       current.session === record.attemptId &&
-      (current.account === null || current.account === record.account) &&
+      (about(current.account, record) ?? record.account) === record.account &&
       !options.hermesActive?.()
     )
   }
@@ -288,7 +307,7 @@ export function createWhatsAppLink(options: LinkOptions) {
    */
   function requireIntact(): void {
     if (filesIntact()) return
-    pending ??= { next: record }
+    pending ??= { next: record, ends: [] }
     if (runtime) runtime.judged = false
     suspect = true
     code = undefined
@@ -297,8 +316,8 @@ export function createWhatsAppLink(options: LinkOptions) {
 
   /** A contradiction noted against the stored binding ends it, through the same path as a recovery. */
   function settleContradictions(): void {
-    if (!isLinked(record.state) || (lost !== record.generation && refused !== record.generation)) return
-    pending = { next: record }
+    if (!holdsAccount(record) || (lost !== record.generation && refused !== record.generation)) return
+    pending = { next: record, ends: [] }
     recover()
   }
 
@@ -347,7 +366,7 @@ export function createWhatsAppLink(options: LinkOptions) {
         alive() &&
         runtime.phase === 'running' &&
         runtime.connected &&
-        runtime.account === account &&
+        about(runtime.account, record) === account &&
         open(runtime),
       account: isLinked(state) ? account : null
     }
@@ -399,6 +418,8 @@ export function createWhatsAppLink(options: LinkOptions) {
     if (record.state !== 'awaiting_scan' || record.attemptId !== attemptId) throw new LinkError(410, 'code_expired')
     if (!code) throw new LinkError(409, 'code_pending')
     if (code === 'expired') throw new LinkError(410, 'code_expired')
+    // Its bridge stops itself after this long without the core, so an unheard one may be gone.
+    if (!pairing || monotonic() - pairing.at >= STOP_AFTER_MS) throw new LinkError(409, 'code_pending')
     return { size: code.size, modules: code.modules, expiresAt: new Date(code.expiresAt).toISOString() }
   }
 
@@ -445,8 +466,7 @@ export function createWhatsAppLink(options: LinkOptions) {
         phase: 'idle',
         session: null,
         account: null,
-        connected: false,
-        pairing: null
+        connected: false
       }
     return runtime
   }
@@ -460,8 +480,6 @@ export function createWhatsAppLink(options: LinkOptions) {
   /** Everything a synchronization changes in the record. */
   function judge(current: Runtime): void {
     refresh()
-    // A code is worth nothing once its bridge is gone. One that has expired stays expired.
-    if (code !== 'expired' && current.pairing !== record.attemptId) code = undefined
     if (current.compatible && record.state === 'absent') publish({ state: 'prepared' })
     if (current.compatible && isLinked(record.state)) publish({ bundleId: options.bundleId })
     if (!current.compatible && record.state === 'awaiting_scan') endAttempt('failed', 'bundle_mismatch')
@@ -469,10 +487,11 @@ export function createWhatsAppLink(options: LinkOptions) {
 
   /** A restored backup holds the binding but never the session, and may be older than the session on disk. */
   function noteContradictions(data: Sync): void {
-    const linked = pending && isLinked(pending.next.state) ? pending.next : record
-    if (!isLinked(linked.state)) return
-    if (data.session !== linked.attemptId) lost = linked.generation
-    if (data.account !== null && data.account !== linked.account) refused = linked.generation
+    const linked = pending && holdsAccount(pending.next) ? pending.next : record
+    if (!holdsAccount(linked)) return
+    // An ended run keeps no session, so only a linked binding can miss one.
+    if (isLinked(linked.state) && data.session !== linked.attemptId) lost = linked.generation
+    if ((about(data.account, linked) ?? linked.account) !== linked.account) refused = linked.generation
   }
 
   function desired(current: Runtime): LinkAnswer['desired'] {
@@ -480,6 +499,14 @@ export function createWhatsAppLink(options: LinkOptions) {
     if (record.cleanup) return 'unlink'
     if (record.state === 'awaiting_scan') return 'pair'
     return open(current) ? 'run' : 'idle'
+  }
+
+  /** A code is worth nothing once its bridge is gone or has connected. One that has expired stays expired. */
+  function reportPairing(data: Sync): void {
+    if (data.phase === 'pairing' && data.attemptId !== null && data.attemptId === record.attemptId)
+      pairing = { attemptId: data.attemptId, at: monotonic(), gone: data.connected }
+    else if (pairing) pairing.gone = true
+    if (pairing?.gone && code !== 'expired') code = undefined
   }
 
   function sync(input: unknown): LinkAnswer {
@@ -504,8 +531,15 @@ export function createWhatsAppLink(options: LinkOptions) {
     }
     // Noted before any recovery can write, so that none publishes what this report already contradicts.
     noteContradictions(data)
-    // Judge the earlier runtime's silence before this contact refreshes it.
-    if (!alive()) tryRefresh()
+    // What a lost runtime left open ends first. Until it has, no other one gets a lease, and silence stays silence.
+    if (runtime && !alive()) {
+      requireIntact()
+      try {
+        guarded(refresh)
+      } catch {
+        return answer('idle')
+      }
+    }
     const current = claim(data.runtimeId)
     Object.assign(current, {
       lastSeen: monotonic(),
@@ -514,9 +548,9 @@ export function createWhatsAppLink(options: LinkOptions) {
       phase: data.phase,
       session: data.session,
       account: data.account,
-      connected: data.connected,
-      pairing: data.phase === 'pairing' ? data.attemptId : null
+      connected: data.connected
     })
+    reportPairing(data)
     requireIntact()
     try {
       return guarded(() => {
@@ -539,6 +573,9 @@ export function createWhatsAppLink(options: LinkOptions) {
     switch (data.type) {
       case 'code':
         if (record.state !== 'awaiting_scan') throw stale()
+        // Not heard of this bridge yet: the runtime sends the code again. Heard that it is gone: never.
+        if (pairing?.attemptId !== record.attemptId) throw new LinkError(503, 'starting')
+        if (pairing.gone) throw stale()
         {
           // A code is taken once: a repeat extends nothing, and an earlier one never comes back.
           const print = createHash('sha256').update(data.modules).digest('hex')

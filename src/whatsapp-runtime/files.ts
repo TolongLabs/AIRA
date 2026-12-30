@@ -149,15 +149,22 @@ const ownStaging = (path: string, name: string): boolean =>
 
 /**
  * Removes the session files: regular `*.json` files at the top level, and the marker's own staging files. Anything else
- * is left alone. It returns only once the removal is on the disk.
+ * is left alone. It returns true only once the removal is on the disk. Each removal asks `allowed` first, because
+ * deleting cannot be undone: false means that it stopped half-way.
  */
-export function deleteSession(sessionDir: string): void {
+export function deleteSession(sessionDir: string, allowed: () => boolean = () => true): boolean {
   ensurePrivateDirectory(sessionDir)
   // Foreign content of this kind is refused before anything is deleted.
   assertSingleLinks(sessionDir)
-  for (const entry of readdirSync(sessionDir, { withFileTypes: true })) {
+  const entries = readdirSync(sessionDir, { withFileTypes: true })
+  // Listing takes time too.
+  if (!allowed()) return false
+  for (const entry of entries) {
     const path = join(sessionDir, entry.name)
-    if (entry.isFile() && (entry.name.endsWith('.json') || ownStaging(path, entry.name))) rmSync(path, { force: true })
+    if (!entry.isFile() || !(entry.name.endsWith('.json') || ownStaging(path, entry.name))) continue
+    if (!allowed()) return false
+    rmSync(path, { force: true })
   }
   syncDirectory(sessionDir)
+  return true
 }

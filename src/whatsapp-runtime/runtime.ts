@@ -4,7 +4,8 @@ import {
   type BundleRegistry,
   type LinkAnswer,
   type LinkReason,
-  type RuntimePhase
+  type RuntimePhase,
+  STOP_AFTER_MS
 } from '../whatsapp/protocol.js'
 import { type Bridge, type BridgeMode, type DrawnCode, drawCode, startBridge } from './bridge.js'
 import type { LinkClient } from './client.js'
@@ -13,7 +14,7 @@ import { bundleMatches, checkSession, deleteSession, markSession, sessionAttempt
 // The runtime does what the core asks and nothing on its own (docs/trd/whatsapp-runtime.md#link-protocol).
 
 /** Without a valid answer for this long, the bridge is told to stop, and forced if it has not gone this much later. */
-export const STOP_AFTER_MS = 5000
+export { STOP_AFTER_MS }
 export const KILL_AFTER_MS = 3000
 /** A running bridge rewrites its credentials in place. Unreadable for this long, they are missing. */
 const REWRITE_TOLERANCE_MS = 5000
@@ -57,6 +58,15 @@ interface Running extends Attempt {
   connected: boolean
   codes: number
   error?: LinkReason
+  /** The core has answered a synchronization that showed this bridge. */
+  reported: boolean
+}
+
+/** An account a bridge showed, with the attempt and generation of that bridge. */
+interface Observation {
+  id: string
+  attemptId: string | null
+  generation: number
 }
 
 type Outgoing = Attempt & Record<string, unknown> & { type: string }
@@ -78,8 +88,8 @@ export function createRuntime(options: RuntimeOptions) {
   const encode = options.encode ?? ((payload: string) => drawCode(options.bridgeDir, payload))
   const outbox: Outgoing[] = []
   const spawnBridge = options.startBridge ?? startBridge
-  /** Accounts a bridge showed that the core has not answered yet. */
-  const unreported: string[] = []
+  /** Observations that the core has not answered yet. */
+  const unreported: Observation[] = []
   let running: Running | undefined
   /** Settles when the last stopped child has gone, so that two bridges never overlap. */
   let stopping: Promise<void> = Promise.resolve()
@@ -94,6 +104,13 @@ export function createRuntime(options: RuntimeOptions) {
   let loop: Promise<void> | undefined
   let watchdog: NodeJS.Timeout | undefined
   let wake: (() => void) | undefined
+  /** The next synchronization does not wait for its turn. */
+  let urgent = false
+
+  function reportNow(): void {
+    if (wake) wake()
+    else urgent = true
+  }
 
   /** A code is worth nothing once its bridge is gone, or once a newer one exists. */
   function dropCodes(): void {
@@ -165,8 +182,17 @@ export function createRuntime(options: RuntimeOptions) {
       const second = current.account !== undefined && current.account !== account
       current.account = account
       current.connected = true
-      if (current.mode !== 'run') return
-      if (!unreported.includes(account)) unreported.push(account)
+      if (current.mode !== 'run') {
+        // The code was scanned: the core takes it back at once.
+        dropCodes()
+        reportNow()
+        return
+      }
+      const { attemptId, generation } = current
+      if (!unreported.some((seen) => seen.id === account && seen.attemptId === attemptId)) {
+        unreported.push({ id: account, attemptId, generation })
+        if (unreported.length > MAX_OUTBOX) unreported.shift()
+      }
       // A second account is never the bound one: stop without waiting for the core.
       if (second) abandon(current, 'wrong_account')
     } else if (event['event'] === 'disconnected') {
@@ -205,7 +231,10 @@ export function createRuntime(options: RuntimeOptions) {
     }
     try {
       // A new pairing starts from nothing, or the bridge would reuse an earlier login without a code.
-      if (mode === 'pair') deleteSession(options.sessionDir)
+      if (mode === 'pair' && !deleteSession(options.sessionDir, fresh)) {
+        options.log('link.stale')
+        return
+      }
       checkSession(options.sessionDir)
       if (mode === 'pair') markSession(options.sessionDir, answer.attemptId!)
     } catch {
@@ -225,7 +254,7 @@ export function createRuntime(options: RuntimeOptions) {
       }
       return false
     }
-    const current: Running = { ...attempt, mode, connected: false, codes: 0 }
+    const current: Running = { ...attempt, mode, connected: false, codes: 0, reported: false }
     running = current
     try {
       current.bridge = await spawnBridge(
@@ -266,7 +295,10 @@ export function createRuntime(options: RuntimeOptions) {
     }
     try {
       // The pinned bridge has no logout route: the device stays listed on the phone until the owner removes it.
-      deleteSession(options.sessionDir)
+      if (!deleteSession(options.sessionDir, fresh)) {
+        options.log('link.stale')
+        return
+      }
     } catch {
       options.log('session.delete_failed')
       return
@@ -295,8 +327,14 @@ export function createRuntime(options: RuntimeOptions) {
 
   async function tick(): Promise<void> {
     const about = running ?? finished
+    const bridge = running
     const sentAt = monotonic()
     const seen = unreported[0]
+    // What a `run` bridge has shown stays reported, connected or not.
+    const shown =
+      running?.mode === 'run' && running.account
+        ? { id: running.account, attemptId: running.attemptId, generation: running.generation }
+        : null
     const answer = await options.client.sync({
       schemaVersion: 3,
       runtimeId,
@@ -304,14 +342,14 @@ export function createRuntime(options: RuntimeOptions) {
       buildSha: options.buildSha,
       phase: phase(),
       session: session(),
-      // What a `run` bridge has shown stays reported, connected or not.
-      account: seen ?? (running?.mode === 'run' ? (running.account ?? null) : null),
-      connected: running?.mode === 'run' && running.connected,
+      account: seen ?? shown,
+      connected: running?.connected ?? false,
       attemptId: about?.attemptId ?? null,
       generation: about?.generation ?? null
     })
     if (stopped || !answer) return
     lastContact = sentAt
+    if (bridge) bridge.reported = true
     if (seen !== undefined && unreported[0] === seen) unreported.shift()
     // Events about an earlier generation would only be refused.
     for (let i = outbox.length - 1; i >= 0; i--) if (outbox[i]!.generation !== answer.generation) outbox.splice(i, 1)
@@ -322,12 +360,22 @@ export function createRuntime(options: RuntimeOptions) {
   async function flush(): Promise<void> {
     while (outbox.length && !stopped) {
       const next = outbox[0]!
+      // The core takes a code only of a bridge it has heard of.
+      if (next.type === 'code' && !running?.reported) return
+      // What a bridge of this attempt saw is judged before the attempt ends.
+      const unjudged = (seen: Observation) => seen.attemptId === next.attemptId && seen.generation === next.generation
+      if (next.type !== 'code' && unreported.some(unjudged)) return
       const { until, ...body } = next
       // A code is sent with what is left of it at this moment, and not at all once nothing is.
       const left = typeof until === 'number' ? Math.floor(until - monotonic()) : undefined
       if (left === undefined || left > 0) {
         const expiry = left === undefined ? {} : { expiresInMs: left }
-        if (!(await options.client.event({ schemaVersion: 3, runtimeId, ...body, ...expiry }))) return
+        // A run whose failure was refused for good may be started again, or the core would wait for it for ever.
+        const refused = () => {
+          if (next.type === 'failed' && finished?.key === `run:${next.attemptId}:${next.generation}`)
+            finished = undefined
+        }
+        if (!(await options.client.event({ schemaVersion: 3, runtimeId, ...body, ...expiry }, refused))) return
       }
       const index = outbox.indexOf(next)
       if (index !== -1) outbox.splice(index, 1)
@@ -342,6 +390,10 @@ export function createRuntime(options: RuntimeOptions) {
         options.log('runtime.tick_failed')
       }
       if (stopped) return
+      if (urgent) {
+        urgent = false
+        continue
+      }
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, syncMs)
         wake = () => {
@@ -349,6 +401,7 @@ export function createRuntime(options: RuntimeOptions) {
           resolve()
         }
       })
+      wake = undefined
     }
   }
 

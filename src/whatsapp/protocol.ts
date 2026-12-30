@@ -9,7 +9,21 @@ export const LINK_EVENT_PATH = '/v3/aira/link/event'
 export const LINK_TOKEN_FILE = 'whatsapp-link.token'
 /** The core counts a runtime as gone, and admits another, after this long without contact. */
 export const LINK_LOSS_MS = 10_000
+/**
+ * Without a valid answer for this long, the runtime stops the bridge. The core shows no code of a pairing bridge that
+ * it has not heard of for as long.
+ */
+export const STOP_AFTER_MS = 5000
 export const CODE_MAX_TTL_MS = 60_000
+/** The refusals that judge an event for good. Anything else leaves it to be sent again. */
+export const FINAL_REFUSALS: ReadonlySet<string> = new Set([
+  'invalid_body',
+  'stale_event',
+  'bundle_mismatch',
+  'whatsapp_unavailable',
+  'gateway_auth_required',
+  'gateway_malformed'
+])
 
 export const reasonSchema = z.enum([
   'interrupted',
@@ -40,8 +54,11 @@ export const syncSchema = z.strictObject({
   phase,
   /** The attempt that created the stored session, or null without usable credentials. */
   session: z.uuid().nullable(),
-  /** The account that a bridge in `run` has shown. It proves nothing about a bridge that runs now. */
-  account: accountSchema.nullable(),
+  /**
+   * An account that a bridge in `run` has shown, with the attempt and generation of that bridge. It is judged against
+   * that binding only, and proves nothing about a bridge that runs now.
+   */
+  account: z.strictObject({ id: accountSchema, attemptId: z.uuid(), generation }).nullable(),
   /** True only while that bridge is connected now. */
   connected: z.boolean(),
   attemptId: z.uuid().nullable(),
