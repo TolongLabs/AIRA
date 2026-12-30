@@ -745,18 +745,18 @@ class LegacyPhoto:
         """Repeat the identical ingress until the core decides or the gateway would have given up."""
         if item["payload"] is None:
             return "release"  # needs no decision of the core; it only had to keep its place
-        attempt, item["attempt"] = item["attempt"], None
         while True:
+            attempt = item["attempt"]
             if attempt is None:
                 if self.stopping:
                     return None
                 # Too late to ask here. Recovery still sends the ingress, so a photo request is not lost.
                 if time.monotonic() >= item["deadline"]:
                     return "unanswered"
-                attempt = asyncio.create_task(self._admit(item["config"], item["payload"]))
+                attempt = item["attempt"] = asyncio.create_task(self._admit(item["config"], item["payload"]))
             await asyncio.wait({attempt})  # a cancelled ask is no answer, and must not cancel the drain
             response = None if attempt.cancelled() else attempt.result()
-            attempt = None
+            item["attempt"] = None  # until here a stop that cancels this drain can still find the answer
             if response is not None:
                 if response["disposition"] == "pass":
                     if self.stopping:
@@ -1191,7 +1191,8 @@ class LegacyPhoto:
         held, self.held, self.drains, self.outcomes = self.held, {}, {}, {}
         for task in cut:
             task.cancel()
-        await wait([*workers, *cut], STOP_SECONDS / 5)  # what ignores this is left behind
+        # An answer that is due now still counts. What ignores the cancellation is left behind.
+        await wait([*workers, *cut, *(task for task in asks if not task.done())], STOP_SECONDS / 5)
         if self.inline is not None:
             held[None], self.inline = [self.inline], None
         last = []
