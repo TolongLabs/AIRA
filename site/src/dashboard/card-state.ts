@@ -13,9 +13,19 @@ export function isDenied(error: unknown): boolean {
   return error instanceof CoreError && (error.status === 401 || error.status === 403)
 }
 
-/** Only a 401 refuses the credential. Every 403 is the address, whatever reason it names. */
+export type FailureKind = 'credential' | 'address' | 'damage' | 'waiting' | 'other'
+
+/** Asked before any reason is read: a 401 is the credential and every 403 the address, whatever they name. */
+export function failureKind(error: unknown): FailureKind {
+  if (!(error instanceof CoreError)) return 'other'
+  if (error.status === 401) return 'credential'
+  if (error.status === 403) return 'address'
+  if (error.code === 'whatsapp_unavailable') return 'damage'
+  return error.code === 'code_pending' || error.code === 'code_expired' ? 'waiting' : 'other'
+}
+
 export function isAddressRefused(error: unknown): boolean {
-  return error instanceof CoreError && error.status === 403
+  return failureKind(error) === 'address'
 }
 
 /** The reason in words. A 403 with a reason this page does not know is still the address. */
@@ -82,6 +92,17 @@ export const unitLabel = (state: string): string =>
 export function replyStop({ status, repliesBlocked, roles }: CoreHealth): string | undefined {
   if (status !== 'ready') return undefined
   return repliesBlocked ?? (breakersStop(roles) ? 'breaker_open' : undefined)
+}
+
+/** What the standalone Service Health card is drawn from. The units wait for both reads. */
+export function healthRead(
+  health: { data?: CoreHealth; error?: unknown },
+  runtime: { data?: Pick<WhatsAppView, 'state' | 'online'>; error?: unknown }
+): { data?: Record<string, string>; error?: unknown } {
+  // A refused address is the whole card's: its other units would say that the page is fine where it was opened.
+  if (isAddressRefused(runtime.error)) return { error: runtime.error }
+  const data = health.data && (runtime.data || runtime.error) ? standaloneUnits(health.data, runtime) : undefined
+  return { data, error: health.error }
 }
 
 /** Standalone Service Health: three units, online only when the authenticated answer proves it. */

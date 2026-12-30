@@ -2,19 +2,11 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalSto
 import { Button, ConfirmAction } from '@/components/ui'
 import { CoreError, type WhatsAppCode, type WhatsAppView } from '@/lib/core'
 import { toast } from '@/lib/hooks'
-import { failureText, isAddressRefused, refusalText } from './card-state'
+import { failureKind, failureText, refusalText } from './card-state'
 import { Loading } from './loading'
 import { dashboardHref } from './navigation'
-import { isDamage, isLocked, lookEvery, noticeLines } from './whatsapp-pairing-reducer'
-import {
-  codePath,
-  remainingText,
-  secondsLeft,
-  stateLine,
-  stateViews,
-  timeCue,
-  type PairingAction
-} from './whatsapp-pairing-state'
+import { countdown, isDamage, isLocked, lookEvery, noticeLines } from './whatsapp-pairing-reducer'
+import { codePath, remainingText, stateLine, stateViews, timeCue, type PairingAction } from './whatsapp-pairing-state'
 import { pairingStore } from './whatsapp-pairing-store'
 
 // The owner pairs the managed WhatsApp runtime here (docs/trd/site.md#whatsapp-connection). This component feeds
@@ -54,7 +46,6 @@ function usePairing() {
   // Held until a read succeeds: an action is out, or its result is not yet known.
   const busy = Boolean(state.action)
   const held = isLocked(state) && !busy
-  const scanning = view?.state === 'awaiting_scan'
   // A held action looks every second, a scan too, and an account that is not yet online every five.
   const every = lookEvery(state, performance.now())
   useEffect(() => {
@@ -102,13 +93,25 @@ function usePairing() {
     if (!active || active === document.body || active.closest('.dashboard-modal')) heading.current?.focus()
   }, [key, held, state.codeError])
 
-  const seconds = scanning && state.end ? secondsLeft(state.end.at, performance.now()) : undefined
-  const scanned = scanning ? view.attemptId : null
+  // From the kept expiry, so that a failed read stops neither the count nor what is said about it.
+  const left = countdown(state, performance.now())
+  const seconds = left?.seconds
+  const scanned = left?.attemptId ?? null
+  const withdrawn = Boolean(state.damage) || failureKind(state.failure) === 'credential'
+  // The countdown keeps its own second while no read is due to draw the pane again.
+  const [, redraw] = useState(0)
+  const counting = Boolean(seconds) && every !== 1000
+  useEffect(() => {
+    if (!counting) return
+    const timer = window.setInterval(() => redraw((turn) => turn + 1), 1000)
+    return () => window.clearInterval(timer)
+  }, [counting])
   const before = useRef<{ attemptId: string | null; seconds?: number }>({ attemptId: null })
   const [cue, setCue] = useState<{ attemptId: string | null; text: string }>({ attemptId: null, text: '' })
   useEffect(() => {
-    // A failed read says nothing about the attempt: what was announced for it stays marked.
-    if (!view) return
+    // A failed read says nothing about the attempt: what was announced for it stays marked. Damage and a withdrawn
+    // credential take the words with the attempt.
+    if (seconds === undefined && !view && !withdrawn) return
     const last = before.current
     before.current = { attemptId: scanned, seconds }
     if (seconds === undefined) {
@@ -120,7 +123,7 @@ function usePairing() {
     // Another attempt is announced from its own start.
     const next = timeCue(last.attemptId === scanned ? last.seconds : undefined, seconds)
     if (next) setCue({ attemptId: scanned, text: next })
-  }, [seconds, view, scanned])
+  }, [seconds, view, scanned, withdrawn])
 
   function act(kind: Parameters<typeof pairingStore.act>[0], seen: WhatsAppView) {
     keepFocus.current = true
@@ -217,10 +220,11 @@ function CodeUnavailable({ error, retry }: { error: unknown; retry: () => void }
 }
 
 /** A read that failed. Damaged private state offers no action: it is repaired on the host. */
-function Unavailable({ failure, retry }: { failure: unknown; retry: () => void }) {
-  const damaged = isDamage(failure)
-  const refused = failure instanceof CoreError && failure.status === 401
-  const address = isAddressRefused(failure)
+function Unavailable({ failure, retry, seconds }: { failure: unknown; retry: () => void; seconds?: number }) {
+  const kind = failureKind(failure)
+  const damaged = kind === 'damage'
+  const refused = kind === 'credential'
+  const address = kind === 'address'
   return (
     <div className="flex flex-col items-start gap-2">
       <div role="alert">
@@ -239,6 +243,7 @@ function Unavailable({ failure, retry }: { failure: unknown; retry: () => void }
           </p>
         )}
       </div>
+      {seconds !== undefined && <p className="m-0">Time left: {remainingText(seconds)}</p>}
       {!damaged && (
         <Button size="sm" variant="outline" onClick={retry}>
           Retry
@@ -347,7 +352,7 @@ export function WhatsAppPairing() {
         WhatsApp Connection
       </h2>
       {failure ? (
-        <Unavailable failure={failure} retry={retry} />
+        <Unavailable failure={failure} retry={retry} seconds={seconds} />
       ) : !view ? (
         <Loading>Loading WhatsApp status…</Loading>
       ) : (
