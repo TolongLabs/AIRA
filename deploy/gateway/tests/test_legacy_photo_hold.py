@@ -351,6 +351,32 @@ class Findings(Harness):
                 self.assertEqual(self.world.quoted, [])
                 self.assertEqual([record["owned"] for record in self.helper.records.values()], [True])
 
+    async def test_an_owned_answer_for_a_photo_nobody_waits_on_yet_is_recorded(self):
+        # In a queue of its own the core was asked. Behind the running dispatch it was not, so the line is right.
+        for chat, asked in (("fixture-other@lid", True), ("fixture-chat@lid", False)):
+            with self.subTest(chat=chat):
+                self.fresh()
+                self.world.core, self.world.dispatch = 0.03, SCALED["STOP_SECONDS"] / 2
+                await self.take(event("m"))
+                await asyncio.sleep(0.04)
+                await self.take(event("p", chat, body="show me a photo of a seedling"))
+                await self.shut_down()
+                self.assertEqual((self.world.released, self.world.quoted), (["m"], [] if asked else ["p"]))
+                self.assertEqual([r["owned"] for r in self.helper.records.values()], [asked])
+
+    async def test_a_dispatch_that_ends_quietly_after_the_cancellation_gets_the_line(self):
+        async def give_up(_item):
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                await asyncio.sleep(SCALED["STOP_SECONDS"] / 20)
+
+        self.world.core, self.world.handle_message = 0.04, give_up
+        await self.take(event("m"))
+        await asyncio.sleep(0.05)
+        await self.shut_down()
+        self.assertEqual((self.world.released, self.world.quoted), ([], ["m"]))
+
     async def test_two_chat_ids_of_one_queue_get_one_line_at_stop(self):
         self.world.core = "down"
         await self.take(event("m"))

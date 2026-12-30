@@ -1162,6 +1162,14 @@ class LegacyPhoto:
             if self.beat is None or self.beat.done():
                 self.beat = asyncio.create_task(self._beat())
 
+    def _owned_meanwhile(self, item):
+        """Record an `owned` answer that nothing took before the stop."""
+        try:
+            answer = item["attempt"].result() if item["attempt"] is not None and item["attempt"].done() else None
+            return answer is not None and answer["disposition"] == "owned" and not self._settle(item, answer)
+        except BaseException:
+            return False
+
     async def stop(self):
         """At most STOP_SECONDS to finish, a fifth of it to cancel and STOP_SECONDS to report."""
         async def wait(tasks, seconds):
@@ -1175,28 +1183,22 @@ class LegacyPhoto:
         self.task = self.beat = None
         # The bridge is still up here. First let what has started finish: an answer is recorded, and a dispatch or a
         # line is not reported as well.
-        asks = [self.inline["attempt"]] if self.inline is not None else []
+        waiting = [item for queue in self.held.values() for item in queue]
+        asks = [item["attempt"] for item in (*waiting, self.inline) if item is not None and item["attempt"] is not None]
         await wait([*asks, *self.drains.values(), *self.outcomes.values(), *self.lines], STOP_SECONDS)
         cut = [*self.drains.values(), *self.outcomes.values()]
+        # Whatever a cancelled dispatch still does, its message counts as not released.
+        held, self.held, self.drains, self.outcomes = self.held, {}, {}, {}
         for task in cut:
             task.cancel()
         await wait([*workers, *cut], STOP_SECONDS / 5)  # what ignores this is left behind
-        held, self.held, self.drains, self.outcomes = self.held, {}, {}, {}
         if self.inline is not None:
-            item, self.inline = self.inline, None
-            try:
-                answer = item["attempt"].result() if item["attempt"].done() else None
-                if answer is not None and answer["disposition"] == "owned":
-                    self._settle(item, answer)
-                else:
-                    held[None] = [item]
-            except BaseException:
-                held[None] = [item]
+            held[None], self.inline = [self.inline], None
         last = []
         for queue in held.values():
             for item in queue:
                 self.admitting.discard(item.get("key"))
-            unsent = [item for item in queue if self._unanswered(item)]
+            unsent = [item for item in queue if not self._owned_meanwhile(item) and self._unanswered(item)]
             if unsent:
                 last.append(asyncio.create_task(self._line(unsent[-1]["chat"], unsent[-1]["mid"])))
         deadline = time.monotonic() + STOP_SECONDS
