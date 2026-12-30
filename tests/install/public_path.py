@@ -4,16 +4,16 @@
 smoke.py tests a locally loaded candidate. This command clones a published tag, pulls the public image
 anonymously and drives the released launcher in an isolated HOME. Standard library and host Docker only.
 
-It needs Docker to itself and creates installations under --work. It removes only its own containers, networks
-and volumes, and removes images only when the run started on a machine without any AIRA image. The work directory
-is left behind and holds private install data.
+It runs only on a GitHub-hosted runner, which is thrown away after the job. It deletes no image, container,
+network, volume or folder, and it has no flag that lets it run elsewhere.
 The report and the log hold fixed codes and allowlisted values only.
-Exit 0 when every stage passed, 1 on any failure, 2 when a stage was blocked and none failed.
+Exit 0 when every stage passed, 1 on any failure, 2 when the run was refused, blocked or interrupted.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -25,6 +25,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -37,8 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import smoke  # noqa: E402
 from public_rules import (  # noqa: E402
-    TAG_RE, Blocked, Fail, Stop, check_guide, clone_branches, compare_digests, expect, guide_commands, minor_tag, note,
-    previous_release, quick_start, safe, unreleased,
+    TAG_RE, Blocked, Fail, check_documents, compare_digests, expect, minor_tag, note, previous_release, safe,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -47,19 +47,14 @@ API = "https://api.github.com/repos/TolongLabs/AIRA/releases"
 REGISTRY = "ghcr.io"
 NAME = "tolonglabs/aira"
 IMAGE = f"{REGISTRY}/{NAME}"
-STAGES = ("inputs", "guide", "setup", "sign-in", "stopped", "upgrade", "failed-probe", "interrupted", "teardown")
+STAGES = ("inputs", "guide", "setup", "sign-in", "stopped", "upgrade", "failed-probe", "interrupted")
 PROJECT_RE = re.compile(r"^aira-[0-9a-f]{16}$")
-INSTALL_ID_RE = re.compile(r"^[0-9a-f]{32}$")
-FIXTURE_LABEL = "io.tolonglabs.aira.public-path"
-# What a release, a launcher or this check puts on a machine.
-AIRA_REFS = (IMAGE + ":", IMAGE + "@", "aira-standalone-", "aira-public-path-")
 INDEX_TYPES = ("application/vnd.oci.image.index.v1+json, " "application/vnd.docker.distribution.manifest.list.v2+json")
 NET_TIMEOUT_S = 30
 CLI_TIMEOUT_S = 120
 SETUP_TIMEOUT_S = 600
 UPDATE_TIMEOUT_S = 420
 DEADLINE_S = 1500
-TEARDOWN_S = 180
 # The tagged release's own parser says which documented commands exist.
 PARSE_SNIPPET = """
 import contextlib, io, json, sys
@@ -88,6 +83,17 @@ install_runtime(sys.argv[1])
 """
 
 
+def hosted_runner(environment) -> bool:
+    """GitHub's own disposable machine: what this run leaves behind goes away with it."""
+    return environment.get("GITHUB_ACTIONS") == "true" and environment.get("RUNNER_ENVIRONMENT") == "github-hosted"
+
+
+def say(line: str) -> None:
+    """A lost log reader never stops the run."""
+    with contextlib.suppress(OSError):
+        sys.stderr.write(line + "\n")
+
+
 def create_report(path: Path) -> int:
     """A new private file; an existing file or a symlink is refused."""
     return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -108,9 +114,8 @@ def exit_code(rows: list[dict]) -> int:
 
 
 class Run:
-    def __init__(self, work: Path, release: str | None, previous: str | None, allow_existing: bool = False):
+    def __init__(self, work: Path, release: str | None, previous: str | None):
         self.work, self.release, self.previous = work, release, previous
-        self.allow_existing = allow_existing
         self.id = uuid.uuid4().hex[:12]
         self.deadline = time.monotonic() + DEADLINE_S
         self.secrets: list[str] = []
@@ -118,11 +123,6 @@ class Run:
         self.ctx: dict = {}
         self.facts: dict = {}
         self.rows: list[dict] = []
-        # None until the run may create something; True when it started without any AIRA image.
-        self.clean: bool | None = None
-        # Reference to image ID, for what appeared through one of this run's own actions.
-        self.owned: dict[str, str] = {}
-        self.interrupted_by_user = self.signalled = False
 
     # Processes and network.
 
@@ -131,8 +131,6 @@ class Run:
                 "LANG": "C.UTF-8", "TERM": "dumb"}
 
     def timeout(self, cap: float) -> float:
-        if self.interrupted_by_user:
-            raise Blocked("interrupted")
         left = self.deadline - time.monotonic()
         if left <= 1:
             raise Fail("time_budget_exhausted")
@@ -231,8 +229,14 @@ class Run:
         return value
 
     def snapshot(self, home="home") -> dict:
-        """Actual image, ports, token and saved global settings of a running install."""
+        """Actual image, ports, token and saved global settings of a settled, running install."""
+        if os.path.lexists(self.install_dir(home) / "update.json"):
+            raise Fail("update_journal_left")
         container, manifest = self.container(home), self.manifest(home)
+        if manifest.get("stage") != "installed":
+            raise Fail("install_not_committed")
+        if manifest.get("imageId") != container["Image"]:
+            raise Fail("manifest_differs_from_the_container")
         bindings = container["HostConfig"]["PortBindings"]
         site = bindings["9890/tcp"][0]
         core = bindings["9881/tcp"][0]
@@ -254,7 +258,7 @@ class Run:
         changed = [key for key in ("ports", "token", "settings") if after[key] != before[key]]
         if after["image"] != image or not after["running"] or changed:
             raise Fail("state_not_kept", same_image=after["image"] == image, running=after["running"], changed=changed)
-        self.expect_ok(self.launcher(home), ["status"], home)
+        expect("status", *self.cli(self.launcher(home), ["status"], home), service="running", installation="installed")
 
     def bundle_sha(self, home="home") -> str:
         """SHA-256 over the runtime bundle that the installed launcher imports."""
@@ -302,32 +306,11 @@ class Run:
     def pull(self, digest: str, commit: str) -> str:
         """Pull by digest and require the image to be built from the tag's commit."""
         ref = f"{IMAGE}@{digest}"
-        self.claim(ref, lambda: self.docker("pull", "--quiet", ref, cap=SETUP_TIMEOUT_S, error=Blocked))
+        self.docker("pull", "--quiet", ref, cap=SETUP_TIMEOUT_S, error=Blocked)
         env = json.loads(self.docker("image", "inspect", "--format", "{{json .Config.Env}}", ref))
         if f"AIRA_BUILD_SHA={commit}" not in env:
             raise Fail("image_not_built_from_tag", image=ref)
         return self.image_id(ref)
-
-    def image_refs(self) -> dict[str, str]:
-        """Every tag and digest reference. A failed listing stops the caller; it never reads as absent."""
-        out = self.docker("image", "ls", "--no-trunc", "--digests", "--format",
-                          "{{.Repository}} {{.Tag}} {{.Digest}} {{.ID}}")
-        refs = {}
-        for line in out.splitlines():
-            repo, tag, digest, image = line.split()
-            if repo != "<none>":
-                refs.update({ref: image for part, ref in ((tag, f"{repo}:{tag}"), (digest, f"{repo}@{digest}"))
-                             if part != "<none>"})
-        return refs
-
-    def claim(self, ref: str, action):
-        """Run the action; the reference is ours only if it was absent before and the action succeeded."""
-        absent = ref not in self.image_refs()
-        result = action()
-        current = self.image_refs().get(ref)
-        if absent and current:
-            self.owned[ref] = current
-        return result
 
     def image_id(self, ref: str) -> str:
         return self.docker("image", "inspect", "--format", "{{.Id}}", ref)
@@ -343,7 +326,6 @@ class Run:
 
     def inputs(self):
         self.check_host()
-        refs = self.image_refs()
         if not self.release:
             self.release = json.loads(self.fetch(API + "/latest")[0])["tag_name"]
         if not self.previous:
@@ -354,9 +336,6 @@ class Run:
             raise Fail("no_previous_release", release=self.release)
         minor = minor_tag(self.release)
         minor_tag(self.previous)
-        present = [ref for ref in refs if ref.startswith(AIRA_REFS)]
-        if present and not self.allow_existing:
-            raise Blocked("aira_images_exist", references=len(present))
         self.ctx["clone"], commit = self.clone(self.release)
         self.ctx["previous_clone"], previous_commit = self.clone(self.previous)
         self.facts.update(release=safe(self.release), previous=safe(self.previous), releaseCommit=safe(commit),
@@ -378,11 +357,6 @@ class Run:
             raise Fail(problem, release=self.release)
         if "linux/amd64" not in platforms:
             raise Fail("amd64_not_published")
-        for tag in ("stable", self.release, self.previous):
-            current = refs.get(f"{IMAGE}:{tag}")
-            if current and current != refs.get(f"{IMAGE}@{digests[tag]}"):
-                raise Blocked("public_tag_is_not_the_published_image", tag=tag)
-        self.clean = not present
         self.ctx["release_image"] = self.pull(digests[self.release], commit)
         self.ctx["previous_image"] = self.pull(digests[self.previous], previous_commit)
         self.facts.update(imageId=safe(self.ctx["release_image"]), previousImageId=safe(self.ctx["previous_image"]))
@@ -396,17 +370,11 @@ class Run:
         if not match:
             raise Fail("launcher_version_unreadable")
         guide = (REPO_ROOT / "docs" / "INSTALL.md").read_text(encoding="utf-8")
-        readme = quick_start((REPO_ROOT / "README.md").read_text(encoding="utf-8"))
-        commands = guide_commands(guide) + guide_commands(readme)
-        if not guide_commands(guide) or not guide_commands(readme):
-            raise Fail("no_documented_commands")
-        branches = clone_branches(guide) + clone_branches(readme)
-        if not branches or any(branch not in (self.release, "vX.Y.Z") for branch in branches):
-            raise Fail("documented_clone_is_not_the_release", branches=branches, release=self.release)
-        marked = unreleased(guide, self.release)
-        check_guide(commands, marked, lambda argvs: self.parser_verdicts(clone, argvs))
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        commands, marked = check_documents(guide, readme, self.release, GIT_URL,
+                                           lambda argvs: self.parser_verdicts(clone, argvs))
         self.facts.update(launcherVersion=match.group(1), unreleasedCommands=[safe(name) for name in sorted(marked)])
-        return note("guide_matches_release", commands=len(commands), unreleased=sorted(marked))
+        return note("guide_matches_release", commands=commands, unreleased=sorted(marked))
 
     def setup(self):
         self.need("clone", "release_image")
@@ -418,8 +386,7 @@ class Run:
                 except smoke.SmokeError:
                     occupied.append(port)
             clone = self.ctx["clone"]
-            result, degraded = self.claim(f"{IMAGE}:stable",
-                                          lambda: self.setup_service("./aira", ["--no-open"], cwd=clone))
+            result, degraded = self.setup_service("./aira", ["--no-open"], cwd=clone)
         finally:
             for sock in held:
                 sock.close()
@@ -532,9 +499,7 @@ class Run:
         self.need("release_image", "previous_image", "previous_clone")
         home, ref, image = "previous-home", f"{IMAGE}:{self.previous}", self.ctx["previous_image"]
         (self.work / home).mkdir(mode=0o700)
-        if self.image_refs().get(ref, image) != image:
-            raise Blocked("previous_tag_names_another_image", tag=ref)
-        self.claim(ref, lambda: self.docker("tag", image, ref))
+        self.docker("tag", image, ref)
         _, degraded = self.setup_service("./aira", ["--no-open", "--image", ref], home, self.ctx["previous_clone"])
         launcher = self.expect_runtime(self.previous, home)
         self.expect_ok(self.launcher(home), ["config", "set-character", "--level", "global", "--pack", "example"], home)
@@ -543,8 +508,7 @@ class Run:
             raise Fail("owner_setting_not_saved")
         if before["image"] != image or image == self.ctx["release_image"]:
             raise Fail("previous_install_has_the_wrong_image")
-        result = self.claim(f"{IMAGE}:stable",
-                            lambda: self.expect_ok(self.launcher(home), ["update"], home, UPDATE_TIMEOUT_S))
+        result = self.expect_ok(self.launcher(home), ["update"], home, UPDATE_TIMEOUT_S)
         if (result.get("imageId"), result.get("previousImageId")) != (self.ctx["release_image"], image):
             raise Fail("update_reported_other_images")
         self.expect_intact(before, self.ctx["release_image"], home)
@@ -559,20 +523,17 @@ class Run:
     def derivative(self, kind: str, broken: bool) -> str:
         """A local image from the release image; `broken` fails only the isolated deploy probe."""
         ref, name = f"aira-public-path-{kind}:{self.id}", f"aira-public-path-{kind}-{self.id}"
-        self.docker("create", "--name", name, "--label", f"{FIXTURE_LABEL}={self.id}", self.ctx["release_image"])
-        try:
-            if broken:
-                # The receipt on the data mount shows that this probe itself ran inside the candidate.
-                probe = self.work / "probe-failure.js"
-                probe.write_text("import { writeFileSync } from 'node:fs'\n"
-                                 f"writeFileSync('/data/public-path-probe-{self.id}', '{self.id}', {{ flag: 'wx' }})\n"
-                                 "process.exit(1)\n", encoding="utf-8")
-                probe.chmod(0o644)
-                self.docker("cp", str(probe), f"{name}:/app/dist/scripts/deploy-turn-probe.js")
-            # The label carries the run ID into the image, so teardown finds it without any record.
-            self.docker("commit", "--change", f"LABEL {FIXTURE_LABEL}={self.id}", name, ref, cap=120)
-        finally:
-            self.docker("rm", "-v", name)
+        self.docker("create", "--name", name, self.ctx["release_image"])
+        if broken:
+            # The receipt on the data mount shows that this probe itself ran inside the candidate.
+            (self.work / "fixtures").mkdir(mode=0o700)
+            probe = self.work / "fixtures" / "probe-failure.js"
+            probe.write_text("import { writeFileSync } from 'node:fs'\n"
+                             f"writeFileSync('/data/public-path-probe-{self.id}', '{self.id}', {{ flag: 'wx' }})\n"
+                             "process.exit(1)\n", encoding="utf-8")
+            probe.chmod(0o644)
+            self.docker("cp", str(probe), f"{name}:/app/dist/scripts/deploy-turn-probe.js")
+        self.docker("commit", name, ref, cap=120)
         return ref
 
     def saved_state(self) -> dict:
@@ -616,9 +577,9 @@ class Run:
         before = self.saved_state()
         candidate = self.derivative("next", broken=False)
         candidate_id = self.image_id(candidate)
-        journal, log = self.install_dir() / "update.json", self.work / "interrupted.log"
+        journal = self.install_dir() / "update.json"
         deadline = time.monotonic() + self.timeout(UPDATE_TIMEOUT_S)
-        with log.open("wb") as sink:
+        with tempfile.TemporaryFile(dir=self.work) as sink:  # Unnamed, so raw output is never stored.
             proc = subprocess.Popen(
                 [str(self.launcher()), "--non-interactive", "--json", "update", "--image", candidate],
                 env=self.env(), cwd=self.work, stdin=subprocess.DEVNULL, stdout=sink, stderr=sink,
@@ -632,7 +593,8 @@ class Run:
                 if proc.poll() is None:
                     os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait(timeout=30)
-        self.outputs.append(log.read_text(encoding="utf-8", errors="replace"))
+            sink.seek(0)
+            self.outputs.append(sink.read().decode("utf-8", "replace"))
         if not started:
             raise Fail("candidate_never_started")
         if proc.returncode != -signal.SIGKILL or not journal.exists() or self.manifest()["imageId"] == candidate_id:
@@ -643,101 +605,9 @@ class Run:
         self.expect_intact(before, before["image"])
         return note("killed_with_candidate_running_then_rolled_back", cause="operation_interrupted")
 
-    def attempt(self, argv, errors: list[str]) -> str:
-        """One teardown command; a failure is recorded and the rest of teardown goes on."""
-        try:
-            code, out, _ = self.run(["docker", *argv], 60)
-        except Stop:
-            code, out = 1, ""
-        if code != 0:
-            errors.append(argv[-1] if "rm" in argv[:2] else argv[0])
-        return out
-
-    def resources(self, projects: set[str], errors: list[str]) -> list[tuple[list[str], str]]:
-        """This run's containers, networks and volumes by exact label: (remove command, name)."""
-        found = []
-        fixtures = self.attempt(["ps", "-a", "--filter", f"label={FIXTURE_LABEL}={self.id}", "--format",
-                                 "{{.Names}}"], errors).split()
-        found += [(["rm", "-f", "-v"], name) for name in fixtures]
-        for project in sorted(projects):
-            label = f"label=com.docker.compose.project={project}"
-            for listing, remove, field in ((["ps", "-a"], ["rm", "-f", "-v"], "{{.Names}}"),
-                                           (["network", "ls"], ["network", "rm"], "{{.Name}}"),
-                                           (["volume", "ls"], ["volume", "rm"], "{{.Name}}")):
-                names = self.attempt([*listing, "--filter", label, "--format", field], errors).split()
-                found += [(remove, name) for name in names if (remove, name) not in found]
-        return found
-
-    def projects(self, errors: list[str]) -> tuple[set[str], set[str]]:
-        """Compose projects and install IDs of this run, from the manifests and from the containers themselves."""
-        projects, installs = set(), set()
-        for home in ("home", "previous-home"):
-            # Compose records the install folder, which still names a project whose manifest is lost.
-            folder = f"label=com.docker.compose.project.working_dir={self.install_dir(home)}"
-            found = self.attempt(["ps", "-a", "--filter", folder, "--format",
-                                  '{{.Label "com.docker.compose.project"}}'], errors).split()
-            try:
-                if os.path.lexists(self.install_dir(home) / "install.json"):
-                    manifest = self.manifest(home)
-                    found.append(manifest["project"])
-                    if not INSTALL_ID_RE.fullmatch(manifest["installId"]):
-                        raise ValueError
-                    installs.add(manifest["installId"])
-            except (OSError, ValueError, KeyError, TypeError):
-                errors.append("manifest")
-            projects.update(project for project in found if PROJECT_RE.fullmatch(project))
-        return projects, installs
-
-    def listed(self, errors: list[str]) -> dict[str, str]:
-        """image_refs for teardown: a failure is recorded, so an empty answer never means gone."""
-        try:
-            return self.image_refs()
-        except Stop:
-            errors.append("image_ls")
-            return {}
-
-    def derived(self, errors: list[str]) -> list[str]:
-        """Images that carry this run's label, recorded or not, under every tag."""
-        out = self.attempt(["image", "ls", "--all", "--no-trunc", "--filter", f"label={FIXTURE_LABEL}={self.id}",
-                            "--format", "{{.Repository}} {{.Tag}} {{.ID}}"], errors)
-        rows = [line.split() for line in out.splitlines()]
-        return [image if tag == "<none>" else f"{repo}:{tag}" for repo, tag, image in rows]
-
-    def remove_images(self, installs: set[str], errors: list[str]) -> list[str]:
-        """Only for a run that started without any AIRA image. Returns the AIRA references that remain."""
-        for ref in self.derived(errors):
-            self.attempt(["image", "rm", ref], errors)
-        # A launcher pin is ours by the random ID of an install under --work.
-        pins = tuple(f"aira-standalone-{install[:12]}:" for install in installs)
-        for ref in sorted(self.listed(errors)):
-            if pins and ref.startswith(pins):
-                self.attempt(["image", "rm", ref], errors)
-        # Tags sort before digest references of the same repository.
-        for ref, image in sorted(self.owned.items()):
-            refs = self.listed(errors)
-            held = "@" in ref and any(value == image for name, value in refs.items() if name.startswith(IMAGE + ":"))
-            if refs.get(ref) == image and not held:
-                self.attempt(["image", "rm", ref], errors)
-        return sorted({ref for ref in self.listed(errors) if ref.startswith(AIRA_REFS)} | set(self.derived(errors)))
-
-    def teardown(self):
-        if self.clean is None:
-            return note("nothing_created")
-        # Teardown keeps its own budget, so an exhausted run still cleans up.
-        self.deadline, self.interrupted_by_user = time.monotonic() + TEARDOWN_S, False
-        errors: list[str] = []
-        projects, installs = self.projects(errors)
-        for remove, name in self.resources(projects, errors):
-            self.attempt([*remove, name], errors)
-        left = self.remove_images(installs, errors) if self.clean else []
-        left += [name for _, name in self.resources(projects, errors)]
-        if errors or left:
-            raise Fail("teardown_incomplete", failed=errors, left=left)
-        return note("removed", projects=len(projects), images_kept=not self.clean)
-
     def stage(self, name: str, expected: str, function) -> None:
         start = time.monotonic()
-        sys.stderr.write(f"public-path: {name}\n")
+        say(f"public-path: {name}")
         try:
             observed, result = function(), "pass"
         except Blocked as exc:
@@ -746,16 +616,13 @@ class Run:
             observed, result = exc.observed, "fail"
         except smoke.SmokeError as exc:
             observed, result = note("smoke_error", code=exc.code), "fail"
-        except KeyboardInterrupt:
-            observed, result = "interrupted", "blocked"
-            self.interrupted_by_user = True
         except Exception as exc:  # A harness fault is a failure, never a pass.
             observed, result = note("harness_fault", type=type(exc).__name__), "fail"
         if any(secret in output for secret in self.secrets for output in self.outputs):
             observed, result = "credential_in_cli_output", "fail"
         self.rows.append({"stage": name, "expected": expected, "observed": observed, "result": result,
                           "seconds": round(time.monotonic() - start, 1)})
-        sys.stderr.write(f"public-path: {name}: {result}: {observed}\n")
+        say(f"public-path: {name}: {result}: {observed}")
 
     def stage_list(self):
         return (
@@ -771,21 +638,8 @@ class Run:
         )
 
     def execute(self) -> None:
-        try:
-            for step in self.stage_list():
-                self.stage(*step)
-        except KeyboardInterrupt:
-            self.interrupted_by_user = True  # Between two stages; the missing rows make the run blocked.
-        finally:
-            received: list[int] = []
-            handlers = {number: signal.signal(number, lambda got, _frame: received.append(got))
-                        for number in (signal.SIGINT, signal.SIGTERM)}
-            try:
-                self.stage("teardown", "only this run's Docker resources are removed", self.teardown)
-            finally:
-                for number, handler in handlers.items():
-                    signal.signal(number, handler)
-                self.signalled = bool(received)
+        for step in self.stage_list():
+            self.stage(*step)
 
 
 def os_release() -> str:
@@ -810,8 +664,6 @@ def parse_args(argv=None):
     parser.add_argument("--release", help="Release tag vX.Y.Z (default: latest published non-prerelease).")
     parser.add_argument("--previous", help="Earlier release tag (default: the published release before it).")
     parser.add_argument("--report", type=Path, help="New JSON report (default: <work>/public-path-report.json).")
-    parser.add_argument("--allow-existing-images", action="store_true",
-                        help="Run although AIRA images exist on this machine; then no image is removed.")
     args = parser.parse_args(argv)
     for tag in (args.release, args.previous):
         if tag and not TAG_RE.fullmatch(tag):
@@ -819,17 +671,15 @@ def parse_args(argv=None):
     return args
 
 
-def interrupt(*_):
-    raise KeyboardInterrupt
-
-
 def refuse(message: str, code: int = 2) -> int:
-    sys.stderr.write(f"public-path: {message}\n")
+    say(f"public-path: {message}")
     return code
 
 
 def prepare(args) -> tuple[Path, int] | str:
     """The empty work folder and the new report file, or why the run cannot start."""
+    if not hosted_runner(os.environ):
+        return "needs_a_github_hosted_runner"
     work = args.work.expanduser().resolve()
     os.umask(0o077)
     if inside_checkout(work):
@@ -847,18 +697,15 @@ def prepare(args) -> tuple[Path, int] | str:
 
 
 def rehearse(args, work: Path, sink: int) -> int:
-    signal.signal(signal.SIGTERM, interrupt)
-    signal.signal(signal.SIGINT, interrupt)
     started, start = datetime.now(timezone.utc).isoformat(timespec="seconds"), time.monotonic()
-    run = Run(work, args.release, args.previous, args.allow_existing_images)
+    run = Run(work, args.release, args.previous)
     run.execute()
     head = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"], capture_output=True, text=True,
                           timeout=30, check=False)
-    code = exit_code(run.rows) or (2 if run.signalled else 0)
+    code = exit_code(run.rows)
     report = {"schemaVersion": 1, "revision": safe(head.stdout.strip()) if head.returncode == 0 else "unknown",
               **run.facts, "platform": f"{platform.system().lower()}/{safe(platform.machine())}",
               "osRelease": os_release(), "startedAt": started, "totalSeconds": round(time.monotonic() - start, 1),
-              "existingImagesAllowed": run.allow_existing, "signalDuringTeardown": run.signalled,
               "exitCode": code, "stages": run.rows}
     text = json.dumps(report, indent=2) + "\n"
     try:

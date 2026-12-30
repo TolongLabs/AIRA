@@ -4,11 +4,12 @@ import contextlib
 import io
 import json
 import os
-import signal
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,6 +17,7 @@ sys.path.insert(0, str(ROOT / "tests" / "install"))
 sys.path.insert(0, str(ROOT / "deploy"))
 
 import public_path  # noqa: E402
+import public_rules  # noqa: E402
 from cli import result as cli_result  # noqa: E402
 
 IMAGE = public_path.IMAGE
@@ -69,20 +71,20 @@ class RollbackTests(TempTest):
         for command, want in (("status", {}), ("dashboard", {"exit": 1, "error": "service_stopped"}),
                               ("update", {"exit": 1, "error": "health_timeout"})):
             with self.assertRaises(public_path.Fail):
-                public_path.expect(command, 2, envelope, service="stopped", **want)
+                public_rules.expect(command, 2, envelope, service="stopped", **want)
 
 
 class OutputTests(TempTest):
     def test_values_outside_the_allowlist_are_replaced(self):
         private = ("https://example.test/blob?sig=SECRET", "/home/someone/work", "Traceback: boom", "a b")
         for value in private:
-            self.assertEqual(public_path.note("code", value=value), "code value=other")
-        kept = public_path.note("code", image=OLD, tag="v1.8.0", ports=[9890, 9881], state="running", ok=True)
+            self.assertEqual(public_rules.note("code", value=value), "code value=other")
+        kept = public_rules.note("code", image=OLD, tag="v1.8.0", ports=[9890, 9881], state="running", ok=True)
         self.assertEqual(kept, f"code image={OLD} tag=v1.8.0 ports=[9890,9881] state=running ok=true")
 
     def test_platform_and_stage_names_stay_readable(self):
         for value in ("x86_64", "aarch64", "26.04"):
-            self.assertEqual(public_path.safe(value), value)
+            self.assertEqual(public_rules.safe(value), value)
         run = self.make_run()
         with self.assertRaises(public_path.Blocked) as caught:
             run.need("release_image", "previous_image", "previous_clone")
@@ -123,188 +125,102 @@ class OutputTests(TempTest):
         self.assertFalse(public_path.inside_checkout(self.work))
 
 
-class FakeDocker:
-    """The Docker commands of image ownership and teardown, over plain dictionaries."""
-
-    def __init__(self, images=(), containers=(), stuck=(), broken=()):
-        self.images, self.containers = dict(images), list(containers)
-        self.stuck, self.broken, self.removed, self.labels = set(stuck), set(broken), [], {}
-
-    def rows(self, refs):
-        for ref in refs:
-            repo, _, digest = ref.partition("@")
-            if not digest:
-                repo, _, tag = ref.rpartition(":")
-            yield repo, "<none>" if digest else tag, digest or "<none>", self.images[ref]
-
-    def run(self, argv, cap=0, home="home", cwd=None, check=None, error=public_path.Fail):
-        command, out, code = argv[1:], "", 0
-        if command[:2] == ["image", "ls"]:
-            code = int("image_ls" in self.broken)
-            wanted = next((a for a in command if a.startswith("label=")), None)
-            refs = [r for r in self.images if not wanted or self.labels.get(r) == wanted[6:]]
-            if "--digests" in command:
-                out = "\n".join(" ".join(row) for row in self.rows(refs))
-            else:
-                out = "\n".join(f"{repo} {tag} {image}" for repo, tag, _, image in self.rows(refs))
-        elif command[0] == "ps":
-            code = int("ps" in self.broken)
-            out = "\n".join(self.containers) if any("public-path=" in a for a in command) else ""
-        elif command[:2] == ["image", "rm"] or command[0] == "rm":
-            self.removed.append(command[-1])
-            code = int(command[-1] in self.stuck)
-            if not code:
-                self.images.pop(command[-1], None)
-                if command[-1] in self.containers:
-                    self.containers.remove(command[-1])
-        if check and code:
-            raise error("command_failed", command=check, exit=code)
-        return code, out, ""
+HOSTED = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}
 
 
-class OwnershipTests(TempTest):
-    stable, digest = f"{IMAGE}:stable", f"{IMAGE}@{OLD}"
+class HostTests(TempTest):
+    def main(self, environment):
+        stderr, work = io.StringIO(), self.work / "new"
+        with mock.patch.dict(os.environ, environment, clear=True), contextlib.redirect_stderr(stderr), \
+                mock.patch.object(subprocess, "Popen", side_effect=AssertionError("a command ran")):
+            code = public_path.main(["--work", str(work)])
+        return code, stderr.getvalue().strip(), work.exists()
 
-    def fake_run(self, docker, **kwargs):
-        run = self.make_run(**kwargs)
-        run.run = docker.run
+    def test_every_other_machine_is_refused_before_anything_happens(self):
+        for environment in ({}, {"CI": "true", "GITHUB_ACTIONS": "true"},
+                            {**HOSTED, "RUNNER_ENVIRONMENT": "self-hosted"}, {**HOSTED, "GITHUB_ACTIONS": "false"},
+                            {"RUNNER_ENVIRONMENT": "github-hosted"}):
+            with self.subTest(environment=environment):
+                self.assertEqual(self.main(environment),
+                                 (2, "public-path: needs_a_github_hosted_runner", False))
+
+    def test_no_flag_overrides_the_refusal(self):
+        for flag in ("--allow-existing-images", "--force"):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                public_path.parse_args(["--work", str(self.work), flag])
+
+    def test_nothing_is_ever_deleted(self):
+        source = (ROOT / "tests" / "install" / "public_path.py").read_text(encoding="utf-8")
+        for word in ('"rm"', '"rmi"', '"--rm"', '"down"', "prune", "rmtree", "unlink", "rmdir", "os.remove"):
+            self.assertNotIn(word, source)
+
+
+class JournalTests(TempTest):
+    def installed(self, journal=False, manifest_image=NEW, installation="installed"):
+        run = self.make_run()
+        home = self.work / "home" / "aira"
+        home.mkdir(parents=True)
+        (home / "install.json").write_text(json.dumps(
+            {"imageId": manifest_image, "sitePort": 1, "corePort": 2, "stage": "installed"}), encoding="utf-8")
+        if journal:
+            (home / "update.json").write_text("{}", encoding="utf-8")
+        bindings = {f"{port}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(host)}]
+                    for port, host in ((9890, 1), (9881, 2))}
+        run.container = lambda home="home": {"Image": NEW, "State": {"Running": True},
+                                             "HostConfig": {"PortBindings": bindings}}
+        run.token = lambda home="home": "token"
+        run.cli = lambda *args, **kwargs: (0, cli_result.ok_envelope(
+            "status", "0" * 32, {"service": "running", "installation": installation}))
         return run
 
-    def test_a_failed_listing_is_not_absence(self):
-        run, acted = self.fake_run(FakeDocker(broken=["image_ls"])), []
+    def intact(self, run):
+        before = {"ports": (1, 2), "token": "token", "settings": {}}
+        with mock.patch.object(public_path.smoke, "http_call", return_value=(200, {"values": {}}, b"")):
+            run.expect_intact(before, NEW)
+
+    def test_a_settled_install_passes(self):
+        self.intact(self.installed())
+
+    def test_a_journal_left_behind_fails(self):
+        for change, code in (({"journal": True}, "update_journal_left"),
+                             ({"manifest_image": OLD}, "manifest_differs_from_the_container"),
+                             ({"installation": "repair_required"}, "installation=repair_required")):
+            with self.subTest(change=change):
+                self.work = Path(tempfile.mkdtemp(dir=self.work))
+                with self.assertRaises(public_path.Fail) as caught:
+                    self.intact(self.installed(**change))
+                self.assertIn(code, caught.exception.observed)
+
+
+class LeakTests(TempTest):
+    def test_a_killed_update_leaves_no_raw_output_on_disk(self):
+        run = self.make_run()
+        run.ctx.update(installed=True, release_image=NEW)
+        run.saved_state, run.derivative = lambda: {"image": NEW}, lambda kind, broken: "fixture"
+        run.image_id = lambda ref: BAD
+        launcher = run.launcher()
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text(f"#!{sys.executable}\nprint('dash' + 'board-url')\n", encoding="utf-8")
+        launcher.chmod(0o700)
         with self.assertRaises(public_path.Fail):
-            run.claim(self.digest, lambda: acted.append(True))
-        self.assertEqual((acted, run.owned), ([], {}))
+            run.interrupted()
+        stored = [path for path in self.work.rglob("*") if path.is_file() and b"dashboard-url" in path.read_bytes()]
+        self.assertEqual((stored, run.outputs), ([], ["dashboard-url\n"]))
 
-    def test_a_failed_action_claims_nothing(self):
-        docker = FakeDocker()
-        run = self.fake_run(docker)
+    def test_a_broken_log_pipe_does_not_stop_the_run(self):
+        run = self.make_run()
+        with mock.patch.object(sys, "stderr", mock.Mock(write=mock.Mock(side_effect=BrokenPipeError))):
+            run.stage("guide", "expected", lambda: "done")
+        self.assertEqual(run.rows[0]["result"], "pass")
 
-        def setup_fails_while_someone_else_pulls():
-            docker.images[self.stable] = OLD
-            raise public_path.Fail("unexpected_result")
-
-        with self.assertRaises(public_path.Fail):
-            run.claim(self.stable, setup_fails_while_someone_else_pulls)
-        self.assertEqual(run.owned, {})
-
-    def test_only_what_appeared_through_the_action_is_claimed(self):
-        docker = FakeDocker({self.digest: OLD})
-        run = self.fake_run(docker)
-        run.claim(self.digest, lambda: None)
-        run.claim(self.stable, lambda: docker.images.update({self.stable: OLD}))
-        self.assertEqual(run.owned, {self.stable: OLD})
-
-    def inputs_run(self, images, **kwargs):
-        docker = FakeDocker(images)
-        run, pulls = self.fake_run(docker, **kwargs), []
-        digests = {"v1.8.0": NEW, "v1.8": NEW, "stable": NEW, "v1.7.1": OLD}
-        index = json.dumps({"manifests": [{"platform": {"os": "linux", "architecture": "amd64"}}]}).encode()
-
-        def fetch(url, headers=None):
-            if "/token" in url:
-                return b'{"token": "t"}', {}
-            return index, {"Docker-Content-Digest": digests[url.rpartition("/")[2]]}
-
-        run.check_host, run.fetch, run.clone = lambda: None, fetch, lambda tag: (self.work, "d" * 40)
-        run.pull = lambda digest, commit: pulls.append(digest) or digest
-        return run, pulls
-
-    def test_any_aira_image_blocks_the_default_mode(self):
-        for ref in (self.stable, f"{IMAGE}@{OLD}", f"{IMAGE}:sha-1234567", "aira-standalone-0123456789ab:prev-x"):
-            run, pulls = self.inputs_run({ref: OLD})
-            with self.assertRaises(public_path.Blocked) as caught:
-                run.inputs()
-            self.assertIn("aira_images_exist", caught.exception.observed)
-            self.assertEqual((pulls, run.clean), ([], None))
-
-    def test_a_tag_that_is_not_the_published_image_blocks_the_other_mode(self):
-        run, pulls = self.inputs_run({self.stable: BAD, f"{IMAGE}@{BAD}": BAD}, allow_existing=True)
-        with self.assertRaises(public_path.Blocked) as caught:
-            run.inputs()
-        self.assertIn("public_tag_is_not_the_published_image", caught.exception.observed)
-        self.assertEqual(pulls, [])
-        run, pulls = self.inputs_run({self.stable: NEW, f"{IMAGE}@{NEW}": NEW}, allow_existing=True)
-        run.inputs()
-        self.assertEqual((pulls, run.clean), ([NEW, OLD], False))
-
-
-class TeardownTests(TempTest):
-    stable, previous = f"{IMAGE}:stable", f"{IMAGE}:v1.7.1"
-
-    def teardown_run(self, docker, owned=(), clean=True, **kwargs):
-        run = self.make_run(**kwargs)
-        run.clean, run.owned, run.run = clean, dict(owned), docker.run
-        return run
-
-    def fixture(self, docker, run, ref, image=BAD):
-        docker.images[ref], docker.labels[ref] = image, f"{public_path.FIXTURE_LABEL}={run.id}"
-
-    def test_a_tag_pulled_by_someone_else_stays_and_fails(self):
-        docker = FakeDocker({self.stable: OLD})
-        with self.assertRaises(public_path.Fail):
-            self.teardown_run(docker).teardown()
-        self.assertEqual(docker.removed, [])
-
-    def test_only_an_unchanged_claimed_tag_is_removed(self):
-        docker = FakeDocker({self.stable: NEW, self.previous: OLD})
-        with self.assertRaises(public_path.Fail) as caught:
-            self.teardown_run(docker, {self.stable: OLD, self.previous: OLD}).teardown()
-        self.assertEqual(docker.removed, [self.previous])
-        self.assertIn(self.stable, caught.exception.observed)
-
-    def test_a_machine_that_was_not_clean_keeps_every_image(self):
-        docker = FakeDocker({self.stable: OLD, self.previous: OLD})
-        run = self.teardown_run(docker, {self.previous: OLD}, clean=False, allow_existing=True)
-        self.fixture(docker, run, f"aira-public-path-bad:{run.id}")
-        run.teardown()
-        self.assertEqual(docker.removed, [])
-
-    def test_a_derived_image_that_was_never_recorded_is_removed(self):
-        docker = FakeDocker()
-        run = self.teardown_run(docker)
-        for ref in (f"aira-public-path-bad:{run.id}", "aira-standalone-0123456789ab:next-bbbbbbbbbbbb"):
-            self.fixture(docker, run, ref)
-        run.teardown()
-        self.assertEqual(docker.images, {})
-
-    def test_an_inspection_error_is_never_gone(self):
-        for broken in ("image_ls", "ps"):
-            with self.assertRaises(public_path.Fail):
-                self.teardown_run(FakeDocker(broken=[broken])).teardown()
-
-    def test_an_unreadable_manifest_does_not_stop_the_cleanup(self):
-        name = "aira-public-path-bad-0123456789ab"
-        docker = FakeDocker(containers=[name])
-        run = self.teardown_run(docker)
-        (self.work / "home" / "aira").mkdir(parents=True)
-        (self.work / "home" / "aira" / "install.json").write_text("{", encoding="utf-8")
-        with self.assertRaises(public_path.Fail):
-            run.teardown()
-        self.assertEqual(docker.containers, [])
-
-    def test_a_container_that_survives_is_a_failure(self):
-        name = "aira-public-path-bad-0123456789ab"
-        docker = FakeDocker(containers=[name], stuck=[name])
-        with self.assertRaises(public_path.Fail) as caught:
-            self.teardown_run(docker).teardown()
-        self.assertIn(name, caught.exception.observed)
-
-    def test_signals_wait_until_teardown_ends(self):
-        run, done = self.make_run(), []
-
-        def teardown():
-            os.kill(os.getpid(), signal.SIGTERM)
-            os.kill(os.getpid(), signal.SIGINT)
-            done.append(True)
-            return "done"
-
-        previous = signal.signal(signal.SIGTERM, public_path.interrupt)
-        self.addCleanup(signal.signal, signal.SIGTERM, previous)
-        run.teardown, run.stage_list = teardown, lambda: []
-        run.execute()
-        self.assertEqual((done, run.rows[-1]["result"], run.signalled), ([True], "pass", True))
-        self.assertIs(signal.getsignal(signal.SIGTERM), public_path.interrupt)
+    def test_the_fixture_never_touches_a_report_in_the_work_folder(self):
+        report = self.work / "probe-failure.js"
+        os.close(public_path.create_report(report))
+        run = self.make_run()
+        run.ctx.update(release_image=NEW)
+        run.docker = lambda *args, **kwargs: ""
+        run.derivative("bad", broken=True)
+        self.assertEqual((report.read_bytes(), report.stat().st_mode & 0o777), (b"", 0o600))
 
 
 class StageTests(TempTest):
@@ -340,7 +256,7 @@ class StageTests(TempTest):
     def test_a_degraded_previous_setup_blocks_the_upgrade(self):
         run = self.make_run()
         run.ctx.update(release_image=NEW, previous_image=OLD, previous_clone=self.work)
-        run.image_refs, run.docker = lambda: {}, lambda *args, **kwargs: ""
+        run.docker = lambda *args, **kwargs: ""
         run.setup_service = lambda *args, **kwargs: ({}, True)
         run.expect_runtime = run.bundle_sha = lambda *args: "sha"
         run.expect_ok = lambda *args, **kwargs: {"imageId": NEW, "previousImageId": OLD}
@@ -364,6 +280,9 @@ class StartupTests(TempTest):
         super().setUp()
         previous = os.umask(0o022)  # main() tightens it, which must not reach later tests.
         self.addCleanup(os.umask, previous)
+        hosted = mock.patch.dict(os.environ, HOSTED)
+        hosted.start()
+        self.addCleanup(hosted.stop)
 
     def refused(self, argv):
         stderr = io.StringIO()
@@ -384,7 +303,7 @@ class StartupTests(TempTest):
         self.addCleanup(locked.chmod, 0o700)
         self.assertEqual(self.refused(["--work", str(locked / "work")]),
                          (2, "public-path: startup_failed type=PermissionError"))
-        self.assertEqual(public_path.safe("OSError"), "OSError")
+        self.assertEqual(public_rules.safe("OSError"), "OSError")
 
 
 class GuideTests(TempTest):
@@ -403,17 +322,17 @@ $ sudo aira restore --backup-id ID \\
 aira nonsense
 ```
 """
-        self.assertEqual(public_path.guide_commands(text), [
+        self.assertEqual(public_rules.guide_commands(text), [
             ["--home", "PATH", "--json", "status"], ["logs", "--component", "core"],
             ["restore", "--backup-id", "ID", "--destination", "./copy"], ["setup"], ["config", "get"]])
-        self.assertEqual(public_path.clone_branches(text), ["v1.8.0"])
-        self.assertEqual(public_path.clone_branches("`git clone https://github.com/TolongLabs/AIRA.git`"), [None])
+        self.assertEqual(public_rules.clone_branches(text), ["v1.8.0"])
+        self.assertEqual(public_rules.clone_branches("`git clone https://github.com/TolongLabs/AIRA.git`"), [None])
 
     def test_the_marking_has_one_form_and_one_release(self):
         text = "**Not in v1.8.0:** `login`, `pack`\nand `attach-web-photos`. Run `aira setup`."
-        self.assertEqual(public_path.unreleased(text, "v1.8.0"), {"login", "pack", "attach-web-photos"})
-        self.assertEqual(public_path.unreleased(text, "v1.9.0"), set())
-        self.assertEqual(public_path.unreleased("`login` is not in v1.8.0", "v1.8.0"), set())
+        self.assertEqual(public_rules.unreleased(text, "v1.8.0"), {"login", "pack", "attach-web-photos"})
+        self.assertEqual(public_rules.unreleased(text, "v1.9.0"), set())
+        self.assertEqual(public_rules.unreleased("`login` is not in v1.8.0", "v1.8.0"), set())
 
     def test_the_release_parser_judges_flags_and_subcommands(self):
         commands = [["status"], ["status", "--nope"], ["config", "bogus"], ["restore", "--help"], ["nonsense"]]
@@ -421,17 +340,17 @@ aira nonsense
 
     def test_an_unknown_command_fails(self):
         judge = lambda commands: [c[0] != "nonsense" and c[0] != "login" for c in commands]  # noqa: E731
-        public_path.check_guide([["status"], ["login"]], {"login"}, judge)
+        public_rules.check_guide([["status"], ["login"]], {"login"}, judge)
         for commands, marked in (([["nonsense"]], set()), ([["login"]], set()), ([["status"]], {"status"})):
             with self.assertRaises(public_path.Fail):
-                public_path.check_guide(commands, marked, judge)
+                public_rules.check_guide(commands, marked, judge)
 
     def test_the_exemption_is_for_the_subcommand_only(self):
         judge = lambda commands: [False for _ in commands]  # noqa: E731
-        public_path.check_guide([["login"], ["--home", "PATH", "login", "--new"]], {"login"}, judge)
+        public_rules.check_guide([["login"], ["--home", "PATH", "login", "--new"]], {"login"}, judge)
         for argv in (["dashboard", "login"], ["--home", "login", "status"]):
             with self.assertRaises(public_path.Fail):
-                public_path.check_guide([argv], {"login"}, judge)
+                public_rules.check_guide([argv], {"login"}, judge)
 
     def test_help_cannot_hide_a_bad_command(self):
         commands = [["--help"], ["config", "get", "--help"], ["--help", "nonsense"], ["status", "--nope", "--help"]]
@@ -439,22 +358,69 @@ aira nonsense
 
     def test_an_unclosed_fence_hides_nothing(self):
         with self.assertRaises(public_path.Fail):
-            public_path.guide_commands("```text\naira nonsense\n\nRun `aira status`.\n")
+            public_rules.guide_commands("```text\naira nonsense\n\nRun `aira status`.\n")
+
+
+class DocumentTests(unittest.TestCase):
+    clone = f"git clone --branch v1.8.0 {public_path.GIT_URL}"
+
+    def documents(self, readme=None, guide=None, extra=""):
+        block = "\n".join(("```sh", self.clone, "cd AIRA", "./aira setup", "```"))
+        readme = readme if readme is not None else block
+        guide = guide if guide is not None else block
+        return (f"## Install and Open the Dashboard\n\n{guide}\n\n**Not in v1.8.0:** `login`.\n",
+                f"### Quick Setup\n\n{readme}\n{extra}\n### Try The Simulator (Development)\n")
+
+    def check(self, **kwargs):
+        judge = lambda commands: [argv[0] != "login" for argv in commands]  # noqa: E731
+        guide, readme = self.documents(**kwargs)
+        return public_rules.check_documents(guide, readme, "v1.8.0", public_path.GIT_URL, judge)
+
+    def test_the_documents_of_this_shape_pass(self):
+        self.assertEqual(self.check()[1], {"login"})
+
+    def test_each_fresh_install_block_is_exact(self):
+        good = [self.clone, "cd AIRA", "./aira setup"]
+        for lines in (good[:2], [*good[:2], "./aira login"], [*good[:2], "./aira setup --no-open"],
+                      [*good[:2], "./aira status"], [good[0].replace("v1.8.0", "vX.Y.Z"), *good[1:]],
+                      ["git clone https://github.com/tolonglabs/aira.git", *good[1:]], [*good, "./aira update"]):
+            block = "\n".join(("```sh", *lines, "```"))
+            for name in ("readme", "guide"):
+                with self.subTest(name=name, lines=lines), self.assertRaises(public_path.Fail):
+                    self.check(**{name: block})
+
+    def test_a_block_in_a_later_section_does_not_count(self):
+        block = "\n".join(("```sh", self.clone, "cd AIRA", "./aira setup", "```"))
+        with self.assertRaises(public_path.Fail):
+            self.check(guide="Nothing.\n\n## Another Section\n\n" + block)
+
+    def test_nothing_hides_the_first_block_a_reader_sees(self):
+        good = "\n".join(("```sh", self.clone, "cd AIRA", "./aira setup", "```"))
+        wrong = good.replace("./aira setup", "./aira status")
+        for name, block in (("comment", f"<!--\n{good}\n-->\n{wrong}"), ("text", f"```text\n./aira x\n```\n{good}"),
+                            ("tilde", f"~~~sh\n./aira status\n~~~\n{good}"), ("open", good[:-3])):
+            with self.subTest(name=name), self.assertRaises(public_rules.Fail):
+                self.check(readme=block)
+
+    def test_the_quick_start_has_no_exemption_and_no_unpinned_clone(self):
+        for extra in ("Run `./aira login`.", "`git clone https://github.com/tolonglabs/aira.git`"):
+            with self.subTest(extra=extra), self.assertRaises(public_path.Fail):
+                self.check(extra=extra)
 
 
 class ReleaseTests(unittest.TestCase):
     def test_digest_comparison(self):
         same = {"v1.8.0": "a", "v1.8": "a", "stable": "a"}
-        self.assertIsNone(public_path.compare_digests("v1.8.0", same))
-        self.assertEqual(public_path.compare_digests("v1.8.0", {**same, "stable": "b"}), "stable_is_stale")
-        self.assertEqual(public_path.compare_digests("v1.8.0", {**same, "v1.8": "b"}), "minor_tag_differs")
-        self.assertEqual(public_path.compare_digests("v1.8.0", {}), "no_published_digest")
+        self.assertIsNone(public_rules.compare_digests("v1.8.0", same))
+        self.assertEqual(public_rules.compare_digests("v1.8.0", {**same, "stable": "b"}), "stable_is_stale")
+        self.assertEqual(public_rules.compare_digests("v1.8.0", {**same, "v1.8": "b"}), "minor_tag_differs")
+        self.assertEqual(public_rules.compare_digests("v1.8.0", {}), "no_published_digest")
 
     def test_previous_release_is_the_next_lower_version(self):
         tags = ["v1.8.0", "v1.10.0", "v1.7.1", "v1.7.0", "nightly"]
-        self.assertEqual(public_path.previous_release("v1.8.0", tags), "v1.7.1")
-        self.assertEqual(public_path.previous_release("v1.10.0", tags), "v1.8.0")
-        self.assertIsNone(public_path.previous_release("v1.7.0", tags))
+        self.assertEqual(public_rules.previous_release("v1.8.0", tags), "v1.7.1")
+        self.assertEqual(public_rules.previous_release("v1.10.0", tags), "v1.8.0")
+        self.assertIsNone(public_rules.previous_release("v1.7.0", tags))
 
 
 class ExitTests(unittest.TestCase):
