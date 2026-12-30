@@ -295,6 +295,16 @@ earlier write brings no draft back. A clear that writes nothing becomes a draft 
 there. After the page is left, no late write tells the owner anything, and none is undone. A draft whose pack is no
 longer loaded stays, says why and offers Discard.
 
+A character draft keeps the chosen pack's source and revision. Applying it first reads the characters again; a pack that
+differs keeps the draft, says so and writes nothing. A choice the preview accepts and a confirmed activation settle the
+character drafts made before them. Discarding a draft also settles every application of it that is still out.
+
+In standalone, a setting write answered without a readable receipt for it is unconfirmed: the page says so, settles no
+draft and reads again.
+
+A preview that another session's activation overtakes stays on screen. It says that replies are on and which character
+answers now, until the owner dismisses it.
+
 Character Studio's Import source list and the Simulator's saved persona list follow the same rule in standalone; a
 host-managed installation lists every pack there.
 

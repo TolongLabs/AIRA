@@ -530,7 +530,8 @@ function DefaultsForm({
   const save = (key: string, value: unknown) => async (): Promise<boolean> => {
     setBusy(true)
     try {
-      const result = await core.setSetting(desc.level, desc.scope, key, value, snapshot.revision)
+      const send = standalone ? core.confirmSetting : core.setSetting
+      const result = await send(desc.level, desc.scope, key, value, snapshot.revision)
       toast(
         value === null
           ? 'Cleared. The level above applies again.'
@@ -546,6 +547,8 @@ function DefaultsForm({
         setConflict({ key, value, revision: snapshot.revision })
       }
       toast(reasonText(error), false)
+      // A fresh read decides what an unconfirmed write did; its own failure changes nothing on screen.
+      if (error instanceof CoreError && error.code === 'unconfirmed_write') await refresh().catch(() => undefined)
       return false
     } finally {
       setBusy(false)

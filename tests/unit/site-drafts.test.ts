@@ -11,6 +11,8 @@ interface Sent {
   key: string
   value: string
   n: number
+  /** The first write of the draft this one applies, or its own number. */
+  origin: number
 }
 
 /** `ok`: the core took the write; otherwise it refused it as stale. */
@@ -25,8 +27,8 @@ interface Model {
   sent: Sent[]
   out: Sent[]
   delivered: { write: Sent; ok: boolean }[]
-  /** The numbers of the drafts of `language` that were discarded. */
-  discarded: number[]
+  /** The drafts of `language` that were discarded. */
+  discarded: Sent[]
   used: Set<string>
   left: boolean
 }
@@ -38,22 +40,29 @@ function expected({ delivered, discarded }: Model, key: string): Sent | undefine
   const settled = [
     0,
     ...delivered.filter((item) => item.ok && item.write.key === key).map((item) => item.write.n),
-    ...(key === 'language' ? discarded : [])
+    ...(key === 'language' ? discarded.map((write) => write.n) : [])
   ]
-  const refused = delivered.filter((item) => !item.ok && item.write.key === key).map((item) => item.write)
+  const gone = new Set(key === 'language' ? discarded.map((write) => write.origin) : [])
+  const refused = delivered
+    .filter((item) => !item.ok && item.write.key === key && !gone.has(item.write.origin))
+    .map((item) => item.write)
   return refused.filter((write) => write.n > Math.max(...settled)).sort((x, y) => y.n - x.n)[0]
 }
 
 function step(model: Model, next: Step): Model {
-  const send = (key: string, value: string) => {
-    const write = { key, value, n: model.sent.length + 1 }
+  const send = (key: string, value: string, origin?: number) => {
+    const n = model.sent.length + 1
+    const write = { key, value, n, origin: origin ?? n }
     return { ...model, sent: [...model.sent, write], out: [...model.out, write] }
   }
   const used = (name: string) => new Set([...model.used, name])
   if (next.type === 'send') return { ...send(KEYS[next.name], next.name), used: used(next.name) }
-  if (next.type === 'apply') return { ...send('language', expected(model, 'language')!.value), used: used('apply') }
+  if (next.type === 'apply') {
+    const draft = expected(model, 'language')!
+    return { ...send('language', draft.value, draft.origin), used: used('apply') }
+  }
   if (next.type === 'discard')
-    return { ...model, discarded: [...model.discarded, expected(model, 'language')!.n], used: used('discard') }
+    return { ...model, discarded: [...model.discarded, expected(model, 'language')!], used: used('discard') }
   if (next.type === 'leave') return { ...model, left: true, used: used('leave') }
   return {
     ...model,
@@ -89,13 +98,13 @@ function page(standalone: boolean) {
   const told: string[] = []
   const waiting = new Map<number, { answer: (ok: boolean) => Promise<unknown> }>()
   let n = 0
-  const send = (key: string, value: unknown) => {
+  const send = (key: string, value: unknown, origin?: number) => {
     const number = ++n
     let settle: (ok: boolean) => void = () => undefined
     const core = new Promise<void>((resolve, reject) => {
       settle = (ok) => (ok ? resolve() : reject(stale))
     })
-    const done = book.deliver(() => book.write(key, value, 'r', () => core), {
+    const done = book.deliver(() => book.write(key, value, 'r', () => core, { origin }), {
       done: () => told.push('saved ' + number),
       failed: () => told.push('refused ' + number)
     })
@@ -120,7 +129,7 @@ describe('drafts of one page', () => {
         if (item.type === 'send') at.send(KEYS[item.name], item.name)
         else if (item.type === 'apply') {
           const draft = at.drafts().find((entry) => entry.key === 'language')!
-          at.send('language', draft.value)
+          at.send('language', draft.value, draft.origin)
         } else if (item.type === 'discard') at.book.discard('language')
         else if (item.type === 'leave') at.book.leave()
         else {
@@ -155,6 +164,19 @@ describe('drafts of one page', () => {
     expect(at.drafts()).toEqual([])
     at.book.keep('character')
     at.book.resolve('character')
+    expect(at.drafts()).toEqual([])
+  })
+
+  it('lets no application of a discarded draft bring it back, also one applied twice', async () => {
+    const at = page(true)
+    at.send('language', 'ms')
+    await at.waiting.get(1)!.answer(false)
+    const first = at.drafts()[0]!
+    at.send('language', 'ms', first.origin)
+    at.send('language', 'ms', first.origin)
+    await at.waiting.get(2)!.answer(false)
+    at.book.discard('language')
+    await at.waiting.get(3)!.answer(false)
     expect(at.drafts()).toEqual([])
   })
 

@@ -711,6 +711,9 @@ function ChatLabelField({
   )
 }
 
+/** What tells one pack's content from another's under the same id. A pack without a revision cannot be told apart. */
+const packIdentity = (pack?: CoreCharacter) => (pack?.revision ? `${pack.source}:${pack.revision}` : undefined)
+
 function ChatRow({
   chat,
   characters,
@@ -781,7 +784,7 @@ function ChatRow({
   const character = vm.effectiveCharacterId
   const pack = vm.boundPack
   const charactersError = charactersRead.error
-  const activation = useActivation(standalone, chat, chatsRead, charactersRead)
+  const activation = useActivation(standalone, chat, chatsRead, charactersRead, drafts)
   // A gated chat is activated only by the preview's one write, so it has no switch.
   const { gated } = activation
 
@@ -796,24 +799,37 @@ function ChatRow({
     setBusy(true)
     const ok = await drafts.deliver(work, {
       done: (result) => toast(result.changed ? done : 'Nothing changed.'),
-      failed: (error) => toast(reasonText(error), false)
+      failed: (error) => {
+        toast(reasonText(error), false)
+        // A fresh read decides what an unconfirmed write did.
+        if (error instanceof CoreError && error.code === 'unconfirmed_write') onChanged()
+      }
     })
     if (ok) onChanged()
     setBusy(false)
     return ok
   }
-  const write = (key: string, value: unknown) =>
+  const write = (key: string, value: unknown, of?: { about?: string; origin?: number }) =>
     run(
       () =>
-        drafts.write(key, value, chat.settingsRevision, () =>
-          core.setSetting('chat', chat.chatId, key, value, chat.settingsRevision)
+        drafts.write(
+          key,
+          value,
+          chat.settingsRevision,
+          () => {
+            const send = standalone ? core.confirmSetting : core.setSetting
+            return send('chat', chat.chatId, key, value, chat.settingsRevision)
+          },
+          of
         ),
       value === null ? 'This chat now inherits it.' : 'Saved for this chat.'
     )
   /* Every character write from this page passes here (docs/trd/site.md#starter-selection). A standalone chat that
      is gated, or turns out to be on a fresh read, gets the choice staged and nothing written. */
-  const saveCharacter = async (id: string | null): Promise<boolean> => {
+  const saveCharacter = async (id: string | null, applied?: Draft): Promise<boolean> => {
     if (!standalone) return write('character', id)
+    // The pack as the owner chose it, so that applying a draft never binds another one under the same id.
+    const about = applied ? applied.about : packIdentity(characters.find((item) => item.id === id))
     setBusy(true)
     const outcome = await characterAction(
       {
@@ -826,8 +842,15 @@ function ChatRow({
           return { n, chat: now && chatFacts(now) }
         },
         seen: activation.seen,
-        write: (value) => write('character', value),
-        choose: activation.choose
+        write: (value) => write('character', value, { about, origin: applied?.origin }),
+        choose: activation.choose,
+        verify:
+          applied && id !== null
+            ? async () => {
+                const { data } = await charactersRead.reread()
+                return about !== undefined && about === packIdentity(data.characters.find((item) => item.id === id))
+              }
+            : undefined
       },
       id
     )
@@ -840,11 +863,12 @@ function ChatRow({
       drafts.keep('character')
       toast('This chat is not answering, so its character was not cleared. Choose one and turn replies on.', false)
     }
-    if (outcome.name === 'staged') drafts.resolve('character')
     return outcome.name === 'written' || outcome.name === 'staged'
   }
-  const save = (key: string, value: unknown) =>
-    key === 'character' ? saveCharacter(value as string | null) : write(key, value)
+  const save = (key: string, value: unknown, applied?: Draft) =>
+    key === 'character'
+      ? saveCharacter(value as string | null, applied)
+      : write(key, value, applied && { origin: applied.origin })
   const clear = (key: string) => save(key, null)
   const pickedCharacter = (gated ? activation.state.preview?.pack.id : undefined) ?? character
 
@@ -855,7 +879,7 @@ function ChatRow({
 
   const accessControls = (
     <>
-      {gated ? (
+      {activation.shown ? (
         <ChatActivation activation={activation} />
       ) : (
         <div className="border-b border-line-2 px-4 py-4">
@@ -896,7 +920,7 @@ function ChatRow({
   return (
     <div id={`chat-${chat.chatId}`} className="border-b border-line last:border-b-0">
       {/* The block reports this itself where it is on screen: above an open list row, or in the Access tab. */}
-      {activation.failure && !(gated && open && (onToggle || tab === 'access')) && (
+      {activation.failure && !(activation.shown && open && (onToggle || tab === 'access')) && (
         <div role="alert" className="flex flex-wrap items-center gap-3 px-4 py-3">
           <p className="m-0 text-[0.92rem] text-down">This page could not refresh. {activation.failure}</p>
           <Button size="sm" variant="outline" onClick={activation.reload}>
@@ -905,13 +929,12 @@ function ChatRow({
         </div>
       )}
       {conflicts.map((conflict) => {
-        // A character draft whose pack is gone cannot be applied, and stays until it is discarded.
-        const gone =
-          standalone &&
-          conflict.key === 'character' &&
-          conflict.value !== null &&
-          charactersRead.data !== undefined &&
-          !characters.some((item) => item.id === conflict.value)
+        // A character draft whose pack is gone or changed cannot be applied, and stays until it is discarded.
+        const picked =
+          standalone && conflict.key === 'character' && conflict.value !== null && charactersRead.data !== undefined
+        const now = picked ? characters.find((item) => item.id === conflict.value) : undefined
+        const gone = picked && !now
+        const changed = picked && !!now && (conflict.about === undefined || packIdentity(now) !== conflict.about)
         return (
           <section role="alert" key={conflict.key}>
             <h3>Settings Changed in Another Session</h3>
@@ -926,9 +949,10 @@ function ChatRow({
               <>
                 <p>Current value: {JSON.stringify(chat.settings[conflict.key]?.value ?? null)}</p>
                 {gone && <p>That character is no longer loaded, so this draft cannot be applied.</p>}
+                {changed && <p>That character changed since you chose it, so this draft cannot be applied.</p>}
                 <Button
-                  disabled={busy || gone || (conflict.key === 'character' && !activation.canChoose)}
-                  onClick={() => void save(conflict.key, conflict.value)}
+                  disabled={busy || gone || changed || (conflict.key === 'character' && !activation.canChoose)}
+                  onClick={() => void save(conflict.key, conflict.value, conflict)}
                 >
                   Apply my draft
                 </Button>

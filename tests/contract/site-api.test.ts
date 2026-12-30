@@ -1431,6 +1431,10 @@ describe('activation with a character', () => {
           value: key in values ? values[key] : true,
           actor: 'fixture'
         })
+      // A real receipt is taken as one.
+      const language = ['chat', chat.chatId, 'language', 'en'] as const
+      const { settingsRevision } = (await core.settingsChats()).chats[0]!
+      await expect(core.confirmSetting(...language, settingsRevision)).resolves.toEqual({ changed: true })
       const [full] = (await core.settingsChats()).chats
       for (const key of Object.keys(CHAT_SETTINGS)) expect(full!.settings[key]?.level, key).toBe('chat')
     } finally {
