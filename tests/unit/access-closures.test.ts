@@ -53,6 +53,8 @@ function relay(options: { closures?: ReturnType<typeof createClosures> } = {}) {
   const sent: string[] = []
   const answers = {
     report: true,
+    /** Runs while the answer to a turn is on its way. */
+    turn: async () => {},
     /** Runs while the claim is on its way back. */
     claim: async () => {}
   }
@@ -61,7 +63,10 @@ function relay(options: { closures?: ReturnType<typeof createClosures> } = {}) {
     request: async (action, body) => {
       asked.push({ action, body: body as Record<string, unknown> })
       if (action === 'report') return answers.report ? { accepted: true } : undefined
-      if (action === 'turn') return { deliveries: [{ id: randomUUID() }] }
+      if (action === 'turn') {
+        await answers.turn()
+        return { deliveries: [{ id: randomUUID() }] }
+      }
       if (action === 'claim') {
         await answers.claim()
         return { delivery: { epoch: 1, chat: PHONE, text: 'reply' } }
@@ -206,5 +211,123 @@ describe('a claimed reply', () => {
     f.relay.receive(message('first'))
     await settle()
     expect(f.sent).toEqual(['reply'])
+  })
+})
+
+describe('an outstanding open', () => {
+  const load = { type: 'load' as const, requestId: 'r', epoch: 1, kind: 'dm' as const, address: PHONE, lid: null }
+  const open = { type: 'open' as const, requestId: 'r', epoch: 1, cutoff: 5 }
+  const opened = () => {
+    const f = relay()
+    f.relay.apply(list([], [load]))
+    f.relay.receive({ type: 'loaded', requestId: 'r', epoch: 1, clock: 1, seen: null })
+    f.relay.apply(list([], [open]))
+    f.relay.receive({ type: 'opened', requestId: 'r', epoch: 1 })
+    return f
+  }
+
+  it('keeps the opened grant while the core repeats it, at the gate too', async () => {
+    const f = opened()
+    // The core never had the answer: no grant yet, and the same command again.
+    f.relay.apply(list([], [open]))
+    expect(f.listed()).toEqual([[PHONE, 1]])
+    f.relay.receive(message('first'))
+    await settle()
+    expect(f.of('turn')).toHaveLength(1)
+    expect(f.of('answer').map((each) => (each.body['answer'] as { type: string }).type)).toEqual([
+      'loaded',
+      'opened',
+      'opened'
+    ])
+  })
+
+  it('does not bring back a grant that was closed meanwhile', () => {
+    const f = opened()
+    f.answers.report = false
+    f.relay.receive(evidence())
+    f.relay.apply(list([], [open]))
+    expect(f.listed()).toEqual([])
+  })
+})
+
+describe('a closure while a turn is under way', () => {
+  it('claims nothing for the closed epoch, and its waiting messages leave the queue', async () => {
+    const f = relay()
+    f.answers.report = false
+    let answer = () => {}
+    f.answers.turn = () => new Promise<void>((done) => (answer = done))
+    f.relay.apply(list())
+    f.relay.receive(message('running'))
+    for (let n = 0; n < 20; n++) f.relay.receive(message(`waiting${n}`))
+    f.relay.receive(evidence())
+    answer()
+    await settle()
+    expect(f.of('claim')).toEqual([])
+    // A later epoch finds an empty queue.
+    f.answers.turn = async () => {}
+    let held = () => {}
+    f.answers.report = true
+    f.relay.apply(list([grant(1)]))
+    await settle()
+    f.answers.turn = () => new Promise<void>((done) => (held = done))
+    f.relay.apply(list([grant(2)]))
+    f.relay.receive(message('next', 2))
+    await settle()
+    expect(f.of('turn').map((each) => each.body['mid'])).toEqual(['running', 'next'])
+    held()
+  })
+
+  it('leaves the queue when the core lists another epoch', async () => {
+    const f = relay()
+    let answer = () => {}
+    f.answers.turn = () => new Promise<void>((done) => (answer = done))
+    f.relay.apply(list())
+    f.relay.receive(message('running'))
+    for (let n = 0; n < 20; n++) f.relay.receive(message(`waiting${n}`))
+    f.relay.apply(list([grant(2)]))
+    f.answers.turn = async () => {}
+    f.relay.receive(message('next', 2))
+    answer()
+    await settle()
+    expect(f.of('turn').map((each) => each.body['mid'])).toEqual(['running', 'next'])
+  })
+})
+
+describe('many closing reports', () => {
+  const twin = (n: number) => `${100_000 + n}@lid`
+  const sent = (f: ReturnType<typeof relay>) =>
+    f.of('report').map((each) => (each.body['reports'] as { twin: string }[]).map((report) => report.twin))
+
+  it('keeps every pair and sends them in batches of fifty', async () => {
+    const f = relay()
+    f.answers.report = false
+    f.relay.apply(list())
+    for (let n = 0; n < 60; n++) f.relay.receive(evidence(twin(n)))
+    await settle()
+    f.answers.report = true
+    const from = f.of('report').length
+    for (let i = 0; i < 3; i++) {
+      f.relay.apply(list())
+      await settle()
+    }
+    const told = sent(f).slice(from)
+    expect(told.map((batch) => batch.length)).toEqual([50, 10])
+    expect(new Set(told.flat()).size).toBe(60)
+  })
+
+  it('tells one event once when it closes two chats', async () => {
+    const f = relay()
+    f.relay.apply(list([grant(1), grant(1, OTHER)]))
+    f.relay.receive({
+      ...evidence(),
+      closes: [
+        { address: PHONE, epoch: 1 },
+        { address: OTHER, epoch: 1 }
+      ]
+    })
+    await settle()
+    f.relay.apply(list([]))
+    await settle()
+    expect(sent(f)).toEqual([[LID]])
   })
 })

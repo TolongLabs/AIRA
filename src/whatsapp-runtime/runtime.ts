@@ -456,7 +456,9 @@ export function createRuntime(options: RuntimeOptions) {
     // Events about an earlier generation would only be refused.
     for (let i = outbox.length - 1; i >= 0; i--) if (outbox[i]!.generation !== answer.generation) outbox.splice(i, 1)
     await apply(answer)
-    if (answer.desired === 'run' && running?.key === keyOf(answer)) running.access?.apply(answer.access)
+    // What an answer grants is for the bridge that its synchronization showed. A replacement has shown nothing yet.
+    if (answer.desired === 'run' && running?.key === keyOf(answer))
+      running.access?.apply(running === bridge && bridge.connected ? answer.access : undefined)
     await flush()
   }
 

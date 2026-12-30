@@ -29,6 +29,17 @@ export function plainHash(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex')
 }
 
+const READS = [
+  `SELECT id, binding_key, lid_key, link_key, kind, state, ambiguity, address, lid, name, epoch, membership,
+     policy_revision, first_seen, last_seen, expires_at, declined_until, character, cutoff, allowance_ms, chat_id,
+     reason, nonce, nonce_expires_at, block_id FROM access_scope`,
+  'SELECT scope_id, mid_hash, sent_at, accepted, expires_at FROM access_seen',
+  'SELECT id, scope_id, action, actor, epoch, at FROM access_change',
+  'SELECT block_key, block_id, blocked_at FROM access_block',
+  'SELECT chat_id, history_floor, forms FROM access_chat',
+  'SELECT id, key_check FROM access_meta'
+]
+
 /**
  * The key, read again on every use. It is created only while the access tables are empty. A missing, damaged or
  * different key gives undefined, and nothing is replaced.
@@ -38,6 +49,8 @@ export function loadAccessKey(storage: Storage, dataRoot: string): Buffer | unde
   const path = join(directory, 'access.key')
   try {
     return storage.tx((db) => {
+      // Preparing names every column that the access reads need, so a missing one closes access as a whole.
+      for (const read of READS) db.prepare(read)
       const empty = !db
         .prepare(
           `SELECT 1 FROM access_scope UNION ALL SELECT 1 FROM access_seen UNION ALL SELECT 1 FROM access_change

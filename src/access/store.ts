@@ -4,7 +4,7 @@ import type { Db } from '../storage/database.js'
 import { type BlockOwner, blockForms, blockStands, findBlock } from './blocks.js'
 import type { AccessContext, Current, ScopeRow } from './context.js'
 import { type AccessKind, type Address, keyedHash, parseAddress } from './keys.js'
-import { pruneAccess, recordChange } from './managed.js'
+import { pruneAccess, recordChange, recordForms } from './managed.js'
 
 // The request record: reports from the bridge gate and the owner's list
 // (docs/trd/access-requests.md#request-record).
@@ -73,6 +73,13 @@ export function createRequestStore(context: AccessContext) {
     return true
   }
 
+  /** A repeat of a report that ended a grant finds its mark and reopens nothing. */
+  function mark(db: Db, scopeId: string, midHash: string, sentAt: number): void {
+    db.prepare(
+      'INSERT OR IGNORE INTO access_seen (scope_id, mid_hash, sent_at, accepted, expires_at) VALUES (?, ?, ?, 0, ?)'
+    ).run(scopeId, midHash, sentAt, new Date(now().getTime() + MARK_TTL_MS).toISOString())
+  }
+
   /** One event named both forms, so the LID-only request is the phone request. */
   function merge(db: Db, into: ScopeRow, from: ScopeRow): void {
     db.prepare(
@@ -119,6 +126,8 @@ export function createRequestStore(context: AccessContext) {
       for (const scope of [...paired, ...(byPhone ? [byPhone] : [])])
         if (contradict(db, scope, chats)) revoked.add(scope.id)
     }
+    const midHash = keyedHash(key, 'mid', input.mid)
+    for (const id of revoked) mark(db, id, midHash, input.sentAt)
     const owner: BlockOwner = { key, installationId: binding.installationId, kind: input.kind }
     let scope = phoneKey ? (byPhone ?? lidOnly) : (lidOnly ?? paired[0])
     // An expired request lost its address, so a later block can miss a form that only the hashes of the scope still know.
@@ -176,6 +185,7 @@ export function createRequestStore(context: AccessContext) {
       if (scope && isOpen(scope.state) && scope.state !== 'requested') {
         chats.push(...context.revokeScope(db, scope, 'core'))
         scope.state = 'revoked'
+        mark(db, scope.id, midHash, input.sentAt)
       }
       // One entry for each block, whichever form of the address this event named.
       const listed = db
@@ -195,6 +205,9 @@ export function createRequestStore(context: AccessContext) {
     // prepared without this form, so the owner approves again.
     if (teaches && scope?.state === 'active') {
       db.prepare('UPDATE access_scope SET epoch = epoch + 1 WHERE id = ?').run(scope.id)
+      recordForms(db, scope.chat_id!, [lid!.value])
+      // Its running turn was admitted without this form.
+      chats.push(scope.chat_id!)
     } else if (teaches && scope?.state === 'activating') {
       chats.push(...context.revokeScope(db, scope, 'core'))
       db.prepare(
@@ -236,12 +249,13 @@ export function createRequestStore(context: AccessContext) {
         )
       }
     } else {
-      const mid = keyedHash(key, 'mid', input.mid)
-      // A request without room for the mark of its message is not made.
-      const full =
+      const marked =
         scope !== undefined &&
-        markCount(db, scope.id) >= limits.marks &&
-        !db.prepare('SELECT 1 FROM access_seen WHERE scope_id = ? AND mid_hash = ?').get(scope.id, mid)
+        db.prepare('SELECT 1 FROM access_seen WHERE scope_id = ? AND mid_hash = ?').get(scope.id, midHash) !== undefined
+      // A message that was seen reopens nothing: its report is a repeat.
+      if (marked) return 'ignored'
+      // A request without room for the mark of its message is not made.
+      const full = scope !== undefined && markCount(db, scope.id) >= limits.marks
       if (full || !underLimits(db, link, at)) {
         dropped++
         context.options.logger?.warn('access.report_dropped', { reason: 'limit' })
@@ -262,7 +276,7 @@ export function createRequestStore(context: AccessContext) {
     if (markCount(db, scopeId!) >= limits.marks) return 'dropped'
     db.prepare(
       `INSERT OR IGNORE INTO access_seen (scope_id, mid_hash, sent_at, accepted, expires_at) VALUES (?, ?, ?, 0, ?)`
-    ).run(scopeId, keyedHash(key, 'mid', input.mid), input.sentAt, new Date(at.getTime() + MARK_TTL_MS).toISOString())
+    ).run(scopeId, midHash, input.sentAt, new Date(at.getTime() + MARK_TTL_MS).toISOString())
     return 'stored'
   }
 

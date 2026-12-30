@@ -3,7 +3,8 @@ import { setSetting } from '../settings/settings.js'
 import type { Db } from '../storage/database.js'
 import type { AccessContext, Current, LoadAnswer, PreparedGrant, ScopeRow } from './context.js'
 import { type Decision, decidable } from './decisions.js'
-import { AccessError, recordChange } from './managed.js'
+import { intact } from './intact.js'
+import { AccessError, recordChange, recordForms } from './managed.js'
 
 // Approval opens one scope in two phases; both sides stay closed until the last step
 // (docs/trd/access-requests.md#activation).
@@ -48,6 +49,7 @@ export function createActivation(context: AccessContext) {
       if (scope.state !== 'requested' || scope.expires_at <= now().toISOString())
         throw new AccessError(409, 'invalid_state')
       if (scope.ambiguity) throw new AccessError(409, 'ambiguous_identity')
+      if (!intact(db, current, scope)) throw new AccessError(409, 'stale_decision')
       const grants = db
         .prepare("SELECT count(*) FROM access_scope WHERE state IN ('activating', 'active')")
         .pluck()
@@ -75,6 +77,9 @@ export function createActivation(context: AccessContext) {
       scope.epoch !== grant.epoch ||
       scope.link_key !== current.link ||
       scope.ambiguity ||
+      !intact(db, current, scope) ||
+      scope.address !== grant.address ||
+      scope.lid !== grant.lid ||
       approval.policyRevision !== context.policyRevision(current.link)
     )
       throw new AccessError(409, 'stale_decision')
@@ -93,6 +98,7 @@ export function createActivation(context: AccessContext) {
          VALUES (?, (SELECT coalesce(max(id), 0) FROM session_message WHERE chat_id = ?))
          ON CONFLICT (chat_id) DO UPDATE SET history_floor = excluded.history_floor`
       ).run(chatId, chatId)
+      recordForms(db, chatId, [scope.address, scope.lid])
       // The cutoff is stored first: it is what lets the chat become active.
       db.prepare('UPDATE access_scope SET cutoff = ?, allowance_ms = ?, chat_id = ? WHERE id = ?').run(
         cutoff,

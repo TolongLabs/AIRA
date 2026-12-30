@@ -27,17 +27,23 @@ describe('migration', () => {
     const storage = tmpStorage({ migrate: false })
     applyMigrations(
       storage,
-      readMigrations().filter((m) => m.version <= 28)
+      readMigrations().filter((m) => m.version <= 30)
     )
-    ensureChat(storage, { waId: PHONE, type: 'dm' })
-    expect(applyMigrations(storage)).toContain(29)
+    const chat = ensureChat(storage, { waId: PHONE, type: 'dm' })
+    expect(applyMigrations(storage)).toContain(31)
     const tables = storage.read((db) =>
       db.prepare("SELECT name, sql FROM sqlite_master WHERE type='table' AND name LIKE 'access_%'").all()
     ) as { name: string; sql: string }[]
-    expect(tables.map((t) => t.name)).toEqual(
-      expect.arrayContaining(['access_scope', 'access_seen', 'access_change', 'access_chat', 'access_meta'])
-    )
+    expect(tables.map((t) => t.name).sort()).toEqual([
+      'access_block',
+      'access_change',
+      'access_chat',
+      'access_meta',
+      'access_scope',
+      'access_seen'
+    ])
     expect(tables.every((t) => t.sql.trimEnd().endsWith('STRICT'))).toBe(true)
+    expect(getChatByWaId(storage, PHONE)).toMatchObject({ chatId: chat.chatId, type: 'dm' })
     storage.check()
   })
 })

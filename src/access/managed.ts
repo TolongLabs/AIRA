@@ -54,15 +54,26 @@ function ofScopes<T>(read: () => T, fallback: () => T): T {
   }
 }
 
+/** Every address form that was approved for this chat, kept apart from the request records. */
+export function recordForms(db: Db, chatId: string, forms: (string | null)[]): void {
+  const kept = db.prepare('SELECT forms FROM access_chat WHERE chat_id = ?').pluck().get(chatId) as string
+  const all = new Set([...(JSON.parse(kept) as string[]), ...forms.filter((form) => form !== null)])
+  db.prepare('UPDATE access_chat SET forms = ? WHERE chat_id = ?').run(JSON.stringify([...all]), chatId)
+}
+
 /** True for a direct chat that this module governs: a request or a grant names it, or it holds a history floor. */
 export function isManagedAddress(db: Db, address: string): boolean {
   const bare = parseAddress(address)?.value ?? address
   const approved = 'SELECT 1 FROM chat c JOIN access_chat a ON a.chat_id = c.chat_id WHERE c.wa_id IN (@address, @bare)'
   const find = (sql: string) => Boolean(db.prepare(sql).get({ address, bare }))
-  return ofScopes(
-    () => find(`SELECT 1 FROM access_scope WHERE address = @bare OR lid = @bare UNION ALL ${approved}`),
-    () => find(approved)
-  )
+  const form = 'SELECT 1 FROM access_chat a, json_each(a.forms) f WHERE f.value IN (@address, @bare)'
+  const kept = () =>
+    find(approved) ||
+    ofScopes(
+      () => find(form),
+      () => false
+    )
+  return ofScopes(() => find('SELECT 1 FROM access_scope WHERE address = @bare OR lid = @bare') || kept(), kept)
 }
 
 /** Refuses `active` for a managed chat that has no open grant. Other chats are not affected. */

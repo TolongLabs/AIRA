@@ -14,7 +14,8 @@ const DAMAGE: [string, (f: Flow) => void][] = [
   ['key check', (f) => f.run(`UPDATE access_meta SET key_check = '${'0'.repeat(64)}'`)],
   ['scope table', (f) => f.run('ALTER TABLE access_scope RENAME COLUMN state TO damaged')],
   ['mark table', (f) => f.run('DROP TABLE access_seen')],
-  ['history table', (f) => f.run('DROP TABLE access_change')]
+  ['history table', (f) => f.run('DROP TABLE access_change')],
+  ['block column', (f) => f.run('ALTER TABLE access_block RENAME COLUMN block_key TO damaged')]
 ]
 
 /** The link answers `run`, or nothing, and never names a grant. */
@@ -25,6 +26,22 @@ async function syncs(f: Flow) {
 }
 
 describe('damaged access state', () => {
+  it('keeps both approved forms of a chat from a Hermes route, and lets another one through', async () => {
+    const LID = '12345678@lid'
+    const f = await accessFlow()
+    await f.link()
+    await f.emit([f.message('first', { alt: LID })])
+    await f.approve()
+    f.run('ALTER TABLE access_scope RENAME COLUMN lid TO damaged')
+    await f.stop()
+    const core = f.core()
+    core.advance(10_000)
+    const hermes = await f.attachHermes()
+    for (const form of [PHONE, LID])
+      expect(await hermes!.turn(form)).toMatchObject({ status: 409, body: { error: { code: 'managed_chat' } } })
+    expect(await hermes!.turn('1234567890123456@lid')).toMatchObject({ status: 200 })
+  }, 60_000)
+
   it.each(DAMAGE)(
     'closes managed chats only when the %s is damaged',
     async (name, damage) => {
