@@ -181,6 +181,13 @@ export const runs = (core: Core) => !STOPPED.includes(core.status)
 export const mine = (journal: Journal, core: Core) =>
   (journal.kind === 'switch' && core.id === journal.previous.container) || journal.created.includes(core.id)
 
+/**
+ * Whether the journal must name this core, which just answered: the first one that did, or another container of the same
+ * image. A replacement whose start had no clear answer may have landed after all.
+ */
+export const isNewLive = (journal: Journal, core: Core) =>
+  !journal.live || (core.id !== journal.live && core.imageId === journal.liveImage)
+
 /** Not recorded, and it runs or has run. One that was only created holds nothing: an interrupted create leaves it. */
 export const foreign = (journal: Journal, core: Core) => !mine(journal, core) && core.status !== 'created'
 
@@ -419,7 +426,7 @@ export async function settle(
       if (streak?.life !== life(core)) streak = { life: life(core), since: ops.now().getTime() }
       if (await answers(core)) {
         answered.add(life(core))
-        if (!journal.live) await commit(core)
+        if (isNewLive(journal, core)) await commit(core)
       }
     }
     const now = ops.now().getTime()

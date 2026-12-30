@@ -11,6 +11,7 @@ import { nextFiles, readOptional } from './updater/install-files.js'
 import {
   type Expected,
   installFiles,
+  isNewLive,
   type Journal,
   journalFiles,
   launch,
@@ -577,7 +578,7 @@ async function recoverProvision(run: Run, journal: Journal): Promise<DeployHostR
       const ready = async () => {
         const core = await running()
         if (!core || !(await answersAs(ops, core.id, false, 1000))) return false
-        if (!journal.live) {
+        if (isNewLive(journal, core)) {
           journal.live = core.id
           journal.liveImage = core.imageId
           await writeJournal(config.installDir, journal)
