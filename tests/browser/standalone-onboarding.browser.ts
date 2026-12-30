@@ -544,12 +544,10 @@ it('keeps the shared Overview and one setup strip from first run until the owner
     await strip.getByRole('button', { name: 'I received the reply', exact: true }).click()
     await strip.waitFor({ state: 'hidden' })
     await restart()
-    // The setup answer is in and drawn, so an absent strip is what it says.
-    const setup = page.waitForResponse('**/owner-api/core/setup')
     await page.reload()
-    await (await setup).finished()
+    // The completed setup is drawn, so an absent strip is what the core said and not a wait.
+    await page.locator('[data-setup="complete"]').waitFor({ state: 'attached' })
     await board.getByText('3 of 3 Online', { exact: true }).waitFor()
-    await page.evaluate('new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))')
     expect(await strip.count()).toBe(0)
     expect(await cardTitles()).toEqual(order)
     await capture('standalone-overview-complete')

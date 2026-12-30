@@ -18,7 +18,7 @@ import { dashboardHref } from './navigation'
 import { isAddressRefused, refusalText } from './card-state'
 import { useCoreRead, useRecheck } from './core-read'
 import { setupAction, setupSteps } from './setup-progress'
-import { SetupControl, SetupUnavailable, useSetup } from './setup-strip'
+import { ConfirmFailure, SetupControl, SetupUnavailable, useSetup } from './setup-strip'
 
 /* Standalone first-run views (docs/trd/site.md#standalone-first-run). They use
    the existing diagnostic pane, status-list and form patterns, and they only
@@ -183,6 +183,7 @@ function SetupList({ setup, refresh }: { setup: ReturnType<typeof useSetup>; ref
               {setup.progress.next !== 'whatsapp' && <SetupControl setup={setup} />}
             </div>
           )}
+          <ConfirmFailure failure={setup.failed} />
         </>
       ) : setup.error ? (
         <SetupUnavailable error={setup.error} reload={refresh} />

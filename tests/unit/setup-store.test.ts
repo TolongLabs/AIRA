@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { credentialFeed } from '../../site/src/dashboard/credential.js'
 import { createSetupStore, setupProgress } from '../../site/src/dashboard/setup-store.js'
 import { CoreError, type SetupProgress } from '../../site/src/lib/core.js'
 
@@ -29,74 +30,101 @@ const settle = async () => {
   for (let turn = 0; turn < 6; turn++) await Promise.resolve()
 }
 
-describe('the setup store', () => {
-  it('gives a failed confirmation its reason only while nothing newer was read, in any view', async () => {
-    for (const newer of [false, true]) {
-      const { store, reads, confirms } = fixture()
-      const leave = store.subscribe(() => undefined)
-      const said = store.confirm()
-      // The owner moves to another view, which reads for itself.
-      leave()
-      store.subscribe(() => undefined)
-      void store.read()
-      if (newer) reads[0]!.resolve(disconnected)
-      await settle()
-      const failure = new CoreError(409, 'setup_incomplete')
-      confirms[0]!.reject(failure)
-      expect(await said).toEqual({ failure, latest: !newer })
-    }
-  })
+const incomplete = new CoreError(409, 'setup_incomplete')
+const damaged = new CoreError(503, 'setup_unavailable', undefined, true)
 
+describe('the setup store', () => {
   it('shows a stored confirmation at once, with the milestones of the newer read', async () => {
     const { store, reads, confirms } = fixture()
     store.subscribe(() => undefined)
-    const said = store.confirm()
+    void store.confirm()
     void store.read()
     reads[0]!.resolve(disconnected)
     await settle()
     confirms[0]!.resolve(complete)
-    expect(await said).toBeUndefined()
+    await settle()
     // The read that follows never answers.
     expect(reads).toHaveLength(2)
-    expect(setupProgress(store.get())).toEqual({
-      ...disconnected,
-      state: 'complete',
-      completedBy: 'owner',
-      next: null
-    })
+    expect(setupProgress(store.get())).toEqual({ ...disconnected, state: 'complete', completedBy: 'owner', next: null })
     expect(store.get().confirming).toBeUndefined()
   })
 
-  it('takes the completion that a failed confirmation reports, and says nothing', async () => {
+  it('takes a completion from an overtaken read, without its milestones', async () => {
+    const { store, reads } = fixture()
+    void store.read()
+    void store.read()
+    reads[1]!.resolve(disconnected)
+    await settle()
+    reads[0]!.resolve(complete)
+    await settle()
+    expect(setupProgress(store.get())).toMatchObject({ state: 'complete', milestones: disconnected.milestones })
+  })
+
+  it('takes a confirmation that was stored after a new sign-in', async () => {
     const { store, reads, confirms } = fixture()
     store.subscribe(() => undefined)
-    void store.read()
+    void store.confirm()
+    credentialFeed.refused()
+    credentialFeed.renewed()
     reads[0]!.resolve(open)
     await settle()
-    const said = store.confirm()
-    confirms[0]!.reject(new CoreError(503, 'setup_unavailable', undefined, true))
-    expect(await said).toBeUndefined()
+    expect(setupProgress(store.get())?.state).toBe('open')
+    // The transport has sent the confirmation again under the new credential. No later read answers.
+    confirms[0]!.resolve(complete)
+    await settle()
     expect(setupProgress(store.get())?.state).toBe('complete')
   })
 
-  it('sends one confirmation at a time', async () => {
+  it('takes the completion that a failed confirmation reports, and shows no failure', async () => {
+    const { store, reads, confirms } = fixture()
+    void store.read()
+    reads[0]!.resolve(open)
+    await settle()
+    void store.confirm()
+    confirms[0]!.reject(damaged)
+    await settle()
+    expect(setupProgress(store.get())?.state).toBe('complete')
+    expect(store.get().failed).toBeUndefined()
+  })
+
+  it('drops a failure with a new confirmation and with its credential', async () => {
+    const drops = [(store: ReturnType<typeof fixture>['store']) => void store.confirm(), credentialFeed.refused]
+    for (const drop of [...drops, credentialFeed.replaced]) {
+      const { store, confirms } = fixture()
+      void store.confirm()
+      confirms[0]!.reject(incomplete)
+      await settle()
+      expect(store.get().failed).toBe(incomplete)
+      drop(store)
+      expect(store.get().failed).toBeUndefined()
+    }
     const { store, confirms } = fixture()
     void store.confirm()
-    expect(await store.confirm()).toBeUndefined()
+    credentialFeed.replaced()
+    confirms[0]!.reject(incomplete)
+    await settle()
+    expect(store.get().failed).toBeUndefined()
+  })
+
+  it('sends one confirmation at a time', () => {
+    const { store, confirms } = fixture()
+    void store.confirm()
+    void store.confirm()
     expect(confirms).toHaveLength(1)
   })
 
   it('reads again only while a view shows it', async () => {
     const { store, reads, confirms } = fixture()
-    const said = store.confirm()
+    void store.confirm()
     confirms[0]!.resolve(complete)
-    await said
+    await settle()
     expect(reads).toHaveLength(0)
   })
 
   /* One confirmation beside two reads and another tab's confirmation, in every order. The core answers a read with
-     what is stored when it serves it, which may be long before the answer arrives. */
-  it('never takes a completion back and never contradicts what it shows, in any order', async () => {
+     what is stored when it serves it, which may be long before the answer arrives. What was delivered is counted here
+     and not taken from the store. With a damaged record a completion arrives as a failure that names it. */
+  it('never misses, takes back or contradicts a completion, in any order', async () => {
     const steps = ['send1', 'serve1', 'answer1', 'send2', 'serve2', 'answer2', 'press', 'store', 'reply', 'other']
     const after: Record<string, string> = {
       serve1: 'send1',
@@ -108,62 +136,65 @@ describe('the setup store', () => {
       reply: 'store'
     }
     let orders = 0
-    async function run(order: string[], refused: boolean) {
+    async function run(order: string[], refused: boolean, broken: boolean) {
       const { store, reads, confirms } = fixture()
       store.subscribe(() => undefined)
-      let stored: SetupProgress = open
+      let stored = open
+      const calls: Record<string, Call> = {}
       const served: Record<string, SetupProgress> = {}
-      let said: ReturnType<typeof store.confirm> | undefined
-      let evidence = false
-      let applied = 0
-      let pressedAt = 0
-      const label = () => order.join(' ') + (refused ? ' refused' : '')
-      for (const name of order) {
-        const n = Number(name.at(-1))
-        if (name.startsWith('send')) void store.read()
-        else if (name.startsWith('serve')) served[n] = stored
-        else if (name.startsWith('answer')) {
-          const { version } = store.get()
-          reads[n - 1]!.resolve(served[n]!)
-          await settle()
-          if (store.get().version > version) {
-            applied++
-            evidence ||= served[n]!.state === 'complete'
-          }
-        } else if (name === 'press') {
-          pressedAt = applied
-          said = store.confirm()
-        } else if (name === 'store') {
-          if (!refused) stored = complete
-        } else if (name === 'other') stored = complete
-        else {
-          if (refused) confirms[0]!.reject(new CoreError(409, 'setup_incomplete'))
-          else confirms[0]!.resolve(complete)
-          const failed = await said
-          evidence ||= !refused
-          if (failed) expect(evidence, label()).toBe(false)
-          if (failed?.latest) expect(applied, label()).toBe(pressedAt)
-          expect(Boolean(failed), label()).toBe(refused && !evidence)
-        }
-        const shown = setupProgress(store.get())
-        if (evidence && shown) expect(shown.state, label()).toBe('complete')
+      const deliver = async (call: Call, progress: SetupProgress) => {
+        if (broken && progress === complete) call.reject(damaged)
+        else call.resolve(progress)
+        await settle()
       }
-      // The read that follows the confirmation brings the page to what is stored.
-      reads.at(-1)!.resolve(stored)
-      await settle()
-      expect(setupProgress(store.get())?.state, label()).toBe(stored.state)
+      let evidence = false
+      let failure = false
+      const check = () => {
+        const label = `${order.join(' ')}${refused ? ' refused' : ''}${broken ? ' damaged' : ''}`
+        const state = store.get()
+        expect(state.completedBy !== undefined, label).toBe(evidence)
+        expect(state.failed !== undefined, label).toBe(failure && !evidence)
+        const shown = setupProgress(state)
+        if (shown) expect(shown.state, label).toBe(evidence ? 'complete' : 'open')
+      }
+      for (const name of order) {
+        const n = name.slice(-1)
+        if (name.startsWith('send')) {
+          void store.read()
+          calls[n] = reads.at(-1)!
+        } else if (name.startsWith('serve')) served[n] = stored
+        else if (name.startsWith('answer')) {
+          evidence ||= served[n] === complete
+          await deliver(calls[n]!, served[n]!)
+        } else if (name === 'press') void store.confirm()
+        else if (name === 'store') stored = refused ? stored : complete
+        else if (name === 'other') stored = complete
+        else {
+          evidence ||= !refused
+          failure = refused
+          if (refused) confirms[0]!.reject(incomplete)
+          const before = reads.length
+          if (refused) await settle()
+          else await deliver(confirms[0]!, complete)
+          expect(reads).toHaveLength(before + 1)
+          calls.automatic = reads.at(-1)!
+        }
+        check()
+      }
+      evidence ||= stored === complete
+      await deliver(calls.automatic!, stored)
+      check()
       orders++
     }
     async function walk(order: string[]) {
       if (order.length === steps.length) {
-        await run(order, false)
-        await run(order, true)
+        for (const refused of [false, true]) for (const broken of [false, true]) await run(order, refused, broken)
         return
       }
       for (const name of steps)
         if (!order.includes(name) && (!after[name] || order.includes(after[name]))) await walk([...order, name])
     }
     await walk([])
-    expect(orders).toBeGreaterThan(10_000)
+    expect(orders).toBeGreaterThan(20_000)
   }, 60_000)
 })

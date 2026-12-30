@@ -1,7 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Button } from '@/components/ui'
-import { type CoreChat, reasonText } from '@/lib/core'
-import { toast } from '@/lib/hooks'
+import { type CoreChat, CoreError, reasonText } from '@/lib/core'
 import { isAddressRefused, isDenied, refusalText } from './card-state'
 import { credentialFeed } from './credential'
 import { useRecheck } from './core-read'
@@ -17,21 +16,14 @@ export function useSetup() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new tick asks again
   useEffect(() => void setupStore.read(), [tick])
   const fresh = state.version > opened
-  async function confirm() {
-    const failed = await setupStore.confirm()
-    if (!failed) return
-    const { failure, latest } = failed
-    const reason = isAddressRefused(failure) ? refusalText(true) : reasonText(failure)
-    // The reason describes the page as it was sent from, so a newer read leaves only the open question.
-    toast(latest ? reason : 'That confirmation may not have been recorded. Check the setup steps.', false)
-  }
   return {
     progress: fresh ? setupProgress(state) : undefined,
     error: fresh ? state.error : undefined,
     completed: state.completedBy !== undefined,
     tick,
     reload,
-    confirm,
+    confirm: setupStore.confirm,
+    failed: state.failed,
     busy: state.confirming === credentialFeed.epoch()
   }
 }
@@ -48,6 +40,21 @@ export function SetupUnavailable({ error, reload }: { error: unknown; reload: ()
         Retry
       </Button>
     </>
+  )
+}
+
+/** Worded about the past, so that it stays true whatever a later read shows. */
+export function ConfirmFailure({ failure }: { failure: unknown }) {
+  if (!failure) return null
+  const refused = failure instanceof CoreError && failure.status >= 400 && failure.status < 500
+  return (
+    <p role="alert" className="m-0">
+      {isAddressRefused(failure)
+        ? refusalText(true)
+        : refused
+          ? 'The core did not accept that confirmation. Check the setup steps.'
+          : 'That confirmation may not have been recorded. Check the setup steps.'}
+    </p>
   )
 }
 
@@ -72,7 +79,9 @@ export function SetupControl({ setup }: { setup: ReturnType<typeof useSetup> }) 
 export function SetupStrip({ chats }: { chats: CoreChat[] | undefined }) {
   const setup = useSetup()
   const { progress, error } = setup
-  if (setup.completed || (!progress && !error)) return null
+  // The mark says which answer leaves no strip, for the browser tests.
+  if (setup.completed || (!progress && !error))
+    return <div hidden data-setup={setup.completed ? 'complete' : 'loading'} />
   const steps = progress ? setupSteps(progress) : []
   return (
     <section className="setup-strip" aria-label="Setup">
@@ -83,6 +92,7 @@ export function SetupStrip({ chats }: { chats: CoreChat[] | undefined }) {
           </strong>
           <p>{setupAction(progress, !chats?.length)}</p>
           <SetupControl setup={setup} />
+          <ConfirmFailure failure={setup.failed} />
         </>
       ) : (
         <SetupUnavailable error={error} reload={setup.reload} />
