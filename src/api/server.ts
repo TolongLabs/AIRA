@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { extname, resolve, sep } from 'node:path'
+import { extname, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import type { AgentsAdmin } from '../agents/types.js'
 import { generatePackSchema } from '../character/draft.js'
@@ -107,8 +107,8 @@ function dashboardPage(raw: string): boolean {
   }
 }
 
-/** One file of the build, or undefined. A path that leaves the build folder is never read. */
-async function siteFile(siteDir: string, pathname: string): Promise<{ body: Buffer; type: string } | undefined> {
+/** The build file a request path names, or undefined. A path that leaves the build folder names none. */
+function siteFilePath(siteDir: string, pathname: string): string | undefined {
   let relative: string
   try {
     relative = decodeURIComponent(pathname.slice('/app/'.length))
@@ -120,7 +120,13 @@ async function siteFile(siteDir: string, pathname: string): Promise<{ body: Buff
   if (relative === '' || relative.endsWith('/')) relative += 'index.html'
   const root = resolve(siteDir)
   const file = resolve(root, relative)
-  if (!file.startsWith(root + sep)) return undefined
+  return file.startsWith(root + sep) ? file : undefined
+}
+
+/** One file of the build, or undefined. */
+async function siteFile(siteDir: string, pathname: string): Promise<{ body: Buffer; type: string } | undefined> {
+  const file = siteFilePath(siteDir, pathname)
+  if (!file) return undefined
   const type = TYPES[extname(file).toLowerCase()]
   if (!type) return undefined
   try {
@@ -128,6 +134,13 @@ async function siteFile(siteDir: string, pathname: string): Promise<{ body: Buff
   } catch {
     return undefined
   }
+}
+
+/** The plain path of the HTML document a spelling resolves to, or the path itself for anything else. */
+function documentPath(siteDir: string, pathname: string): string {
+  const file = pathname.startsWith('/app/') ? siteFilePath(siteDir, pathname) : undefined
+  if (!file || extname(file).toLowerCase() !== '.html') return pathname
+  return '/app/' + relative(resolve(siteDir), file).split(sep).join('/')
 }
 
 const MAX_BODY_BYTES = 16 * 1024
@@ -527,7 +540,10 @@ export function createSiteApiServer(options: SiteApiServerOptions): Server {
       return
     }
     if (options.siteDir) {
-      const dashboard = options.dashboardEntry || options.installationMode === 'standalone'
+      const standalone = options.installationMode === 'standalone'
+      const dashboard = options.dashboardEntry || standalone
+      // Standalone matches the file, so no spelling of a classic entry document can serve it.
+      if (standalone) path = documentPath(options.siteDir, path)
       let redirect = dashboard ? entryAliases.get(path) : undefined
       if (path === '/app/notices.html' || path === '/automations/notices')
         redirect = dashboard ? '/automations/routines' : '/app/cron.html'
@@ -536,6 +552,8 @@ export function createSiteApiServer(options: SiteApiServerOptions): Server {
         response.writeHead(302, { location: redirect + query, 'cache-control': 'no-store' }).end()
         return
       }
+      if (standalone && /^\/app\/.*\.html$/i.test(path) && path !== '/app/preview.html')
+        return json(response, 404, { error: 'not_found' })
       if (dashboard && dashboardPage(path)) path = '/app/preview.html'
     }
     if (path === '/' && options.siteDir) {

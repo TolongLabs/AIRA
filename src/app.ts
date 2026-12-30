@@ -1174,11 +1174,24 @@ export async function createApp(options: AppOptions): Promise<App> {
     // (docs/trd/system.md#standalone-service-readiness): health reports ready while turns stay refused.
     let serviceReady = true
     let activationCommitted = !modelBoot?.claimed
+    const standaloneSetup = standaloneGateway
+      ? createStandaloneSetup({
+          dataRoot: paths.root,
+          storage,
+          packs,
+          modelRuns: () => Boolean(modelBoot?.configured) && activationCommitted,
+          routeConnected: () => standaloneGateway.status().state === 'connected',
+          logger: logger.child({ module: 'setup' }),
+          now
+        })
+      : undefined
     const completeStartup = (): void => {
       if (standaloneModels && modelBoot?.claimed && modelBoot.revision && !activationCommitted) {
         standaloneModels.completeActivation(modelBoot.revision)
         activationCommitted = true
       }
+      // Only a committed activation may decide the permanent first-run record.
+      if (activationCommitted) standaloneSetup?.seed()
     }
     const failStartup = (): void => {
       if (standaloneModels && modelBoot?.claimed && modelBoot.revision && !activationCommitted)
@@ -1208,21 +1221,6 @@ export async function createApp(options: AppOptions): Promise<App> {
         ...(hermes ? { hermes } : {})
       }
     }
-    // A claimed boot runs its revision before the commit, so the seed reads the boot revision itself.
-    let seeding = true
-    const standaloneSetup = standaloneGateway
-      ? createStandaloneSetup({
-          dataRoot: paths.root,
-          storage,
-          packs,
-          modelRuns: () => Boolean(modelBoot?.configured) && (seeding || activationCommitted),
-          routeConnected: () => standaloneGateway.status().state === 'connected',
-          logger: logger.child({ module: 'setup' }),
-          now
-        })
-      : undefined
-    standaloneSetup?.seed()
-    seeding = false
     const photoGateway = createPhotoGateway({
       storage,
       ...(legacyPhoto ? { ordinaryReceipt: { windowDays: config.records.windowDays, now } } : {}),

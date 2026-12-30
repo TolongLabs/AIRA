@@ -56,16 +56,21 @@ export function createStandaloneSetup(deps: StandaloneSetupDeps) {
   const path = join(deps.dataRoot, 'standalone', 'setup.json')
   const now = deps.now ?? (() => new Date())
 
+  /** Turn, inbound and delivery records only: conversation rows are pruned long before these. */
   const reply = (): SetupMilestones['reply'] => {
     const sent = deps.storage.read((db) =>
       db
         .prepare(
-          `SELECT max(EXISTS(SELECT 1 FROM standalone_delivery d
-                             WHERE d.turn_id = t.turn_id AND d.state = 'confirmed'))
-           FROM turn t
-           JOIN chat c ON c.chat_id = t.chat_id AND c.status = 'active'
-           JOIN session_message s ON s.turn_id = t.turn_id AND s.role = 'assistant'
-           WHERE t.state = 'delivered'`
+          `WITH replied AS (
+             SELECT EXISTS(SELECT 1 FROM standalone_delivery d
+                           WHERE d.turn_id = t.turn_id AND d.state = 'confirmed') AS sent,
+                    EXISTS(SELECT 1 FROM inbound_message i
+                           WHERE i.turn_id = t.turn_id AND i.chat_id = t.chat_id AND i.state = 'answered') AS answered
+             FROM turn t
+             JOIN chat c ON c.chat_id = t.chat_id AND c.status = 'active'
+             WHERE t.state IN ('delivered', 'failed')
+           )
+           SELECT max(sent) FROM replied WHERE sent OR answered`
         )
         .pluck()
         .get()
@@ -91,8 +96,23 @@ export function createStandaloneSetup(deps: StandaloneSetupDeps) {
 
   const unavailable = (): StandaloneSetupError => new StandaloneSetupError(503, 'setup_unavailable')
 
-  /** A missing or damaged record is a fault: only the start-up seed creates one. */
+  /** The first decision while its write has not succeeded. A restart before then decides again. */
+  let unstored: string | undefined
+
+  /** Writes a missing record only. An existing file, damaged or not, stays as it is. */
+  const store = (): void => {
+    if (unstored === undefined) return
+    try {
+      writePrivateText(path, unstored)
+      unstored = undefined
+    } catch {
+      deps.logger.warn('setup.unavailable')
+      throw unavailable()
+    }
+  }
+
   const load = (): SetupRecord => {
+    store()
     try {
       const raw = readPrivateText(path, 4096)
       if (raw !== undefined) return recordSchema.parse(JSON.parse(raw))
@@ -122,16 +142,18 @@ export function createStandaloneSetup(deps: StandaloneSetupDeps) {
 
   return {
     read,
-    /** Creates the record once, at the first start that finds none. It never stops start-up. */
+    /** Decides the record once, at the first start that finds none. It never stops start-up. */
     seed(): void {
       try {
-        if (readPrivateText(path, 4096) !== undefined) return
-        const done = milestones()
-        const existing = done.model && done.whatsapp && done.chat && done.reply !== 'none'
-        writePrivateText(
-          path,
-          serialized(existing ? { state: 'complete', completedBy: 'existing' } : { state: 'open', completedBy: null })
-        )
+        if (unstored === undefined) {
+          if (readPrivateText(path, 4096) !== undefined) return
+          const done = milestones()
+          const existing = done.model && done.whatsapp && done.chat && done.reply !== 'none'
+          unstored = serialized(
+            existing ? { state: 'complete', completedBy: 'existing' } : { state: 'open', completedBy: null }
+          )
+        }
+        store()
       } catch {
         deps.logger.warn('setup.unavailable')
       }

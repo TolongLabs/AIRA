@@ -41,6 +41,48 @@ const localToken = (root: string) => readFileSync(tokenFile(root), 'utf8').trim(
 const auth = (token: string) => ({ 'x-tolongai-token': token })
 
 describe('standalone owner authentication', () => {
+  it('serves no classic entry document under any spelling, and leaves legacy serving alone', async () => {
+    const site = tmpDir('aira-owner-site-')
+    mkdirSync(join(site, 'assets'))
+    writeFileSync(join(site, 'preview.html'), '<!doctype html><title>Fixture dashboard</title>')
+    for (const name of ['index', 'library', 'markets', 'settings', 'cron', 'extra'])
+      writeFileSync(join(site, name + '.html'), '<!doctype html><title>Classic fixture</title>')
+    const spellings = [
+      '/app/lib%72ary.html',
+      '/app/library%2ehtml',
+      '/app/library%2Ehtml',
+      '/app/%6darkets.html',
+      '/app/%6Darkets.html',
+      '/app/%69ndex.html',
+      '/app/./library.html',
+      '/app/assets%2F..%2Fsettings.html',
+      '/app/preview/%2E%2E/cron.html',
+      '/app/extra.html',
+      '/app/%65xtra.html'
+    ]
+    // http.get keeps the spelling; fetch would normalise dot segments first.
+    const raw = (url: string, path: string) =>
+      new Promise<{ status: number; body: string }>((done, fail) => {
+        get(url, { path }, (response) => {
+          let body = ''
+          response.on('data', (chunk) => (body += chunk))
+          response.on('end', () => done({ status: response.statusCode!, body }))
+        }).on('error', fail)
+      })
+    const standalone = await start(tmpDir('aira-owner-'), { AIRA_INSTALL_MODE: 'standalone' }, site)
+    for (const path of spellings) {
+      const answer = await raw(standalone.url, path)
+      expect([302, 404], path).toContain(answer.status)
+      expect(answer.body, path).not.toContain('Classic fixture')
+    }
+    const legacy = await start(tmpDir('aira-owner-'), {}, site)
+    for (const path of spellings) {
+      const answer = await raw(legacy.url, path)
+      expect(answer.status, path).toBe(200)
+      expect(answer.body, path).toContain('Classic fixture')
+    }
+  })
+
   it('protects every core and host route using its private per-install credential', async () => {
     const root = tmpDir('aira-owner-')
     const site = tmpDir('aira-owner-site-')
