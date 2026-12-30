@@ -139,7 +139,13 @@ describe('session lists', () => {
       { ...row('new post', 'working', 120), machine: 'hp-workstation', app: 'codex' as const }
     ]
     expect(
-      renderList({ sessions, now, groups, missed: [{ session: 'payroll fix', moment: 'pickedUp', time: '14:05' }] })
+      renderList({
+        sessions,
+        now,
+        groups,
+        empty: [{ machine: 'spare-box', app: 'opencode' }],
+        missed: [{ session: 'payroll fix', moment: 'pickedUp', time: '14:05' }]
+      })
     ).toBe(
       [
         '*Your Agents* · 1 Needs You',
@@ -147,10 +153,15 @@ describe('session lists', () => {
         '`mac-laptop` · Claude Code',
         '├ 1. *client API* · ❓ Needs You',
         '├ 2. *payroll fix* · Working',
-        '└ 3. *game map* · Idle 20m → A',
+        '└ 3. *game map* · Last Seen 20m Ago → A',
+        '',
+        '`spare-box` · OpenCode',
+        '└ Signed In. No Session Checked In',
+        '',
+        '*Not Active*',
         '',
         '`hp-workstation` · Codex',
-        '└ 4. *new post* · Last Seen 2h',
+        '└ 4. *new post* · Last Seen 2h Ago',
         '',
         '*Your Groups*',
         '├ A. Build group',
@@ -166,12 +177,15 @@ describe('session lists', () => {
   it('shows only current shared names in groups', () => {
     const sessions = [{ ...shared, name: 'other map' }, row('hidden', 'working', 2)]
     expect(renderList({ sessions, now, groups, groupId: 'build' })).toBe(
-      '*Your Sessions Here*\n└ 1. *game map* · Idle 20m'
+      '*Your Sessions Here*\n└ 1. *game map* · Last Seen 20m Ago'
     )
     expect(renderList({ sessions, now, groupId: 'friends' })).toBe('*No Sessions Shared Here*')
-    expect(renderList({ sessions: [], now })).toBe(
-      '*No Sessions Yet*\nOpen Your Agent And Ask It To Check In With AIRA'
+    const empty = [{ machine, app: 'codex' as const }]
+    expect(renderList({ sessions: [], now, empty })).toBe(
+      '*No Sessions Yet*\n\n`mac-laptop` · Codex\n└ Signed In. No Session Checked In\n\n' +
+        'To See A Session Here, Ask Your Agent To Check In With AIRA'
     )
+    expect(renderList({ sessions, now, empty, groupId: 'build' })).not.toContain('Signed In')
   })
   it('keeps missed outcomes visible after the last session ends', () => {
     const missed = [{ session: 'closed project', moment: 'expired' as const, time: '10:05' }]
@@ -199,10 +213,11 @@ describe('session lists', () => {
       [3, 41, 45]
     ] as const) {
       const rows = []
-      for (let i: number = start; i <= end; i++) rows.push(`${i === end ? '└' : '├'} ${i}. *map ${i}* · Last Seen 3d`)
+      for (let i: number = start; i <= end; i++)
+        rows.push(`${i === end ? '└' : '├'} ${i}. *map ${i}* · Last Seen 3d Ago`)
       const footer = `Page ${page} Of 3` + (page === 3 ? '' : ' · Next: `' + '/dev page ' + (page + 1) + '`')
       expect(renderList({ sessions, now, page })).toBe(
-        ['*Your Agents*', '', '`mac-laptop` · Claude Code', ...rows, '', footer].join('\n')
+        ['*Your Agents*', '', '*Not Active*', '', '`mac-laptop` · Claude Code', ...rows, '', footer].join('\n')
       )
       expect(renderList({ sessions, now, page, groupId: 'build' })).toBe(
         ['*Your Sessions Here*', ...rows, footer].join('\n')

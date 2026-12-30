@@ -77,13 +77,14 @@ function listBody(
   subject: string,
   sessions: SessionRow[],
   groups: Group[],
+  empty: { machine: string; app: ClientApp }[],
   now: Date,
   page: number,
   timeZone?: string
 ) {
   const clock = cardClock(timeZone)
   const missed: { session: string; moment: AgentMoment; time: string }[] = []
-  const render = () => renderList({ sessions, groups, now, page, missed })
+  const render = () => renderList({ sessions, groups, empty, now, page, missed })
   let body = render()
   const moments = { picked_up: 'pickedUp', expired: 'expired', cancelled: 'cancelled' } as const
   const updates = db
@@ -252,9 +253,11 @@ export function createCommands(runtime: AgentRuntime, options: Options) {
           now.toISOString()
         )
       }
-      if (!sessions.length && !machines(db, subjectId).length)
+      const connections = machines(db, subjectId)
+      if (!sessions.length && !connections.length)
         return reply({ kind: 'setup', apps: setupCommands(runtime.config.publicUrl) })
-      const { body, about } = listBody(db, subjectId, sessions, groups, now, page, runtime.timeZone)
+      const empty = connections.filter((row) => !row.sessions)
+      const { body, about } = listBody(db, subjectId, sessions, groups, empty, now, page, runtime.timeZone)
       return slash(body, about)
     }
 
