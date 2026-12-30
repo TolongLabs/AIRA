@@ -180,6 +180,11 @@ is of another kind. Any other failure proves nothing: it never ends a binding, n
 answered as if it had been read. A record that the core cannot read, also while it recovers, is [damaged
 state](#recovery-and-removal). The runtime reports a session that it cannot read as `unknown`.
 
+**Refused means nothing happened.** Every check that can refuse an owner request or an event runs before its result is
+staged. After a refusal, neither the stored record nor a result still to be stored holds anything of that operation,
+while earlier writes still to be stored and noted contradictions stay. A synchronization is different: what it reports
+is an observation, and it is noted also when its answer is refused for a damaged file.
+
 Two results of this rule are accepted. A Hermes receipt that cannot be read counts as an attached route, so it can end
 an open pairing, never a binding; the owner starts the pairing again. An event that arrives while the core cannot read
 its record is refused for good, so a pairing whose `linked` event met such a moment expires.
@@ -279,12 +284,17 @@ forgetting one would let its late reports count again.
 
 `POST /v3/aira/link/sync` runs once a second. The body is strict: `schemaVersion: 3`, `runtimeId`, `seq`, `bundleId`,
 `buildSha`, `phase` (`idle`, `pairing`, `paired`, `running` or `stopping`), `session`, `account`, `connected`,
-`attemptId` and `generation`. `session`, `account`, `attemptId` and `generation` are null when they do not apply. A
-synchronization that cannot be read changes nothing when it names another runtime than the holder of the lease, or a
-`seq` that the holder has passed. Any other overtakes the holder's earlier judgement. `seq` rises with each
-synchronization of one runtime; one that is not higher than the highest one seen from that runtime is refused with 409
-`stale_event` and changes nothing. The answer is `desired` (`idle`, `pair`, `run` or `unlink`), `attemptId` and
-`generation`.
+`attemptId` and `generation`. `session`, `account`, `attemptId` and `generation` are null when they do not apply. `seq`
+rises with each synchronization of one runtime; one that is not higher than the highest one seen from that runtime is
+refused with 409 `stale_event` and changes nothing. The answer is `desired` (`idle`, `pair`, `run` or `unlink`),
+`attemptId` and `generation`. A `pair` or `run` answer names an attempt and a positive generation. The runtime treats
+one that does not as no answer: it refreshes no contact and touches no session.
+
+A synchronization that cannot be read, because its body is not JSON or breaks the schema, counts as far as its sender
+and `seq` can be read. When it names another runtime than the holder of the lease, or a `seq` that the holder has
+passed, it changes nothing. When it names the holder and a higher `seq`, the core remembers that `seq` and drops its
+earlier judgement. When its sender or its `seq` cannot be told, the core drops the judgement. An event that cannot be
+read changes nothing.
 
 - `session` is the attempt id that created the stored WhatsApp session. The runtime writes it beside the session when a
   pairing starts, and reports null without usable credentials: the fields that the pinned library needs to log in again

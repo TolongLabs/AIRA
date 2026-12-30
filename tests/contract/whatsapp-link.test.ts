@@ -1695,6 +1695,62 @@ describe('managed WhatsApp routes', () => {
     expect(link.view().online).toBe(false)
   })
 
+  it('commits nothing of an operation that it refused', () => {
+    // Each prepares a state and gives the operation that will be refused.
+    const operations: Record<string, (f: Fixture) => () => unknown> = {
+      'link of another account': ({ ready, send, pair, link }) => {
+        ready()
+        send({ type: 'failed', reason: 'logged_out' })
+        pair()
+        const at = link.view()
+        return () => send({ type: 'linked', account: OTHER }, at)
+      },
+      cancel: ({ linked, link }) => {
+        const attemptId = linked()
+        return () => link.cancel({ attemptId })
+      },
+      confirm: ({ linked, link }) => {
+        const attemptId = linked()
+        return () => link.confirm({ attemptId })
+      },
+      unlink: ({ ready, link }) => {
+        const { generation } = ready()
+        return () => link.unlink({ expectedGeneration: generation })
+      },
+      pair: ({ sync, link }) => {
+        sync()
+        return () => link.pair({ expectedGeneration: 0 })
+      }
+    }
+    for (const [name, prepare] of Object.entries(operations)) {
+      const f = setup()
+      const run = prepare(f)
+      const before = stored(f.root)
+      const view = f.link.view()
+      // The integrity check reads the record and the credential. The third open is the last check before the write.
+      disk.failOpen = 3
+      disk.failed = false
+      expect(refusal(run), name).toEqual(UNAVAILABLE)
+      expect(disk.failed, name).toBe(true)
+      expect(f.link.view(), name).toEqual(view)
+      expect(stored(f.root), name).toBe(before)
+      expect(f.invalidated, name).toEqual([])
+    }
+  })
+
+  it('remembers the seq of an unreadable synchronization of the holder', () => {
+    const { link, runtimeId, ready, connected, invalidated } = setup()
+    const { attemptId } = ready()
+    connected()
+    const late = syncBody(runtimeId, { session: null })
+    const garbled = syncBody(runtimeId, { session: attemptId, unexpected: true })
+    expect(refusal(() => link.sync(garbled))).toEqual([400, 'invalid_body'])
+    expect(link.view().online).toBe(false)
+    expect(refusal(() => link.sync(late))).toEqual([409, 'stale_event'])
+    expect(link.view()).toMatchObject({ state: 'ready' })
+    expect(invalidated).toEqual([])
+  })
+
   it('ends the grants of every binding that one recovery overtakes', () => {
     const { root, link, runtimeId, invalidated, ready, send, pair } = setup()
     ready()
@@ -1860,6 +1916,47 @@ describe('managed WhatsApp routes', () => {
       expect(readFileSync(path, 'utf8')).toBe(damaged)
       expect(logs.join('\n')).toContain('whatsapp.state_unavailable')
       expect(logs.join('\n')).not.toContain(ACCOUNT)
+    }
+  })
+
+  it('drops the judgement on a synchronization that is not JSON, and not on such an event', async () => {
+    const before = setup()
+    const { attemptId } = before.ready()
+    const root = before.root
+    const f = await start(root)
+    const runtimeId = randomUUID()
+    const post = (path: string, body: string) =>
+      fetch(f.gateway + '/v3/aira/link/' + path, {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + f.link, 'content-type': 'application/json' },
+        body
+      })
+    const bridge = { attemptId, generation: 1 }
+    const running = { phase: 'running', session: attemptId, account: ACCOUNT, connected: true, ...bridge }
+    const sync = () => post('sync', JSON.stringify(syncBody(runtimeId, running)))
+    const online = async () => {
+      const response = await fetch(f.site + '/owner-api/core/whatsapp', { headers: { 'x-tolongai-token': f.owner } })
+      return ((await response.json()) as { online: boolean }).online
+    }
+    // Past the size bound the gateway also cuts the connection, so that no answer may arrive.
+    const status = async (path: string, body: string) => {
+      try {
+        const response = await post(path, body)
+        return [response.status, await response.json()]
+      } catch {
+        return 'cut off'
+      }
+    }
+    for (const [body, answer] of [
+      ['{"schemaVersion":3,', [400, { error: { code: 'gateway_malformed' } }]],
+      ['x'.repeat(200_000), 'cut off']
+    ] as const) {
+      expect((await sync()).status).toBe(200)
+      expect(await online()).toBe(true)
+      expect(await status('event', body)).toEqual(answer)
+      expect(await online()).toBe(true)
+      expect(await status('sync', body)).toEqual(answer)
+      await vi.waitFor(async () => expect(await online()).toBe(false))
     }
   })
 

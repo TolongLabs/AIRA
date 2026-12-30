@@ -12,6 +12,8 @@ import {
   symlinkSync,
   writeFileSync
 } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LINK_LOSS_MS } from '../../src/whatsapp/protocol.js'
@@ -1216,5 +1218,52 @@ describe('bridge process boundary', () => {
     rmSync(marker)
     symlinkSync(creds, marker)
     expect(sessionAttempt(session, false)).toBeNull()
+  })
+
+  it('takes an instruction without an attempt or a generation for no answer at all', async () => {
+    const attemptId = randomUUID()
+    const bad = [
+      { desired: 'run', attemptId: null, generation: 0 },
+      { desired: 'pair', attemptId: null, generation: 1 },
+      { desired: 'pair', attemptId, generation: 0 },
+      { desired: 'run', attemptId: null, generation: 1 }
+    ]
+    for (const answer of bad) {
+      const server = createServer((_request, response) => response.writeHead(200).end(JSON.stringify(answer)))
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const { port } = server.address() as AddressInfo
+      const session = join(tmpDir('aira-wa-answer-'), 'session')
+      mkdirSync(session, { mode: 0o700 })
+      writeFileSync(join(session, 'kept.json'), '{}')
+      const bundle = fakeBundle()
+      const events: string[] = []
+      let answered = 0
+      const real = createLinkClient(`http://127.0.0.1:${port}`, 'a'.repeat(64))
+      const runtime = createRuntime({
+        client: {
+          ...real,
+          sync: async (body) => {
+            const result = await real.sync(body)
+            answered++
+            return result
+          }
+        },
+        bridgeDir: bundle.dir,
+        sessionDir: session,
+        bundleId: bundle.registry.id,
+        buildSha: 'unknown',
+        registry: bundle.registry,
+        treeId: bundle.tree,
+        log: (event) => events.push(event),
+        syncMs: 10
+      })
+      runtimes.push(runtime)
+      runtime.start()
+      await until(() => expect(answered).toBeGreaterThan(3))
+      await runtime.stop()
+      server.close()
+      expect(events, JSON.stringify(answer)).toEqual([])
+      expect(readdirSync(session), JSON.stringify(answer)).toEqual(['kept.json'])
+    }
   })
 })

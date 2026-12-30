@@ -163,6 +163,14 @@ interface Report {
   generation: number | null
 }
 
+/** A binding reported as linked that nothing has seen stored: one call may store it and end it. */
+interface Reported {
+  binding: Identity
+  attemptId: string
+  generation: number
+  causes: Set<string>
+}
+
 /** A binding the core stored as linked, under its full identity. */
 interface Grant {
   binding: Identity
@@ -203,7 +211,9 @@ async function simulate(seed: number): Promise<void> {
   let doubts = 0
   /** Notes why exactly this binding may end. Returns how to take the note back. */
   function blame(cause: string, binding: Identity | null | undefined): () => void {
-    const hit = open().filter((g) => !g.causes.has(cause) && keyOf(g.binding) === keyOf(binding))
+    const hit = [...open(), ...reported.values()].filter(
+      (g) => !g.causes.has(cause) && keyOf(g.binding) === keyOf(binding)
+    )
     for (const grant of hit) grant.causes.add(cause)
     return () => {
       for (const grant of hit) grant.causes.delete(cause)
@@ -212,7 +222,7 @@ async function simulate(seed: number): Promise<void> {
   /** A fault: the grant store fails once, before it has ended anything. */
   let failGrants = false
   /** Bindings reported as linked: one call may store such a binding and end it before anything sees it. */
-  const reported = new Set<string>()
+  const reported = new Map<string, Reported>()
   /** Generations whose bridge showed another account, and those that runtime 0 saw with the restart count. */
   const wrong = new Set<number>()
   const keptWrong = new Map<number, number>()
@@ -230,10 +240,13 @@ async function simulate(seed: number): Promise<void> {
     const binding = boundTo(record)!
     const key = keyOf(binding)
     if (grants.some((g) => keyOf(g.binding) === key && g.ended && g.generations.has(record.generation))) return
+    // Once its grants have ended, a binding never comes back.
+    if (completed.has(key)) return violate('an ended binding is live again: ' + key)
+    const causes = reported.get(key)?.causes ?? new Set<string>()
     reported.delete(key)
     const live = openFor(binding)
     if (live) live.generations.add(record.generation)
-    else grants.push({ binding, generations: new Set([record.generation]), causes: new Set() })
+    else grants.push({ binding, generations: new Set([record.generation]), causes })
   }
   function invalidated(binding: Identity): void {
     if (failGrants) {
@@ -242,7 +255,8 @@ async function simulate(seed: number): Promise<void> {
     }
     const key = keyOf(binding)
     const live = openFor(binding)
-    const unseen = reported.delete(key)
+    const unseen = reported.get(key)
+    reported.delete(key)
     if (!live && !unseen) {
       // Only exactly the same binding again, and only when a write may not have held.
       const before = completed.get(key)
@@ -251,9 +265,8 @@ async function simulate(seed: number): Promise<void> {
       return
     }
     completed.set(key, doubts + restarts)
-    if (!live) return
-    live.ended = true
-    if (!live.causes.size) violate('grants ended without cause')
+    if (live) live.ended = true
+    if (!(live ?? unseen)!.causes.size) violate('grants ended without cause')
   }
   // Contradictions the core was told about, by attempt. A restart forgets them (an accepted limit).
   const contradicted = new Set<string>()
@@ -338,6 +351,11 @@ async function simulate(seed: number): Promise<void> {
   const shownCodes = new Map<string, { at: number; ttl: number; transit?: number; core?: number }>()
   /** How many of the next bridge starts create no process. */
   let spawnFails = 0
+  /** The next answer to a runtime names no attempt, and whether the runtime has had such an answer only since. */
+  let empty: 'pair' | 'run' | undefined
+  const emptied: boolean[] = []
+  /** The next link is delivered while the record cannot be read before its write. */
+  let refuseLink = false
   /** Set when a runtime stood still: until its next answer, it must leave the session directory alone. */
   let stalled = false
   /** The latest synchronization of runtime 0 from a connected bridge in `run`. */
@@ -411,8 +429,14 @@ async function simulate(seed: number): Promise<void> {
                 account: body.account as string,
                 generation: body['generation'] as number
               }
-          const added = !reported.has(keyOf(made))
-          reported.add(keyOf(made))
+          const added = !reported.has(keyOf(made)) && !openFor(made!) && !completed.has(keyOf(made))
+          if (added)
+            reported.set(keyOf(made), {
+              binding: made!,
+              attemptId: body.attemptId!,
+              generation: body['generation'] as number,
+              causes: new Set()
+            })
           const unblame = kept && !same ? blame('account', kept) : () => {}
           undo = () => {
             unblame()
@@ -465,6 +489,13 @@ async function simulate(seed: number): Promise<void> {
           const earlier = !linked && shows.generation >= kept.generation && shows.generation < held.generation
           if (current || earlier) undos.push(blame('wrong account', kept))
         }
+        // The same for a binding that is still to be stored, which the core judges as well.
+        for (const entry of ignored ? [] : reported.values()) {
+          const missing = body.session !== 'unknown' && body.session !== entry.attemptId
+          if (missing) undos.push(blame('session', entry.binding))
+          const own = shows?.attemptId === entry.attemptId && shows.generation === entry.generation
+          if (shows && own && shows.id !== entry.binding.account) undos.push(blame('wrong account', entry.binding))
+        }
         undo = () => {
           for (const each of undos) each()
         }
@@ -492,6 +523,23 @@ async function simulate(seed: number): Promise<void> {
       response = respond(error.status, { error: { code: error.code } })
     }
     return { response: response!, refusal }
+  }
+
+  /**
+   * Runs `operation` with the record unreadable at the last check before a write. A refused one must leave the attempt
+   * without the state that it asked for.
+   */
+  function refused<T extends { response: Response }>(operation: () => T, state: string, attemptId: string): T {
+    faults.record = { skip: 1 }
+    faults.failed = false
+    const result = operation()
+    faults.record = undefined
+    if (faults.failed && result.response.status === 503) {
+      owner((core) => core.view())
+      const after = stored()
+      if (after?.attemptId === attemptId && after.state === state) violate('a refused operation was committed')
+    }
+    return result
   }
 
   function transport(net: { down: boolean }): typeof fetch {
@@ -531,7 +579,19 @@ async function simulate(seed: number): Promise<void> {
         throw new Error('timed out')
       }
       const leftAt = Date.now()
-      const { response, refusal } = deliver(body, event, own)
+      let delivered: ReturnType<typeof deliver>
+      if (event && refuseLink && body['type'] === 'linked' && own === 0) {
+        refuseLink = false
+        delivered = refused(() => deliver(body, event, own), 'linked_unapproved', body.attemptId!)
+      } else delivered = deliver(body, event, own)
+      let { response } = delivered
+      const { refusal } = delivered
+      if (!event && response.ok) {
+        const answer = JSON.parse(await response.text()) as { desired: string }
+        emptied[own] = empty !== undefined && answer.desired !== 'unlink'
+        response = respond(200, emptied[own] ? { desired: empty, attemptId: null, generation: 0 } : answer)
+        if (emptied[own]) empty = undefined
+      }
       // The answer is on its way while the bridge and the owner carry on.
       if (slow > 0) {
         slow--
@@ -561,6 +621,7 @@ async function simulate(seed: number): Promise<void> {
   const spawn = (runtime: number): typeof startBridge =>
     (async (options, handlers) => {
       await Promise.resolve()
+      if (emptied[runtime]) violate('a bridge started on an instruction without an attempt')
       if (!options.mayStart()) return undefined
       if (spawnFails > 0) {
         spawnFails--
@@ -753,6 +814,7 @@ async function simulate(seed: number): Promise<void> {
   const marker = join(session, 'aira-attempt.json')
   faults.changed = () => {
     if (stalled) violate('a stale runtime changed the session directory')
+    if (emptied[0] && !emptied[1]) violate('an instruction without an attempt changed the session directory')
   }
   /** The next pairing start stands still, long enough for a successor to take over, which may be at work already. */
   function standStill(): void {
@@ -1226,6 +1288,73 @@ async function simulate(seed: number): Promise<void> {
       }
     ],
     [
+      3,
+      'a link that is refused',
+      () => {
+        refuseLink = true
+      }
+    ],
+    [
+      4,
+      'an owner change that is refused',
+      () => {
+        if (!coreUp || !link || damaged || unreadable || readOnly) return
+        const view = owner((core) => core.view())
+        const attemptId = view?.attemptId
+        if (!attemptId) return
+        const confirm = view.state === 'linked_unapproved'
+        if (!confirm && view.state !== 'ready') return
+        const undo = confirm ? () => {} : blame('unlink', boundTo(stored()))
+        refused(
+          () => {
+            let status = 200
+            try {
+              if (confirm) link!.confirm({ attemptId })
+              else link!.unlink({ expectedGeneration: view.generation })
+            } catch (error) {
+              status = error instanceof LinkError ? error.status : 500
+              if (error instanceof LinkError) undo()
+            }
+            return { response: respond(status, {}) }
+          },
+          confirm ? 'ready' : 'unlinked',
+          attemptId
+        )
+        observe()
+      }
+    ],
+    [
+      5,
+      'a garbled report overtakes an earlier one',
+      () => {
+        const last = lastRunning
+        const holder = accepted
+        if (!last || !coreUp || holder?.runtimeId !== last.runtimeId || Date.now() - holder.at >= 4_000) return
+        if (Date.now() - openedAt < 10_000 || damaged || unreadable) return
+        const seq = (last['seq'] as number) + 1
+        deliver({ ...last, seq: seq + 1, schemaVersion: 2 }, false, 0)
+        const { response } = deliver({ ...last, seq, session: null }, false, 0)
+        if (response.ok) violate('a report that a garbled one had overtaken was judged')
+      }
+    ],
+    [
+      3,
+      'a report that is not JSON',
+      () => {
+        if (!link || !owner((core) => core.view())?.online) return
+        // What the gateway does with such a body.
+        link.unreadable()
+        if (owner((core) => core.view())?.online) violate('a report that nobody can read left the judgement standing')
+      }
+    ],
+    [
+      4,
+      'an instruction without an attempt',
+      () => {
+        empty = rng.chance(0.5) ? 'pair' : 'run'
+      }
+    ],
+    [
       5,
       'two handoffs around a failed pairing',
       async () => {
@@ -1351,6 +1480,8 @@ async function simulate(seed: number): Promise<void> {
     holdEvent = undefined
     frozen.length = 0
     spawnFails = 0
+    empty = undefined
+    refuseLink = false
     faults.pause = undefined
     faults.sessionReads = 0
     faults.record = undefined

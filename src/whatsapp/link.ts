@@ -159,7 +159,7 @@ function parse<T>(schema: z.ZodType<T>, input: unknown): T {
   return parsed.data
 }
 
-const senderSchema = z.object({ runtimeId: z.uuid(), seq: z.number().optional().catch(undefined) })
+const senderSchema = z.object({ runtimeId: z.uuid(), seq: z.number().int().positive().optional().catch(undefined) })
 const attemptBody = z.strictObject({ attemptId: z.uuid() })
 const generationBody = z.strictObject({ expectedGeneration: z.number().int().nonnegative() })
 const encode = (record: LinkRecord): string => JSON.stringify(record) + '\n'
@@ -265,20 +265,34 @@ export function createWhatsAppLink(options: LinkOptions) {
   }
 
   /**
-   * Reads the record back, ends grants, and writes the pending result. The grants to end are stored before any of them
-   * ends. Any failure leaves the doubt in place.
+   * The stored text, when it is one that the core knows: the last one, or that of `unconfirmed`, whose write may have
+   * held. It refuses anything else as damage. This is the last check that can refuse an operation.
    */
-  function recover(): void {
-    if (!pending) return
+  function readKnown(unconfirmed?: LinkRecord): string | undefined {
     let current: string | undefined
     try {
       current = readPrivateText(path, RECORD_BYTES)
     } catch {
       throw damage()
     }
-    if (current !== published && current !== encode(pending.next)) throw damage()
+    if (current !== published && (!unconfirmed || current !== encode(unconfirmed))) throw damage()
+    return current
+  }
+
+  /** Reads the record back and writes what is pending. */
+  function recover(): void {
+    if (!pending) return
     // An uncertain write of ours is now the known text, whatever is written next.
-    published = current
+    published = readKnown(pending.next)
+    store()
+  }
+
+  /**
+   * Ends grants and writes the pending result. The grants to end are stored before any of them ends. Any failure leaves
+   * the doubt in place, and none of them refuses the operation: its result is written later.
+   */
+  function store(): void {
+    if (!pending) return
     const { next, ends } = overtaken(pending)
     const owed = unique([...next.ending, ...ends]).filter((binding) => !endedGrants.has(keyOf(binding)))
     if (owed.length) {
@@ -297,9 +311,11 @@ export function createWhatsAppLink(options: LinkOptions) {
   function publish(change: Partial<LinkRecord>, ends?: Binding): void {
     const next = storedSchema.parse({ ...record, ...change })
     if (!ends && encode(next) === encode(record)) return
+    // Refused means nothing happened: the result is staged only once nothing can refuse it any more.
+    published = readKnown(pending?.next)
     pending = { next, ends: ends ? [ends] : [] }
     if (next.state !== 'awaiting_scan') code = undefined
-    recover()
+    store()
   }
 
   /** Runs one operation. An unexpected failure closes the link before anything else happens. */
@@ -601,12 +617,22 @@ export function createWhatsAppLink(options: LinkOptions) {
   /** The highest `seq` of every runtime since the start, so that no other one's arrival resets it. */
   const orders = new Map<string, number>()
 
-  /** Only an unreadable report of the lease holder, or of nobody that can be told, may say something about its bridge. */
-  function concernsHolder(input: unknown): boolean {
+  /**
+   * A synchronization that cannot be read counts as far as its sender and `seq` can be: a later one of the lease holder,
+   * or one that nobody can be told from, ends the holder's judgement.
+   */
+  function unreadable(input?: unknown): void {
+    if (!runtime) return
     const sender = senderSchema.safeParse(input)
-    if (!sender.success) return true
-    const { runtimeId, seq } = sender.data
-    return runtimeId === runtime?.id && (seq === undefined || seq > (orders.get(runtimeId) ?? 0))
+    if (sender.success) {
+      const { runtimeId, seq } = sender.data
+      if (runtimeId !== runtime.id) return
+      if (seq !== undefined) {
+        if (seq <= (orders.get(runtimeId) ?? 0)) return
+        orders.set(runtimeId, seq)
+      }
+    }
+    runtime.judged = false
   }
 
   function sync(input: unknown): LinkAnswer {
@@ -619,11 +645,13 @@ export function createWhatsAppLink(options: LinkOptions) {
       if (highest !== undefined && seq <= highest) throw new LinkError(409, 'stale_event')
       orders.set(runtimeId, seq)
     }
-    // A later synchronization of the holder overtakes its earlier judgement, also one that cannot be read.
-    if (runtime && (parsed.success ? parsed.data.runtimeId === runtime.id : concernsHolder(input)))
-      runtime.judged = false
-    if (!parsed.success) throw new LinkError(400, 'invalid_body')
+    if (!parsed.success) {
+      unreadable(input)
+      throw new LinkError(400, 'invalid_body')
+    }
     const { data } = parsed
+    // A later synchronization of the holder overtakes its earlier judgement.
+    if (runtime?.id === data.runtimeId) runtime.judged = false
     // Only the phase tells whether a bridge exists: a kept account outlives its bridge.
     const hasBridge = data.phase === 'pairing' || data.phase === 'running' || data.phase === 'stopping'
     if (starting() && !hasBridge) {
@@ -756,6 +784,7 @@ export function createWhatsAppLink(options: LinkOptions) {
     confirm,
     unlink,
     sync,
+    unreadable,
     event,
     /** Shutdown drops the code. */
     close(): void {

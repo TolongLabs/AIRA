@@ -591,6 +591,8 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
       try {
         input = JSON.parse(await readBody(request, LINK_MAX_BODY))
       } catch {
+        // A synchronization that cannot be read still ends the judgement of the one before it.
+        if (!event) link.unreadable()
         json(response, 400, { error: { code: 'gateway_malformed' } }, log)
         return
       }
