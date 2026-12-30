@@ -233,9 +233,20 @@ def _check_session(root):
             raise _conflict("The WhatsApp session directory has foreign content.")
 
 
+def receipt_present(home):
+    """Only a missing file or directory is an absent receipt. One that cannot be looked up is not."""
+    try:
+        (home / "whatsapp" / "runtime.json").lstat()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise _conflict("The WhatsApp runtime directory could not be read.") from exc
+    return True
+
+
 def read_receipt(home, manifest):
     path = home / "whatsapp" / "runtime.json"
-    if not os.path.lexists(path):
+    if not receipt_present(home):
         return None
     _owned(path, "file", 0o600)
     try:
@@ -370,9 +381,12 @@ def containers(home, manifest, receipt):
 
     projects = listed()
     expected = str(home / "whatsapp" / "compose.yml")
-    # Our file under another project name is a runtime that `down` would miss.
-    if any((p["Name"] == project) != (expected in p["ConfigFiles"].split(",")) for p in projects):
-        raise _conflict()
+    for listing in projects:
+        files = listing["ConfigFiles"].split(",")
+        # Our project has exactly our file: an override would have changed the container. Our file under another
+        # project name is a runtime that `down` would miss.
+        if files != [expected] if listing["Name"] == project else expected in files:
+            raise _conflict()
     entries = []
     if any(p["Name"] == project for p in projects):
         if receipt is None:
@@ -385,19 +399,63 @@ def containers(home, manifest, receipt):
             raise _unverified()
         if any(e["Service"] != "whatsapp" for e in entries):
             raise _conflict()
-    if _mounting(home) - {e["ID"] for e in entries}:
+    mounts = _mounts()
+    ours = {e["ID"] for e in entries}
+    if ours - set(mounts):
+        raise _unverified()
+    if any(_reaches_session(home, source) for cid in set(mounts) - ours for source in mounts[cid]):
         raise _conflict("Another container mounts the WhatsApp session directory.")
     return entries
 
 
-def _mounting(home):
-    """Full ids of all containers, running or not, that mount the session directory."""
-    code, out, _ = _docker(["docker", "ps", "--all", "--no-trunc", "--format", "{{.ID}}",
-                            "--filter", f"volume={home / 'whatsapp' / 'session'}"], 30)
-    ids = out.split()
-    if code != 0 or not all(HEX64.fullmatch(cid) for cid in ids):
-        raise _unverified()
-    return set(ids)
+def _mounts():
+    """The mount sources of every container of the daemon, running or not, by full id."""
+    for _ in range(3):
+        code, out, _ = _docker(["docker", "ps", "--all", "--no-trunc", "--format", "{{.ID}}"], 30)
+        ids = out.split()
+        if code != 0 or not all(HEX64.fullmatch(cid) for cid in ids):
+            raise _unverified()
+        if not ids:
+            # A blank listing counts only when the daemon itself knows no container.
+            code, out, _ = _docker(["docker", "info", "--format", "{{.Containers}}"], 20)
+            if code == 0 and out.strip() == "0":
+                return {}
+            continue
+        code, out, _ = _docker(["docker", "inspect", "--format", '{"id":{{json .Id}},"mounts":{{json .Mounts}}}', *ids],
+                               30)
+        # A container that has gone since the listing fails the whole answer, so list again.
+        if code == 0:
+            entries = _inventory(code, out, ("id",))
+            found = {e["id"]: e.get("mounts") for e in entries}
+            if set(found) != set(ids) or not all(
+                    isinstance(m, list) and all(isinstance(x, dict) and isinstance(x.get("Source"), str) for x in m)
+                    for m in found.values()):
+                raise _unverified()
+            return {cid: [m["Source"] for m in value] for cid, value in found.items()}
+    raise _unverified()
+
+
+def _reaches_session(home, source):
+    """The session itself, something in it, or a directory above it up to the installation. A wider mount, as a host
+    monitor has of `/`, does not show a use of this session."""
+    if not source.startswith("/"):
+        return False
+    path, session = Path(os.path.realpath(source)), Path(os.path.realpath(home / "whatsapp" / "session"))
+    return path == session or session in path.parents or path in (session.parent, session.parent.parent)
+
+
+def _identity(root, receipt, entries):
+    """What a confirmation covers: the receipt, the containers, and every entry of the runtime directory by inode."""
+    found = []
+    try:
+        if os.path.lexists(root):
+            below = root / "runtime"
+            for path in (root, *root.iterdir(), *(below.iterdir() if below.is_dir() else ())):
+                info = path.lstat()
+                found.append((str(path), info.st_dev, info.st_ino))
+    except OSError as exc:
+        raise _conflict("The WhatsApp runtime directory changed while it was read.") from exc
+    return receipt, sorted(e["ID"] for e in entries), sorted(found)
 
 
 def _container_image(entries):
@@ -429,6 +487,11 @@ def _container_current(entries, image_id):
     return compose.service_running(entries) and _container_image(entries) == image_id
 
 
+def _file_id(path):
+    info = path.lstat()
+    return f"{info.st_dev}-{info.st_ino}-" + hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def render_compose(repo_root, home, manifest, bundle_id, tree, image_id):
     try:
         text = _template(repo_root).read_text(encoding="utf-8")
@@ -439,8 +502,8 @@ def render_compose(repo_root, home, manifest, bundle_id, tree, image_id):
         "TREE_ID": tree,
         "BUNDLE": str(home / "whatsapp" / "runtime" / bundle_id), "SESSION": str(home / "whatsapp" / "session"),
         "TOKEN": str(home / "data" / "standalone" / CREDENTIALS[0]),
-        # A replaced credential changes the file, so Compose recreates the container that still holds the old one.
-        "TOKEN_ID": hashlib.sha256((home / "data" / "standalone" / CREDENTIALS[0]).read_bytes()).hexdigest(),
+        # A replaced credential changes this label, so Compose recreates the container that still holds the old file.
+        "TOKEN_ID": _file_id(home / "data" / "standalone" / CREDENTIALS[0]),
         # A container keeps the directory it was started with, also after another one takes its path.
         "SESSION_ID": str((home / "whatsapp" / "session").lstat().st_ino),
         "NETWORK": manifest.project + "_default",
@@ -519,6 +582,9 @@ def plan(args, home, manifest):
     published = root / "runtime" / bundle["id"]
     # A directory exists only under a receipt that names it; scan() has refused any other.
     present = os.path.lexists(published)
+    if present and (receipt is None or bundle["id"] not in receipt["bundles"]):
+        # Another command has published it since scan().
+        raise _conflict("The WhatsApp runtime changed while it was checked. Repeat the command.")
     tree = receipt["bundles"][bundle["id"]] if present else None
     if present and not (_verified(published, bundle) and tree_id(published) == tree):
         raise operational_error("artifact_invalid", "The published bridge bundle differs from the registry.", "verify",
@@ -535,6 +601,7 @@ def plan(args, home, manifest):
             "mounted": _mounted_bundles(home, entries, receipt),
             # Compose was stopped while it replaced the container: the old and the new one both exist.
             "halfReplaced": len(entries) > 1,
+            "identity": _identity(root, receipt, entries),
             "repoRoot": args.repo_root, "unchanged": unchanged}
 
 
@@ -656,23 +723,29 @@ def apply(home, manifest, planned):
             if entry.name.startswith(_stage_prefix(manifest)):
                 shutil.rmtree(entry)
 
-    mounted = planned["mounted"]
-    if planned["halfReplaced"]:
-        _take_down(home, manifest)
-        mounted = set()
-    # Earlier failed preparations leave no pile: only the bundle that the container mounts and the new one stay.
-    bundles = _prune(manifest, root, planned["bundles"], mounted | {bundle["id"]})
+    bundles = planned["bundles"]
 
     def write_receipt(tree, stage):
         value = _receipt(manifest, bundle, planned["daemonId"], {**bundles, bundle["id"]: tree}, stage)
         install.atomic_write_text(root / "runtime.json", json.dumps(value, sort_keys=True) + "\n")
 
+    def announce(tree):
+        """The new bundle is verified. Only now anything of the earlier runtime goes."""
+        nonlocal bundles
+        mounted = planned["mounted"]
+        if planned["halfReplaced"]:
+            _take_down(home, manifest)
+            mounted = set()
+        # Earlier failed preparations leave no pile: only the bundle that the container mounts and the new one stay.
+        bundles = _prune(manifest, root, bundles, mounted | {bundle["id"]})
+        write_receipt(tree, "prepared")
+
     # The receipt comes before anything it names, so any interruption from here reads as `prepared` and ours.
     tree = planned["treeId"]
     if tree:
-        write_receipt(tree, "prepared")
+        announce(tree)
     else:
-        tree = _publish(manifest, bundle, root, lambda value: write_receipt(value, "prepared"))
+        tree = _publish(manifest, bundle, root, announce)
     install.ensure_private_dir(root / "session")
     rendered = render_compose(planned["repoRoot"], home, manifest, bundle["id"], tree, manifest.imageId)
     install.atomic_write_text(root / "compose.yml", rendered)
@@ -725,9 +798,10 @@ def core_state(home, report):
 
 
 def _status(home, manifest):
-    receipt = scan(home, manifest) if manifest and os.path.lexists(home / "whatsapp" / "runtime.json") else None
-    container, image = "absent", None
-    if receipt:
+    receipt, container, image = None, "absent", None
+    if manifest and manifest.mode == "standalone":
+        # Also without a receipt: leftovers of a runtime are never reported as absence.
+        receipt = scan(home, manifest)
         entries = containers(home, manifest, receipt)
         if entries:
             container = "running" if compose.service_running(entries) else "stopped"
@@ -763,7 +837,7 @@ def _run(args, home, manifest):
         return report, detail
     if action == "prepare":
         planned = plan(args, home, manifest)
-        detail = _detail(home, manifest, planned, False)
+        detail, shown = _detail(home, manifest, planned, False), planned["identity"]
         if args.apply:
             if not planned["unchanged"]:
                 _confirm(args, "Prepare and start the WhatsApp runtime?", detail)
@@ -771,7 +845,8 @@ def _run(args, home, manifest):
                 manifest = install.read_manifest(home)
                 planned = plan(args, home, manifest)
                 if not planned["unchanged"]:
-                    _still_approved(args, detail, _detail(home, manifest, planned, False))
+                    _still_approved(args, (detail, shown),
+                                    (_detail(home, manifest, planned, False), planned["identity"]))
                 detail = _detail(home, manifest, planned, True)
                 apply(home, manifest, planned)
         return planned["report"], detail
@@ -787,9 +862,7 @@ def _run(args, home, manifest):
         receipt = scan(home, manifest)
         entries = containers(home, manifest, receipt)
         # The same names can stand for a newer runtime. Approval covers exactly these containers and directories.
-        identity = (receipt, sorted(e["ID"] for e in entries),
-                    [p.lstat().st_ino for p in (root, root / "session") if os.path.lexists(p)])
-        return entries, identity, {
+        return entries, _identity(root, receipt, entries), {
             "applied": False, "directory": str(root), "project": project_name(manifest) if entries else None,
             "paths": sorted(str(p) for p in root.iterdir()) if os.path.lexists(root) else [],
         }
