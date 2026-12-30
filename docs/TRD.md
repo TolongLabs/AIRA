@@ -34,6 +34,7 @@ built. [Traceability](trd/traceability.md) records what the code at this commit 
 | [Owner Site](trd/site.md)                           | The site, owner authority modes, API, character studio and design contract                                  | `docs/trd/site.md`             |
 | [Deployment](trd/deployment.md)                     | CI, release image, standalone host CLI, attach and update, legacy deploy and cutover                        | `docs/trd/deployment.md`       |
 | [Managed WhatsApp Runtime](trd/whatsapp-runtime.md) | The opt-in pinned bridge runtime, private pairing, link protocol and closed-by-default rule                 | `docs/trd/whatsapp-runtime.md` |
+| [Access Requests](trd/access-requests.md)           | Silent chat requests, owner decisions, activation, replay marks and revocation on the managed runtime       | `docs/trd/access-requests.md`  |
 | [Traceability](trd/traceability.md)                 | Status, code and test paths, and one-line gap per requirement                                               | `docs/trd/traceability.md`     |
 
 ## Decisions

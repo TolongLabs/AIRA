@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { assertMayActivate, revokeGrantsOfChat } from '../access/managed.js'
 import { isoNow, type Storage } from '../storage/database.js'
 import { SettingError } from './settings.js'
 
@@ -84,7 +85,11 @@ export function listChats(storage: Storage): Chat[] {
   })
 }
 
-/** Sets pending or active. Logs the change. Returns false when the chat does not exist or already has that status. */
+/**
+ * Sets pending or active. Logs the change. Returns false when the chat does not exist or already has that status.
+ * A managed chat needs an open grant to be active, and loses it when set to pending
+ * (docs/trd/access-requests.md#owner-decisions).
+ */
 export function setChatStatus(
   storage: Storage,
   input: { chatId: string; status: 'pending' | 'active'; actor: string },
@@ -93,7 +98,10 @@ export function setChatStatus(
   return storage.tx((db) => {
     const stmt = db.prepare('SELECT status FROM chat WHERE chat_id = ?').pluck()
     const current = stmt.get(input.chatId) as 'pending' | 'active' | undefined
-    if (current === undefined || current === input.status) return false
+    if (current === undefined) return false
+    if (input.status === 'active') assertMayActivate(db, input.chatId)
+    else revokeGrantsOfChat(db, input.chatId, now())
+    if (current === input.status) return false
 
     db.prepare('UPDATE chat SET status = ? WHERE chat_id = ?').run(input.status, input.chatId)
     db.prepare(

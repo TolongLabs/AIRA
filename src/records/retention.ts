@@ -1,3 +1,4 @@
+import { pruneAccess } from '../access/managed.js'
 import { pruneFeedbackAnswers } from '../feedback/store.js'
 import { type Db, type Storage } from '../storage/database.js'
 import { prunePhotoEvidence } from '../storage/web-photo-retention.js'
@@ -135,6 +136,7 @@ export function pruneRecords(
     )
 
     prunePhotoEvidence(db, nowIso, windowCutoff, retentionCutoff)
+    pruneAccess(db, nowDate)
     // Include receipt rows removed by source cascades as well as the explicit expiry sweep.
     // The key also attests that this pruner understood the new receipt lifetime.
     counts.ordinary_text_receipt -= ordinaryReceiptCount.get() as number

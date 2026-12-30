@@ -1,3 +1,4 @@
+import { aboveFloor } from '../access/floor.js'
 import { PORTABLE_HISTORY_VISIBLE, portableHistoryArgs } from '../gateway/reminder-scope.js'
 import { getChat } from '../settings/chats.js'
 import { resolveSetting } from '../settings/settings.js'
@@ -123,6 +124,7 @@ export function searchHistory(
            FROM session_message AS message
            WHERE chat_id = ?
              AND ${PORTABLE_HISTORY_VISIBLE}
+             AND ${aboveFloor('message')}
              AND content <> ?
              AND content LIKE ? ESCAPE '\\'
            ORDER BY id DESC

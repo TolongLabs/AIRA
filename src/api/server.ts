@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { extname, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
+import { accessRoute, isAccessPath } from '../access/routes.js'
+import type { Access } from '../access/service.js'
 import type { AgentsAdmin } from '../agents/types.js'
 import { generatePackSchema } from '../character/draft.js'
 import type { ModelStatus } from '../config/dashboard-types.js'
@@ -60,6 +62,8 @@ export interface SiteApiServerOptions extends SiteApiDeps, PackRoutes {
   standaloneModels?: StandaloneModelStore
   /** Standalone only. The managed WhatsApp runtime's state. */
   whatsapp?: WhatsAppLink
+  /** Standalone only. Access decisions for the managed runtime's chats. */
+  access?: Access
   onActivationRequested?: () => void
   standaloneSetup?: StandaloneSetup
   allowedOrigins: readonly string[]
@@ -325,6 +329,12 @@ export function createSiteApiServer(options: SiteApiServerOptions): Server {
           if (error instanceof StandaloneModelError) return json(response, error.status, { error: error.code })
           return json(response, 503, { error: 'configuration_unavailable' })
         }
+      }
+      if (isAccessPath(path)) {
+        if (!standalone) return json(response, 503, { error: 'capability_unavailable' })
+        if (!options.access) return json(response, 503, { error: 'access_unavailable' })
+        const result = await accessRoute(options.access, path, request.method ?? '', () => readJson(request, 1024))
+        return json(response, result.status, result.body)
       }
       if (path === '/api/setup' || path === '/api/setup/confirm') {
         const setup = options.standaloneSetup

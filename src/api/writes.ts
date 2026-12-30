@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { AccessError, assertMayActivate } from '../access/managed.js'
 import { activationRevision } from '../character/revision.js'
 import { writeUnavailableLine } from '../character/unavailable.js'
 import { setChatLabel, setChatStatus } from '../settings/chats.js'
@@ -201,19 +202,27 @@ export function dispatchWrite(deps: SiteApiDeps, method: string, path: string, b
   const parsed = parseChatWrite(deps, method, match[1], body, schema)
   if (!parsed.ok) return parsed.result
   const { character, characterRevision, expectedRevision } = parsed.data
-  if (character !== undefined && characterRevision !== undefined && expectedRevision !== undefined) {
-    const choice = { chatId: parsed.chatId, character, characterRevision, expectedRevision }
-    return activateWithCharacter(deps, choice, SITE_ACTOR)
+  let changed: boolean
+  try {
+    if (parsed.data.status === 'active') {
+      // A managed chat without a grant is refused before its character is looked at.
+      deps.storage.read((db) => assertMayActivate(db, parsed.chatId))
+      if (character !== undefined && characterRevision !== undefined && expectedRevision !== undefined) {
+        const choice = { chatId: parsed.chatId, character, characterRevision, expectedRevision }
+        return activateWithCharacter(deps, choice, SITE_ACTOR)
+      }
+      const error = new ChatBindingPolicy(deps).activationError(parsed.chatId)
+      if (error) return { status: 400, body: { error } }
+    }
+    changed = setChatStatus(
+      deps.storage,
+      { chatId: parsed.chatId, status: parsed.data.status, actor: SITE_ACTOR },
+      deps.now
+    )
+  } catch (error) {
+    if (error instanceof AccessError) return { status: error.status, body: { error: error.code } }
+    throw error
   }
-  if (parsed.data.status === 'active') {
-    const error = new ChatBindingPolicy(deps).activationError(parsed.chatId)
-    if (error) return { status: 400, body: { error } }
-  }
-  const changed = setChatStatus(
-    deps.storage,
-    { chatId: parsed.chatId, status: parsed.data.status, actor: SITE_ACTOR },
-    deps.now
-  )
   if (changed) deps.onWrite?.()
   return { status: 200, body: { chatId: parsed.chatId, status: parsed.data.status, changed } }
 }

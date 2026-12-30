@@ -1,3 +1,4 @@
+import { aboveFloor } from '../access/floor.js'
 import { resolveSetting } from '../settings/settings.js'
 import type { Storage } from '../storage/database.js'
 import { isoNow } from '../storage/database.js'
@@ -55,7 +56,7 @@ export function closeDueEpisodes(storage: Storage, limits: EpisodeLimits, now: (
       const rows = db
         .prepare(
           `SELECT id, created_at FROM session_message
-           WHERE chat_id = ? AND id > ?
+           WHERE chat_id = ? AND id > ? AND ${aboveFloor('session_message')}
              AND created_at > COALESCE((
                SELECT MAX(changed_at) FROM setting_change
                WHERE target = 'setting' AND key = 'features.memory'
