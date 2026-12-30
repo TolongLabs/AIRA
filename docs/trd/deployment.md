@@ -821,9 +821,9 @@ joins that network, and a deploy never touches that project or takes the core's 
   other image ever does. The fresh one counts as the live core only when its start succeeded. A recorded one
   of that image that already runs is taken as it is.
 - Recovery succeeds only when a recorded core answers ready. A running container is not enough. The first such answer is
-  written to the journal at once, and so is the first one of a later container of the same image. It removes the journal
-  only when its last look at the files succeeded and the files select the image that answers. The guard never removes
-  it.
+  written to the journal at once, and so is the first one of a later container of the same image. A rollback does the
+  same for the previous version. A save that failed is made again at the next answer. Recovery removes the journal only
+  when its last look at the files succeeded and the files select the image that answers. The guard never removes it.
 - A target container may be replaced by the previous version only after this. It ran, under one id and start time, in
   every look of a whole window, and never answered ready. A failed look, of either kind, restarts the window; after two windows without a
   complete one the journal is kept. Recovery then pauses it and reads its whole log. Without a `core.accepting` or

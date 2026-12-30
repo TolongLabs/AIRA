@@ -24,7 +24,9 @@ const { values: options } = parseArgs({
     only: { type: 'string' },
     report: { type: 'string' },
     /** Set for a group's own process: the compiled code it builds candidates from. */
-    dist: { type: 'string' }
+    dist: { type: 'string' },
+    /** Which of the run's port blocks a group's own process uses. */
+    slot: { type: 'string', default: '0' }
   }
 })
 if (!options.image) {
@@ -74,7 +76,7 @@ async function orchestrate(): Promise<void> {
         // Apart, so that the groups' ports and names differ and their first starts do not all coincide.
         await sleep(index * 2000)
         const args = ['tests/install/host-upgrade.ts', '--image', options.image!, '--dist', dist]
-        const child = spawn('bun', [...args, '--only', names.join()], {
+        const child = spawn('bun', [...args, '--only', names.join(), '--slot', String(index)], {
           cwd: REPO,
           stdio: ['ignore', 'pipe', 'inherit']
         })
@@ -124,7 +126,8 @@ async function group(names: string[], dist: string): Promise<void> {
   // Versions carry the process id, so two rehearsals on one machine never share an image tag.
   const id = process.pid.toString(16).padStart(6, '0')
   const [OLD, NEW] = [`sha-0${id}`, `sha-1${id}`]
-  const port = 20_000 + (process.pid % 2_500) * 4
+  // The groups of one run never share a port, whatever their process ids are.
+  const port = 20_000 + ((process.ppid % 200) * 12 + Number(options.slot)) * 4
   const [core, site, agents, model] = [port, port + 1, port + 2, port + 3]
   const realDocker = execFileSync('sh', ['-c', 'command -v docker'], { encoding: 'utf8' }).trim()
   const rehearsalProject = `aira-rehearsal-${createHash('sha256').update(install).digest('hex').slice(0, 10)}`

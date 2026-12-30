@@ -97,6 +97,12 @@ export async function writeJournal(installDir: string, journal: Journal): Promis
   await writeAtomic(journalPath(installDir), JSON.stringify(journal), 0o600)
 }
 
+/** Writes a change first and only then keeps it in memory, so that a save that failed is made again. */
+export async function saveJournal(installDir: string, journal: Journal, change: Partial<Journal>): Promise<void> {
+  await writeJournal(installDir, { ...journal, ...change } as Journal)
+  Object.assign(journal, change)
+}
+
 export async function removeJournal(installDir: string): Promise<void> {
   await rm(journalPath(installDir), { force: true })
 }
@@ -181,19 +187,18 @@ export const runs = (core: Core) => !STOPPED.includes(core.status)
 export const mine = (journal: Journal, core: Core) =>
   (journal.kind === 'switch' && core.id === journal.previous.container) || journal.created.includes(core.id)
 
+type LiveCore = Pick<Core, 'id' | 'imageId'>
+
 /**
  * Whether the journal must name this core, which just answered: the first one that did, or another container of the same
  * image. A replacement whose start had no clear answer may have landed after all.
  */
-export const isNewLive = (journal: Journal, core: Core) =>
+export const isNewLive = (journal: Journal, core: LiveCore) =>
   !journal.live || (core.id !== journal.live && core.imageId === journal.liveImage)
 
 /** Saves a core that just answered as the live one, before anything else is read or written. */
-export async function recordLive(installDir: string, journal: Journal, core: Core): Promise<void> {
-  if (!isNewLive(journal, core)) return
-  journal.live = core.id
-  journal.liveImage = core.imageId
-  await writeJournal(installDir, journal)
+export async function recordLive(installDir: string, journal: Journal, core: LiveCore): Promise<void> {
+  if (isNewLive(journal, core)) await saveJournal(installDir, journal, { live: core.id, liveImage: core.imageId })
 }
 
 /** Not recorded, and it runs or has run. One that was only created holds nothing: an interrupted create leaves it. */
@@ -308,8 +313,7 @@ export async function revive(
 ): Promise<void> {
   const kept = cores.find((core) => core.id === journal.live)
   if (kept && journal.restarted !== kept.id) {
-    journal.restarted = kept.id
-    await writeJournal(installDir, journal)
+    await saveJournal(installDir, journal, { restarted: kept.id })
     try {
       return await ops.start(kept.id, RECOVERY_LAUNCH_MS)
     } catch {
@@ -321,9 +325,7 @@ export async function revive(
   const want = journal.liveImage === journal.targetImageId ? await ops.installed() : previous
   if (!want || want.imageId !== journal.liveImage) throw new SafeError('The files no longer select the live image')
   const made = await launch(ops, installDir, journal, want, ops.now().getTime() + RECOVERY_LAUNCH_MS)
-  if (!made.started) return
-  journal.live = made.id
-  await writeJournal(installDir, journal)
+  if (made.started) await saveJournal(installDir, journal, { live: made.id })
 }
 
 /**
@@ -393,6 +395,7 @@ export async function settle(
   let followed = ''
   let said = ''
   let reconciled = false
+  let unsaved = false
   /** The one container, in one life, that every look since `since` saw running. */
   let streak: { life: string; since: number } | undefined
   const answered = new Set<string>()
@@ -409,13 +412,20 @@ export async function settle(
     const after = await running().catch(() => undefined)
     return after !== undefined && life(after) === life(core)
   }
+  /** The core answered, so memory names it at once: nothing may replace it, also while the disk refuses the save. */
   const commit = async (core: Core) => {
     journal.live = core.id
     journal.liveImage = core.imageId
     // The files already follow a new core only when this look reconciled them.
     if (reconciled && core.imageId === journal.targetImageId && core.id !== journal.previous.container)
       journal.phase = 'committed'
-    await writeJournal(installDir, journal).catch(() => ops.alert('The deploy journal could not be marked committed'))
+    unsaved = await writeJournal(installDir, journal).then(
+      () => false,
+      async () => {
+        if (!unsaved) await ops.alert('The deploy journal could not be marked committed')
+        return true
+      }
+    )
   }
   while (true) {
     try {
@@ -434,7 +444,7 @@ export async function settle(
       if (streak?.life !== life(core)) streak = { life: life(core), since: ops.now().getTime() }
       if (await answers(core)) {
         answered.add(life(core))
-        if (isNewLive(journal, core)) await commit(core)
+        if (unsaved || isNewLive(journal, core)) await commit(core)
       }
     }
     const now = ops.now().getTime()
