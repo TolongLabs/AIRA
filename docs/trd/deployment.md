@@ -169,8 +169,8 @@ It verifies all of this before the first write of every run:
    green run of a neighbouring commit proves nothing. Every returned job names that run and commit, and no attempt
    later than the run's; otherwise the job stops. Promotion requires a deploy that pulls by digest: in `ci.yml` at
    the release commit, `deploy` needs `image-index` and passes its `digest` output to the `--digest` option of
-   `scripts/deploy-host.ts`, or the job stops with `deploy_not_by_digest`. A commit from
-   before that deploy job therefore cannot be promoted.
+   `scripts/deploy-host.ts`, or the job stops with `deploy_not_by_digest`. A disabled job or step, and a line that
+   only prints the command, do not count. A commit from before that deploy job therefore cannot be promoted.
 4. The index holds exactly one Linux amd64 and one Linux arm64 child. The registry tag `sha-<7>` of the commit
    resolves to the named index. The index and both children carry provenance signed by this repository's `ci.yml`,
    on `main`, for that commit, naming that run and the attempt that built the index. A re-run copies a kept job into
@@ -186,13 +186,19 @@ Every `gh`, registry and attestation answer must match a strict shape. Absent me
 reference. Anything else unexpected, including an empty body or a malformed digest, stops the job.
 
 **Records.** The job lists every attestation of a type, all pages, and verifies with `--limit 1000`, the most `gh`
-accepts. At 1000 it stops with `records_truncated`. Signed records with the same predicate count as one, and a
+accepts. At 1000 it stops with `records_truncated`. Of the two signed record types, `verify` must return as many as
+the list holds, or the job stops with `records_mismatch`. Signed records with the same predicate count as one, and a
 different one stops the job. The job reads the records before it signs, so a second identical record, left by an
 interrupted signing, is harmless.
 
 **A restart.** When a candidate record exists without a ready record, the run reads `vX.Y` and `stable` twice, 30
-seconds apart, before it writes anything, and stops if they differ. A request that lands after a later release has
-finished can still move `stable` back; running that later promotion again repairs it.
+seconds apart, before it writes anything, and stops if they differ.
+
+**A late request.** A channel write that the job sent can still arrive after a later release has finished, and move
+`vX.Y` or `stable` back. The registry gives no way to prevent it. If the later release is still the latest, running its
+promotion again repairs `stable` and its own `vX.Y`. An older minor tag that moved back after a release of a newer minor
+cannot be repaired by promotion: someone with package write access points it at that minor's newest version digest with
+`docker buildx imagetools create --prefer-index=false`.
 
 Then it writes in this order. Before each write it reads the destination, checks points 1 and 2 again, and reads back
 everything written so far:
@@ -221,9 +227,14 @@ everything written so far:
   `autorelease: tagged`. release-please opens no new release pull request while a merged one is still pending. The
   relabel publishes nothing, so a failure there fails the job, and running it again repeats only that.
 - **Read back every write.** A write that times out, or whose answer is lost, is unknown: the job reads the destination
-  until the deadline and starts no other write meanwhile. It retries once, and only after the destination refused the
-  write with a 401 or 403 and is unchanged.
-- `stable` moves last and never backwards. The ready record exists only when every destination was read back.
+  until the deadline and starts no other write meanwhile. Only a read that got no answer is repeated; an answer that
+  does not parse stops the job. It retries once, and only after a refusal and an unchanged destination. A refusal is a
+  one-line answer with one status, a 401 or 403 for that destination; anything mixed is unknown.
+- **The last phase remembers nothing.** It runs in its own process, so it derives every destination again from the
+  inputs and the release. It reads them all before it uploads the asset, before each label write and once more before it
+  reports success.
+- `stable` moves last, and the job itself never moves a channel back. The ready record exists only when every
+  destination was read back.
 - **A conflict stops the job:** a moved tag, a different digest under the version, a newer release, missing provenance or
   an unreadable destination. The job names it and repairs nothing. Before publication, abandon the candidate and
   prepare a new cut. After publication, never reuse the version: fix forward with a new patch.

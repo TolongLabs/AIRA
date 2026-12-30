@@ -15,6 +15,7 @@ import {
   type Release,
   releaseNotes,
   TAGGED,
+  TransportError,
   WriteRejected
 } from '../../scripts/release/promote.js'
 
@@ -245,7 +246,11 @@ function world() {
       return structuredClone(state.pulls)
     },
     addLabel: (number, label) =>
-      write(`tagged:${number}`, () => state.pulls.find((entry) => entry.number === number)!.labels.push(label)),
+      write(`tagged:${number}`, () => {
+        // As GitHub does: adding a label that is there changes nothing.
+        const found = state.pulls.find((entry) => entry.number === number)!
+        if (!found.labels.includes(label)) found.labels.push(label)
+      }),
     removeLabel: (number, label) =>
       write(`pending:${number}`, () => {
         const found = state.pulls.find((entry) => entry.number === number)!
@@ -259,15 +264,19 @@ function world() {
       state.records.set(key, [...(state.records.get(key) ?? []), structuredClone(record)])
     })
 
-  /** The three script phases with the two `actions/attest` steps between them, as the workflow runs them. */
+  /**
+   * The three script phases with the two `actions/attest` steps between them, as the workflow runs them: every phase
+   * is its own process, so it gets its own promotion object and remembers nothing.
+   */
   const run = () => {
     state.dead = false
-    const promotion = createPromotion(ops, inputs, state.now + BUDGET.deadlineMs)
-    const prepared = promotion.prepare()
+    const deadline = state.now + BUDGET.deadlineMs
+    const phase = () => createPromotion(ops, inputs, deadline)
+    const prepared = phase().prepare()
     if (!prepared.signed) attest(CANDIDATE_TYPE, prepared.candidate)
-    const published = promotion.publish()
+    const published = phase().publish()
     if (!published.signed) attest(READY_TYPE, published.ready)
-    promotion.finish()
+    phase().finish()
   }
 
   const snapshot = () => ({
@@ -519,8 +528,8 @@ describe('refusals before the first write', () => {
 
   it('refuses to write after the deadline', () => {
     const w = world()
+    w.attest(CANDIDATE_TYPE, createPromotion(w.ops, inputs, 1000).prepare().candidate)
     const promotion = createPromotion(w.ops, inputs, 1000)
-    w.attest(CANDIDATE_TYPE, promotion.prepare().candidate)
     w.ops.tree = () => {
       w.state.now = 1000
       return sha('c')
@@ -974,6 +983,10 @@ describe('the deploy job at the release commit', () => {
     ['no dependency on the index job', byDigest(OUTPUT, '[check]')],
     ['a tag only', byDigest().replace('--digest "$INDEX_DIGEST"', '')],
     ['a commented command', byDigest().replace('bun scripts', '# bun scripts')],
+    ['an echoed command', byDigest().replace('bun scripts', 'echo bun scripts')],
+    ['a disabled step', byDigest().replace('      - env:', '      - if: false\n        env:')],
+    ['a disabled step as an expression', byDigest().replace('      - env:', '      - if: ${{ false }}\n        env:')],
+    ['a disabled job', byDigest().replace('    needs:', '    if: false\n    needs:')],
     ['no deploy job', 'jobs: {}']
   ])('refuses %s', (_, ci) => stops(ci))
 
@@ -1017,6 +1030,163 @@ describe('everything already written is checked before the next write', () => {
     during(w, 5, 'latest', () => w.state.images.set('v1.8', OTHER))
     expect(() => w.run()).toThrow(/v1\.8 no longer/)
     expect(w.state.writes).toEqual(ALL.slice(0, 5))
+  })
+})
+
+describe('a late write seen only by a later phase', () => {
+  it.each(['v1.8', 'stable'])('never reports success when %s goes back between the two label writes', (channel) => {
+    const w = world()
+    w.state.afterWrite = (written) => {
+      if (ALL[written - 1] === 'tagged:9') w.state.images.set(channel, OLD)
+    }
+    expect(() => w.run()).toThrow(`Image tag ${channel}`)
+    expect(w.state.writes).toEqual(ALL.slice(0, -1))
+  })
+
+  it.each(['v1.8', 'stable'])('uploads no asset once %s went back while the ready record was read', (channel) => {
+    const w = world()
+    // The second read of the ready record after it was signed is the one that `finish` waits on.
+    during(w, 7, `record:${READY_TYPE}`, () => w.state.images.set(channel, OLD), 2)
+    expect(() => w.run()).toThrow(`Image tag ${channel}`)
+    expect(w.state.writes).toEqual(ALL.slice(0, 7))
+  })
+
+  it('reads both channels once more after the last label write', () => {
+    const w = world()
+    w.run()
+    const after = w.state.log.slice(w.state.log.indexOf('write pending:9'))
+    expect(after).toEqual(expect.arrayContaining(['read image:v1.8', 'read image:stable']))
+  })
+})
+
+/** Runs `change` just before the adapter call number `at`, counted over every phase. Returns what that call was. */
+function atCall(w: World, at: number, change: () => void) {
+  const seen = { calls: 0, name: '', writesBefore: 0 }
+  const ops = w.ops as unknown as Record<string, (...args: unknown[]) => unknown>
+  for (const [name, original] of Object.entries(ops))
+    ops[name] = (...args) => {
+      if (seen.calls++ === at) {
+        seen.name = name
+        seen.writesBefore = w.state.writes.length
+        change()
+      }
+      return original(...args)
+    }
+  return seen
+}
+
+const outcome = (run: () => void) => {
+  try {
+    run()
+    return 'success'
+  } catch {
+    return 'stopped'
+  }
+}
+
+/** Every adapter call of one complete promotion, as the moment at which something else happens. */
+const moments = () => {
+  const w = world()
+  const seen = atCall(w, -1, () => {})
+  w.run()
+  return Array.from({ length: seen.calls }, (_, at) => at)
+}
+
+describe('phase boundaries, at every adapter call', () => {
+  it.each(['v1.8', 'stable'])('never succeeds, then writes, with an older %s that landed late', (channel) => {
+    const broken = moments().filter((at) => {
+      const w = world()
+      const seen = atCall(w, at, () => w.state.images.set(channel, OLD))
+      const result = outcome(w.run)
+      // A landing after the last write may follow the last read; no run can see that.
+      return result === 'success' && w.state.writes.length > seen.writesBefore && w.state.images.get(channel) !== INDEX
+    })
+    expect(broken).toEqual([])
+  })
+
+  it('never takes a channel from a newer release that finished in between, nor reports success', () => {
+    const broken = moments().filter((at) => {
+      const w = world()
+      const seen = atCall(w, at, () => {
+        newerRelease(w)
+        for (const name of ['v1.8.2', 'v1.8', 'stable']) w.state.images.set(name, OTHER)
+      })
+      const result = outcome(w.run)
+      // The one open instant: between the last read and the channel write itself.
+      if (seen.name === 'tagImage') return false
+      const taken = ['v1.8', 'stable'].some((name) => w.state.images.get(name) !== OTHER)
+      return taken || (result === 'success' && w.state.writes.length > seen.writesBefore)
+    })
+    expect(broken).toEqual([])
+  })
+
+  const WRITES = ['createTag', 'createRelease', 'uploadAsset', 'addLabel', 'removeLabel', 'tagImage'] as const
+
+  it.each(WRITES)('ends in one state when a %s request is lost and lands during a later run', (method) => {
+    const complete = world()
+    complete.run()
+    const end = complete.snapshot()
+    for (const at of moments()) {
+      const w = world()
+      const ops = w.ops as unknown as Record<string, (...args: unknown[]) => void>
+      const send = ops[method]!
+      let late: (() => void) | undefined
+      ops[method] = (...args) => {
+        ops[method] = send
+        // A destination that already has the value, or the ref, takes the late request without a change.
+        late = () => {
+          const before = w.state.writes.length
+          try {
+            send(...args)
+          } catch {}
+          w.state.writes.length = before
+        }
+        // Nothing lands while this run polls, so its deadline may as well pass at once.
+        w.ops.sleep = () => {
+          w.state.now += BUDGET.deadlineMs
+        }
+        throw new Error('timed out')
+      }
+      const sleep = w.ops.sleep
+      outcome(w.run)
+      w.ops.sleep = sleep
+      expect(late, method).toBeDefined()
+      atCall(w, at, () => late!())
+      outcome(w.run)
+      w.run()
+      expect(w.snapshot(), `${method} lands at call ${at}`).toEqual(end)
+    }
+  })
+})
+
+describe('a read-back that cannot be trusted', () => {
+  const afterStable = (error: Error) => {
+    const w = world()
+    let armed = false
+    const send = w.ops.tagImage
+    w.ops.tagImage = (tag, digest) => {
+      send(tag, digest)
+      armed = tag === 'v1.8.1'
+    }
+    const read = w.ops.imageDigest
+    w.ops.imageDigest = (tag) => {
+      if (!armed) return read(tag)
+      armed = false
+      throw error
+    }
+    return w
+  }
+
+  it('stops on a malformed answer and writes nothing more', () => {
+    const w = afterStable(new SyntaxError('Unexpected token'))
+    expect(() => w.run()).toThrow(/Unexpected token/)
+    expect(w.state.writes).toEqual(ALL.slice(0, 2))
+  })
+
+  it('reads again after a transport failure', () => {
+    const w = afterStable(new TransportError('connection reset'))
+    w.run()
+    expect(w.state.writes).toEqual(ALL)
   })
 })
 
@@ -1150,14 +1320,32 @@ describe('real adapter', () => {
     if (answer !== '') expect(() => ops.tagCommit('v1.8.1')).toThrow()
   })
 
+  const list = (length: number) => JSON.stringify([{ attestations: Array.from({ length }, () => ({})) }])
+  const some = (length: number) => JSON.stringify(Array.from({ length }, () => JSON.parse(attestation)[0]))
+
+  it.each([
+    [2, 1],
+    [1, 2]
+  ])('stops when %i records are listed and %i verify', (listed, verified) => {
+    const { ops } = adapter((args) => (args[0] === 'api' ? list(listed) : some(verified)))
+    expect(() => ops.records(CANDIDATE_TYPE, INDEX)).toThrow(/records_mismatch/)
+  })
+
+  it('tells a transport failure from an answer it cannot parse', () => {
+    expect(() => adapter(failing('ERROR: i/o timeout')).ops.imageDigest('v1')).toThrow(TransportError)
+    expect(() => adapter(failing('gh: Server Error (HTTP 502)')).ops.releases()).toThrow(TransportError)
+    expect(() => adapter(() => '', 5000, 5000).ops.releases()).toThrow(TransportError)
+    for (const read of [() => adapter(() => '{').ops.releases(), () => adapter(() => '"x"').ops.imageDigest('v1')])
+      expect(read).not.toThrow(TransportError)
+  })
+
   it('reads every record, or stops', () => {
-    const list = (length: number) => JSON.stringify([{ attestations: Array.from({ length }, () => ({})) }])
-    const answering = (length: number) => adapter((args) => (args[0] === 'api' ? list(length) : attestation))
-    const some = answering(31)
-    some.ops.records(CANDIDATE_TYPE, INDEX)
-    expect(some.calls[0]!.args).toEqual(expect.arrayContaining(['--paginate', '--slurp']))
-    expect(some.calls[0]!.args.at(-1)).toContain('per_page=100')
-    expect(some.calls[1]!.args.join(' ')).toContain('--limit 1000')
+    const answering = (length: number) => adapter((args) => (args[0] === 'api' ? list(length) : some(length)))
+    const many = answering(31)
+    expect(many.ops.records(CANDIDATE_TYPE, INDEX)).toHaveLength(31)
+    expect(many.calls[0]!.args).toEqual(expect.arrayContaining(['--paginate', '--slurp']))
+    expect(many.calls[0]!.args.at(-1)).toContain('per_page=100')
+    expect(many.calls[1]!.args.join(' ')).toContain('--limit 1000')
     expect(() => answering(1000).ops.records(CANDIDATE_TYPE, INDEX)).toThrow(/records_truncated/)
     expect(() => answering(1000).ops.verifyProvenance(AMD, COMMIT)).toThrow(/records_truncated/)
   })
@@ -1194,14 +1382,25 @@ describe('real adapter', () => {
       'denied: permission_denied',
       answered('502 Bad Gateway: denied'),
       answered('409 Conflict'),
-      'ERROR: i/o timeout'
+      'ERROR: i/o timeout',
+      `ERROR: unexpected status: 502 Bad Gateway\n${answered('403 Forbidden')}`,
+      `ERROR: i/o timeout\n${answered('403 Forbidden')}`,
+      answered('502 Bad Gateway: 403 Forbidden'),
+      answered('403 Forbidden').replace('manifests/stable', 'manifests/v1.8'),
+      'ERROR: unexpected status from GET request to https://ghcr.io/token: 403 Forbidden'
     ]
     for (const stderr of unknown) expect(() => tag(stderr)).not.toThrow(WriteRejected)
     expect(() => tag(answered('403 Forbidden'), { code: 'ETIMEDOUT' })).not.toThrow(WriteRejected)
     const label = (stderr: string) => () => adapter(failing(stderr)).ops.addLabel(9, TAGGED)
     for (const stderr of ['gh: Forbidden (HTTP 403)', 'HTTP 401: Bad credentials (https://api.github.com/x)'])
       expect(label(stderr)).toThrow(WriteRejected)
-    for (const stderr of ['gh: Validation Failed (HTTP 422)', 'gh: Server Error: denied (HTTP 502)', 'HTTP 408'])
+    for (const stderr of [
+      'gh: Validation Failed (HTTP 422)',
+      'gh: Server Error: denied (HTTP 502)',
+      'HTTP 408',
+      'gh: Bad Gateway (HTTP 502)\ngh: Forbidden (HTTP 403)',
+      'gh: upstream said HTTP 502 (HTTP 403)'
+    ])
       expect(label(stderr)).not.toThrow(WriteRejected)
   })
 
