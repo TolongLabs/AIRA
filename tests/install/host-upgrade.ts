@@ -50,7 +50,8 @@ const GROUPS = [
   ['epoch', 'foreign-project', 'storage-path', 'runner-env', 'empty-marker'],
   ['thawed', 'intruder', 'port-taken', 'port-late', 'ready-then-restarts'],
   ['lost-start', 'moved-retry', 'late-create', 'restart-fails', 'restart-blocked'],
-  ['agents-on']
+  ['agents-on'],
+  ['dashboard-on']
 ]
 
 interface Row {
@@ -390,7 +391,8 @@ http.createServer((q, r) => { let b = ''; q.on('data', (d) => (b += d)); q.on('e
   }, delay) }) }).listen(18555, '0.0.0.0')
 rmSync('/owner/owner-api.sock', { force: true })
 http.createServer((q, r) => { r.setHeader('content-type', 'application/json')
-  r.end(JSON.stringify({ services: {}, recent: [] })) }).listen('/owner/owner-api.sock')
+  if (q.headers['x-tolongai-token'] !== 'synthetic-token') return r.writeHead(401).end('{}')
+  r.end(JSON.stringify({ markets: {}, services: {}, recent: [] })) }).listen('/owner/owner-api.sock')
 `
 
   /** Stands in for the agents proxy: it asks for the health route all the time, and keeps one client waiting. */
@@ -1386,6 +1388,34 @@ await app.close()
       expect(!journal() && leftovers() === '', 'a journal or a rehearsal container is left')
       expect(sent.silent <= 12_000, `the port was unanswered for ${sent.silent} ms`)
       return `deployed in ${result.seconds} s; ${sent.summary}`
+    },
+    async 'dashboard-on'() {
+      // As an owner's host runs it: the core asks the owner service about the token of every site request.
+      const file = join(install, '.env')
+      writeFileSync(file, `${readFileSync(file, 'utf8')}AIRA_DASHBOARD_ENTRY=dashboard\n`)
+      compose('up', '-d', 'aira')
+      await coreReady()
+      const health = async (headers: Record<string, string> = {}) =>
+        (await fetch(`http://127.0.0.1:${site}/api/health`, { headers, signal: AbortSignal.timeout(5000) })).status
+      const statuses = async () =>
+        [
+          await health(),
+          await health({ 'x-tolongai-token': 'wrong' }),
+          await health({ 'x-tolongai-token': 'synthetic-token' })
+        ].join()
+      const before = await statuses()
+      expect(before === '401,401,200', `the old core answers ${before}`)
+      const good = candidate('good')
+      const stop = traffic()
+      await sleep(1000)
+      const result = await deploy(good.version, good.image)
+      const sent = await stop()
+      outcome(result, 'deployed')
+      current = good.version
+      expect(runsCurrent() && !journal() && leftovers() === '', 'the new core does not run alone')
+      const after = await statuses()
+      expect(after === '401,401,200', `the new core answers ${after}`)
+      return `rehearsed and deployed with the dashboard entry and owner sign-in; ${sent.summary}`
     },
     async 'agents-on'() {
       const good = candidate('good')

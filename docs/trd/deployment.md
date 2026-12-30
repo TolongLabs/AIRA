@@ -828,6 +828,10 @@ Nothing here changes production. Any failure removes what the deploy made and le
    dashboard and the synthetic turn. Measure the time from its start to its first ready answer. Then remove it and the
    folder.
 
+   The owner service is a stand-in inside the container, never the host's socket. With `AIRA_DASHBOARD_ENTRY=dashboard`
+   the core asks it about the token of every API request, so the site health check runs once the stand-in answers. With
+   the classic entry it runs before the stand-in starts, because that API must answer without the owner service.
+
    Each run has a random id. Its Compose project name holds that id, its containers and network carry it in the label
    `aira.rehearsal.run`, and the folder's marker file lists it. A deploy removes only a container or network whose
    label names an id in that marker, and only a folder that has the marker or holds nothing but an unfinished one. It

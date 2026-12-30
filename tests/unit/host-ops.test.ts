@@ -449,4 +449,79 @@ describe('the rehearsal', () => {
     expect(made.some((call) => call.startsWith('pause') || call.startsWith('kill'))).toBe(false)
     expect(calls).toEqual([])
   })
+
+  /** The new version in a rehearsal. As the real core, it asks the owner service about every token. */
+  async function rehearsed(entry: 'dashboard' | 'classic', broken: { site?: true; turn?: true; asks?: true } = {}) {
+    const dashboard = entry === 'dashboard'
+    const token = join(tmpDir(), '.site-token')
+    writeFileSync(token, 'fixture-token\n')
+    const real = createSpawnRun()
+    let standIn = -1 // How many more requests fail before the stand-in listens; negative while it was not started.
+    const seen: string[] = []
+    const { ops, dir } = await hostOps(() => '', {
+      siteTokenFile: token,
+      run: async (command, args, env, options) => {
+        if (command === 'python3') return real(command, args, env, options)
+        const out = (stdout: string) => ({ code: 0, stdout, stderr: '' })
+        if (args.includes('config')) return out(JSON.stringify(resolved))
+        if (args[0] === 'port') return out(args[2] === '9881/tcp' ? '127.0.0.1:41000\n' : '127.0.0.1:41001\n')
+        if (args[0] === 'inspect') return out(args.includes('{{json .Mounts}}') ? '[]' : 'running\n')
+        if (args[0] === 'exec') standIn = 2
+        if (args.includes('dist/scripts/deploy-turn-probe.js')) {
+          seen.push('turn')
+          return out(broken.turn ? 'failed\n' : 'deploy-turn-ok\n')
+        }
+        return out('')
+      },
+      fetch: (async (input, init) => {
+        const { port, pathname } = new URL(String(input))
+        if (port === '41000') return Response.json({ status: 'ready', standby: true })
+        if (pathname === '/app/' && dashboard)
+          return new Response(null, { status: 302, headers: { location: '/overview' } })
+        if (pathname === '/app/' || pathname === '/overview')
+          return new Response('<script src="/app/assets/index.js"></script>')
+        if (pathname.startsWith('/app/assets/'))
+          return new Response('void 0', { headers: { 'content-type': 'application/javascript' } })
+        const given = new Headers(init?.headers).get('x-tolongai-token')
+        if (dashboard || broken.asks || pathname.startsWith('/owner-api/')) {
+          if (given !== 'fixture-token') return Response.json({ error: 'owner_token_required' }, { status: 401 })
+          if (standIn !== 0) {
+            if (standIn > 0) standIn -= 1
+            return Response.json({ error: 'owner_service_unavailable' }, { status: 502 })
+          }
+        }
+        if (pathname === '/api/health') {
+          seen.push('health')
+          return Response.json({ status: broken.site ? 'starting' : 'ready' })
+        }
+        if (pathname === (dashboard ? '/owner-api/core/chats' : '/api/chats')) return Response.json({ chats: [] })
+        if (pathname === '/owner-api/dashboard') return Response.json({ markets: {}, services: {}, recent: [] })
+        throw new Error('Unexpected request')
+      }) as typeof fetch
+    })
+    const files = {
+      'compose.yml': 'services: {}',
+      'config.yml': 'a: 1',
+      '.env': dashboard ? 'AIRA_DASHBOARD_ENTRY=dashboard\n' : ''
+    }
+    const input = { installDir: dir, dataRoot: database(turn('t', 'delivered')), imageId: IMAGE_ID, files }
+    return { result: ops.rehearse(input), seen }
+  }
+
+  it.each(['dashboard', 'classic'] as const)('passes the %s entry once its owner stand-in listens', async (entry) => {
+    const { result, seen } = await rehearsed(entry)
+    expect(await result).toBeGreaterThanOrEqual(0)
+    expect(seen).toEqual(['health', 'turn'])
+  })
+
+  it('fails a classic version that asks the owner service about a request that needs no token', async () => {
+    await expect((await rehearsed('classic', { asks: true })).result).rejects.toThrow('The new site is not healthy')
+  })
+
+  it('still fails a new version whose site is not ready, or whose synthetic turn fails', async () => {
+    const site = await rehearsed('dashboard', { site: true })
+    await expect(site.result).rejects.toThrow('The new site is not healthy')
+    expect(site.seen).toEqual(['health'])
+    await expect((await rehearsed('dashboard', { turn: true })).result).rejects.toThrow('The new synthetic turn failed')
+  })
 })
