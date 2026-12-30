@@ -199,7 +199,8 @@ function chatList(value: unknown): { chats: CoreChat[] } {
     Array.isArray(answer?.chats) &&
     answer.chats.every((row: Partial<CoreChat> | null) => {
       const text = [row?.chatId, row?.waId, row?.label].every((field) => typeof field === 'string')
-      return text && ['dm', 'group'].includes(row!.type!) && ['pending', 'active'].includes(row!.status!)
+      const known = ['dm', 'group'].includes(row!.type!) && ['pending', 'active'].includes(row!.status!)
+      return text && known && isTimeOrNone(row!.lastInboundAt)
     })
   if (!valid) throw new CoreError(502, 'invalid_answer')
   return answer as { chats: CoreChat[] }
@@ -208,7 +209,14 @@ function chatList(value: unknown): { chats: CoreChat[] } {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 const oneOf = (value: unknown, allowed: readonly string[]) => typeof value === 'string' && allowed.includes(value)
-const isDay = (value: unknown) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+const isTextOrNone = (value: unknown) => value === undefined || value === null || typeof value === 'string'
+const isTimeOrNone = (value: unknown) => isTextOrNone(value) && (!value || !Number.isNaN(Date.parse(value as string)))
+const isCount = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0
+/** A real calendar day: 30 February parses to another one. */
+const isDay = (value: unknown): value is string => {
+  const day = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(value) : undefined
+  return day !== undefined && !Number.isNaN(day.getTime()) && day.toISOString().startsWith(value as string)
+}
 
 export interface InboundActivity {
   start: string
@@ -221,7 +229,7 @@ function standaloneHealth(value: unknown): CoreHealth {
   const valid =
     isRecord(value) &&
     oneOf(value.status, ['ready', 'starting']) &&
-    typeof value.activeTurns === 'number' &&
+    isCount(value.activeTurns) &&
     isRecord(value.roles) &&
     Object.values(value.roles).every(
       (role) => isRecord(role) && typeof role.configured === 'boolean' && typeof role.breakerOpen === 'boolean'
@@ -229,8 +237,14 @@ function standaloneHealth(value: unknown): CoreHealth {
     value.schemaVersion === 1 &&
     value.installationMode === 'standalone' &&
     oneOf(value.configuration, ['setup_required', 'configured', 'invalid', 'pending_activation']) &&
+    isTextOrNone(value.appliedRevision) &&
+    isTextOrNone(value.chatbotReason) &&
     (value.hermes === undefined ||
-      (isRecord(value.hermes) && oneOf(value.hermes.state, ['connected', 'disconnected', 'invalid', 'unsupported'])))
+      (isRecord(value.hermes) &&
+        oneOf(value.hermes.state, ['connected', 'disconnected', 'invalid', 'unsupported']) &&
+        isTextOrNone(value.hermes.profile) &&
+        isTextOrNone(value.hermes.adapterVersion) &&
+        isTimeOrNone(value.hermes.verifiedAt)))
   if (!valid) throw new CoreError(502, 'invalid_answer')
   return value as unknown as CoreHealth
 }
@@ -240,8 +254,16 @@ function inboundActivity(value: unknown): InboundActivity {
     isRecord(value) &&
     isDay(value.start) &&
     isDay(value.today) &&
+    value.start <= value.today &&
     Array.isArray(value.counts) &&
-    value.counts.every((row) => isRecord(row) && isDay(row.day) && typeof row.count === 'number' && row.count >= 0)
+    value.counts.every(
+      (row) =>
+        isRecord(row) &&
+        isDay(row.day) &&
+        row.day >= (value.start as string) &&
+        row.day <= (value.today as string) &&
+        isCount(row.count)
+    )
   if (!valid) throw new CoreError(502, 'invalid_answer')
   return value as unknown as InboundActivity
 }

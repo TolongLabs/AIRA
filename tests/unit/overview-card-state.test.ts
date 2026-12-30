@@ -129,6 +129,21 @@ describe('answer order', () => {
     expect(during()).toBe(false)
     expect(guard.read()()).toBe(true)
   })
+
+  it('forgets every read and write of a withdrawn credential', () => {
+    const guard = createAnswerGuard()
+    const oldRead = guard.read()
+    const oldWrite = guard.write()
+    guard.withdraw()
+    expect(oldRead()).toBe(false)
+    const fresh = guard.read()
+    expect(fresh()).toBe(true)
+    const written = guard.write()
+    oldWrite()
+    expect(guard.read()()).toBe(false)
+    written()
+    expect(guard.read()()).toBe(true)
+  })
 })
 
 describe('checked Overview answers', () => {
@@ -161,7 +176,14 @@ describe('checked Overview answers', () => {
       bad({ ...health, status: 'fine' }),
       bad({ ...health, configuration: undefined }),
       bad({ ...health, roles: null }),
-      bad({ ...health, hermes: { state: 'maybe' } })
+      bad({ ...health, hermes: { state: 'maybe' } }),
+      bad({ ...health, appliedRevision: 5 }),
+      bad({ ...health, activeTurns: -1 }),
+      bad({ ...health, activeTurns: 1.5 }),
+      bad({ ...health, chatbotReason: {} }),
+      bad({ ...health, hermes: { ...health.hermes, profile: {} } }),
+      bad({ ...health, hermes: { ...health.hermes, adapterVersion: 1 } }),
+      bad({ ...health, hermes: { ...health.hermes, verifiedAt: 'yesterday' } })
     ]) {
       answer(body)
       await expect(core.checkedHealth(), body).rejects.toMatchObject({ code: 'invalid_answer' })
@@ -172,10 +194,26 @@ describe('checked Overview answers', () => {
       'null',
       bad({ ...activity, counts: undefined }),
       bad({ ...activity, today: 'later' }),
-      bad({ ...activity, counts: [{ day: '2026-01-01' }] })
+      bad({ ...activity, counts: [{ day: '2026-01-01' }] }),
+      bad({ ...activity, start: '2026-01-03' }),
+      bad({ ...activity, start: '2025-02-30' }),
+      bad({ ...activity, counts: [{ day: '2026-01-03', count: 1 }] }),
+      bad({ ...activity, counts: [{ day: '2026-01-01', count: 1.5 }] })
     ]) {
       answer(body)
       await expect(core.checkedActivity(), body).rejects.toMatchObject({ code: 'invalid_answer' })
+    }
+  })
+
+  it('refuses a chat list with a malformed time', async () => {
+    const chat = { chatId: 'c_1', waId: '1', label: '', type: 'dm', status: 'active' }
+    for (const lastInboundAt of [undefined, null, '2026-01-01T00:00:00.000Z']) {
+      answer(JSON.stringify({ chats: [{ ...chat, lastInboundAt }] }))
+      await expect(core.checkedChats()).resolves.toMatchObject({ chats: [{ chatId: 'c_1' }] })
+    }
+    for (const lastInboundAt of [5, 'soon', {}]) {
+      answer(JSON.stringify({ chats: [{ ...chat, lastInboundAt }] }))
+      await expect(core.checkedChats()).rejects.toMatchObject({ code: 'invalid_answer' })
     }
   })
 
@@ -194,7 +232,7 @@ describe('credential transport', () => {
     let token = 'old'
     let prompts = 0
     let open: Promise<void> | undefined
-    let signIn = () => {}
+    let signIn = (_next?: string) => {}
     const events: string[] = []
     credentialFeed.subscribe({
       refused: () => events.push('refused'),
@@ -206,8 +244,8 @@ describe('credential transport', () => {
       () => {
         open ??= new Promise<void>((done) => {
           prompts++
-          signIn = () => {
-            token = 'new'
+          signIn = (next = 'new') => {
+            token = next
             open = undefined
             done()
           }
@@ -226,7 +264,12 @@ describe('credential transport', () => {
       return { sent, result, answer: (status: number) => answers.shift()!(status) }
     }
     const settle = () => new Promise((done) => setTimeout(done))
-    return { request, settle, signIn: () => signIn(), prompts: () => prompts, events }
+    /** A token that arrives through the open prompt, or from another tab while none is open. */
+    function replace(next: string) {
+      if (open) signIn(next)
+      else token = next
+    }
+    return { request, settle, replace, signIn: () => signIn(), prompts: () => prompts, events }
   }
 
   it('shares one prompt between refusals that arrive together', async () => {
@@ -280,5 +323,40 @@ describe('credential transport', () => {
     await t.settle()
     late.answer(200)
     expect((await late.result).status).toBe(200)
+  })
+
+  it('follows a credential that is replaced twice while a request is out', async () => {
+    const t = fixture()
+    const [first, late] = [t.request(), t.request()]
+    first.answer(401)
+    await t.settle()
+    t.replace('new')
+    await t.settle()
+    first.answer(200)
+    late.answer(401)
+    await t.settle()
+    expect(late.sent).toEqual(['old', 'new'])
+    t.replace('newest')
+    const seen = t.events.length
+    late.answer(401)
+    await t.settle()
+    late.answer(200)
+    expect((await late.result).status).toBe(200)
+    expect(late.sent).toEqual(['old', 'new', 'newest'])
+    expect(t.prompts()).toBe(1)
+    expect(t.events).toHaveLength(seen)
+  })
+
+  it('withdraws what the credential had read when it is refused right after the sign-in', async () => {
+    const t = fixture()
+    const request = t.request()
+    request.answer(401)
+    await t.settle()
+    t.signIn()
+    await t.settle()
+    request.answer(401)
+    expect((await request.result).status).toBe(401)
+    expect(t.events).toEqual(['refused', 'renewed', 'refused'])
+    expect(t.prompts()).toBe(1)
   })
 })

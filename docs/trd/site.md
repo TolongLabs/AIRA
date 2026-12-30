@@ -368,6 +368,10 @@ in memory, answers 503 `setup_unavailable`, and tries the write again on each la
 file is written. A file that appears meanwhile must be a valid record before the kept decision is dropped. If the
 decision could never be stored, the next start decides again.
 
+An installation from before this record kept only the length of a reply. If its only reply was one that the route
+filters, such as a lone media line, it can start as `complete` although nothing was sent. This hides the setup hint and
+nothing else: Service Health still shows whether the model, the route and a chat are ready.
+
 The core keeps the last completion it verified while it runs. When the record can then no longer be read, the 503
 `setup_unavailable` answer also carries `completed: true`. Overview hides the strip on it, also in a new tab, and
 Service Health still shows the storage error. A restart with a damaged record knows nothing and says nothing.
@@ -388,10 +392,14 @@ The strip and the progress list follow these rules:
 - The Service Health refresh control reads progress and diagnostics together. A failed health refresh withdraws the
   model roles and the Hermes receipt of the earlier answer.
 - A 401 withdraws the standalone readbacks that came with the refused credential before the sign-in prompt waits.
-  They are read again after sign-in. A confirmation that settles after a refusal restores nothing.
+  They are read again after sign-in. A confirmation that settles after a refusal restores nothing and holds back no
+  newer read.
 - Each request belongs to the credential it was sent with. A late 401 for a replaced credential withdraws nothing
-  and asks nothing: the request is sent once more with the current one. Several refusals at once share one prompt.
+  and asks nothing: the request is sent again with the current one. A request asks for a sign-in once; when the new
+  credential is refused too, its readbacks are withdrawn and the request fails. Several refusals at once share one
+  prompt.
 - A settled confirmation makes every mounted view of setup progress read again, also when its own view was left.
+  Another browser tab reads it when its window gains focus.
 - The health and activity answers are checked like setup answers, and on a host-managed Overview the host's
   services and library counts are too. A malformed or truncated success shows the unavailable state, never zero.
 - Standalone has no send form: `/chats/<id>/send` and its `settings#send` form show the capability notice.

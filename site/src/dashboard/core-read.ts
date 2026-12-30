@@ -12,7 +12,7 @@ export function useCoreRead<T>(read: () => Promise<T>, tick = 0) {
     const again = () => setRenewals((n) => n + 1)
     return credentialFeed.subscribe({
       refused() {
-        guard.write()()
+        guard.withdraw()
         setResult({ error: new CoreError(401, 'owner_token_required') })
       },
       renewed: again,
@@ -32,15 +32,18 @@ export function useCoreRead<T>(read: () => Promise<T>, tick = 0) {
       }
     )
   }, [read, tick, renewals, guard])
-  /** Holds back every read while a write is out. Once it settles, every mounted view of this read reads again. */
+  /** Holds back every read while a write is out. Once it settles, every mounted view of this read reads again.
+   *  The settling call tells whether the answer still counts. */
   const write = useCallback(() => {
     const written = guard.write()
     const refusals = credentialFeed.refusals()
     return (data?: T) => {
       written()
       // An answer that outlived a refusal restores nothing.
-      if (data !== undefined && refusals === credentialFeed.refusals()) setResult({ data })
+      const counts = refusals === credentialFeed.refusals()
+      if (data !== undefined && counts) setResult({ data })
       credentialFeed.written(read)
+      return counts
     }
   }, [guard, read])
   return { ...result, write }

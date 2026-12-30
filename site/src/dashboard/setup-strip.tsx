@@ -20,8 +20,7 @@ export function useSetup() {
     const written = write()
     try {
       const answer = await core.confirmSetup()
-      if (answer.state === 'complete') completionSeen = true
-      written(answer)
+      if (written(answer) && answer.state === 'complete') completionSeen = true
     } catch (failure) {
       written()
       toast(reasonText(failure), false)
