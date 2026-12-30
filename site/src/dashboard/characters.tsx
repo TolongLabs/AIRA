@@ -103,7 +103,7 @@ export default function Catalogue() {
   const pages = Math.max(1, Math.ceil(visible.length / pageSize))
   const current = Math.min(page, pages)
   return (
-    <section ref={catalogue} className="studio-catalogue" aria-label="Character studio">
+    <section ref={catalogue} className="studio-catalogue" aria-label="Character Studio">
       <WorkspaceTools>
         <CreatePersona />
       </WorkspaceTools>
@@ -160,7 +160,7 @@ export default function Catalogue() {
         <Loading layout="cards">Loading…</Loading>
       ) : (
         <>
-          {!visible.length && <p>No matching characters.</p>}
+          {!visible.length && <p>No Matching Characters.</p>}
           <ul className="studio-grid">
             {visible.slice((current - 1) * pageSize, current * pageSize).map((row) => (
               <li key={row.id} className="studio-card">
@@ -209,7 +209,7 @@ export default function Catalogue() {
           )}
           {!!faults.length && (
             <section className="studio-faults" aria-label="Packs that failed to load">
-              <h2>Could not load</h2>
+              <h2>Could Not Load</h2>
               <ul>
                 {faults.map((fault) => (
                   <li key={fault.id}>

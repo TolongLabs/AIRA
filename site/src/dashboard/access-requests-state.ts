@@ -287,16 +287,16 @@ export function reduce(state: RequestsState, event: RequestsEvent): RequestsStat
 export function sections(rows: readonly AccessRow[]): { title: string; empty: string; rows: AccessRow[] }[] {
   const of = (...states: AccessState[]) => rows.filter((row) => states.includes(row.state))
   return [
-    { title: 'Waiting for Your Decision', empty: 'No chat is waiting.', rows: of('requested', 'activating') },
+    { title: 'Waiting for Your Decision', empty: 'No Chat Is Waiting.', rows: of('requested', 'activating') },
     {
       title: 'Approved Chats',
-      empty: 'No chat is approved.',
+      empty: 'No Chat Is Approved.',
       // A revoked row is listed only when the owner has to be told why its approval ended.
       rows: rows.filter((row) => row.state === 'active' || (row.state === 'revoked' && row.reason !== undefined))
     },
     {
       title: 'Declined and Blocked',
-      empty: 'No chat is declined or blocked.',
+      empty: 'No Chat Is Declined or Blocked.',
       rows: of('declined', 'blocked', 'unblocked')
     }
   ]

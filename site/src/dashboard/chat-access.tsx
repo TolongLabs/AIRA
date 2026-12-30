@@ -194,7 +194,7 @@ export function ChatAccess({ current, chatId, chatType, inherited, save, follows
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <span className="font-mono text-[0.68rem] font-medium tracking-[0.14em] text-muted uppercase">
-          Who may write
+          Who May Write
         </span>
         <Badge tone={inherited ? 'neutral' : 'accent'}>{inherited ? 'Inherited' : 'Set here'}</Badge>
       </div>
@@ -231,7 +231,7 @@ export function ChatAccess({ current, chatId, chatType, inherited, save, follows
       ) : (
         <div className="flex flex-col gap-3">
           <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
-            <legend className="px-0 text-[0.82rem] font-medium text-muted">Who may write in this chat</legend>
+            <legend className="px-0 text-[0.82rem] font-medium text-muted">Who May Write in This Chat</legend>
             <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-[0.92rem]">
               <input
                 type="radio"
@@ -263,7 +263,7 @@ export function ChatAccess({ current, chatId, chatType, inherited, save, follows
           </fieldset>
           {mode === 'list' && observed.some((sender) => !listed.includes(sender.id)) && (
             <div className="access-observed">
-              <strong>Recent senders</strong>
+              <strong>Recent Senders</strong>
               <div>
                 {observed
                   .filter((sender) => !listed.includes(sender.id))

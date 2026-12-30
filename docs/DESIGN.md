@@ -151,6 +151,8 @@ and error states, leading labels above a heading, and the introductory line belo
   prepositions lowercase in the middle: "Connect Your WhatsApp Account", "Who Can Reply in This Group?".
 - Keep established spellings: AIRA, WhatsApp, Hermes, API, DM, QR.
 - An introductory line is one sentence directly below a heading. An explanation of several sentences is body prose.
+- A single line that stands as an empty or error state is its title. A status sentence, a notice above loaded
+  content, and a message of several sentences keep sentence case.
 - Leave body prose, hints, placeholders, identifiers, commands, code, URLs, filenames, translations, and owner or
   sender text exactly as they are. A dynamic value inside a heading keeps its own spelling.
 - Write the string in Title Case at its source. Do not use CSS capitalization or rewrite text at runtime. The

@@ -152,7 +152,7 @@ function ChatWatchlists({ chats, regions }: { chats: Chat[]; regions: { value: s
   }
 
   const named = chats.filter((c) => !c.pending)
-  if (!named.length) return <Empty>No chats yet.</Empty>
+  if (!named.length) return <Empty>No Chats Yet.</Empty>
 
   return (
     <div>
@@ -531,7 +531,7 @@ function SearchSection({ settings, onChanged }: { settings: Settings; onChanged:
   }
 
   return (
-    <Section title="Web search">
+    <Section title="Web Search">
       <p className="mt-0 mb-4 max-w-prose text-[0.9rem] text-muted">
         Which engine answers when she looks something up. Exa is fast and gives her a passage from each page to cite;
         DDGS adds pages Exa misses, such as menu photos. Applies from her next search.
@@ -663,7 +663,7 @@ function LessonsSection({ settings }: { settings: Settings }) {
   const paused = (l.paused ?? []).filter((p) => p.until * 1000 > Date.now())
   const short = (m: string) => m.split('/').pop() ?? m
   return (
-    <Section title="Song lessons">
+    <Section title="Song Lessons">
       <p className="mt-0 mb-3 max-w-prose text-[0.9rem] text-muted">
         Claude Opus writes each line of a song lesson. DeepSeek, then Qwen, on ModelScope fill any line it leaves out.
       </p>
@@ -880,7 +880,7 @@ function ModelsTab({ settings, onChanged }: { settings: Settings; onChanged: () 
         </>
       )}
 
-      <Section title={dashboard ? 'Local Models' : 'Local models'}>
+      <Section title="Local Models">
         <p className="mt-0 mb-4 max-w-prose text-[0.9rem] text-muted">
           An Ollama endpoint. With a fallback chosen, a cloud call that fails — timeout, auth, quota — is answered
           locally instead of failing the turn. Every fallback is written to the router log, so a reply that did not come
@@ -989,7 +989,7 @@ function MarketsTab({ settings, onChanged }: { settings: Settings; onChanged: ()
   return (
     <>
       <Section
-        title="The default watchlist"
+        title="The Default Watchlist"
         action={
           <a className="text-[0.85rem] text-muted no-underline hover:text-accent" href="/app/markets.html">
             open Markets →
@@ -1006,7 +1006,7 @@ function MarketsTab({ settings, onChanged }: { settings: Settings; onChanged: ()
                 {s}
               </span>
             ))}
-            {!watch.length && <Empty>Nothing tracked yet.</Empty>}
+            {!watch.length && <Empty>Nothing Tracked Yet.</Empty>}
           </div>
           <p className="mt-4 mb-0 max-w-prose text-[0.92rem] text-muted">
             Chats below can follow this list. Add, remove and reorder on the Markets page.
@@ -1014,7 +1014,7 @@ function MarketsTab({ settings, onChanged }: { settings: Settings; onChanged: ()
         </Card>
       </Section>
 
-      <Section title="What each chat follows">
+      <Section title="What Each Chat Follows">
         <Card className="p-5">
           <p className="mt-0 mb-4 max-w-prose text-[0.92rem] text-muted">
             A chat with no list of its own is answered from the default list. Give one its own and "how are our stocks"
@@ -1024,7 +1024,7 @@ function MarketsTab({ settings, onChanged }: { settings: Settings; onChanged: ()
         </Card>
       </Section>
 
-      <Section title="Where alerts go">
+      <Section title="Where Alerts Go">
         <Card className="p-5">
           {/* An alert armed IN a chat replies to that chat. One armed on the
               Markets page belongs to no chat, so without a target here the
@@ -1060,7 +1060,7 @@ function MarketsTab({ settings, onChanged }: { settings: Settings; onChanged: ()
           watchlist story rides along only when its symbol actually moved that
           day, so most hours this is world-only, which is correct. Composed
           without a model, so the hourly cadence costs nothing. */}
-      <Section title="Hourly news digest">
+      <Section title="Hourly News Digest">
         <Card className="space-y-4 p-5">
           <Toggle
             checked={digestOn}
@@ -1102,7 +1102,7 @@ function MarketsTab({ settings, onChanged }: { settings: Settings; onChanged: ()
         </Card>
       </Section>
 
-      <Section title="Or just ask her">
+      <Section title="Or Just Ask Her">
         <Card className="p-5">
           <p className="m-0 max-w-prose text-[0.92rem] text-read">
             Anything on the Markets page can be said in the chat instead — “track Nvidia and tell me if it drops under
@@ -1138,7 +1138,7 @@ function AvatarTab({ settings, onChanged }: { settings: Settings; onChanged: () 
     <Section title="Avatar">
       <Card className="p-5">
         <p className="mt-0 mb-5 max-w-prose text-[0.92rem] text-muted">
-          Choose the Live2D model and orientation for the host display.
+          Choose the Live2D Model and Orientation for the Host Display.
         </p>
         <div className="flex flex-wrap items-end gap-3">
           <Field label="model">
@@ -1247,7 +1247,7 @@ function VoiceTab({ settings, onChanged }: { settings: Settings; onChanged: () =
   }
 
   return (
-    <Section title="Voice notes">
+    <Section title="Voice Notes">
       <Card className="p-5">
         <p className="mt-0 mb-5 max-w-prose text-[0.92rem] text-muted">
           Whether her replies are spoken aloud and delivered as WhatsApp voice notes. Speech is generated on the GPU box
@@ -1710,7 +1710,7 @@ function FilesTab({ settings, onChanged, active }: { settings: Settings; onChang
   }, [dirty])
 
   return (
-    <Section title="Profile files">
+    <Section title="Profile Files">
       <Card className="p-5">
         <p className="mt-0 mb-5 max-w-prose text-[0.92rem] text-muted">
           These files configure the host owner service. The WhatsApp core loads the character pack bound to each chat.
@@ -1780,7 +1780,7 @@ function FilesTab({ settings, onChanged, active }: { settings: Settings; onChang
                 confirmLabel="Delete"
                 icon={<Trash2 />}
                 disabled={busy || !name || !!pendingName || names.length < 2}
-                question={`Delete the ${kind === 'soul' ? 'personality' : 'mode'} “${name}”?`}
+                question={`Delete the ${kind === 'soul' ? 'Personality' : 'Mode'} “${name}”?`}
                 warning="The file is removed, not hidden. This can’t be undone."
                 onConfirm={remove}
               />
@@ -1922,7 +1922,7 @@ function HostSettingsPage() {
         <div className="min-w-0">
           {coreTab && <CoreSettings tab={coreTab} />}
           {settings.error && needsHost && (
-            <Card className="border-down/40 p-4 text-down">Could not load settings: {settings.error}</Card>
+            <Card className="border-down/40 p-4 text-down">Could Not Load Settings: {settings.error}</Card>
           )}
           {needsHost && settings.loading && !settings.data && <Loading />}
           {dashboard && (
@@ -1954,7 +1954,7 @@ function HostSettingsPage() {
                   {!settings.data.search && !settings.data.learning && !settings.data.lessons && (
                     <section className="dashboard-pane">
                       <h2>Providers and Learning</h2>
-                      <p>The host has no provider or learning settings available.</p>
+                      <p>The Host Has No Provider or Learning Settings Available.</p>
                     </section>
                   )}
                   <SearchSection settings={settings.data} onChanged={settings.reload} />

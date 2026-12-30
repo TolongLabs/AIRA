@@ -191,11 +191,11 @@ export default function Directory() {
         </p>
       )}
       {error ? (
-        <p role="alert">Chat directory unavailable.</p>
+        <p role="alert">Chat Directory Unavailable.</p>
       ) : !filtered ? (
         <Loading>Loading…</Loading>
       ) : !filtered.length ? (
-        <p>No matching chats.</p>
+        <p>No Matching Chats.</p>
       ) : (
         <SelectionTable
           rows={filtered}
@@ -260,7 +260,7 @@ export default function Directory() {
                     id: 'assign',
                     primary: true,
                     label: 'Assign Persona',
-                    confirmMessage: 'Choose a persona for the selected chats.',
+                    confirmMessage: 'Choose a Persona for the Selected Chats.',
                     configure: (
                       <FormSelect
                         label="Persona to assign"
@@ -283,14 +283,14 @@ export default function Directory() {
             {
               id: 'activate',
               label: 'Activate',
-              confirmMessage: 'Allow AIRA to respond in these selected chats under their sender policies?',
+              confirmMessage: 'Allow AIRA to Respond in These Selected Chats Under Their Sender Policies?',
               run: (chat) => changeAccess(chat, 'active'),
               onFinish: standalone ? reloadAssignments : undefined
             },
             {
               id: 'pending',
               label: 'Set Pending',
-              confirmMessage: 'Stop AIRA from answering in these selected chats?',
+              confirmMessage: 'Stop AIRA from Answering in These Selected Chats?',
               run: (chat) => changeAccess(chat, 'pending'),
               onFinish: standalone ? reloadAssignments : undefined
             }

@@ -66,7 +66,7 @@ export default function Health() {
         <section className="dashboard-pane health-services">
           <h2 className="dashboard-pane-title">Service Health</h2>
           {error ? (
-            <p role="alert">Service status unavailable.</p>
+            <p role="alert">Service Status Unavailable.</p>
           ) : loading ? (
             <Loading>Loading…</Loading>
           ) : services.length ? (
@@ -81,11 +81,11 @@ export default function Health() {
               ))}
             </ul>
           ) : (
-            <p>No services reported.</p>
+            <p>No Services Reported.</p>
           )}
           {selected && (
             <div className="service-actions" role="group" aria-labelledby="service-action-title">
-              <h3 id="service-action-title">{selected[0]} actions</h3>
+              <h3 id="service-action-title">{selected[0]} Actions</h3>
               <ServiceRow
                 key={selected[0]}
                 unit={selected[0]}
@@ -101,7 +101,7 @@ export default function Health() {
           {health === null ? (
             <Loading>Loading diagnostics…</Loading>
           ) : health === 'unavailable' ? (
-            <p role="alert">Core diagnostics unavailable.</p>
+            <p role="alert">Core Diagnostics Unavailable.</p>
           ) : (
             <dl className="system-facts">
               <dt>Readiness</dt>
@@ -132,7 +132,7 @@ export default function Health() {
         {config === null ? (
           <Loading>Loading deployment revision…</Loading>
         ) : config === 'unavailable' ? (
-          <p role="alert">Deployment revision unavailable.</p>
+          <p role="alert">Deployment Revision Unavailable.</p>
         ) : (
           <>
             <p data-config-status={config.status}>{configMessage(config)}</p>

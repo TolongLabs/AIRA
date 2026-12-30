@@ -71,14 +71,14 @@ const SCOPES: ScopeDesc[] = [
     key: 'group',
     level: 'type',
     scope: 'group',
-    title: 'Group defaults',
+    title: 'Group Defaults',
     impact: 'A value saved here applies to every group that does not set its own chat value. It beats the global level.'
   },
   {
     key: 'dm',
     level: 'type',
     scope: 'dm',
-    title: 'DM defaults',
+    title: 'DM Defaults',
     impact: 'A value saved here applies to every DM that does not set its own chat value. It beats the global level.'
   }
 ]
@@ -393,8 +393,8 @@ function CharacterRow({
   onSave: (value: string) => void
 }) {
   const installation = useContext(InstallationContext)
-  if (charactersError) return <Empty>Character list unavailable: {charactersError}</Empty>
-  if (!characters.length) return <Empty>No character pack is loaded.</Empty>
+  if (charactersError) return <Empty>Character List Unavailable: {charactersError}</Empty>
+  if (!characters.length) return <Empty>No Character Pack Is Loaded.</Empty>
   return (
     <Picker
       ariaLabel="character"
@@ -784,7 +784,7 @@ function DefaultsForm({
         )}
       </Section>
 
-      <Section title="Context and memory">
+      <Section title="Context and Memory">
         <DefaultsRow label="Live context" {...row('features.context')} busy={busy} onClear={clear('features.context')}>
           <ToggleRow
             current={asBool(valueOf('features.context'), true)}
@@ -932,7 +932,7 @@ function DefaultsForm({
       </Section>
 
       {!standalone && (
-        <Section title="Quiet hours">
+        <Section title="Quiet Hours">
           <DefaultsRow
             label="Quiet hours"
             hint="No scheduled or first message is sent in this window. Replies still go out."
@@ -1099,7 +1099,7 @@ export default function ChatDefaults({ initialScope = 'global' }: ChatDefaultsPr
   const groups = all.filter((c) => c.type === 'group').length
 
   return (
-    <section className="chat-defaults" aria-label="Chat defaults">
+    <section className="chat-defaults" aria-label="Chat Defaults">
       <p className="chat-defaults-lede">
         {desc.impact} A nearer level keeps winning: group and DM defaults beat this global level, and a chat's own value
         beats them all.
@@ -1109,7 +1109,7 @@ export default function ChatDefaults({ initialScope = 'global' }: ChatDefaultsPr
           <h2>Settings Hierarchy</h2>
           <Segmented
             options={['global', 'group', 'dm'] as const}
-            labels={{ global: 'Global', group: 'Group defaults', dm: 'DM defaults' }}
+            labels={{ global: 'Global', group: 'Group Defaults', dm: 'DM Defaults' }}
             value={scope}
             onChange={(next) => {
               if (next === scope) return
@@ -1138,7 +1138,7 @@ export default function ChatDefaults({ initialScope = 'global' }: ChatDefaultsPr
             <Loading>Loading {desc.title.toLowerCase()}…</Loading>
           ) : shownError && !shownSnapshot ? (
             <Empty
-              title="Defaults unavailable"
+              title="Defaults Unavailable"
               action={
                 <Button size="sm" onClick={retry}>
                   Retry
@@ -1184,7 +1184,7 @@ export default function ChatDefaults({ initialScope = 'global' }: ChatDefaultsPr
                   setReloadTick((n) => n + 1)
                 }}
               />
-              {chats.error && <p className="chat-defaults-state">Chat counts unavailable: {chats.error}</p>}
+              {chats.error && <p className="chat-defaults-state">Chat Counts Unavailable: {chats.error}</p>}
               {packs.data && packs.data.faults.length > 0 && (
                 <p className="chat-defaults-state">
                   {packs.data.faults.length} character pack{packs.data.faults.length === 1 ? '' : 's'} did not load:{' '}

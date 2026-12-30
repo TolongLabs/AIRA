@@ -198,7 +198,7 @@ function MarketsConflictPanel({
   return (
     <div role="alert" className="mkd-conflict">
       <p className="m-0 text-[0.9rem]">
-        <b>Settings changed elsewhere — your change was not saved.</b> {conflict.message}
+        <b>Settings Changed Elsewhere — Your Change Was Not Saved.</b> {conflict.message}
       </p>
       <p className="mb-0 text-[0.85rem] text-muted">
         Your draft is kept. Only {keys.length ? keys.join(', ') : 'these fields'} will be retried — nothing else
@@ -1137,20 +1137,20 @@ export default function MarketsPage() {
           quote
             ? [
                 { n: sym?.toUpperCase() },
-                { t: ' is at ' },
+                { t: ' Is at ' },
                 { n: price(quote.price, quote.currency) },
                 ...(quote.change_pct != null
                   ? ([
-                      { t: quote.change_pct >= 0 ? ', up ' : ', down ' },
+                      { t: quote.change_pct >= 0 ? ', Up ' : ', Down ' },
                       { n: `${Math.abs(quote.change_pct).toFixed(2)}%` },
-                      { t: ' today' }
+                      { t: ' Today' }
                     ] as const)
                   : []),
-                ...(alerts.length ? ([{ t: '. ' }, { n: String(alerts.length) }, { t: ' armed' }] as const) : [])
+                ...(alerts.length ? ([{ t: '. ' }, { n: String(alerts.length) }, { t: ' Armed' }] as const) : [])
               ]
             : watch.length
-              ? [{ n: String(watch.length) }, { t: ' instruments tracked' }]
-              : [{ t: 'Nothing followed yet' }]
+              ? [{ n: String(watch.length) }, { t: ' Instruments Tracked' }]
+              : [{ t: 'Nothing Followed Yet' }]
         }
       >
         <Toaster />
@@ -1246,7 +1246,7 @@ export default function MarketsPage() {
                   → Markets" — a sentence that sent you to another page. */}
                 {!watch.length && !adding && (
                   <div className="p-5">
-                    <CardHead title="Nothing followed yet" />
+                    <CardHead title="Nothing Followed Yet" />
                     <p className="mt-2 mb-3 text-[0.92rem] text-muted">
                       Add a company, an index or a coin and its price, chart and headlines appear here. She reads this
                       same list when you ask her how the market is doing.
@@ -1330,7 +1330,7 @@ export default function MarketsPage() {
                       role="status"
                       className="absolute inset-0 z-10 grid place-items-center text-[0.92rem] text-down"
                     >
-                      Chart unavailable: {chartErr}
+                      Chart Unavailable: {chartErr}
                     </div>
                   )}
                   <div
@@ -1506,7 +1506,7 @@ export default function MarketsPage() {
                 </Card>
               ) : (
                 <Card className="p-5">
-                  <CardHead title={sym ? `Nothing for ${sym.toUpperCase()} this week` : 'No stories yet'} />
+                  <CardHead title={sym ? `Nothing for ${sym.toUpperCase()} This Week` : 'No Stories Yet'} />
                   <p className="mt-2 mb-0 max-w-prose text-muted">
                     Stories older than a week are dropped rather than shown as news. Headlines come from TickerTick,
                     Yahoo Finance and Google News — all keyless, none billed — refreshed by the five-minute poller;
@@ -1713,7 +1713,7 @@ function DashWatchlist(props: DashProps) {
           <Loading>Loading watchlist…</Loading>
         ) : settings.error ? (
           <p role="alert" className="mkd-error">
-            Watchlist unavailable: {settings.error}{' '}
+            Watchlist Unavailable: {settings.error}{' '}
             <button type="button" className="mkd-link" onClick={() => void settings.reload()}>
               Retry
             </button>
@@ -1789,7 +1789,7 @@ function DashWatchlist(props: DashProps) {
         {!sym ? (
           <>
             <h2 className="mkd-h">Instrument</h2>
-            <p className="mkd-muted">Pick an instrument on the left to see its quote and chart.</p>
+            <p className="mkd-muted">Pick an Instrument on the Left to See Its Quote and Chart.</p>
           </>
         ) : (
           <>
@@ -1812,7 +1812,7 @@ function DashWatchlist(props: DashProps) {
             {!quote && !hist?.price && props.dash.loading && !props.dash.data && <Loading>Loading quote…</Loading>}
             {!quote && !hist?.price && !props.dash.loading && (
               <p role="status" className="mkd-muted">
-                {props.dash.error ? 'Quote unavailable.' : 'No quote reported yet.'}
+                {props.dash.error ? 'Quote Unavailable.' : 'No Quote Reported Yet.'}
               </p>
             )}
             <div className="mkd-row" role="group" aria-label="Chart range">
@@ -1833,10 +1833,10 @@ function DashWatchlist(props: DashProps) {
                 <Loading>Loading chart…</Loading>
               ) : chartErr ? (
                 <p role="status" className="mkd-error">
-                  Chart unavailable: {chartErr}
+                  Chart Unavailable: {chartErr}
                 </p>
               ) : !series.length ? (
-                <p className="mkd-muted">No history for this range.</p>
+                <p className="mkd-muted">No History for This Range.</p>
               ) : (
                 <ResponsiveContainer width="100%" height={240}>
                   <AreaChart data={series} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
@@ -1916,7 +1916,7 @@ function DashWatchlist(props: DashProps) {
                 size="sm"
                 label="Unfollow"
                 confirmLabel="Unfollow"
-                question={`Stop following ${sym.toUpperCase()}?`}
+                question={`Stop Following ${sym.toUpperCase()}?`}
                 warning="It leaves every chat list and armed alert untouched. This only removes it from the default list."
                 disabled={settingsBusy}
                 onConfirm={() => dropSymbol(sym)}
@@ -1967,13 +1967,13 @@ function DashAlertsDelivery(props: DashProps) {
 
   return (
     <div className="mkd-stack">
-      <section aria-label="Armed alerts" className="mkd-card">
-        <h2 className="mkd-h">Armed alerts</h2>
+      <section aria-label="Armed Alerts" className="mkd-card">
+        <h2 className="mkd-h">Armed Alerts</h2>
         {settings.loading && !settings.data ? (
           <Loading>Loading alerts…</Loading>
         ) : settings.error ? (
           <p role="alert" className="mkd-error">
-            Alerts unavailable: {settings.error}{' '}
+            Alerts Unavailable: {settings.error}{' '}
             <button type="button" className="mkd-link" onClick={() => void settings.reload()}>
               Retry
             </button>
@@ -2071,8 +2071,8 @@ function DashAlertsDelivery(props: DashProps) {
         )}
       </section>
 
-      <section aria-label="Per-chat watchlists" className="mkd-card">
-        <h2 className="mkd-h">Per-chat watchlists</h2>
+      <section aria-label="Per-Chat Watchlists" className="mkd-card">
+        <h2 className="mkd-h">Per-Chat Watchlists</h2>
         <p className="mkd-muted">
           A chat with no list of its own is answered from the default list. Give one its own and “how are our stocks” in
           that group means their holdings, not yours.
@@ -2081,7 +2081,7 @@ function DashAlertsDelivery(props: DashProps) {
           <Loading>Loading chats…</Loading>
         ) : chats.error ? (
           <p role="alert" className="mkd-error">
-            Chats unavailable: {chats.error}{' '}
+            Chats Unavailable: {chats.error}{' '}
             <button type="button" className="mkd-link" onClick={() => void chats.reload()}>
               Retry
             </button>
@@ -2171,7 +2171,7 @@ function DashChatWatchlists({ chats, regions }: { chats: Chat[]; regions: { valu
   }
 
   const named = chats.filter((c) => !c.pending)
-  if (!named.length) return <p className="mkd-muted">No chats yet.</p>
+  if (!named.length) return <p className="mkd-muted">No Chats Yet.</p>
 
   return (
     <div className="mkd-chats">
@@ -2233,7 +2233,7 @@ function DashChatWatchlists({ chats, regions }: { chats: Chat[]; regions: { valu
                     size="sm"
                     label="clear this chat’s list"
                     confirmLabel="Clear"
-                    question={`Clear the list for ${c.label || c.name}?`}
+                    question={`Clear the List for ${c.label || c.name}?`}
                     warning="The chat then follows nothing until it is given a list or follows the default."
                     disabled={isBusy}
                     onConfirm={() => mutate(c, () => [])}
@@ -2279,7 +2279,7 @@ function DashNews(props: DashProps) {
         <Loading>Loading stories…</Loading>
       ) : dash.error && !news.items.length ? (
         <p role="alert" className="mkd-error">
-          News unavailable: {dash.error}{' '}
+          News Unavailable: {dash.error}{' '}
           <button type="button" className="mkd-link" onClick={() => void dash.reload()}>
             Retry
           </button>
@@ -2310,7 +2310,7 @@ function DashNews(props: DashProps) {
         </ul>
       ) : (
         <>
-          <p className="mkd-muted">{sym ? `Nothing for ${sym.toUpperCase()} this week` : 'No stories yet'}</p>
+          <p className="mkd-muted">{sym ? `Nothing for ${sym.toUpperCase()} This Week` : 'No Stories Yet'}</p>
           <p className="mkd-muted">
             Stories older than a week are dropped rather than shown as news. Headlines come from TickerTick, Yahoo
             Finance and Google News — all keyless, none billed.

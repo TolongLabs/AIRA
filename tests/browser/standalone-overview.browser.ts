@@ -1156,7 +1156,7 @@ step('asks nothing and withdraws nothing for a late refusal of a replaced creden
   await prompt(page).fill(token)
   await page.getByRole('button', { name: 'Sign in' }).click()
   await core.board.getByText('3 of 3 Online', { exact: true }).waitFor()
-  await core.board.getByText('inbound messages · 13 weeks').waitFor()
+  await core.board.getByText('Inbound Messages · 13 Weeks').waitFor()
   // The request still out was sent under the refused credential: the core refuses it now.
   const refused = page.waitForResponse((response) => response.url().endsWith('/activity') && response.status() === 401)
   late.release()
@@ -1265,7 +1265,7 @@ it('words a malformed host summary or activity answer as unavailable on a host-m
     await board.getByText('Traffic Unavailable', { exact: true }).waitFor({ timeout: 5_000 })
     for (const card of ['.insight-health', '.insight-library'])
       await expect.poll(() => board.locator(card).textContent()).toContain('Unavailable')
-    expect(await board.getByText(/Saved Items|No services reported|inbound messages/).count()).toBe(0)
+    expect(await board.getByText(/Saved Items|No Services Reported|Inbound Messages/).count()).toBe(0)
   } finally {
     await browser.close()
     host.server.close()

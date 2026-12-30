@@ -16,7 +16,7 @@ async function auth(page: import('playwright').Page, origin: string) {
   await tokenInput.fill(TOKEN)
   await saveButton.click()
   await page
-    .getByText(/Chats|Chat Directory|No chats yet/)
+    .getByText(/Chats|Chat Directory|No Chats Yet/)
     .first()
     .waitFor()
 }
@@ -90,7 +90,7 @@ for (const engine of [chromium, firefox, webkit]) {
         await pageA.getByRole('link', { name: 'Expressions', exact: true }).click()
         await pageA
           .getByRole('region', { name: 'Expression gallery' })
-          .getByText('No expressions yet.', { exact: true })
+          .getByText('No Expressions Yet.', { exact: true })
           .waitFor()
 
         // Select the editable copy in chat settings on both contexts.
@@ -173,7 +173,7 @@ for (const engine of [chromium, firefox, webkit]) {
         await pageA.goto(origin + '/app/preview/characters/' + COPY_ID + '/edit')
         await pageA
           .getByRole('alert')
-          .filter({ hasText: /Could not load this pack/ })
+          .filter({ hasText: /Could Not Load This Pack/ })
           .waitFor()
         expect(readFileSync(cardPath, 'utf8')).toContain('bad: [unclosed')
 

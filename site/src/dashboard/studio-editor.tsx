@@ -205,7 +205,7 @@ export default function StudioEditor({ id, mode }: StudioEditorProps) {
       },
       (e) => {
         if (!live) return
-        setLoadError(e instanceof StudioError ? `Could not load this pack (${e.code}).` : 'Could not load this pack.')
+        setLoadError(e instanceof StudioError ? `Could Not Load This Pack (${e.code}).` : 'Could Not Load This Pack.')
         setLoading(false)
       }
     )
@@ -465,12 +465,12 @@ export default function StudioEditor({ id, mode }: StudioEditorProps) {
 
   const preview = useMemo(() => buildPromptPreview(draft, activeMood), [draft, activeMood])
 
-  if (mode === 'edit' && !id) return <p role="alert">No character id in the route.</p>
+  if (mode === 'edit' && !id) return <p role="alert">No Character ID in the Route.</p>
   if (loading) return <Loading>Loading…</Loading>
   if (loadError) return <p role="alert">{loadError}</p>
 
   const title =
-    mode === 'edit' ? draft.card.displayName || packId : mode === 'create' ? 'New character' : 'Import character'
+    mode === 'edit' ? draft.card.displayName || packId : mode === 'create' ? 'New Character' : 'Import Character'
   const readOnly = mode === 'edit' && pristine !== null && !pristine.writable
 
   return (
@@ -547,7 +547,7 @@ export default function StudioEditor({ id, mode }: StudioEditorProps) {
             )}
             {section === 'studio-identity' && mode === 'import' && (
               <section className="studio-section" aria-label="Import source">
-                <h3>Copy from an existing pack</h3>
+                <h3>Copy from an Existing Pack</h3>
                 <div className="studio-field">
                   <label className="studio-label" htmlFor="studio-source-pack">
                     Source pack
@@ -571,7 +571,7 @@ export default function StudioEditor({ id, mode }: StudioEditorProps) {
                 >
                   Copy pack
                 </button>
-                <h3>Or upload a typed pack document</h3>
+                <h3>Or Upload a Typed Pack Document</h3>
                 <p className="studio-hint">
                   JSON only, up to 256 KB. The file is parsed as data and validated — never run.
                 </p>
@@ -833,7 +833,7 @@ export default function StudioEditor({ id, mode }: StudioEditorProps) {
                       />
                     </div>
                     <fieldset className="studio-beats">
-                      <legend>Beats for this mood</legend>
+                      <legend>Beats for This Mood</legend>
                       {(draft.moods.beats ?? []).map((beat) => (
                         <Field key={beat.name} label={`${beat.name} odds (0–1, blank for off)`}>
                           <input
@@ -882,7 +882,7 @@ export default function StudioEditor({ id, mode }: StudioEditorProps) {
                   </span>
                 </Field>
                 <fieldset className="studio-beats">
-                  <legend>Beat definitions</legend>
+                  <legend>Beat Definitions</legend>
                   {(draft.moods.beats ?? []).map((beat, i) => (
                     <span key={beat.name} className="studio-row">
                       <strong>{beat.name}</strong>
@@ -921,7 +921,7 @@ export default function StudioEditor({ id, mode }: StudioEditorProps) {
                   />
                 </fieldset>
                 <fieldset className="studio-beats">
-                  <legend>Face groups</legend>
+                  <legend>Face Groups</legend>
                   {Object.entries(draft.moods.faceGroups ?? {}).map(([group, faces]) => (
                     <div key={group}>
                       <span className="studio-row">
@@ -979,7 +979,7 @@ export default function StudioEditor({ id, mode }: StudioEditorProps) {
             )}
 
             {section === 'studio-lines' && (
-              <section className="studio-section" data-section="studio-lines" aria-label="Fixed lines">
+              <section className="studio-section" data-section="studio-lines" aria-label="Fixed Lines">
                 <h3>Fixed Lines</h3>
                 <div className="studio-paired-fields">
                   {LINE_KINDS.map((kind) => (
@@ -1023,7 +1023,7 @@ export default function StudioEditor({ id, mode }: StudioEditorProps) {
                 {id && pristine ? (
                   <ExpressionGallery id={id} writable={pristine.writable} />
                 ) : (
-                  <p>Save this pack to add expressions.</p>
+                  <p>Save This Pack to Add Expressions.</p>
                 )}
                 {moodKeys.map((key) => (
                   <p key={key}>
@@ -1040,7 +1040,7 @@ export default function StudioEditor({ id, mode }: StudioEditorProps) {
             )}
 
             {section === 'studio-footer' && (
-              <section className="studio-section" data-section="studio-footer" aria-label="Tool footer">
+              <section className="studio-section" data-section="studio-footer" aria-label="Tool Footer">
                 <h3>Tool Footer</h3>
                 <p className="studio-hint">
                   Tool wording is owned by the footer editor so two writers never fight over one file. This section
@@ -1059,7 +1059,7 @@ export default function StudioEditor({ id, mode }: StudioEditorProps) {
             )}
 
             {section === 'studio-preview' && (
-              <section className="studio-section" data-section="studio-preview" aria-label="Prompt preview">
+              <section className="studio-section" data-section="studio-preview" aria-label="Prompt Preview">
                 <h3>Prompt Preview</h3>
                 <div className="studio-field">
                   <label className="studio-label" htmlFor="studio-preview-mood">
@@ -1091,7 +1091,7 @@ export default function StudioEditor({ id, mode }: StudioEditorProps) {
                     <p>
                       {dirty
                         ? `Changed: ${diffDocs({ card: pristine!.card, moods: pristine!.moods, lines: pristine!.lines }, draft).changed.join(', ') || 'formatting only'}.`
-                        : 'No unsaved changes.'}
+                        : 'No Unsaved Changes.'}
                     </p>
                     {conflict && conflictDocs && conflictSets && (
                       <div className="studio-banner" role="alert">
@@ -1187,7 +1187,7 @@ export default function StudioEditor({ id, mode }: StudioEditorProps) {
                     )}
                   </>
                 ) : (
-                  <p>Creating a new pack runs the full start-up validator on the server before anything is written.</p>
+                  <p>Creating a New Pack Runs the Full Start-Up Validator on the Server Before Anything Is Written.</p>
                 )}
                 {!!errors.length && (
                   <ul className="studio-errors" aria-label="Validation errors">
@@ -1336,7 +1336,7 @@ export function StudioSimulator() {
         setSelectedPack((characters.find((p) => p.id === 'example') ?? characters[0])?.id ?? '')
       },
       () => {
-        if (live) setFault('Persona catalogue unavailable.')
+        if (live) setFault('Persona Catalogue Unavailable.')
       }
     )
     return () => {
@@ -1359,7 +1359,7 @@ export function StudioSimulator() {
         }
       },
       () => {
-        if (live) setFault('Persona could not be loaded.')
+        if (live) setFault('Persona Could Not Be Loaded.')
       }
     )
     return () => {
@@ -1409,7 +1409,7 @@ export function StudioSimulator() {
     return (
       <section className="dashboard-pane studio-sim">
         <h2>WhatsApp Simulator</h2>
-        <p>Open Preview Conversation in the editor to test an unsaved draft, or select a saved persona.</p>
+        <p>Open Preview Conversation in the Editor to Test an Unsaved Draft, or Select a Saved Persona.</p>
         <div className="studio-field">
           <label htmlFor="saved-persona">Saved persona</label>
           <FormSelect
@@ -1452,7 +1452,7 @@ export function StudioSimulator() {
     setProbe('')
   }
   return (
-    <section className="wa-sim" aria-label="WhatsApp simulator">
+    <section className="wa-sim" aria-label="WhatsApp Simulator">
       <aside className="wa-list">
         <h2>
           <MessagesSquare size={18} /> Chats
@@ -1461,7 +1461,7 @@ export function StudioSimulator() {
           {portrait}
           <div>
             <strong>{title}</strong>
-            <small>Persona preview</small>
+            <small>Persona Preview</small>
           </div>
         </div>
         <p>Messages stay in this preview.</p>
@@ -1483,7 +1483,7 @@ export function StudioSimulator() {
                 }}
               />
             )}
-            <small>WhatsApp simulator</small>
+            <small>WhatsApp Simulator</small>
           </div>
           <button
             type="button"
@@ -1558,7 +1558,7 @@ export function StudioSimulator() {
             <dd>{tokens} tokens</dd>
           </dl>
           <details>
-            <summary>Fixed lines</summary>
+            <summary>Fixed Lines</summary>
             {Object.entries(draft.lines)
               .flatMap(([key, value]): [string, string][] => {
                 if (typeof value === 'string') return value ? [[key, value]] : []

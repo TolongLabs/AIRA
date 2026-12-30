@@ -596,8 +596,8 @@ function GraphCanvas({ focusId }: { focusId?: string } = {}) {
         /* A brand-new instance has nothing filed, and "0 nodes, 0 connections"
            at 3.2rem is a headline about an absence. Say it in words instead. */
         total.nodes
-          ? [{ n: num(total.nodes) }, { t: ' nodes, ' }, { n: num(total.edges) }, { t: ' connections' }]
-          : [{ t: 'Nothing filed yet' }]
+          ? [{ n: num(total.nodes) }, { t: ' Nodes, ' }, { n: num(total.edges) }, { t: ' Connections' }]
+          : [{ t: 'Nothing Filed Yet' }]
       }
       full
     >
@@ -630,7 +630,7 @@ function GraphCanvas({ focusId }: { focusId?: string } = {}) {
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
             <div className="pointer-events-auto max-w-md text-center">
               <b className="mb-2 block font-serif text-[1.3rem] leading-tight font-normal">
-                {lens === 'all' ? 'Nothing filed yet' : `Nothing filed under ${lens} yet`}
+                {lens === 'all' ? 'Nothing Filed Yet' : `Nothing Filed Under ${lens} Yet`}
               </b>
               <p className="mt-0 mb-4 text-[0.92rem] text-muted">
                 This draws itself from what she files as you talk to her — notes, people, songs and the words they
@@ -710,7 +710,7 @@ function GraphCanvas({ focusId }: { focusId?: string } = {}) {
               role="alert"
               className="pointer-events-auto rounded-full border border-down/40 bg-card/90 px-4 py-2 text-down backdrop-blur"
             >
-              Could not load {lens}: {loadError}
+              Could Not Load {lens}: {loadError}
             </span>
           )}
         </div>
@@ -767,7 +767,7 @@ function GraphCanvas({ focusId }: { focusId?: string } = {}) {
               </a>
             )}
 
-            <p className="mt-4 mb-1 font-mono text-[0.66rem] uppercase tracking-[0.12em] text-muted">connected to</p>
+            <p className="mt-4 mb-1 font-mono text-[0.66rem] uppercase tracking-[0.12em] text-muted">Connected To</p>
             {selected.links.map((l, i) => (
               <a
                 key={`${l.label}-${i}`}
@@ -783,7 +783,7 @@ function GraphCanvas({ focusId }: { focusId?: string } = {}) {
                 <span className="truncate">{l.label}</span>
               </a>
             ))}
-            {!selected.links.length && <p className="text-[0.9rem] text-muted">Nothing yet.</p>}
+            {!selected.links.length && <p className="text-[0.9rem] text-muted">Nothing Yet.</p>}
           </aside>
         )}
       </div>

@@ -157,7 +157,7 @@ function ChatsCard({ state }: { state: BoardCards['chats'] }) {
         <>
           <div className="insight-count">
             {chats.length}
-            <span>total chats</span>
+            <span>Total Chats</span>
           </div>
           <ChatStatusBars chats={chats} />
           <div className="chat-legend">

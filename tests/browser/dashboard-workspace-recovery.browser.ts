@@ -11,7 +11,7 @@ async function auth(page: import('playwright').Page, origin: string) {
   await page.getByPlaceholder('owner token').fill(TOKEN)
   await page.getByRole('button', { name: 'Sign in' }).click()
   await page
-    .getByText(/Chats|Chat Directory|No chats yet/)
+    .getByText(/Chats|Chat Directory|No Chats Yet/)
     .first()
     .waitFor()
 }
@@ -71,7 +71,7 @@ it('dashboard workspace recovers from a missing lazy chunk', async () => {
       await page.goto(origin + '/app/preview/system/health')
       const alert = page.getByRole('alert')
       await alert.waitFor()
-      await page.getByRole('heading', { name: 'This view needs a refresh' }).waitFor()
+      await page.getByRole('heading', { name: 'This View Needs a Refresh' }).waitFor()
       expect(caughtWarnings).toContain('dashboard.workspace_failed')
       await page.getByRole('button', { name: 'Reload the dashboard' }).waitFor()
       await page.getByRole('link', { name: 'Back to Overview' }).waitFor()
@@ -88,14 +88,14 @@ it('dashboard workspace recovers from a missing lazy chunk', async () => {
       expect(page.url()).toBe(origin + '/app/preview/overview')
 
       await page.goto(origin + '/app/preview/system/health')
-      await page.getByRole('heading', { name: 'This view needs a refresh' }).waitFor()
+      await page.getByRole('heading', { name: 'This View Needs a Refresh' }).waitFor()
 
       blockNewChunks = false
       await page.getByRole('button', { name: /reload/i }).click()
       await page.getByRole('heading', { name: 'Service Health' }).first().waitFor()
       expect(page.url()).toBe(origin + '/app/preview/system/health')
       await page.getByText('Core', { exact: true }).waitFor()
-      expect(await page.getByRole('heading', { name: 'This view needs a refresh' }).count()).toBe(0)
+      expect(await page.getByRole('heading', { name: 'This View Needs a Refresh' }).count()).toBe(0)
 
       expect(faults).toEqual([])
     } finally {

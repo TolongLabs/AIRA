@@ -39,7 +39,7 @@ export class WorkspaceErrorBoundary extends Component<{ children: ReactNode }, {
 
   render() {
     if (!this.state.failed) return this.props.children
-    const title = this.state.stale ? 'This view needs a refresh' : 'This view failed to load'
+    const title = this.state.stale ? 'This View Needs a Refresh' : 'This View Failed to Load'
     return (
       <section role="alert" aria-labelledby="workspace-error-title">
         <h2 id="workspace-error-title" ref={focusHeading} tabIndex={-1}>

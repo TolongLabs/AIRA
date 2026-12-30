@@ -304,7 +304,7 @@ export default function ExpressionGallery({ id, writable }: ExpressionGalleryPro
           {status}
         </p>
       )}
-      {!loading && !loadError && count === 0 && <p className="expression-gallery-note">No expressions yet.</p>}
+      {!loading && !loadError && count === 0 && <p className="expression-gallery-note">No Expressions Yet.</p>}
 
       <ul className="expression-gallery-grid">
         {(entries ?? []).map((entry) => {
@@ -328,7 +328,7 @@ export default function ExpressionGallery({ id, writable }: ExpressionGalleryPro
       <dialog
         ref={dialogRef}
         className="expression-gallery-dialog"
-        aria-label="Upload expression"
+        aria-label="Upload Expression"
         onClose={() => triggerRef.current?.focus()}
       >
         <form className="expression-gallery-form" onSubmit={(event) => void onSubmit(event)}>

@@ -48,7 +48,7 @@ function AgentPrompt({ back }: { back: () => void }) {
         <div className="agent-prompt-header">
           <h3 id="setup-prompt-title">
             <FileJson size={18} aria-hidden="true" />
-            Persona setup prompt
+            Persona Setup Prompt
           </h3>
           <button className="agent-copy" type="button" disabled={!instructions} onClick={() => void copy()}>
             {copied ? <Check size={16} /> : <ClipboardCopy size={16} />} {copied ? 'Copied' : 'Copy Prompt'}
@@ -57,7 +57,7 @@ function AgentPrompt({ back }: { back: () => void }) {
         <textarea
           ref={prompt}
           readOnly
-          aria-label="Persona setup prompt"
+          aria-label="Persona Setup Prompt"
           rows={6}
           value={
             instructions ??
@@ -66,8 +66,8 @@ function AgentPrompt({ back }: { back: () => void }) {
           onFocus={(e) => e.target.select()}
         />
       </section>
-      <section className="agent-destinations" aria-label="Open an agent">
-        <h3>Open an agent</h3>
+      <section className="agent-destinations" aria-label="Open an Agent">
+        <h3>Open an Agent</h3>
         <div>
           {agents.map((a) => (
             <a
@@ -110,11 +110,11 @@ export function CreatePersona() {
       <Dialog.Portal>
         <Dialog.Overlay className="dashboard-modal-scrim" />
         <Dialog.Content className="dashboard-modal persona-create-dialog" data-agent={agent}>
-          <Dialog.Title>{agent ? 'Set Up With an Agent' : 'Create a Persona'}</Dialog.Title>
+          <Dialog.Title>{agent ? 'Set Up with an Agent' : 'Create a Persona'}</Dialog.Title>
           <Dialog.Description>
             {agent
               ? 'Copy the prompt into your preferred agent. When your persona is ready, import the JSON file here.'
-              : 'Choose how to start this persona.'}
+              : 'Choose How to Start This Persona.'}
           </Dialog.Description>
           {agent ? (
             <AgentPrompt back={() => setAgent(false)} />
@@ -125,7 +125,7 @@ export function CreatePersona() {
                   <>
                     <img src={motif('', i)} alt="" />
                     <strong>{name}</strong>
-                    <small>{['Copy a setup prompt', 'Start with a blank pack', 'Load a pack or JSON file'][i]}</small>
+                    <small>{['Copy a Setup Prompt', 'Start with a Blank Pack', 'Load a Pack or JSON File'][i]}</small>
                   </>
                 )
                 return name === 'Agent' ? (

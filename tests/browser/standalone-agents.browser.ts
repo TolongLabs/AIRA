@@ -207,10 +207,10 @@ it('offers the Agents default for all chats and for direct messages, never for g
     const applied = () => expect(page.getByRole('switch', { name: /^Reminders/ })).toBeVisible()
     await applied()
     await expect(agentsSwitch).toBeVisible()
-    await level('DM defaults')
+    await level('DM Defaults')
     await applied()
     await expect(agentsSwitch).toBeVisible()
-    await level('Group defaults')
+    await level('Group Defaults')
     await applied()
     await expect(agentsSwitch).toHaveCount(0)
     // A failed look keeps the switch that the last answer allowed.

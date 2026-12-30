@@ -34,34 +34,34 @@ const silentHost = 'The host did not report the result in 60 seconds. Refresh to
 
 export type CoreSettingsTab = 'models' | 'core-config' | 'credentials'
 const titles: Record<string, string> = {
-  llm: 'Reply models',
-  judge: 'Mood and memory judge',
-  prompt: 'System prompt',
-  turn: 'Turn batching',
-  format: 'Reply formatting',
-  tools: 'Tool limits',
-  owner: 'Owner tools',
-  search: 'Web search',
+  llm: 'Reply Models',
+  judge: 'Mood and Memory Judge',
+  prompt: 'System Prompt',
+  turn: 'Turn Batching',
+  format: 'Reply Formatting',
+  tools: 'Tool Limits',
+  owner: 'Owner Tools',
+  search: 'Web Search',
   research: 'Research',
-  links: 'Signed links',
-  identify: 'Image identification',
+  links: 'Signed Links',
+  identify: 'Image Identification',
   lessons: 'Lessons',
-  mcp: 'MCP servers',
+  mcp: 'MCP Servers',
   memory: 'Memory',
   embeddings: 'Embeddings',
-  media: 'Media processing',
-  social: 'Social posts',
-  render: 'Report rendering',
+  media: 'Media Processing',
+  social: 'Social Posts',
+  render: 'Report Rendering',
   feedback: 'Feedback',
   shutdown: 'Shutdown',
   alerts: 'Alerts',
-  records: 'Record retention',
+  records: 'Record Retention',
   log: 'Logging',
-  gateway: 'WhatsApp gateway',
+  gateway: 'WhatsApp Gateway',
   storage: 'Storage',
   backup: 'Backups',
   archive: 'Archive',
-  site: 'Dashboard server'
+  site: 'Dashboard Server'
 }
 const states: Record<DeploymentSettings['activation'], string> = {
   current: 'Matches config.yml',
@@ -104,7 +104,7 @@ function ConfigGroups({
         value={query}
         onChange={(e) => setQuery(e.target.value)}
       />
-      {matches.length === 0 && <p role="status">No matching settings.</p>}
+      {matches.length === 0 && <p role="status">No Matching Settings.</p>}
       <div className="core-groups">
         {matches.map(({ group, rows }) => (
           <details className="dashboard-pane" key={group + (term ? ' search' : '')} open={term ? true : undefined}>
@@ -431,7 +431,7 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
           {tab === 'core-config' && groups && <ConfigGroups groups={groups} host={host} save={save} busy={busy} />}
           {tab === 'credentials' && (
             <section className="dashboard-pane">
-              <h2>Deployment environment</h2>
+              <h2>Deployment Environment</h2>
               <ul className="core-credentials">
                 {(host?.credentials ?? data.credentials).map((c) => (
                   <li key={c.name}>

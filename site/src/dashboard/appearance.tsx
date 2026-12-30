@@ -323,7 +323,7 @@ export default function Appearance() {
       <div className="dashboard-pane appearance-finishes">
         <h2 className="dashboard-pane-title">Palette Library</h2>
         <p className="appearance-lede">
-          Choose a gradient to preview its signature texture, then mix it with any finish.
+          Choose a Gradient to Preview Its Signature Texture, Then Mix It with Any Finish.
         </p>
         <fieldset ref={choices} className="appearance-group">
           <legend className="sr-only">Palette</legend>

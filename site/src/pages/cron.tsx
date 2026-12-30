@@ -143,7 +143,7 @@ function DeliverPicker({
           <span className="font-mono text-[0.7rem] text-faint">{midTrunc(c.jid, 26)}</span>
         </label>
       ))}
-      {!chats.length && <Empty>No chats known yet.</Empty>}
+      {!chats.length && <Empty>No Chats Known Yet.</Empty>}
     </div>
   )
 }
@@ -404,7 +404,7 @@ function JobRow({ job, chats, onChanged }: { job: CronJob; chats: Chat[]; onChan
               label="remove"
               confirmLabel="Remove"
               icon={<Trash2 />}
-              question={`Remove ${job.name ? `“${job.name}”` : 'this job'}?`}
+              question={`Remove ${job.name ? `“${job.name}”` : 'This Job'}?`}
               onConfirm={() => act({ action: 'remove' }, 'removed ✓')}
             />
           </div>
@@ -628,7 +628,7 @@ function RoutinesDashboard({
         <div id="routine-view" role="tabpanel" aria-labelledby="routine-view-archive" className="automations-panel">
           {jobsApi.error && !jobsApi.data ? (
             <div className="automations-alert" role="alert">
-              <p className="m-0 text-[0.9rem]">Schedule unavailable: {jobsApi.error}</p>
+              <p className="m-0 text-[0.9rem]">Schedule Unavailable: {jobsApi.error}</p>
               <div className="automations-actions">
                 <Button size="sm" variant="outline" onClick={() => void jobsApi.reload()}>
                   Retry
@@ -643,7 +643,7 @@ function RoutinesDashboard({
         <div id="routine-view" role="tabpanel" aria-labelledby="routine-view-scheduled" className="automations-layout">
           <div className="automations-list">
             <div className="automations-list-head">
-              <p className="automations-kicker">Upcoming runs</p>
+              <p className="automations-kicker">Upcoming Runs</p>
               <Button ref={newButton} size="sm" variant="primary" onClick={() => setAdding(true)}>
                 <Plus />
                 New routine
@@ -662,7 +662,7 @@ function RoutinesDashboard({
               <Loading>loading…</Loading>
             ) : jobsApi.error && !jobsApi.data ? (
               <div className="automations-alert mt-3" role="alert">
-                <p className="m-0 text-[0.9rem]">Schedule unavailable: {jobsApi.error}</p>
+                <p className="m-0 text-[0.9rem]">Schedule Unavailable: {jobsApi.error}</p>
                 <div className="automations-actions">
                   <Button size="sm" variant="outline" onClick={() => void jobsApi.reload()}>
                     Retry
@@ -671,7 +671,7 @@ function RoutinesDashboard({
               </div>
             ) : !visible.length ? (
               <p className="mt-3 mb-0 text-[0.92rem] text-muted">
-                {jobs.length ? 'Nothing matches this filter.' : 'Nothing scheduled yet. “New routine” starts one.'}
+                {jobs.length ? 'Nothing Matches This Filter.' : 'Nothing scheduled yet. “New routine” starts one.'}
               </p>
             ) : (
               <ul className="automations-rows">
@@ -709,7 +709,7 @@ function RoutinesDashboard({
               </div>
             ) : null}
           </div>
-          <div className="automations-detail" role="region" aria-label="Routine detail" ref={detailPanel} tabIndex={-1}>
+          <div className="automations-detail" role="region" aria-label="Routine Detail" ref={detailPanel} tabIndex={-1}>
             {adding ? (
               <JobEditor
                 chats={chats}
@@ -721,7 +721,7 @@ function RoutinesDashboard({
               />
             ) : badId ? (
               <div className="automations-alert" role="alert">
-                <p className="m-0 text-[0.9rem]">That routine link is not a valid routine.</p>
+                <p className="m-0 text-[0.9rem]">That Routine Link Is Not a Valid Routine.</p>
                 <div className="automations-actions">
                   <a className="automations-row" href={listHref}>
                     Back to routines
@@ -731,7 +731,7 @@ function RoutinesDashboard({
             ) : selectedId && !selected ? (
               jobsApi.error ? (
                 <div className="automations-alert" role="alert">
-                  <p className="m-0 text-[0.9rem]">Routine unavailable: {jobsApi.error}</p>
+                  <p className="m-0 text-[0.9rem]">Routine Unavailable: {jobsApi.error}</p>
                   <div className="automations-actions">
                     <a className="automations-row" href={listHref}>
                       Back to routines
@@ -743,7 +743,7 @@ function RoutinesDashboard({
                 </div>
               ) : verifyError ? (
                 <div className="automations-alert" role="alert">
-                  <p className="m-0 text-[0.9rem]">Could not confirm this routine: {verifyError}</p>
+                  <p className="m-0 text-[0.9rem]">Could Not Confirm This Routine: {verifyError}</p>
                   <div className="automations-actions">
                     <a className="automations-row" href={listHref}>
                       Back to routines
@@ -755,7 +755,7 @@ function RoutinesDashboard({
                 </div>
               ) : verifiedGone ? (
                 <div className="automations-alert" role="alert">
-                  <p className="m-0 text-[0.9rem]">This routine is gone — it was removed or the link is stale.</p>
+                  <p className="m-0 text-[0.9rem]">This Routine Is Gone — It Was Removed or the Link Is Stale.</p>
                   <div className="automations-actions">
                     <a className="automations-row" href={listHref}>
                       Back to routines
@@ -791,7 +791,7 @@ function RoutinesDashboard({
                 ) : null}
               </>
             ) : (
-              <Empty title="No routine selected">
+              <Empty title="No Routine Selected">
                 Pick a run on the left, or start a new routine. A link straight to a routine opens it here.
               </Empty>
             )}
@@ -845,17 +845,17 @@ export default function CronPage() {
                  nothing accounting for the other four. Name the difference. */
               {
                 t:
-                  (scheduled.length === 1 ? ' job scheduled' : ' jobs scheduled') +
+                  (scheduled.length === 1 ? ' Job Scheduled' : ' Jobs Scheduled') +
                   ((jobs.data?.jobs ?? []).length > scheduled.length
-                    ? ` of ${(jobs.data?.jobs ?? []).length} listed`
+                    ? ` of ${(jobs.data?.jobs ?? []).length} Listed`
                     : '') +
                   '. Next: '
               },
-              { n: soonest.name ?? 'a job' },
+              { n: soonest.name ?? 'A Job' },
               { t: ' ' },
               { n: until(Date.parse(soonest.next_run_at!) / 1000) }
             ]
-          : [{ t: jobs.error ? 'Schedule unavailable' : jobs.loading ? 'Loading schedule…' : 'Nothing scheduled' }]
+          : [{ t: jobs.error ? 'Schedule Unavailable' : jobs.loading ? 'Loading Schedule…' : 'Nothing Scheduled' }]
       }
       actions={
         <Button variant="primary" onClick={() => setAdding((v) => !v)}>
@@ -867,7 +867,7 @@ export default function CronPage() {
       <Toaster />
 
       {adding && (
-        <Section title="New job">
+        <Section title="New Job">
           <JobEditor
             chats={chats}
             onDone={() => {

@@ -125,7 +125,7 @@ function Dashboard() {
     'chats/requests': 'Requests',
     'system/appearance': 'Appearance'
   }
-  const title = routeTitles[path] ?? destinations.find(([key]) => key === section)?.[1] ?? 'Page unavailable'
+  const title = routeTitles[path] ?? destinations.find(([key]) => key === section)?.[1] ?? 'Page Unavailable'
   const drawer = useRef<HTMLDialogElement>(null)
   const [toolsHost, setToolsHost] = useState<HTMLDivElement | null>(null)
   useEffect(() => {
@@ -436,7 +436,7 @@ function Dashboard() {
                     ) : View ? (
                       <View />
                     ) : (
-                      <p>Page unavailable.</p>
+                      <p>Page Unavailable.</p>
                     )}
                   </div>
                 </WorkspaceErrorBoundary>

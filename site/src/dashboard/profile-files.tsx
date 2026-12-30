@@ -44,7 +44,7 @@ export default function ProfileFiles({ active }: { active: boolean }) {
         }
       },
       () => {
-        if (live) setIssue('Could not load the core persona catalogue.')
+        if (live) setIssue('Could Not Load the Core Persona Catalogue.')
       }
     )
     return () => {
@@ -109,7 +109,7 @@ export default function ProfileFiles({ active }: { active: boolean }) {
     <section className="profile-files-grid">
       <div className="dashboard-pane profile-file-picker">
         <h2>Profile Files</h2>
-        <p>Choose a loaded character pack and its configuration document.</p>
+        <p>Choose a Loaded Character Pack and Its Configuration Document.</p>
         {packs?.length ? (
           <>
             <fieldset disabled={busy || dirty}>
@@ -132,7 +132,7 @@ export default function ProfileFiles({ active }: { active: boolean }) {
             <a href={studioHref(studioPaths.edit(id))}>Open in Character Studio</a>
           </>
         ) : packs ? (
-          <p>No character packs loaded.</p>
+          <p>No Character Packs Loaded.</p>
         ) : (
           !issue && <Loading />
         )}
@@ -148,10 +148,10 @@ export default function ProfileFiles({ active }: { active: boolean }) {
           <>
             <p>
               {doc.writable
-                ? 'Editable data pack'
+                ? 'Editable Data Pack'
                 : doc.source === 'repository'
-                  ? 'Read-only built-in pack'
-                  : 'Read-only data pack · Studio cannot replace the full pack safely'}{' '}
+                  ? 'Read-Only Built-In Pack'
+                  : 'Read-Only Data Pack · Studio Cannot Replace the Full Pack Safely'}{' '}
               · {doc.card.displayName}
             </p>
             <Textarea

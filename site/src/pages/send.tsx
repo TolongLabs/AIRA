@@ -178,15 +178,15 @@ export default function SendPage({ chat }: { chat?: CoreChat } = {}) {
 
   const dashboard = useContext(DashboardContext)
   return (
-    <Shell page="send" title="Send a file">
+    <Shell page="send" title="Send a File">
       <Toaster />
 
       <div className={dashboard ? 'workspace-grid file-delivery' : undefined}>
-        <Section title={dashboard ? 'File Delivery' : 'New send'}>
+        <Section title={dashboard ? 'File Delivery' : 'New Send'}>
           {view.loading && !data ? (
             <Loading />
           ) : !data ? (
-            <Empty title="The page could not load">{view.error ?? 'No answer from the server.'}</Empty>
+            <Empty title="The Page Could Not Load">{view.error ?? 'No Answer from the Server.'}</Empty>
           ) : (
             <Card className="p-5 sm:p-6">
               <div className="grid gap-6">
@@ -485,9 +485,9 @@ export default function SendPage({ chat }: { chat?: CoreChat } = {}) {
           )}
         </Section>
 
-        <Section title={dashboard ? 'Recent Sends' : 'Recent sends'}>
+        <Section title="Recent Sends">
           {!rows.length ? (
-            <Empty>Nothing has been sent from this page yet.</Empty>
+            <Empty>Nothing Has Been Sent from This Page Yet.</Empty>
           ) : (
             <Card className="p-0">
               {rows.map((r, i) => (

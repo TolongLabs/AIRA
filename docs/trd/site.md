@@ -470,7 +470,7 @@ Each card shows exactly one state:
 | ------------- | -------------------------------------------------------------------- | ------------------------------------------ |
 | `loading`     | No answer yet                                                        | First paint                                |
 | `ready`       | Data from an authenticated answer                                    | Chats, Activity                            |
-| `empty`       | The source answered and holds nothing                                | No chats yet                               |
+| `empty`       | The source answered and holds nothing                                | No Chats Yet                               |
 | `offline`     | The source exists and did not answer. A standalone card offers Retry | The core stopped                           |
 | `denied`      | The source refused the credential (401) or the page's address (403)  | A replaced owner token                     |
 | `unsupported` | This installation has no such source. The card names the reason      | Library; Routines without a host scheduler |

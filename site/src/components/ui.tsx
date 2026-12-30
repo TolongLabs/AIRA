@@ -265,7 +265,7 @@ export function Picker({
     <>
       {!shown.length && (
         <p role="presentation" className="m-0 px-3 py-2 text-[0.85rem] text-muted">
-          nothing matches “{q}”
+          Nothing Matches “{q}”
         </p>
       )}
       {hidden > 0 && (
