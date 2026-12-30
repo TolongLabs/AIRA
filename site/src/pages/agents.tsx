@@ -112,7 +112,7 @@ export default function AgentsPage() {
         {conflicted && (
           <ConfirmAction
             label="Clear Conflict"
-            question={'Clear the identity conflict for ' + name + '?'}
+            question={'Clear the Identity Conflict for ' + name + '?'}
             warning="The bridge must verify the identity again."
             disabled={pending}
             failureText={error}
@@ -122,7 +122,7 @@ export default function AgentsPage() {
         {allowed && connections > 0 && (
           <ConfirmAction
             label="Disconnect All"
-            question={'Disconnect all agents for ' + name + '?'}
+            question={'Disconnect All Agents for ' + name + '?'}
             warning="This deletes their sessions and waiting messages. They can connect again."
             disabled={pending}
             failureText={error}
@@ -132,7 +132,7 @@ export default function AgentsPage() {
         {allowed ? (
           <ConfirmAction
             label="Remove"
-            question={'Remove agent access for ' + name + '?'}
+            question={'Remove Agent Access for ' + name + '?'}
             warning="This disconnects every machine and deletes sessions and waiting messages. They will need your permission to reconnect."
             disabled={pending}
             failureText={error}
@@ -159,7 +159,7 @@ export default function AgentsPage() {
             </Button>
             <ConfirmAction
               label="Block"
-              question={'Block agent requests from ' + name + '?'}
+              question={'Block Agent Requests from ' + name + '?'}
               warning={
                 (allowed ? 'This also removes their agent access. ' : '') +
                 'They can still chat with AIRA. You can unblock them here later.'

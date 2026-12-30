@@ -58,7 +58,7 @@ export default function SelectionTable<T>({
   page,
   pageSize = SELECTION_PAGE_SIZE,
   onPageChange: setPage,
-  emptyMessage = 'No matching rows.'
+  emptyMessage = 'No Matching Rows.'
 }: SelectionTableProps<T>) {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const [pendingId, setPendingId] = useState<string | null>(null)
@@ -325,7 +325,7 @@ export default function SelectionTable<T>({
           >
             <Dialog.Title>{pending?.label ?? 'Review Selection'}</Dialog.Title>
             <Dialog.Description>
-              {pending?.confirmMessage ?? 'Review the ' + itemLabel.toLowerCase() + ' included in this selection.'}
+              {pending?.confirmMessage ?? 'Review the ' + itemLabel + ' Included in This Selection.'}
             </Dialog.Description>
             <ul className="selection-review-list">
               {[...selected]

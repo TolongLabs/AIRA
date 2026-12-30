@@ -448,7 +448,7 @@ it('library opaque id opens, graph focuses it, and a refused item recovers on re
     // Refusal shows recovery UI, and a retry after the host recovers renders the entry.
     state.failItemOnce = true
     await page.goto(fixture.origin + '/app/preview/library/item/' + ENCODED_ITEM)
-    await expect(page.getByRole('heading', { name: 'Could not load this entry' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Could Not Load This Entry' })).toBeVisible()
     await page.getByRole('button', { name: 'Retry' }).click()
     await expect(page.getByRole('heading', { name: '架空' }).first()).toBeVisible()
 
@@ -498,7 +498,7 @@ it('markets cold tabs render fixtures and an unavailable settings source offers 
 
     await page.goto(fixture.origin + '/app/preview/markets/alerts')
     await expect(page.getByRole('link', { name: 'Alerts and Delivery' })).toHaveAttribute('aria-current', 'page')
-    await expect(page.getByRole('heading', { name: 'Armed alerts' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Armed Alerts' })).toBeVisible()
     await expect(page.getByText('goes below')).toBeVisible()
 
     await page.goto(fixture.origin + '/app/preview/markets/news')
@@ -507,7 +507,7 @@ it('markets cold tabs render fixtures and an unavailable settings source offers 
 
     state.failSettings = true
     await page.goto(fixture.origin + '/app/preview/markets/alerts')
-    await expect(page.getByText(/Alerts unavailable/)).toBeVisible()
+    await expect(page.getByText(/Alerts Unavailable/)).toBeVisible()
     state.failSettings = false
     await page.getByRole('button', { name: 'Retry' }).first().click()
     await expect(page.getByText('goes below')).toBeVisible()
@@ -558,12 +558,12 @@ it('automations shows a managed routine read-only, and missing/failed lookups re
     await expect(detail.getByText(/goes to Field Notes/)).toBeVisible()
 
     await page.goto(fixture.origin + '/app/preview/automations/routines/no-such-job')
-    await expect(page.getByText('This routine is gone')).toBeVisible()
+    await expect(page.getByText('This Routine Is Gone')).toBeVisible()
     await expect(page.getByRole('link', { name: 'Back to routines' }).first()).toBeVisible()
 
     state.failCron = true
     await page.goto(fixture.origin + '/app/preview/automations/routines/fixture-morning')
-    await expect(page.getByText('Routine unavailable')).toBeVisible()
+    await expect(page.getByText('Routine Unavailable')).toBeVisible()
     state.failCron = false
     await page.getByRole('button', { name: 'Retry' }).first().click()
     await expect(detail.locator('.automations-detail-prompt')).toHaveText('Ask him how he slept')
@@ -1802,7 +1802,7 @@ it('creates personas from the catalogue, keeps section drafts and uses the local
     await expect(sim.locator('.wa-turn .wa-bubble')).toHaveCount(2)
     await sim.getByRole('button', { name: 'Turn details' }).click()
     await expect(sim.getByText('Estimated prompt')).toBeVisible()
-    await sim.getByText('Fixed lines', { exact: true }).click()
+    await sim.getByText('Fixed Lines', { exact: true }).click()
     await expect(sim.getByText('agents.finished.1', { exact: true })).toBeVisible()
     await screenshot(sim, 'simulator')
     await sim.close()
@@ -1864,9 +1864,9 @@ it('keeps System tabs and device appearance usable on desktop and phone', async 
       ['models', 'Primary Model'],
       ['core-config', 'Core Configuration'],
       ['credentials', 'Core Credentials'],
-      ['providers', 'Web search'],
-      ['markets', 'The default watchlist'],
-      ['voice', 'Voice notes'],
+      ['providers', 'Web Search'],
+      ['markets', 'The Default Watchlist'],
+      ['voice', 'Voice Notes'],
       ['home', 'Home Assistant'],
       ['files', 'card.yml']
     ]) {

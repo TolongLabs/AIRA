@@ -79,7 +79,7 @@ const SECTIONS = [
   { key: 'character', label: 'Character' },
   { key: 'reply', label: 'Reply' },
   { key: 'features', label: 'Features' },
-  { key: 'quiet', label: 'Quiet hours' },
+  { key: 'quiet', label: 'Quiet Hours' },
   { key: 'access', label: 'Access' },
   { key: 'send', label: 'Send Message' }
 ] as const
@@ -112,7 +112,7 @@ function SocialPlatforms({
         </p>
       ) : !platforms ? (
         <div className="flex items-center gap-2">
-          <span>Platforms unavailable.</span>
+          <span>Platforms Unavailable.</span>
           <Button size="sm" variant="ghost" onClick={catalog.reload}>
             Retry
           </Button>
@@ -159,7 +159,7 @@ function SocialPlatforms({
           })}
         </fieldset>
       ) : (
-        <p className="m-0">No enabled platforms.</p>
+        <p className="m-0">No Enabled Platforms.</p>
       )}
     </div>
   )
@@ -544,7 +544,7 @@ function NameCallField({
                   </span>
                 ))
               ) : (
-                <span className="text-[0.8rem] text-faint">No character names loaded.</span>
+                <span className="text-[0.8rem] text-faint">No Character Names Loaded.</span>
               )}
             </div>
 
@@ -1202,9 +1202,9 @@ function ChatRow({
                         disabled={busy || !activation.accepts}
                       />
                     ) : charactersError ? (
-                      <Empty>Character list unavailable: {charactersError}</Empty>
+                      <Empty>Character List Unavailable: {charactersError}</Empty>
                     ) : (
-                      <Empty>No character pack is loaded.</Empty>
+                      <Empty>No Character Pack Is Loaded.</Empty>
                     )}
                   </SettingRow>
                   <SettingRow
@@ -1979,7 +1979,7 @@ function PersonaFooter({
   )
 
   return (
-    <Section title="Tool footer">
+    <Section title="Tool Footer">
       {loading && characters.length === 0 ? (
         <div className="flex items-center gap-2 text-muted">
           <Spinner /> loading…
@@ -1987,7 +1987,7 @@ function PersonaFooter({
       ) : error ? (
         <Empty>{error}</Empty>
       ) : ordered.length === 0 ? (
-        <Empty>No character pack is loaded.</Empty>
+        <Empty>No Character Pack Is Loaded.</Empty>
       ) : (
         <div className="flex flex-col gap-4">
           {ordered.map((pack) => (
@@ -2046,13 +2046,13 @@ export default function ChatsPage({
     if (!pack)
       return (
         <p role="status">
-          {packs.loading ? 'Loading…' : packs.error ? 'Character unavailable.' : 'Character no longer exists.'}
+          {packs.loading ? 'Loading…' : packs.error ? 'Character Unavailable.' : 'Character No Longer Exists.'}
         </p>
       )
     return (
       <>
         <a href={dashboardHref('characters')}>Character Studio</a>
-        <h2>{pack.displayName} tool footer</h2>
+        <h2>{pack.displayName} Tool Footer</h2>
         <PackFooterPanel
           pack={pack}
           footerKinds={footerKinds}
@@ -2072,7 +2072,7 @@ export default function ChatsPage({
     if (!chat)
       return (
         <p role="status">
-          {chats.loading ? 'Loading…' : chats.error ? 'Chat settings unavailable.' : 'Chat no longer exists.'}
+          {chats.loading ? 'Loading…' : chats.error ? 'Chat Settings Unavailable.' : 'Chat No Longer Exists.'}
         </p>
       )
 
@@ -2107,8 +2107,8 @@ export default function ChatsPage({
       title="Chats"
       hero={
         all.length
-          ? [{ n: all.length }, { t: all.length === 1 ? ' chat. ' : ' chats. ' }, { n: on.length }, { t: ' on.' }]
-          : [{ t: chats.error ? 'Chat list unavailable' : chats.loading ? 'Loading chats…' : 'No chats yet' }]
+          ? [{ n: all.length }, { t: all.length === 1 ? ' Chat. ' : ' Chats. ' }, { n: on.length }, { t: ' On.' }]
+          : [{ t: chats.error ? 'Chat List Unavailable' : chats.loading ? 'Loading Chats…' : 'No Chats Yet' }]
       }
     >
       <Section title="Chats">
@@ -2129,7 +2129,7 @@ export default function ChatsPage({
             <Group title="Off" note={`${off.length} not answered until switched on`} chats={off} {...shared} />
           </div>
         )}
-        {tools.error && <p className="mt-4 text-[0.8rem] text-down">Tool call modes unavailable: {tools.error}</p>}
+        {tools.error && <p className="mt-4 text-[0.8rem] text-down">Tool Call Modes Unavailable: {tools.error}</p>}
         {packs.data?.faults.length ? (
           <p className="mt-4 text-[0.8rem] text-down">
             {packs.data.faults.length} character pack{packs.data.faults.length === 1 ? '' : 's'} did not load:{' '}

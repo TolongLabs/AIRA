@@ -71,7 +71,7 @@ export function GenerateButton({
     <div className="mt-2 rounded-card border border-accent/40 bg-accent-soft/40 p-3">
       <div className="flex items-center justify-between gap-2">
         <span className="font-mono text-[0.68rem] font-medium uppercase tracking-[0.14em] text-accent">
-          Write it for me
+          Write It for Me
         </span>
         <button
           type="button"
@@ -83,7 +83,7 @@ export function GenerateButton({
         </button>
       </div>
 
-      <p className="mt-1 mb-2 text-[0.85rem] text-muted">Describe what it should do in one line.</p>
+      <p className="mt-1 mb-2 text-[0.85rem] text-muted">Describe What It Should Do in One Line.</p>
 
       <div className="flex flex-wrap gap-2">
         <Input
@@ -107,7 +107,7 @@ export function GenerateButton({
 
       {typeof draft === 'string' && draft && (
         <div className="mt-3">
-          <p className="m-0 mb-1.5 text-[0.78rem] text-muted">Draft — yours to keep or bin:</p>
+          <p className="m-0 mb-1.5 text-[0.78rem] text-muted">Draft — Yours to Keep or Bin:</p>
           <div className="max-h-64 overflow-auto rounded-card border border-line bg-card p-3 text-[0.92rem] leading-relaxed whitespace-pre-wrap">
             {draft}
           </div>

@@ -168,14 +168,14 @@ function CharacterChoice({ requests, row, card }: { requests: Requests; row: Acc
     <>
       {read.error !== undefined && (
         <div role="alert" className="flex flex-wrap items-center gap-3">
-          <p className="m-0 text-down">The character list could not be read.</p>
+          <p className="m-0 text-down">The Character List Could Not Be Read.</p>
           <Button size="sm" variant="outline" onClick={reload}>
             Retry
           </Button>
         </div>
       )}
       {!characters && read.error === undefined && <Loading>Loading characters…</Loading>}
-      {characters && !characters.length && <Empty>No character pack is loaded.</Empty>}
+      {characters && !characters.length && <Empty>No Character Pack Is Loaded.</Empty>}
       {characters && characters.length > 0 && (
         <div className="flex flex-col gap-1">
           <span>Character</span>
@@ -204,7 +204,7 @@ function CharacterChoice({ requests, row, card }: { requests: Requests; row: Acc
           <dl aria-labelledby={previewId} className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
             <dt className="text-muted">Name</dt>
             <dd className="m-0 [overflow-wrap:anywhere]">{chosen.displayName}</dd>
-            <dt className="text-muted">Id</dt>
+            <dt className="text-muted">ID</dt>
             <dd className="m-0 break-all">{chosen.id}</dd>
             <dt className="text-muted">Languages</dt>
             <dd className="m-0 [overflow-wrap:anywhere]">{chosen.languages.join(', ') || 'No language set'}</dd>
@@ -465,7 +465,7 @@ function Managed() {
 function Unavailable() {
   return (
     <Section title="Requests">
-      <Empty>Requests is not available on this installation (capability_unavailable).</Empty>
+      <Empty>Requests Is Not Available on This Installation (capability_unavailable).</Empty>
       <p className="m-0">
         <a href={dashboardHref('chats')}>Back to Chat Directory</a>
       </p>
@@ -485,7 +485,7 @@ function Standalone() {
   if (health.error === undefined) return <Loading>Loading requests…</Loading>
   return (
     <div role="alert" className="flex flex-wrap items-center gap-3">
-      <p className="m-0 text-down">The requests could not be read.</p>
+      <p className="m-0 text-down">The Requests Could Not Be Read.</p>
       <Button size="sm" variant="outline" onClick={reload}>
         Retry
       </Button>

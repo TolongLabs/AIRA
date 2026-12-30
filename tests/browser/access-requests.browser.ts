@@ -115,8 +115,8 @@ it('decides every request by keyboard and keeps numbers and names on the screen 
     'Approved Chats',
     'Declined and Blocked'
   ])
-  await section(page, 'Approved Chats').getByText('No chat is approved.').waitFor()
-  await section(page, 'Declined and Blocked').getByText('No chat is declined or blocked.').waitFor()
+  await section(page, 'Approved Chats').getByText('No Chat Is Approved.').waitFor()
+  await section(page, 'Declined and Blocked').getByText('No Chat Is Declined or Blocked.').waitFor()
 
   // The number is the heading. The name is one quoted line with no direction control left in it.
   await row(page, PHONE).getByText('Name on WhatsApp: “Sample Person”').waitFor()
@@ -252,7 +252,7 @@ it('words a refusal, holds an unknown result and never repeats or invents a deci
     await row(page, PHONE)
       .getByText(/The result is not confirmed/)
       .waitFor()
-    await page.getByRole('alert').getByText('The requests could not be read.', { exact: false }).waitFor()
+    await page.getByRole('alert').getByText('The Requests Could Not Be Read.', { exact: false }).waitFor()
     for (const name of ['Approve DM', 'Decline', 'Block'])
       expect(await button(row(page, PHONE), name).isDisabled()).toBe(true)
     await page.unroute('**/owner-api/core/access')
@@ -270,7 +270,7 @@ it('words a refusal, holds an unknown result and never repeats or invents a deci
     await refocus(page)
     await page.getByRole('alert').waitFor()
     expect(await decline.isDisabled()).toBe(true)
-    expect(await page.getByText('No chat is waiting.').count()).toBe(0)
+    expect(await page.getByText('No Chat Is Waiting.').count()).toBe(0)
     await page.unroute('**/owner-api/core/access')
     await refocus(page)
     await page.getByRole('alert').waitFor({ state: 'detached' })
@@ -337,7 +337,7 @@ it('reads again every 30 seconds while it is visible, and not while it is hidden
   const core = await site()
   const { page, requests } = await open(core, 'chats/requests', true)
   await signIn(page, core)
-  await page.getByText('No chat is waiting.').waitFor()
+  await page.getByText('No Chat Is Waiting.').waitFor()
   core.report({ address: jid(PHONE) })
   await page.clock.fastForward(30_000)
   await row(page, PHONE).waitFor()
@@ -358,7 +358,7 @@ it('shows the capability notice outside the managed runtime and asks for no requ
     const { page, requests } = await open(core)
     // A host page needs no request to know that it has none, so no sign-in is asked for.
     if (options.hermes) await signIn(page, core)
-    await page.getByText(/Requests is not available on this installation/).waitFor()
+    await page.getByText(/Requests Is Not Available on This Installation/).waitFor()
     // Health only, read again after sign-in.
     if (options.hermes) expect([...new Set(requests)]).toEqual(['/owner-api/core/health'])
     else expect(requests).toEqual([])

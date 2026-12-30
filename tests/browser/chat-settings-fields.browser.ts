@@ -262,8 +262,8 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
       await expect(panel.getByRole('group', { name: 'Social post platforms' })).toBeVisible()
       await expect(panel.getByRole('group', { name: 'Post media platforms' })).toBeVisible()
 
-      await tab('Quiet hours').click()
-      await expect(panel.getByText('Quiet hours', { exact: true })).toBeVisible()
+      await tab('Quiet Hours').click()
+      await expect(panel.getByText('Quiet Hours', { exact: true })).toBeVisible()
       const startHour = panel.getByRole('combobox', { name: 'From hour' })
       const endHour = panel.getByRole('combobox', { name: 'Until hour' })
       await startHour.click()
@@ -357,7 +357,7 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
       await expect(
         page.getByText('Name-call names, per-platform switches, sender access, mute and model stay on')
       ).toBeVisible()
-      const defaultsSection = page.getByRole('region', { name: 'Chat defaults' })
+      const defaultsSection = page.getByRole('region', { name: 'Chat Defaults' })
       const defaultsLanguage = defaultsSection.getByLabel('language code')
       const scope = page.getByRole('complementary', { name: 'Defaults level' })
       const defaultsLanguageHeader = defaultsSection.getByText('Language', { exact: true }).locator('xpath=..')
@@ -378,7 +378,7 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
       await defaultsPhotos.click()
       await expect(defaultsPhotosHeader.getByText('Set here', { exact: true })).toBeVisible()
       await expect(defaultsPhotos).not.toBeChecked()
-      await scope.getByRole('button', { name: 'Group defaults', exact: true }).click()
+      await scope.getByRole('button', { name: 'Group Defaults', exact: true }).click()
       await expect(defaultsLanguage).toHaveValue('en')
       await expect(defaultsLanguageHeader.getByRole('button', { name: 'Use Defaults', exact: true })).toHaveCount(0)
       await setDefaultLanguage('ms')
@@ -415,7 +415,7 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
       try {
         await Promise.all([
           page.waitForRequest((request) => isGroupDefaultsRead(new URL(request.url()))),
-          scope.getByRole('button', { name: 'Group defaults', exact: true }).click()
+          scope.getByRole('button', { name: 'Group Defaults', exact: true }).click()
         ])
         await expect(defaultsLanguage).toHaveCount(0)
       } finally {
@@ -428,7 +428,7 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
       await defaultsPhotosHeader.getByRole('button', { name: 'Use Defaults', exact: true }).click()
       await expect(defaultsPhotosHeader.getByText('From global', { exact: true })).toBeVisible()
       await expect(defaultsPhotos).not.toBeChecked()
-      await scope.getByRole('button', { name: 'DM defaults', exact: true }).click()
+      await scope.getByRole('button', { name: 'DM Defaults', exact: true }).click()
       await expect(defaultsPhotosHeader.getByText('From global', { exact: true })).toBeVisible()
       await expect(defaultsPhotos).not.toBeChecked()
       await defaultsPhotos.click()
@@ -437,7 +437,7 @@ it('chat settings fields show controls, sources, clear and next turn in chromium
       await page.goto(origin + '/app/preview/chats/' + encodeURIComponent(dm.chatId) + '/settings#features')
       await photoOverride('from DM defaults', true)
       await page.goto(origin + '/app/preview/chats/defaults')
-      await scope.getByRole('button', { name: 'DM defaults', exact: true }).click()
+      await scope.getByRole('button', { name: 'DM Defaults', exact: true }).click()
       await expect(defaultsPhotosHeader.getByText('Set here', { exact: true })).toBeVisible()
       await defaultsPhotosHeader.getByRole('button', { name: 'Use Defaults', exact: true }).click()
       await expect(defaultsPhotosHeader.getByText('From global', { exact: true })).toBeVisible()

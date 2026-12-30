@@ -50,12 +50,12 @@ function typeLabel(t: string): string {
   return `${one}s`
 }
 const TYPE_ONE: Record<string, string> = {
-  song: 'song',
-  vocab: 'word',
-  grammar: 'pattern',
-  artist: 'artist',
-  note: 'note',
-  topic: 'topic'
+  song: 'Song',
+  vocab: 'Word',
+  grammar: 'Pattern',
+  artist: 'Artist',
+  note: 'Note',
+  topic: 'Topic'
 }
 /* The data hues from DESIGN.md, as the classes Tailwind has already compiled.
    A type's colour is text and a hairline, never a fill — squint and the page
@@ -489,7 +489,7 @@ function ItemView({ id, go }: { id: string; go: (to: string) => void }) {
       {body && <NoteBody body={body} />}
 
       {lines.length > 0 && (
-        <Section title={`Line by line · ${lines.length}`}>
+        <Section title={`Line by Line · ${lines.length}`}>
           <SongBody lines={lines} index={byTitle} go={go} />
         </Section>
       )}
@@ -682,7 +682,7 @@ function Overview({ data, go }: { data: LibIndex; go: (to: string) => void }) {
   const k = (n?: number) => (n == null ? '—' : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
   return (
     <>
-      <Section title="In the library">
+      <Section title="In the Library">
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           {data.types.map((t) => (
             <button
@@ -705,7 +705,7 @@ function Overview({ data, go }: { data: LibIndex; go: (to: string) => void }) {
       </Section>
 
       {led && (
-        <Section title="What it cost">
+        <Section title="What It Cost">
           <Card className="p-5">
             <p className="mt-0 mb-4 max-w-prose text-[0.9rem] text-muted">
               The songs the library holds now, and what building them cost — fetching, glossing and filing, not talking
@@ -823,19 +823,19 @@ function LibraryLegacyPage() {
         data && data.types.length
           ? [
               { n: num(data.counts.vocab ?? 0) },
-              { t: ' words, ' },
+              { t: ' Words, ' },
               { n: num(data.counts.grammar ?? 0) },
-              { t: ' patterns and ' },
+              { t: ' Patterns and ' },
               { n: num(data.counts.song ?? 0) },
-              { t: ' songs, cross-linked ' },
+              { t: ' Songs, Cross-Linked ' },
               { n: num(data.edges) },
-              { t: ' ways' }
+              { t: ' Ways' }
             ]
-          : [{ t: data ? 'Nothing filed yet' : 'Loading the library…' }]
+          : [{ t: data ? 'Nothing Filed Yet' : 'Loading the Library…' }]
       }
     >
       <Toaster />
-      {idx.error && <Card className="border-down/40 p-4 text-down">Could not load the library: {idx.error}</Card>}
+      {idx.error && <Card className="border-down/40 p-4 text-down">Could Not Load the Library: {idx.error}</Card>}
       {idx.loading && !data && (
         <div className="flex items-center gap-2 text-muted">
           <Spinner /> loading…
@@ -873,8 +873,8 @@ function LibraryLegacyPage() {
           {hits ? (
             <Section
               title={
-                `${hits.total} match${hits.total === 1 ? '' : 'es'}` +
-                (hits.total > hits.rows.length ? ` — showing ${hits.rows.length}` : '')
+                `${hits.total} Match${hits.total === 1 ? '' : 'es'}` +
+                (hits.total > hits.rows.length ? ` — Showing ${hits.rows.length}` : '')
               }
             >
               {hits.rows.length ? (
@@ -890,7 +890,7 @@ function LibraryLegacyPage() {
                   ))}
                 </div>
               ) : (
-                <Empty>Nothing filed under that yet.</Empty>
+                <Empty>Nothing Filed Under That Yet.</Empty>
               )}
             </Section>
           ) : isItem ? (
@@ -912,7 +912,7 @@ function LibraryLegacyPage() {
                   ))}
                 </div>
               ) : (
-                <Empty>Nothing filed under {typeLabel(tab).toLowerCase()} yet.</Empty>
+                <Empty>Nothing Filed Under {typeLabel(tab)} Yet.</Empty>
               )}
             </Section>
           )}
@@ -1053,7 +1053,7 @@ function FilingActivity({ data }: { data: LibIndex }) {
       for (const i of list) if (i.when) counts.set(i.when, (counts.get(i.when) ?? 0) + 1)
     return [...counts.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1)).slice(0, 14)
   }, [data])
-  if (!rows.length) return <Empty>No filing dates recorded yet.</Empty>
+  if (!rows.length) return <Empty>No Filing Dates Recorded Yet.</Empty>
   return (
     <ul className="lib-dash-facts">
       {rows.map(([day, n]) => (
@@ -1067,7 +1067,7 @@ function FilingActivity({ data }: { data: LibIndex }) {
 
 function LedgerCosts({ data }: { data: LibIndex }) {
   const led = data.ledger?.total
-  if (!led) return <Empty>No cost figures recorded yet.</Empty>
+  if (!led) return <Empty>No Cost Figures Recorded Yet.</Empty>
   const k = (n?: number) => (n == null ? '—' : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
   return (
     <div>
@@ -1188,8 +1188,8 @@ function DashboardSelectedItem({
     const gone = /404|not found|no longer/i.test(err ?? '')
     return (
       <div className="lib-dash-card" role="alert">
-        <h2>{gone ? 'No longer filed' : 'Could not load this entry'}</h2>
-        <p className="text-muted">{gone ? 'This entry was removed or never existed.' : err}</p>
+        <h2>{gone ? 'No Longer Filed' : 'Could Not Load This Entry'}</h2>
+        <p className="text-muted">{gone ? 'This Entry Was Removed or Never Existed.' : err}</p>
         <div className="lib-dash-actions">
           <a href={withQuery(dashboardHref('library'), searchQs)}>Back to collection</a>
           {!gone && (
@@ -1325,7 +1325,7 @@ function LibraryDashboard({ view, selectedId, initialSearch, initialType, initia
       {idx.error && (
         <p role="alert">
           {typeof navigator !== 'undefined' && navigator.onLine === false ? 'You are offline. ' : ''}
-          Could not load the library: {idx.error}{' '}
+          Could Not Load the Library: {idx.error}{' '}
           <button type="button" onClick={() => void idx.reload()}>
             Retry
           </button>
@@ -1348,7 +1348,7 @@ function LibraryDashboard({ view, selectedId, initialSearch, initialType, initia
         <div className="lib-dash-card">
           <h2>Knowledge Graph</h2>
           <p className="text-muted">
-            {num(data.edges)} connections across {num(Object.values(data.items).flat().length)} entries.
+            {num(data.edges)} Connections Across {num(Object.values(data.items).flat().length)} Entries.
           </p>
           <div className="lib-dash-actions">
             <a href={libraryGraphHref(decodedSelected ?? undefined)}>
@@ -1402,7 +1402,7 @@ function LibraryDashboard({ view, selectedId, initialSearch, initialType, initia
                 ))}
               </div>
             ) : (
-              <Empty>Nothing filed under that yet.</Empty>
+              <Empty>Nothing Filed Under That Yet.</Empty>
             )}
             {hits && (
               <p className="text-muted" aria-live="polite">
@@ -1462,7 +1462,7 @@ function LibraryDashboard({ view, selectedId, initialSearch, initialType, initia
                   </div>
                 </div>
               ) : (
-                <Empty>Pick an entry to read it here.</Empty>
+                <Empty>Pick an Entry to Read It Here.</Empty>
               )}
               <div className="lib-dash-summary">
                 <h3>Filing Activity</h3>

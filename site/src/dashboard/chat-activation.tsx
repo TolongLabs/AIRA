@@ -187,8 +187,8 @@ export function ChatActivation({ activation }: { activation: ReturnType<typeof u
   let body = null
   if (!chosen && !characters.length) {
     if (source.settled < source.started) body = <Loading>Loading characters…</Loading>
-    else if (source.error) body = <Empty>Character list unavailable: {source.error}</Empty>
-    else body = <Empty>No character pack is loaded.</Empty>
+    else if (source.error) body = <Empty>Character List Unavailable: {source.error}</Empty>
+    else body = <Empty>No Character Pack Is Loaded.</Empty>
   }
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-3 border-b border-line-2 px-4 py-4">
@@ -222,7 +222,7 @@ export function ChatActivation({ activation }: { activation: ReturnType<typeof u
           <dl aria-labelledby={previewId} className="m-0 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[0.92rem]">
             <dt className="text-muted">Name</dt>
             <dd className="m-0 break-words">{chosen.displayName}</dd>
-            <dt className="text-muted">Id</dt>
+            <dt className="text-muted">ID</dt>
             <dd className="m-0 break-all">{chosen.id}</dd>
             <dt className="text-muted">Languages</dt>
             <dd className="m-0 break-words">{chosen.languages.join(', ') || 'No language set'}</dd>

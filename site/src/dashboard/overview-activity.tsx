@@ -137,7 +137,7 @@ export function ActivityCalendar({ state }: { state: CardState<InboundActivity> 
                 .reduce((a, b) => a + b, 0)
                 .toLocaleString()}
             </strong>
-            <span>inbound messages · 13 weeks</span>
+            <span>Inbound Messages · 13 Weeks</span>
           </div>
           <div className="traffic-calendar">
             <div className="traffic-axis" aria-hidden="true">

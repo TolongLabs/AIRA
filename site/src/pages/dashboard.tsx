@@ -18,25 +18,25 @@ const BRAIN_TILES = [
   /* `note` is context, not ideas — an idea is filed as a project by
      mirror_idea, so the tile beside this one is the one that counts them. */
   {
-    label: 'notes',
+    label: 'Notes',
     keys: ['note', 'notes'],
     color: 'var(--mem)',
     href: '/app/library.html#note'
   },
   {
-    label: 'projects',
+    label: 'Projects',
     keys: ['project', 'projects'],
     color: 'var(--vocab)',
     href: '/app/library.html#project'
   },
   {
-    label: 'people',
+    label: 'People',
     keys: ['person', 'people'],
     color: 'var(--artist)',
     href: '/app/library.html#person'
   },
   {
-    label: 'topics',
+    label: 'Topics',
     keys: ['topic', 'topics'],
     color: 'var(--gram)',
     href: '/app/library.html#topic'
@@ -140,21 +140,21 @@ export default function DashboardPage() {
   const down = units.filter(([, s]) => s !== 'active').map(([u]) => u)
   const chats = data?.chat_summaries?.length ?? 0
   const hero: HeroToken[] = !data
-    ? [{ t: 'Checking on her…' }]
+    ? [{ t: 'Checking on Her…' }]
     : down.length
       ? [
           { n: down.length, tone: 'down' },
           {
-            t: down.length === 1 ? ' service down: ' : ' services down: ',
+            t: down.length === 1 ? ' Service Down: ' : ' Services Down: ',
             tone: 'down'
           },
           { n: down.join(', '), tone: 'down' }
         ]
       : [
           { n: units.length },
-          { t: ' services up, ' },
+          { t: ' Services Up, ' },
           { n: chats },
-          { t: chats === 1 ? ' chat configured' : ' chats configured' }
+          { t: chats === 1 ? ' Chat Configured' : ' Chats Configured' }
         ]
   /* The counts the metric row and the rail both read from. Kept as one object
      so the four cards and the "where to go next" details cannot disagree. */
@@ -169,7 +169,7 @@ export default function DashboardPage() {
     <Shell page="index" title="Dashboard" hero={hero}>
       <Toaster />
 
-      {error && <Card className="mb-6 border-down/40 p-4 text-down">Could not reach the brain: {error}</Card>}
+      {error && <Card className="mb-6 border-down/40 p-4 text-down">Could Not Reach the Brain: {error}</Card>}
       {loading && !data && (
         <div className="flex items-center gap-2 text-muted">
           <Spinner /> loading…
@@ -185,7 +185,7 @@ export default function DashboardPage() {
             <div className="flex min-w-0 flex-col gap-5 lg:col-span-2">
               <div className="grid grid-cols-1 gap-3 min-[480px]:grid-cols-2 sm:grid-cols-4 [&>*]:min-w-0">
                 <MetricCard
-                  label="words"
+                  label="Words"
                   value={num(lib.words)}
                   icon={Type}
                   tint="var(--vocab)"
@@ -193,7 +193,7 @@ export default function DashboardPage() {
                   caption="glossed and cross-linked"
                 />
                 <MetricCard
-                  label="songs"
+                  label="Songs"
                   value={num(lib.songs)}
                   icon={Music}
                   tint="var(--song)"
@@ -201,7 +201,7 @@ export default function DashboardPage() {
                   caption="worked through line by line"
                 />
                 <MetricCard
-                  label="patterns"
+                  label="Patterns"
                   value={num(lib.patterns)}
                   icon={BookOpen}
                   tint="var(--gram)"
@@ -209,7 +209,7 @@ export default function DashboardPage() {
                   caption="grammar patterns filed"
                 />
                 <MetricCard
-                  label="filed"
+                  label="Filed"
                   value={num(filedTotal)}
                   icon={Network}
                   tint="var(--mem)"
@@ -220,7 +220,7 @@ export default function DashboardPage() {
 
               <Card className="flex min-h-0 flex-1 flex-col p-5">
                 <CardHead
-                  title="Filed, last 14 days"
+                  title="Filed, Last 14 Days"
                   action={
                     <span className="text-[0.82rem] text-muted">
                       {filedTotal ? `${num(filedTotal)} filed` : 'a quiet fortnight'}
@@ -261,34 +261,34 @@ export default function DashboardPage() {
             <nav aria-label="Where to go next" className="flex flex-col gap-3 lg:grid lg:grid-rows-5">
               <NextCard
                 label="Library"
-                detail={`${num(lib.words)} words · ${num(lib.artists)} artists`}
+                detail={`${num(lib.words)} Words · ${num(lib.artists)} Artists`}
                 href="/app/library.html"
                 icon={BookOpen}
               />
               <NextCard
                 label="Cron"
-                detail={next ? `${next.name} ${until(next.ts)}` : 'nothing scheduled'}
+                detail={next ? `${next.name} ${until(next.ts)}` : 'Nothing Scheduled'}
                 href="/app/cron.html"
                 icon={Clock}
                 count={upcoming.length}
               />
               <NextCard
                 label="Markets"
-                detail="watchlist, charts and armed alerts"
+                detail="Watchlist, Charts and Armed Alerts"
                 href="/app/markets.html"
                 icon={LineChart}
               />
-              <NextCard label="Graph" detail="every node and how it connects" href="/app/graph.html" icon={Network} />
+              <NextCard label="Graph" detail="Every Node and How It Connects" href="/app/graph.html" icon={Network} />
               <NextCard
                 label="Settings"
-                detail={`${(data.chat_summaries ?? []).length} chats configured`}
+                detail={`${(data.chat_summaries ?? []).length} Chats Configured`}
                 href="/app/settings.html"
                 icon={Settings2}
               />
             </nav>
           </section>
 
-          <Section title="Second brain">
+          <Section title="Second Brain">
             <StatTiles tiles={BRAIN_TILES} brain={data.brain} />
             {!BRAIN_TILES.some((t) => pick(data.brain, t.keys) > 0) && (
               <p className="mt-3 mb-0 text-[0.9rem] text-muted">
@@ -303,10 +303,10 @@ export default function DashboardPage() {
               doing in a library of song vocabulary. "Filed on its own" is the
               orphan warning: a node with no edge is the thing that reads as
               random, and naming it is what makes the list make sense. */}
-          <Section title="Recently filed">
+          <Section title="Recently Filed">
             <Card className="p-5">
               <CardHead
-                title="Newest in the library"
+                title="Newest in the Library"
                 action={
                   <a className="text-[0.85rem] text-muted no-underline hover:text-accent" href="/app/graph.html">
                     see how it connects →
@@ -353,7 +353,7 @@ export default function DashboardPage() {
                     <span className="shrink-0 text-[0.78rem] text-faint">{ago(r.ts)}</span>
                   </div>
                 ))}
-                {!(data.recent ?? []).length && <Empty>Nothing filed yet.</Empty>}
+                {!(data.recent ?? []).length && <Empty>Nothing Filed Yet.</Empty>}
               </div>
             </Card>
           </Section>
@@ -395,7 +395,7 @@ export default function DashboardPage() {
                       </span>
                     </div>
                   ))}
-                  {!(data.chat_summaries ?? []).length && <Empty>No chats configured yet — start in Settings.</Empty>}
+                  {!(data.chat_summaries ?? []).length && <Empty>No Chats Configured Yet — Start in Settings.</Empty>}
                 </div>
               </Card>
 
@@ -418,7 +418,7 @@ export default function DashboardPage() {
                       <span className="shrink-0 text-[0.82rem] text-muted">{until(j.ts)}</span>
                     </div>
                   ))}
-                  {!upcoming.length && <Empty>Nothing scheduled.</Empty>}
+                  {!upcoming.length && <Empty>Nothing Scheduled.</Empty>}
                 </div>
               </Card>
             </div>

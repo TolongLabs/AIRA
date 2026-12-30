@@ -811,7 +811,7 @@ it('takes a truncated readback as a failed read, not as a deleted chat', async (
     await page.route(CHATS, (route) => route.fulfill(truncated))
     await approve.click()
     await block.getByText('could not refresh', { exact: false }).waitFor({ timeout: 8_000 })
-    expect(await page.getByText('Chat no longer exists.').count()).toBe(0)
+    expect(await page.getByText('Chat No Longer Exists.').count()).toBe(0)
     expect(await page.getByText('Replies are on', { exact: false }).count()).toBe(0)
     await page.unroute(CHATS)
     await block.getByRole('button', { name: 'Retry', exact: true }).click()
