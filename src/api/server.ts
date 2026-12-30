@@ -10,6 +10,8 @@ import { StandaloneModelError, type StandaloneModelStore } from '../config/stand
 import { verifyStandaloneOwnerToken } from '../config/standalone-owner.js'
 import { type StandaloneSetup, StandaloneSetupError } from '../config/standalone-setup.js'
 import type { Logger } from '../records/logger.js'
+import type { WhatsAppLink } from '../whatsapp/link.js'
+import { isWhatsAppPath, whatsAppRoute } from '../whatsapp/routes.js'
 import { agentsRoute } from './agents-routes.js'
 import {
   createDashboardDiagnostics,
@@ -56,6 +58,8 @@ export interface SiteApiServerOptions extends SiteApiDeps, PackRoutes {
   /** The local owner secret, loaded once at start-up. Required in standalone. */
   standaloneOwnerToken?: string
   standaloneModels?: StandaloneModelStore
+  /** Standalone only. The managed WhatsApp runtime's state. */
+  whatsapp?: WhatsAppLink
   onActivationRequested?: () => void
   standaloneSetup?: StandaloneSetup
   allowedOrigins: readonly string[]
@@ -339,6 +343,12 @@ export function createSiteApiServer(options: SiteApiServerOptions): Server {
             })
           throw error
         }
+      }
+      if (isWhatsAppPath(path)) {
+        if (!standalone) return json(response, 503, { error: 'capability_unavailable' })
+        if (!options.whatsapp) return json(response, 503, { error: 'whatsapp_unavailable' })
+        const result = await whatsAppRoute(options.whatsapp, path, request.method ?? '', () => readJson(request, 1024))
+        return json(response, result.status, result.body)
       }
       if (path === '/api/activity') {
         if (request.method !== 'GET') return json(response, 405, { error: 'method_not_allowed' })

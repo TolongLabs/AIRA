@@ -6,3 +6,4 @@ const out = process.argv[2] ?? 'dist'
 cpSync('src/storage/migrations', `${out}/src/storage/migrations`, { recursive: true })
 cpSync('site/public/dashboard/fonts', `${out}/site/public/dashboard/fonts`, { recursive: true })
 cpSync('scripts/updater/offline-snapshot.py', `${out}/scripts/updater/offline-snapshot.py`)
+cpSync('src/whatsapp-runtime/bundle.json', `${out}/src/whatsapp-runtime/bundle.json`)
