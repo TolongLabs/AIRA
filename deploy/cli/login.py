@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import getpass
 import ipaddress
 import json
+import os
 import re
 import secrets
+import socket
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -133,3 +136,22 @@ def sign_in_lines(site_url: str, token: str, token_file: Path, *, ssh_connection
         "New token: aira login --new",
     ]
     return lines
+
+
+def owner_link(home: Path, manifest, report: dict, new: bool = False) -> tuple[list[str], Path]:
+    """The lines of `aira login` for this session, and the token file. The caller has an interactive owner TTY and a
+    dashboard."""
+    dashboard = report["dashboard"]
+    standalone = report.get("mode") == "standalone"
+    path = home / "data" / "standalone" / "owner.token" if standalone else install.legacy_token_file()
+    if new:
+        with install.DeployLock(home):
+            token = replace_owner_token(home, manifest, path, dashboard, standalone)
+    else:
+        token = install.read_owner_token(path, standalone=standalone)
+        if not LINK_TOKEN.fullmatch(token):
+            raise operational_error("owner_auth_failed", "The owner token has characters a sign-in link cannot carry.",
+                                    "login", "Run aira login --new to make a new one.")
+    lines = sign_in_lines(dashboard["url"], token, path, ssh_connection=os.environ.get("SSH_CONNECTION"),
+                          user=getpass.getuser(), host_name=socket.gethostname(), new=new)
+    return lines, path

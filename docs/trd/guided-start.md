@@ -29,6 +29,10 @@ Contents:
 - **A finished installation stays finished.** With `state: complete` the command says so, names the dashboard and ends,
   also while a service is down; it then names `aira doctor`. A host-managed (legacy) installation is refused with
   `standalone_required` before any question.
+- **Progress without a service.** While AIRA does not run, the command reads the core's private record
+  `<data>/standalone/setup.json`, only to learn that the setup is `complete`. Any other or unreadable record changes
+  nothing: the installation is then the unfinished step. An installed service that runs and does not answer is
+  `service_unavailable`, not an unfinished installation.
 
 ## Start Steps
 
@@ -49,8 +53,11 @@ Contents:
 - **Approve a Chat** says that AIRA stays silent on the first message and that approving sends nothing.
 - **Check the Reply** keeps three facts apart: a reply was generated, WhatsApp accepted it, and the owner saw it. Only
   the owner's own answer completes the setup, through the confirmation of Setup Progress. **No Reply Arrived** changes
-  nothing and names `aira doctor` and the log command. `generated` without `sent` for two minutes shows the same help.
-- While it waits, the command reads the state every two seconds. After ten minutes without a change it pauses.
+  nothing and names `aira doctor` and the log command. `generated` without `sent` for two minutes shows the same help,
+  and then asks the same question, because a route without delivery receipts never reports `sent`. **No Reply Arrived**
+  is highlighted first.
+- While it waits, the command reads the state every two seconds. After ten minutes without a change it pauses. A model
+  apply can restart the core, so a waiting command reports `service_unavailable` only after one minute of failed reads.
 
 ## Terminal Behavior
 
@@ -58,6 +65,10 @@ Contents:
   question or, at the first question and while waiting, pauses. **Ctrl+C** pauses at any moment. Pausing prints how to
   resume and leaves everything as it is. During an installation or a preparation, an interruption follows the rules of
   that command.
+- The highlight does not wrap around the list. Keys typed before a question appears are discarded.
+  **Ctrl+Z** does nothing while a question is open or the command waits.
+- `SIGTERM` and `SIGHUP` pause too. `--open` and `--no-open` work as for `aira dashboard`. The command never passes the
+  sign-in link to the browser opener.
 - It uses the terminal's own colors, marks the highlighted choice with a character and not by color alone, honors
   `NO_COLOR`, works at 60 columns, and restores the terminal mode on every exit, also after a signal or an error.
 - `--no-open` prints the sign-in link and opens nothing. Over SSH the command prints the tunnel command of `aira login`.
@@ -75,7 +86,10 @@ The result follows [CLI Results and Commands](deployment.md#cli-results-and-comm
 `step` is `computer`, `install`, `model`, `whatsapp`, `chat`, `reply` or `complete`. A pause, a finished setup and a
 report without a terminal exit 0. A blocked computer exits 3 with the code of the check that failed. A refused or
 failed installation or preparation exits with that command's own code. A core that cannot be read is
-`service_unavailable` with exit 1: it is never shown as an unfinished step.
+`service_unavailable` with exit 1: it is never shown as an unfinished step. Every failed computer check exits 3, also
+a refused installation directory. An attached but disconnected Hermes profile and **No Reply Arrived** are pauses, with
+`next` set to `aira attach-hermes` or `aira doctor`. Without a terminal, `next` is the command or dashboard page of the
+current step.
 
 ## Synthetic Journey
 

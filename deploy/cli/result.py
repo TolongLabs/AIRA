@@ -28,6 +28,12 @@ from . import (
 )
 
 from .pack_output import render_pack_human
+from .prompt import wrap
+
+START_TITLES = {
+    "computer": "Check Computer", "install": "Install AIRA", "model": "Choose a Model", "whatsapp": "Link WhatsApp",
+    "chat": "Approve a Chat", "reply": "Check the Reply",
+}
 
 
 @dataclass
@@ -184,7 +190,41 @@ def progress(message: str) -> None:
     sys.stderr.write(f"aira: {message}\n")
 
 
+def _render_start(envelope: dict) -> None:
+    """The guided start's own report, at most 60 columns. The other commands' state line is wider than that."""
+    def write(stream, text, indent=""):
+        stream.write("\n".join(wrap(text, indent)) + "\n")
+
+    if envelope.get("outcome") != "ok":
+        err = envelope.get("error", {})
+        write(sys.stderr, f"error [{err.get('code', 'unknown')}]: {err.get('message', '')}")
+        if err.get("recovery"):
+            write(sys.stderr, f"recovery: {err['recovery']}")
+        write(sys.stderr, f"log: {err.get('log')}")
+    view = envelope.get("start")
+    dashboard = (envelope.get("dashboard") or {}).get("url")
+    if view and envelope.get("outcome") == "ok":
+        step = view["step"]
+        write(sys.stdout, "")
+        if step == "complete":
+            write(sys.stdout, "Setup is finished.")
+        else:
+            write(sys.stdout, f"{'Paused at' if view['paused'] else 'Step'}: {START_TITLES[step]}")
+            done = ", ".join(START_TITLES[name] for name in view["completed"])
+            if done:
+                write(sys.stdout, f"Done: {done}")
+        label = "Resume with" if view["paused"] and view["next"] == "aira start" else "Next"
+        write(sys.stdout, f"{label}: {view['next']}")
+        if dashboard:
+            write(sys.stdout, f"Dashboard: {dashboard}")
+    for warning in envelope.get("warnings", []):
+        write(sys.stdout, f"warning: {warning}")
+
+
 def render_human(envelope: dict) -> None:
+    if envelope.get("command") == "start":
+        _render_start(envelope)
+        return
     state = envelope.get("state", {})
     if envelope.get("command") == "login" and envelope.get("outcome") == "ok":
         # `aira login` has already printed its steps; only warnings follow.
