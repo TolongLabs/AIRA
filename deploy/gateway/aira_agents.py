@@ -199,9 +199,11 @@ async def _take(adapter, item):
     if _login(m) and len(m["body"].encode("utf-16-le", "surrogatepass")) > 2 * _TEXT_LIMIT:
         _LOG.warning("Dropped 1 held agent event")
         return True
+    if item.marks is not None and not item.judged:
+        # A poll judged this code in time: its first attempt is due, however late its queue reaches it.
+        item.judged, item.deadline = True, max(item.deadline, time.monotonic() + 5)
     if time.monotonic() >= item.deadline:
-        # A code that a poll judged in time as ordinary chat is still released.
-        if item.request or item.marks is not None and not maybe_agent(m, item.marks):
+        if item.request:
             return False
         await _drop(adapter, mark, chat)
         return True
@@ -317,6 +319,8 @@ async def _drain(adapter, state, key, first):
 
 async def before_hermes(adapter, messages):
     state = _state(adapter)
+    if not state.drains:
+        state.pending.clear()  # A cancelled worker took the drains with it: nothing would consume these.
     if state.worker is None or state.worker.done():
         state.worker = asyncio.create_task(_worker(adapter, state))
     marks = _marks()
@@ -346,7 +350,8 @@ async def before_hermes(adapter, messages):
         if code:
             state.wake.set()
         state.pending[key].append(SimpleNamespace(message=m, mark=mark, event=None, request=request,
-                                                   approval_only=approval_only and not request, after=state.started, marks=None,
+                                                   approval_only=approval_only and not request,
+                                                   after=state.started, marks=None, judged=False,
                                                    deadline=time.monotonic() + (5 if request else 30)))
     # Bound the whole batch, including replies in the same chat. An "other"
     # released later rejoins Hermes on the next fetch, including empty fetches.
