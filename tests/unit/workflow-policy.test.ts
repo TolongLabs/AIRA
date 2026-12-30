@@ -296,6 +296,59 @@ describe('image gate', () => {
   })
 })
 
+describe('image index', () => {
+  it('verifies and publishes the one digest it read, even when the tag moves afterwards', () => {
+    const step = ci.jobs['image-index']!.steps!.find((s) => s.name === 'Assemble only the exact tested native children')
+    const dir = tmpDir('aira-index-test-')
+    const file = (name: string) => join(dir, name)
+    const script = (name: string, body: string) => writeFileSync(file(name), `#!/bin/bash\n${body}`, { mode: 0o700 })
+    const [first, moved] = [digest, `sha256:${'d'.repeat(64)}`]
+    const child = { manifestDigest: `sha256:${'1'.repeat(64)}`, configDigest: `sha256:${'2'.repeat(64)}` }
+    script(
+      'docker',
+      `printf '%s\\n' "$*" >> '${file('calls')}'
+image=ghcr.io/tolonglabs/aira
+case "$*" in
+  "buildx imagetools inspect $image:sha-"*Manifest.Digest*)
+    if [[ -e '${file('read')}' ]]; then echo '"${moved}"'; else touch '${file('read')}'; echo '"${first}"'; fi ;;
+  "buildx imagetools inspect $image@${child.manifestDigest} --raw")
+    echo '{"schemaVersion":2,"config":{"digest":"${child.configDigest}"}}' ;;
+  "buildx imagetools inspect $image@"*' --raw') echo "index $4" ;;
+  'buildx imagetools create '* | 'logout '* | 'pull '*) ;;
+  'image inspect --format {{.Id}} '*) echo '${first}' ;;
+  'image inspect --format {{.Os}}/{{.Architecture}} '*) echo linux/amd64 ;;
+  'image inspect --format {{json .RepoDigests}} '*) echo "[\\"$5\\"]" ;;
+  *) exit 99 ;;
+esac
+`
+    )
+    // Stands in for the proof tool: it accepts only the raw index of the first digest.
+    script(
+      'python3',
+      `if [[ "$*" == *--index* ]]; then grep -qx 'index ghcr.io/tolonglabs/aira@${first}' "\${@: -1}"
+else echo '${JSON.stringify({ 'linux/amd64': child, 'linux/arm64': child })}'; fi
+`
+    )
+    const run = () =>
+      spawnSync('bash', ['-euo', 'pipefail', '-c', step!.run!], {
+        encoding: 'utf8',
+        timeout: 5000,
+        env: { PATH: `${dir}:${process.env['PATH']}`, GITHUB_SHA: sha, RUNNER_TEMP: dir, GITHUB_OUTPUT: file('output') }
+      })
+    const result = run()
+    expect(result.status).toBe(0)
+    expect(readFileSync(file('output'), 'utf8')).toBe(`digest=${first}\n`)
+    const reads = readFileSync(file('calls'), 'utf8')
+      .split('\n')
+      .filter((c) => /inspect|pull/.test(c) && c.includes(':sha-'))
+    expect(reads).toHaveLength(1)
+    // A tag that already names another index fails the proof and publishes nothing.
+    writeFileSync(file('output'), '')
+    expect(run().status).not.toBe(0)
+    expect(readFileSync(file('output'), 'utf8')).toBe('')
+  })
+})
+
 describe('edge tag', () => {
   const move = (overrides: Record<string, string> = {}) =>
     runStep('image-index', 'Move edge only while this commit is the head of main', {
