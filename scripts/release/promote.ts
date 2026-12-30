@@ -15,14 +15,14 @@ export const TAGGED = 'autorelease: tagged'
 export const BUDGET = {
   deadlineMs: 40 * 60_000,
   readTimeoutMs: 60_000,
-  writeTimeoutMs: 120_000,
+  writeTimeoutMs: 100_000,
   /** How long a signed record may take to become visible; once per record. */
   recordWaitMs: 3 * 60_000,
   recordPollMs: 10_000,
   attestStepMinutes: 3,
   records: 2,
-  /** Version tag, release, minor tag, stable, the release asset and the two label changes. */
-  writes: 7,
+  /** Version tag, git tag, release, minor tag, stable, the release asset and the two label changes. */
+  writes: 8,
   attempts: 2
 }
 
@@ -52,9 +52,25 @@ export interface CiRun {
   conclusion: string | null
 }
 
+export interface CiJob {
+  name: string
+  conclusion: string | null
+  attempt: number
+  /** Epoch milliseconds. A re-run copies a kept job with its old times. */
+  startedAt: number | null
+  completedAt: number | null
+}
+
+/** The CI run and attempt that a provenance record names. */
+export interface Invocation {
+  run: number
+  attempt: number
+}
+
 export interface PullRequest {
   number: number
   merged: boolean
+  mergeCommit: string | null
   base: string
   head: string
   author: string
@@ -72,15 +88,19 @@ export interface Ops {
   releases(): Release[]
   latestTag(): string | null
   ciRuns(commit: string): CiRun[]
-  ciJobs(run: number): { name: string; conclusion: string | null }[]
-  createRelease(release: { tag: string; commit: string; tagExists: boolean; notes: string }): void
+  /** The jobs of every attempt of a run. */
+  ciJobs(run: number): CiJob[]
+  /** Creates `refs/tags/<tag>`; it fails when the ref exists. */
+  createTag(tag: string, commit: string): void
+  /** For an existing tag only. */
+  createRelease(release: { tag: string; commit: string; notes: string }): void
   readAsset(tag: string): string
   uploadAsset(tag: string, content: string): void
   /** `null` means absent; an unreadable registry throws. */
   imageDigest(tag: string): string | null
   imageIndex(digest: string): unknown
   tagImage(tag: string, digest: string): void
-  verifyProvenance(digest: string, commit: string): void
+  verifyProvenance(digest: string, commit: string): Invocation[]
   /** The predicates of the verified records of one type; empty when none exists. */
   records(type: string, digest: string): unknown[]
   /** The pull requests associated with a commit. */
@@ -99,6 +119,7 @@ export interface Candidate extends Inputs {
   version: string
   tree: string
   ciRun: number
+  ciAttempt: number
   platforms: Record<string, string>
   channels: string[]
 }
@@ -113,6 +134,9 @@ export interface Ready extends Candidate {
 }
 
 export class PromotionError extends Error {}
+
+/** A write that the destination positively refused. Any other failed write has an unknown result. */
+export class WriteRejected extends Error {}
 
 function fail(message: string): never {
   throw new PromotionError(message)
@@ -134,7 +158,7 @@ function compare(a: number[], b: number[]) {
   return 0
 }
 
-const normalize = (text: string) => text.replace(/\r\n/g, '\n').trim()
+const lineEndings = (text: string) => text.replace(/\r\n/g, '\n')
 
 /** The dated changelog section of `version`, which must be the newest entry. */
 export function releaseNotes(changelog: string, version: string): string {
@@ -149,6 +173,10 @@ export function releaseNotes(changelog: string, version: string): string {
     .join('\n')
     .trim()
 }
+
+/** The only place where the body of a release is built. */
+export const releaseBody = (ops: Pick<Ops, 'readFile'>, commit: string, version: string) =>
+  releaseNotes(ops.readFile(commit, 'CHANGELOG.md'), version)
 
 export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
   const { tag, commit, digest } = inputs
@@ -169,46 +197,65 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
     const named = (path: string, key: string) => JSON.parse(ops.readFile(commit, path))[key]
     if (named('package.json', 'version') !== version) fail(`package.json does not name ${version}`)
     if (named('.release-please-manifest.json', '.') !== version) fail(`The release manifest does not name ${version}`)
-    const notes = releaseNotes(ops.readFile(commit, 'CHANGELOG.md'), version)
+    const body = releaseBody(ops, commit, version)
     const tagged = ops.tagCommit(tag)
     if (tagged !== null && tagged !== commit) fail(`Git tag ${tag} resolves to ${tagged}, not ${commit}`)
-    return notes
+    return body
   }
 
-  /** Points 1 and 2, repeated before every write. */
-  function guard(): string {
-    const notes = checkSource()
+  /** The releases, with no newer version among the published ones. */
+  function listed() {
     const releases = ops.releases()
     const newer = releases.find((release) => {
       const other = parts(release.tag)
       return !release.draft && other && compare(other, own) > 0
     })
     if (newer) fail(`A newer release, ${newer.tag}, is published`)
-    const mine = releases.find((release) => release.tag === tag)
-    if (!mine) {
-      if (ops.mainHead() !== commit) fail(`${tag} is not published and ${commit} is no longer the head of main`)
-      return notes
-    }
-    if (mine.draft || mine.prerelease) fail(`Release ${tag} exists as a draft or prerelease`)
-    if (ops.tagCommit(tag) !== commit) fail(`Release ${tag} has no git tag at ${commit}`)
-    if (ops.latestTag() !== tag) fail(`${tag} is published but is not the latest release`)
-    return notes
+    return { releases, mine: releases.find((release) => release.tag === tag) }
   }
 
-  function ciRun(): number {
+  /** An existing release of this version is published, unchanged and still the latest. */
+  function checkRelease(release: Release, body: string) {
+    if (release.draft || release.prerelease) fail(`Release ${tag} exists as a draft or prerelease`)
+    if (lineEndings(release.body) !== lineEndings(body)) fail(`Release ${tag} body differs from the notes at ${commit}`)
+    if (ops.latestTag() !== tag) fail(`${tag} is published but is not the latest release`)
+  }
+
+  /** Points 1 and 2, repeated before every write. */
+  function guard(): { body: string; release: Release | undefined } {
+    const body = checkSource()
+    const { mine } = listed()
+    if (!mine) {
+      if (ops.mainHead() !== commit) fail(`${tag} is not published and ${commit} is no longer the head of main`)
+    } else {
+      checkRelease(mine, body)
+      if (ops.tagCommit(tag) !== commit) fail(`Release ${tag} has no git tag at ${commit}`)
+    }
+    return { body, release: mine }
+  }
+
+  /** The run that owns the newest index build, deployed after it, and the attempt that really ran that build. */
+  function build(): Invocation {
+    const none = `No successful main push CI run with a successful deploy job exists for ${commit}`
     const runs = ops
       .ciRuns(commit)
-      .filter(
-        (run) =>
-          run.headSha === commit &&
-          run.headBranch === 'main' &&
-          run.event === 'push' &&
-          run.status === 'completed' &&
-          run.conclusion === 'success'
-      )
-      .filter((run) => ops.ciJobs(run.id).some((job) => job.name === 'deploy' && job.conclusion === 'success'))
-    if (!runs.length) fail(`No successful main push CI run with a successful deploy job exists for ${commit}`)
-    return Math.min(...runs.map((run) => run.id))
+      .filter((run) => run.headSha === commit && run.headBranch === 'main' && run.event === 'push')
+      .map((run) => ({ run, jobs: ops.ciJobs(run.id) }))
+    const builds = runs.flatMap(({ run, jobs }) =>
+      jobs
+        .filter((job) => job.name === 'image-index' && job.conclusion === 'success')
+        .map((job) => ({ id: run.id, attempt: job.attempt, done: job.completedAt ?? fail(none) }))
+    )
+    if (!builds.length) fail(none)
+    const done = Math.max(...builds.map((entry) => entry.done))
+    const newest = builds.filter((entry) => entry.done === done)
+    const owners = runs.filter(({ run }) => newest.some((entry) => entry.id === run.id))
+    const { run, jobs } = owners[0]!
+    const deployed = jobs.some(
+      (job) => job.name === 'deploy' && job.conclusion === 'success' && job.startedAt !== null && job.startedAt >= done
+    )
+    if (owners.length !== 1 || run.status !== 'completed' || run.conclusion !== 'success' || !deployed) fail(none)
+    return { run: run.id, attempt: Math.min(...newest.map((entry) => entry.attempt)) }
   }
 
   function platforms(): Record<string, string> {
@@ -229,18 +276,93 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
     return Object.fromEntries(PLATFORMS.map((platform) => [platform, found.get(platform)!]))
   }
 
+  /** The digest of the version tag of an older published release that a channel holds, newest first. */
+  function olderOwner(channel: string, held: string | null): { tag: string; digest: string } | undefined {
+    if (held === null || held === digest) return undefined
+    const older = ops
+      .releases()
+      .flatMap((release) => {
+        const other = parts(release.tag)
+        return !release.draft && !release.prerelease && other && compare(other, own) < 0
+          ? [{ tag: release.tag, other }]
+          : []
+      })
+      .sort((a, b) => compare(b.other, a.other))
+    for (const release of older) if (ops.imageDigest(release.tag) === held) return { tag: release.tag, digest: held }
+    return fail(`Cannot determine which published version image tag ${channel} holds`)
+  }
+
+  /** The release pull request of this commit and its labels. */
+  function releasePull(): PullRequest {
+    const matches = ops
+      .pulls(commit)
+      .filter(
+        (pull) =>
+          pull.merged &&
+          pull.mergeCommit === commit &&
+          pull.base === 'main' &&
+          pull.head.startsWith(RELEASE_BRANCH) &&
+          pull.author === RELEASE_AUTHOR
+      )
+    if (matches.length !== 1) fail(`Expected one merged release pull request for ${commit}, found ${matches.length}`)
+    const pull = matches[0]!
+    if (!pull.labels.includes(PENDING) && !pull.labels.includes(TAGGED))
+      fail(`Release pull request #${pull.number} has neither release label`)
+    return pull
+  }
+
+  /** The ready record that a complete publication of this candidate has. */
+  const readyFor = (candidate: Candidate): Ready => ({
+    ...candidate,
+    published: {
+      versionTag: digest,
+      release: { tag, commit },
+      minorTag: { tag: minor, digest },
+      stable: digest
+    }
+  })
+
+  const attached = (release: Release | undefined) => (release?.assets.includes(ASSET) ? ops.readAsset(tag) : null)
+
   /** Every check that must pass before the first write of a phase. */
-  function verify(): { candidate: Candidate; notes: string } {
+  function verify() {
     inTime()
-    const notes = guard()
-    const run = ciRun()
+    checkSource()
+    const ciBuild = build()
     const children = platforms()
-    for (const subject of [digest, ...Object.values(children)]) ops.verifyProvenance(subject, commit)
+    const deployed = `sha-${commit.slice(0, 7)}`
+    if (ops.imageDigest(deployed) !== digest) fail(`Image tag ${deployed} does not hold ${digest}`)
+    for (const subject of [digest, ...Object.values(children)]) {
+      const named = ops
+        .verifyProvenance(subject, commit)
+        .some((entry) => entry.run === ciBuild.run && entry.attempt === ciBuild.attempt)
+      if (!named) fail(`The provenance of ${subject} does not name CI run ${ciBuild.run} attempt ${ciBuild.attempt}`)
+    }
+    const candidate: Candidate = {
+      version,
+      tag,
+      commit,
+      tree: ops.tree(commit),
+      ciRun: ciBuild.run,
+      ciAttempt: ciBuild.attempt,
+      digest,
+      platforms: children,
+      channels: [tag, minor, 'stable']
+    }
     const existing = ops.imageDigest(tag)
     if (existing !== null && existing !== digest) fail(`Image tag ${tag} already holds ${existing}`)
-    const tree = ops.tree(commit)
-    const channels = [tag, minor, 'stable']
-    return { candidate: { version, tag, commit, tree, ciRun: run, digest, platforms: children, channels }, notes }
+    // Labels and records are read before the releases: what they claim must still be published afterwards.
+    const pull = releasePull()
+    const candidateSigned = signed(CANDIDATE_TYPE, candidate)
+    const readySigned = signed(READY_TYPE, readyFor(candidate))
+    const { release } = guard()
+    if (!release && !pull.labels.includes(PENDING)) fail(`The label of #${pull.number} says ${tag} was published`)
+    if (!release && readySigned) fail(`A ready record exists, but ${tag} is not published`)
+    for (const channel of [minor, 'stable']) olderOwner(channel, ops.imageDigest(channel))
+    const content = attached(release)
+    if (content !== null && content !== serialize(readyFor(candidate)))
+      fail(`Release asset ${ASSET} already holds a different value`)
+    return { candidate, candidateSigned }
   }
 
   function signed(type: string, expected: Candidate): boolean {
@@ -258,154 +380,164 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
     }
   }
 
-  /**
-   * Compare, write, read back. A lost answer is unknown: the destination decides. Unchanged means one retry;
-   * any third value is a conflict.
-   */
-  function effect(
-    name: string,
-    read: () => string | null,
-    expected: string,
-    replaceable: (current: string | null) => boolean,
+  interface Effect {
+    /** Every check for this write, ending with the destination's value. It throws on a conflict. */
+    before: () => string | null
+    read: () => string | null
+    expected: string
     write: () => void
-  ) {
-    let error: unknown
+  }
+
+  /**
+   * Compare, write, read back. A write without a clear refusal is unknown until the destination shows the value:
+   * it is read until the deadline and nothing else is written. Only a refused, unchanged write is tried again.
+   */
+  function effect(name: string, { before, read, expected, write }: Effect) {
+    let reason = ''
     for (let attempt = 0; attempt < BUDGET.attempts; attempt++) {
-      guard()
       inTime()
-      const before = read()
-      if (before === expected) return
-      if (!replaceable(before)) fail(`${name} already holds a different value`)
+      const current = before()
+      if (current === expected) return
+      let refused = false
       try {
         write()
-      } catch (caught) {
-        error = caught
+      } catch (error) {
+        if (error instanceof PromotionError) throw error
+        refused = error instanceof WriteRejected
+        reason = error instanceof Error ? `: ${error.message}` : ''
       }
-      const after = read()
-      if (after === expected) return
-      if (after !== before) fail(`${name} holds an unexpected value after the write`)
+      for (;;) {
+        let after: string | null | undefined
+        try {
+          after = read()
+        } catch (error) {
+          if (error instanceof PromotionError) throw error
+        }
+        if (after === expected) return
+        if (after !== undefined && after !== current) fail(`${name} holds an unexpected value after the write`)
+        if (refused && after === current) break
+        if (ops.now() >= deadline) fail(`The state of ${name} is unknown after the write${reason}`)
+        ops.sleep(BUDGET.recordPollMs)
+      }
     }
-    const reason = error instanceof Error ? `: ${error.message}` : ''
     fail(`${name} was not written after ${BUDGET.attempts} attempts${reason}`)
   }
 
   const releaseCommit = () => (ops.releases().some((release) => release.tag === tag) ? ops.tagCommit(tag) : null)
 
-  /** Which published patch of this minor the alias holds; unknown stops the job. */
-  function minorOwner(current: string): 'older' | 'newer' {
-    for (const release of ops.releases()) {
-      const other = parts(release.tag)
-      if (release.draft || !other || other[0] !== own[0] || other[1] !== own[1] || release.tag === tag) continue
-      if (ops.imageDigest(release.tag) === current) return other[2]! > own[2]! ? 'newer' : 'older'
-    }
-    return fail(`Cannot determine which published version image tag ${minor} holds`)
+  function writeVersionTag() {
+    effect(`Image tag ${tag}`, {
+      before() {
+        guard()
+        const held = ops.imageDigest(tag)
+        if (held !== null && held !== digest) fail(`Image tag ${tag} already holds a different value`)
+        return held
+      },
+      read: () => ops.imageDigest(tag),
+      expected: digest,
+      write: () => ops.tagImage(tag, digest)
+    })
   }
 
-  const heldByNewer = (current: string | null) =>
-    current !== null && current !== digest && minorOwner(current) === 'newer'
-
-  function writeMinor() {
-    if (heldByNewer(ops.imageDigest(minor))) return
-    effect(
-      `Image tag ${minor}`,
-      () => ops.imageDigest(minor),
-      digest,
-      (current) => current === null || minorOwner(current) === 'older',
-      () => ops.tagImage(minor, digest)
-    )
+  /** The last reads before the tag or the release is created: `main`, then the tag, which must not be another's. */
+  function ownTag(): string | null {
+    if (ops.mainHead() !== commit) fail(`${tag} is not published and ${commit} is no longer the head of main`)
+    const tagged = ops.tagCommit(tag)
+    if (tagged !== null && tagged !== commit) fail(`Git tag ${tag} resolves to ${tagged}, not ${commit}`)
+    return tagged
   }
 
-  function writeRelease(notes: string) {
-    let created = false
-    effect(
-      `Release ${tag}`,
-      releaseCommit,
-      commit,
-      (current) => current === null,
-      () => {
-        created = true
-        ops.createRelease({ tag, commit, tagExists: ops.tagCommit(tag) !== null, notes })
-      }
-    )
-    if (!created) return
+  /** Creating a ref fails when it exists, so no other commit can take the tag between the read and the write. */
+  function writeTag() {
+    effect(`Git tag ${tag}`, {
+      before: () => (guard().release ? commit : ownTag()),
+      read: () => ops.tagCommit(tag),
+      expected: commit,
+      write: () => ops.createTag(tag, commit)
+    })
+  }
+
+  function writeRelease() {
+    let body = ''
+    effect(`Release ${tag}`, {
+      before() {
+        const state = guard()
+        body = state.body
+        if (state.release) return commit
+        if (ownTag() !== commit) fail(`Git tag ${tag} is missing`)
+        return null
+      },
+      read: releaseCommit,
+      expected: commit,
+      write: () => ops.createRelease({ tag, commit, notes: body })
+    })
     guard()
-    const release = ops.releases().find((entry) => entry.tag === tag)
-    if (!release || release.draft || release.prerelease || normalize(release.body) !== normalize(notes))
-      fail(`Release ${tag} does not match what was requested`)
+  }
+
+  /**
+   * A channel tag moves only from a known older owner. The reads run in a fixed order and the channel is read last,
+   * so the write follows it with nothing between. The registry has no compare-and-swap.
+   */
+  function writeChannel(channel: string) {
+    let owner: { tag: string; digest: string } | undefined
+    effect(`Image tag ${channel}`, {
+      before() {
+        const body = checkSource()
+        owner = olderOwner(channel, ops.imageDigest(channel))
+        const { releases, mine } = listed()
+        if (!mine) fail(`Release ${tag} is not published`)
+        checkRelease(mine, body)
+        if (ops.tagCommit(tag) !== commit) fail(`Release ${tag} has no git tag at ${commit}`)
+        if (ops.imageDigest(tag) !== digest) fail(`Image tag ${tag} does not hold the promoted digest`)
+        const held = ops.imageDigest(channel)
+        const older = held === owner?.digest && releases.some((release) => release.tag === owner?.tag)
+        if (held !== null && held !== digest && !older) fail(`Image tag ${channel} already holds ${held}`)
+        return held
+      },
+      read: () => ops.imageDigest(channel),
+      expected: digest,
+      write: () => ops.tagImage(channel, digest)
+    })
   }
 
   /** Reads every destination; the ready record exists only for values read here. */
   function readBack(candidate: Candidate): Ready {
     guard()
-    const versionTag = ops.imageDigest(tag)
-    const stable = ops.imageDigest('stable')
-    const held = ops.imageDigest(minor)
-    if (versionTag !== digest) fail(`Image tag ${tag} does not hold the promoted digest`)
+    for (const name of [tag, minor, 'stable'])
+      if (ops.imageDigest(name) !== digest) fail(`Image tag ${name} does not hold the promoted digest`)
     if (releaseCommit() !== commit) fail(`Release ${tag} is missing or is not at ${commit}`)
-    if (held === null || (held !== digest && !heldByNewer(held))) fail(`Image tag ${minor} was not updated`)
-    if (stable !== digest) fail('Image tag stable does not hold the promoted digest')
-    const published = { versionTag, release: { tag, commit }, minorTag: { tag: minor, digest: held }, stable }
-    return { ...candidate, published }
+    return readyFor(candidate)
   }
 
   /** release-please opens no new release pull request while a merged one is still pending. */
   function relabel() {
-    const releasePull = () => {
-      const matches = ops
-        .pulls(commit)
-        .filter(
-          (pull) =>
-            pull.merged &&
-            pull.base === 'main' &&
-            pull.head.startsWith(RELEASE_BRANCH) &&
-            pull.author === RELEASE_AUTHOR
-        )
-      if (matches.length !== 1) fail(`Expected one merged release pull request for ${commit}, found ${matches.length}`)
-      return matches[0]!
-    }
     const { number } = releasePull()
-    const has = (label: string) => String(releasePull().labels.includes(label))
+    const label = (name: string, wanted: boolean, write: () => void) => {
+      const read = () => String(releasePull().labels.includes(name))
+      const before = () => {
+        guard()
+        return read()
+      }
+      effect(`Label ${name} on #${number}`, { before, read, expected: String(wanted), write })
+    }
     // Added before pending is removed, so a stop between the two still reads as pending.
-    effect(
-      `Label ${TAGGED} on #${number}`,
-      () => has(TAGGED),
-      'true',
-      () => true,
-      () => ops.addLabel(number, TAGGED)
-    )
-    effect(
-      `Label ${PENDING} on #${number}`,
-      () => has(PENDING),
-      'false',
-      () => true,
-      () => ops.removeLabel(number, PENDING)
-    )
+    label(TAGGED, true, () => ops.addLabel(number, TAGGED))
+    label(PENDING, false, () => ops.removeLabel(number, PENDING))
   }
 
   return {
     prepare() {
-      const { candidate } = verify()
-      return { candidate, signed: signed(CANDIDATE_TYPE, candidate) }
+      const { candidate, candidateSigned } = verify()
+      return { candidate, signed: candidateSigned }
     },
     publish() {
-      const { candidate, notes } = verify()
+      const { candidate } = verify()
       awaitRecord(CANDIDATE_TYPE, candidate)
-      effect(
-        `Image tag ${tag}`,
-        () => ops.imageDigest(tag),
-        digest,
-        (current) => current === null,
-        () => ops.tagImage(tag, digest)
-      )
-      writeRelease(notes)
-      writeMinor()
-      effect(
-        'Image tag stable',
-        () => ops.imageDigest('stable'),
-        digest,
-        () => true,
-        () => ops.tagImage('stable', digest)
-      )
+      writeVersionTag()
+      writeTag()
+      writeRelease()
+      writeChannel(minor)
+      writeChannel('stable')
       const ready = readBack(candidate)
       return { ready, signed: signed(READY_TYPE, ready) }
     },
@@ -415,18 +547,19 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
       const ready = readBack(candidate)
       awaitRecord(READY_TYPE, ready)
       const content = serialize(ready)
-      const attached = () =>
-        ops.releases().some((release) => release.tag === tag && release.assets.includes(ASSET))
-          ? ops.readAsset(tag)
-          : null
-      effect(
-        `Release asset ${ASSET}`,
-        attached,
-        content,
-        (current) => current === null,
-        () => ops.uploadAsset(tag, content)
-      )
-      if (serialize(readBack(candidate)) !== content || attached() !== content) fail('The final read back differs')
+      const read = () => attached(ops.releases().find((release) => release.tag === tag))
+      effect(`Release asset ${ASSET}`, {
+        before() {
+          guard()
+          const held = read()
+          if (held !== null && held !== content) fail(`Release asset ${ASSET} already holds a different value`)
+          return held
+        },
+        read,
+        expected: content,
+        write: () => ops.uploadAsset(tag, content)
+      })
+      if (serialize(readBack(candidate)) !== content || read() !== content) fail('The final read back differs')
       relabel()
       return { ready }
     }

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { realOps } from '../../scripts/release/ops.js'
 import {
@@ -13,7 +14,8 @@ import {
   RELEASE_BRANCH,
   type Release,
   releaseNotes,
-  TAGGED
+  TAGGED,
+  WriteRejected
 } from '../../scripts/release/promote.js'
 
 const sha = (letter: string) => letter.repeat(40)
@@ -25,6 +27,7 @@ const AMD = hex('2')
 const ARM = hex('3')
 const OLD = hex('4')
 const OTHER = hex('5')
+const SHA_TAG = `sha-${COMMIT.slice(0, 7)}`
 const inputs: Inputs = { tag: 'v1.8.1', commit: COMMIT, digest: INDEX }
 const changelog = `# Changelog
 
@@ -47,13 +50,14 @@ const release = (tag: string, assets: string[] = []): Release => ({
   tag,
   draft: false,
   prerelease: false,
-  body: 'notes',
+  body: tag === 'v1.8.1' ? releaseNotes(changelog, '1.8.1') : 'notes',
   assets
 })
 
 const pull = (change: Partial<PullRequest> = {}): PullRequest => ({
   number: 9,
   merged: true,
+  mergeCommit: COMMIT,
   base: 'main',
   head: `${RELEASE_BRANCH}--components--aira`,
   author: RELEASE_AUTHOR,
@@ -62,6 +66,14 @@ const pull = (change: Partial<PullRequest> = {}): PullRequest => ({
 })
 
 class Interrupted extends Error {}
+
+const job = (name: string, attempt: number, startedAt: number, completedAt: number, conclusion = 'success') => ({
+  name,
+  attempt,
+  conclusion: conclusion as string | null,
+  startedAt: startedAt as number | null,
+  completedAt: completedAt as number | null
+})
 
 /** GitHub and the registry in memory. Every effective write goes into `writes`; `log` keeps the order. */
 function world() {
@@ -80,17 +92,20 @@ function world() {
     images: new Map([
       ['v1.8.0', OLD],
       ['v1.8', OLD],
-      ['stable', OLD]
+      ['stable', OLD],
+      [SHA_TAG, INDEX]
     ]),
     index: structuredClone(index) as { mediaType: string; manifests: ReturnType<typeof child>[] },
-    provenance: new Map([INDEX, AMD, ARM].map((digest) => [digest, { workflow: 'ci.yml', commit: COMMIT }])),
+    provenance: new Map(
+      [INDEX, AMD, ARM].map((digest) => [digest, { workflow: 'ci.yml', commit: COMMIT, run: 7, attempt: 1 }])
+    ),
     records: new Map<string, unknown[]>(),
     assets: new Map<string, string>(),
     pulls: [pull()],
     runs: [
       { id: 7, headSha: COMMIT, headBranch: 'main', event: 'push', status: 'completed', conclusion: 'success' }
     ] as ReturnType<Ops['ciRuns']>,
-    jobs: new Map([[7, [{ name: 'deploy', conclusion: 'success' as string | null }]]]),
+    jobs: new Map([[7, [job('image-index', 1, 10, 20), job('deploy', 1, 30, 40)]]]),
     writes: [] as string[],
     log: [] as string[],
     interruptAfter: 0,
@@ -118,7 +133,7 @@ function world() {
     const failures = state.failBefore.get(dest) ?? 0
     if (failures) {
       state.failBefore.set(dest, failures - 1)
-      throw new Error('request failed')
+      throw new WriteRejected('request refused')
     }
     apply()
     state.writes.push(dest)
@@ -134,6 +149,7 @@ function world() {
   const ops: Ops = {
     now: () => state.now,
     sleep: (ms) => {
+      alive()
       state.now += ms
     },
     readFile: (commit, path) => {
@@ -142,10 +158,14 @@ function world() {
       return state.files[path]!
     },
     tree: () => sha('c'),
-    mainHead: () => state.head,
+    mainHead: () => {
+      read('main')
+      return state.head
+    },
     onMain: (commit) => state.main.has(commit),
     tagCommit: (tag) => {
       read(`release:${tag}`)
+      state.log.push(`read tag:${tag}`)
       return state.tags.get(tag) ?? null
     },
     releases: () => {
@@ -153,14 +173,21 @@ function world() {
       state.log.push(`read asset:${inputs.tag}`)
       return structuredClone(state.releases)
     },
-    latestTag: () => state.latest,
+    latestTag: () => {
+      read('latest')
+      return state.latest
+    },
     ciRuns: () => structuredClone(state.runs),
     ciJobs: (run) => state.jobs.get(run) ?? [],
-    createRelease: ({ tag, commit, tagExists, notes }) =>
+    createTag: (tag, commit) =>
+      write(`tag:${tag}`, () => {
+        if (state.tags.has(tag)) throw new WriteRejected('Reference already exists')
+        state.tags.set(tag, commit)
+      }),
+    createRelease: ({ tag, commit, notes }) =>
       write(`release:${tag}`, () => {
-        expect(tagExists).toBe(state.tags.has(tag))
+        expect(state.tags.get(tag)).toBe(commit)
         expect(state.releases.some((entry) => entry.tag === tag)).toBe(false)
-        if (!tagExists) state.tags.set(tag, commit)
         state.releases.push({ ...release(tag), body: notes })
         state.latest = tag
       }),
@@ -180,6 +207,7 @@ function world() {
     verifyProvenance: (digest, commit) => {
       const signed = state.provenance.get(digest)
       if (signed?.workflow !== 'ci.yml' || signed.commit !== commit) throw new Error(`no provenance for ${digest}`)
+      return [{ run: signed.run, attempt: signed.attempt }]
     },
     records: (type, digest) => {
       read(`record:${type}`)
@@ -232,6 +260,7 @@ function world() {
 const ALL = [
   `record:${CANDIDATE_TYPE}`,
   'image:v1.8.1',
+  'tag:v1.8.1',
   'release:v1.8.1',
   'image:v1.8',
   'image:stable',
@@ -272,6 +301,7 @@ describe('a complete promotion', () => {
       commit: COMMIT,
       tree: sha('c'),
       ciRun: 7,
+      ciAttempt: 1,
       digest: INDEX,
       platforms: { 'linux/amd64': AMD, 'linux/arm64': ARM },
       channels: ['v1.8.1', 'v1.8', 'stable'],
@@ -352,16 +382,17 @@ describe('interrupted and uncertain writes', () => {
     expect(() => w.run()).toThrow(/unexpected value/)
   })
 
-  it('uses an existing git tag when the release itself was not created', () => {
+  it('resumes from a git tag at the commit that has no release', () => {
     const w = world()
     w.state.tags.set('v1.8.1', COMMIT)
     w.run()
-    expect(w.state.writes).toEqual(ALL)
+    expect(w.state.writes).toEqual(ALL.filter((dest) => dest !== 'tag:v1.8.1'))
   })
 
   it.each(ALL.slice(1))('does not write %s twice when a second run overtakes the first', (dest) => {
     const w = world()
-    w.state.onRead = { dest: dest.startsWith('asset:') ? 'release:v1.8.1' : dest, run: () => w.run() }
+    // Armed once the candidate record exists, so the second run overtakes a run that is already publishing.
+    during(w, 1, /^(asset|tag):/.test(dest) ? 'release:v1.8.1' : dest, () => w.run())
     w.run()
     expect([...w.state.writes].sort()).toEqual([...ALL].sort())
   })
@@ -382,21 +413,28 @@ describe('refusals before the first write', () => {
     ['failed', (w: World) => (w.state.runs[0]!.conclusion = 'failure')],
     ['still running', (w: World) => (w.state.runs[0]!.status = 'in_progress')],
     ['for a pull request', (w: World) => (w.state.runs[0]!.event = 'pull_request')],
-    ['with a failed deploy job', (w: World) => w.state.jobs.set(7, [{ name: 'deploy', conclusion: 'failure' }])],
-    ['without a deploy job', (w: World) => w.state.jobs.set(7, [{ name: 'check', conclusion: 'success' }])]
+    [
+      'with a failed deploy job',
+      (w: World) => w.state.jobs.set(7, [job('image-index', 1, 10, 20), job('deploy', 1, 30, 40, 'failure')])
+    ],
+    ['without a deploy job', (w: World) => w.state.jobs.set(7, [job('image-index', 1, 10, 20)])],
+    ['without an image-index job', (w: World) => w.state.jobs.set(7, [job('deploy', 1, 30, 40)])]
   ])('refuses exact CI that is %s, whatever a neighbour commit shows', (_, change) => {
     refuses((w) => {
       change(w)
       w.state.runs.push({ ...w.state.runs[0]!, id: 8, headSha: PRIOR, status: 'completed', conclusion: 'success' })
       w.state.runs.at(-1)!.event = 'push'
-      w.state.jobs.set(8, [{ name: 'deploy', conclusion: 'success' }])
+      w.state.jobs.set(8, [job('image-index', 1, 1, 2), job('deploy', 1, 3, 4)])
     }, ci)
   })
 
   it.each([INDEX, AMD, ARM])('refuses missing or forged provenance for %s', (digest) => {
     refuses((w) => w.state.provenance.delete(digest), /no provenance/)
-    refuses((w) => w.state.provenance.set(digest, { workflow: 'other.yml', commit: COMMIT }), /no provenance/)
-    refuses((w) => w.state.provenance.set(digest, { workflow: 'ci.yml', commit: PRIOR }), /no provenance/)
+    const signed = { workflow: 'ci.yml', commit: COMMIT, run: 7, attempt: 1 }
+    refuses((w) => w.state.provenance.set(digest, { ...signed, workflow: 'other.yml' }), /no provenance/)
+    refuses((w) => w.state.provenance.set(digest, { ...signed, commit: PRIOR }), /no provenance/)
+    refuses((w) => w.state.provenance.set(digest, { ...signed, run: 8 }), /does not name CI run 7 attempt 1/)
+    refuses((w) => w.state.provenance.set(digest, { ...signed, attempt: 2 }), /does not name CI run 7 attempt 1/)
   })
 
   it.each([
@@ -494,7 +532,7 @@ describe('changes while promoting', () => {
 
   it('resumes a published version after main has moved', () => {
     const w = world()
-    w.state.interruptAfter = 3
+    w.state.interruptAfter = 4
     expect(() => w.run()).toThrow(Interrupted)
     w.state.head = sha('d')
     w.run()
@@ -523,7 +561,7 @@ describe('changes while promoting', () => {
     const w = world()
     w.state.records.set(`${READY_TYPE} ${INDEX}`, [{ tag: 'v1.8.1' }])
     expect(() => w.run()).toThrow(/differs/)
-    expect(w.state.writes).not.toContain('asset:v1.8.1')
+    expect(w.state.writes).toEqual([])
   })
 
   it('never replaces a different release asset', () => {
@@ -532,6 +570,7 @@ describe('changes while promoting', () => {
     w.state.releases.at(-1)!.assets.push('release-record.json')
     w.state.assets.set('v1.8.1', '{}\n')
     expect(() => w.run()).toThrow(/different value/)
+    expect(w.state.writes).toEqual([])
     expect(w.state.assets.get('v1.8.1')).toBe('{}\n')
   })
 })
@@ -560,11 +599,12 @@ describe('release pull request label', () => {
     expect(w.state.writes).toEqual([...published, 'tagged:9', 'pending:9'])
   })
 
-  it('writes nothing when already tagged', () => {
+  it('writes no label when already tagged', () => {
     const w = world()
+    publishedAtStart(w)
     w.state.pulls = [pull({ labels: [TAGGED] })]
     w.run()
-    expect(w.state.writes).toEqual(ALL.slice(0, -2))
+    expect(w.state.writes).toEqual(ALL.slice(0, -2).filter((dest) => !/^(image|tag|release):v1\.8\.1$/.test(dest)))
   })
 
   it.each([
@@ -572,12 +612,13 @@ describe('release pull request label', () => {
     ['two pull requests', [pull(), pull({ number: 10 })]],
     ['another author', [pull({ author: 'github-actions[bot]' })]],
     ['another branch', [pull({ head: 'fix/x' })]],
-    ['an unmerged pull request', [pull({ merged: false })]]
-  ])('fails on %s and changes nothing further', (_, pulls) => {
+    ['an unmerged pull request', [pull({ merged: false })]],
+    ['a pull request merged as another commit', [pull({ mergeCommit: PRIOR })]]
+  ])('fails on %s before the first write', (_, pulls) => {
     const w = world()
     w.state.pulls = pulls
     expect(() => w.run()).toThrow(/Expected one merged release pull request/)
-    expect(w.state.writes).toEqual(ALL.slice(0, -2))
+    expect(w.state.writes).toEqual([])
   })
 
   it('ignores a same-prefix pull request by another author beside the real one', () => {
@@ -597,25 +638,235 @@ describe('minor tag', () => {
     expect(w.state.images.get('v1.8')).toBe(INDEX)
   })
 
-  it('stops when the owner of the minor tag cannot be determined', () => {
+  it.each(['v1.8', 'stable'])('stops before publication when the owner of %s cannot be determined', (channel) => {
     const w = world()
-    w.state.images.set('v1.8', OTHER)
+    w.state.images.set(channel, OTHER)
     expect(() => w.run()).toThrow(/Cannot determine/)
-    expect(w.state.images.get('v1.8')).toBe(OTHER)
-    expect(w.state.writes).not.toContain('image:stable')
+    expect(w.state.images.get(channel)).toBe(OTHER)
+    expect(w.state.writes).toEqual([])
   })
 
-  it('leaves a minor tag that a newer published patch owns', () => {
+  it('stops when a newer version that is not published holds a channel', () => {
     const w = world()
-    w.state.images.set('v1.8', OTHER)
     w.state.images.set('v1.8.2', OTHER)
-    // The newer patch appears between the guard and the read of the alias.
-    w.state.afterWrite = (written) => {
-      if (written === 3) w.state.onRead = { dest: 'image:v1.8', run: () => newerRelease(w) }
+    w.state.images.set('stable', OTHER)
+    expect(() => w.run()).toThrow(/Cannot determine/)
+    expect(w.state.writes).toEqual([])
+  })
+})
+
+/** Runs `change` at the nth read of `dest` after the given number of writes. */
+function during(w: World, writes: number, dest: string, change: () => void, nth = 1) {
+  const arm = (left: number) => {
+    w.state.onRead = { dest, run: () => (left > 1 ? arm(left - 1) : change()) }
+  }
+  if (!writes) arm(nth)
+  w.state.afterWrite = (written) => {
+    if (written === writes) arm(nth)
+  }
+}
+
+describe('channel tags', () => {
+  it.each([
+    ['v1.8', 4],
+    ['stable', 5]
+  ])('never overwrites a newer release that takes %s while it is being read', (channel, writes) => {
+    for (const nth of [1, 2]) {
+      const w = world()
+      during(
+        w,
+        writes,
+        `image:${channel}`,
+        () => {
+          newerRelease(w)
+          w.state.images.set('v1.8.2', OTHER)
+          w.state.images.set(channel, OTHER)
+        },
+        nth
+      )
+      expect(() => w.run()).toThrow()
+      expect(w.state.images.get(channel)).toBe(OTHER)
+      expect(w.state.writes).toEqual(ALL.slice(0, writes))
     }
-    expect(() => w.run()).toThrow(/newer release/)
-    expect(w.state.images.get('v1.8')).toBe(OTHER)
+  })
+
+  it('does not move stable once the release was deleted', () => {
+    const w = world()
+    w.state.afterWrite = (written) => {
+      if (written === 5) w.state.releases.pop()
+    }
+    expect(() => w.run()).toThrow()
     expect(w.state.images.get('stable')).toBe(OLD)
+    expect(w.state.writes).toEqual(ALL.slice(0, 5))
+  })
+
+  it.each(['v1.8', 'stable'])('reads release, tag, version and channel, in that order, before writing %s', (name) => {
+    const w = world()
+    w.run()
+    const at = w.state.log.indexOf(`write image:${name}`)
+    expect(w.state.log.slice(at - 7, at)).toEqual([
+      'read release:v1.8.1',
+      'read asset:v1.8.1',
+      'read latest',
+      'read release:v1.8.1',
+      'read tag:v1.8.1',
+      'read image:v1.8.1',
+      `read image:${name}`
+    ])
+  })
+})
+
+describe('the git tag at release time', () => {
+  it.each([
+    ['another commit takes the tag', (w: World) => w.state.tags.set('v1.8.1', PRIOR), /resolves to/],
+    ['main moves', (w: World) => (w.state.head = sha('d')), /no longer the head/]
+  ])('creates no release when %s after the first guard', (_, change, message) => {
+    const w = world()
+    during(w, 2, 'main', () => change(w), 2)
+    expect(() => w.run()).toThrow(message)
+    expect(w.state.writes).toEqual(ALL.slice(0, 2))
+  })
+})
+
+describe('a lost or refused tag creation', () => {
+  const create = (change: (w: World) => void) => {
+    const w = world()
+    w.ops.createTag = () => {
+      change(w)
+      throw new WriteRejected('Reference already exists')
+    }
+    return w
+  }
+
+  it('creates no release when another commit wins the tag', () => {
+    const w = create((w) => w.state.tags.set('v1.8.1', PRIOR))
+    expect(() => w.run()).toThrow(/resolves to|unexpected value/)
+    expect(w.state.writes).toEqual(ALL.slice(0, 2))
+  })
+
+  it('goes on when the refused ref already names the commit', () => {
+    const w = create((w) => w.state.tags.set('v1.8.1', COMMIT))
+    w.run()
+    expect(w.state.writes).toEqual(ALL.filter((dest) => dest !== 'tag:v1.8.1'))
+  })
+})
+
+describe('the deployed build', () => {
+  const rebuilt = (w: World) => {
+    w.state.jobs.set(7, [job('image-index', 1, 10, 20), job('image-index', 2, 50, 60), job('deploy', 2, 70, 80)])
+    w.state.images.set(SHA_TAG, OTHER)
+  }
+
+  it('refuses the digest of an earlier attempt that was never deployed', () => {
+    const w = world()
+    rebuilt(w)
+    expect(() => w.run()).toThrow(/sha-bbbbbbb does not hold/)
+    // Even with the commit tag back on it, its provenance names the attempt that was not deployed.
+    w.state.images.set(SHA_TAG, INDEX)
+    expect(() => w.run()).toThrow(/does not name CI run 7 attempt 2/)
+    expect(w.state.writes).toEqual([])
+  })
+
+  it('refuses a digest that the commit tag no longer holds', () => {
+    const w = world()
+    w.state.images.set(SHA_TAG, OTHER)
+    expect(() => w.run()).toThrow(/sha-bbbbbbb/)
+    expect(w.state.writes).toEqual([])
+  })
+
+  it('refuses a deployment that started before the newest index job completed', () => {
+    const w = world()
+    w.state.jobs.set(7, [job('image-index', 1, 10, 20), job('deploy', 1, 30, 40), job('image-index', 2, 50, 60)])
+    expect(() => w.run()).toThrow(/No successful main push CI run/)
+    expect(w.state.writes).toEqual([])
+  })
+
+  it('takes the first attempt of an index job that a re-run only copied', () => {
+    const w = world()
+    w.state.jobs.set(7, [job('image-index', 2, 10, 20), job('image-index', 1, 10, 20), job('deploy', 2, 30, 40)])
+    w.run()
+    expect(JSON.parse(w.state.assets.get('v1.8.1')!)).toMatchObject({ ciRun: 7, ciAttempt: 1 })
+  })
+})
+
+describe('checks of an existing state before the first write', () => {
+  const stops = (change: (w: World) => void, message: RegExp) => {
+    const w = world()
+    publishedAtStart(w)
+    change(w)
+    expect(() => w.run()).toThrow(message)
+    expect(w.state.writes).toEqual([])
+  }
+  const body = (w: World) => w.state.releases.at(-1)!
+
+  it('refuses a release body that was edited, and accepts other line endings', () => {
+    stops((w) => (body(w).body = body(w).body.replace('* a fix', '')), /body differs/)
+    stops((w) => (body(w).body += '\n'), /body differs/)
+    const w = world()
+    publishedAtStart(w)
+    body(w).body = body(w).body.replace(/\n/g, '\r\n')
+    w.run()
+    expect(w.state.writes.at(-1)).toBe('pending:9')
+  })
+
+  it('refuses a missing release pull request, or one with neither label', () => {
+    stops((w) => (w.state.pulls = []), /Expected one merged release pull request/)
+    stops((w) => (w.state.pulls = [pull({ labels: ['keep'] })]), /label/)
+  })
+
+  it('refuses the tagged label or a ready record without a published release', () => {
+    const tagged = world()
+    tagged.state.pulls = [pull({ labels: [TAGGED] })]
+    expect(() => tagged.run()).toThrow(/label/)
+    expect(tagged.state.writes).toEqual([])
+
+    const done = world()
+    done.run()
+    done.state.releases.pop()
+    done.state.tags.delete('v1.8.1')
+    done.state.latest = 'v1.8.0'
+    done.state.pulls = [pull()]
+    expect(() => done.run()).toThrow(/ready record/)
+    expect(done.state.writes).toEqual(ALL)
+  })
+})
+
+describe('a write with an unknown result', () => {
+  const lost = (w: World, apply?: (digest: string) => void) => {
+    let calls = 0
+    let later: (() => void) | undefined
+    w.ops.tagImage = (_, digest) => {
+      calls++
+      later = apply && (() => apply(digest))
+      throw new Error('timed out')
+    }
+    const sleep = w.ops.sleep
+    w.ops.sleep = (ms) => {
+      sleep(ms)
+      later?.()
+    }
+    return () => calls
+  }
+
+  it('reads back until the deadline and starts no other write', () => {
+    const w = world()
+    const calls = lost(w)
+    expect(() => w.run()).toThrow(/unknown/)
+    expect(calls()).toBe(1)
+    expect(w.state.now).toBeGreaterThanOrEqual(BUDGET.deadlineMs)
+    expect(w.state.writes).toEqual(ALL.slice(0, 1))
+  })
+
+  it('goes on once a late write is read back', () => {
+    const w = world()
+    const calls = lost(w, (digest) => w.state.images.set('v1.8.1', digest))
+    w.ops.tagImage = ((original) => (tag: string, digest: string) => {
+      if (tag === 'v1.8.1') return original(tag, digest)
+      w.state.images.set(tag, digest)
+    })(w.ops.tagImage)
+    w.run()
+    expect(calls()).toBe(1)
+    expect(w.state.images.get('stable')).toBe(INDEX)
   })
 })
 
@@ -653,17 +904,22 @@ describe('real adapter', () => {
   const failing = (stderr: string) => () => {
     throw Object.assign(new Error('Command failed'), { stderr })
   }
-  const attestation = JSON.stringify([{ verificationResult: { statement: { predicate: { a: 1 } } } }])
+  const attested = (predicate: unknown) => JSON.stringify([{ verificationResult: { statement: { predicate } } }])
+  const attestation = attested({ a: 1 })
+  const invocation = (id: string) => attested({ runDetails: { metadata: { invocationId: id } } })
+  const provenance = invocation('https://github.com/TolongLabs/AIRA/actions/runs/7/attempts/2')
 
   it('binds provenance to the repository, signer workflow, ref and commit', () => {
-    const { ops, calls } = adapter(() => attestation)
-    ops.verifyProvenance(AMD, COMMIT)
+    const { ops, calls } = adapter(() => provenance)
+    expect(ops.verifyProvenance(AMD, COMMIT)).toEqual([{ run: 7, attempt: 2 }])
     expect(calls[0]!.args.join(' ')).toBe(
       `attestation verify oci://ghcr.io/tolonglabs/aira@${AMD} --repo TolongLabs/AIRA ` +
         '--signer-workflow TolongLabs/AIRA/.github/workflows/ci.yml --source-ref refs/heads/main ' +
         `--source-digest ${COMMIT} --format json`
     )
-    expect(() => adapter(() => '[]').ops.verifyProvenance(AMD, COMMIT)).toThrow(/No verified attestation/)
+    const elsewhere = invocation('https://github.com/other/repo/actions/runs/7/attempts/2')
+    for (const answer of ['[]', '', 'null', '{}', attestation, elsewhere])
+      expect(() => adapter(() => answer).ops.verifyProvenance(AMD, COMMIT)).toThrow()
   })
 
   it('verifies records against promote.yml, and tells absent from unreadable', () => {
@@ -673,17 +929,69 @@ describe('real adapter', () => {
     expect(found.calls[1]!.args).toContain(CANDIDATE_TYPE)
     expect(adapter(failing('gh: Not Found (HTTP 404)')).ops.records(READY_TYPE, INDEX)).toEqual([])
     expect(() => adapter(failing('gh: Server Error (HTTP 502)')).ops.records(READY_TYPE, INDEX)).toThrow()
-    expect(adapter(failing(`ERROR: ghcr.io/x:v1: not found\n`)).ops.imageDigest('v1')).toBeNull()
+    const missing = 'ERROR: ghcr.io/tolonglabs/aira:v1: not found\n'
+    expect(adapter(failing(missing)).ops.imageDigest('v1')).toBeNull()
+    expect(() => adapter(failing('exec: "docker-credential-x": not found')).ops.imageDigest('v1')).toThrow()
     expect(() => adapter(failing('ERROR: unauthorized')).ops.imageDigest('v1')).toThrow()
   })
 
-  it('creates a release at the exact commit, or on the verified tag', () => {
+  it.each(['', 'null', '{}', '{"attestations":null}', '[]'])('stops on the attestation list %j', (answer) => {
+    expect(() => adapter(() => answer).ops.records(READY_TYPE, INDEX)).toThrow()
+  })
+
+  it.each(['', 'null', '{}', '"sha256:12"', `"${hex('g')}"`, `{"digest":"${INDEX}"}`])(
+    'never reads the image answer %j as absent',
+    (answer) => {
+      expect(() => adapter(() => answer).ops.imageDigest('v1')).toThrow()
+    }
+  )
+
+  it.each(['', 'null', '{}', '[{}]'])('stops on the malformed answer %j from every GitHub read', (answer) => {
+    const { ops } = adapter(() => answer)
+    const reads = [
+      () => ops.mainHead(),
+      () => ops.onMain(COMMIT),
+      () => ops.releases(),
+      () => ops.latestTag(),
+      () => ops.ciRuns(COMMIT),
+      () => ops.ciJobs(7),
+      () => ops.pulls(COMMIT),
+      () => ops.imageIndex(INDEX)
+    ]
+    for (const read of reads) expect(read).toThrow()
+    if (answer !== '') expect(() => ops.tagCommit('v1.8.1')).toThrow()
+  })
+
+  it('stops on a job list that is shorter than its own count', () => {
+    const { ops } = adapter(() => '[{"total_count":2,"jobs":[]}]')
+    expect(() => ops.ciJobs(7)).toThrow(/incomplete/)
+  })
+
+  it('tells a refused write from an unknown one', () => {
+    const tag = (stderr: string, extra = {}) =>
+      adapter(() => {
+        throw Object.assign(new Error('Command failed'), { stderr, ...extra })
+      }).ops.tagImage('stable', INDEX)
+    expect(() => tag('denied: permission_denied')).toThrow(WriteRejected)
+    expect(() => tag('gh: Validation Failed (HTTP 422)')).toThrow(WriteRejected)
+    for (const stderr of ['HTTP 502', 'HTTP 408', 'i/o timeout']) expect(() => tag(stderr)).not.toThrow(WriteRejected)
+    expect(() => tag('HTTP 422', { code: 'ETIMEDOUT' })).not.toThrow(WriteRejected)
+  })
+
+  it('creates the tag ref, then a release only for that existing tag', () => {
     const { ops, calls } = adapter(() => '')
-    ops.createRelease({ tag: 'v1.8.1', commit: COMMIT, tagExists: false, notes: 'n' })
-    ops.createRelease({ tag: 'v1.8.1', commit: COMMIT, tagExists: true, notes: 'n' })
-    expect(calls[0]!.args.slice(-3)).toEqual(['--latest', '--target', COMMIT])
-    expect(calls[1]!.args.slice(-2)).toEqual(['--latest', '--verify-tag'])
-    expect(calls[0]).toMatchObject({ file: 'gh', input: 'n', timeout: BUDGET.writeTimeoutMs })
+    ops.createTag('v1.8.1', COMMIT)
+    ops.createRelease({ tag: 'v1.8.1', commit: COMMIT, notes: 'n' })
+    expect(calls[0]!.args.join(' ')).toBe(
+      `api --method POST repos/TolongLabs/AIRA/git/refs -f ref=refs/tags/v1.8.1 -f sha=${COMMIT}`
+    )
+    expect(calls[1]!.args.slice(-4)).toEqual(['--latest', '--target', COMMIT, '--verify-tag'])
+    expect(calls[1]).toMatchObject({ file: 'gh', input: 'n', timeout: BUDGET.writeTimeoutMs })
+  })
+
+  it('reads the run and attempt from a real `gh attestation verify` answer', () => {
+    const answer = readFileSync('tests/fixtures/release/attestation-verify.json', 'utf8')
+    expect(adapter(() => answer).ops.verifyProvenance(AMD, COMMIT)).toEqual([{ run: 7, attempt: 3 }])
   })
 
   it('re-tags by digest and never calls anything that builds or deploys', () => {
@@ -708,7 +1016,7 @@ describe('real adapter', () => {
   it('follows an annotated tag to its commit', () => {
     const { ops } = adapter((args) =>
       args[1]!.includes('matching-refs')
-        ? '[{"ref":"refs/tags/v1.8.1","object":{"type":"tag","sha":"t"}}]'
+        ? `[{"ref":"refs/tags/v1.8.1","object":{"type":"tag","sha":"${sha('e')}"}}]`
         : `{"object":{"type":"commit","sha":"${COMMIT}"}}`
     )
     expect(ops.tagCommit('v1.8.1')).toBe(COMMIT)
