@@ -248,3 +248,32 @@ describe('overlapping character actions', () => {
     expect(count).toBeGreaterThan(1000)
   }, 60_000)
 })
+
+describe('page reads of a host-managed page', () => {
+  it('drops a read that a newer one replaced, also when the newer one fails', async () => {
+    for (const newerFirst of [true, false]) {
+      const waiting: { resolve: (value: string) => void; reject: (error: Error) => void }[] = []
+      let page: ReadsState<string> = unreadState
+      const reads = pageReads(
+        () => new Promise<string>((resolve, reject) => waiting.push({ resolve, reject })),
+        (next) => {
+          page = next
+        },
+        () => 'down',
+        true
+      )
+      const older = reads.reread()
+      const newer = reads.reread().catch(() => undefined)
+      const late = async () => {
+        waiting[0]!.resolve('older')
+        await older
+      }
+      if (!newerFirst) await late()
+      waiting[1]!.reject(new Error('down'))
+      await newer
+      if (newerFirst) await late()
+      expect(page).toMatchObject({ error: 'down', loading: false })
+      expect(page.data).toBeUndefined()
+    }
+  })
+})

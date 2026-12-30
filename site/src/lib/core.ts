@@ -489,21 +489,24 @@ export function useCoreTransport(next: CoreTransport) {
   transport = next
 }
 
+/** The failure of an answer that is not a success. Its code is the server's own only when it sent a nonblank one. */
+export function answerFailure(res: Response, body: { error?: unknown; completed?: boolean } | null): CoreError {
+  const code = typeof body?.error === 'string' && body.error.trim() !== '' ? body.error : undefined
+  return new CoreError(
+    res.status,
+    code ?? `http_${res.status}`,
+    res.headers.get('x-request-id') ?? undefined,
+    body?.completed === true,
+    code !== undefined
+  )
+}
+
 async function call<T>(path: string, init: CoreInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   headers.set('accept', 'application/json')
   const res = await transport(path, { ...init, headers })
   const body = (await res.json().catch(() => ({}))) as { error?: string; completed?: boolean } | null
-  if (!res.ok) {
-    const coded = typeof body?.error === 'string' && body.error.trim() !== ''
-    throw new CoreError(
-      res.status,
-      coded ? body!.error! : `http_${res.status}`,
-      res.headers.get('x-request-id') ?? undefined,
-      body?.completed === true,
-      coded
-    )
-  }
+  if (!res.ok) throw answerFailure(res, body)
   return body as T
 }
 

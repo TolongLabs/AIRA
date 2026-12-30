@@ -2,7 +2,14 @@ import { readFileSync } from 'node:fs'
 import { afterAll, describe, expect, it } from 'vitest'
 import { isRefusal } from '../../site/src/dashboard/activation-state.js'
 import { CHAT_FEATURE_DEFINITIONS } from '../../site/src/lib/chat-view-model.js'
-import { activationReason, CHAT_SETTINGS, CoreError, core, useCoreTransport } from '../../site/src/lib/core.js'
+import {
+  activationReason,
+  answerFailure,
+  CHAT_SETTINGS,
+  CoreError,
+  core,
+  useCoreTransport
+} from '../../site/src/lib/core.js'
 import { ACTIVATION_REFUSALS } from '../../src/api/chat-activation.js'
 
 const answer = (status: number, body: unknown) =>
@@ -105,6 +112,13 @@ describe('activation refusals', () => {
     expect((await refusalOf(200, { chatId: 'c_1', status: 'active' })).coded).toBe(false)
     expect(new CoreError(502, 'invalid_answer').coded).toBe(false)
     expect((await refusalOf(409, { error: 'stale_revision' })).coded).toBe(true)
+  })
+
+  it('gives an answer with a blank or unusable code a stand-in that is not the server’s', () => {
+    for (const body of [{ error: '   ' }, { error: 7 }, {}, null]) {
+      const failure = answerFailure(new Response('', { status: 409 }), body)
+      expect([failure.code, failure.coded], JSON.stringify(body)).toEqual(['http_409', false])
+    }
   })
 
   it('words every refusal about the past', () => {
