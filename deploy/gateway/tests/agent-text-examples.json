@@ -1,0 +1,156 @@
+{
+  "commands": [
+    {
+      "text": "/dev",
+      "core": "dev",
+      "held": true
+    },
+    {
+      "text": " /DEV show",
+      "core": "dev",
+      "held": true
+    },
+    {
+      "text": "\u00a0/dev\u3000help",
+      "core": "dev",
+      "held": true
+    },
+    {
+      "text": "\ufeff/dev",
+      "core": "dev",
+      "held": true
+    },
+    {
+      "text": "link 7K4P",
+      "core": "login",
+      "held": true
+    },
+    {
+      "text": "link\u00a07K4P",
+      "core": "login",
+      "held": true
+    },
+    {
+      "text": "yes\u2003ab2d",
+      "core": "login",
+      "held": true
+    },
+    {
+      "text": "\ufeffno 1234\u2028",
+      "core": "login",
+      "held": true
+    },
+    {
+      "text": "link\u202f\t`7K4P`",
+      "core": "login",
+      "held": true
+    },
+    {
+      "text": "*yes ab2d*",
+      "core": "login",
+      "held": true
+    },
+    {
+      "text": "~link~ *7k4p*",
+      "core": "login",
+      "held": true
+    },
+    {
+      "text": "```yes ab2d```",
+      "core": "login",
+      "held": true
+    },
+    {
+      "text": "_ no 1234 _",
+      "core": "login",
+      "held": true
+    },
+    {
+      "text": "send K7",
+      "core": null,
+      "held": true
+    },
+    {
+      "text": "link\u00857K4P",
+      "core": null,
+      "held": false
+    },
+    {
+      "text": "link\u200b7K4P",
+      "core": null,
+      "held": false
+    },
+    {
+      "text": "link abcd",
+      "core": null,
+      "held": false
+    },
+    {
+      "text": "2 pm works",
+      "core": null,
+      "held": false
+    },
+    {
+      "text": "what does /dev do?",
+      "core": null,
+      "held": false
+    },
+    {
+      "text": "/device",
+      "core": null,
+      "held": false
+    },
+    {
+      "text": "see you",
+      "core": null,
+      "held": false
+    }
+  ],
+  "decisions": {
+    "complete": [
+      "1",
+      "2",
+      "yes",
+      "Yes please!",
+      "yesss",
+      "ok",
+      "okay thanks",
+      "sure thing",
+      "go ahead",
+      "go ahead and send it",
+      "send it",
+      "please do",
+      "no thanks",
+      "cancel it",
+      "don\u2019t send",
+      "1) send",
+      "2 - cancel",
+      "\u00a0ok\u3000",
+      "\uff11",
+      "\ud83d\udc4d",
+      "\ud83d\udc4d\ud83c\udffd\ufe0f",
+      "\u2705",
+      "wait",
+      "1?",
+      "yes but",
+      "no, send it",
+      "boleh",
+      "batal"
+    ],
+    "ordinary": [
+      "2 pm works",
+      "yes I can come",
+      "ok see you there",
+      "please",
+      "thanks",
+      "send me the address",
+      "1 more thing",
+      "noon",
+      "maybe tomorrow then",
+      "",
+      "?",
+      "\ud83d\ude42",
+      "please do the dishes"
+    ]
+  }
+}
