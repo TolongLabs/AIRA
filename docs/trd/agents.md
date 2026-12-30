@@ -45,7 +45,8 @@ changes layout, splits the details into pages and shrinks last, so every disclos
 Follow the system theme, embed the dashboard fonts and load nothing from another origin. Suggest an editable computer
 name from the browser's operating system. Show the approver, app and computer before Finish.
 Offer the `yes` command only after the claim, and ask the person to read the WhatsApp message first. Stop at the
-server's deadline, even in an outage. Let a server or network fault be tried again.
+server's deadline, even in an outage. A slow answer never extends it. Return 503 for an internal fault, and let a
+server or network fault be tried again.
 Use same-origin fetch requests in CORS mode for both browser forms. This preserves the page origin even under
 `no-referrer`. Keep the exact origin check for all requests. The forms request JSON explicitly, receiving the
 link code at Connect and the checked loopback destination at Finish. Navigate only after the second user click.

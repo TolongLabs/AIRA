@@ -39,7 +39,7 @@ const brand = `<div class="brand" role="img" aria-label="AIRA">
 const summary = [
   ['monitor', 'What AIRA Gets', 'Session name, project folder name, status and short messages.'],
   ['send', 'Where It Goes', 'Your own DM. A group only when you confirm it.'],
-  ['clock', 'How Long It Stays', 'Messages: 24 hours. The rest: 30 days after you disconnect.']
+  ['clock', 'How Long It Stays', 'Messages: up to 24 hours. Names: up to 30 days after you disconnect.']
 ] as const
 
 function escapeHtml(value: string) {
@@ -119,6 +119,7 @@ ${note(`Your agent writes these messages and could include something sensitive. 
 <li>AIRA cannot open your session, transcript or files. It gets a file only when you ask for one. It sends your agent’s own words and shortens long messages.</li>
 <li>AIRA’s AI provider gets a message only when you reply “explain this”. If you ask about sessions in plain words, it gets their names, projects, computers, apps, status and times. Its rules apply. Commands such as /dev avoid this.</li>
 <li>WhatsApp keeps its own copy of the chat. AIRA’s WhatsApp link can hold recent messages in memory for more than a day.</li>
+<li>Sessions go when you disconnect, or after seven silent days. Your computer’s name and the session names of missed messages can stay for 30 more days. Message IDs, without text, stay for a year.</li>
 <li>If AIRA is off when a message is due for deletion, it is deleted at the next start. Names, projects and status can stay in backups after you delete them.</li>
 <li>A session name used in normal chat stays in that chat’s history, even after you stop sharing it.</li>
 <li>${escapeHtml(scopes[client.app]).replace(/&quot;.+?&quot;/, '<span class="whole">$&</span>')} Leaving sensitive projects out is the strongest protection.</li></ul>

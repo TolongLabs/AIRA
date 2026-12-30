@@ -163,6 +163,11 @@ function show(view, focus) {
 }
 addEventListener('resize', fit)
 document.fonts.ready.then(fit)
+// A screen reader repeats every rewrite of live text, so write only a change.
+function write(element, text) {
+  if (element.textContent !== text) element.textContent = text
+}
+let copied
 for (const button of document.querySelectorAll('.copy'))
   button.addEventListener('click', async () => {
     const code = button.parentElement.querySelector('code')
@@ -171,8 +176,9 @@ for (const button of document.querySelectorAll('.copy'))
       await navigator.clipboard.writeText(text)
       // The command can change while the browser copies.
       if (code.textContent !== text) return
-      button.textContent = 'Copied'
-      setTimeout(() => (button.textContent = 'Copy'), 2000)
+      write(button, 'Copied')
+      clearTimeout(copied)
+      copied = setTimeout(() => write(button, 'Copy'), 2000)
     } catch {
       getSelection().selectAllChildren(code)
     }
@@ -227,9 +233,10 @@ function fail(text) {
   get('error').textContent = text
   fit()
 }
-function wait() {
+// The server set the deadline after this was sent, so the clock can only stop early.
+function wait(sent) {
   approval.querySelector('code').textContent = 'link ' + code
-  ends = Date.now() + 600000
+  ends = sent + 600000
   show('approval', 'h1')
   clock()
   ticking = setInterval(clock, 1000)
@@ -241,6 +248,7 @@ async function submit(event) {
   const button = target.querySelector('[type=submit]')
   if (button.disabled) return
   button.disabled = true
+  const sent = Date.now()
   fail('')
   try {
     const response = await fetch(target.action, {
@@ -258,18 +266,17 @@ async function submit(event) {
       return
     }
     code = result.code
-    wait()
+    wait(sent)
   } catch {
     button.disabled = false
     fail('AIRA did not answer. Try again.')
   }
 }
-function status(text) {
-  // A screen reader repeats every rewrite, so write only a change.
-  if (get('status').textContent !== text) get('status').textContent = text
-}
 async function poll() {
   if (state === 'ended') return
+  clock()
+  if (state === 'ended') return
+  const sent = Date.now()
   try {
     const response = await fetch('/oauth/connect/status?login_id=' + encodeURIComponent(form.elements.login_id.value))
     if (response.status === 429) return setTimeout(poll, 1200)
@@ -278,7 +285,8 @@ async function poll() {
     const result = await response.json()
     if (state === 'ended') return
     if (result.status === 'claimed' || result.status === 'waiting') {
-      ends = Date.now() + result.left * 1000
+      // A slow answer must never extend the deadline.
+      ends = Math.min(ends, sent + result.left * 1000)
       const claimed = result.status === 'claimed'
       if (claimed && state !== 'claimed') {
         state = 'claimed'
@@ -286,10 +294,11 @@ async function poll() {
         approval.querySelector('h1+p').textContent =
           'Read AIRA’s message in WhatsApp first. If everything there is right, reply with this.'
         approval.querySelector('code').textContent = 'yes ' + code
-        approval.querySelector('.copy').textContent = 'Copy'
+        clearTimeout(copied)
+        write(approval.querySelector('.copy'), 'Copy')
         fit()
       }
-      status(claimed ? 'Waiting for your reply' : 'Waiting for your message')
+      write(get('status'), claimed ? 'Waiting for your reply' : 'Waiting for your message')
       return setTimeout(poll, 1200)
     }
     if (result.status === 'approved') {
@@ -300,12 +309,12 @@ async function poll() {
     } else end(result.status === 'denied' ? 'denied' : 'expired')
   } catch {
     if (state === 'ended') return
-    status('Cannot check. Retrying…')
+    write(get('status'), 'Cannot check. Retrying…')
     setTimeout(poll, 3000)
   }
 }
 form?.addEventListener('submit', submit)
 if (consent) consent.querySelector('form').addEventListener('submit', submit)
-if (approval && !consent) wait()
+if (approval && !consent) wait(performance.timeOrigin)
 else fit()
 `

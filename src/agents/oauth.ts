@@ -85,6 +85,14 @@ async function body(req: IncomingMessage, limit: number, json = false) {
   return Buffer.concat(chunks).toString()
 }
 
+function json(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw new OAuthError()
+  }
+}
+
 function browser(req: IncomingMessage, params: URLSearchParams) {
   const id = params.get('login_id')
   requireValid(id && /^login_[a-f0-9]{32}$/.test(id))
@@ -345,7 +353,7 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
       requireValid(login)
       pollLimit(id, now, 1, 1000)
       if (login.expires_at <= iso(now)) return { status: 'expired' }
-      const left = Math.ceil((Date.parse(login.expires_at) - now) / 1000)
+      const left = Math.floor((Date.parse(login.expires_at) - now) / 1000)
       if (login.state === 'coded') return { status: 'waiting', left }
       if (login.state === 'claimed') return { status: 'claimed', left }
       if (login.state === 'denied') return { status: 'denied' }
@@ -520,7 +528,7 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
         case 'POST /oauth/register': {
           limit('register' + address, now, 10, hour)
           const input = await body(req, 8192, true)
-          return send(201, clients.register(JSON.parse(input)))
+          return send(201, clients.register(json(input)))
         }
         case 'GET /oauth/authorize':
           limit('authorize' + address, now, 60, hour)
@@ -552,7 +560,8 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
           return false
       }
     } catch (error) {
-      const problem = error instanceof OAuthError ? error : new OAuthError()
+      // Only a refused request is final. Our own fault can be tried again.
+      const problem = error instanceof OAuthError ? error : new OAuthError('temporarily_unavailable', 503)
       if (isPage) return send(problem.status, errorPage(nonce), true)
       return send(problem.status, { error: problem.message })
     }
