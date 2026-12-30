@@ -198,7 +198,8 @@ seconds apart, before it writes anything, and stops if they differ.
 `vX.Y` or `stable` back. The registry gives no way to prevent it. If the later release is still the latest, running its
 promotion again repairs `stable` and its own `vX.Y`. An older minor tag that moved back after a release of a newer minor
 cannot be repaired by promotion: someone with package write access points it at that minor's newest version digest with
-`docker buildx imagetools create --prefer-index=false`.
+`docker buildx imagetools create --prefer-index=false`. A request that lands after the last read of its channel, just
+before the job reports success, is not seen either.
 
 Then it writes in this order. Before each write it reads the destination, checks points 1 and 2 again, and reads back
 everything written so far:

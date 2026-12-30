@@ -1392,14 +1392,19 @@ describe('real adapter', () => {
     for (const stderr of unknown) expect(() => tag(stderr)).not.toThrow(WriteRejected)
     expect(() => tag(answered('403 Forbidden'), { code: 'ETIMEDOUT' })).not.toThrow(WriteRejected)
     const label = (stderr: string) => () => adapter(failing(stderr)).ops.addLabel(9, TAGGED)
-    for (const stderr of ['gh: Forbidden (HTTP 403)', 'HTTP 401: Bad credentials (https://api.github.com/x)'])
+    for (const stderr of [
+      'gh: Forbidden (HTTP 403)',
+      'HTTP 401: Bad credentials (https://api.github.com/issues/634/labels)'
+    ])
       expect(label(stderr)).toThrow(WriteRejected)
     for (const stderr of [
       'gh: Validation Failed (HTTP 422)',
       'gh: Server Error: denied (HTTP 502)',
       'HTTP 408',
       'gh: Bad Gateway (HTTP 502)\ngh: Forbidden (HTTP 403)',
-      'gh: upstream said HTTP 502 (HTTP 403)'
+      'gh: upstream said HTTP 502 (HTTP 403)',
+      'gh: upstream said HTTP/2 502 (HTTP 403)',
+      'gh: status=502 (HTTP 403)'
     ])
       expect(label(stderr)).not.toThrow(WriteRejected)
   })
