@@ -183,10 +183,12 @@ function minutesQuiet(row: SessionRow, now: Date): number {
   return Math.max(0, (now.getTime() - Date.parse(row.lastSeenAt)) / 60000)
 }
 
+const quietAfter = 30
+
 function state(row: SessionRow, now: Date): string {
   const minutes = minutesQuiet(row, now)
   const seen = `Last Seen ${age(minutes)} Ago`
-  if (minutes > 30) return seen
+  if (minutes >= quietAfter) return seen
   switch (row.state) {
     case 'working':
       return 'Working'
@@ -249,10 +251,10 @@ export function renderList(input: ListInput): string {
   for (const [index, { row, name, label }] of rows.slice(start, start + 20).entries()) {
     const number = start + index + 1
     const title = group ? '' : `${code(row.machine)} · ${apps[row.app]}`
-    let block = blocks.at(-1)
-    // Rows come newest first, so the quiet ones are always last and the numbers stay in order.
-    const quiet = !group && minutesQuiet(row, now) > 30
-    if (block?.title !== title || block.quiet !== quiet) {
+    // A later page keeps its stored numbers, so they can be out of order here after a fresh check-in.
+    const quiet = !group && minutesQuiet(row, now) >= quietAfter
+    let block = blocks.findLast((other) => other.quiet === quiet)
+    if (block?.title !== title) {
       block = { title, items: [], quiet }
       blocks.push(block)
     }

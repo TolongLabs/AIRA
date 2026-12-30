@@ -101,7 +101,7 @@ group letters for 30 minutes. In DMs support help, page, share, unshare, status-
 Groups get the speaker's shared names and states or the same empty answer for everyone. Build group lists at delivery.
 AIRA hears from a session only when the agent calls a tool, so the list never claims that one is open. In a DM, show
 each signed-in app that has no session, and move sessions without a call for 30 minutes under “Not Active”. They keep
-their numbers.
+their numbers. Leave the signed-in apps out when the message would pass its size limit.
 Direct slash replies use [Title Case labels](tools.md#direct-command-answers). Other answers use the bound pack.
 
 Before the first connection, DM `/dev` shows the setup guide. Give each supported app one bullet with its add and
