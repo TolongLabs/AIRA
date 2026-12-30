@@ -175,11 +175,18 @@ export interface ListInput {
   groupId?: string
   groups?: readonly { chatId: string; name: string }[]
   missed?: readonly { session: string; moment: AgentMoment; time: string }[]
+  /** Signed-in apps without a session. A login proves the computer, never an open session. */
+  empty?: readonly { machine: string; app: ClientApp }[]
+}
+
+function minutesQuiet(row: SessionRow, now: Date): number {
+  return Math.max(0, (now.getTime() - Date.parse(row.lastSeenAt)) / 60000)
 }
 
 function state(row: SessionRow, now: Date): string {
-  const minutes = Math.max(0, (now.getTime() - Date.parse(row.lastSeenAt)) / 60000)
-  if (minutes > 30) return 'Last Seen ' + age(minutes)
+  const minutes = minutesQuiet(row, now)
+  const seen = `Last Seen ${age(minutes)} Ago`
+  if (minutes > 30) return seen
   switch (row.state) {
     case 'working':
       return 'Working'
@@ -188,15 +195,20 @@ function state(row: SessionRow, now: Date): string {
     case 'failed':
       return statuses.failed
     case 'idle':
-      return 'Idle ' + age(minutes)
+      return seen
   }
+}
+
+function signedIn({ machine, app }: { machine: string; app: ClientApp }): string {
+  return `${code(machine)} · ${apps[app]}\n` + tree(['Signed In. No Session Checked In'])
 }
 
 function letter(index: number): string {
   return (index >= 26 ? letter(Math.floor(index / 26) - 1) : '') + String.fromCharCode(65 + (index % 26))
 }
 
-export function renderList({ sessions, now, page = 1, groupId, groups = [], missed = [] }: ListInput): string {
+export function renderList(input: ListInput): string {
+  const { sessions, now, page = 1, groupId, groups = [], missed = [], empty = [] } = input
   const group = groupId !== undefined
   const rows = sessions.flatMap((row) => {
     const name = group ? row.shares.find((s) => s.chatId === groupId)?.shownName : row.name
@@ -210,14 +222,21 @@ export function renderList({ sessions, now, page = 1, groupId, groups = [], miss
     : undefined
   if (!rows.length) {
     if (group) return '*No Sessions Shared Here*'
-    return ['*No Sessions Yet*\nOpen Your Agent And Ask It To Check In With AIRA', updates].filter(Boolean).join('\n\n')
+    return [
+      '*No Sessions Yet*',
+      ...empty.map(signedIn),
+      'To See A Session Here, Ask Your Agent To Check In With AIRA',
+      updates
+    ]
+      .filter(Boolean)
+      .join('\n\n')
   }
   const start = (page - 1) * 20
   const pages = Math.ceil(rows.length / 20)
   if (!Number.isInteger(page) || page < 1 || page > pages) return renderSlash({ kind: 'invalid' })
   const needs = rows.filter((row) => row.label === statuses.question).length
   const parts = [group ? '*Your Sessions Here*' : '*Your Agents*' + (needs ? ` · ${needs} Needs You` : '')]
-  const blocks: { title: string; items: string[] }[] = []
+  const blocks: { title: string; items: string[]; quiet: boolean }[] = []
   function distinguish(row: SessionRow, name: string): string {
     if (group) return ''
     const matches = rows.filter((other) => other.name === name)
@@ -231,8 +250,10 @@ export function renderList({ sessions, now, page = 1, groupId, groups = [], miss
     const number = start + index + 1
     const title = group ? '' : `${code(row.machine)} · ${apps[row.app]}`
     let block = blocks.at(-1)
-    if (block?.title !== title) {
-      block = { title, items: [] }
+    // Rows come newest first, so the quiet ones are always last and the numbers stay in order.
+    const quiet = !group && minutesQuiet(row, now) > 30
+    if (block?.title !== title || block.quiet !== quiet) {
+      block = { title, items: [], quiet }
       blocks.push(block)
     }
     const shared: string[] = []
@@ -249,7 +270,13 @@ export function renderList({ sessions, now, page = 1, groupId, groups = [], miss
       `${number}. *${name}*${distinguish(row, name)} · ${label}` + (shared.length ? ' → ' + shared.join(', ') : '')
     )
   }
-  for (const block of blocks) parts.push((block.title ? block.title + '\n' : '') + tree(block.items))
+  const show = (block: { title: string; items: string[] }) =>
+    parts.push((block.title ? block.title + '\n' : '') + tree(block.items))
+  blocks.filter((block) => !block.quiet).forEach(show)
+  if (page === 1 && !group) parts.push(...empty.map(signedIn))
+  const quiet = blocks.filter((block) => block.quiet)
+  if (quiet.length) parts.push('*Not Active*')
+  quiet.forEach(show)
   if (pages > 1)
     parts.push(`Page ${page} Of ${pages}` + (page < pages ? ' · Next: ' + code(`/dev page ${page + 1}`) : ''))
   if (group) return parts.join('\n')
