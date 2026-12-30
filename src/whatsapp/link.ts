@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { readPrivateText, writePrivateText } from '../config/private-store.js'
@@ -22,8 +22,8 @@ import {
 const ATTEMPT_MS = 180_000
 /** After its own start the core hears only a runtime with a bridge, so that one still running reports first. */
 const START_WAIT_MS = 10_000
-/** Far more codes than one attempt can show. Beyond it no new one is taken. */
-const MAX_CODES = 64
+/** Runtime ids whose order the core remembers. Beyond it an unknown one is refused, and none is ever forgotten. */
+const MAX_RUNTIMES = 4096
 
 /** Grants still to end. Far more than one installation can owe at a time. */
 const MAX_ENDING = 32
@@ -40,6 +40,10 @@ const bindingSchema = z.strictObject({
   account: accountSchema,
   generation: z.number().int().nonnegative()
 })
+
+type Binding = z.infer<typeof bindingSchema>
+const keyOf = ({ installationId, account, generation }: Binding): string => `${installationId}:${account}:${generation}`
+const unique = (bindings: Binding[]): Binding[] => [...new Map(bindings.map((b) => [keyOf(b), b])).values()]
 
 const recordSchema = z.strictObject({
   schemaVersion: z.literal(1),
@@ -75,6 +79,10 @@ const storedSchema = recordSchema.refine((value) => {
   const { state, attemptId, bundleId, binding, expiresAt, cleanup } = value
   const own = [...value.ending, ...(binding ? [binding] : [])]
   if (own.some((each) => each.installationId !== value.installationId)) return false
+  // No binding is younger than the record, and none is both live and still to end.
+  if (own.some((each) => each.generation < 1 || each.generation > value.generation)) return false
+  if (unique(own).length !== own.length) return false
+  if (state === 'awaiting_scan' && binding && binding.generation >= value.generation) return false
   const ended = state === 'expired' || state === 'failed' || state === 'cancelled' || state === 'unlinked'
   if ((value.reason !== null) !== ended || (expiresAt !== null) !== (state === 'awaiting_scan')) return false
   if (cleanup && !ended) return false
@@ -85,12 +93,8 @@ const storedSchema = recordSchema.refine((value) => {
 })
 type LinkRecord = z.infer<typeof recordSchema>
 export type LinkState = LinkRecord['state']
-type Binding = z.infer<typeof bindingSchema>
 /** A record still to be stored, and the bindings whose grants all end before it is. */
 type Plan = { next: LinkRecord; ends: Binding[] }
-const keyOf = ({ installationId, account, generation }: Binding): string => `${installationId}:${account}:${generation}`
-const unique = (bindings: Binding[]): Binding[] => [...new Map(bindings.map((b) => [keyOf(b), b])).values()]
-
 export interface LinkView {
   schemaVersion: 1
   state: LinkState
@@ -127,7 +131,10 @@ export interface LinkOptions {
   monotonic?: () => number
   /** True while a Hermes route is connected. One installation uses one of the two. */
   hermesActive?: () => boolean
-  /** Every grant of this binding ends. It runs before the new binding is stored. */
+  /**
+   * Every grant of this binding ends, durably when it returns. It may run again for the same three values after a crash
+   * or a failed write, and must reach the same state each time.
+   */
   onBindingInvalidated?: (binding: Binding) => void
 }
 
@@ -207,7 +214,8 @@ export function createWhatsAppLink(options: LinkOptions) {
   let deadline = Number.POSITIVE_INFINITY
   let runtime: Runtime | undefined
   let code: { size: number; modules: string; expiresAt: number; deadline: number } | 'expired' | undefined
-  const shown = new Set<string>()
+  /** The ordinal of the last code taken for this generation. */
+  let ordinal = 0
   /** The last word on the pairing bridge of an attempt: when it was reported, and whether it is past showing codes. */
   let pairing: { attemptId: string; at: number; gone: boolean } | undefined
 
@@ -238,7 +246,7 @@ export function createWhatsAppLink(options: LinkOptions) {
   function write(next: LinkRecord): void {
     const body = encode(next)
     writePrivateText(path, body, true)
-    if (next.generation !== record.generation) shown.clear()
+    if (next.generation !== record.generation) ordinal = 0
     record = next
     published = body
   }
@@ -542,21 +550,25 @@ export function createWhatsAppLink(options: LinkOptions) {
   function reportPairing(data: Sync): void {
     // Scanned or gone is a fact about the attempt: no later report takes it back.
     const past = pairing?.attemptId === record.attemptId && pairing.gone
-    if (data.phase === 'pairing' && data.attemptId !== null && data.attemptId === record.attemptId)
+    const ours = data.attemptId === record.attemptId && data.generation === record.generation
+    if (data.phase === 'pairing' && data.attemptId !== null && ours)
       pairing = { attemptId: data.attemptId, at: monotonic(), gone: past || data.connected }
     else if (pairing) pairing.gone = true
     if (pairing?.gone && code !== 'expired') code = undefined
   }
 
-  let latest: { runtimeId: string; seq: number } | undefined
+  /** The highest `seq` of every runtime since the start, so that no other one's arrival resets it. */
+  const orders = new Map<string, number>()
 
   function sync(input: unknown): LinkAnswer {
     const parsed = syncSchema.safeParse(input)
     if (parsed.success) {
       const { runtimeId, seq } = parsed.data
-      // Overtaken on its way: it describes a moment before one that was already judged.
-      if (latest?.runtimeId === runtimeId && seq <= latest.seq) throw new LinkError(409, 'stale_event')
-      latest = { runtimeId, seq }
+      const highest = orders.get(runtimeId)
+      if (highest === undefined && orders.size >= MAX_RUNTIMES) throw new LinkError(409, 'runtime_conflict')
+      // Overtaken on its way: it describes a moment before one that already arrived.
+      if (highest !== undefined && seq <= highest) throw new LinkError(409, 'stale_event')
+      orders.set(runtimeId, seq)
     }
     // A later synchronization overtakes the earlier judgement, also one that cannot be read.
     if (runtime && (!parsed.success || parsed.data.runtimeId === runtime.id)) runtime.judged = false
@@ -624,10 +636,9 @@ export function createWhatsAppLink(options: LinkOptions) {
         if (pairing?.attemptId !== record.attemptId) throw new LinkError(503, 'starting')
         if (pairing.gone) throw stale()
         {
-          // A code is taken once: a repeat extends nothing, and an earlier one never comes back.
-          const print = createHash('sha256').update(data.modules).digest('hex')
-          if (shown.has(print) || shown.size >= MAX_CODES) return
-          shown.add(print)
+          // Only a later code replaces one: a repeat extends nothing, and an earlier one never comes back.
+          if (data.ordinal <= ordinal) return
+          ordinal = data.ordinal
           // Both ends come from the core's own clocks: the wall one for the owner, the monotonic one to decide.
           code = {
             size: data.size,

@@ -29,7 +29,9 @@ const disk = vi.hoisted(() => ({
   failSessionSync: false,
   onSessionList: undefined as (() => void) | undefined,
   /** How many removals of session files succeed before one fails. */
-  removals: undefined as number | undefined
+  removals: undefined as number | undefined,
+  /** A file that cannot be read right now. */
+  unreadable: undefined as string | undefined
 }))
 const failure = () => Object.assign(new Error('EIO'), { code: 'EIO' })
 vi.mock('node:fs', async (load) => {
@@ -56,7 +58,11 @@ vi.mock('node:fs', async (load) => {
     }
     fs.rmSync(path, options)
   }
-  return { ...fs, openSync, fsyncSync, readdirSync, rmSync }
+  const readFileSync = ((...args: Parameters<typeof fs.readFileSync>) => {
+    if (disk.unreadable !== undefined && String(args[0]).endsWith(disk.unreadable)) throw failure()
+    return fs.readFileSync(...args)
+  }) as typeof fs.readFileSync
+  return { ...fs, openSync, fsyncSync, readdirSync, rmSync, readFileSync }
 })
 
 const ENV_KEYS = [
@@ -79,6 +85,7 @@ afterEach(async () => {
   disk.failSessionSync = false
   disk.onSessionList = undefined
   disk.removals = undefined
+  disk.unreadable = undefined
 })
 
 const until = (check: () => unknown) => vi.waitFor(check, { timeout: 8000, interval: 20 })
@@ -153,7 +160,7 @@ async function setup() {
       return real.event(body)
     }
   }
-  const start = (lossMs = 500, syncMs = 20) => {
+  const start = (lossMs = 500, syncMs = 20, killMs = 300) => {
     const runtime = createRuntime({
       client,
       bridgeDir: bundle.dir,
@@ -174,7 +181,7 @@ async function setup() {
       log: (event, reason) => events.push(reason ? `${event} ${reason}` : event),
       syncMs,
       lossMs,
-      killMs: 300
+      killMs
     })
     runtimes.push(runtime)
     runtime.start()
@@ -409,6 +416,47 @@ describe('managed WhatsApp runtime', () => {
     f.trigger('scanned')
     await until(async () => expect((await f.core.owner('/code', { attemptId })).status).toBe(409))
     expect(gone(f.bridge().pid)).toBe(false)
+  })
+
+  it('forces a bridge at once when its watchdog ran late', async () => {
+    const f = await setup()
+    f.start(500, 20, 5000)
+    await f.ready()
+    const { pid } = f.bridge()
+    f.trigger('stubborn')
+    await until(() => expect(existsSync(join(f.control, 'trigger'))).toBe(false))
+    f.net.down = true
+    // The runtime stood still: the moment to force the bridge passed before its watchdog ran.
+    f.elapse(6000)
+    await vi.waitFor(() => expect(gone(pid)).toBe(true), { timeout: 1500, interval: 20 })
+  })
+
+  it('gives a late watchdog only what is left until the bridge must be gone', async () => {
+    const f = await setup()
+    f.start(500, 20, 5000)
+    await f.ready()
+    const { pid } = f.bridge()
+    f.trigger('stubborn')
+    await until(() => expect(existsSync(join(f.control, 'trigger'))).toBe(false))
+    f.net.down = true
+    f.elapse(4500)
+    await vi.waitFor(() => expect(gone(pid)).toBe(true), { timeout: 2000, interval: 20 })
+  })
+
+  it('keeps the attempt open while the bundle cannot be read, and fails it only on a difference', async () => {
+    for (const file of ['bridge.js', 'node_modules/qrcode-terminal/vendor/QRCode/index.js']) {
+      const f = await setup()
+      disk.unreadable = join(f.bundle.dir, file)
+      const runtime = f.start()
+      await until(async () => expect((await f.core.view()).state).toBe('prepared'))
+      await f.core.owner('/pair', { expectedGeneration: 0 })
+      await until(() => expect(f.events).toContain('bundle.unreadable'))
+      expect((await f.core.view()).state).toBe('awaiting_scan')
+      expect(existsSync(join(f.control, 'started.json'))).toBe(false)
+      disk.unreadable = undefined
+      await until(() => expect(f.events).toContain('bridge.started'))
+      await runtime.stop()
+    }
   })
 
   it('says connected only of the bridge that saw the account it sends', async () => {

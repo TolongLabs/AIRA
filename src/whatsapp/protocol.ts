@@ -88,6 +88,8 @@ export const eventSchema = z.discriminatedUnion('type', [
     .strictObject({
       ...event,
       type: z.literal('code'),
+      /** Rises with each code of an attempt, so that an earlier one is known as such. */
+      ordinal: z.number().int().positive(),
       size,
       modules: z
         .string()
@@ -98,7 +100,12 @@ export const eventSchema = z.discriminatedUnion('type', [
     })
     .refine((value) => value.modules.length === value.size * value.size),
   z.strictObject({ ...event, type: z.literal('linked'), account: accountSchema }),
-  z.strictObject({ ...event, type: z.literal('failed'), reason: reasonSchema }),
+  // A contradiction comes only from a synchronization, which also ends the grants.
+  z.strictObject({
+    ...event,
+    type: z.literal('failed'),
+    reason: reasonSchema.exclude(['wrong_account', 'session_missing'])
+  }),
   z.strictObject({ ...event, type: z.literal('unlinked') })
 ])
 export type LinkEvent = z.infer<typeof eventSchema>

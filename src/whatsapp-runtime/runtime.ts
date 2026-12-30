@@ -87,6 +87,7 @@ export function createRuntime(options: RuntimeOptions) {
   const runtimeId = randomUUID()
   const syncMs = options.syncMs ?? 1000
   const lossMs = options.lossMs ?? STOP_AFTER_MS
+  const killMs = options.killMs ?? KILL_AFTER_MS
   const monotonic = options.monotonic ?? (() => performance.now())
   const encode = options.encode ?? ((payload: string) => drawCode(options.bridgeDir, payload))
   const outbox: Outgoing[] = []
@@ -96,6 +97,7 @@ export function createRuntime(options: RuntimeOptions) {
   let running: Running | undefined
   let runs = 0
   let syncs = 0
+  let codeOrdinal = 0
   /** The attempt whose code was scanned. A lost connection does not take that back. */
   let scanned: string | null = null
   /** Settles when the last stopped child has gone, so that two bridges never overlap. */
@@ -140,13 +142,19 @@ export function createRuntime(options: RuntimeOptions) {
   /** The core saw this runtime recently enough to act on what it said. */
   const fresh = (): boolean => !stopped && monotonic() - lastContact < lossMs
 
+  /**
+   * What is left before a bridge must be gone. It counts from the last contact, not from now, so that a timer that ran
+   * late never keeps one past the moment at which the core may admit a successor.
+   */
+  const forceAfter = (): number => Math.max(0, Math.min(killMs, lastContact + lossMs + killMs - monotonic()))
+
   function stopBridge(): Promise<void> {
     const bridge = running?.bridge
     running = undefined
     dropCodes()
     if (bridge) {
       isStopping = true
-      stopping = bridge.stop().then(() => {
+      stopping = bridge.stop(forceAfter()).then(() => {
         isStopping = false
         options.log('bridge.stopped')
       })
@@ -177,7 +185,7 @@ export function createRuntime(options: RuntimeOptions) {
       try {
         // WhatsApp keeps the first code for a minute and each later one for twenty seconds.
         const until = monotonic() + (current.codes++ === 0 ? 60_000 : 20_000)
-        send(current, 'code', { ...encode(event['qr']), until })
+        send(current, 'code', { ...encode(event['qr']), ordinal: ++codeOrdinal, until })
       } catch {
         abandon(current, 'bridge_exited')
       }
@@ -227,11 +235,17 @@ export function createRuntime(options: RuntimeOptions) {
 
   async function start(mode: BridgeMode, answer: LinkAnswer): Promise<void> {
     const attempt = { key: keyOf(answer), attemptId: answer.attemptId, generation: answer.generation }
-    if (
-      !bundleMatches(options.bridgeDir, options.bundleId, options.registry) ||
-      !treeMatches(options.bridgeDir, options.treeId)
-    )
-      return fail(attempt, 'bundle_mismatch')
+    let same: boolean
+    try {
+      same =
+        bundleMatches(options.bridgeDir, options.bundleId, options.registry) &&
+        treeMatches(options.bridgeDir, options.treeId)
+    } catch {
+      // Nothing is proven: the bridge stays stopped, and the next fresh answer reads again.
+      options.log('bundle.unreadable')
+      return
+    }
+    if (!same) return fail(attempt, 'bundle_mismatch')
     options.afterBundleCheck?.()
     // Hashing takes time. An answer that went stale meanwhile starts nothing and touches no session.
     if (!fresh()) {
@@ -272,7 +286,7 @@ export function createRuntime(options: RuntimeOptions) {
     running = current
     try {
       current.bridge = await spawnBridge(
-        { ...options, mode, killMs: options.killMs ?? KILL_AFTER_MS, mayStart },
+        { ...options, mode, killMs, mayStart },
         { event: (event) => onEvent(current, event), exit: (code) => onExit(current, code) }
       )
       if (!current.bridge) {
@@ -286,7 +300,7 @@ export function createRuntime(options: RuntimeOptions) {
     }
     // Stopped or failed while the process was starting.
     if (running !== current || stopped) {
-      stopping = current.bridge.stop()
+      stopping = current.bridge.stop(forceAfter())
       await stopping
     }
   }
