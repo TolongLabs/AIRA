@@ -57,7 +57,12 @@ function fakeRuntime(core: Installation) {
       // While it is asked to pair, a runtime reports that bridge and its attempt.
       phase: state.answer.desired === 'pair' ? 'pairing' : state.phase,
       session: state.answer.attemptId,
-      account: state.account,
+      // An account is reported with the attempt and generation of the bridge that showed it.
+      account: state.account && {
+        id: state.account,
+        attemptId: state.answer.attemptId,
+        generation: state.answer.generation
+      },
       connected: state.account !== null,
       attemptId: state.answer.attemptId,
       generation: state.answer.generation
