@@ -12,6 +12,8 @@ import os
 import platform
 import re
 import select
+import shlex
+import shutil
 import signal
 import struct
 import subprocess
@@ -78,6 +80,11 @@ def _child(root, argv):
         elif args[1:3] == ["image", "inspect"]:
             out = "linux/" + compose.normalize_arch(platform.machine())
         elif args[1:3] == ["compose", "ls"]:
+            if state.get("lsFails"):
+                change(lsFails=None)
+                if state["lsFails"] == "timeout":
+                    raise compose.RunError("timeout")
+                return 1, "", PRIVATE[0]
             out = json.dumps([{"Name": state["project"],
                                "ConfigFiles": state["files"] or str(root / "aira" / "compose.yml")}]
                              if state["exists"] else [])
@@ -85,6 +92,8 @@ def _child(root, argv):
             out = json.dumps([{"ID": "c" * 64, "State": "running" if state["running"] else "exited"}]
                              if state["exists"] else [])
         elif args[1] == "compose" and "port" in args:
+            if state.get("portFails") and args[-1] == "9881":
+                return 1, "", PRIVATE[0]
             out = ":0" if state["unpublished"] else f"127.0.0.1:{state['ports'][0 if args[-1] == '9890' else 1]}"
         elif args[1] == "compose" and ("up" in args or "start" in args):
             if state["upFails"]:
@@ -105,6 +114,8 @@ def _child(root, argv):
             change(running=False)
         elif args[1] == "inspect":
             fmt = args[args.index("--format") + 1]
+            if state.get("inspectFails") and state["inspectFails"] in fmt:
+                return 1, "", PRIVATE[0]
             if "State.Status" in fmt:
                 ports = {} if state["unpublished"] else {
                     f"{inner}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]
@@ -112,9 +123,9 @@ def _child(root, argv):
                 out = json.dumps({"state": "running" if state["running"] else "exited", "ports": ports})
             elif "PortBindings" in fmt:
                 out = json.dumps({f"{inner}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]
-                                  for inner, port in zip((9890, 9881), state["ports"])})
+                                  for inner, port in zip((9890, 9881), state.get("bound", state["ports"]))})
             else:
-                out = IMAGE if "Image" in fmt else "unless-stopped"
+                out = state.get("image", IMAGE) if "Image" in fmt else "unless-stopped"
         else:
             code = 1
         return code, out, PRIVATE[0]
@@ -177,7 +188,18 @@ def _child(root, argv):
         state, index = fake(), int(preferred != 9890)
         return state["spare"][index] if state["ports"][index] in attempted else state["ports"][index]
 
+    real_log = main.operations.log_event
+
+    def held_log(*args, **kwargs):
+        # The last thing before the report: the test closes the terminal here.
+        if os.environ.get("AIRA_TEST_HOLD_LOG"):
+            (root / "logging").write_text("")
+            while not (root / "closed").exists():
+                time.sleep(0.02)
+        return real_log(*args, **kwargs)
+
     with patch.object(compose, "run", run), \
+         patch.object(main.operations, "log_event", held_log), \
          patch.object(install, "detect_hermes", return_value=("not_detected", "Hermes is not detected.")), \
          patch.object(install, "_scan", scan), patch.object(install, "port_free", port_free), \
          patch.object(install.shutil, "disk_usage", return_value=SimpleNamespace(free=10 * 1024 ** 3)), \
@@ -456,9 +478,10 @@ class StepTests(unittest.TestCase):
             self.assertNotIn(step, completed)
             self.assertTrue(view["next"])
             if step == "whatsapp":
-                expected = {"hermes_attached": "aira attach-hermes", "offline": "aira doctor",
-                            **dict.fromkeys(("installed", "linked_unapproved", "expired", "ended", "ready"),
-                                            "System > Service Health")}.get(runtime, "aira whatsapp prepare --apply")
+                expected = {"offline": "aira doctor",
+                            **dict.fromkeys(("hermes_attached", "installed", "linked_unapproved", "expired",
+                                             "ended", "ready"), "System > Service Health")}.get(
+                                                 runtime, "aira whatsapp prepare --apply")
                 self.assertEqual(view["next"], expected, snapshot)
             if step == "chat" and runtime == "hermes_attached":
                 self.assertEqual(view["next"], "Chats > Access", snapshot)
@@ -495,7 +518,8 @@ class JourneyTests(Base):
         said = " ".join(run.text.split())
         # The model page has no spend limit control: the limit is set with the provider.
         self.assertIn("Set a spend limit with the provider, on the provider's own site.", said)
-        self.assertIn("In System, Host Settings: enter the key, save and apply.", said)
+        self.assertIn("In System, Host Settings: enter the model ID and the key, and for an OpenAI-compatible "
+                      "service also the API endpoint. Then save and apply.", said)
         self.assertNotIn("set the spend limit", said)
         self.assertNotIn("on the same page", said)
         self.core.progress = progress(True)
@@ -741,8 +765,11 @@ class BoundaryTests(Base):
         run = self.start()
         run.expect("aira attach-hermes")
         self.assertEqual(run.finish(), 0)
+        said = " ".join(run.text.split())
+        self.assertIn("In System, Service Health, under Hermes Route, run the commands shown there", said)
+        self.assertIn("Next: System > Service Health", said)
         code, result = self.json_report()
-        self.assertEqual((code, result["start"]["next"]), (0, "aira attach-hermes"))
+        self.assertEqual((code, result["start"]["next"]), (0, "System > Service Health"))
         self.assertEqual([c for c in self.calls() if c[0] in ("plan", "apply")], [])
 
     def test_blocked_computer(self):
@@ -1178,6 +1205,248 @@ class ReviewTests(Base):
                 self.assertIn(remedy, run.text)
         self.assertNotIn("Enter chooses", run.text)
         self.assertEqual(sum("start" in c for c in self.calls() if c[1:2] == ["compose"]), 2)
+
+
+class ClosingReviewTests(Base):
+    """The closing review of issue 611."""
+
+    plan_shown = ReviewTests.plan_shown
+    install_now = ReviewTests.install_now
+    spare = ReviewTests.spare
+    runtime = ReviewTests.runtime
+
+    def started(self):
+        return [c for c in self.calls() if c[1:2] == ["compose"] and ("start" in c or "up" in c)]
+
+    def refused_start(self, code, *, exit_code=4, **fake):
+        self.installed(running=False)
+        run = self.start()
+        self.plan_shown(run)
+        # What differs, differs when the setup looks under its lock.
+        self.fake(**fake)
+        before = self.tree()
+        self.install_now(run)
+        self.assertEqual(run.finish(), exit_code, run.text)
+        self.assertIn(code, run.text)
+        self.assertEqual(self.started(), [])
+        self.assertEqual(self.tree(), {**before, "aira/deploy.lock": b""})
+        return run
+
+    def test_a_container_with_another_image_is_never_started(self):
+        run = self.refused_start("repair_required", image="sha256:" + "f" * 64)
+        self.assertIn("aira update", run.text)
+
+    def test_a_container_with_other_ports_is_never_started(self):
+        run = self.refused_start("repair_required", bound=[1, 2])
+        self.assertIn("up -d --force-recreate --pull never aira", run.text)
+
+    def test_a_container_without_port_bindings_gets_the_recreate_instruction(self):
+        run = self.refused_start("repair_required", bound=[])
+        self.assertIn("up -d --force-recreate --pull never aira", run.text)
+
+    def test_a_container_that_cannot_be_inspected_is_never_started(self):
+        self.refused_start("docker_unreachable", exit_code=1, inspectFails="Image")
+
+    def test_a_failed_ownership_check_under_the_lock_stops_the_run(self):
+        for index, failure in enumerate((1, "timeout")):
+            with self.subTest(failure):
+                self.home = self.root / "aira"
+                if not index:
+                    self.installed(running=False)
+                self.fake(exists=False, files="")
+                run = self.start()
+                self.plan_shown(run)
+                self.fake(exists=True, running=False, files=str(self.root / "original" / "compose.yml"),
+                          lsFails=failure)
+                self.install_now(run)
+                self.assertEqual(run.finish(), 1, run.text)
+                self.assertIn("docker_unreachable", run.text)
+                self.assertEqual((self.started(), self.core.authenticated), ([], []))
+
+    def appeared(self, files):
+        run = self.start()
+        self.plan_shown(run)
+        self.home.mkdir(mode=0o700)
+        for name, text in files.items():
+            self.private(self.home / name, text)
+        self.private(self.root / ".hermes" / "brain" / ".site-token", "synthetic-legacy-token")
+        self.fake(exists=True, project="aira-fixture", taken=[])
+        before = self.tree()
+        self.install_now(run)
+        self.assertNotEqual(run.finish(), 0, run.text)
+        self.assertEqual((self.started(), self.core.authenticated), ([], []))
+        self.assertEqual(self.tree(), {**before, "aira/deploy.lock": b""})
+        return run
+
+    def legacy_env(self):
+        return "AIRA_SITE_BIND=127.0.0.1\nAIRA_SITE_PORT=%d\nAIRA_PORT=%d\n" % tuple(self.core.ports)
+
+    def test_a_deployment_without_a_manifest_is_never_adopted(self):
+        run = self.appeared({"compose.yml": "services: {}\n", "config.yml": "gateway: {}\n", ".env": self.legacy_env()})
+        self.assertIn("standalone_required", run.text)
+
+    def test_files_that_appeared_while_the_setup_waited_for_the_lock_are_left_alone(self):
+        run = self.start()
+        self.plan_shown(run)
+        self.home.mkdir(mode=0o700)
+        self.fake(taken=[])
+        with install.DeployLock(self.home):
+            self.install_now(run)
+            time.sleep(1.5)
+            self.private(self.home / "compose.yml", "services: {}\n")
+            self.private(self.home / ".env", self.legacy_env())
+            before = self.tree()
+        self.assertNotEqual(run.finish(), 0, run.text)
+        self.assertIn("install_ambiguous", run.text)
+        self.assertEqual((self.tree(), self.started()), (before, []))
+
+    def reply_question(self):
+        self.installed(model=True, whatsapp=True, chat=True, reply="sent")
+        run = self.start()
+        run.ask("Did the reply arrive")
+        del self.core.authenticated[:]
+        return run
+
+    def replace(self, **values):
+        path = self.home / "install.json"
+        self.private(path, json.dumps({**json.loads(path.read_text()), "installId": "e" * 32, **values}))
+
+    def test_an_answer_for_a_removed_installation_is_dropped(self):
+        run = self.reply_question()
+        shutil.rmtree(self.home)
+        run.send(DOWN, ENTER)
+        run.expect("so nothing was done")
+        run.ask("Show the installation plan?", ESC)
+        self.assertEqual(run.finish(), 0, run.text)
+        self.assertNotIn("KeyError", run.text)
+        self.assertEqual(self.core.posts, [])
+
+    def test_an_answer_for_a_replaced_installation_confirms_nothing(self):
+        run = self.reply_question()
+        self.replace()
+        run.send(DOWN, ENTER)
+        run.expect("so nothing was done")
+        run.ask("Did the reply arrive", ESC)
+        self.assertEqual(run.finish(), 0, run.text)
+        self.assertEqual(self.core.posts, [])
+
+    def test_no_link_for_an_installation_replaced_during_the_question(self):
+        self.installed()
+        other = self.spare()
+        run = self.start()
+        run.ask("Open the model page?")
+        self.private(self.home / ".env", "AIRA_INSTALL_MODE=standalone\n")
+        self.replace(sitePort=other.ports[0], corePort=other.ports[1])
+        self.fake(ports=other.ports)
+        run.send(ENTER)
+        run.expect("so nothing was done")
+        self.assertNotIn("#token=", run.text)
+        run.ask("Open the model page?", ENTER)
+        run.expect(f"http://127.0.0.1:{other.ports[0]}/app/#token=")
+        run.waiting()
+        run.send(ESC)
+        self.assertEqual(run.finish(), 0, run.text)
+        self.assertNotIn(f":{self.core.ports[0]}/app/", run.text)
+
+    def test_no_link_when_the_step_changed_during_the_question(self):
+        self.installed()
+        run = self.start()
+        run.ask("Open the model page?")
+        self.core.progress = progress(True)
+        run.send(ENTER)
+        run.expect("so nothing was done")
+        run.ask("Show the WhatsApp runtime plan?", ESC)
+        self.assertEqual(run.finish(), 0, run.text)
+        self.assertNotIn("#token=", run.text)
+
+    def test_a_failed_port_lookup_is_not_a_lost_port(self):
+        self.installed()
+        for fake in ({"portFails": True}, {"unpublished": True, "inspectFails": "State.Status"}):
+            with self.subTest(fake):
+                self.fake(portFails=False, unpublished=False, inspectFails="")
+                self.fake(**fake)
+                code, result = self.json_report()
+                self.assertEqual((code, result["error"]["code"]), (1, "service_unavailable"), result)
+                self.assertNotIn("force-recreate", json.dumps(result))
+
+    def test_each_state_before_the_scan_names_its_own_button(self):
+        self.installed(model=True, whatsapp=True)
+        for state, said in (("absent", "press Check Again, then Show Code"), ("prepared", "press Show Code, then scan"),
+                            ("awaiting_scan", "scan the code")):
+            with self.subTest(state):
+                self.runtime(state=state)
+                run = self.start()
+                run.waiting()
+                run.send(ESC)
+                self.assertEqual(run.finish(), 0, run.text)
+                shown = " ".join(run.text.split())
+                self.assertIn(said, shown)
+                self.assertEqual("Show Code" in shown, state != "awaiting_scan")
+
+    def test_an_unknown_online_value_is_unreadable(self):
+        self.installed(model=True, whatsapp=True)
+        self.runtime(online=None)
+        code, result = self.json_report()
+        self.assertEqual((code, result.get("error", {}).get("code")), (1, "service_unavailable"), result)
+
+    def test_an_earlier_step_does_not_show_a_stopped_runtime_as_done(self):
+        self.installed(whatsapp=True)
+        self.runtime(container="stopped")
+        _, result = self.json_report()
+        self.assertEqual((result["start"]["step"], result["start"]["completed"]), ("model", ["computer", "install"]))
+
+    def test_a_record_time_outside_the_cores_schema_completes_nothing(self):
+        self.installed(running=False)
+        for at, step in (("2026-12-30T00:00:99Z", "install"), ("2026-12-30T00:00Z", "install"),
+                         ("2026-12-30T24:00:00Z", "install"), ("2026-02-29T00:00:00Z", "install"),
+                         ("2026-12-30T00:00:00Z", "complete")):
+            with self.subTest(at):
+                self.private(self.home / "data" / "standalone" / "setup.json", json.dumps(
+                    {"schemaVersion": 1, "state": "complete", "completedBy": "owner", "at": at}))
+                _, result = self.json_report()
+                self.assertEqual(result["start"]["step"], step, result)
+
+    def test_a_terminal_that_closes_before_the_report_changes_nothing(self):
+        self.installed()
+        # With the terminal as the controlling one a SIGHUP arrives, without it only the failing writes.
+        for env in ({}, {"AIRA_TEST_NO_CTTY": "1"}):
+            with self.subTest(env=env):
+                for name in ("logging", "closed"):
+                    (self.root / name).unlink(missing_ok=True)
+                master, slave = os.openpty()
+                process = subprocess.Popen(
+                    [sys.executable, __file__, "--child", str(self.root), "--home", str(self.home), "start"],
+                    env={**self.env, **env, "AIRA_TEST_HOLD_LOG": "1"}, stdin=slave, stdout=slave,
+                    stderr=subprocess.PIPE, cwd=str(REPO), start_new_session=True)
+                os.close(slave)
+                try:
+                    seen = b""
+                    while b"Enter chooses" not in seen:
+                        self.assertTrue(select.select([master], [], [], 15)[0], seen)
+                        seen += os.read(master, 4096)
+                    os.write(master, ESC)
+                    deadline = time.monotonic() + 15
+                    while not (self.root / "logging").exists():
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(0.02)
+                    os.close(master)
+                    (self.root / "closed").write_text("")
+                    _, err = process.communicate(timeout=15)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
+                self.assertEqual((process.returncode, err.decode()), (0, ""))
+
+    def test_the_resume_command_keeps_a_chosen_home(self):
+        self.home = self.root / "my aira"
+        command = "aira start --home " + shlex.quote(str(self.home))
+        _, result = self.json_report()
+        self.assertEqual(result["start"]["next"], "aira setup")
+        run = self.start()
+        run.ask("Show the installation plan?", ESC)
+        self.assertEqual(run.finish(), 0, run.text)
+        self.assertIn(f"Resume with: {command}\n", run.text)
 
 
 if __name__ == "__main__":

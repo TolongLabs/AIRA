@@ -32,6 +32,9 @@ export async function sh(cmd: string, args: string[], options: { cwd?: string; e
 }
 export const docker = (...args: string[]) => sh('docker', args)
 
+/** Before an engine is pinned, nothing was made on one, and no Docker call may go to whichever is configured. */
+let pinned = false
+
 /** Sends every later Docker call, the CLI's included, to one local engine that answers. */
 export async function pinDaemon() {
   const context = process.env['DOCKER_CONTEXT']
@@ -47,6 +50,7 @@ export async function pinDaemon() {
   // A selected builder may run on another machine.
   process.env['BUILDX_BUILDER'] = 'default'
   await docker('info', '--format', '{{.ID}}')
+  pinned = true
 }
 
 export function check(value: unknown, what: string): asserts value {
@@ -142,6 +146,9 @@ export class Terminal {
   }
 }
 
+/** Reads the bridge's delivery log. */
+export const sentScript = (log = '/tmp/journey/sent.log') => `if [ -e ${log} ]; then cat ${log}; fi`
+
 /** What Docker printed, or nothing at all when it failed: a failed list is never an empty one. */
 export function dockerAnswer(args: string[]): string | undefined {
   try {
@@ -149,6 +156,24 @@ export function dockerAnswer(args: string[]): string | undefined {
   } catch {
     return undefined
   }
+}
+
+let buildTried = false
+/** Call right before the image is built: from then on it can be there. */
+export function imageBuildTried() {
+  buildTried = true
+}
+
+/** Removes what this run made on the engine. Returns what is left, or could not be listed. */
+export function removeFromDaemon(): string[] {
+  if (!pinned) return []
+  const left = installations.flatMap((installation) => installation.remove())
+  if (!buildTried) return left
+  // Fails when the build failed. The list says what is there.
+  dockerAnswer(['rmi', IMAGE])
+  const image = dockerAnswer(['images', '-q', IMAGE])
+  if (image !== '') left.push(`${image === undefined ? 'unlisted ' : ''}image ${IMAGE}`)
+  return left
 }
 
 export const installations: Installation[] = []
@@ -269,6 +294,14 @@ export class Installation {
     return cutoff
   }
 
+  /** Every chat that AIRA may answer, by the core's own record. */
+  async activeChats() {
+    const script = `const { DatabaseSync } = require('node:sqlite')
+      const db = new DatabaseSync('/data/aira.db', { readOnly: true })
+      console.log(JSON.stringify(db.prepare("SELECT wa_id, type FROM chat WHERE status = 'active'").all()))`
+    return JSON.parse(await docker('exec', this.core, 'node', '-e', script)) as { wa_id: string; type: string }[]
+  }
+
   // The simulated phone and transport.
   private inRuntime(script: string, input = '') {
     return new Promise<string>((done, fail) => {
@@ -293,7 +326,7 @@ export class Installation {
     return this.inRuntime(on ? 'touch /tmp/journey/fail-send' : 'rm -f /tmp/journey/fail-send')
   }
   async sent() {
-    const out = await this.inRuntime('cat /tmp/journey/sent.log 2>/dev/null || true')
+    const out = await this.inRuntime(sentScript())
     return out
       .split('\n')
       .filter(Boolean)

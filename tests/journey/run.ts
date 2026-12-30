@@ -27,12 +27,14 @@ import {
   freePort,
   IMAGE,
   Installation,
+  imageBuildTried,
   installations,
   KEY,
   pinDaemon,
   REPLY,
   REPO,
   RUN,
+  removeFromDaemon,
   removeTree,
   SECRETS,
   SENDER,
@@ -116,6 +118,7 @@ async function buildImage() {
       ''
     ].join('\n')
   )
+  imageBuildTried()
   await docker('build', '-q', '--pull=false', '--network=none', '-t', IMAGE, build)
   return docker('image', 'inspect', IMAGE, '--format', '{{.Id}}')
 }
@@ -294,6 +297,9 @@ async function approve(installation: Installation, page: Page) {
     .getByRole('article', { name: '+' + SENDER, exact: true })
     .getByText('Active', { exact: true })
     .waitFor()
+  const active = await installation.activeChats()
+  const only = active.length === 1 && active[0]!.type === 'dm' && active[0]!.wa_id.split('@')[0] === SENDER
+  check(only, `exactly one active chat, the sender's, not ${active.length}`)
 }
 
 /** Only a message after the cutoff counts. The core's own record says which second that is. */
@@ -579,11 +585,7 @@ function cleanup() {
   removed = true
   for (const terminal of transcripts) terminal.kill()
   stopCommands()
-  const left = installations.flatMap((installation) => installation.remove())
-  // Fails when the image was never built. The list says what is there.
-  dockerAnswer(['rmi', IMAGE])
-  const image = dockerAnswer(['images', '-q', IMAGE])
-  if (image !== '') left.push(`${image === undefined ? 'unlisted ' : ''}image ${IMAGE}`)
+  const left = removeFromDaemon()
   // What is left is found again through the installations' own files.
   if (left.length) console.log('kept for recovery: ' + root)
   else {

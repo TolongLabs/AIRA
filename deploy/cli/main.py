@@ -11,9 +11,11 @@ from pathlib import Path
 
 from . import (
     backup, compose, configure, diagnostics, hermes, hermes_versions,
-    install, launcher, login, notices, operations, pack, start, update, whatsapp,
+    install, launcher, login, notices, operations, pack, prompt, start, update, whatsapp,
 )
-from .result import CommandError, args_error, conflict_error, emit, error_envelope, ok_envelope, operational_error
+from .result import (
+    CommandError, args_error, conflict_error, emit, error_envelope, exit_for_envelope, ok_envelope, operational_error,
+)
 
 
 class Parser(argparse.ArgumentParser):
@@ -361,11 +363,17 @@ def main(argv=None, repo_root=None):
     reference = result["operationId"]
     component = {"setup": "setup", "update": "update", "restore": "update", "attach-hermes": "gateway",
                  "attach-web-photos": "gateway"}.get(command, "cli")
+    if command == "start":
+        # The guide's terminal can close at any moment, the last lines included.
+        prompt.hold_hangup()
     log = operations.log_event(component, reference,
                                result.get("error", {}).get("stage", command),
                                result.get("error", {}).get("code", "ok"), result["outcome"])
     if log is None:
         result["warnings"].append("The private operation log is unavailable.")
+    if command == "start":
+        prompt.final_report(lambda: emit(result, use_json))
+        return exit_for_envelope(result)
     return emit(result, use_json)
 
 

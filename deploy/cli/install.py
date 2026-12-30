@@ -7,13 +7,14 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import socket
 import stat
 import tempfile
 import time
 import uuid
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, replace
 from pathlib import Path
 
 from . import DEFAULT_CORE_PORT, DEFAULT_SITE_PORT, PORT_SCAN_MAX, LOCK_WAIT_TIMEOUT_S
@@ -759,7 +760,22 @@ class Reviewed:
     foreign: object
 
     def identity(self, home, manifest):
-        if (manifest.installId if manifest else None) != self.installId or (manifest and self.foreign(home, manifest)):
+        """Under the lock, before any write. A deployment without a manifest is not an empty directory."""
+        if not looks_like_install(home):
+            refuse_foreign_target(home)
+        elif _mode(home, manifest) != "standalone":
+            raise conflict_error("standalone_required", "This is not a standalone installation.",
+                                 recovery="aira start guides standalone installations only.")
+        if (manifest.installId if manifest else None) != self.installId:
+            raise PlanChanged()
+        if not manifest:
+            return
+        try:
+            foreign = self.foreign(home, manifest)
+        except CommandError as err:
+            # Ownership is unknown. At this stage a failed setup observes nothing, so no credential goes anywhere.
+            raise replace(err, stage="plan") from err
+        if foreign:
             raise PlanChanged()
 
     def values(self, image, site, core):
@@ -855,7 +871,26 @@ def _fresh(home, manifest, opts, checks, warnings, operation_id, reviewed=None):
     return _commit(home, manifest, verified, checks, warnings, opts, operation_id)
 
 
-def _existing(home, manifest, opts, checks, warnings, operation_id):
+def recreate_recovery(home, project):
+    """The one repair of a container whose published ports are lost or wrong. The data stays."""
+    command = shlex.join(compose.compose_base(home, project)
+                         + ["up", "-d", "--force-recreate", "--pull", "never", "aira"])
+    return ("Free the ports of AIRA, recreate its container with this command, then run aira start. Your data stays.\n"
+            + command)
+
+
+def _reviewed_container(home, project, reviewed):
+    """A stopped container starts only when it is the one of the plan. A failed inspection is a RunError."""
+    if compose.container_image_id(home, project, strict=True) != reviewed.image:
+        raise conflict_error("repair_required", "The container's image differs from the committed install.",
+                             recovery="Use aira update to recover an interrupted update.")
+    expected = {9890: ("127.0.0.1", reviewed.sitePort), 9881: ("127.0.0.1", reviewed.corePort)}
+    if compose.published_bindings(home, project, strict=True) != expected:
+        raise conflict_error("repair_required", "The container's published ports differ from the plan.",
+                             recovery=recreate_recovery(home, project))
+
+
+def _existing(home, manifest, opts, checks, warnings, operation_id, reviewed=None):
     mode = _mode(home, manifest)
     project = _project(home, manifest)
     if not project:
@@ -873,6 +908,8 @@ def _existing(home, manifest, opts, checks, warnings, operation_id):
         if not entries:
             raise operational_error("service_start_failed", "The existing container is absent.", "start",
                                     "Repair the existing installation without replacing its configuration.")
+        if reviewed:
+            _reviewed_container(home, project, reviewed)
         try:
             compose.compose_start(home, project)
         except compose.PortInUseError as exc:
@@ -933,7 +970,7 @@ def run_setup(opts, reviewed=None):
                         raise conflict_error("config_invalid", "An existing deployment input is missing.")
                 if reviewed:
                     reviewed.values(*plan_values(home, manifest))
-                result = _existing(home, manifest, opts, checks, warnings, op)
+                result = _existing(home, manifest, opts, checks, warnings, op, reviewed)
             else:
                 result = _fresh(home, None, opts, checks, warnings, op, reviewed)
     except KeyboardInterrupt:
