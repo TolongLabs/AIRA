@@ -26,6 +26,8 @@ export function createSetupStore(source: {
   let state: SetupState = { from: 0 }
   const views = new Set<() => void>()
   let asked = 0
+  /** When the last confirmation was asked for. */
+  let confirmed = 0
   /** Everything asked for up to here belongs to a credential that was refused or replaced. */
   let withdrawn = 0
 
@@ -56,19 +58,21 @@ export function createSetupStore(source: {
     if (state.confirming === epoch) return
     set({ confirming: epoch, failed: undefined })
     const from = ++asked
+    confirmed = from
     try {
       const progress = await source.confirm()
       if (learn(from, { progress })) set({ progress, error: undefined, from })
     } catch (error) {
       learn(from, { error })
-      if (!state.completedBy) set({ failed: error })
+      // An earlier confirmation that a new credential replaced says nothing about the last one.
+      if (!state.completedBy && from === confirmed) set({ failed: error })
     }
     if (state.confirming === epoch) set({ confirming: undefined })
     credentialFeed.written(source.read)
   }
 
   const again = () => void (views.size && read())
-  credentialFeed.subscribe({
+  const close = credentialFeed.subscribe({
     refused() {
       withdrawn = ++asked
       set({ progress: undefined, error: new CoreError(401, 'owner_token_required'), from: ++asked })
@@ -91,7 +95,9 @@ export function createSetupStore(source: {
       return () => void views.delete(changed)
     },
     read,
-    confirm
+    confirm,
+    /** Stops following the credential. The page's own store never does. */
+    close
   }
 }
 

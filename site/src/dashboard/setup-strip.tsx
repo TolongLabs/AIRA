@@ -4,6 +4,7 @@ import { type CoreChat, CoreError, reasonText } from '@/lib/core'
 import { isAddressRefused, isDenied, refusalText } from './card-state'
 import { credentialFeed } from './credential'
 import { useRecheck } from './core-read'
+import { Loading } from './loading'
 import { dashboardHref } from './navigation'
 import { setupAction, setupSteps } from './setup-progress'
 import { setupProgress, setupStore } from './setup-store'
@@ -78,9 +79,9 @@ export function SetupControl({ setup }: { setup: ReturnType<typeof useSetup> }) 
 /** The only setup element on Overview. It leaves once the owner confirms a reply. */
 export function SetupStrip({ chats }: { chats: CoreChat[] | undefined }) {
   const setup = useSetup()
-  const { progress, error } = setup
+  const { progress, error, failed } = setup
   // The mark says which answer leaves no strip, for the browser tests.
-  if (setup.completed || (!progress && !error))
+  if (setup.completed || (!progress && !error && !failed))
     return <div hidden data-setup={setup.completed ? 'complete' : 'loading'} />
   const steps = progress ? setupSteps(progress) : []
   return (
@@ -93,10 +94,12 @@ export function SetupStrip({ chats }: { chats: CoreChat[] | undefined }) {
           <p>{setupAction(progress, !chats?.length)}</p>
           <SetupControl setup={setup} />
         </>
-      ) : (
+      ) : error ? (
         <SetupUnavailable error={error} reload={setup.reload} />
+      ) : (
+        <Loading>Loading setup progress…</Loading>
       )}
-      <ConfirmFailure failure={setup.failed} />
+      <ConfirmFailure failure={failed} />
     </section>
   )
 }

@@ -764,6 +764,20 @@ step('warns of an unrecorded confirmation while the progress is unavailable', as
   await core.progress.getByText('may not have been recorded').waitFor({ timeout: 5_000 })
 })
 
+step('warns of an unrecorded confirmation while the next view still loads its progress', async (core) => {
+  const { page, strip } = core
+  await core.reply()
+  await core.nav('System')
+  await page.route(setupRoute + '/confirm', (route) => route.abort())
+  await page.getByRole('button', { name: 'I received the reply' }).click()
+  await core.progress.getByText('may not have been recorded').waitFor({ timeout: 5_000 })
+  await page.route(setupRoute, () => undefined)
+  await core.nav('Overview')
+  await core.board.getByText('3 of 3 Online', { exact: true }).waitFor()
+  await strip.getByText('may not have been recorded').waitFor({ timeout: 5_000 })
+  await strip.getByText('Loading setup progress…').waitFor()
+})
+
 step('shows no older milestones in a view that opened after they were asked for', async (core) => {
   const { page, strip } = core
   await core.reply()
