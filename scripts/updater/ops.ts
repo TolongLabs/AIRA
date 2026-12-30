@@ -62,7 +62,8 @@ interface HealthBody {
   }
 }
 
-export function createSpawnRun(spawnFn: SpawnFn = spawn): RunFn {
+/** `group` gives each command a process group of its own, and ends the whole group at the limit. */
+export function createSpawnRun(spawnFn: SpawnFn = spawn, options_: { group?: boolean } = {}): RunFn {
   return (command, args, env, options) =>
     new Promise((resolve) => {
       let child: ChildProcess
@@ -70,6 +71,7 @@ export function createSpawnRun(spawnFn: SpawnFn = spawn): RunFn {
         child = spawnFn(command, args, {
           env: env ? { ...process.env, ...env } : process.env,
           shell: false,
+          detached: options_.group === true,
           stdio: ['ignore', 'pipe', 'pipe']
         })
       } catch (err) {
@@ -93,13 +95,22 @@ export function createSpawnRun(spawnFn: SpawnFn = spawn): RunFn {
         resolve({ code, stdout, stderr: stderr || fallbackError || '' })
       }
 
+      const signalChild = (signal: NodeJS.Signals) => {
+        if (!options_.group || !child.pid) return child.kill(signal)
+        try {
+          process.kill(-child.pid, signal)
+        } catch {
+          // The whole group has already ended.
+        }
+      }
+
       const onAbort = () => {
         if (settled) return
-        child.kill('SIGTERM')
+        signalChild('SIGTERM')
         if (settled) return
         killTimer = setTimeout(() => {
           if (!settled) {
-            child.kill('SIGKILL')
+            signalChild('SIGKILL')
           }
         }, graceMs)
         killTimer.unref?.()

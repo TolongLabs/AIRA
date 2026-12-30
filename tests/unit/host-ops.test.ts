@@ -126,13 +126,15 @@ describe('docker lifecycle', () => {
     await ops.unpause('abc')
     await ops.kill('abc')
     await ops.remove('abc')
-    await ops.up()
+    await ops.create()
+    await ops.start('abc')
     expect(calls).toEqual([
       'docker pause abc',
       'docker unpause abc',
       'docker kill --signal SIGKILL abc',
       'docker rm -f abc',
-      'docker compose -f <install>/compose.yml up -d --pull never aira'
+      'docker compose -f <install>/compose.yml create --pull never aira',
+      'docker start abc'
     ])
   })
 
@@ -158,7 +160,8 @@ describe('docker lifecycle', () => {
       () => ops.pause('a'),
       () => ops.openWork('/d'),
       () => ops.backup('/d', 100),
-      () => ops.up(),
+      () => ops.create(),
+      () => ops.start('a'),
       () => ops.installed()
     ]
     for (const step of steps) {
@@ -330,9 +333,9 @@ describe('the rehearsal', () => {
   }
 
   it('can write no production folder and joins no production network', () => {
-    const isolated = isolate(structuredClone(resolved), 'p', '/private', IMAGE_ID)
+    const isolated = isolate(structuredClone(resolved), 'p', '/private', IMAGE_ID, 'r')
     const service = isolated.services.aira as Record<string, unknown>
-    expect(isolated).not.toHaveProperty('networks')
+    expect(isolated.networks).toEqual({ default: { labels: { 'aira.rehearsal.run': 'r' } } })
     expect(service).not.toHaveProperty('container_name')
     expect(service['image']).toBe(IMAGE_ID)
     expect(service['environment']).toEqual({
@@ -396,7 +399,7 @@ describe('the rehearsal', () => {
     expect(seen).toEqual({ database: true, characters: true, token: 0o600, secrets: 0o600 })
     expect(existsSync(join(dir, 'deploy-rehearsal'))).toBe(false)
     // The install's own project name must never reach a rehearsal command.
-    expect([...projects]).toEqual([expect.stringMatching(/^aira-rehearsal-[a-f0-9]{10}$/)])
+    expect([...projects]).toEqual([expect.stringMatching(/^aira-rehearsal-[a-f0-9]{10}-[a-f0-9]{8}$/)])
     expect(made.some((call) => call.startsWith('rm -f -v abc'))).toBe(true)
     expect(made.some((call) => call.startsWith('pause') || call.startsWith('kill'))).toBe(false)
     expect(calls).toEqual([])

@@ -1,6 +1,6 @@
 // The deploy journal, and the one way back from a switch that was not committed. The rollback, the guard and the
 // next deploy all use it (docs/trd/deployment.md#guard-and-recovery). It kills only a frozen core whose kill was
-// already due, and a target that provably never opened its port.
+// already due, and a target that provably never opened its port. Every start of a core goes through launch().
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, rm } from 'node:fs/promises'
@@ -16,6 +16,10 @@ export const SETTLE_WINDOW_MS = 120_000
 const SETTLE_POLL_MS = 500
 /** A ready probe of a core that may be hung. */
 const PROBE_TIMEOUT_MS = 1000
+/** A command of launch() is never given less than this, so that a budget that just ran out still ends it. */
+const MIN_COMMAND_MS = 500
+/** The bound of one launch in recovery, which has no outage budget left to keep. */
+const RECOVERY_LAUNCH_MS = 30_000
 /** What a core writes before it opens its port, and after (src/index.ts). */
 const PORT_EVENTS = ['core.accepting', 'core.ready']
 /** The only lines of an owner-edited .env that go back. */
@@ -43,7 +47,16 @@ const schema = z.discriminatedUnion('kind', [
     kind: z.literal('switch'),
     /** From `killing` on, a kill of the previous container may be outstanding, so it is never thawed. */
     phase: z.enum(['armed', 'switched', 'killing', 'committed']),
-    previous: z.strictObject({ container: z.string().min(1), imageId: image, ref: z.string().min(1) })
+    /** The running container as it was. Only a container that matches it may start as the previous version. */
+    previous: z.strictObject({
+      container: z.string().min(1),
+      imageId: image,
+      ref: z.string().min(1),
+      mounts: z.array(z.string()),
+      ports: z.array(z.string())
+    }),
+    /** A target that recovery decided to kill. It is never thawed. */
+    condemned: z.string().min(1).optional()
   }),
   /** A first provisioning has nothing to go back to. */
   z.strictObject({ ...common, kind: z.literal('provision'), phase: z.enum(['armed', 'switched', 'committed']) })
@@ -153,13 +166,73 @@ export async function restorePrevious(ops: HostOps, installDir: string, journal:
 
 export const runs = (core: Core) => core.status === 'running' || core.status === 'paused'
 
+/** What a container must have been created from before it may start. */
+export type Expected = Pick<Core, 'imageId' | 'mounts' | 'ports'>
+
+/** The head of main moved between the create and the start. */
+export class Superseded extends SafeError {}
+
+const same = (a: string[], b: string[]) => a.join('\n') === b.join('\n')
+
 /**
- * One look at the service: thaw the recorded container, or finish its kill from the `killing` phase on, or start a core
- * when none runs. `followed` is the image the files were last brought in line with, so that they are written once.
+ * Create, look, start (docs/trd/deployment.md#create-look-start). Every command is awaited and nothing is retried
+ * beside the caller. A container that does not match is removed and never started. `started` is false when no start
+ * succeeded by the deadline; the id is then the only one a late start can still reach.
+ */
+export async function launch(
+  ops: HostOps,
+  want: Expected,
+  deadline: number,
+  last?: () => Promise<boolean>
+): Promise<{ id: string; started: boolean }> {
+  const left = () => Math.max(MIN_COMMAND_MS, deadline - ops.now().getTime())
+  const cores = await ops.containers(left())
+  if (cores.some(runs)) throw new SafeError('A core already runs')
+  for (const old of cores) await ops.remove(old.id, left())
+  await ops.create(left())
+  const made = await ops.containers(left())
+  const [core] = made
+  const good =
+    made.length === 1 &&
+    core!.status === 'created' &&
+    core!.imageId === want.imageId &&
+    same(core!.mounts, want.mounts) &&
+    same(core!.ports, want.ports)
+  if (!good) {
+    for (const item of made) if (!runs(item)) await ops.remove(item.id, left())
+    throw new SafeError('The created container does not match the files')
+  }
+  if (last && !(await last())) {
+    await ops.remove(core!.id, left())
+    throw new Superseded('The head of main moved')
+  }
+  while (true) {
+    try {
+      await ops.start(core!.id, left())
+      return { id: core!.id, started: true }
+    } catch {
+      // Docker may not have released the port yet.
+      if (ops.now().getTime() >= deadline) return { id: core!.id, started: false }
+      await ops.sleep(MIN_COMMAND_MS / 5)
+    }
+  }
+}
+
+/**
+ * One look at the service: thaw what may be thawed, finish a kill that is due, or start a core when none runs.
+ * `followed` is the image the files were last brought in line with, so that they are written once.
  */
 async function reconcile(ops: HostOps, installDir: string, journal: SwitchJournal, followed: string): Promise<string> {
+  const { container, ref: _ref, ...previous } = journal.previous
   const cores = await ops.containers()
-  const recorded = cores.find((core) => core.id === journal.previous.container)
+  const recorded = cores.find((core) => core.id === container)
+  const held = cores.find((core) => core.status === 'paused' && core !== recorded)
+  if (held) {
+    // Paused for the judgment below. A condemned one has a kill on the way, so it must never run again.
+    if (held.id === journal.condemned) await ops.kill(held.id)
+    else await ops.unpause(held.id)
+    return followed
+  }
   if (recorded?.status === 'paused') {
     // A kill that was sent may still land, so this core must never run again: kill it, and look again.
     if (journal.phase === 'killing') await ops.kill(recorded.id)
@@ -168,15 +241,16 @@ async function reconcile(ops: HostOps, installDir: string, journal: SwitchJourna
   }
   const running = cores.find(runs)
   // The files follow the core that runs. With none, the previous version is the one to start.
-  const wanted = journal.phase === 'committed' ? followed : (running?.imageId ?? journal.previous.imageId)
-  // A late kill would hit a restarted container, so the dead one is removed: a version then starts in a new one.
-  if (!running && journal.phase === 'killing' && recorded) await ops.remove(recorded.id)
-  if (wanted !== followed && wanted === journal.previous.imageId) await restorePrevious(ops, installDir, journal)
+  const wanted = journal.phase === 'committed' ? followed : (running?.imageId ?? previous.imageId)
+  if (wanted !== followed && wanted === previous.imageId) await restorePrevious(ops, installDir, journal)
   else if (wanted !== followed && wanted === journal.targetImageId) {
     await installFiles(installDir, journal)
     await ops.tag(journal.targetImageId, ops.ref(journal.target))
   }
-  if (!running) await ops.up()
+  if (!running) {
+    const want = journal.phase === 'committed' ? await ops.installed() : previous
+    await launch(ops, want, ops.now().getTime() + RECOVERY_LAUNCH_MS)
+  }
   return wanted
 }
 
@@ -191,8 +265,9 @@ async function neverListened(ops: HostOps, id: string): Promise<boolean> {
 }
 
 /**
- * Keeps reconciling for the whole window. True when the core that runs at the end has answered ready. A target that
- * ran for the whole window, never answered and never opened its port is replaced by the previous version.
+ * Keeps reconciling for the whole window. True when the core that runs at the end has answered ready, the last look at
+ * the files succeeded and they select that core's image. A target that ran for a whole window of successful looks,
+ * never answered and never opened its port is replaced by the previous version.
  */
 export async function settle(
   ops: HostOps,
@@ -200,49 +275,81 @@ export async function settle(
   journal: SwitchJournal,
   windowMs: number
 ): Promise<boolean> {
-  const deadline = ops.now().getTime() + windowMs
+  const start = ops.now().getTime()
   let followed = ''
   let said = ''
-  let first: string | undefined
-  let looks = 0
-  let steady = true
+  let reconciled = false
+  /** The one container, in one life, that every look since `since` saw running. */
+  let streak: { life: string; since: number } | undefined
   const answered = new Set<string>()
   const life = (core: Core) => `${core.id} ${core.startedAt}`
   const running = async () => (await ops.containers()).find((core) => core.status === 'running')
   while (true) {
     try {
       followed = await reconcile(ops, installDir, journal, followed)
+      reconciled = true
     } catch (err) {
+      reconciled = false
       const message = errorMessage(err)
       if (message !== said) await ops.alert(`Recovery step failed: ${message}`).catch(() => {})
       said = message
     }
-    const core = await running().catch(() => null)
-    if (core !== null) {
-      if (looks === 0) first = core && life(core)
-      looks += 1
-      if (!core || life(core) !== first) steady = false
-      if (core && (await ops.coreReady(PROBE_TIMEOUT_MS).catch(() => false))) answered.add(life(core))
+    const core = await running().catch(() => undefined)
+    if (!core) streak = undefined
+    else {
+      if (streak?.life !== life(core)) streak = { life: life(core), since: ops.now().getTime() }
+      if (await ops.coreReady(PROBE_TIMEOUT_MS).catch(() => false)) answered.add(life(core))
     }
-    if (ops.now().getTime() >= deadline) break
+    const now = ops.now().getTime()
+    // A window that a failed look cut short starts again, but not for ever.
+    const whole = !streak || now - streak.since >= windowMs || now - start >= 2 * windowMs
+    if (now - start >= windowMs && whole) break
     await ops.sleep(SETTLE_POLL_MS)
   }
   const core = await running().catch(() => undefined)
   if (!core) return false
-  if (answered.has(life(core))) return true
+  if (answered.has(life(core)))
+    return (
+      reconciled &&
+      (await ops.installed().then(
+        (files) => files.imageId === core.imageId,
+        () => false
+      ))
+    )
   const hung =
     journal.phase !== 'committed' &&
     core.imageId === journal.targetImageId &&
     core.id !== journal.previous.container &&
-    steady &&
-    life(core) === first
-  if (!hung || !(await neverListened(ops, core.id))) return false
+    streak?.life === life(core) &&
+    ops.now().getTime() - streak.since >= windowMs
+  if (!hung) return false
+  // Paused first, so that it cannot open its port between the reading of its log and its kill.
+  if (
+    !(await ops.pause(core.id).then(
+      () => true,
+      () => false
+    ))
+  )
+    return false
+  const condemned: SwitchJournal = { ...journal, condemned: core.id }
+  if (
+    !(await neverListened(ops, core.id)) ||
+    !(await writeJournal(installDir, condemned).then(
+      () => true,
+      () => false
+    ))
+  ) {
+    await ops.unpause(core.id).catch(() => {})
+    return false
+  }
   await ops.kill(core.id).catch(() => {})
   const dead = ops.now().getTime() + windowMs
-  while ((await running().catch(() => core))?.id === core.id) {
+  while (true) {
+    const cores = await ops.containers().catch(() => undefined)
+    if (cores && !cores.some((item) => item.id === core.id && runs(item))) break
     if (ops.now().getTime() >= dead) return false
     await ops.sleep(SETTLE_POLL_MS)
   }
   // The previous version is now the one to start and to judge. It is never killed.
-  return settle(ops, installDir, journal, windowMs)
+  return settle(ops, installDir, condemned, windowMs)
 }

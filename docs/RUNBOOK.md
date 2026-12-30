@@ -67,16 +67,17 @@ and then switches in one short step. The [deploy contract](trd/deployment.md#dep
 `deploy` job does not say what runs: `deployed_host_files_failed` and `deployed_site_failed` are red with the new core
 live. Read the outcome and check the running image.
 
-Each run adds one line to `deploys.jsonl` in the install folder. The timer path writes `/var/lib/aira/deploys.jsonl`.
+Each run adds one line to `deploys.jsonl` in the install folder, except an `unsafe_install` run, which writes nothing
+there. The timer path writes `/var/lib/aira/deploys.jsonl`.
 
-| Outcome                                              | What It Means                                         | What to Do                                                               |
-| ---------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------ |
-| `deferred`                                           | Nothing changed. The reason says why.                 | Fix the reason if it stays. The next push tries again.                   |
-| `failed`                                             | The deploy stopped on a fault. See the reason.        | `journal_unreadable`, `unsafe_install` and `journal_open` need an owner. |
-| `rolled_back`                                        | The previous version runs again.                      | Fix the new version.                                                     |
-| `rollback_failed`                                    | No version is proven ready, or a kill has not landed. | Check the host now. The journal stays.                                   |
-| `recovered`                                          | A core answers ready again. It may be the new one.    | Check the running image, then push again if needed.                      |
-| `deployed_site_failed`, `deployed_host_files_failed` | The new core is live, but a part beside it is not.    | Repair that part. The core stays.                                        |
+| Outcome                                              | What It Means                                         | What to Do                                                                |
+| ---------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------- |
+| `deferred`                                           | Nothing changed. The reason says why.                 | Fix the reason if it stays. The next push tries again.                    |
+| `failed`                                             | The deploy stopped on a fault. See the reason.        | `journal_unreadable`, `unsafe_install` and `journal_open` need an owner.  |
+| `rolled_back`                                        | The previous version runs again.                      | Fix the new version.                                                      |
+| `rollback_failed`                                    | No version is proven ready, or a kill has not landed. | Check the host now. The journal stays.                                    |
+| `recovered`                                          | An interrupted deploy was cleaned up.                 | Check what runs: an interrupted first install leaves no core. Push again. |
+| `deployed_site_failed`, `deployed_host_files_failed` | The new core is live, but a part beside it is not.    | Repair that part. The core stays.                                         |
 
 - **`photo_route_active`:** the legacy photo route is on, and a photo that arrives during the switch can be lost. To
   accept that, set `AIRA_DEPLOY_ACCEPT_PHOTO_LOSS=1` in the install's `.env`.

@@ -112,7 +112,8 @@ export function createHostFiles(options: HostFilesOptions): HostFiles {
     const attempt = (fn: () => Promise<unknown>) => fn().catch((err) => errors.push(errorMessage(err)))
     // Stop and disable while the unit files still exist. A unit that was never installed refuses, which is fine.
     for (const unit of units) {
-      if (ENABLED_UNITS.includes(unit.name) && !unit.enabled.startsWith('enabled'))
+      // Also a runtime enablement: the install added a persistent one, which wins until it is taken away.
+      if (ENABLED_UNITS.includes(unit.name) && unit.enabled !== 'enabled')
         await systemctl('disable', unit.name).catch(() => {})
       if (!unit.active) await systemctl('stop', unit.name).catch(() => {})
     }
@@ -148,10 +149,9 @@ export function createHostFiles(options: HostFilesOptions): HostFiles {
     })
     before.units.forEach((was, at) => {
       const now = after.units[at]!
-      const enabled = (word: string) => word.startsWith('enabled')
       const stillOn = ENABLED_UNITS.includes(was.name) && !was.active && now.active
       const stopped = was.name !== DIRECTORY_SERVICE && was.active && !now.active
-      if (enabled(was.enabled) !== enabled(now.enabled) || stillOn || stopped) differs.push(was.name)
+      if (was.enabled !== now.enabled || stillOn || stopped) differs.push(was.name)
     })
     return differs
   }

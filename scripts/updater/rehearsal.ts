@@ -1,7 +1,6 @@
 // The new version on a private copy, while the running core serves (docs/trd/deployment.md#deploy, steps 5 and 6).
-import { createHash } from 'node:crypto'
-import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, rmdir, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { createHash, randomBytes } from 'node:crypto'
+import { cp, lstat, mkdir, readFile, realpath, rm, rmdir, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRealOps, execChecked, installValue, type RunFn } from './ops.js'
@@ -32,8 +31,9 @@ interface Service {
 const BACKUP_TIMEOUT_MS = 120_000
 const POLL_MS = 100
 const STUB_WAIT_MS = 5000
-/** The file that says a rehearsal folder is this tool's to remove. */
+/** Holds the run id. A folder with it is this tool's to remove, with the containers labelled with that id. */
 const MARKER = '.aira-rehearsal'
+const LABEL = 'aira.rehearsal.run'
 /** In the container's own temporary folder. The real owner socket is not mounted. */
 const STUB_SOCKET = '/tmp/owner-stub.sock'
 /** Stands in for the owner service, for the owner checks. It reads nothing, changes nothing and sends nothing. */
@@ -48,8 +48,44 @@ const HOST_REACH = ['container_name', 'network_mode', 'networks', 'devices', 'vo
 const inside = (path: string, folder: string) => path === folder || path.startsWith(folder + sep)
 const real = (path: string) => realpath(path).catch(() => resolve(path))
 
+const folder = (installDir: string) => join(installDir, 'deploy-rehearsal')
+
+/** No configured host path may be inside the rehearsal folder or hold it: the folder is removed. */
+async function apart(installDir: string, paths: string[]): Promise<void> {
+  const own = folder(await real(installDir))
+  for (const path of paths) {
+    const other = await real(path)
+    if (inside(other, own) || inside(own, other)) throw new SafeError('A host path overlaps the rehearsal folder')
+  }
+}
+
+/**
+ * Removes what a rehearsal made: only containers and networks labelled with a run id that the marked folder holds, and
+ * then the folder, scratch files included. A project that only has a similar name is not touched.
+ */
+export async function sweepRehearsal(run: RunFn, installDir: string, hostPaths: string[]): Promise<void> {
+  const dir = folder(installDir)
+  if (!(await lstat(dir).catch(() => undefined))) return
+  await apart(installDir, hostPaths)
+  const marker = await readFile(join(dir, MARKER), 'utf8').catch(() => '')
+  const id = /^([a-f0-9]{8})\n?$/.exec(marker)?.[1]
+  // A run that died between making the folder and marking it leaves it empty. rmdir removes nothing else.
+  if (!id)
+    return rmdir(dir).catch(() => {
+      throw new SafeError('The rehearsal folder is not one of a rehearsal')
+    })
+  const docker = (args: string[]) => execChecked(run, 'docker', args)
+  const filter = `label=${LABEL}=${id}`
+  const containers = (await docker(['ps', '-a', '-q', '--filter', filter])).split(/\s+/).filter(Boolean)
+  if (containers.length) await docker(['rm', '-f', '-v', ...containers])
+  const networks = (await docker(['network', 'ls', '-q', '--filter', filter])).split(/\s+/).filter(Boolean)
+  if (networks.length) await docker(['network', 'rm', ...networks])
+  await rm(dir, { recursive: true, force: true })
+}
+
 /** Changes the resolved compose file so that nothing it can write or reach belongs to production. */
-export function isolate(config: Record<string, unknown>, project: string, dir: string, imageId: string) {
+export function isolate(config: Record<string, unknown>, project: string, dir: string, imageId: string, runId: string) {
+  const labels = { [LABEL]: runId }
   const service = (config['services'] as Record<string, Service>)['aira']!
   // The copies are the only host files the checks need. Every other mount is an empty folder.
   const volumes = (service.volumes ?? []).map((volume) => {
@@ -62,6 +98,7 @@ export function isolate(config: Record<string, unknown>, project: string, dir: s
   const { AIRA_OWNER_API_ORIGIN: _origin, ...environment } = service.environment ?? {}
   Object.assign(service, {
     image: imageId,
+    labels: { ...(service['labels'] as Record<string, string> | undefined), ...labels },
     restart: 'no',
     environment: { ...environment, AIRA_STANDBY: '1', AIRA_OWNER_API_SOCKET: STUB_SOCKET },
     // No published number: Docker picks a free loopback port.
@@ -69,65 +106,42 @@ export function isolate(config: Record<string, unknown>, project: string, dir: s
     volumes
   })
   // Its own default network: the agents proxy finds the running core by name and must not find this one.
-  return { name: project, services: { aira: service } }
+  return { name: project, services: { aira: service }, networks: { default: { labels } } }
 }
 
 /** Returns how long the new version took to its first ready answer. Removes all it made, pass or fail. */
 export async function rehearse(tools: RehearsalTools, input: RehearsalInput): Promise<number> {
-  const project = `aira-rehearsal-${createHash('sha256').update(input.installDir).digest('hex').slice(0, 10)}`
+  const id = randomBytes(4).toString('hex')
+  const install = createHash('sha256').update(input.installDir).digest('hex').slice(0, 10)
+  // A name of this run alone, so that no other project can be taken for it.
+  const project = `aira-rehearsal-${install}-${id}`
   // On every call: a COMPOSE_PROJECT_NAME of the install would otherwise win over the file, and `up` would then
   // replace the running core.
   const run: RunFn = (command, args, env, options) =>
     tools.run(command, args, { ...env, COMPOSE_PROJECT_NAME: project }, options)
-  const dir = join(input.installDir, 'deploy-rehearsal')
+  const dir = folder(input.installDir)
   const composeFile = join(dir, 'compose.json')
   const docker = (args: string[], timeoutMs?: number) => execChecked(run, 'docker', args, undefined, timeoutMs)
+  const sweep = () => sweepRehearsal(run, input.installDir, [input.dataRoot])
 
-  async function remove(): Promise<void> {
-    const filter = `label=com.docker.compose.project=${project}`
-    const ids = (await docker(['ps', '-a', '-q', '--filter', filter])).split(/\s+/).filter(Boolean)
-    if (ids.length) await docker(['rm', '-f', '-v', ...ids])
-    const networks = (await docker(['network', 'ls', '-q', '--filter', filter])).split(/\s+/).filter(Boolean)
-    if (networks.length) await docker(['network', 'rm', ...networks])
-    if (!(await lstat(dir).catch(() => undefined))) return
-    if ((await readFile(join(dir, MARKER), 'utf8').catch(() => '')) === project)
-      return rm(dir, { recursive: true, force: true })
-    // A run that died between making the folder and marking it leaves it empty. rmdir removes nothing else.
-    await rmdir(dir).catch(() => {
-      throw new SafeError('The rehearsal folder is not one of a rehearsal')
-    })
-  }
-
-  /** The planned compose file, resolved from a private scratch folder, before anything is removed or made. */
+  /** The planned compose file, resolved. Its scratch files hold secrets, so they stay in the marked folder. */
   async function plan(): Promise<Record<string, unknown>> {
-    const scratch = await mkdtemp(join(tmpdir(), 'aira-plan-'))
-    try {
-      const env = join(scratch, 'next.env')
-      const next = join(scratch, 'next.yml')
-      await writeAtomic(env, input.files['.env'], 0o600)
-      await writeAtomic(next, input.files['compose.yml'], 0o600)
-      const args = ['compose', '-f', next, '--project-directory', input.installDir, '--env-file', env]
-      return JSON.parse(await docker([...args, 'config', '--format', 'json'])) as Record<string, unknown>
-    } finally {
-      await rm(scratch, { recursive: true, force: true })
-    }
+    const env = join(dir, 'next.env')
+    const next = join(dir, 'next.yml')
+    await writeAtomic(env, input.files['.env'], 0o600)
+    await writeAtomic(next, input.files['compose.yml'], 0o600)
+    const args = ['compose', '-f', next, '--project-directory', input.installDir, '--env-file', env]
+    return JSON.parse(await docker([...args, 'config', '--format', 'json'])) as Record<string, unknown>
   }
 
-  /** No configured host path may be inside the rehearsal folder or hold it: the folder is removed. */
-  async function apart(config: Record<string, unknown>): Promise<void> {
+  async function prepare(): Promise<void> {
+    await mkdir(dir, { mode: 0o700 })
+    await writeFile(join(dir, MARKER), `${id}\n`, { mode: 0o600, flag: 'wx' })
+    const config = await plan()
     const service = (config['services'] as Record<string, Service>)['aira']!
     const binds = (service.volumes ?? []).flatMap((volume) => (volume.type === 'bind' ? [volume.source!] : []))
-    const own = join(await real(input.installDir), 'deploy-rehearsal')
-    for (const path of [input.dataRoot, ...binds]) {
-      const other = await real(path)
-      if (inside(other, own) || inside(own, other)) throw new SafeError('A host path overlaps the rehearsal folder')
-    }
-  }
-
-  async function prepare(config: Record<string, unknown>): Promise<void> {
-    await mkdir(dir, { mode: 0o700 })
-    await writeFile(join(dir, MARKER), project, { mode: 0o600, flag: 'wx' })
-    for (const folder of [join(dir, 'data'), join(dir, 'empty')]) await mkdir(folder, { mode: 0o700 })
+    await apart(input.installDir, [input.dataRoot, ...binds])
+    for (const name of ['data', 'empty']) await mkdir(join(dir, name), { mode: 0o700 })
     const snapshot = fileURLToPath(new URL('./offline-snapshot.py', import.meta.url))
     const copy = [snapshot, input.dataRoot, join(dir, 'data', 'aira.db')]
     await execChecked(run, 'python3', copy, undefined, BACKUP_TIMEOUT_MS)
@@ -143,7 +157,7 @@ export async function rehearse(tools: RehearsalTools, input: RehearsalInput): Pr
     // Beside compose.json, Compose loads this file by itself. It holds only what the owner console check reads.
     const entry = installValue(input.files['.env'], 'AIRA_DASHBOARD_ENTRY')
     await writeAtomic(join(dir, '.env'), entry ? `AIRA_DASHBOARD_ENTRY=${entry}\n` : '', 0o600)
-    const isolated = isolate(config, project, dir, input.imageId)
+    const isolated = isolate(config, project, dir, input.imageId, id)
     await writeAtomic(composeFile, JSON.stringify(isolated), 0o600)
   }
 
@@ -186,13 +200,11 @@ export async function rehearse(tools: RehearsalTools, input: RehearsalInput): Pr
     return readyMs
   }
 
-  const config = await plan()
-  await apart(config)
-  await remove()
+  await sweep()
   try {
-    await prepare(config)
+    await prepare()
     return await check()
   } finally {
-    await remove()
+    await sweep()
   }
 }

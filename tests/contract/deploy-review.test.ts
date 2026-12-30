@@ -2,7 +2,7 @@
 import { readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { readJournal, type SwitchJournal, settle } from '../../scripts/updater/journal.js'
+import { readJournal, type SwitchJournal, settle, writeJournal } from '../../scripts/updater/journal.js'
 import {
   createFake,
   ENV_BEFORE,
@@ -23,6 +23,12 @@ const running = (fake: Fake) => fake.world.cores.map((core) => `${core.imageId} 
 const count = (fake: Fake, label: string) => fake.calls.filter((call) => call === label).length
 const never = Number.POSITIVE_INFINITY
 
+/** The dead run's `create` and `start` that still land. */
+async function startTarget(fake: Fake) {
+  await fake.ops.create()
+  await fake.ops.start(fake.world.cores[0]!.id)
+}
+
 /** Fails the inspection whenever `when` says so. */
 function breakInspection(fake: Fake, when: () => boolean) {
   const real = fake.ops.containers
@@ -36,7 +42,7 @@ const newRuns = (fake: Fake) => fake.world.cores.some((c) => c.imageId === TARGE
 
 describe('the commit point', () => {
   it('kills nothing when the inspection after a ready answer fails', async () => {
-    const fake = createFake({ newReadyMs: 6900 })
+    const fake = createFake({ newReadyMs: 4000 })
     let ready = false
     const coreReady = fake.ops.coreReady
     fake.ops.coreReady = async (ms) => {
@@ -61,13 +67,11 @@ describe('the commit point', () => {
     expect(count(fake, 'kill')).toBe(1)
   })
 
-  it('kills no new core it cannot inspect', async () => {
+  it('needs no inspection to commit the core it verified before the start', async () => {
     const fake = createFake()
     breakInspection(fake, () => newRuns(fake))
-    expect(await fake.run()).toMatchObject({ action: 'rollback_failed' })
+    expect(await fake.run()).toMatchObject({ action: 'deployed' })
     expect(count(fake, 'kill')).toBe(1)
-    expect(newRuns(fake)).toBe(true)
-    expect(fake.phase()).not.toBe('none')
   })
 
   it('does not count the answer of a core with other mounts', async () => {
@@ -162,8 +166,8 @@ describe('the kill phase', () => {
 /** A deploy that dies at the new start, whose command still lands. */
 async function diedWithCandidate(controls: Parameters<typeof createFake>[0]) {
   const fake = createFake(controls)
-  await fake.dieAt(`up:${TARGET}`)
-  await fake.ops.up()
+  await fake.dieAt(`start:${TARGET}`)
+  await startTarget(fake)
   return fake
 }
 
@@ -199,9 +203,9 @@ describe('recovery needs a ready answer', () => {
 
   it('keeps a provisioned core that never answers, and its journal', async () => {
     const fake = createFake({ state: 'absent', dbBytes: 0, newReadyMs: never })
-    await fake.dieAt(`up:${TARGET}`)
+    await fake.dieAt(`start:${TARGET}`)
     fake.tags.set(fake.ops.ref(TARGET), TARGET_IMAGE)
-    await fake.ops.up()
+    await startTarget(fake)
     expect(await fake.run()).toMatchObject({ action: 'rollback_failed' })
     expect(newRuns(fake)).toBe(true)
   })
@@ -216,7 +220,7 @@ describe('notifications', () => {
     fake.hooks.set('kill', () => {
       killedAt ||= fake.now()
     })
-    fake.hooks.set(`up:${TARGET}`, () => {
+    fake.hooks.set(`start:${TARGET}`, () => {
       writeFileSync(join(fake.installDir, 'config.yml'), 'owner: edit\n')
     })
     const coreReady = fake.ops.coreReady
@@ -271,7 +275,7 @@ describe('drift and the head of main', () => {
     fake.ops.targetCurrent = async () => !moved
     const recover = fake.controls.state === 'exited'
     expect(await fake.run({ recover })).toMatchObject({ action: 'deferred', reason: 'superseded' })
-    expect(fake.calls.filter((call) => call.startsWith('up:') || call === 'kill')).toEqual([])
+    expect(fake.calls.filter((call) => call.startsWith('start:') || call === 'kill')).toEqual([])
   })
 
   it('reads the head before the start in provisioning', async () => {
@@ -320,5 +324,217 @@ describe('links and backups', () => {
     expect(running(fake)).toEqual([`${PREVIOUS_IMAGE} running`])
     expect(fake.phase()).toBe('none')
     expect(fake.records).toMatchObject([{ from: PREVIOUS }])
+  })
+})
+
+// Review 2.
+describe('create, look, start', () => {
+  it('starts no container that differs from the files, and puts the previous version back', async () => {
+    const fake = createFake({ createdMounts: ['/elsewhere>/data'] })
+    expect(await fake.run()).toMatchObject({ action: 'rolled_back' })
+    expect(fake.calls).not.toContain(`start:${TARGET}`)
+    expect(running(fake)).toEqual([`${PREVIOUS_IMAGE} running`])
+  })
+
+  it('leaves nothing outstanding that can replace the restored core', async () => {
+    const fake = createFake()
+    let late = ''
+    // The start command hangs to its limit and fails; the daemon acts on it much later.
+    const start = fake.ops.start
+    fake.ops.start = async (id, limit) => {
+      if (late || fake.world.cores[0]!.imageId !== TARGET_IMAGE) return start(id, limit)
+      late = id
+      fake.advance(limit ?? 5000)
+      fake.after(20_000, () => {
+        const core = fake.world.cores.find((item) => item.id === id)
+        if (core) core.status = 'running'
+      })
+      throw new Error('docker start timed out')
+    }
+    expect(await fake.run()).toMatchObject({ action: 'rolled_back' })
+    fake.advance(60_000)
+    expect(running(fake)).toEqual([`${PREVIOUS_IMAGE} running`])
+    expect(fake.world.cores[0]!.id).not.toBe(late)
+  })
+
+  it('removes no candidate and keeps the journal when the last look fails', async () => {
+    const fake = createFake({ newReadyMs: 6000 })
+    let failed = false
+    breakInspection(fake, () => {
+      const over = !failed && newRuns(fake) && fake.now() >= killedAt + 5500
+      failed ||= over
+      return over
+    })
+    let killedAt = never
+    fake.hooks.set('kill', () => {
+      killedAt = fake.now()
+    })
+    expect(await fake.run()).toMatchObject({ action: 'rollback_failed' })
+    expect(newRuns(fake)).toBe(true)
+    expect(count(fake, 'kill')).toBe(1)
+    expect(fake.calls.filter((call) => call === 'remove')).toHaveLength(1)
+    expect(fake.phase()).toBe('killing')
+  })
+})
+
+describe('a ready answer from somewhere else', () => {
+  it.each([
+    ['the switch', {}],
+    ['provisioning', { state: 'absent' as const, dbBytes: 0 }]
+  ])('commits no container that never started, in %s', async (_name, controls) => {
+    const fake = createFake(controls)
+    // Another process holds the port: our start fails, and the port answers ready.
+    const start = fake.ops.start
+    const coreReady = fake.ops.coreReady
+    let held = false
+    fake.ops.start = async (id, limit) => {
+      if (fake.world.cores[0]!.imageId !== TARGET_IMAGE) return start(id, limit)
+      held = true
+      throw new Error('port is already allocated')
+    }
+    fake.ops.coreReady = async (ms) => (held && fake.world.cores[0]?.status === 'created') || coreReady(ms)
+    expect((await fake.run()).action).not.toBe('deployed')
+    expect(newRuns(fake)).toBe(false)
+    expect(fake.records.map((record) => record.outcome)).not.toContain('deployed')
+  })
+})
+
+describe('the outage budget', () => {
+  it('leaves the previous version its start inside 12 seconds', async () => {
+    const fake = createFake({ newReadyMs: never, previousReadyMs: 5000 })
+    let killedAt = 0
+    let servingAt = 0
+    fake.hooks.set('kill', () => {
+      killedAt ||= fake.now()
+    })
+    const coreReady = fake.ops.coreReady
+    fake.ops.coreReady = async (ms) => {
+      const answer = await coreReady(ms)
+      // The last look at a hung core takes its whole limit.
+      if (!answer && ms === 500) fake.advance(ms)
+      if (answer && killedAt) servingAt ||= fake.now()
+      return answer
+    }
+    expect(await fake.run()).toMatchObject({ action: 'rolled_back' })
+    expect(servingAt - killedAt).toBeLessThanOrEqual(12_000)
+  })
+
+  it.each([
+    ['the tag step', `tag:${TARGET}`, {}],
+    ['the create in the repair', `create:${TARGET}`, { state: 'exited' as const }],
+    ['the create in provisioning', `create:${TARGET}`, { state: 'absent' as const, dbBytes: 0 }]
+  ])('starts nothing when main moves during %s', async (_name, at, controls) => {
+    const fake = createFake(controls)
+    let moved = false
+    fake.hooks.set(at, () => {
+      moved = true
+    })
+    fake.ops.targetCurrent = async () => !moved
+    const recover = fake.controls.state === 'exited'
+    expect(await fake.run({ recover })).toMatchObject({ reason: 'superseded' })
+    expect(fake.calls).not.toContain(`start:${TARGET}`)
+    expect(fake.calls).not.toContain('kill')
+  })
+})
+
+describe('a hung target in recovery', () => {
+  it('is paused before its log is read, and killed while paused', async () => {
+    const fake = await diedWithCandidate({ newReadyMs: never })
+    let seen = ''
+    const logs = fake.ops.logs
+    fake.ops.logs = async (id) => {
+      seen = fake.world.cores.find((core) => core.id === id)!.status
+      return logs(id)
+    }
+    expect(await fake.run()).toMatchObject({ action: 'recovered' })
+    expect(seen).toBe('paused')
+  })
+
+  it('is thawed and kept when its log shows that it opened the port', async () => {
+    const fake = await diedWithCandidate({ newReadyMs: never, logs: '{"event":"core.accepting"}' })
+    expect(await fake.run()).toMatchObject({ action: 'rollback_failed' })
+    expect(newRuns(fake)).toBe(true)
+  })
+
+  it('starts its window again after a failed look', async () => {
+    const fake = await diedWithCandidate({ newReadyMs: never })
+    const start = fake.now()
+    // Every look from the second to the fourth second fails.
+    let failedAt = 0
+    breakInspection(fake, () => {
+      const failing = fake.now() > start + 1000 && fake.now() < start + 4000
+      if (failing) failedAt = fake.now()
+      return failing
+    })
+    let killedAt = 0
+    fake.hooks.set('kill', () => {
+      killedAt = fake.now()
+    })
+    expect(await fake.run()).toMatchObject({ action: 'recovered' })
+    expect(killedAt - failedAt).toBeGreaterThanOrEqual(5000)
+  })
+
+  it('is not judged while looks keep failing', async () => {
+    const fake = await diedWithCandidate({ newReadyMs: never })
+    let looks = 0
+    breakInspection(fake, () => ++looks % 8 === 0)
+    expect(await fake.run()).toMatchObject({ action: 'rollback_failed' })
+    expect(count(fake, 'kill')).toBe(1)
+  })
+
+  it('is never thawed once condemned, also by the next run', async () => {
+    const fake = await diedWithCandidate({ newReadyMs: never })
+    await fake.dieAt('kill')
+    const thawed = count(fake, 'unpause')
+    expect(await fake.run()).toMatchObject({ action: 'recovered' })
+    expect(count(fake, 'unpause')).toBe(thawed)
+    expect(running(fake)).toEqual([`${PREVIOUS_IMAGE} running`])
+  })
+
+  it('is thawed by the next run when the judgment died before it condemned it', async () => {
+    const fake = await diedWithCandidate({ newReadyMs: never, logs: '{"event":"core.accepting"}' })
+    fake.world.cores[0]!.status = 'paused'
+    await fake.run()
+    expect(running(fake)).toEqual([`${TARGET_IMAGE} running`])
+  })
+})
+
+describe('closing the journal', () => {
+  it('waits for files that select the image that answers', async () => {
+    const fake = createFake()
+    await fake.dieAt(`tag:${TARGET}`)
+    // The kill has not landed, the old core answers, and the files cannot be put back.
+    fake.world.cores[0]!.status = 'running'
+    fake.ops.tag = async () => {
+      throw new Error('tag failed')
+    }
+    expect(await fake.run()).toMatchObject({ action: 'rollback_failed' })
+    expect(fake.phase()).not.toBe('none')
+  })
+})
+
+describe('a committed journal', () => {
+  it('is kept when the files select another image than the one that answers', async () => {
+    const fake = createFake()
+    await fake.dieAt(`create:${TARGET}`)
+    const journal = (await readJournal(fake.installDir)) as SwitchJournal
+    await writeJournal(fake.installDir, { ...journal, phase: 'committed' })
+    fake.world.cores = []
+    await startTarget(fake)
+    fake.tags.set(fake.ops.ref(TARGET), PREVIOUS_IMAGE)
+    expect(await fake.run()).toMatchObject({ action: 'rollback_failed' })
+    expect(fake.phase()).toBe('committed')
+  })
+})
+
+describe('leftovers of a rehearsal', () => {
+  it('are removed before the disk check', async () => {
+    const fake = createFake()
+    const free = fake.ops.freeBytes
+    fake.ops.freeBytes = async (path) => {
+      expect(fake.calls).toContain('sweep')
+      return free(path)
+    }
+    expect(await fake.run()).toMatchObject({ action: 'deployed' })
   })
 })

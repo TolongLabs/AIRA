@@ -1,10 +1,11 @@
 // The findings of review 1 of the host deploy that live below the transaction.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it, vi } from 'vitest'
 import { createHostOps } from '../../scripts/updater/host-ops.js'
-import { createSpawnRun, type RunFn } from '../../scripts/updater/ops.js'
+import { createSpawnRun, execChecked, type RunFn } from '../../scripts/updater/ops.js'
 import { isolate } from '../../scripts/updater/rehearsal.js'
 import type * as appModule from '../../src/app.js'
 import { main } from '../../src/index.js'
@@ -105,6 +106,115 @@ describe('open work that a core start would drop', () => {
   })
 })
 
+const turn = (id: string, state: string) =>
+  `INSERT INTO turn (turn_id, chat_id, sender_id, kind, state, stage, received_at, ended_at)
+    VALUES ('${id}', 'c', 's', 'reply', '${state}', 'x', '${at()}', '${at()}');`
+const receipt = (secondsAgo: number) =>
+  `INSERT INTO agent_inbound (chat_id, mid, subject_id, created_at) VALUES ('c', 'm', 's', '${at(secondsAgo / 60)}');`
+const epoch = (value: number) => `UPDATE agent_state SET epoch = ${value} WHERE id = 1;`
+
+async function openWorkWith(sql: string, file?: string) {
+  const root = database(sql)
+  if (file !== undefined) {
+    mkdirSync(join(root, 'agents'), { recursive: true })
+    writeFileSync(join(root, 'agents', 'epoch'), file)
+  }
+  return (await hostOps(createSpawnRun())).ops.openWork(root)
+}
+
+describe('agent work a restart would lose', () => {
+  it('counts a fresh receipt, and no old one', async () => {
+    expect(await openWorkWith(receipt(5))).toBeGreaterThan(0)
+    expect(await openWorkWith(receipt(45))).toBe(0)
+  })
+
+  it.each([
+    ['ahead of the database', epoch(3), '4'],
+    ['behind it', epoch(3), '2'],
+    ['that is not a number', epoch(3), 'x'],
+    ['that is missing while the database is past the start', epoch(3), undefined]
+  ])('counts an epoch file %s', async (_name, sql, file) => {
+    expect(await openWorkWith(sql, file)).toBeGreaterThan(0)
+  })
+
+  it('counts an epoch file that cannot be read', async () => {
+    const root = database('')
+    mkdirSync(join(root, 'agents', 'epoch'), { recursive: true })
+    expect(await (await hostOps(createSpawnRun())).ops.openWork(root)).toBeGreaterThan(0)
+  })
+
+  it('counts nothing when the two agree, or agents never ran', async () => {
+    expect(await openWorkWith(epoch(3), '3\n')).toBe(0)
+    expect(await openWorkWith('')).toBe(0)
+  })
+})
+
+describe('a commit that the freeze caught before the index', () => {
+  it('is open work, because the next start recovers it from the log', async () => {
+    const root = database('')
+    const file = join(root, 'aira.db')
+    const core = new DatabaseSync(file, { enableForeignKeyConstraints: false })
+    core.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0')
+    core.exec(turn('done', 'delivered'))
+    // Child processes touch the index: closing it here would drop the connection's locks, and a reader would rebuild it.
+    const index = join(tmpDir(), 'index')
+    execFileSync('cp', [`${file}-shm`, index])
+    core.exec(`INSERT INTO inbound_message (chat_id, mid, sender_id, state, received_at)
+      VALUES ('c', 'm', 's', 'received', '${at()}')`)
+    // The log holds the commit, and the index is as it was before: what a freeze during the log's fsync leaves.
+    execFileSync('dd', [`if=${index}`, `of=${file}-shm`, 'conv=notrunc', 'status=none'])
+
+    const work = await (await hostOps(createSpawnRun())).ops.openWork(root)
+    const recovered = tmpDir()
+    for (const name of ['aira.db', 'aira.db-wal']) copyFileSync(join(root, name), join(recovered, name))
+    core.close()
+
+    const after = new DatabaseSync(join(recovered, 'aira.db'))
+    expect(after.prepare("SELECT count(*) AS n FROM inbound_message WHERE mid = 'm'").get()).toEqual({ n: 1 })
+    expect(work).toBeGreaterThan(0)
+  })
+
+  it('counts nothing for a log that its index covers', async () => {
+    const root = database('')
+    const core = new DatabaseSync(join(root, 'aira.db'), { enableForeignKeyConstraints: false })
+    core.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0')
+    core.exec(turn('done', 'delivered'))
+    expect(await (await hostOps(createSpawnRun())).ops.openWork(root)).toBe(0)
+    core.close()
+  })
+})
+
+describe('a command at its limit', () => {
+  it('ends every process it started before the call returns', async () => {
+    const left = join(tmpDir(), 'left')
+    const run = createSpawnRun(spawn, { group: true })
+    // The shell's child holds the output open, as the Compose plugin does under `docker`.
+    const script = `(sleep 1; touch ${left}) & wait`
+    await expect(execChecked(run, 'sh', ['-c', script], undefined, 200, 0)).rejects.toThrow('timed out')
+    await new Promise((resolve) => setTimeout(resolve, 1300))
+    expect(existsSync(left)).toBe(false)
+  })
+})
+
+describe('a linked recovery folder', () => {
+  it('is refused, and nothing behind the link is touched', async () => {
+    const root = database('')
+    const other = tmpDir()
+    writeFileSync(join(other, 'deploy-backup-keep.partial'), 'x')
+    symlinkSync(other, join(root, 'deploy-recovery'))
+    await expect((await hostOps(createSpawnRun())).ops.backup(root, 20_000)).rejects.toThrow()
+    expect(readdirSync(other)).toEqual(['deploy-backup-keep.partial'])
+  })
+})
+
+it('backs up through a linked data folder, which the deploy checks for itself', async () => {
+  const root = database('')
+  const link = join(tmpDir(), 'data')
+  symlinkSync(root, link)
+  await (await hostOps(createSpawnRun())).ops.backup(link, 20_000)
+  expect(readdirSync(join(root, 'deploy-recovery'))).toHaveLength(1)
+})
+
 describe('partial backups', () => {
   it('are removed after a backup that was killed, and by the next backup', async () => {
     const root = database('')
@@ -131,11 +241,14 @@ describe('partial backups', () => {
 async function rehearse(source: (install: string) => string, prepare: (folder: string) => void = () => {}) {
   const dataRoot = database('')
   const made: string[] = []
+  const projects = new Set<string>()
   const real = createSpawnRun()
   let install = ''
+  let seen: { scratch: string; labels: unknown; marker: string } | undefined
   const run: RunFn = async (command, args, env, options) => {
     if (command === 'python3') return real(command, args, env, options)
     made.push(args.join(' '))
+    if (env?.['COMPOSE_PROJECT_NAME']) projects.add(env['COMPOSE_PROJECT_NAME'])
     const out = (stdout: string) => ({ code: 0, stdout, stderr: '' })
     if (args.includes('config'))
       return out(
@@ -143,6 +256,18 @@ async function rehearse(source: (install: string) => string, prepare: (folder: s
           services: { aira: { volumes: [{ type: 'bind', source: source(install), target: '/owner/config' }] } }
         })
       )
+    if (args.includes('up')) {
+      const folder = join(install, 'deploy-rehearsal')
+      const file = JSON.parse(readFileSync(join(folder, 'compose.json'), 'utf8'))
+      seen = {
+        scratch: args[args.indexOf('-f') + 1]!,
+        labels: [file.services.aira.labels, file.networks?.default?.labels],
+        marker: readFileSync(join(folder, '.aira-rehearsal'), 'utf8')
+      }
+    }
+    // What the run's own label finds. A filter by project name alone would also find a foreign project.
+    if (args[0] === 'ps' && args.some((arg) => arg.startsWith('label=aira.rehearsal.run='))) return out('own\n')
+    if (args[0] === 'ps' && args.some((arg) => arg.startsWith('label=com.docker.compose.project='))) return out('x\n')
     if (args[0] === 'port') return out('127.0.0.1:1\n')
     if (args[0] === 'inspect') return out('exited\n')
     return out('')
@@ -151,27 +276,68 @@ async function rehearse(source: (install: string) => string, prepare: (folder: s
   install = dir
   const folder = join(dir, 'deploy-rehearsal')
   prepare(folder)
-  const files = { 'compose.yml': '', 'config.yml': '', '.env': '' }
+  const files = { 'compose.yml': '', 'config.yml': '', '.env': 'SECRET=canary\n' }
   const message = await ops.rehearse({ installDir: dir, dataRoot, imageId: IMAGE_ID, files }).then(
     () => 'passed',
     (err: Error) => err.message
   )
-  return { message, made, folder }
+  return { message, made, folder, projects, seen, ops, dir }
 }
 
-describe('the rehearsal folder', () => {
+const marked = (path: string, run: string) => {
+  mkdirSync(path, { recursive: true })
+  writeFileSync(join(path, '.aira-rehearsal'), `${run}\n`)
+}
+
+describe('rehearsal ownership', () => {
+  it('uses a new project name each run, labels what it makes, and keeps its scratch inside the folder', async () => {
+    const first = await rehearse(() => '/srv/owner')
+    const second = await rehearse(() => '/srv/owner')
+    const name = [...first.projects][0]!
+    expect(name).toMatch(/^aira-rehearsal-[a-f0-9]{10}-[a-f0-9]{8}$/)
+    expect([...second.projects][0]).not.toBe(name)
+    const run = first.seen!.marker.trim()
+    expect(first.seen!.labels).toEqual([{ 'aira.rehearsal.run': run }, { 'aira.rehearsal.run': run }])
+    expect(first.seen!.scratch.startsWith(first.folder)).toBe(true)
+    expect(first.made.filter((call) => call.includes('next.env') && !call.includes(first.folder))).toEqual([])
+    expect(first.made.some((call) => call.startsWith('rm -f -v x'))).toBe(false)
+    expect(first.made).toContain('rm -f -v own')
+    expect(existsSync(first.folder)).toBe(false)
+  })
+
+  it('removes what a dead run left, by its label and marker, scratch files included', async () => {
+    const { ops, dir, folder, made } = await rehearse(() => '/srv/owner')
+    marked(folder, 'deadbeef')
+    writeFileSync(join(folder, 'next.env'), 'SECRET=canary')
+    made.length = 0
+    await ops.sweepRehearsal(dir, ['/srv/data'])
+    expect(made).toContain('ps -a -q --filter label=aira.rehearsal.run=deadbeef')
+    expect(made).toContain('rm -f -v own')
+    expect(existsSync(folder)).toBe(false)
+  })
+
+  it('removes nothing without a marked folder', async () => {
+    const { ops, dir, made } = await rehearse(() => '/srv/owner')
+    made.length = 0
+    await ops.sweepRehearsal(dir, ['/srv/data'])
+    expect(made).toEqual([])
+  })
+
   it.each([
-    ['is inside it', (install: string) => join(install, 'deploy-rehearsal', 'data')],
-    ['holds it', (install: string) => install]
-  ])('is refused when a configured host path %s', async (_name, source) => {
-    const { message, made, folder } = await rehearse(source, (path) => {
-      mkdirSync(path, { recursive: true })
-      writeFileSync(join(path, '.aira-rehearsal'), 'x')
-      writeFileSync(join(path, 'keep'), 'x')
-    })
-    expect(message).toContain('overlaps')
+    ['is inside it', (folder: string) => join(folder, 'data')],
+    ['holds it', (folder: string) => join(folder, '..')]
+  ])('refuses a host path that %s', async (_name, path) => {
+    const { ops, dir, folder } = await rehearse(() => '/srv/owner')
+    marked(folder, 'deadbeef')
+    writeFileSync(join(folder, 'keep'), 'x')
+    await expect(ops.sweepRehearsal(dir, [path(folder)])).rejects.toThrow('overlaps')
     expect(existsSync(join(folder, 'keep'))).toBe(true)
-    expect(made.filter((call) => !call.startsWith('compose'))).toEqual([])
+  })
+
+  it('refuses a planned mount inside it', async () => {
+    const { message, made } = await rehearse((install) => join(install, 'deploy-rehearsal', 'data'))
+    expect(message).toContain('overlaps')
+    expect(made.filter((call) => call.includes(' up '))).toEqual([])
   })
 
   it('removes no folder that lacks its marker', async () => {
@@ -184,12 +350,6 @@ describe('the rehearsal folder', () => {
     )
     expect(message).toContain('not one of a rehearsal')
     expect(readFileSync(join(folder, 'keep'), 'utf8')).toBe('x')
-  })
-
-  it('is removed after a run of its own', async () => {
-    const { message, folder } = await rehearse(() => '/srv/owner')
-    expect(message).toContain('ready')
-    expect(existsSync(folder)).toBe(false)
   })
 })
 
@@ -206,7 +366,7 @@ describe('standby reach', () => {
         { type: 'bind', source: '/srv/cache', target: '/gateway/cache', read_only: true }
       ]
     }
-    const { services } = isolate({ services: { aira: service } }, 'p', '/private', IMAGE_ID)
+    const { services } = isolate({ services: { aira: service } }, 'p', '/private', IMAGE_ID, 'r')
     const made = services.aira as Record<string, unknown>
     const volumes = made['volumes'] as { source: string }[]
     expect(volumes.map((volume) => volume.source)).toEqual([

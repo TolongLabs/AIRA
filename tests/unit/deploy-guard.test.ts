@@ -47,7 +47,7 @@ esac
     phase: 'armed',
     target: 'sha-2',
     targetImageId: `sha256:${'2'.repeat(64)}`,
-    previous: { container: 'core', imageId: IMAGE_ID, ref: 'aira:sha-1' },
+    previous: { container: 'core', imageId: IMAGE_ID, ref: 'aira:sha-1', mounts: [], ports: [] },
     files: [
       { name: 'compose.yml', before: file, after: file },
       { name: 'config.yml', before: file, after: file },
