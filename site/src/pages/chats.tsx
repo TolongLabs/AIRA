@@ -708,6 +708,7 @@ function ChatRow({
   charactersError,
   charactersLoading,
   onReloadCharacters,
+  chatsError,
   toolCatalog,
   controls,
   onChanged,
@@ -722,6 +723,7 @@ function ChatRow({
   charactersError?: string
   charactersLoading: boolean
   onReloadCharacters: () => void
+  chatsError?: string
   onChanged: () => void
   /** Kept by the page, so a chat that moves between On and Off stays open. */
   open: boolean
@@ -767,6 +769,11 @@ function ChatRow({
   const name = chat.label || (onToggle ? midTrunc(chat.waId, 28) : 'Unnamed Chat')
   const character = vm.effectiveCharacterId
   const pack = vm.boundPack
+  // The chat as it was when activation wrote it. Any successful read replaces the object.
+  const [activatedFrom, setActivatedFrom] = useState<CoreChat | null>(null)
+  const unconfirmed = activatedFrom === chat
+  // A pending standalone chat is activated only by the preview's one write, so it has no switch.
+  const previewToActivate = standalone && chat.status === 'pending'
 
   useEffect(() => {
     if (focusRequest && focusRequest.chatId === chat.chatId) {
@@ -813,38 +820,43 @@ function ChatRow({
 
   const accessControls = (
     <>
-      <div className="border-b border-line-2 px-4 py-4">
-        <Toggle
-          checked={chat.status === 'active'}
-          disabled={!vm.canToggleReplies(busy)}
-          onChange={(on) =>
-            run(
-              () => core.setStatus(chat.chatId, on ? 'active' : 'pending'),
-              on ? 'Replies are on for this chat.' : 'Replies are off for this chat.'
-            )
-          }
-          label="Replies in this chat"
-          hint={
-            pack
-              ? 'Off: messages are kept, and no reply is sent.'
-              : standalone
-                ? 'Replies require a loaded character. Choose one below.'
-                : 'Replies require a loaded character. Choose one in the Character tab.'
-          }
-        />
-      </div>
-      {standalone && chat.status === 'pending' && !pack && (
+      {previewToActivate ? (
         <ChatActivation
           chat={chat}
+          current={character}
           characters={characters}
           loading={charactersLoading}
           error={charactersError}
-          onActivated={onChanged}
+          activated={unconfirmed}
+          refreshError={chatsError}
+          onActivated={() => {
+            setActivatedFrom(chat)
+            onChanged()
+          }}
           onReload={() => {
             onReloadCharacters()
             onChanged()
           }}
         />
+      ) : (
+        <div className="border-b border-line-2 px-4 py-4">
+          <Toggle
+            checked={chat.status === 'active'}
+            disabled={!vm.canToggleReplies(busy)}
+            onChange={(on) =>
+              run(
+                () => core.setStatus(chat.chatId, on ? 'active' : 'pending'),
+                on ? 'Replies are on for this chat.' : 'Replies are off for this chat.'
+              )
+            }
+            label="Replies in this chat"
+            hint={
+              pack
+                ? 'Off: messages are kept, and no reply is sent.'
+                : 'Replies require a loaded character. Choose one in the Character tab.'
+            }
+          />
+        </div>
       )}
       <ChatLabelField
         vm={vm}
@@ -910,7 +922,9 @@ function ChatRow({
               <span className="shrink-0 font-mono text-[0.66rem] tracking-[0.08em] text-faint uppercase">
                 {chat.type === 'dm' ? 'DM' : 'group'}
               </span>
-              {chat.status === 'pending' && <span className="shrink-0 text-[0.72rem] text-amber">off</span>}
+              {chat.status === 'pending' && !unconfirmed && (
+                <span className="shrink-0 text-[0.72rem] text-amber">off</span>
+              )}
             </span>
             {chat.type === 'dm' && (
               <span className="block text-xs text-faint">
@@ -938,7 +952,8 @@ function ChatRow({
           <div>
             <strong>{name}</strong>
             <small>
-              {chat.type === 'dm' ? 'Direct Chat' : 'Group Chat'} · Replies {chat.status === 'active' ? 'On' : 'Off'}
+              {chat.type === 'dm' ? 'Direct Chat' : 'Group Chat'} · Replies{' '}
+              {unconfirmed ? 'Not Refreshed' : chat.status === 'active' ? 'On' : 'Off'}
             </small>
           </div>
           <span>Changes Apply to This Chat</span>
@@ -1479,6 +1494,7 @@ function Group({
   charactersError?: string
   charactersLoading: boolean
   onReloadCharacters: () => void
+  chatsError?: string
   onChanged: () => void
   openId: string | null
   setOpenId: (id: string | null) => void
@@ -1901,6 +1917,7 @@ export default function ChatsPage({
     charactersError: packs.error,
     charactersLoading: packs.loading,
     onReloadCharacters: packs.reload,
+    chatsError: chats.error,
     onChanged: chats.reload,
     openId,
     setOpenId,
@@ -1959,6 +1976,7 @@ export default function ChatsPage({
           charactersError={packs.error}
           charactersLoading={packs.loading}
           onReloadCharacters={packs.reload}
+          chatsError={chats.error}
           toolCatalog={tools}
           controls={controls}
           onChanged={chats.reload}

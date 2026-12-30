@@ -38,7 +38,9 @@ it('offers the bundled starter in every standalone picker and activates one chat
   const first = ensureChat(app.storage, { waId: 'fixture-starter-one', type: 'dm' })
   const second = ensureChat(app.storage, { waId: 'fixture-starter-two', type: 'dm' })
   const third = ensureChat(app.storage, { waId: 'fixture-starter-three', type: 'dm' })
+  const fourth = ensureChat(app.storage, { waId: 'fixture-starter-four', type: 'dm' })
   for (const [chatId, label] of [
+    [fourth.chatId, 'Fixture Four'],
     [first.chatId, 'Fixture One'],
     [second.chatId, 'Fixture Two'],
     [third.chatId, 'Fixture Three']
@@ -105,14 +107,17 @@ it('offers the bundled starter in every standalone picker and activates one chat
     await page.getByRole('combobox', { name: 'Persona to assign' }).click()
     await page.getByRole('option', { name: STARTER, exact: true }).waitFor()
 
-    // The per-chat picker saves the starter, then the existing switch turns replies on.
+    // The per-chat picker saves the starter. The preview preselects it, and one write turns replies on.
     await page.goto(settings(third.chatId) + '#character')
     await page.getByRole('radio', { name: new RegExp('^' + STARTER) }).click()
     await page.getByText('Saved for this chat.').waitFor()
     expect(stored(third.chatId)).toEqual({ status: 'pending', character: '"example"' })
     await page.goto(settings(third.chatId) + '#access')
-    await page.getByRole('switch', { name: 'Replies in this chat' }).click()
-    await page.getByText('Replies are on for this chat.').waitFor()
+    await block.getByRole('button', { name: 'Character, ' + STARTER, exact: true }).waitFor()
+    expect(await block.locator('dd').nth(1).textContent()).toBe('example')
+    expect(await page.getByRole('switch', { name: 'Replies in this chat' }).count()).toBe(0)
+    await page.getByRole('button', { name: 'Turn replies on', exact: true }).click()
+    await page.getByRole('switch', { name: 'Replies in this chat' }).waitFor()
     expect(stored(third.chatId)).toEqual({ status: 'active', character: '"example"' })
     await page.goto(origin + '/app/preview/chats')
     expect(await replies('Fixture Three').textContent()).toBe('Active')
@@ -162,6 +167,34 @@ it('offers the bundled starter in every standalone picker and activates one chat
     expect(await replies('Fixture One').textContent()).toBe('Active')
     expect(await replies('Fixture Two').textContent()).toBe('Pending')
 
+    // A later save reloads newer settings: the preview must be reviewed again.
+    const approve = page.getByRole('button', { name: 'Turn replies on', exact: true })
+    await page.goto(settings(fourth.chatId) + '#access')
+    await pick(page, 'example · built in')
+    setSetting(app.storage, { level: 'chat', scope: fourth.chatId, key: 'language', value: 'ms', actor: 'fixture' })
+    const label = page.getByLabel('Label for Fixture Four')
+    await label.fill('Fixture Renamed')
+    await label.press('Enter')
+    await block.getByText('settings changed since the preview', { exact: false }).waitFor()
+    expect(await approve.isDisabled()).toBe(true)
+    expect(stored(fourth.chatId)).toEqual({ status: 'pending', character: undefined })
+    await pick(page, 'example · built in')
+    expect(await approve.isDisabled()).toBe(false)
+
+    // The write lands but the readback fails: the old pending state is not shown as current.
+    const chatList = '**/owner-api/core/chats'
+    await page.route(chatList, (route) => route.fulfill({ status: 500, json: { error: 'internal' } }))
+    await approve.click()
+    const failed = block.getByRole('alert')
+    await failed.getByText('could not refresh', { exact: false }).waitFor()
+    expect(stored(fourth.chatId)).toEqual({ status: 'active', character: '"example"' })
+    expect(await approve.isDisabled()).toBe(true)
+    expect(await page.getByText('Replies Off', { exact: false }).count()).toBe(0)
+    await page.unroute(chatList)
+    await failed.getByRole('button', { name: 'Retry', exact: true }).click()
+    await block.waitFor({ state: 'hidden' })
+    await page.getByRole('switch', { name: 'Replies in this chat' }).waitFor()
+
     // A pack removed between the preview and the approval.
     addPack(root, 'sample')
     await page.goto(settings(second.chatId) + '#access')
@@ -203,6 +236,7 @@ it('keeps the bundled starter out of the chat picker and Chat Defaults on a host
   if (!address || typeof address === 'string') throw new Error('Missing fixture listener')
   const dataDir = tmpDir('aira-browser-host-')
   addPack(dataDir, 'sample')
+  addPack(dataDir, 'other')
   const browser = await chromium.launch()
   try {
     const { app } = await startApp(queueModel([]), {
@@ -223,13 +257,36 @@ it('keeps the bundled starter out of the chat picker and Chat Defaults on a host
     await page.goto(`${origin}/app/preview/chats/${chat.chatId}/settings#character`)
     const choices = page.getByRole('group', { name: 'Choose a character' })
     await choices.waitFor()
-    expect(await choices.locator('small').allTextContents()).toEqual(['sample'])
+    expect(await choices.locator('small').allTextContents()).toEqual(['other', 'sample'])
 
     await page.goto(origin + '/app/preview/chats/defaults')
     await page.getByRole('button', { name: /^character, / }).click()
     await page.getByRole('option').filter({ hasText: 'sample · uploaded' }).waitFor()
     expect(await page.getByRole('option').filter({ hasText: 'example · built in' }).count()).toBe(0)
     expect(await page.getByText('· starter').count()).toBe(0)
+
+    await page.reload()
+    const trigger = page.getByRole('button', { name: /^character, / })
+    const global = () =>
+      app.storage.read((db) => ({
+        value: db.prepare("SELECT value FROM setting WHERE level = 'global' AND key = 'character'").pluck().get(),
+        changes: db.prepare('SELECT COUNT(*) FROM setting_change').pluck().get() as number
+      }))
+    const before = global()
+    await trigger.focus()
+    await page.keyboard.press('Enter')
+    await page.getByRole('listbox').waitFor()
+    expect(global()).toEqual(before)
+    await page.keyboard.press('Enter')
+    await expect.poll(global).toEqual({ value: '"other"', changes: before.changes + 1 })
+
+    // Enter on a focused option chooses that option, not the highlighted first one.
+    await expect.poll(() => trigger.isEnabled()).toBe(true)
+    await trigger.focus()
+    await page.keyboard.press('Enter')
+    await page.getByRole('option').filter({ hasText: 'sample · uploaded' }).focus()
+    await page.keyboard.press('Enter')
+    await expect.poll(global).toEqual({ value: '"sample"', changes: before.changes + 2 })
   } finally {
     await browser.close()
     owner.closeAllConnections()

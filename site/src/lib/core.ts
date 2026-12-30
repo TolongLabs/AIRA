@@ -543,6 +543,7 @@ export function reasonText(error: unknown): string {
     invalid_setting: 'That value is not allowed for this setting.',
     unknown_character: 'That character is not loaded.',
     stale_character: 'That character changed since you previewed it. Reload and choose it again.',
+    unverifiable_character: 'That character’s files could not be read in full, so it was not activated.',
     missing_character: 'An active chat requires a loaded character.',
     invalid_character_id: 'That character id is not valid.',
     invalid_chat_id: 'That chat id is not valid.',

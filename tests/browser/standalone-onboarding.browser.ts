@@ -145,7 +145,7 @@ it('walks standalone setup, saves private credentials and verifies activation af
     await page.goto(origin + '/app/preview/markets')
     await page.getByText(/capability_unavailable/).waitFor()
     await page.goto(origin + '/app/preview/characters')
-    await page.getByText('Example', { exact: true }).first().waitFor()
+    await page.getByText('Example · starter', { exact: true }).first().waitFor()
     await page.goto(origin + '/app/preview/chats/defaults')
     await page.getByText(/Standalone supports text replies only/).waitFor()
     expect(await page.getByText('Send a sticker with replies', { exact: true }).count()).toBe(0)
