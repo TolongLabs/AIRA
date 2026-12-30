@@ -142,7 +142,7 @@ else { console.error('ERROR: ' + args[3] + ': not found'); process.exit(1) }`
   const calls = join(dir, 'calls')
   for (const file of [output, calls]) writeFileSync(file, '')
   const step = promote.steps.find((entry) => entry.id === 'prepare')!
-  const result = spawnSync('bash', ['-euo', 'pipefail', '-c', step.run!], {
+  const result = spawnSync('bash', ['--norc', '-euo', 'pipefail', '-c', step.run!], {
     encoding: 'utf8',
     timeout: 20_000,
     env: {
@@ -284,7 +284,7 @@ describe('release preparation workflow', () => {
     const guard = named('Require the release App')
     expect(job.steps.indexOf(guard)).toBeLessThan(job.steps.indexOf(please))
     expect(guard.if).toBe("vars.RELEASE_APP_ID == '' || env.HAS_APP_KEY != 'true'")
-    const result = spawnSync('bash', ['-euo', 'pipefail', '-c', guard.run!], { encoding: 'utf8' })
+    const result = spawnSync('bash', ['--norc', '-euo', 'pipefail', '-c', guard.run!], { encoding: 'utf8' })
     expect(result.status).toBe(1)
     expect(result.stdout).toContain('::error::')
   })
@@ -297,7 +297,7 @@ describe('release preparation workflow', () => {
     const record = (reason: string) => {
       writeFileSync(summary, '')
       const env = { PATH: process.env['PATH'], REASON: reason, GITHUB_STEP_SUMMARY: summary }
-      const { status } = spawnSync('bash', ['-euo', 'pipefail', '-c', step.run!], { env })
+      const { status } = spawnSync('bash', ['--norc', '-euo', 'pipefail', '-c', step.run!], { env })
       return { status, written: readFileSync(summary, 'utf8') }
     }
     const reason = '$(exit 7) `id` "quoted"'
@@ -328,7 +328,7 @@ describe('image provenance', () => {
     const step = index.steps.find((entry) => entry.name === 'List the index and both children as provenance subjects')!
     const dir = tmpDir('aira-subjects-test-')
     const run = (env: Record<string, string>) =>
-      spawnSync('bash', ['-euo', 'pipefail', '-c', step.run!], {
+      spawnSync('bash', ['--norc', '-euo', 'pipefail', '-c', step.run!], {
         env: { PATH: process.env['PATH'], RUNNER_TEMP: dir, INDEX: digest, AMD64: amd, ARM64: arm, ...env }
       }).status
     expect(run({})).toBe(0)
