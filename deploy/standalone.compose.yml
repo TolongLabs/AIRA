@@ -17,6 +17,8 @@ services:
     environment:
       AIRA_INSTALL_MODE: standalone
       AIRA_DASHBOARD_ENTRY: dashboard
+      # Agents MCP listens inside the container; no host port is published for it (docs/trd/agents.md).
+      AIRA_AGENTS_CONTAINER: '1'
     env_file: .env
     mem_limit: 1g
     read_only: true

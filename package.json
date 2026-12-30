@@ -18,6 +18,7 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "test:visual": "node scripts/check-vision.mjs",
+    "test:agents-setup": "python3 tests/install/agents_uat/run.py",
     "test:photos": "node scripts/check-vision.mjs --photos",
     "test:dashboard": "vitest run --config vitest.browser.config.ts",
     "test:journey": "tsx tests/journey/run.ts",

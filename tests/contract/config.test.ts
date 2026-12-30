@@ -106,6 +106,21 @@ describe('config.yml', () => {
     const unset = { ...config.llm.main, provider: '' }
     expect(() => requireDeployable({ ...placed, llm: { ...config.llm, main: unset } })).toThrow(/llm\.main\.provider/)
   })
+
+  it('keeps the port that a standalone install forwards to the public for agents alone', () => {
+    const config = parseConfig(source)
+    const placed = { ...config, gateway: { ...config.gateway, hostDataDir: '/srv/aira-data' } }
+    for (const enabled of ['off', 'on'] as const) {
+      const taken = { ...placed, agents: { ...config.agents, enabled }, site: { ...config.site, port: 9884 } }
+      expect(() => requireDeployable(taken, 'standalone')).toThrow(/site\.port must not be 9884/)
+      // Another agents.port does not free 9884: the forwarder still connects there.
+      const moved = { ...taken, agents: { ...taken.agents, port: 9000 } }
+      expect(() => requireDeployable(moved, 'standalone')).toThrow(/site\.port must not be 9884/)
+      // A legacy host runs no forwarder of ours.
+      expect(() => requireDeployable(taken)).not.toThrow()
+    }
+    expect(() => requireDeployable(placed, 'standalone')).not.toThrow()
+  })
 })
 
 describe('media in config.yml', () => {

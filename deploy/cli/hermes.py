@@ -17,6 +17,32 @@ from urllib.parse import urlsplit
 from . import compose, configure, hermes_versions, install, operations
 from .result import CommandError, args_error, conflict_error, error_envelope, ok_envelope, operational_error, rollback_error
 
+# Written by standalone_agents, which builds on this module.
+AGENTS_MARKER = "aira-agents-transport.json"
+
+
+def agents_patch_module():
+    if __package__ == "cli":
+        from gateway import standalone_agents_patch
+    else:
+        from ..gateway import standalone_agents_patch
+    return standalone_agents_patch
+
+
+def refuse_agents_attached(home, hermes_home):
+    """docs/trd/agents.md#setup-journal-and-removal: no change while the agents generation is installed."""
+    roots = [Path(hermes_home or Path.home() / ".hermes")]
+    try:
+        record = json.loads(install.read_owned_text(Path(home) / "data/standalone/attach-host.json", 8192))
+        roots.append(Path(record["hermesHome"]))
+    except FileNotFoundError:
+        pass
+    for root in roots:
+        if any(os.path.lexists(path / AGENTS_MARKER) for path in (root, *(root / "profiles").glob("*"))):
+            _refuse("agents_attached", "Agents MCP is installed in this Hermes checkout.",
+                    "Run aira agents remove first.")
+
+
 def photo_patch_module():
     # Checkout and installed launchers use deploy/ (or the runtime) as their root.
     if __package__ == "cli":
@@ -89,7 +115,7 @@ def _read(path, private=False, optional=False):
         return data, mode
 
 
-def _write(path, record):
+def _write(path, record, suffix=""):
     # Source, marker and receipt all use UTF-8; backup original bytes exactly.
     if record is None:
         _read(path, optional=True)
@@ -97,7 +123,7 @@ def _write(path, record):
         install.fsync_dir(path.parent)
     else:
         data, mode = record
-        install.atomic_write_text(path, data.decode("utf-8"), mode=mode)
+        install.atomic_write_text(path, data.decode("utf-8"), mode=mode, suffix=suffix)
 
 
 def _load_module(name, path, source):
@@ -188,14 +214,25 @@ def _plan(args):
     root = _owned_dir(args.hermes_home or Path.home() / ".hermes")
     source = _owned_dir(args.hermes_dir or root / "hermes-agent")
     profile_dir = _owned_dir(root if args.profile == "default" else root / "profiles" / args.profile)
+    if getattr(args, "apply", False):  # Before any other refusal of a change, and again under the lock.
+        refuse_agents_attached(home, root)
     head = _process(["git", "rev-parse", "HEAD"], source, root)
     # A separately installed photo overlay is recognized only by exact inverse patches and helper
     # bytes. Existing typed attachments remain readable and identical reattach stays idempotent.
     photo_patch = photo_patch_module()
     photo_overlay = False
+    # The agents generation sits on top of the photo files, in the same adapter. Look beneath it.
+    agents_patch = agents_patch_module()
+    adapter_bytes = _read(source / scheduler_patch.TARGET)[0]
+    agents_overlay = False
+    try:
+        adapter_bytes = agents_patch.restore_adapter(adapter_bytes)
+        agents_overlay = True
+    except ValueError:
+        pass
     try:
         photo_patch.restore_consumer(_read(source / patch.TARGET)[0])
-        photo_patch.restore_adapter(_read(source / scheduler_patch.TARGET)[0])
+        photo_patch.restore_adapter(adapter_bytes)
         photo_patch.restore_bridge(_read(source / photo_patch.BRIDGE)[0])
         photo_patch.verified_helper_digest(_read(source / "gateway/aira_legacy_photo.py")[0],
                                            _read(source / "gateway/aira_photo_transport.py")[0])
@@ -226,7 +263,7 @@ def _plan(args):
                 "marker": _read(marker, private=True, optional=True), "receipt": _read(receipt, private=True, optional=True),
                 "host": _read(host_receipt, private=True, optional=True)}
     base_source = photo_patch.restore_consumer(original["source"][0]) if photo_overlay else original["source"][0]
-    base_lifecycle = photo_patch.restore_adapter(original["lifecycle"][0]) if photo_overlay else original["lifecycle"][0]
+    base_lifecycle = photo_patch.restore_adapter(adapter_bytes) if photo_overlay else original["lifecycle"][0]
     kind = patch.classify_source(base_source)
     previous = (hermes_versions.known_helper(mods["helper"], mods["typed"], mods["document"], mods["media"],
                                             original["helper"][0], scheduler=mods["scheduler"])
@@ -364,6 +401,8 @@ def _plan(args):
     if photo_overlay:
         patched = photo_patch.patch_consumer(patched)
         lifecycle_patched = photo_patch.patch_adapter(lifecycle_patched)
+        if agents_overlay:
+            lifecycle_patched = agents_patch.patch_adapter(lifecycle_patched)
     compile(lifecycle_patched, str(lifecycle), "exec")
     same_route = typed_history and not changing
     if protocol == 2:

@@ -570,10 +570,11 @@ in that window, or during the five-second lease of a claimed card, cannot take b
 
 ## Guided Setup
 
-**Not built yet at this commit:** the three commands below. The core and the Hermes adapter are.
-
 `aira agents setup` gives a standalone install a public address and turns the service on. `aira agents status` reads.
 `aira agents remove` undoes it. All three follow the [CLI rules](deployment.md#cli-results-and-commands).
+
+On an install with the managed WhatsApp runtime, all three refuse with `agents_transport_unsupported` before they
+create anything, and the message says why. `remove` still cleans up a setup that was left there.
 
 ### Address Choices
 
@@ -596,14 +597,17 @@ passes a 35-second wait.
    config changes and restart. `--dry-run`, Esc or a refusal here leaves nothing created or changed.
 3. **Attach.** Add the agents generation to the stopped profile. A running gateway is refused with the command to stop
    it.
-4. **Connect.** Start the connector project. The provider sign-in opens in the owner's browser. The credential stays in
-   the project's private directory, never in an argument, a log or output.
+4. **Connect.** Start the connector project. The provider sign-in link is printed to the owner's terminal and nowhere
+   else: it is never an argument of an opener, which every process on the host can read. The credential stays in the
+   project's private directory, never in an argument, a log or output.
 5. **Turn on.** Write `agents.enabled`, `agents.publicUrl` and `agents.clientIpHeader` as one config change and
-   restart the core once.
+   restart the core once. Then ask the owner to start the Hermes gateway, and wait up to ten minutes for the
+   capability: only a polling gateway [holds it](#route-revocation-and-liveness), and the address is closed without it.
 6. **Test from the public address with nobody allowed.** The metadata route answers. The dashboard, the gateway, an
-   unknown path, a foreign Origin and plain HTTP are refused, and a forged client address changes nothing. Retry for
+   unknown path, a foreign Origin and plain HTTP are refused, and a forged client address changes nothing. On the owner
+   API only 404 passes: a 401 means that the API is reachable. Retry for
    up to five minutes, because a new address takes time to settle.
-7. **Hand over.** Tell the owner to send `/dev` in their DM, then to approve that request under
+7. **Hand over.** The gateway keeps running. Tell the owner to send `/dev` in their DM, then to approve that request under
    **Automations → Agents**. Access starts only from a [request](#access-requests).
 
 With `--non-interactive`, `--address funnel|own` and `--yes` are required, and a needed sign-in is an error.
@@ -611,7 +615,9 @@ With `--non-interactive`, `--address funnel|own` and `--yes` are required, and a
 ### Connector Project
 
 - It is a separate Compose project, `<core project>-agents`, under `<home>/agents`, with no published port.
-- The connector reaches only a forwarder, and the forwarder only port 9884 of the core. The connector never joins the
+- The connector reaches only a forwarder, and the forwarder only port 9884 of the core. So nothing else may ever
+  listen there: a standalone core refuses to start when `site.port` is 9884, whether agents are on or not. Its own port
+  is 9881, and standalone runs no other listener. The connector never joins the
   core's network. Images are pinned by digest, run read-only without capabilities and restart with Docker.
 - The standalone template sets `AIRA_AGENTS_CONTAINER: '1'`, so the core listens inside its container. Port 9884 is not
   published on the host, except on loopback for the **own** choice.
@@ -621,14 +627,65 @@ With `--non-interactive`, `--address funnel|own` and `--yes` are required, and a
 ### Setup Journal and Removal
 
 Each step is written to a private journal before it runs. On a failure or the next run after a crash, undo in reverse:
-close the address, restore the config, restart the core once, then remove what this run created. If an undo step fails,
-exit 5 and name what remains. A second run on a finished setup changes nothing.
+close the address, restore the config, restart the core once, then remove what this run created. The saved config texts
+stay in the journal until the ready state is written. An undo that finds the config step without them fails. The
+adapter comes out only of a stopped gateway, so undo asks the owner to stop a running one and waits up to ten minutes.
+If an undo step fails, exit 5 and name what remains. A second run on a finished setup changes nothing.
 
-`remove` closes the address first, then turns the service off, ends every connection, removes the project, network,
-credential and provider device, and takes the adapter generation out of the stopped profile. It keeps the owner's
-allowed people and chats. Changing the address signs everyone out, so both commands say so before they ask.
+Closing the address never depends on a file write. A journal that cannot be written, as on a full disk, is one more
+thing that remains: the connector is still stopped, and the journal and the ownership record stay.
 
-While the generation is installed, `attach-hermes` and `attach-web-photos` refuse changes with `agents_attached`.
+A setup that stopped before it wrote a connector file or began the attach changed nothing, so `remove` only deletes
+the ownership record. When the added line cannot be taken out of `compose.yml` because the core image cannot be
+verified, `remove` says that it stays.
+
+`remove` needs a stopped gateway. It closes the address first, ends every connection, turns the service off, removes
+the project, network and credential, signs the provider device out, and takes the adapter generation out of the
+profile. It keeps the owner's allowed people and chats. A stopped gateway holds no capability, so `remove` ends the
+connections by one core start with a placeholder `publicUrl` (`https://removed.invalid`): a core ends every connection
+made for another address. It does this also when the config has no `agents` section, which it then adds and takes out.
+The signed-out device stays listed in the Tailscale admin console until the owner deletes it. Changing the address signs
+everyone out, so both commands say so before they ask.
+
+A failed provider sign-out fails the removal, which can be repeated: the connector is stopped, so the address is closed,
+and the credential stays. A timeout in a sign-out call counts as a failed sign-out, and the project is stopped all the
+same. When the connector cannot start again to sign out, exits at once or never answers its status, the command says to
+delete the device in the admin console, and the next `aira agents remove` finishes without the sign-out.
+
+While the generation is installed, `attach-hermes` and `attach-web-photos` refuse changes with `agents_attached`. The
+one exception is `attach-web-photos --disable`, which only withdraws a right and leaves the adapter files in place.
+`aira update` refuses while web photos are active, and this exception lets the owner revoke them.
+
+### Ownership
+
+Nothing is changed or deleted unless this home can prove that it made it. A file name or a project name is no proof.
+
+- Before the journal and before any change, setup writes `<home>/agents/owned.json`: the `installId`, the canonical home
+  path, the SHA-256 of each file it writes there, the two folders it makes, the routes it negotiates and the SHA-256
+  of the helper pair it installs.
+- `setup` and `remove` refuse with `agents_not_owned` and change nothing when the record names another installation or
+  another path. A copy of a home carries the same `installId`, so the path decides. A moved home is refused too: move it
+  back, then remove.
+- `remove` deletes a file only when its bytes match the record, or when it is in a recorded folder. Everything else
+  stays and is named.
+- The adapter in a Hermes checkout is changed only when its marker's `parentRouteId` and `routeId` are the recorded ones
+  and the core receipt names no other route. The marker's keys stay as the adapter reads them.
+- The adapter's own state in the profile (`aira-agents-chats.json`, `aira-agents-attempts.json`, `aira-agents-tmp`)
+  must not exist before setup, which refuses with `agents_path_conflict`. It is deleted only when the record says that
+  this home began the attach.
+- When the marker is lost and the record names an attach, `remove` rebuilds it from the record and runs the normal
+  removal. Helper files are ours when their bytes are the release's or match the recorded digest. Unfamiliar bytes
+  refuse, and the record stays. `setup` refuses with `agents_attached` while the record names an attach.
+- Without a record, `remove` changes nothing. It refuses when a project runs from this home or an adapter is installed.
+- A Compose project of the same name that runs from another directory is never touched. When the journal says that this
+  install created one, `remove` and undo report that the address may still be open, and exit 5.
+- Before a token goes to a local port, or the core is restarted, Docker must show that the core project runs from this
+  home's Compose file, and for a token that its running container publishes that port.
+
+`status` and every message say only what was observed. A failed listing, health read or provider answer is `unknown`,
+never `down`, `absent` or `closed`. A provider answer without a text `BackendState` is no answer. Only `NeedsLogin`,
+`NeedsMachineAuth`, `Stopped` and `NoState` mean signed out. With a lost journal, `status` still looks for the project
+and the adapter.
 
 ### Worker Acceptance Test
 

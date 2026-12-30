@@ -1,0 +1,53 @@
+# Connector project for Tailscale Funnel (docs/trd/agents.md#connector-project).
+# Installed as <home>/agents/compose.yml by `aira agents setup`. No published port and no auth key: the
+# owner signs in through the URL that tailscaled prints. The connector never joins the core's network.
+services:
+  connector:
+    image: tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+    restart: unless-stopped
+    hostname: ${AIRA_AGENTS_HOSTNAME:?}
+    # The install owner, so the sign-in state stays owner-only and removable. Userspace networking.
+    user: '${AIRA_AGENTS_UID:?}:${AIRA_AGENTS_GID:?}'
+    environment:
+      HOME: /tmp
+      TS_HOSTNAME: ${AIRA_AGENTS_HOSTNAME:?}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SOCKET: /tmp/tailscaled.sock
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_USERSPACE: 'true'
+      TS_AUTH_ONCE: 'true'
+      TS_ACCEPT_DNS: 'false'
+      # Time for the owner to finish the browser sign-in.
+      TS_BOOT_TIMEOUT: 15m
+      # The tag scopes the funnel grant to this device alone.
+      TS_EXTRA_ARGS: --advertise-tags=tag:aira-agents
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/run
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    volumes:
+      - ./state:/var/lib/tailscale
+      - ./serve:/config:ro
+    networks: [edge]
+    logging:
+      driver: json-file
+      options: { max-size: '1m', max-file: '1' }
+  forward:
+    image: alpine/socat:1.8.1.3@sha256:c20bdf9720e300a0bf4995b28f795e45ff76ad1ad154a659e8e5f4e8e91e9ef6
+    command: TCP-LISTEN:9884,fork,reuseaddr,max-children=200 TCP:aira:9884
+    restart: unless-stopped
+    user: '65534:65534'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    networks: [edge, core]
+    logging:
+      driver: json-file
+      options: { max-size: '1m', max-file: '1' }
+networks:
+  edge: {}
+  core:
+    external: true
+    name: ${AIRA_CORE_NETWORK:?}
