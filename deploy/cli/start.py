@@ -329,11 +329,11 @@ class Guide:
         prompt.say("AIRA needs a model to write replies. Recommended: Anthropic. The other choice is a service with "
                    "an OpenAI-compatible address.")
         prompt.say("With either one, your messages go to that provider, and the provider bills them. Set a spend "
-                   "limit on the same page.")
+                   "limit with the provider, on the provider's own site.")
         if prompt.choose("Open the model page?", ["Open the Model Page", "Pause"]) != 0:
             raise _Pause()
         self._link()
-        prompt.say("In System, Host Settings: enter the key, set the spend limit and apply.")
+        prompt.say("In System, Host Settings: enter the key, save and apply.")
         self._wait()
 
     def _whatsapp(self):
