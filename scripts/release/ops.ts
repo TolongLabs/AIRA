@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { ASSET, BUDGET, IMAGE, type Ops, REPO, WriteRejected } from './promote.js'
+import { ASSET, BUDGET, IMAGE, type Ops, REPO, TransportError, WriteRejected } from './promote.js'
 
 export type Exec = (file: string, args: string[], options: { timeout: number; input?: string }) => string
 
@@ -23,17 +23,25 @@ const failure = (error: unknown) =>
 
 const stderrOf = (error: unknown) => String((error as { stderr?: unknown }).stderr ?? '').trim()
 
-/** The last line that `gh` and `docker buildx` print for a 401 or a 403. */
-const REFUSALS: Record<string, RegExp> = {
-  gh: /^(gh: .*\(HTTP (401|403)\)|HTTP (401|403): .*)$/,
-  docker: /^ERROR: .*unexpected status.*: (401 Unauthorized|403 Forbidden)$/
+/** The whole answer of `gh` for a 401 or a 403. Its one request is the destination. */
+const GH_REFUSAL = /^(gh: .*\(HTTP (401|403)\)|HTTP (401|403): .*)$/
+
+/** The whole answer of `docker buildx` for a 401 or a 403 on the manifest of one tag. */
+const pushRefusal = (tag: string) => {
+  const url = `https://ghcr.io/v2/${IMAGE.slice('ghcr.io/'.length)}/manifests/${tag}`.replace(/\./g, '\\.')
+  return new RegExp(`^ERROR: .*unexpected status from PUT request to ${url}: (401 Unauthorized|403 Forbidden)$`)
 }
 
-/** A write was refused only by a 401 or a 403. Every other failure has an unknown result, which a read resolves. */
-function refused(file: string, error: unknown) {
+/**
+ * A write was refused only when the answer is one line with one status, a 401 or a 403 for that destination.
+ * Anything else, or anything more, has an unknown result, which a read resolves.
+ */
+function refused(refusal: RegExp, error: unknown) {
   const { code, signal } = error as { code?: unknown; signal?: unknown }
   if (code === 'ETIMEDOUT' || signal) return false
-  return REFUSALS[file]!.test(stderrOf(error).split('\n').at(-1)!)
+  const stderr = stderrOf(error)
+  const statuses = stderr.match(/\bHTTP [1-5]\d\d\b|\b[1-5]\d\d [A-Z]/g)
+  return !stderr.includes('\n') && statuses?.length === 1 && refusal.test(stderr)
 }
 
 /** `gh` accepts no higher `--limit`. A list this long may be cut short. */
@@ -132,14 +140,19 @@ function complete<T>(total: number, entries: T[]) {
 export function realOps(deadline: number, exec: Exec = run, now: () => number = Date.now): Ops {
   const call = (file: string, args: string[], cap = BUDGET.readTimeoutMs, input?: string) => {
     const left = deadline - now()
-    if (left <= 0) throw new Error('The promotion deadline has passed')
-    return exec(file, args, { timeout: Math.min(cap, left), ...(input === undefined ? {} : { input }) })
+    if (left <= 0) throw new TransportError('The promotion deadline has passed')
+    try {
+      return exec(file, args, { timeout: Math.min(cap, left), ...(input === undefined ? {} : { input }) })
+    } catch (error) {
+      const { message, stderr, code, signal } = error as Error & Record<string, unknown>
+      throw Object.assign(new TransportError(message), { stderr, code, signal })
+    }
   }
-  const write = (file: string, args: string[], input?: string) => {
+  const write = (file: string, args: string[], refusal = GH_REFUSAL, input?: string) => {
     try {
       call(file, args, BUDGET.writeTimeoutMs, input)
     } catch (error) {
-      if (refused(file, error)) throw new WriteRejected(failure(error))
+      if (refused(refusal, error)) throw new WriteRejected(failure(error))
       throw error
     }
   }
@@ -253,7 +266,7 @@ export function realOps(deadline: number, exec: Exec = run, now: () => number = 
     createRelease({ tag, commit, notes }) {
       const at = ['--latest', '--target', commit, '--verify-tag']
       const args = ['release', 'create', tag, '--repo', REPO, '--title', tag, '--notes-file', '-', ...at]
-      write('gh', args, notes)
+      write('gh', args, GH_REFUSAL, notes)
     },
     readAsset: (tag) => call('gh', ['release', 'download', tag, '--repo', REPO, '--pattern', ASSET, '--output', '-']),
     uploadAsset(tag, content) {
@@ -280,7 +293,7 @@ export function realOps(deadline: number, exec: Exec = run, now: () => number = 
     imageIndex: (digest) => imageIndexShape.parse(JSON.parse(inspect(`${IMAGE}@${digest}`, '--raw'))),
     tagImage(tag, digest) {
       const args = ['buildx', 'imagetools', 'create', '--prefer-index=false', '-t', `${IMAGE}:${tag}`]
-      write('docker', [...args, `${IMAGE}@${digest}`])
+      write('docker', [...args, `${IMAGE}@${digest}`], pushRefusal(tag))
     },
     verifyProvenance(digest, commit) {
       attestationCount('https://slsa.dev/provenance/v1', digest)
@@ -291,8 +304,13 @@ export function realOps(deadline: number, exec: Exec = run, now: () => number = 
     },
     records(type, digest) {
       // `gh attestation verify` cannot tell "none" from "unreadable", so the list is asked first.
-      if (!attestationCount(type, digest)) return []
-      return verified(digest, 'promote.yml', ['--predicate-type', type])
+      const listed = attestationCount(type, digest)
+      if (!listed) return []
+      const records = verified(digest, 'promote.yml', ['--predicate-type', type])
+      // `verify` succeeds when any one passes. A record it dropped could be the conflicting one.
+      if (records.length !== listed)
+        throw new Error(`records_mismatch: ${listed} records of type ${type} are listed, ${records.length} verified`)
+      return records
     },
     pulls: (commit) =>
       pullShapes.parse(api(`commits/${commit}/pulls?per_page=100`)).map((pull) => ({

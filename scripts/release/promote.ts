@@ -147,6 +147,9 @@ export class PromotionError extends Error {}
 /** A write that the destination positively refused. Any other failed write has an unknown result. */
 export class WriteRejected extends Error {}
 
+/** A command that did not answer: it failed, timed out or could not start. An answer it did give is never one. */
+export class TransportError extends Error {}
+
 function fail(message: string): never {
   throw new PromotionError(message)
 }
@@ -190,14 +193,17 @@ export const releaseBody = (ops: Pick<Ops, 'readFile'>, commit: string, version:
 const CI = '.github/workflows/ci.yml'
 const INDEX_OUTPUT = '${{needs.image-index.outputs.digest}}'
 
-/** An uncommented `deploy-host.ts` command and the value of its `--digest`. */
-const DIGEST_FLAG = /^[^#\n]*\bscripts\/deploy-host\.ts\b[^\n]*\s--digest[ =]"?(\$\{\{[^}]*\}\}|\$\{?\w+\}?)/m
+/** A line that runs `deploy-host.ts`, not one that names it, and the value of its `--digest`. */
+const DIGEST_FLAG = /^[ \t]*bun[ \t]+scripts\/deploy-host\.ts\b[^\n]*\s--digest[ =]"?(\$\{\{[^}]*\}\}|\$\{?\w+\}?)/m
 
 /** Whether the deploy job hands `deploy-host.ts --digest` the digest that the run's own index job published. */
 function deploysByDigest(ci: string): boolean {
   const job = parse(ci)?.jobs?.deploy
   if (![job?.needs].flat().includes('image-index')) return false
+  const disabled = (entry: { if?: unknown }) => /^(\$\{\{\s*)?false(\s*\}\})?$/.test(String(entry?.if).trim())
+  if (disabled(job)) return false
   return [job.steps ?? []].flat().some((step) => {
+    if (disabled(step)) return false
     const command = String(step?.run ?? '').replace(/\\\n/g, ' ')
     const passed = DIGEST_FLAG.exec(command)?.[1]
     if (!passed) return false
@@ -446,6 +452,7 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
   /**
    * Compare, write, read back. A write without a clear refusal is unknown until the destination shows the value:
    * it is read until the deadline and nothing else is written. Only a refused, unchanged write is tried again.
+   * Only a read that got no answer is repeated; an answer that cannot be parsed stops the job.
    */
   function effect(name: string, { before, read, expected, write }: Effect) {
     const done = () => {
@@ -471,7 +478,7 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
         try {
           after = read()
         } catch (error) {
-          if (error instanceof PromotionError) throw error
+          if (!(error instanceof TransportError)) throw error
         }
         if (after === expected) return done()
         if (after !== undefined && after !== current) fail(`${name} holds an unexpected value after the write`)
@@ -569,12 +576,12 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
   }
 
   /** release-please opens no new release pull request while a merged one is still pending. */
-  function relabel() {
+  function relabel(check: () => void) {
     const { number } = releasePull()
     const label = (name: string, wanted: boolean, write: () => void) => {
       const read = () => String(releasePull().labels.includes(name))
       const before = () => {
-        guard()
+        check()
         return read()
       }
       effect(`Label ${name} on #${number}`, { before, read, expected: String(wanted), write })
@@ -606,11 +613,12 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
       awaitRecord(CANDIDATE_TYPE, candidate)
       const ready = readBack(candidate)
       awaitRecord(READY_TYPE, ready)
+      // This process wrote none of the destinations, so it derives all of them again from the inputs.
       const content = serialize(ready)
       const read = () => attached(ops.releases().find((release) => release.tag === tag))
       effect(`Release asset ${ASSET}`, {
         before() {
-          guard()
+          readBack(candidate)
           const held = read()
           if (held !== null && held !== content) fail(`Release asset ${ASSET} already holds a different value`)
           return held
@@ -619,8 +627,12 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
         expected: content,
         write: () => ops.uploadAsset(tag, content)
       })
-      if (serialize(readBack(candidate)) !== content || read() !== content) fail('The final read back differs')
-      relabel()
+      const published = () => {
+        readBack(candidate)
+        if (read() !== content) fail(`Release asset ${ASSET} no longer holds the ready record`)
+      }
+      relabel(published)
+      published()
       return { ready }
     }
   }

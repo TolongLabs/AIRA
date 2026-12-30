@@ -12,10 +12,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: write
-      issues: write
-      pull-requests: write
+    # Every write uses the release App's token, so the workflow token gets nothing.
+    permissions: {}
     env:
       HAS_APP_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY != '' }}
     steps:

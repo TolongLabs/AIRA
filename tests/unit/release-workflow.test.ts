@@ -240,6 +240,10 @@ describe('release promotion workflow', () => {
     expect(steps[please]!.with?.['token']).toBe(expression('steps.app-token.outputs.token'))
   })
 
+  it('gives the workflow token of the release job no permission, because only the App writes', () => {
+    expect(load('release.yml').jobs['release']!.permissions).toEqual({})
+  })
+
   it('installs the locked dependencies before the first script', () => {
     const at = (test: (run: string) => boolean) => promote.steps.findIndex((step) => test(step.run ?? ''))
     const install = at((run) => run === 'bun install --frozen-lockfile --production --ignore-scripts')
