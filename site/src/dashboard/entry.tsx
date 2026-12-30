@@ -241,14 +241,17 @@ function Dashboard() {
   }, [theme])
   const agents = useStandaloneAgents(standalone && section === 'automations')
   const agentsTab = !standalone || agents === 'on'
+  // A page that opened before health could be read already shows its list, so its count is heard too.
+  const agentsHeard = agentsTab || agents === 'unread'
   const [requests, setRequests] = useState(0)
   useEffect(() => {
-    if (section !== 'automations' || !agentsTab) return
+    if (!agentsHeard) return setRequests(0)
+    if (section !== 'automations') return
     const stop = onAgentRequests(setRequests)
     // The Agents page loads and reports its own list. Elsewhere, only the count is needed.
-    if (path !== 'automations/agents') void core.agents().catch(() => {})
+    if (agentsTab && path !== 'automations/agents') void core.agents().catch(() => {})
     return stop
-  }, [path, section, agentsTab])
+  }, [path, section, agentsTab, agentsHeard])
   useEffect(() => {
     document.title = title + ' · AIRA'
   }, [title])

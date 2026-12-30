@@ -434,7 +434,11 @@ function standaloneHealth(value: unknown): CoreHealth {
       oneOf(value.repliesBlocked, ['storage_failing', 'no_characters', 'budget_reached'])) &&
     isRecord(value.hermes) &&
     oneOf(value.hermes.state, ['connected', 'disconnected', 'invalid', 'unsupported']) &&
-    (value.hermes.state === 'connected' ? isReceipt(value.hermes) : isNoReceipt(value.hermes))
+    (value.hermes.state === 'connected' ? isReceipt(value.hermes) : isNoReceipt(value.hermes)) &&
+    // Both Agents fields are absent on an older core.
+    (value.capabilities === undefined ||
+      (isRecord(value.capabilities) && ['undefined', 'boolean'].includes(typeof value.capabilities.agents))) &&
+    (value.agentsReason === undefined || value.agentsReason === 'agents_transport_missing')
   if (!valid) throw new CoreError(502, 'invalid_answer')
   return value as unknown as CoreHealth
 }

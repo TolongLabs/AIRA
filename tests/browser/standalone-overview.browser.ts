@@ -198,7 +198,7 @@ it('matches the host Overview and navigation, and keeps unsupported views off th
       ['library', 'Library'],
       ['library/graph', 'Library'],
       ['automations/routines', 'Automations'],
-      ['automations/agents', 'Automations'],
+      ['automations/agents', 'Agents'],
       ['markets', 'Markets'],
       ['chats/files', 'Send File']
     ]) {
