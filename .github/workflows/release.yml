@@ -3,7 +3,6 @@ name: release
 on:
   push:
     branches: [main]
-  workflow_dispatch: {}
 
 permissions:
   contents: read
@@ -19,10 +18,6 @@ jobs:
       pull-requests: write
     env:
       HAS_APP_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY != '' }}
-    outputs:
-      created: ${{ steps.rp.outputs.release_created }}
-      tag: ${{ steps.rp.outputs.tag_name }}
-      sha: ${{ steps.rp.outputs.sha }}
     steps:
       # A PR opened with GITHUB_TOKEN never triggers CI, so the release App's token opens it
       # (docs/references/git-workflow.md#release-pull-requests). Without the App the fallback still runs.
@@ -39,120 +34,5 @@ jobs:
           token: ${{ steps.app-token.outputs.token || github.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
-
-  promote:
-    needs: [release]
-    if: needs.release.outputs.created == 'true' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 70
-    concurrency:
-      group: aira-release-promote
-      queue: max
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      actions: read
-      packages: write
-    steps:
-      # release-please can see a later main commit than the push that started this workflow.
-      # Manual dispatch retries only the latest published version without creating a new release.
-      - name: Resolve published release
-        id: target
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          CREATED_TAG: ${{ needs.release.outputs.tag }}
-          CREATED_SHA: ${{ needs.release.outputs.sha }}
-        run: |
-          tag="$(gh release view --json tagName,isDraft,isPrerelease --jq 'if .isDraft or .isPrerelease then empty else .tagName end')"
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo '::error::No supported published release to promote.'
-            exit 1
-          fi
-          if [[ "$GITHUB_EVENT_NAME" == push && "$tag" != "$CREATED_TAG" ]]; then
-            echo '::notice::Release superseded; skipping promotion.'
-            exit 0
-          fi
-          sha="$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)"
-          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ || ( "$GITHUB_EVENT_NAME" == push && "$sha" != "$CREATED_SHA" ) ]]; then
-            echo '::error::Published tag does not resolve to the expected release commit.'
-            exit 1
-          fi
-          printf 'tag=%s\nsha=%s\n' "$tag" "$sha" >> "$GITHUB_OUTPUT"
-
-      - name: Wait for the exact release commit's CI to pass
-        if: steps.target.outputs.sha != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_SHA: ${{ steps.target.outputs.sha }}
-        run: |
-          for i in $(seq 1 120); do
-            state="$(gh run list --workflow ci.yml --event push --branch main --commit "$RELEASE_SHA" --limit 5 \
-              --json status,conclusion --jq '.[0] | if . == null then "pending" elif .status == "completed" then .conclusion else "pending" end')"
-            if [ "$state" = success ]; then exit 0; fi
-            if [ "$state" != pending ] && [ -n "$state" ]; then
-              echo "::error::Release commit CI finished as $state; stable was not promoted."
-              exit 1
-            fi
-            sleep 30
-          done
-          echo "::error::Release commit CI did not pass within 60 minutes."
-          exit 1
-
-      - name: Set up Buildx
-        if: steps.target.outputs.sha != ''
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Log in to GHCR
-        if: steps.target.outputs.sha != ''
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      # Re-tags the image the host already builds for this commit; nothing is rebuilt.
-      - name: Tag the release
-        if: steps.target.outputs.sha != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ steps.target.outputs.tag }}
-          RELEASE_SHA: ${{ steps.target.outputs.sha }}
-        run: |
-          IMAGE="ghcr.io/tolonglabs/aira"
-          SRC="$IMAGE:sha-${RELEASE_SHA::7}"
-          for i in $(seq 1 80); do
-            if docker buildx imagetools inspect "$SRC" > /dev/null 2>&1; then
-              break
-            fi
-            if [ "$i" -eq 80 ]; then
-              echo "::error::$SRC did not appear in GHCR within 20 minutes"
-              exit 1
-            fi
-            sleep 15
-          done
-          digest="$(docker buildx imagetools inspect "$SRC" --format '{{json .Manifest.Digest}}' | jq -er .)"
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          # The tag holds only seven characters of the commit. Both native images must name all of it.
-          if ! docker buildx imagetools inspect "$IMAGE@$digest" --format '{{json .Image}}' | \
-            jq -e --arg want "AIRA_BUILD_SHA=$RELEASE_SHA" '. as $images | ["linux/amd64", "linux/arm64"]
-              | all(.[]; ($images[.].config.Env // []) | any(. == $want))' > /dev/null; then
-            echo "::error::$SRC was not built from $RELEASE_SHA; stable was not promoted."
-            exit 1
-          fi
-          latest="$(gh release view --json tagName --jq .tagName)"
-          if [[ "$latest" != "$TAG" ]]; then
-            echo '::notice::Release superseded; skipping promotion.'
-            exit 0
-          fi
-          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$RELEASE_SHA"
-          docker buildx imagetools create --prefer-index=false \
-            -t "$IMAGE:$TAG" -t "$IMAGE:${TAG%.*}" -t "$IMAGE:stable" \
-            "$IMAGE@$digest"
-          for alias in "$TAG" "${TAG%.*}" stable; do
-            alias_digest="$(docker buildx imagetools inspect "$IMAGE:$alias" \
-              --format '{{json .Manifest.Digest}}' | jq -er .)"
-            test "$alias_digest" = "$digest"
-          done
+          # Publication is promote.yml's job (docs/trd/deployment.md#exact-promotion).
+          skip-github-release: true

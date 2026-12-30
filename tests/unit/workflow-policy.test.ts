@@ -83,6 +83,20 @@ function usesSecrets(value: unknown): boolean {
   return expressions.some((expression) => /\bsecrets\b(?!\.GITHUB_TOKEN\b)/.test(expression))
 }
 
+const signs = (permissions: Permissions = {}) =>
+  typeof permissions === 'string'
+    ? permissions === 'write-all'
+    : permissions['attestations'] === 'write' || permissions['id-token'] === 'write'
+
+/** Whether a step can create a GitHub release or move the `stable` image tag. */
+function publishes({ uses = '', run = '', with: input = {} }: Step) {
+  if (uses.startsWith('googleapis/release-please-action@')) return input['skip-github-release'] !== true
+  if (/^(softprops\/action-gh-release|ncipollo\/release-action|actions\/create-release)@/.test(uses)) return true
+  if (/scripts\/release\/|gh release (create|upload|edit)\b/.test(run)) return true
+  if (/gh api\b[\s\S]*\/releases\b[\s\S]*(-X|--method|-f|-F|--field|--input)\b/.test(run)) return true
+  return /(imagetools create|docker (push|tag))\b/.test(run) && /\bstable\b/.test(run)
+}
+
 function violations(all: Record<string, Workflow>): string[] {
   const found: string[] = []
   for (const [file, workflow] of Object.entries(all)) {
@@ -103,7 +117,9 @@ function violations(all: Record<string, Workflow>): string[] {
       const permissions = job.permissions ?? workflow.permissions
       const packages =
         typeof permissions === 'string' ? permissions === 'write-all' : permissions?.['packages'] === 'write'
+      if (triggers(workflow).includes('push') && (job.steps ?? []).some(publishes)) report('push-publishes', name)
       if (!reachable(workflow, job)) continue
+      if (signs(permissions)) report('pr-signing', name)
       if (packages) report('pr-packages-write', name)
       if (writes(permissions)) report('pr-write', name)
       if (runners(job).some((label) => !/^ubuntu-[\w.-]+$/.test(label))) report('pr-runner', name)
@@ -137,7 +153,14 @@ function fixture(job: Partial<Job> = {}, workflow: Partial<Workflow> = {}, file 
 describe('workflow privilege policy', () => {
   it('holds for every workflow in the repository', () => {
     expect(Object.keys(workflows).sort()).toEqual(
-      expect.arrayContaining(['assign-issues.yml', 'ci.yml', 'graph.yml', 'pr-header.yml', 'release.yml'])
+      expect.arrayContaining([
+        'assign-issues.yml',
+        'ci.yml',
+        'graph.yml',
+        'pr-header.yml',
+        'promote.yml',
+        'release.yml'
+      ])
     )
     expect(violations(workflows)).toEqual([])
   })
@@ -233,7 +256,14 @@ describe('workflow privilege policy', () => {
     ['merge-call', fixture({ steps: [{ run: 'gh api --method PUT "repos/o/r/pulls/1/merge"' }] })],
     ['merge-call', fixture({ steps: [{ run: 'gh pr merge 1 --rebase' }] })],
     ['merge-call', fixture({ steps: [{ run: 'gh pr create --auto' }] })],
-    ['graph-trigger', fixture({}, { on: { workflow_dispatch: {}, push: {} } }, 'graph.yml')]
+    ['graph-trigger', fixture({}, { on: { workflow_dispatch: {}, push: {} } }, 'graph.yml')],
+    ['pr-signing', fixture({ permissions: { attestations: 'write' } })],
+    ['pr-signing', fixture({ permissions: { 'id-token': 'write' } })],
+    ['push-publishes', fixture({ steps: [{ run: 'gh release create v1.0.0' }] })],
+    ['push-publishes', fixture({ steps: [{ run: 'gh api repos/o/r/releases -f tag_name=v1.0.0' }] })],
+    ['push-publishes', fixture({ steps: [{ run: 'docker buildx imagetools create -t "$IMAGE:stable" "$SRC"' }] })],
+    ['push-publishes', fixture({ steps: [{ run: 'bun scripts/release/run.ts publish' }] })],
+    ['push-publishes', fixture({ steps: [{ uses: `googleapis/release-please-action@${'a'.repeat(40)}` }] })]
   ])('refuses a fixture that breaks %s', (rule, broken) => {
     expect(violations(broken).some((violation) => violation.endsWith(`: ${rule}`))).toBe(true)
   })

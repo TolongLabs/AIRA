@@ -175,6 +175,9 @@ Then it writes in this order. Before each write it reads the destination and che
 | 5    | Image tag `stable`                                                                   | Same digest: go on                       |
 | 6    | A signed ready record, also attached to the release as `release-record.json`         | It must match exactly                    |
 
+- **Last, it relabels the merged release pull request** of that commit from `autorelease: pending` to
+  `autorelease: tagged`. release-please opens no new release pull request while a merged one is still pending. The
+  relabel publishes nothing, so a failure there fails the job, and running it again repeats only that.
 - **Read back every write.** A write whose answer is lost counts as unknown: the job reads the destination and goes on
   only if it holds the expected value.
 - `stable` moves last and never backwards. The ready record exists only when every destination was read back.

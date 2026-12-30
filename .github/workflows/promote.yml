@@ -1,0 +1,98 @@
+name: promote
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag to publish, as vX.Y.Z
+        required: true
+        type: string
+      commit:
+        description: Full release commit id
+        required: true
+        type: string
+      digest:
+        description: Image index digest, as sha256:...
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Publishes one release commit that a person named (docs/trd/deployment.md#exact-promotion). The scripts come from the
+# dispatching main commit, never from the candidate. Nothing here builds an image or deploys.
+jobs:
+  promote:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    concurrency:
+      group: aira-release-promote
+      queue: max
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      packages: write
+      actions: read
+      id-token: write
+      attestations: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+      COMMIT: ${{ inputs.commit }}
+      DIGEST: ${{ inputs.digest }}
+    steps:
+      # One 40-minute deadline, set once and shared by every phase.
+      - name: Start the promotion deadline
+        run: echo "DEADLINE=$(( $(date +%s) + 2400 ))" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        timeout-minutes: 3
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        timeout-minutes: 3
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        timeout-minutes: 2
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify the named release
+        id: prepare
+        run: bun scripts/release/run.ts prepare
+
+      - name: Sign the candidate record
+        if: steps.prepare.outputs.signed == 'false'
+        timeout-minutes: 3
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/tolonglabs/aira
+          subject-digest: ${{ steps.prepare.outputs.digest }}
+          predicate-type: https://github.com/TolongLabs/AIRA/attestations/release-candidate/v1
+          predicate-path: ${{ runner.temp }}/candidate.json
+
+      - name: Publish the image tags and the release
+        id: publish
+        run: bun scripts/release/run.ts publish
+
+      - name: Sign the ready record
+        if: steps.publish.outputs.signed == 'false'
+        timeout-minutes: 3
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/tolonglabs/aira
+          subject-digest: ${{ steps.prepare.outputs.digest }}
+          predicate-type: https://github.com/TolongLabs/AIRA/attestations/release-ready/v1
+          predicate-path: ${{ runner.temp }}/ready.json
+
+      - name: Attach the release record and read back every destination
+        run: bun scripts/release/run.ts finish
