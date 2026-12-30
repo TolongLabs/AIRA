@@ -255,10 +255,14 @@ preview holds the pack's revision and the chat's `activationRevision` from the m
 or the pack disappears, the form keeps the choice visible, says why and asks the owner to choose again.
 
 - The block stays while an activation is unanswered or unread, whatever status the page holds by then.
-- Activation is disabled while the page is reading chats or characters, and after such a read fails.
+- Activation is disabled while any read of chats or characters is out, and after such a read fails.
+- Each character action on a chat (a choice, a clear, a draft applied or discarded, a Reload) has a number. An action
+  that a newer one has overtaken by the time its status reread ends neither stages nor writes, and says nothing.
+- An activation refusal is worded about the past, so that it stays true whatever a later read shows.
+- A refusal has a readable `error` code only when the server itself supplied a nonblank one.
 - Reads are ordered by when they started. A success newer than the last success is applied even when a newer read has
   failed; that failure stays reported and keeps activation disabled. An older success never replaces a newer one.
-- Only a 400 to 499 answer with a readable `error` code is a refusal. The refusal and its preview stay, unchanged and
+- Only a 400 to 499 answer with such a code is a refusal. The refusal and its preview stay, unchanged and
   also on a chat that is active by then, until the owner has asked for Reload and both reads made after it succeed. A
   pending chat then needs a new choice; an active one closes the block.
 - The chat header says replies are on or off, or not confirmed while an activation is being sent, is unread or is
@@ -271,15 +275,17 @@ or the pack disappears, the form keeps the choice visible, says why and asks the
 - A finished activation clears its preview, so the next one previews the chat's character as it is then.
 - A successful answer that is unreadable or malformed is a failed read: the page keeps what it had and reports it. A
   standalone chats or characters answer is malformed when any field Chat Settings uses is missing or of the wrong kind.
-  A failed refresh is reported on an active chat too.
+  That includes each setting it reads, with a source level that setting can have, and the two portrait flags.
+  A failed refresh is reported on an active chat too, and on a pending one whenever the block is not on screen.
 
 Every character write from a standalone Chat Settings page obeys the same rule, including a draft applied after a
 conflict. Before it writes to a chat it shows as active, the page reads the status again. A chat that needs the block
 gets the choice staged in the preview and nothing written; a clear writes nothing and says why. What that read returned
 stays on the page even if a later read fails.
 
-A conflicting character draft can be applied only while the preview accepts a choice, and the conflict closes only when
-it did.
+A conflicting character draft can be applied only while the preview accepts a choice. A conflict closes only when its
+own key was written, its choice was accepted or the owner discards it; a write of another key leaves it. A draft whose
+pack is no longer loaded stays, says why and offers Discard.
 
 Character Studio's Import source list and the Simulator's saved persona list follow the same rule in standalone; a
 host-managed installation lists every pack there.
@@ -287,8 +293,9 @@ host-managed installation lists every pack there.
 A shared picker changes a value only from its open list. Enter on a closed picker opens it. Its button never submits a
 form, its highlighted option is the one the keyboard takes, also after the pointer moves, its list has an accessible
 name and a disabled picker has no open list. The highlight and the focus follow one option by its value, chosen at
-opening, when the options change. A list too long to show in full keeps the standalone starter visible at its foot
-until a filter is typed, without covering the focused option.
+opening, when the options change. A list too long to show in full keeps a place for the highlighted option, which is in
+view after opening and after an update. It also keeps the standalone starter visible at its foot until a filter is typed,
+without covering the focused option. A long list without the starter scrolls its "more" note with its options.
 
 The [operation contract](#character-studio-operation-contract) describes validation, revisions, expression
 conversion and recovery. The [state matrix](dashboard-state.md) identifies read-only sources and activation.

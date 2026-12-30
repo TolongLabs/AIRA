@@ -1,0 +1,117 @@
+import { readFileSync } from 'node:fs'
+import { afterAll, describe, expect, it } from 'vitest'
+import { isRefusal } from '../../site/src/dashboard/activation-state.js'
+import { CHAT_FEATURE_DEFINITIONS } from '../../site/src/lib/chat-view-model.js'
+import { activationReason, CHAT_SETTINGS, CoreError, core, useCoreTransport } from '../../site/src/lib/core.js'
+import { ACTIVATION_REFUSALS } from '../../src/api/chat-activation.js'
+
+const answer = (status: number, body: unknown) =>
+  useCoreTransport(async () => new Response(JSON.stringify(body), { status }))
+afterAll(() => useCoreTransport((path, init) => fetch(path, init)))
+
+const settings = Object.fromEntries(
+  Object.entries(CHAT_SETTINGS).map(([key, rule]) => [
+    key,
+    rule.preset === undefined ? { level: 'unset' } : { level: 'default', value: rule.preset }
+  ])
+)
+const row = {
+  chatId: 'c_1',
+  waId: 'fixture',
+  label: '',
+  storedLabel: '',
+  type: 'dm',
+  status: 'pending',
+  settingsRevision: 's',
+  activationRevision: 'a',
+  settings
+}
+const chats = (patch: Record<string, unknown>) => {
+  answer(200, { chats: [{ ...row, ...patch }] })
+  return core.settingsChats()
+}
+const setting = (key: string, entry: unknown) => chats({ settings: { ...settings, [key]: entry } })
+
+describe('chat settings answers', () => {
+  it('accepts the defaults and every source level a setting can have', async () => {
+    await expect(chats({})).resolves.toBeDefined()
+    await expect(chats({ hasPortrait: true })).resolves.toBeDefined()
+    for (const level of ['global', 'type', 'chat'])
+      await expect(setting('allowedSenders', { level, value: ['one'] })).resolves.toBeDefined()
+  })
+
+  it.each([
+    ['allowedSenders', { level: 'chat', value: 42 }],
+    ['allowedSenders', { level: 'chat' }],
+    ['allowedSenders', { level: 'unset' }],
+    ['allowedSenders', { level: 'chat', value: [7] }],
+    ['allowedSenders', undefined],
+    ['language', { level: 'chat', value: null }],
+    ['language', { level: 'elsewhere', value: 'en' }],
+    ['character', { level: 'default', value: 'example' }],
+    ['quietHours', { level: 'chat', value: { start: '01:00' } }],
+    ['context.maxMessages', { level: 'chat', value: '40' }],
+    ['muted', { level: 'chat', value: true }],
+    ['replyLength', { level: 'chat', value: 'huge' }],
+    ['nameCall.names', { level: 'chat', value: 'one' }],
+    ['social.platforms.youtube', { level: 'chat', value: 'yes' }]
+  ])('takes a malformed %s as a failed read: %j', async (key, entry) => {
+    await expect(setting(key, entry)).rejects.toMatchObject({ code: 'invalid_answer' })
+  })
+
+  it('takes a malformed portrait flag as a failed read', async () => {
+    await expect(chats({ hasPortrait: 'yes' })).rejects.toMatchObject({ code: 'invalid_answer' })
+    answer(200, {
+      characters: [{ id: 'a', displayName: 'a', source: 'data', languages: [], hasPortrait: 1 }],
+      faults: [],
+      footerKinds: []
+    })
+    await expect(core.checkedCharacters()).rejects.toMatchObject({ code: 'invalid_answer' })
+  })
+
+  it('checks every setting that Chat Settings reads', () => {
+    const sources = ['pages/chats.tsx', 'lib/chat-view-model.ts'].map((path) =>
+      readFileSync(new URL('../../site/src/' + path, import.meta.url), 'utf8')
+    )
+    const patterns = [/settingValue(?:<[^(]*>)?\(\s*'([^']+)'/g, /settings\??\.?\['([^']+)'\]/g]
+    patterns.push(/settings\.([a-zA-Z]+)\b/g, /\bname="([a-z][A-Za-z]*(?:\.[A-Za-z]+)?)"/g)
+    const read = new Set(sources.flatMap((text) => patterns.flatMap((p) => [...text.matchAll(p)].map((m) => m[1]!))))
+    for (const feature of CHAT_FEATURE_DEFINITIONS) read.add(feature.key)
+    // Field names of the radio group and the like are not settings.
+    read.delete('persona')
+    expect(read.size).toBeGreaterThan(30)
+    expect([...read].filter((key) => !CHAT_SETTINGS[key])).toEqual([])
+  })
+})
+
+describe('activation refusals', () => {
+  async function refusalOf(status: number, body: unknown) {
+    answer(status, body)
+    const choice = { character: 'a', characterRevision: 'r', expectedRevision: 'e' }
+    return core.activateChat('c_1', choice).then(
+      () => expect.fail('the answer was accepted'),
+      (error: unknown) => error as CoreError
+    )
+  }
+
+  it('counts a 4xx as a refusal only when the server supplied a nonblank code', async () => {
+    for (const body of [{ error: '   ' }, { error: '' }, {}, null, { error: 7 }])
+      expect(isRefusal(await refusalOf(409, body)), JSON.stringify(body)).toBe(false)
+    expect(isRefusal(await refusalOf(409, { error: 'http_409' }))).toBe(true)
+    expect(isRefusal(await refusalOf(500, { error: 'internal' }))).toBe(false)
+  })
+
+  it('words every refusal about the past', () => {
+    const worded = Object.fromEntries(
+      Object.entries(ACTIVATION_REFUSALS).map(([code, status]) => [code, activationReason(new CoreError(status, code))])
+    )
+    expect(worded).toEqual({
+      unknown_character: 'That character was not loaded.',
+      unverifiable_character: 'That character’s files could not be read in full, so this attempt activated nothing.',
+      stale_character: 'That character had changed since you previewed it.',
+      chat_not_pending: 'Another session had already turned replies on.',
+      stale_revision: 'This chat had changed since the preview.',
+      pack_lines_missing: 'That character had no agent lines. Add them in Character Studio or choose one that has them.'
+    })
+  })
+})

@@ -3,7 +3,7 @@ import { request as httpRequest } from 'node:http'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { core, useCoreTransport } from '../../site/src/lib/core.js'
+import { CHAT_SETTINGS, core, useCoreTransport } from '../../site/src/lib/core.js'
 import { CharacterFooterWriter } from '../../src/api/footer-writer.js'
 import { dispatchWrite, hostAllowed, originAllowed } from '../../src/api/writes.js'
 import { type App, createApp } from '../../src/app.js'
@@ -1402,6 +1402,37 @@ describe('activation with a character', () => {
         code: 'chat_not_pending'
       })
       await expect(core.settingsChats()).resolves.toBeDefined()
+
+      // Every setting the page checks, stored on the chat, so that each real value is put to its check.
+      const values: Record<string, unknown> = {
+        character: 'sample',
+        language: 'ms',
+        allowedSenders: ['fixture-sender'],
+        model: { provider: 'fixture', model: 'fixture-model' },
+        replyLength: 'short',
+        quietHours: { start: '22:00', end: '07:00', timeZone: 'UTC' },
+        muted: { by: 'fixture', at: '2026-01-01T00:00:00.000Z' },
+        'context.maxMessages': 12,
+        'context.chainMessages': 7,
+        'memory.pageMessages': 9,
+        'report.defaultFormat': 'markdown',
+        'nameCall.names': ['Sample'],
+        'reactions.chance': 50,
+        'commands.maxPerMessage': 2,
+        'tools.maxPerMessage': 4,
+        footerEmoji: '✨',
+        'social.platforms.youtube': false
+      }
+      for (const key of [...Object.keys(CHAT_SETTINGS), 'social.platforms.youtube'])
+        setSetting(app.storage, {
+          level: 'chat',
+          scope: chat.chatId,
+          key,
+          value: key in values ? values[key] : true,
+          actor: 'fixture'
+        })
+      const [full] = (await core.settingsChats()).chats
+      for (const key of Object.keys(CHAT_SETTINGS)) expect(full!.settings[key]?.level, key).toBe('chat')
     } finally {
       useCoreTransport((path, init) => fetch(path, init))
     }

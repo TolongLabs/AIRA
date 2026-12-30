@@ -4,10 +4,13 @@ import {
   type Answer,
   type ChatFacts,
   canActivate,
+  canChoose,
+  gated,
   initialActivation,
   observe,
   reduce
 } from '../../site/src/dashboard/activation-state.js'
+import { type CharacterPage, characterAction } from '../../site/src/dashboard/character-action.js'
 import type { CoreCharacter } from '../../site/src/lib/core.js'
 import { pageReads, type ReadsState, unreadState } from '../../site/src/lib/page-reads.js'
 
@@ -15,7 +18,7 @@ import { pageReads, type ReadsState, unreadState } from '../../site/src/lib/page
    reads settled in every order, each succeeding or failing, with one activation answer anywhere among them. */
 
 const pack: CoreCharacter = { id: 'a', displayName: 'a', revision: 'r', source: 'data', languages: ['en'] }
-const characters = { started: () => 1, read: 1, settled: 1, packs: [pack] }
+const characters = { started: () => 1, read: 1, settled: 1, loading: false, packs: [pack] }
 /** What read `n` found: every read sees a different chat. */
 const found = (n: number): ChatFacts => ({ status: 'pending', activationRevision: 'v' + n, character: 'a' })
 
@@ -96,7 +99,7 @@ async function run(steps: Step[], answer: Answer) {
     expect(page.error !== undefined, 'the newer failure stays ' + trail).toBe(failed)
     expect(state.chats.error !== undefined, 'the state keeps the failure ' + trail).toBe(failed)
     expect(page.loading, 'loading while a read is out ' + trail).toBe(out.size > 0)
-    if (failed) expect(canActivate(state), 'activation locked ' + trail).toBe(false)
+    if (failed || out.size) expect(canActivate(state), 'activation locked ' + trail).toBe(false)
     if (after !== undefined && answer.kind !== 'refused')
       expect(state.phase.name === 'unread', 'unread until a later success ' + trail).toBe(newestSuccess <= after)
   }
@@ -111,6 +114,137 @@ describe('page reads and activation', () => {
         count++
       }
     console.log('page reads: ' + count + ' orders')
+    expect(count).toBeGreaterThan(1000)
+  }, 60_000)
+})
+
+/* Two character actions that overlap each other, a language save and a Reload. The chat was turned off elsewhere
+   while the page still showed it active: the first status reread may predate that, every later read sees it. */
+
+type Event = 'a' | 'b' | 'save' | 'reload' | { n: number; ok: boolean }
+/** `early`: the first read the server answered before the chat was turned off. */
+type Trail = { events: Event[]; early: boolean }
+
+const packs = ['a', 'b'].map((id) => ({ ...pack, id, displayName: id }))
+
+/** Plays one order. Returns the reads still out and which actions have been asked for. */
+async function play({ events, early }: Trail) {
+  const waiting = new Map<number, { resolve: (value: ChatFacts) => void; reject: (error: Error) => void }>()
+  let page: ReadsState<ChatFacts> = unreadState
+  let next = 0
+  const reads = pageReads(
+    () => new Promise<ChatFacts>((resolve, reject) => waiting.set(++next, { resolve, reject })),
+    (value) => {
+      page = value
+    },
+    () => 'down'
+  )
+  const active: ChatFacts = { status: 'active', activationRevision: 'v0', character: 'a' }
+  let state: Activation = initialActivation(active)
+  const render = () => {
+    state = observe(state, page.data ?? active, { ...page, started: reads.started }, { ...characters, packs })
+  }
+  const settled = new Map<number, Promise<unknown>>()
+  const read = () => {
+    const done = reads.reread()
+    settled.set(
+      reads.started(),
+      done.catch(() => undefined)
+    )
+    return done
+  }
+  const tick = () => new Promise((resolve) => setImmediate(resolve))
+  const writes: { id: string | null; chat: ChatFacts }[] = []
+  const taken: { id: string; after: number }[] = []
+  let decisions = 0
+  const actions: Promise<unknown>[] = []
+  const surface: CharacterPage = {
+    gated: () => gated(state),
+    begin() {
+      state = reduce(state, { type: 'action' })
+      return state.actions
+    },
+    overtaken: (action) => state.actions !== action,
+    async reread() {
+      const done = read()
+      const n = reads.started()
+      return { n, chat: (await done).data }
+    },
+    seen: (n, chat) => {
+      state = reduce(state, { type: 'succeeded', source: 'chats', n, chat })
+    },
+    async write(id) {
+      writes.push({ id, chat: state.chat })
+      return true
+    },
+    choose(id, action) {
+      const before = state
+      state = reduce(state, { type: 'choose', id, action })
+      if (state !== before) taken.push({ id, after: decisions })
+      return state !== before
+    }
+  }
+  const first = read()
+  waiting.get(1)!.resolve(active)
+  await first
+  render()
+
+  const out = new Set<number>()
+  let latest: { name: 'a' | 'b' | 'reload'; at: number } | undefined
+  for (const [index, event] of events.entries()) {
+    const trail = JSON.stringify({ early, events: events.slice(0, index + 1) })
+    const before = next
+    if (event === 'a' || event === 'b') {
+      latest = { name: event, at: ++decisions }
+      actions.push(characterAction(surface, event))
+    } else if (event === 'save') void read().catch(() => undefined)
+    else if (event === 'reload') {
+      latest = { name: 'reload', at: ++decisions }
+      state = reduce(state, { type: 'reload' })
+      void read().catch(() => undefined)
+    } else {
+      const answer = waiting.get(event.n)!
+      if (event.ok) {
+        const old = early && event.n === 2
+        answer.resolve(old ? active : { status: 'pending', activationRevision: 'v' + event.n, character: 'a' })
+      } else answer.reject(new Error('down'))
+      await settled.get(event.n)
+      out.delete(event.n)
+    }
+    await tick()
+    for (let n = before + 1; n <= next; n++) out.add(n)
+    render()
+    // Only the latest decision ever reaches the preview or the core.
+    const stale = taken.filter((item) => item.after !== decisions && item.after < (latest?.at ?? 0))
+    if (state.preview && latest && latest.name !== 'reload')
+      expect([latest.name, ...stale.map((item) => item.id)], 'an older choice came back ' + trail).toContain(
+        state.preview.pack.id
+      )
+    for (const write of writes) expect(write.chat.status, 'written to a pending chat ' + trail).toBe('active')
+    if (out.size) expect(canActivate(state), 'activation enabled with a read out ' + trail).toBe(false)
+  }
+  return { out, state }
+}
+
+describe('overlapping character actions', () => {
+  it('lets no overtaken action stage or write, whatever order the reads settle in', async () => {
+    let count = 0
+    const walk = async (events: Event[], early: boolean) => {
+      const { out, state } = await play({ events, early })
+      const unused = (['a', 'b', 'save', 'reload'] as const).filter(
+        (name) => !events.includes(name) && !(name === 'b' && !events.includes('a'))
+      )
+      const nexts: Event[] = [
+        // The radios are disabled while the preview takes no choice.
+        ...unused.filter((name) => (name !== 'a' && name !== 'b') || canChoose(state)),
+        ...[...out].flatMap((n) => [true, false].map((ok) => ({ n, ok })))
+      ]
+      if (!nexts.length) count++
+      for (const event of nexts) await walk([...events, event], early)
+    }
+    await walk([], false)
+    await walk([], true)
+    console.log('overlapping character actions: ' + count + ' orders')
     expect(count).toBeGreaterThan(1000)
   }, 60_000)
 })

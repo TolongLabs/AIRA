@@ -2,6 +2,7 @@ import { TimeField } from '@/dashboard/form-select'
 import { Loading } from '@/dashboard/loading'
 import { ChatAccess } from '@/dashboard/chat-access'
 import { ChatActivation, chatFacts, type PageRead, useActivation } from '@/dashboard/chat-activation'
+import { characterAction } from '@/dashboard/character-action'
 import { InstallationContext } from '@/dashboard/context'
 import { useStandaloneCapabilities } from '@/dashboard/standalone-capability'
 import type { StandaloneControls } from '@/lib/core'
@@ -762,7 +763,10 @@ function ChatRow({
       )
   }
   const [busy, setBusy] = useState(false)
-  const [conflict, setConflict] = useState<{ key: string; value: unknown; revision?: string } | null>(null)
+  // Drafts that met a change made elsewhere. A standalone page holds one per key until that key is settled.
+  const [conflicts, setConflicts] = useState<{ key: string; value: unknown; revision?: string }[]>([])
+  const dropConflict = (key: string) =>
+    setConflicts((list) => (standalone ? list.filter((item) => item.key !== key) : []))
   const name = chat.label || (onToggle ? midTrunc(chat.waId, 28) : 'Unnamed Chat')
   const character = vm.effectiveCharacterId
   const pack = vm.boundPack
@@ -797,11 +801,14 @@ function ChatRow({
       async () => {
         try {
           const result = await core.setSetting('chat', chat.chatId, key, value, chat.settingsRevision)
-          setConflict(null)
+          dropConflict(key)
           return result
         } catch (error) {
           if (error instanceof CoreError && error.code === 'stale_revision')
-            setConflict({ key, value, revision: chat.settingsRevision })
+            setConflicts((list) => [
+              ...(standalone ? list.filter((item) => item.key !== key) : []),
+              { key, value, revision: chat.settingsRevision }
+            ])
           throw error
         }
       },
@@ -811,28 +818,32 @@ function ChatRow({
      is gated, or turns out to be on a fresh read, gets the choice staged and nothing written. */
   const saveCharacter = async (id: string | null): Promise<boolean> => {
     if (!standalone) return write('character', id)
-    if (!gated) {
-      setBusy(true)
-      try {
-        const { n, data } = await chatsRead.reread()
-        const now = data.chats.find((item) => item.chatId === chat.chatId)
-        if (now?.status === 'active') return await write('character', id)
-        if (now) activation.seen(n, chatFacts(now))
-      } catch (error) {
-        toast(reasonText(error), false)
-        return false
-      } finally {
-        setBusy(false)
-      }
-    }
-    const known = characters.some((item) => item.id === id)
-    // A conflict draft closes only once the preview has taken it.
-    if (known && !activation.choose(id as string)) return false
-    if (id === null && !known)
+    setBusy(true)
+    const outcome = await characterAction(
+      {
+        gated: activation.gatedNow,
+        begin: activation.begin,
+        overtaken: activation.overtaken,
+        async reread() {
+          const { n, data } = await chatsRead.reread()
+          const now = data.chats.find((item) => item.chatId === chat.chatId)
+          return { n, chat: now && chatFacts(now) }
+        },
+        seen: activation.seen,
+        write: (value) => write('character', value),
+        choose: activation.choose
+      },
+      id
+    )
+    setBusy(false)
+    // An overtaken action leaves the page to the newer one.
+    if (outcome.name === 'overtaken') return false
+    if (outcome.name === 'failed') toast(reasonText(outcome.error), false)
+    if (outcome.name === 'refused') toast(reasonText(new CoreError(400, 'unknown_character')), false)
+    if (outcome.name === 'kept')
       toast('This chat is not answering, so its character was not cleared. Choose one and turn replies on.', false)
-    else if (!known) toast(reasonText(new CoreError(400, 'unknown_character')), false)
-    setConflict((value) => (value?.key === 'character' ? null : value))
-    return known
+    if (outcome.name === 'staged' || outcome.name === 'kept') dropConflict('character')
+    return outcome.name === 'written' || outcome.name === 'staged'
   }
   const save = (key: string, value: unknown) =>
     key === 'character' ? saveCharacter(value as string | null) : write(key, value)
@@ -886,7 +897,8 @@ function ChatRow({
 
   return (
     <div id={`chat-${chat.chatId}`} className="border-b border-line last:border-b-0">
-      {activation.failure && (
+      {/* The block reports this itself where it is on screen: above an open list row, or in the Access tab. */}
+      {activation.failure && !(gated && open && (onToggle || tab === 'access')) && (
         <div role="alert" className="flex flex-wrap items-center gap-3 px-4 py-3">
           <p className="m-0 text-[0.92rem] text-down">This page could not refresh. {activation.failure}</p>
           <Button size="sm" variant="outline" onClick={activation.reload}>
@@ -894,37 +906,48 @@ function ChatRow({
           </Button>
         </div>
       )}
-      {conflict && (
-        <section role="alert">
-          <h3>Settings changed in another session</h3>
-          <p>
-            Your draft for {conflict.key}: {conflict.value === null ? 'Inherit' : JSON.stringify(conflict.value)}
-          </p>
-          {conflict.revision === chat.settingsRevision ? (
-            <Button disabled={busy} onClick={onChanged}>
-              Reload to compare
-            </Button>
-          ) : (
-            <>
-              <p>Current value: {JSON.stringify(chat.settings[conflict.key]?.value ?? null)}</p>
-              <Button
-                disabled={busy || (conflict.key === 'character' && !activation.canChoose)}
-                onClick={() => void save(conflict.key, conflict.value)}
-              >
-                Apply my draft
+      {conflicts.map((conflict) => {
+        // A character draft whose pack is gone cannot be applied, and stays until it is discarded.
+        const gone =
+          standalone &&
+          conflict.key === 'character' &&
+          conflict.value !== null &&
+          charactersRead.data !== undefined &&
+          !characters.some((item) => item.id === conflict.value)
+        return (
+          <section role="alert" key={conflict.key}>
+            <h3>Settings changed in another session</h3>
+            <p>
+              Your draft for {conflict.key}: {conflict.value === null ? 'Inherit' : JSON.stringify(conflict.value)}
+            </p>
+            {conflict.revision === chat.settingsRevision ? (
+              <Button disabled={busy} onClick={onChanged}>
+                Reload to compare
               </Button>
-            </>
-          )}
-          <Button
-            onClick={() => {
-              setConflict(null)
-              onChanged()
-            }}
-          >
-            Discard draft
-          </Button>
-        </section>
-      )}
+            ) : (
+              <>
+                <p>Current value: {JSON.stringify(chat.settings[conflict.key]?.value ?? null)}</p>
+                {gone && <p>That character is no longer loaded, so this draft cannot be applied.</p>}
+                <Button
+                  disabled={busy || gone || (conflict.key === 'character' && !activation.canChoose)}
+                  onClick={() => void save(conflict.key, conflict.value)}
+                >
+                  Apply my draft
+                </Button>
+              </>
+            )}
+            <Button
+              onClick={() => {
+                if (standalone && conflict.key === 'character') activation.begin()
+                dropConflict(conflict.key)
+                onChanged()
+              }}
+            >
+              Discard draft
+            </Button>
+          </section>
+        )
+      })}
       {onToggle ? (
         <button
           type="button"
