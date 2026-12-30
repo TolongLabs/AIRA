@@ -208,7 +208,7 @@ it('offers the bundled starter in every standalone picker and activates one chat
     rmSync(join(root, 'characters', 'sample'), { recursive: true })
     await page.getByRole('button', { name: 'Turn replies on', exact: true }).click()
     const alert = block.getByRole('alert')
-    await alert.getByText('That character is not loaded.').waitFor()
+    await alert.getByText('That character was not loaded.').waitFor()
     expect(await preview.locator('dd').nth(1).textContent()).toBe('sample')
     expect(stored(second.chatId)).toEqual({ status: 'pending', character: undefined })
     await page.getByRole('button', { name: 'Reload', exact: true }).click()
@@ -294,6 +294,22 @@ it('keeps the bundled starter out of the chat picker and Chat Defaults on a host
     await page.getByRole('option').filter({ hasText: 'sample · uploaded' }).focus()
     await page.keyboard.press('Enter')
     await expect.poll(global).toEqual({ value: '"sample"', changes: before.changes + 2 })
+
+    // A long list on a host keeps one scrolling box, with the note about the rest inside it.
+    for (let i = 0; i < 55; i++) addPack(dataDir, 'pack' + String(i).padStart(2, '0'))
+    await page.reload()
+    await trigger.click()
+    const list = page.getByRole('listbox')
+    await list.getByText('keep typing to narrow it', { exact: false }).waitFor({ timeout: 8_000 })
+    const measured = await list.evaluate((node) => ({
+      height: node.getBoundingClientRect().height,
+      // Nothing of the panel sits under the box, apart from its own edge.
+      under: node.parentElement!.getBoundingClientRect().bottom - node.getBoundingClientRect().bottom,
+      scrolls: node.scrollHeight > node.clientHeight
+    }))
+    expect(measured.height).toBe(288)
+    expect(measured.under).toBeLessThanOrEqual(5)
+    expect(measured.scrolls).toBe(true)
   } finally {
     await browser.close()
     owner.closeAllConnections()
@@ -405,7 +421,7 @@ it('keeps a refusal until both reads succeed and the owner chooses again', async
     rmSync(join(at.root, 'characters', 'sample'), { recursive: true })
     await approve.click()
     const refusal = block.getByRole('alert')
-    await refusal.getByText('That character is not loaded.').waitFor()
+    await refusal.getByText('That character was not loaded.').waitFor()
 
     const held = gate()
     await page.route('**/owner-api/core/characters', async (route) => {
@@ -414,7 +430,7 @@ it('keeps a refusal until both reads succeed and the owner chooses again', async
     })
     await refusal.getByRole('button', { name: 'Reload', exact: true }).click()
     // Running, then failed: the refusal and its preview stay, and no other choice or approval is taken.
-    await refusal.getByText('That character is not loaded.').waitFor()
+    await refusal.getByText('That character was not loaded.').waitFor()
     const picker = block.getByRole('button', { name: /^Character, / })
     expect(await picker.isDisabled()).toBe(true)
     expect(await approve.isDisabled()).toBe(true)
@@ -422,7 +438,7 @@ it('keeps a refusal until both reads succeed and the owner chooses again', async
     await block.getByText('could not refresh', { exact: false }).waitFor()
     expect(await picker.isDisabled()).toBe(true)
     expect(await block.locator('dd').nth(1).textContent()).toBe('sample')
-    await refusal.getByText('That character is not loaded.').waitFor()
+    await refusal.getByText('That character was not loaded.').waitFor()
     expect(await approve.isDisabled()).toBe(true)
 
     await page.unroute('**/owner-api/core/characters')
@@ -727,7 +743,9 @@ it('keeps a late refusal and its preview on a chat that another tab activated', 
     expect(await header.textContent()).toBe('Direct Chat · Replies Not Confirmed')
     answer.open()
     const refusal = block.getByRole('alert')
-    await refusal.getByText('Replies are already on for this chat.', { exact: false }).waitFor({ timeout: 8_000 })
+    await refusal
+      .getByText('Another session had already turned replies on.', { exact: false })
+      .waitFor({ timeout: 8_000 })
     expect(await block.locator('dd').nth(1).textContent()).toBe('example')
     expect(await page.getByRole('switch', { name: 'Replies in this chat' }).count()).toBe(0)
     expect(await header.textContent()).toBe('Direct Chat · Replies Not Confirmed')
@@ -1036,3 +1054,191 @@ for (const width of [1440, 320]) {
     }
   }, 120_000)
 }
+
+it('ignores a character choice that a newer one overtook while the status was reread', async () => {
+  const at = await standalone()
+  try {
+    const { page, block, approve } = at
+    addPack(at.root, 'other')
+    addPack(at.root, 'sample')
+    const character = answering(at)
+    await page.goto(at.settings + '#character')
+    const older = page.getByRole('radio', { name: /sample$/ })
+    const newer = page.getByRole('radio', { name: /other$/ })
+    await older.waitFor()
+    elsewhere(at).off()
+    const reread = gate()
+    let reads = 0
+    await page.route(CHATS, async (route) => {
+      if (reads++) return route.continue()
+      const response = await route.fetch()
+      await reread.opened
+      await route.fulfill({ response })
+    })
+    await older.click()
+    await expect.poll(() => reads).toBe(1)
+    await page.getByPlaceholder('auto').fill('ms')
+    await page.getByRole('button', { name: 'Save language', exact: true }).click()
+    await page.getByText('Nothing is saved until you turn replies on', { exact: false }).waitFor()
+    await newer.click()
+    await expect.poll(() => newer.isChecked()).toBe(true)
+    await page.getByRole('tab', { name: 'Access' }).click()
+    // The older read is still out.
+    expect(await approve.isDisabled()).toBe(true)
+    reread.open()
+    await expect.poll(() => approve.isEnabled(), { timeout: 8_000 }).toBe(true)
+    expect(await block.locator('dd').nth(1).textContent()).toBe('other')
+    expect(character()).toBe('"example"')
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('words a refusal so that it stays true once a reload shows the chat pending again', async () => {
+  const at = await standalone()
+  try {
+    const { page, block, approve } = at
+    await page.goto(at.settings + '#access')
+    await at.choose('example · built in')
+    await page.route(STATUS, async (route) => {
+      answering(at)
+      const response = await route.fetch()
+      await route.fulfill({ response })
+    })
+    await approve.click()
+    const refusal = block.getByRole('alert')
+    await refusal.getByRole('button', { name: 'Reload', exact: true }).waitFor()
+    elsewhere(at).off()
+    await refusal.getByRole('button', { name: 'Reload', exact: true }).click()
+    await refusal.getByText('Choose a character again.', { exact: false }).waitFor()
+    expect(await page.locator('.chat-context small').textContent()).toBe('Direct Chat · Replies Off')
+    expect(await refusal.locator('p').textContent()).toMatch(
+      /^Another session had already turned replies on\.( Reference \S+)? Choose a character again\.$/
+    )
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+/** An active chat on the Character tab whose pick of `sample` met a change made elsewhere. */
+async function conflicted(at: Fixture) {
+  const { page } = at
+  addPack(at.root, 'sample')
+  const character = answering(at)
+  await page.goto(at.settings + '#character')
+  const radio = page.getByRole('radio', { name: /sample$/ })
+  await radio.waitFor()
+  elsewhere(at).language('ms')
+  await radio.click()
+  const apply = page.getByRole('button', { name: 'Apply my draft', exact: true })
+  await apply.or(page.getByRole('button', { name: 'Reload to compare', exact: true })).waitFor()
+  return { apply, character }
+}
+
+it('keeps a character draft when another setting is saved', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    const { apply } = await conflicted(at)
+    await page.getByPlaceholder('auto').fill('en')
+    await page.getByRole('button', { name: 'Save language', exact: true }).click()
+    await page.getByText('Saved for this chat.').waitFor()
+    await apply.waitFor({ timeout: 8_000 })
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('keeps a draft whose pack is gone, says why and offers Discard', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    const { apply, character } = await conflicted(at)
+    rmSync(join(at.root, 'characters', 'sample'), { recursive: true })
+    await page.getByRole('tab', { name: 'Access' }).click()
+    await page.route(CHATS, (route) => route.fulfill(down))
+    await renameChatOnly(page, 'Fixture Chat', 'Fixture Renamed')
+    const failed = page.getByRole('alert').filter({ hasText: 'could not refresh' })
+    await failed.waitFor()
+    await page.unroute(CHATS)
+    await failed.getByRole('button', { name: 'Retry', exact: true }).click()
+    await failed.waitFor({ state: 'hidden' })
+    await page.getByRole('tab', { name: 'Character' }).click()
+    await page
+      .getByRole('radio', { name: /other$|Example/ })
+      .first()
+      .waitFor()
+    await page.getByRole('radio', { name: /sample$/ }).waitFor({ state: 'hidden' })
+    await page
+      .getByText('That character is no longer loaded, so this draft cannot be applied.')
+      .waitFor({ timeout: 8_000 })
+    expect(await apply.isDisabled()).toBe(true)
+    await page.getByRole('button', { name: 'Discard draft', exact: true }).click()
+    await apply.waitFor({ state: 'hidden' })
+    expect(character()).toBe('"example"')
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('reports a failed refresh on a tab of a pending chat that does not show the block', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    await page.goto(at.settings + '#character')
+    await page.getByPlaceholder('auto').waitFor()
+    await page.route(CHATS, (route) => route.fulfill(down))
+    await page.getByPlaceholder('auto').fill('ms')
+    await page.getByRole('button', { name: 'Save language', exact: true }).click()
+    await page.getByRole('alert').filter({ hasText: 'could not refresh' }).waitFor({ timeout: 8_000 })
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('keeps the highlighted option in a cut list and in view', async () => {
+  const at = await standalone()
+  try {
+    const { page, block } = at
+    for (let i = 0; i < 49; i++) addPack(at.root, 'pack' + String(i).padStart(2, '0'))
+    await page.goto(at.settings + '#access')
+    await at.choose('pack48 · ')
+    const trigger = block.getByRole('button', { name: /^Character, / })
+    const highlighted = page.locator('[role="option"][data-active="true"]')
+    const inView = () =>
+      expect
+        .poll(async () => {
+          const outer = (await page.getByRole('listbox').boundingBox())!
+          const inner = (await highlighted.boundingBox())!
+          return inner.y >= outer.y - 1 && inner.y + inner.height <= outer.y + outer.height + 1
+        })
+        .toBe(true)
+    // In view after opening.
+    await trigger.click()
+    await highlighted.filter({ hasText: 'pack48 · ' }).waitFor()
+    await inView()
+    await trigger.click()
+    await page.route(CHATS, (route) => route.fulfill(down))
+    await renameChatOnly(page, 'Fixture Chat', 'Fixture Renamed')
+    await block.getByText('could not refresh', { exact: false }).waitFor()
+    await page.unroute(CHATS)
+    const held = gate()
+    await page.route('**/owner-api/core/characters', async (route) => {
+      await held.opened
+      await route.continue()
+    })
+    await block.getByRole('button', { name: 'Reload', exact: true }).click()
+    await trigger.click()
+    addPack(at.root, 'aaa')
+    held.open()
+    // And after an update that puts the highlighted one past the cut.
+    await page.getByRole('option').filter({ hasText: 'aaa · ' }).waitFor()
+    await highlighted.filter({ hasText: 'pack48 · ' }).waitFor({ timeout: 8_000 })
+    await inView()
+    await page.getByRole('option').filter({ hasText: 'example · built in' }).waitFor()
+    await page.keyboard.press('Enter')
+    expect(await block.locator('dd').nth(1).textContent()).toBe('pack48')
+  } finally {
+    await at.close()
+  }
+}, 120_000)

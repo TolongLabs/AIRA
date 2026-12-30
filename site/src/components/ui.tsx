@@ -145,8 +145,9 @@ export function Picker({
     if (disabled) setOpen(false)
   }, [disabled])
 
-  /** The options a filter leaves. An unfiltered list cut short still ends with the option it keeps. */
-  function listed(filter: string) {
+  /** The options a filter leaves. A list cut short still has a place for the highlighted option, and an unfiltered
+   *  one for the option it keeps. */
+  function listed(filter: string, highlight = activeValue) {
     const needle = filter.trim().toLowerCase()
     const matches = needle
       ? options.filter(
@@ -157,8 +158,15 @@ export function Picker({
         )
       : options
     const cut = matches.slice(0, MAX_RENDERED)
-    const kept = needle ? undefined : matches.slice(MAX_RENDERED).find((o) => o.keep)
-    return { shown: kept ? [...cut.slice(0, -1), kept] : cut, hidden: matches.length - cut.length }
+    const held = (o: PickerOption) => o.value === highlight || (!needle && !!o.keep)
+    const past = matches.slice(MAX_RENDERED).filter(held)
+    // Room for those past the cut comes from the last of the others.
+    for (let i = cut.length - 1, room = past.length; i >= 0 && room > 0; i--)
+      if (!held(cut[i]!)) {
+        cut.splice(i, 1)
+        room--
+      }
+    return { shown: [...cut, ...past], hidden: matches.length - cut.length - past.length }
   }
   const { shown, hidden } = listed(q)
   // The kept option stays visible at the foot of the unfiltered list while the rest scrolls.
@@ -180,6 +188,20 @@ export function Picker({
       listRef.current?.querySelector<HTMLElement>('[data-active="true"]')?.focus({ preventScroll: true })
   }, [shownKey])
 
+  // The highlighted option is in view after opening and after an update. Only the list scrolls.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: shownKey is the change to react to
+  useLayoutEffect(() => {
+    const list = listRef.current
+    const option = list?.querySelector<HTMLElement>('[data-active="true"]')
+    if (!open || !list || !option) return
+    const box = list.getBoundingClientRect()
+    const target = option.getBoundingClientRect()
+    const foot = list.querySelector('[data-pinned]')
+    const bottom = foot && !foot.contains(option) ? foot.getBoundingClientRect().top : box.bottom
+    if (target.top < box.top) list.scrollTop -= box.top - target.top
+    else if (target.bottom > bottom) list.scrollTop += target.bottom - bottom
+  }, [open, shownKey])
+
   function close() {
     setOpen(false)
     triggerRef.current?.focus()
@@ -193,7 +215,7 @@ export function Picker({
   function toggle() {
     if (open) return setOpen(false)
     // Recorded now, so that options arriving later cannot move the highlight.
-    setActiveValue((shown.find((o) => o.value === value) ?? shown[0])?.value)
+    setActiveValue(options.some((o) => o.value === value) ? value! : shown[0]?.value)
     setOpen(true)
   }
 
@@ -220,6 +242,22 @@ export function Picker({
       if (shown[active]) commit(shown[active].value)
     }
   }
+
+  // They scroll with the options, and stay under the list only where an option is pinned to its foot.
+  const notes = (
+    <>
+      {!shown.length && (
+        <p role="presentation" className="m-0 px-3 py-2 text-[0.85rem] text-muted">
+          nothing matches “{q}”
+        </p>
+      )}
+      {hidden > 0 && (
+        <p role="presentation" className="m-0 px-3 py-2 text-[0.8rem] text-faint">
+          {hidden} more — keep typing to narrow it
+        </p>
+      )}
+    </>
+  )
 
   return (
     <div className={cn('min-w-56', className)} onKeyDown={onKey}>
@@ -250,7 +288,7 @@ export function Picker({
               aria-activedescendant={shown[active] ? `${listId}-${active}` : undefined}
               onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
                 setQ(e.target.value)
-                setActiveValue(listed(e.target.value).shown[0]?.value)
+                setActiveValue(listed(e.target.value, '').shown[0]?.value)
               }}
               className="mb-1"
             />
@@ -299,16 +337,14 @@ export function Picker({
               )
               if (o !== pinned) return option
               return (
-                <div key={o.value} role="presentation" className="sticky bottom-0 rounded-[7px] bg-sunk">
+                <div key={o.value} data-pinned role="presentation" className="sticky bottom-0 rounded-[7px] bg-sunk">
                   {option}
                 </div>
               )
             })}
+            {!pinned && notes}
           </div>
-          {!shown.length && <p className="m-0 px-3 py-2 text-[0.85rem] text-muted">nothing matches “{q}”</p>}
-          {hidden > 0 && (
-            <p className="m-0 px-3 py-2 text-[0.8rem] text-faint">{hidden} more — keep typing to narrow it</p>
-          )}
+          {pinned && notes}
         </div>
       )}
     </div>

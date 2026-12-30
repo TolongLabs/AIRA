@@ -9,8 +9,10 @@ export type ChatFacts = Pick<CoreChat, 'status' | 'activationRevision'> & {
   character?: string
 }
 
-/** The reads of one kind, as their numbers: the latest started, succeeded and settled either way. */
+/** The reads of one kind, as their numbers: the latest started, succeeded and settled either way, and whether any
+ *  is still out. */
 export interface Source {
+  out: boolean
   started: number
   read: number
   settled: number
@@ -43,6 +45,8 @@ export interface Activation {
   characters: Source
   preview: Preview | null
   phase: Phase
+  /** The number of the latest character action: a choice, a clear, a draft applied or discarded, or a Reload. */
+  actions: number
 }
 
 export type Answer = { kind: 'accepted' } | { kind: 'refused'; text: string } | { kind: 'unknown' }
@@ -52,20 +56,24 @@ export type ActivationEvent =
   | { type: 'succeeded'; source: 'chats'; n: number; chat: ChatFacts }
   | { type: 'succeeded'; source: 'characters'; n: number; packs: CoreCharacter[] }
   | { type: 'failed'; source: SourceName; n: number; error: string }
+  | { type: 'out'; source: SourceName; out: boolean }
   /** The block is on screen: preview the chat's own character, unless something is previewed already. */
   | { type: 'preselect' }
-  | { type: 'choose'; id: string }
+  /** A character action begins, and overtakes every earlier one. */
+  | { type: 'action' }
+  | { type: 'choose'; id: string; action: number }
   | { type: 'activate' }
   | { type: 'answered'; answer: Answer }
   | { type: 'reload' }
 
-/** Only a 400 to 499 answer says that nothing was written. */
-export const isRefusal = (status: number | undefined) => status !== undefined && status >= 400 && status < 500
+/** Only a 400 to 499 answer with the server's own error code says that nothing was written. */
+export const isRefusal = ({ status, coded }: { status?: number; coded: boolean }) =>
+  coded && status !== undefined && status >= 400 && status < 500
 
-const idle: Source = { started: 0, read: 0, settled: 0 }
+const idle: Source = { started: 0, read: 0, settled: 0, out: false }
 
 export function initialActivation(chat: ChatFacts): Activation {
-  return { chat, packs: [], chats: idle, characters: idle, preview: null, phase: { name: 'choosing' } }
+  return { chat, packs: [], chats: idle, characters: idle, preview: null, phase: { name: 'choosing' }, actions: 0 }
 }
 
 const open = (phase: Phase) => phase.name === 'choosing' || phase.name === 'done'
@@ -73,8 +81,7 @@ const open = (phase: Phase) => phase.name === 'choosing' || phase.name === 'done
 /** The one test of whether a standalone chat's character and replies go through the block. */
 export const gated = (state: Activation) => state.chat.status === 'pending' || !open(state.phase)
 
-export const reading = (state: Activation) =>
-  state.chats.settled < state.chats.started || state.characters.settled < state.characters.started
+export const reading = (state: Activation) => state.chats.out || state.characters.out
 
 export const readError = (state: Activation) => state.chats.error ?? state.characters.error
 
@@ -165,7 +172,7 @@ function settle(state: Activation, source: SourceName, n: number): Activation {
 function read(state: Activation, event: ActivationEvent & { type: 'started' | 'succeeded' | 'failed' }): Activation {
   const source = state[event.source]
   if (event.type === 'started')
-    return event.n > source.started ? { ...state, [event.source]: { ...source, started: event.n } } : state
+    return event.n > source.started ? { ...state, [event.source]: { ...source, started: event.n, out: true } } : state
   const started = Math.max(source.started, event.n)
   if (event.type === 'failed')
     return event.n <= source.settled
@@ -174,7 +181,10 @@ function read(state: Activation, event: ActivationEvent & { type: 'started' | 's
   // A success newer than the last one counts, and a failure newer than it stays.
   if (event.n <= source.read) return state
   const latest = event.n > source.settled
-  const updated: Source = latest ? { started, read: event.n, settled: event.n } : { ...source, started, read: event.n }
+  const { out } = source
+  const updated: Source = latest
+    ? { started, read: event.n, settled: event.n, out }
+    : { ...source, started, read: event.n }
   const next: Activation = { ...state, [event.source]: updated }
   if (event.source === 'chats') next.chat = event.chat
   else next.packs = event.packs
@@ -193,13 +203,22 @@ export function reduce(state: Activation, event: ActivationEvent): Activation {
     case 'succeeded':
     case 'failed':
       return read(state, event)
+    case 'out': {
+      const source = state[event.source]
+      return source.out === event.out ? state : { ...state, [event.source]: { ...source, out: event.out } }
+    }
+    case 'action':
+      return { ...state, actions: state.actions + 1 }
     case 'preselect': {
       if (!open(phase) || state.chat.status !== 'pending' || state.preview) return state
       const chosen = preview(state, state.chat.character)
       return chosen ? { ...state, preview: chosen } : state
     }
-    case 'choose':
-      return canChoose(state) ? { ...state, preview: preview(state, event.id), phase: { name: 'choosing' } } : state
+    case 'choose': {
+      if (event.action !== state.actions || !canChoose(state)) return state
+      const chosen = preview(state, event.id)
+      return chosen ? { ...state, preview: chosen, phase: { name: 'choosing' } } : state
+    }
     case 'activate':
       return canActivate(state) ? { ...state, phase: { name: 'sending' } } : state
     case 'answered': {
@@ -211,13 +230,11 @@ export function reduce(state: Activation, event: ActivationEvent): Activation {
         phase: { name: 'unread', confirmed: answer.kind === 'accepted', after: state.chats.started }
       }
     }
-    case 'reload':
-      return phase.name === 'refused'
-        ? {
-            ...state,
-            phase: { ...phase, after: { chats: state.chats.started, characters: state.characters.started } }
-          }
-        : state
+    case 'reload': {
+      const actions = state.actions + 1
+      const after = { chats: state.chats.started, characters: state.characters.started }
+      return phase.name === 'refused' ? { ...state, actions, phase: { ...phase, after } } : { ...state, actions }
+    }
   }
 }
 
@@ -226,6 +243,7 @@ export interface Seen {
   started: () => number
   read: number
   settled: number
+  loading: boolean
   error?: string
 }
 
@@ -246,5 +264,7 @@ export function observe(
     events.push({ type: 'succeeded', source: 'characters', n: characters.read, packs: characters.packs })
   if (characters.error)
     events.push({ type: 'failed', source: 'characters', n: characters.settled, error: characters.error })
+  events.push({ type: 'out', source: 'chats', out: chats.loading })
+  events.push({ type: 'out', source: 'characters', out: characters.loading })
   return events.reduce(reduce, state)
 }

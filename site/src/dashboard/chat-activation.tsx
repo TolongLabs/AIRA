@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Button, Empty, Picker } from '@/components/ui'
 import { Loading } from '@/dashboard/loading'
 import { personaChoices, personaLabel, pinnedStarter } from '@/lib/chat-view-model'
-import { type CoreCharacter, type CoreChat, CoreError, core, reasonText } from '@/lib/core'
+import { activationReason, type CoreCharacter, type CoreChat, CoreError, core } from '@/lib/core'
 import { toast } from '@/lib/hooks'
 import {
   type Activation,
@@ -63,6 +63,8 @@ export function useActivation(standalone: boolean, chat: CoreChat, chats: ChatsR
   })
   store.current = state
 
+  const current = () => store.current as Activation
+
   const dispatch = useCallback((event: ActivationEvent) => {
     const before = store.current as Activation
     const next = reduce(before, event)
@@ -87,10 +89,17 @@ export function useActivation(standalone: boolean, chat: CoreChat, chats: ChatsR
     gated: standalone && gated(state),
     canChoose: canChoose(state),
     replies: replies(state),
-    /** A failed refresh, for a chat whose block is not there to report it. */
-    failure: standalone && !gated(state) ? readError(state) : undefined,
+    /** A failed refresh, which the page reports wherever the block is not on screen to do it. */
+    failure: standalone ? readError(state) : undefined,
     preselect: useCallback(() => dispatch({ type: 'preselect' }), [dispatch]),
-    choose: (id: string) => dispatch({ type: 'choose', id }),
+    /** As the newest events have it, for an action that has waited. */
+    gatedNow: () => standalone && gated(current()),
+    begin() {
+      dispatch({ type: 'action' })
+      return current().actions
+    },
+    overtaken: (action: number) => current().actions !== action,
+    choose: (id: string, action: number) => dispatch({ type: 'choose', id, action }),
     /** A read made outside the page's own cycle, so that what it returned cannot be lost. */
     seen: (n: number, facts: ChatFacts) => dispatch({ type: 'succeeded', source: 'chats', n, chat: facts }),
     reload() {
@@ -113,8 +122,8 @@ export function useActivation(standalone: boolean, chat: CoreChat, chats: ChatsR
       } catch (cause) {
         answer =
           // Without the core's own error code, a 4xx may be anything on the way, so the result stays unknown.
-          cause instanceof CoreError && isRefusal(cause.status) && cause.code !== `http_${cause.status}`
-            ? { kind: 'refused', text: reasonText(cause) }
+          cause instanceof CoreError && isRefusal(cause)
+            ? { kind: 'refused', text: activationReason(cause) }
             : { kind: 'unknown' }
       }
       mark()
@@ -163,7 +172,7 @@ export function ChatActivation({ activation }: { activation: ReturnType<typeof u
           }))}
           value={chosen?.id ?? null}
           placeholder={chosen ? personaLabel(chosen, 'standalone') : 'Choose a character'}
-          onChange={activation.choose}
+          onChange={(id) => void activation.choose(id, activation.begin())}
           disabled={!activation.canChoose}
         />
       )}

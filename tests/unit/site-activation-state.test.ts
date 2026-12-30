@@ -68,6 +68,8 @@ interface World {
   reads: Record<SourceName, { started: number; open: Read[] }>
   /** The write on its way: what was sent, and the core's answer once it has handled it. */
   write?: { sent: Preview; answer?: Answer }
+  /** A character action still rereading the status: the number it took and the pack it picked. */
+  held?: { action: number; id: 'a' | 'b' }
   /** The chats reads that had started when the last answer arrived, while it is not read back. */
   unreadSince?: number
   /** A refusal the owner has not been through: what to show, and the reads Reload asked for. */
@@ -82,7 +84,9 @@ function start(): World {
     { type: 'started', source: 'chats', n: 1 },
     { type: 'started', source: 'characters', n: 1 },
     { type: 'succeeded', source: 'chats', n: 1, chat: facts(server) },
-    { type: 'succeeded', source: 'characters', n: 1, packs: packs(server) }
+    { type: 'succeeded', source: 'characters', n: 1, packs: packs(server) },
+    { type: 'out', source: 'chats', out: false },
+    { type: 'out', source: 'characters', out: false }
   ]
   return {
     server,
@@ -106,7 +110,8 @@ function settleRead(world: World, source: SourceName, at: number, ok: boolean): 
   const read = reads.open[at]!
   const open = reads.open.filter((_, index) => index !== at)
   const next = { ...world, reads: { ...world.reads, [source]: { ...reads, open } } }
-  if (!ok) return send(next, { type: 'failed', source, n: read.n, error: 'down' })
+  const counted = (after: World) => send(after, { type: 'out', source, out: open.length > 0 })
+  if (!ok) return counted(send(next, { type: 'failed', source, n: read.n, error: 'down' }))
   const applied = send(
     next,
     source === 'chats'
@@ -119,8 +124,13 @@ function settleRead(world: World, source: SourceName, at: number, ok: boolean): 
   if (source === 'chats')
     expect(applied.page.chat, 'the wrong success is shown').toEqual(newer ? facts(read.server) : world.page.chat)
   else expect(applied.page.packs, 'the wrong success is shown').toEqual(newer ? packs(read.server) : world.page.packs)
-  return applied
+  return counted(applied)
 }
+
+/** A character action takes its number, as a click or a draft applied does. */
+const begin = (world: World) => send(world, { type: 'action' })
+const pick = (world: World, id: 'a' | 'b', action: number) => send(world, { type: 'choose', id, action })
+const accepted = (next: World) => (next.refusal ? { ...next, refusal: { ...next.refusal, chosen: true } } : next)
 
 /** The core's activation rules (src/api/chat-activation.ts), in its order. */
 function handle(world: World): World {
@@ -160,11 +170,29 @@ const steps: Step[] = [
   ...(['a', 'b'] as const).map((id) => ({
     name: 'choose ' + id,
     run: (world: World) => {
-      const next = send(world, { type: 'choose', id })
-      if (next.page === world.page) return undefined
-      return next.refusal ? { ...next, refusal: { ...next.refusal, chosen: true } } : next
+      const begun = begin(world)
+      const next = pick(begun, id, begun.page.actions)
+      return next.page === begun.page ? undefined : accepted(next)
     }
   })),
+  ...(['a', 'b'] as const).map((id) => ({
+    name: `start choosing ${id}`,
+    run: (world: World) => {
+      if (world.held) return undefined
+      const begun = begin(world)
+      return { ...begun, held: { action: begun.page.actions, id } }
+    }
+  })),
+  {
+    name: 'the started choice lands',
+    run: (world) => {
+      if (!world.held) return undefined
+      const { action, id } = world.held
+      const next = pick({ ...world, held: undefined }, id, action)
+      if (action !== world.page.actions) expect(next.page, 'an overtaken choice counted').toBe(world.page)
+      return next.page === world.page ? next : accepted(next)
+    }
+  },
   { name: 'preselect', run: (world) => changed(world, send(world, { type: 'preselect' })) },
   {
     name: 'activate',
@@ -188,6 +216,7 @@ const steps: Step[] = [
       if (world.page.phase.name !== 'refused' || SOURCES.some((source) => world.reads[source].open.length > 1))
         return undefined
       let next = send(world, { type: 'reload' })
+      expect(next.page.actions, 'a Reload overtakes no choice').toBeGreaterThan(world.page.actions)
       const after = { chats: next.reads.chats.started, characters: next.reads.characters.started }
       next = { ...next, refusal: { ...next.refusal!, after } }
       return startRead(startRead(next, 'characters'), 'chats')
@@ -270,6 +299,7 @@ function check(before: World, after: World): World {
   }
 
   if (enabled) {
+    for (const source of SOURCES) expect(world.reads[source].open, 'enabled with a read out').toEqual([])
     expect(page.chat.status).toBe('pending')
     expect(page.preview!.revision, 'enabled with an outdated preview').toBe(page.chat.activationRevision)
     expect(page.chats.settled, 'enabled while reading').toBe(page.chats.started)
@@ -315,7 +345,9 @@ function explore(from: string[], depth: number, reached: Set<string>) {
         if (!result) continue
         sequences += paths
         reached.add(result.page.phase.name + ':' + result.page.chat.status)
-        const key = JSON.stringify(result)
+        // Only whether a held choice is overtaken matters, not the numbers themselves.
+        const held = result.held && { id: result.held.id, late: result.held.action !== result.page.actions }
+        const key = JSON.stringify({ ...result, page: { ...result.page, actions: 0 }, held })
         const known = next.get(key)
         if (known) known.paths += paths
         else next.set(key, { world: result, paths, trail: [...trail, step.name] })
@@ -329,7 +361,27 @@ function explore(from: string[], depth: number, reached: Set<string>) {
 
 describe('activation state', () => {
   it('counts only 400 to 499 as a refusal', () => {
-    expect([200, 300, 399, 400, 409, 499, 500, 502, undefined].filter(isRefusal)).toEqual([400, 409, 499])
+    const statuses = [200, 300, 399, 400, 409, 499, 500, 502, undefined]
+    expect(statuses.filter((status) => isRefusal({ status, coded: true }))).toEqual([400, 409, 499])
+    expect(statuses.filter((status) => isRefusal({ status, coded: false }))).toEqual([])
+  })
+
+  it('ignores a choice that a newer one has overtaken', () => {
+    let { page } = start()
+    page = reduce(page, { type: 'action' })
+    const older = page.actions
+    page = reduce(page, { type: 'action' })
+    page = reduce(page, { type: 'choose', id: 'b', action: page.actions })
+    expect(reduce(page, { type: 'choose', id: 'a', action: older })).toBe(page)
+    expect(page.preview?.pack.id).toBe('b')
+  })
+
+  it('keeps activation disabled while an older read is still out', () => {
+    let world = startRead(startRead(start(), 'chats'), 'chats')
+    world = send(world, { type: 'preselect' })
+    world = settleRead(world, 'chats', 1, true)
+    expect(canActivate(world.page)).toBe(false)
+    expect(canActivate(settleRead(world, 'chats', 0, true).page)).toBe(true)
   })
 
   const reached = new Set<string>()

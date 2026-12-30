@@ -218,6 +218,90 @@ function chatList(value: unknown): { chats: CoreChat[] } {
   return answer as { chats: CoreChat[] }
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+const isText = (value: unknown): value is string => typeof value === 'string'
+const oneOf = (value: unknown, allowed: readonly string[]) => typeof value === 'string' && allowed.includes(value)
+
+/** What Chat Settings reads of one setting. `preset` is the core's built-in default, of a key that has one. */
+interface SettingRule {
+  valid: (value: unknown) => boolean
+  preset?: unknown
+}
+
+const isFlag = (value: unknown) => typeof value === 'boolean'
+const isNumber = (value: unknown) => typeof value === 'number' && Number.isFinite(value)
+const isTexts = (value: unknown) => Array.isArray(value) && value.every(isText)
+const flag = (preset: boolean): SettingRule => ({ valid: isFlag, preset })
+const count = (preset: number): SettingRule => ({ valid: isNumber, preset })
+const either = (preset: string, ...values: string[]): SettingRule => ({
+  valid: (value) => oneOf(value, values),
+  preset
+})
+
+/** Every setting Chat Settings reads (docs/trd/data.md#setting-keys). A unit test derives the list from the page. */
+export const CHAT_SETTINGS: Record<string, SettingRule> = {
+  character: { valid: isText },
+  language: { valid: isText, preset: 'auto' },
+  freeResponse: flag(false),
+  allowedSenders: { valid: (value) => value === 'all' || isTexts(value), preset: 'all' },
+  model: { valid: (value) => value === 'inherit' || isRecord(value), preset: 'inherit' },
+  replyLength: either('auto', 'auto', 'short', 'default', 'long'),
+  expressions: flag(true),
+  quietHours: {
+    valid: (value) => isRecord(value) && isText(value.start) && isText(value.end) && isText(value.timeZone)
+  },
+  muted: { valid: (value) => value === false || isRecord(value), preset: false },
+  'features.proactive': flag(false),
+  'features.memory': flag(true),
+  'features.context': flag(true),
+  'context.maxMessages': count(40),
+  'features.contextChaining': flag(false),
+  'context.chainMessages': count(20),
+  'memory.pageMessages': count(25),
+  'features.reminders': flag(true),
+  'features.search': flag(true),
+  'features.social': flag(true),
+  'features.identify': flag(false),
+  'features.photos': flag(true),
+  'features.media': flag(true),
+  'features.autoEffort': flag(true),
+  'features.voice': flag(false),
+  'features.lessons': flag(false),
+  'features.research': flag(true),
+  'report.defaultFormat': either('pdf', 'pdf', 'markdown'),
+  'features.reports': flag(true),
+  'features.feedback': flag(false),
+  'features.toolFooter': flag(true),
+  nameCall: flag(false),
+  'nameCall.names': { valid: isTexts },
+  reactions: flag(false),
+  'reactions.chance': count(33),
+  'commands.maxPerMessage': count(1),
+  'tools.maxPerMessage': count(3),
+  'features.agents': flag(false),
+  'features.owner': flag(false),
+  'features.autofetch': flag(false),
+  footerEmoji: { valid: isText }
+}
+
+/** Each setting the page reads is there, of its kind and from a level it can have. */
+function settingsAnswered(settings: Record<string, unknown>): boolean {
+  const answered = (entry: unknown, { valid, preset }: SettingRule) => {
+    if (!isRecord(entry)) return false
+    if (entry.level === 'unset') return preset === undefined && entry.value === undefined
+    const levels = preset === undefined ? ['global', 'type', 'chat'] : ['default', 'global', 'type', 'chat']
+    return oneOf(entry.level, levels) && valid(entry.value)
+  }
+  return (
+    Object.entries(CHAT_SETTINGS).every(([key, rule]) => answered(settings[key], rule)) &&
+    // The platform switches depend on the installed readers, so they are checked where they are sent.
+    Object.entries(settings).every(
+      ([key, entry]) => !/^(social|autofetch)\.platforms\./.test(key) || answered(entry, flag(true))
+    )
+  )
+}
+
 type CharacterList = {
   characters: CoreCharacter[]
   faults: { id: string; reason: string }[]
@@ -230,10 +314,11 @@ function chatSettingsList(value: unknown): { chats: CoreChat[] } {
   const valid = answer.chats.every(
     (row) =>
       isText(row.storedLabel) &&
+      (row.hasPortrait === undefined || typeof row.hasPortrait === 'boolean') &&
       isText(row.settingsRevision) &&
       (row.status === 'pending' ? isText(row.activationRevision) : isTextOrNone(row.activationRevision)) &&
       isRecord(row.settings) &&
-      Object.values(row.settings).every((entry) => isRecord(entry) && isText(entry.level))
+      settingsAnswered(row.settings)
   )
   if (!valid) throw new CoreError(502, 'invalid_answer')
   return answer
@@ -254,6 +339,7 @@ function characterList(value: unknown): CharacterList {
         texts(row.languages) &&
         (row.aliases === undefined || texts(row.aliases)) &&
         (row.revision === undefined || isText(row.revision)) &&
+        (row.hasPortrait === undefined || typeof row.hasPortrait === 'boolean') &&
         (row.toolFooter === undefined || isRecord(row.toolFooter))
     ) &&
     rows(answer?.faults, (row) => isText(row.id) && isText(row.reason)) &&
@@ -262,10 +348,6 @@ function characterList(value: unknown): CharacterList {
   return answer as CharacterList
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-const isText = (value: unknown): value is string => typeof value === 'string'
-const oneOf = (value: unknown, allowed: readonly string[]) => typeof value === 'string' && allowed.includes(value)
 const isTextOrNone = (value: unknown): value is string | null | undefined =>
   value === undefined || value === null || typeof value === 'string'
 const isRevision = (value: unknown) => value === null || isUuid(value)
@@ -390,7 +472,9 @@ export class CoreError extends Error {
     readonly code: string,
     readonly requestId?: string,
     /** The core had verified completion before it failed to read its setup record. */
-    readonly completed?: boolean
+    readonly completed?: boolean,
+    /** False when `code` is this page's own stand-in for an answer that named none. */
+    readonly coded = true
   ) {
     super(code)
   }
@@ -410,13 +494,16 @@ async function call<T>(path: string, init: CoreInit = {}): Promise<T> {
   headers.set('accept', 'application/json')
   const res = await transport(path, { ...init, headers })
   const body = (await res.json().catch(() => ({}))) as { error?: string; completed?: boolean } | null
-  if (!res.ok)
+  if (!res.ok) {
+    const coded = typeof body?.error === 'string' && body.error.trim() !== ''
     throw new CoreError(
       res.status,
-      typeof body?.error === 'string' && body.error ? body.error : `http_${res.status}`,
+      coded ? body!.error! : `http_${res.status}`,
       res.headers.get('x-request-id') ?? undefined,
-      body?.completed === true
+      body?.completed === true,
+      coded
     )
+  }
   return body as T
 }
 
@@ -585,6 +672,21 @@ export const core = {
   /** Without `refresh` this address only reads the last check, so no core takes it for a live one. */
   modelStatus: (refresh: boolean) =>
     refresh ? call<unknown>('/api/model-status?refresh=1', { once: true }) : call<unknown>('/api/model-status/cached')
+}
+
+/** An activation refusal, worded about the past so that it stays true whatever a later read shows. */
+export function activationReason(error: CoreError): string {
+  const words: Record<string, string> = {
+    unknown_character: 'That character was not loaded.',
+    unverifiable_character: 'That character’s files could not be read in full, so this attempt activated nothing.',
+    stale_character: 'That character had changed since you previewed it.',
+    chat_not_pending: 'Another session had already turned replies on.',
+    stale_revision: 'This chat had changed since the preview.',
+    pack_lines_missing: 'That character had no agent lines. Add them in Character Studio or choose one that has them.'
+  }
+  const message = words[error.code]
+  if (!message) return reasonText(error)
+  return error.requestId ? message + ' Reference ' + error.requestId : message
 }
 
 /** A reason code in plain words, for a toast. */

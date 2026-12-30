@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { core, useCoreTransport } from '../../site/src/lib/core.js'
+import { CHAT_SETTINGS, core, useCoreTransport } from '../../site/src/lib/core.js'
 
 /* The answers Chat Settings rests on in standalone. A missing or mistyped field is a failed answer, never a page
    that draws part of it or a button that stays disabled without a reason. */
@@ -7,6 +7,13 @@ import { core, useCoreTransport } from '../../site/src/lib/core.js'
 const answers = (status: number, body: unknown) =>
   useCoreTransport(async () => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status }))
 
+// Every setting the page reads, as a chat with nothing stored is answered.
+const settings = Object.fromEntries(
+  Object.entries(CHAT_SETTINGS).map(([key, { preset }]) => [
+    key,
+    preset === undefined ? { level: 'unset' } : { level: 'default', value: preset }
+  ])
+)
 const chat = {
   chatId: 'c_1',
   waId: 'fixture',
@@ -17,7 +24,7 @@ const chat = {
   lastInboundAt: null,
   settingsRevision: 's',
   activationRevision: 'a',
-  settings: { language: { value: 'auto', level: 'default' } }
+  settings
 }
 const pack = { id: 'a', displayName: 'A', source: 'data', languages: ['en'], revision: 'r' }
 const list = (row: object) => ({ characters: [row], faults: [], footerKinds: [] })
@@ -35,7 +42,7 @@ describe('checked chat and character answers', () => {
     ['a numeric activation revision', { activationRevision: 4 }],
     ['no stored label', { storedLabel: undefined }],
     ['no settings revision', { settingsRevision: undefined }],
-    ['a setting that is not an entry', { settings: { language: 'en' } }]
+    ['a setting that is not an entry', { settings: { ...settings, language: 'en' } }]
   ])('refuses %s', async (_name, patch) => {
     answers(200, { chats: [{ ...chat, ...patch }] })
     await expect(core.settingsChats()).rejects.toMatchObject({ code: 'invalid_answer' })
