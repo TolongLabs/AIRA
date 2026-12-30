@@ -81,6 +81,22 @@ export function checkSession(sessionDir: string): void {
   }
 }
 
+/** Bytes as the library stores them. */
+const bytes = (length: number) =>
+  z.object({ type: z.literal('Buffer'), data: z.string().refine((d) => Buffer.from(d, 'base64').length === length) })
+const keyPair = z.object({ private: bytes(32), public: bytes(32) })
+/**
+ * What the pinned library needs to log in again instead of showing a code: the account and device it logs in as, the
+ * noise key of the handshake, and the Signal identity, signed pre-key and registration id of its sessions.
+ */
+const credsSchema = z.object({
+  me: z.object({ id: z.string().regex(/^[0-9]+([_:][0-9]+)*@[a-z.]+$/) }),
+  noiseKey: keyPair,
+  signedIdentityKey: keyPair,
+  signedPreKey: z.object({ keyPair, signature: bytes(64), keyId: z.number().int().nonnegative() }),
+  registrationId: z.number().int().nonnegative()
+})
+
 /**
  * Whether `creds.json` is usable. A running bridge rewrites the file in place, so then its presence is enough: a
  * half-written read must not end the binding.
@@ -90,8 +106,7 @@ function hasCredentials(sessionDir: string, beingWritten: boolean): boolean {
   try {
     if (!lstatSync(path).isFile()) return false
     if (beingWritten) return true
-    const value: unknown = JSON.parse(readFileSync(path, 'utf8'))
-    return typeof value === 'object' && value !== null
+    return credsSchema.safeParse(JSON.parse(readFileSync(path, 'utf8'))).success
   } catch {
     return false
   }
@@ -116,12 +131,22 @@ export function sessionAttempt(sessionDir: string, beingWritten: boolean): strin
   }
 }
 
-/** Removes the session files: regular `*.json` files at the top level. Anything else is left alone. */
+/** The staging name that a marker write leaves behind when the process dies before its rename. */
+const STAGING_FILE = /^\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/
+
+const ownStaging = (path: string, name: string): boolean =>
+  STAGING_FILE.test(name) && (typeof process.getuid !== 'function' || lstatSync(path).uid === process.getuid())
+
+/**
+ * Removes the session files: regular `*.json` files at the top level, and the marker's own staging files. Anything else
+ * is left alone.
+ */
 export function deleteSession(sessionDir: string): void {
   ensurePrivateDirectory(sessionDir)
   // Foreign content of this kind is refused before anything is deleted.
   assertSingleLinks(sessionDir)
   for (const entry of readdirSync(sessionDir, { withFileTypes: true })) {
-    if (entry.isFile() && entry.name.endsWith('.json')) rmSync(join(sessionDir, entry.name), { force: true })
+    const path = join(sessionDir, entry.name)
+    if (entry.isFile() && (entry.name.endsWith('.json') || ownStaging(path, entry.name))) rmSync(path, { force: true })
   }
 }

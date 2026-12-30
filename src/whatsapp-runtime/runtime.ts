@@ -258,7 +258,9 @@ export function createRuntime(options: RuntimeOptions) {
       buildSha: options.buildSha,
       phase: phase(),
       session: sessionAttempt(options.sessionDir, running !== undefined || isStopping),
-      account: seen ?? (running?.mode === 'run' && running.connected ? running.account : null),
+      // What a `run` bridge has shown stays reported, connected or not.
+      account: seen ?? (running?.mode === 'run' ? (running.account ?? null) : null),
+      connected: running?.mode === 'run' && running.connected,
       attemptId: about?.attemptId ?? null,
       generation: about?.generation ?? null
     })

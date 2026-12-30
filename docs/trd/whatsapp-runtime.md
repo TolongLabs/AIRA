@@ -81,7 +81,10 @@ to stop that account from deceiving its own installation.
   never prints a code or account.
 - `aira whatsapp remove --apply` stops and removes the runtime and deletes its session after the same confirmation.
   `--dry-run` lists what it would remove. It needs the same Docker daemon as preparation, by its id, checked again under
-  the lock. A Docker answer that cannot be read is an error, never an empty list.
+  the lock. A Docker answer that cannot be read, or lacks a field that the check needs, is an error, never an empty
+  list. Before it deletes anything, no container of any project may still mount the session.
+
+The receipt names at most the bundle in use and the one being prepared. A finished preparation deletes the other.
 
 Staging directories carry the installation id in their name. The command deletes nothing below a mount point and
 nothing that it cannot prove to be its own.
@@ -129,16 +132,28 @@ generation is refused and changes nothing.
 
 Each state has required fields: an open attempt has an id and an expiry; `linked_unapproved` and `ready` have an attempt
 id, a bundle id and an account. Only an ended state has a reason; `ready` has none, no expiry and no pending cleanup. A
-stored record that breaks this is [damaged](#recovery-and-removal). So are private credentials that are malformed or of
-which any two are equal, and the host then refuses to mount the link credential. Preparation recreates the container
-when that credential has changed.
+stored record that breaks this is [damaged](#recovery-and-removal). So is a link credential that is not exactly 64
+lower-case hexadecimal digits and a newline. The host and the core apply the same form. When any two of the owner,
+gateway and link credentials are equal, the core refuses to start before it accepts any of them, because the runtime
+could otherwise act as the owner. The host refuses to mount the link credential in both cases. Preparation recreates the
+container when that credential or the session directory has been replaced.
 
-**Doubt closes the link.** The core may answer `run` only while all of this holds: the stored record is known to equal
-the one in memory, the latest synchronization of this runtime was judged completely, and no contradiction is open. A
+**Doubt closes the link.** The core may answer `run` only while all of this holds: the stored record, read again for
+that answer, equals the one in memory, the latest synchronization of this runtime was judged completely, and no
+contradiction is open. A contradiction is a wrong account or a missing session. The core notes it before any step that
+can fail, and it outranks a pending result: a later recovery never opens the link over it. A
 failed or uncertain write, a failed invalidation of grants, a wrong account or an unexpected error closes the link in
 memory first, before any other step. The core then answers `idle`, shows `online: false`, and opens the link again only
 after it has read the stored record back, checked it and written the pending result. A wrong account opens again only
 through a new pairing.
+
+Two limits are accepted. A contradiction whose result could not be stored is kept in memory only: if the core also
+restarts, the bridge can start once more until the runtime reports the contradiction again. And one bridge at a time
+relies on a runtime that still runs its own timers: a runtime process that is frozen for more than ten seconds and then
+continues can overlap with its successor until its next check.
+
+An attempt and a code end at their stored time or after the same span on the monotonic clock, whichever comes first. A
+changed wall clock never extends them.
 
 The core keeps a code in memory only. It drops the code on replacement, expiry, scan, cancel and shutdown. A restart
 during `awaiting_scan` becomes `failed` with `interrupted`. The reason codes are `interrupted`, `timeout`,
@@ -181,23 +196,27 @@ The runtime calls the core's gateway listener with `Authorization: Bearer <link 
 other credential with 401, and the link credential opens no other route.
 
 `POST /v3/aira/link/sync` runs once a second. The body is strict: `schemaVersion: 3`, `runtimeId`, `bundleId`,
-`buildSha`, `phase` (`idle`, `pairing`, `paired`, `running` or `stopping`), `session`, `account`, `attemptId` and
-`generation`. The last four are null when they do not apply. The answer is `desired` (`idle`, `pair`, `run` or
-`unlink`), `attemptId` and `generation`.
+`buildSha`, `phase` (`idle`, `pairing`, `paired`, `running` or `stopping`), `session`, `account`, `connected`,
+`attemptId` and `generation`. `session`, `account`, `attemptId` and `generation` are null when they do not apply. The
+answer is `desired` (`idle`, `pair`, `run` or `unlink`), `attemptId` and `generation`.
 
 - `session` is the attempt id that created the stored WhatsApp session. The runtime writes it beside the session when a
-  pairing starts, and reports null without usable credentials. The core answers `run` only when it equals the attempt
+  pairing starts, and reports null without usable credentials: the fields that the pinned library needs to log in again
+  must be present and well formed. The core answers `run` only when it equals the attempt
   of the binding.
-- `account` is the account of a bridge that is connected in `run`, repeated on every sync. The core sets `online` from
-  it and answers `run` only while it is null or equals the bound account. A restart of either side needs no replay. The
-  runtime keeps an account it has seen until the core has answered that report, also when the bridge disconnects first,
-  and stops the bridge by itself when a second account appears.
+- `account` is the account that a bridge in `run` has shown, repeated on every sync. The core answers `run` only while
+  it is null or equals the bound account. It proves nothing about a bridge that runs now. `connected` is true only while
+  the bridge is connected, and `online` needs both. A restart of either side needs no replay. The runtime keeps an
+  account it has seen until the core has answered that report, also when the bridge disconnects first, and stops the
+  bridge by itself when a second account appears.
 - **One bridge:** the runtime starts to stop the bridge after five seconds without a valid answer and ends it by force
   three seconds later. The core admits another runtime only after ten seconds without contact. In the first ten seconds
   after its own start, the core answers `idle` to a runtime that has no running bridge, gives it no lease, changes no
-  binding because of it, and refuses Hermes attachments when a binding is `ready`. Both sides measure these times with
-  a monotonic clock. The runtime checks that its answer is still fresh after the bundle check, before it touches the
-  session or starts the bridge.
+  binding because of it. Only the phase tells whether a bridge exists: `pairing`, `running` or `stopping`. An `account`
+  without a bridge gets 503 `starting`, so the runtime keeps it and reports it again. In that window the core also
+  refuses Hermes attachments when a binding is `ready`. Both sides measure these times with a monotonic clock. The
+  runtime checks that its answer is still fresh after the bundle check, before it touches the session or starts the
+  bridge.
 - **New bundle:** after an update, a compatible runtime with a reviewed newer bundle keeps the binding, and the core
   stores the new bundle id.
 
@@ -238,8 +257,8 @@ capability with their own contract.
 - **Restart:** the bridge starts only after the core confirms `ready`, the same generation and the same bundle.
 - **Core stopped:** the bridge ends within ten seconds.
 - **Unlink:** the core invalidates grants and leaves `ready` first. The runtime then stops the bridge, deletes the
-  session and reports `unlinked`. The pinned bridge cannot log a device out, so the phone keeps listing it. The page
-  always tells the owner to remove the device on the phone.
+  session, with any staging file of its own marker, and reports `unlinked`. The pinned bridge cannot log a device out,
+  so the phone keeps listing it. The page always tells the owner to remove the device on the phone.
 - **Damaged state:** when the binding file or the link credential is unreadable or invalid, the core still starts and
   never replaces the file. The owner routes answer 503 `whatsapp_unavailable`. The runtime gets no valid answer, so the
   bridge stays stopped.

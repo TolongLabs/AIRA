@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { loadBundleRegistry } from '../../src/whatsapp/protocol.js'
 import { bridgeEnv } from '../../src/whatsapp-runtime/bridge.js'
-import { treeId } from '../../src/whatsapp-runtime/files.js'
+import { markSession, sessionAttempt, treeId } from '../../src/whatsapp-runtime/files.js'
 import { startCore } from '../fixtures/whatsapp-runtime/core.js'
 import { tmpDir } from '../support/tmp.js'
 
@@ -31,6 +31,7 @@ function prepare() {
   rmSync(baileys, { recursive: true, force: true })
   mkdirSync(baileys)
   cpSync('tests/fixtures/whatsapp-runtime/fake-baileys.mjs', join(baileys, 'index.js'))
+  cpSync('tests/fixtures/whatsapp-runtime/creds.mjs', join(baileys, 'creds.mjs'))
   writeFileSync(join(baileys, 'package.json'), '{"name":"@whiskeysockets/baileys","type":"module","main":"index.js"}\n')
   const home = tmpDir('aira-wa-home-')
   const session = join(home, 'session')
@@ -103,6 +104,20 @@ describe.skipIf(!fixture)('pinned bridge behind the runtime (set AIRA_BRIDGE_FIX
       expect(output + core.logs.join('\n')).not.toContain(secret)
     expect(output).toContain('bridge.linked')
   }, 60_000)
+
+  it('accepts as usable what the pinned library itself writes', async () => {
+    const lib = join(fixture!, 'node_modules', '@whiskeysockets', 'baileys', 'lib', 'Utils')
+    const { initAuthCreds } = await import(join(lib, 'auth-utils.js'))
+    const { BufferJSON } = await import(join(lib, 'generics.js'))
+    const session = join(tmpDir('aira-wa-creds-'), 'session')
+    mkdirSync(session, { mode: 0o700 })
+    // Generated here, never printed, and removed with the directory: these are not an account's keys.
+    const creds = { ...initAuthCreds(), me: { id: '1234567890:1@s.whatsapp.net' } }
+    writeFileSync(join(session, 'creds.json'), JSON.stringify(creds, BufferJSON.replacer))
+    const attemptId = '00000000-0000-4000-8000-000000000000'
+    markSession(session, attemptId)
+    expect(sessionAttempt(session, false)).toBe(attemptId)
+  })
 
   it.each(['pair', 'run'])(
     'is a real check: the same messages reach an open bridge in the %s phase',

@@ -2,6 +2,7 @@
 // Every value is invented. The sentinel lines must never reach a log or a file of the runtime.
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { syntheticCreds } from './creds.mjs'
 
 const args = process.argv.slice(2)
 const value = (name) => args[args.indexOf('--' + name) + 1]
@@ -35,7 +36,7 @@ setInterval(() => {
   const trigger = readFileSync(path, 'utf8')
   rmSync(path)
   if (trigger === 'scan') {
-    writeFileSync(join(session, 'creds.json'), '{"sentinel":"sentinel-secret"}')
+    writeFileSync(join(session, 'creds.json'), JSON.stringify({ ...syntheticCreds(), sentinel: 'sentinel-secret' }))
     connected()
     process.exit(0)
   }
@@ -46,5 +47,6 @@ setInterval(() => {
     process.exit(1)
   }
   if (trigger === 'reconnect') connected()
+  if (trigger === 'disconnect') emit({ event: 'disconnected', reason: 408 })
   if (trigger === 'stubborn') process.on('SIGTERM', () => {})
 }, 10)
