@@ -86,9 +86,10 @@ export function createAgentsAdmin(
           SELECT chat_id, wa_id, state FROM people LEFT JOIN agent_person USING(subject_id) WHERE subject_id=?`
           )
           .get(subjectId)
+        const decision = ['allow', 'decline', 'block', 'unblock'].includes(change)
         if (!person) {
           // The only DM of someone who asked can go inactive while the owner looks at the request.
-          if (db.prepare('SELECT 1 FROM agent_request WHERE subject_id=?').get(subjectId))
+          if (decision && db.prepare('SELECT 1 FROM agent_request WHERE subject_id=?').get(subjectId))
             throw new AgentError('stale_request', 'This request has changed')
           throw new AgentError('unknown_person', 'Unknown person')
         }

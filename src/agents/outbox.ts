@@ -559,7 +559,12 @@ export function createOutbox(
             .some((row) => !isReceipt(row.reason))
         )
           return 'lost'
-        if (db.prepare("SELECT 1 FROM agent_outbox WHERE chat_id=? AND state='claimed'").get(id)) return 'unsettled'
+        const claimed = db
+          .prepare<[unknown], { reason: string | null }>(
+            "SELECT reason FROM agent_outbox WHERE chat_id=? AND state='claimed'"
+          )
+          .all(id)
+        if (claimed.some((row) => !isReceipt(row.reason))) return 'unsettled'
         return 'other'
       })
     }
