@@ -38,7 +38,12 @@ function fakeRuntime(core: Installation) {
     const response = await fetch(`http://127.0.0.1:${core.ports.gateway}/v3/aira/link/${path}`, {
       method: 'POST',
       headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
-      body: JSON.stringify({ schemaVersion: 3, runtimeId, ...(path === 'sync' ? { seq: ++seq } : {}), ...body })
+      body: JSON.stringify({
+        schemaVersion: 3,
+        runtimeId,
+        ...(path === 'sync' ? { seq: ++seq, capabilities: ['admission'] } : {}),
+        ...body
+      })
     })
     expect(response.ok, `link ${path} ${response.status}`).toBe(true)
     return response
