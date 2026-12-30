@@ -922,7 +922,8 @@ step('takes a sign-in from another tab and drops what the old credential left', 
   await page.unroute(setupRoute + '/confirm')
 
   // A read that is out belongs to the old credential too, and a confirmation that hangs holds back no newer read.
-  const fresh = page.waitForResponse(setupRoute)
+  // Not a late refusal of the wrong credential: the page drops that one unread, and its body never arrives here.
+  const fresh = page.waitForResponse((r) => r.url().endsWith('/owner-api/core/setup') && r.ok())
   await core.refocus()
   const old = await (await fresh).json()
   let answer = () => {}
