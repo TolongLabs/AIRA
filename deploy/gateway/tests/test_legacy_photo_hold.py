@@ -364,6 +364,23 @@ class Findings(Harness):
                 self.assertEqual((self.world.released, self.world.quoted), (["m"], [] if asked else ["p"]))
                 self.assertEqual([r["owned"] for r in self.helper.records.values()], [asked])
 
+    async def test_an_owned_answer_as_the_wait_of_the_stop_ends_is_recorded(self):
+        # The drain waits on this answer. On a machine that stalls, it is seen only once the stop's wait has ended.
+        answer = asyncio.Event()
+
+        async def admit(_config, _payload):
+            await answer.wait()
+            return OWNED
+
+        self.helper._admit = admit
+        await self.take(event("p", body="show me a photo of a seedling"))
+        await asyncio.sleep(0.01)
+        self.assertEqual(len(self.helper.drains), 1)
+        asyncio.get_running_loop().call_later(1.1 * SCALED["STOP_SECONDS"], answer.set)
+        await self.shut_down()
+        self.assertEqual(self.world.quoted, [])
+        self.assertEqual([record["owned"] for record in self.helper.records.values()], [True])
+
     async def test_a_dispatch_that_ends_quietly_after_the_cancellation_gets_the_line(self):
         async def give_up(_item):
             try:
