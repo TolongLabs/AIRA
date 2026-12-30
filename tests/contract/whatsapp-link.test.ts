@@ -4,7 +4,7 @@ import { chmodSync, cpSync, existsSync, readFileSync, statSync, writeFileSync } 
 import { createServer, request } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join, resolve } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type App, createApp } from '../../src/app.js'
 import { createLogger } from '../../src/records/logger.js'
 import { createWhatsAppLink, LinkError, type WhatsAppLink } from '../../src/whatsapp/link.js'
@@ -20,17 +20,33 @@ const MODULES = '10'.repeat(220) + '1'
 const BUILD = 'unknown'
 const bundleId = loadBundleRegistry().id
 
+// A directory that cannot be synced: the rename has happened, its durability is unknown.
+const disk = vi.hoisted(() => ({ failDirectorySync: false }))
+vi.mock('node:fs', async (load) => {
+  const fs = await load<typeof import('node:fs')>()
+  const fsyncSync = (fd: number) => {
+    if (disk.failDirectorySync && fs.fstatSync(fd).isDirectory()) throw new Error('EIO')
+    fs.fsyncSync(fd)
+  }
+  return { ...fs, fsyncSync }
+})
+
 const apps: App[] = []
 const logs: string[] = []
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.close()
   logs.splice(0)
+  disk.failDirectorySync = false
 })
 
 function clock() {
   // Each core starts ten seconds before the first request, past its start-up wait.
   let at = Date.parse('2029-12-31T23:59:50.000Z')
-  return { now: () => new Date(at), advance: (ms: number) => (at += ms) }
+  return {
+    now: () => new Date(at),
+    monotonic: () => at,
+    advance: (ms: number) => (at += ms)
+  }
 }
 
 function syncBody(runtimeId: string, over: Record<string, unknown> = {}) {
@@ -50,13 +66,18 @@ function syncBody(runtimeId: string, over: Record<string, unknown> = {}) {
 
 function setup(root = tmpDir('aira-wa-'), time = clock(), hermes = { active: false }) {
   const invalidated: string[] = []
+  const grants = { fail: false }
   const link = createWhatsAppLink({
     dataRoot: root,
     bundleId,
     buildSha: BUILD,
     now: time.now,
+    monotonic: time.monotonic,
     hermesActive: () => hermes.active,
-    onBindingInvalidated: (binding) => invalidated.push(binding.account)
+    onBindingInvalidated: (binding) => {
+      if (grants.fail) throw new Error('grants unavailable')
+      invalidated.push(binding.account)
+    }
   })
   time.advance(10_000)
   const runtimeId = randomUUID()
@@ -84,7 +105,7 @@ function setup(root = tmpDir('aira-wa-'), time = clock(), hermes = { active: fal
     return attempt.attemptId!
   }
   const ready = (account = ACCOUNT) => link.confirm({ attemptId: linked(account) })
-  return { root, time, link, invalidated, runtimeId, sync, connected, ahead, send, pair, linked, ready }
+  return { root, time, link, invalidated, grants, runtimeId, sync, connected, ahead, send, pair, linked, ready }
 }
 
 function refusal(run: () => unknown): [number, string] {
@@ -99,7 +120,7 @@ function refusal(run: () => unknown): [number, string] {
 
 const stored = (root: string) => readFileSync(join(root, 'standalone', 'whatsapp.json'), 'utf8')
 const restart = (root: string, time = clock()) =>
-  createWhatsAppLink({ dataRoot: root, bundleId, buildSha: BUILD, now: time.now })
+  createWhatsAppLink({ dataRoot: root, bundleId, buildSha: BUILD, now: time.now, monotonic: time.monotonic })
 
 describe('managed WhatsApp pairing states', () => {
   it('goes from absent through a code to ready', () => {
@@ -365,7 +386,8 @@ describe('managed WhatsApp pairing states', () => {
     const before = setup()
     before.ready()
     const newer = 'b'.repeat(64)
-    const link = createWhatsAppLink({ dataRoot: before.root, bundleId: newer, buildSha: 'next', now: before.time.now })
+    const { now, monotonic } = before.time
+    const link = createWhatsAppLink({ dataRoot: before.root, bundleId: newer, buildSha: 'next', now, monotonic })
     before.time.advance(10_000)
     const answer = link.sync(
       syncBody(randomUUID(), { bundleId: newer, buildSha: 'next', session: before.link.view().attemptId })
@@ -468,6 +490,206 @@ describe('managed WhatsApp pairing states', () => {
     }
   })
 
+  it('stays closed when another account and a missing session meet a failing write', () => {
+    const { root, link, ready, sync, connected, invalidated } = setup()
+    const { attemptId } = ready()
+    const directory = join(root, 'standalone')
+    chmodSync(directory, 0o500)
+    try {
+      expect(sync({ phase: 'running', account: OTHER, session: null }).desired).toBe('idle')
+      expect(sync({ session: attemptId }).desired).toBe('idle')
+      expect(connected().desired).toBe('idle')
+      expect(link.view().online).toBe(false)
+    } finally {
+      chmodSync(directory, 0o700)
+    }
+    expect(sync({ session: attemptId }).desired).not.toBe('run')
+    expect(link.view().state).not.toBe('ready')
+    expect(invalidated).toEqual([ACCOUNT])
+  })
+
+  it('stays closed after an unlink whose durability is unknown, until the record is read back', () => {
+    const { root, link, ready, sync, connected } = setup()
+    const { attemptId, generation } = ready()
+    disk.failDirectorySync = true
+    expect(() => link.unlink({ expectedGeneration: generation })).toThrow()
+    expect(JSON.parse(stored(root)).state).toBe('unlinked')
+    expect(sync({ session: attemptId }).desired).toBe('idle')
+    expect(connected().desired).toBe('idle')
+    expect(link.view().online).toBe(false)
+    disk.failDirectorySync = false
+    expect(sync({ session: attemptId }).desired).toBe('unlink')
+    expect(link.view().state).toBe('unlinked')
+  })
+
+  it('stays closed while the stored record is not the one in memory', () => {
+    const { root, link, ready, sync, connected } = setup()
+    ready()
+    const path = join(root, 'standalone', 'whatsapp.json')
+    disk.failDirectorySync = true
+    expect(sync({ phase: 'running', account: OTHER }).desired).toBe('idle')
+    disk.failDirectorySync = false
+    writeFileSync(path, '{}\n')
+    expect(connected().desired).toBe('idle')
+    expect(link.view().online).toBe(false)
+    expect(stored(root)).toBe('{}\n')
+  })
+
+  it('stays closed when the grants cannot be invalidated, and finishes later', () => {
+    const { link, ready, sync, grants, invalidated } = setup()
+    const { attemptId, generation } = ready()
+    grants.fail = true
+    expect(() => link.unlink({ expectedGeneration: generation })).toThrow()
+    expect(sync({ session: attemptId }).desired).toBe('idle')
+    grants.fail = false
+    expect(sync({ session: attemptId }).desired).toBe('unlink')
+    expect(invalidated).toEqual([ACCOUNT])
+  })
+
+  it('refuses credentials that are malformed or not all different', () => {
+    const value = 'c'.repeat(64) + '\n'
+    const token = (root: string, name: string) => join(root, 'standalone', name)
+    for (const [left, right] of [
+      ['owner.token', 'gateway.token'],
+      ['owner.token', 'whatsapp-link.token'],
+      ['gateway.token', 'whatsapp-link.token']
+    ] as const) {
+      const { root } = setup()
+      for (const name of [left, right]) writeFileSync(token(root, name), value, { mode: 0o600 })
+      expect(() => restart(root)).toThrow()
+    }
+    for (const name of ['owner.token', 'gateway.token', 'whatsapp-link.token']) {
+      const { root } = setup()
+      writeFileSync(token(root, name), 'd'.repeat(64), { mode: 0o600 })
+      expect(() => restart(root)).toThrow()
+    }
+  })
+
+  it('treats a contradictory record as damaged', () => {
+    const ended = { state: 'failed', reason: 'bridge_exited' }
+    for (const change of [
+      { reason: 'wrong_account' },
+      { cleanup: true },
+      { expiresAt: '2030-01-01T00:03:00.000Z' },
+      { state: 'linked_unapproved', reason: 'timeout' },
+      { state: 'linked_unapproved', cleanup: true },
+      { state: 'awaiting_scan', expiresAt: '2030-01-01T00:03:00.000Z', reason: 'timeout' },
+      { state: 'awaiting_scan', expiresAt: '2030-01-01T00:03:00.000Z', cleanup: true },
+      { state: 'prepared' },
+      { state: 'absent' },
+      { ...ended, reason: null },
+      { ...ended, expiresAt: '2030-01-01T00:03:00.000Z' },
+      { state: 'unlinked', reason: 'owner_cancelled' }
+    ]) {
+      const { root, ready } = setup()
+      ready()
+      writeFileSync(
+        join(root, 'standalone', 'whatsapp.json'),
+        JSON.stringify({ ...JSON.parse(stored(root)), ...change })
+      )
+      expect(() => restart(root), JSON.stringify(change)).toThrow()
+    }
+  })
+
+  it('gives an idle runtime no lease and changes nothing in its first ten seconds', () => {
+    const before = setup()
+    const { attemptId } = before.ready()
+    const invalidated: string[] = []
+    const after = createWhatsAppLink({
+      dataRoot: before.root,
+      bundleId,
+      buildSha: BUILD,
+      now: before.time.now,
+      monotonic: before.time.monotonic,
+      onBindingInvalidated: (binding) => invalidated.push(binding.account)
+    })
+    expect(after.active()).toBe(true)
+    const idle = syncBody(randomUUID())
+    expect(after.sync(idle)).toMatchObject({ desired: 'idle' })
+    expect(after.view().state).toBe('ready')
+    expect(invalidated).toEqual([])
+    const real = syncBody(randomUUID(), { phase: 'running', account: ACCOUNT, session: attemptId })
+    expect(after.sync(real).desired).toBe('run')
+    before.time.advance(10_000)
+    expect(after.active()).toBe(false)
+  })
+
+  it('asks a runtime it does not hear yet to send its event again', () => {
+    const before = setup()
+    const { attemptId, generation } = before.ready()
+    const after = restart(before.root, before.time)
+    const event = { schemaVersion: 3, runtimeId: randomUUID(), attemptId, generation }
+    const send = () => after.event({ ...event, type: 'failed', reason: 'logged_out' })
+    expect(refusal(send)).toEqual([503, 'starting'])
+    before.time.advance(10_000)
+    expect(refusal(send)).toEqual([409, 'runtime_conflict'])
+  })
+
+  it('does not hold an account report of an ended binding against the next pairing', () => {
+    const { link, ready, sync, send, connected } = setup()
+    ready()
+    send({ type: 'failed', reason: 'logged_out' })
+    const attempt = link.pair({ expectedGeneration: link.view().generation })
+    sync({ phase: 'idle', account: OTHER })
+    send({ type: 'linked', account: ACCOUNT })
+    link.confirm({ attemptId: attempt.attemptId })
+    expect(connected().desired).toBe('run')
+  })
+
+  it('measures the lease with the monotonic clock only', () => {
+    const root = tmpDir('aira-wa-')
+    let wall = Date.parse('2030-01-01T00:00:00.000Z')
+    let mono = 0
+    const link = createWhatsAppLink({
+      dataRoot: root,
+      bundleId,
+      buildSha: BUILD,
+      now: () => new Date(wall),
+      monotonic: () => mono
+    })
+    mono += 10_000
+    link.sync(syncBody(randomUUID()))
+    wall += 3_600_000
+    expect(link.active()).toBe(true)
+    wall -= 7_200_000
+    mono += 10_000
+    expect(link.active()).toBe(false)
+  })
+
+  it('never shows an earlier code of the attempt again', () => {
+    const { link, time, send, pair, ahead, sync } = setup()
+    const { attemptId } = pair()
+    const code = (modules: string, ms = 20_000) => send({ type: 'code', size: 21, modules, expiresAt: ahead(ms) })
+    const other = '0'.repeat(441)
+    code(MODULES)
+    code(other)
+    code(MODULES, 60_000)
+    expect(link.code({ attemptId }).modules).toBe(other)
+    for (const step of [9_000, 9_000, 3_000]) {
+      sync()
+      time.advance(step)
+    }
+    code(MODULES, 60_000)
+    code(other, 60_000)
+    expect(refusal(() => link.code({ attemptId }))).toEqual([410, 'code_expired'])
+  })
+
+  it('is online only for a compatible runtime with a running bridge of the bound account', () => {
+    const { link, ready, sync, connected } = setup()
+    ready()
+    connected()
+    expect(link.view().online).toBe(true)
+    for (const over of [
+      { phase: 'paired', account: ACCOUNT },
+      { phase: 'stopping', account: ACCOUNT },
+      { phase: 'running', account: null },
+      { phase: 'running', account: ACCOUNT, buildSha: 'other-build' }
+    ]) {
+      sync(over)
+      expect(link.view().online, JSON.stringify(over)).toBe(false)
+    }
+  })
+
   it('refuses bodies outside the strict shapes', () => {
     const { link, sync, send, pair } = setup()
     expect(refusal(() => sync({ extra: true }))).toEqual([400, 'invalid_body'])
@@ -500,6 +722,7 @@ async function start(root: string) {
     env: { AIRA_INSTALL_MODE: 'standalone' },
     logger: createLogger({ level: 'debug', module: 'test', sink: (line) => logs.push(line) }),
     now: time.now,
+    monotonic: time.monotonic,
     clients: { main: queueModel([]) }
   })
   apps.push(app)

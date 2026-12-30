@@ -65,9 +65,17 @@ export function treeMatches(bridgeDir: string, expected: string): boolean {
   }
 }
 
+/** A second hard link makes a file reachable from outside this directory: it is not the bridge's own. */
+function assertSingleLinks(sessionDir: string): void {
+  for (const entry of readdirSync(sessionDir, { withFileTypes: true })) {
+    if (entry.isFile() && lstatSync(join(sessionDir, entry.name)).nlink > 1) throw new Error('linked session file')
+  }
+}
+
 /** Throws unless the directory is private and holds only the bridge's session files. */
 export function checkSession(sessionDir: string): void {
   assertPrivateDirectory(sessionDir)
+  assertSingleLinks(sessionDir)
   for (const entry of readdirSync(sessionDir, { withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith('.json')) throw new Error('unexpected session entry')
   }
@@ -111,6 +119,8 @@ export function sessionAttempt(sessionDir: string, beingWritten: boolean): strin
 /** Removes the session files: regular `*.json` files at the top level. Anything else is left alone. */
 export function deleteSession(sessionDir: string): void {
   ensurePrivateDirectory(sessionDir)
+  // Foreign content of this kind is refused before anything is deleted.
+  assertSingleLinks(sessionDir)
   for (const entry of readdirSync(sessionDir, { withFileTypes: true })) {
     if (entry.isFile() && entry.name.endsWith('.json')) rmSync(join(sessionDir, entry.name), { force: true })
   }

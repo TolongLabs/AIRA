@@ -155,6 +155,8 @@ export interface AppOptions {
   repositoryCharactersDir?: string
   harnessRulesPath?: string
   now?: () => Date
+  /** Milliseconds that never jump. Only the managed WhatsApp lease reads it. */
+  monotonic?: () => number
 }
 
 export interface App {
@@ -1276,6 +1278,7 @@ export async function createApp(options: AppOptions): Promise<App> {
           bundleId: loadBundleRegistry().id,
           buildSha: options.env.AIRA_BUILD_SHA ?? 'unknown',
           now,
+          monotonic: options.monotonic,
           hermesActive: () => standaloneGateway!.status().state !== 'disconnected'
         })
       } catch {

@@ -23,7 +23,11 @@ emit({ event: 'ignored', reason: 'allowlist_mismatch', chatId: '1234567@s.whatsa
 process.stdout.write('x'.repeat(70_000) + '\n')
 emit({ event: 'started', session })
 if (pairOnly) emit({ event: 'qr', qr: 'placeholder-pairing-payload' })
-else connected()
+else {
+  connected()
+  // The connection is gone again before the runtime can report it.
+  if (existsSync(join(home, 'flap'))) emit({ event: 'disconnected', reason: 408 })
+}
 
 setInterval(() => {
   const path = join(home, 'trigger')
