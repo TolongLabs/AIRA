@@ -23,7 +23,8 @@ export interface CharacterPage {
  *  the pack is no longer the one the draft chose. */
 export type CharacterOutcome =
   | { name: 'written' | 'unwritten' | 'staged' | 'kept' | 'refused' | 'changed' | 'overtaken' }
-  | { name: 'failed'; error: unknown }
+  /** `unsent`: a clear whose status read failed, so nothing was sent. */
+  | { name: 'failed'; error: unknown; unsent?: boolean }
 
 export async function characterAction(page: CharacterPage, id: string | null): Promise<CharacterOutcome> {
   const action = page.begin()
@@ -43,7 +44,7 @@ export async function characterAction(page: CharacterPage, id: string | null): P
       if (page.overtaken(action)) return { name: 'overtaken' }
       if (chat) page.seen(n, chat)
     } catch (error) {
-      return page.overtaken(action) ? { name: 'overtaken' } : { name: 'failed', error }
+      return page.overtaken(action) ? { name: 'overtaken' } : { name: 'failed', error, unsent: id === null }
     }
     if (!page.gated()) return { name: (await page.write(id)) ? 'written' : 'unwritten' }
   }

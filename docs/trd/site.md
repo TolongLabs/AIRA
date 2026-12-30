@@ -145,6 +145,13 @@ the dashboard's down colour; the text always names the state.
 | `PUT /api/settings`              | `{ "level", "scope", "key", "value" }`; `value: null` clears the row                                           | `level`, `scope`, `key`, `value`, `changed`     |
 | `PUT /api/characters/:id/footer` | `{ "icon"?, "labels"?: { "<kind>": string or null } }`; `null` clears a key                                    | `id`, `toolFooter`, `changed`                   |
 
+A standalone installation also takes an optional `characterRevision` on `PUT /api/settings`, with the key
+`character` and a pack id as `value`. It is the pack `revision` that the owner reviewed. The transaction that writes the
+setting compares it, after `expectedRevision`. A revision that cannot be computed in full is refused with 409
+`unverifiable_character`, and a different one with 409 `stale_character`. A refused write changes nothing. With
+another key or a `null` value it is 400 `invalid_body`. A host-managed installation does not accept it: 400
+`invalid_body`.
+
 The dashboard footer editor reads `GET /owner-api/core/characters/:id/footer` for `id`, `toolFooter` and
 the full pack `revision`. Its `PUT` to the same path includes `expectedRevision`. A missing revision returns 428. A stale revision returns 409 and preserves the local draft until the owner chooses to reload. The Studio
 writer verifies the resulting pack and returns the saved footer, revision and `changed`. A no-op leaves the
@@ -197,7 +204,8 @@ revision.
 
 `expectedRevision` is the chat's opaque `activationRevision`, which a standalone `GET /api/chats` returns for each
 chat and a host-managed one omits. It covers the chat's `settingsRevision` and its newest status change, so turning
-replies on or off makes an older preview stale. `settingsRevision` and the settings writes do not change.
+replies on or off makes an older preview stale. `settingsRevision` does not change. `GET /api/chats` reads the newest
+status changes of all listed chats in one query.
 
 One transaction writes the chat-level `character` and the active status, with their `setting_change` rows. The write
 is refused whole, and neither value changes, when, checked in this order:
@@ -274,6 +282,8 @@ or the pack disappears, the form keeps the choice visible, says why and asks the
   refused. The page says it is not confirmed, reads the chat again, offers Retry if that read fails and allows no
   activation until a read that started afterwards succeeds.
 - The page says replies are on only after a read that started after the answer shows the chat active.
+- An unknown result that then reads back an active chat with the previewed character is a success. With another
+  character, the preview stays under the notice of another session's activation.
 - A finished activation clears its preview, so the next one previews the chat's character as it is then.
 - A successful answer that is unreadable or malformed is a failed read: the page keeps what it had and reports it. A
   standalone chats or characters answer is malformed when any field Chat Settings uses is missing or of the wrong kind.
@@ -285,8 +295,9 @@ with that reason.
 
 Every character write from a standalone Chat Settings page obeys the same rule, including a draft applied after a
 conflict. Before it writes to a chat it shows as active, the page reads the status again. A chat that needs the block
-gets the choice staged in the preview and nothing written; a clear writes nothing, says why and stays a draft. What that
-read returned stays on the page even if a later read fails.
+gets the choice staged in the preview and nothing written; a clear writes nothing, says why and stays a draft. A clear
+whose status read fails is not sent: the page reports the failure and keeps it as a draft. What that read returned stays
+on the page even if a later read fails.
 
 A conflicting character draft can be applied only while the preview accepts a choice. A conflict closes only when its
 own key was written, its choice was accepted or the owner discards it; a write of another key leaves it, and so does the
@@ -296,14 +307,21 @@ there. After the page is left, no late write tells the owner anything, and none 
 longer loaded stays, says why and offers Discard.
 
 A character draft keeps the chosen pack's source and revision. Applying it first reads the characters again; a pack that
-differs keeps the draft, says so and writes nothing. A choice the preview accepts and a confirmed activation settle the
+differs keeps the draft, says so and writes nothing. The write then carries the reviewed revision as
+`characterRevision`, so a pack that changes while the draft is applied is refused too. That refusal keeps the draft, and
+the page reads the characters again. A choice the preview accepts and a confirmed activation settle the
 character drafts made before them. Discarding a draft also settles every application of it that is still out.
 
-In standalone, a setting write answered without a readable receipt for it is unconfirmed: the page says so, settles no
-draft and reads again.
+In standalone, a setting write is refused only by a 400 to 499 answer with the server's own error code. A transport
+failure, any other failed answer, or a success without a readable receipt leaves it unconfirmed: the page says so,
+settles no draft and reads again. Chat Access says that its save is not confirmed and keeps its draft. A receipt holds
+the written `level`, `scope`, `key` and `value` and a boolean `changed`.
+
+Standalone Chat Defaults shows a settings snapshot only when it has a `revision`, `values` and `effective` entries. A
+malformed answer is a failed read, and the page keeps the last good snapshot.
 
 A preview that another session's activation overtakes stays on screen. It says that replies are on and which character
-answers now, until the owner dismisses it.
+answers now, by display name and pack id, until the owner dismisses it.
 
 Character Studio's Import source list and the Simulator's saved persona list follow the same rule in standalone; a
 host-managed installation lists every pack there.

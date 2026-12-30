@@ -5,7 +5,7 @@ import { Input } from '@/components/ui'
 import { ChatGlyph } from './profile-image'
 import { FormSelect } from './form-select'
 import { WorkspaceTools } from './workspace-tools'
-import { core, type CoreCharacter, type CoreChat } from '@/lib/core'
+import { core, reasonText, type CoreCharacter, type CoreChat } from '@/lib/core'
 import { personaChoices, personaLabel, STARTER_ID } from '@/lib/chat-view-model'
 import { InstallationContext } from './context'
 import { chatHref } from './navigation'
@@ -89,8 +89,11 @@ export default function Directory() {
   }
   async function assignPersona(chat: CoreChat) {
     if (!chat.settingsRevision) throw new Error('Chat revision unavailable. Refresh the directory.')
-    const send = installation === 'standalone' ? core.confirmSetting : core.setSetting
-    await send('chat', chat.chatId, 'character', personaId, chat.settingsRevision)
+    const args = ['chat', chat.chatId, 'character', personaId, chat.settingsRevision] as const
+    if (installation !== 'standalone') return void (await core.setSetting(...args))
+    await core.confirmSetting(...args).catch((error: unknown) => {
+      throw new Error(reasonText(error))
+    })
   }
 
   const viewParams = new URLSearchParams(location.search)

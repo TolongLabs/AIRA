@@ -1,4 +1,4 @@
-import { readFileSync, rmSync } from 'node:fs'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
@@ -1575,7 +1575,7 @@ it('keeps a preview, and says who answers, when another session turns replies on
     await renameChat(page, 'Fixture Chat', 'Fixture Renamed')
     const notice = block.getByRole('alert')
     await notice
-      .getByText('This chat turned replies on since your preview. It answers as Example now.')
+      .getByText('This chat turned replies on since your preview. It answers as Example (example) now.')
       .waitFor({ timeout: 8_000 })
     expect(await block.locator('dd').nth(1).textContent()).toBe('sample')
     expect(await approve.isDisabled()).toBe(true)
@@ -1632,6 +1632,125 @@ it('calls a setting write with an unreadable answer unconfirmed, and keeps the d
     expect(await page.getByText('Nothing changed.').count()).toBe(0)
     // The uploaded pack is named "Example"; the starter would read "Example · starter".
     await expect.poll(() => global.textContent()).toBe('Example')
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('applies no character draft to a pack that changes while the draft is applied', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    const { apply, character } = await conflicted(at)
+    const card = join(at.root, 'characters', 'sample', 'card.yml')
+    // Studio saves in another tab after the page has verified the pack, and before the write.
+    await page.route(CHATS, async (route) => {
+      writeFileSync(card, readFileSync(card, 'utf8') + '# edited elsewhere\n')
+      await route.continue()
+    })
+    await apply.click()
+    await page.getByText('That character changed since you chose it', { exact: false }).waitFor({ timeout: 8_000 })
+    expect(await apply.isDisabled()).toBe(true)
+    expect(character()).toBe('"example"')
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('keeps the preview when a lost answer reads back another character', async () => {
+  const at = await standalone()
+  try {
+    const { page, block, approve } = at
+    addPack(at.root, 'sample')
+    await page.goto(at.settings + '#access')
+    await at.choose('example · built in')
+    const chatId = at.chat.chatId
+    await page.route(STATUS, async (route) => {
+      setSetting(at.app.storage, { level: 'chat', scope: chatId, key: 'character', value: 'sample', actor: 'fixture' })
+      setChatStatus(at.app.storage, { chatId, status: 'active', actor: 'fixture' })
+      await route.abort()
+    })
+    await approve.click()
+    const notice = block.getByRole('alert')
+    await notice
+      .getByText('This chat turned replies on since your preview. It answers as Example (sample) now.')
+      .waitFor({ timeout: 8_000 })
+    expect(await block.locator('dd').nth(1).textContent()).toBe('example')
+    await notice.getByRole('button', { name: 'Dismiss', exact: true }).click()
+    await block.waitFor({ state: 'hidden' })
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('calls a sender write with a lost answer unconfirmed, and reads the chat again', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    answering(at)
+    const chatId = at.chat.chatId
+    setSetting(at.app.storage, {
+      level: 'chat',
+      scope: chatId,
+      key: 'allowedSenders',
+      value: ['one'],
+      actor: 'fixture'
+    })
+    await page.goto(at.settings + '#access')
+    await page.getByRole('button', { name: 'Edit who may write', exact: true }).click()
+    await page.getByRole('radio', { name: 'Allow everyone', exact: true }).check()
+    await page.getByRole('button', { name: 'Review', exact: true }).click()
+    // The core commits, and the connection drops before the receipt arrives.
+    await page.route(SETTINGS, async (route) => {
+      await route.fetch()
+      await route.abort()
+    })
+    await page.getByRole('button', { name: 'Confirm save', exact: true }).click()
+    await page.getByText('The save result is not confirmed. Your draft is kept', { exact: false }).waitFor()
+    await page.getByText('Everyone in this direct chat may write.').waitFor({ timeout: 8_000 })
+    expect(await page.getByText('The core refused it.', { exact: false }).count()).toBe(0)
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('keeps a clear that was never sent because the status could not be read', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    setSetting(at.app.storage, { level: 'global', scope: '', key: 'character', value: 'example', actor: 'fixture' })
+    const character = answering(at)
+    await page.goto(at.settings + '#character')
+    const clear = page.getByRole('button', { name: 'Use Defaults', exact: true })
+    await clear.waitFor()
+    await page.route(CHATS, (route) => route.fulfill(down))
+    await clear.click()
+    await page.getByText('Your draft for character: Inherit').waitFor({ timeout: 8_000 })
+    expect(character()).toBe('"example"')
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('keeps the last good Chat Defaults when a save and its readback are cut off', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    addPack(at.root, 'sample')
+    await page.goto(at.origin + '/app/preview/chats/defaults')
+    const global = page.getByRole('button', { name: /^character, / })
+    await global.click()
+    await page.getByRole('option').first().waitFor()
+    await page.route(SETTINGS + '**', async (route) => {
+      if (route.request().method() === 'PUT') await route.fetch()
+      await route.fulfill(truncated)
+    })
+    const reread = page.waitForResponse((res) => res.request().method() === 'GET' && res.url().includes('/settings?'))
+    await page.getByRole('option').filter({ hasText: 'sample · uploaded' }).click()
+    await page.getByText('The save result is not confirmed.', { exact: false }).first().waitFor({ timeout: 8_000 })
+    await reread
+    await page.waitForTimeout(500)
+    await global.waitFor()
   } finally {
     await at.close()
   }

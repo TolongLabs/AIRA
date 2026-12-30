@@ -336,6 +336,9 @@ function after(names: string[]): World {
   }, start())
 }
 
+/** The page once the read that follows the last answer has succeeded. */
+const readBack = (names: string[]) => settleRead(after(names), 'chats', 0, true).page
+
 /** Every order of every enabled step up to `depth`. Worlds that are alike are walked once and counted as many. */
 function explore(from: string[], depth: number, reached: Set<string>) {
   let layer = new Map<string, { world: World; paths: number; trail: string[] }>([
@@ -385,6 +388,21 @@ describe('activation state', () => {
     page = reduce(page, { type: 'choose', id: 'b', action: page.actions })
     expect(reduce(page, { type: 'choose', id: 'a', action: older })).toBe(page)
     expect(page.preview?.pack.id).toBe('b')
+  })
+
+  it('keeps the preview when an unknown result reads back another character, and names the winner', () => {
+    const page = readBack(['preselect', 'activate', 'other tab activates b', 'core handles', 'answer lost'])
+    expect(page.preview?.pack.id).toBe('a')
+    expect(notice(page)).toEqual({
+      text: 'This chat turned replies on since your preview. It answers as b (b) now.',
+      action: 'Dismiss'
+    })
+  })
+
+  it('takes an unknown result that reads back the previewed character as a success', () => {
+    const page = readBack(['preselect', 'activate', 'core handles', 'answer lost'])
+    expect(page.preview).toBeNull()
+    expect(notice(page)).toBeUndefined()
   })
 
   it('keeps activation disabled while an older read is still out', () => {

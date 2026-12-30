@@ -18,9 +18,9 @@ export interface ChatAccessProps {
   chatType: 'dm' | 'group'
   /** True when the value is inherited from above this chat. */
   inherited: boolean
-  /** Persist the staged value. Null clears it back to inherited. False, or a
-      throw, keeps the draft so the owner can compare and try again. */
-  save: (next: ChatAccessValue | null) => Promise<boolean>
+  /** Persist the staged value. Null clears it back to inherited. False, 'unconfirmed'
+      or a throw keeps the draft so the owner can compare and try again. */
+  save: (next: ChatAccessValue | null) => Promise<boolean | 'unconfirmed'>
 }
 
 /** One sender id problem, or null when the candidate can join the staged list. */
@@ -157,7 +157,11 @@ export function ChatAccess({ current, chatId, chatType, inherited, save }: ChatA
     setNotice(null)
     try {
       const ok = await save(pending)
-      if (ok) {
+      if (ok === 'unconfirmed') {
+        setNotice(
+          'The save result is not confirmed. Your draft is kept: check who may write above, then confirm again or cancel.'
+        )
+      } else if (ok) {
         setEditing(false)
         setReviewing(false)
         setClearing(false)

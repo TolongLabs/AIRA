@@ -14,7 +14,7 @@ import type { Storage } from '../storage/database.js'
 import type { DataPaths } from '../storage/startup.js'
 import type { ToolRegistry } from '../tools/registry.js'
 import type { ToolMode } from '../tools/types.js'
-import { chatActivationRevision } from './chat-activation.js'
+import { listedActivationRevisions } from './chat-activation.js'
 import { hasPortrait } from './dashboard-media.js'
 import { resolveOwnerTarget } from './owner-message.js'
 import { getStudioFooter, StudioPackError } from './studio-packs.js'
@@ -154,6 +154,8 @@ function handleChats(deps: SiteApiDeps, dashboard: boolean): RouteResult {
         ).map((row) => [row.chat_id, row.last_seen])
       )
   )
+  const activationRevisionOf =
+    deps.installationMode === 'standalone' ? deps.storage.read(listedActivationRevisions) : undefined
   const chats = rawChats.map((chat) => {
     const label =
       chat.label ||
@@ -170,11 +172,7 @@ function handleChats(deps: SiteApiDeps, dashboard: boolean): RouteResult {
       label,
       settings: snapshot.effective,
       settingsRevision: snapshot.revision,
-      ...(deps.installationMode === 'standalone'
-        ? {
-            activationRevision: deps.storage.read((db) => chatActivationRevision(db, chat.chatId, snapshot.revision))
-          }
-        : {})
+      ...(activationRevisionOf ? { activationRevision: activationRevisionOf(chat.chatId, snapshot.revision) } : {})
     }
   })
   return ok({ chats })

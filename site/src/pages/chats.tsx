@@ -795,34 +795,50 @@ function ChatRow({
     }
   }, [focusRequest, chat.chatId])
 
-  const run = async (work: () => Promise<{ changed: boolean }>, done: string): Promise<boolean> => {
+  const run = async (
+    work: () => Promise<{ changed: boolean }>,
+    done: string,
+    unconfirmed?: () => void
+  ): Promise<boolean> => {
     setBusy(true)
     const ok = await drafts.deliver(work, {
       done: (result) => toast(result.changed ? done : 'Nothing changed.'),
       failed: (error) => {
         toast(reasonText(error), false)
         // A fresh read decides what an unconfirmed write did.
-        if (error instanceof CoreError && error.code === 'unconfirmed_write') onChanged()
+        if (error instanceof CoreError && error.code === 'unconfirmed_write') {
+          unconfirmed?.()
+          onChanged()
+        }
+        // The pack is not the reviewed one, which the draft then shows.
+        if (error instanceof CoreError && ['stale_character', 'unverifiable_character'].includes(error.code))
+          charactersRead.reload()
       }
     })
     if (ok) onChanged()
     setBusy(false)
     return ok
   }
-  const write = (key: string, value: unknown, of?: { about?: string; origin?: number }) =>
+  const write = (
+    key: string,
+    value: unknown,
+    of?: { about?: string; origin?: number },
+    { characterRevision, unconfirmed }: { characterRevision?: string; unconfirmed?: () => void } = {}
+  ) =>
     run(
       () =>
         drafts.write(
           key,
           value,
           chat.settingsRevision,
-          () => {
-            const send = standalone ? core.confirmSetting : core.setSetting
-            return send('chat', chat.chatId, key, value, chat.settingsRevision)
-          },
+          () =>
+            standalone
+              ? core.confirmSetting('chat', chat.chatId, key, value, chat.settingsRevision, characterRevision)
+              : core.setSetting('chat', chat.chatId, key, value, chat.settingsRevision),
           of
         ),
-      value === null ? 'This chat now inherits it.' : 'Saved for this chat.'
+      value === null ? 'This chat now inherits it.' : 'Saved for this chat.',
+      unconfirmed
     )
   /* Every character write from this page passes here (docs/trd/site.md#starter-selection). A standalone chat that
      is gated, or turns out to be on a fresh read, gets the choice staged and nothing written. */
@@ -842,7 +858,14 @@ function ChatRow({
           return { n, chat: now && chatFacts(now) }
         },
         seen: activation.seen,
-        write: (value) => write('character', value, { about, origin: applied?.origin }),
+        write: (value) =>
+          write(
+            'character',
+            value,
+            { about, origin: applied?.origin },
+            // `about` is `source:revision`. A draft applied sends the revision the owner reviewed.
+            { characterRevision: value === null ? undefined : applied?.about?.split(':')[1] }
+          ),
         choose: activation.choose,
         verify:
           applied && id !== null
@@ -857,7 +880,11 @@ function ChatRow({
     setBusy(false)
     // An overtaken action leaves the page to the newer one.
     if (outcome.name === 'overtaken') return false
-    if (outcome.name === 'failed') toast(reasonText(outcome.error), false)
+    if (outcome.name === 'failed') {
+      toast(reasonText(outcome.error), false)
+      // An applied draft is still there; a first clear has none yet.
+      if (outcome.unsent && !applied) drafts.keep('character')
+    }
     if (outcome.name === 'refused') toast(reasonText(new CoreError(400, 'unknown_character')), false)
     if (outcome.name === 'kept') {
       drafts.keep('character')
@@ -1516,7 +1543,13 @@ function ChatRow({
                         current={vm.settingValue<'all' | string[]>('allowedSenders', 'all')}
                         chatType={chat.type}
                         inherited={chat.settings.allowedSenders?.level !== 'chat'}
-                        save={(value) => save('allowedSenders', value)}
+                        save={async (value) => {
+                          let unconfirmed = false
+                          const ok = await write('allowedSenders', value, undefined, {
+                            unconfirmed: () => (unconfirmed = true)
+                          })
+                          return unconfirmed ? 'unconfirmed' : ok
+                        }}
                       />
                     ) : (
                       <p className="m-0 text-[0.95rem]">

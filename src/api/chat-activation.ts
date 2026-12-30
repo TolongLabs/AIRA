@@ -32,9 +32,23 @@ export function chatActivationRevision(db: Db, chatId: string, settingsRevision:
     .prepare("SELECT max(id) FROM setting_change WHERE target = 'chat' AND scope = ? AND key = 'status'")
     .pluck()
     .get(chatId) as number | null
-  return createHash('sha256')
+  return revisionOfStatus(settingsRevision, newest)
+}
+
+const revisionOfStatus = (settingsRevision: string, newest: number | null) =>
+  createHash('sha256')
     .update(JSON.stringify([settingsRevision, newest]))
     .digest('hex')
+
+/** The same value for a list of chats, from one read of every chat's newest status change. */
+export function listedActivationRevisions(db: Db): (chatId: string, settingsRevision: string) => string {
+  const rows = db
+    .prepare(
+      "SELECT scope, max(id) AS newest FROM setting_change WHERE target = 'chat' AND key = 'status' GROUP BY scope"
+    )
+    .all() as { scope: string; newest: number }[]
+  const newest = new Map(rows.map((row) => [row.scope, row.newest]))
+  return (chatId, settingsRevision) => revisionOfStatus(settingsRevision, newest.get(chatId) ?? null)
 }
 
 /** Checks the previewed choice and writes the chat's character and active status in one transaction, or nothing. */

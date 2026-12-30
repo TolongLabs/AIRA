@@ -272,7 +272,7 @@ describe('starter selection', () => {
   })
 
   it('words a stale character refusal', () => {
-    expect(reasonText(new CoreError(409, 'stale_character'))).toContain('changed since you previewed it')
+    expect(reasonText(new CoreError(409, 'stale_character'))).toContain('changed since you chose it')
   })
 })
 

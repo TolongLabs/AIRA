@@ -8,6 +8,7 @@ import {
   CHAT_SETTINGS,
   CoreError,
   core,
+  defaultsSnapshot,
   useCoreTransport
 } from '../../site/src/lib/core.js'
 import { ACTIVATION_REFUSALS } from '../../src/api/chat-activation.js'
@@ -130,6 +131,61 @@ describe('activation refusals', () => {
       answer(200, body)
       await expect(send(), JSON.stringify(body)).rejects.toMatchObject({ code: 'unconfirmed_write' })
     }
+  })
+
+  it('takes a receipt that does not hold the submitted value as unconfirmed', async () => {
+    const receipt = { level: 'chat', scope: 'c_1', key: 'allowedSenders', changed: true }
+    const send = (value: unknown) => core.confirmSetting('chat', 'c_1', 'allowedSenders', value, 'r')
+    for (const value of [['one'], null]) {
+      answer(200, { ...receipt, value })
+      await expect(send(value)).resolves.toEqual({ changed: true })
+    }
+    for (const body of [receipt, { ...receipt, value: 'all' }, { ...receipt, value: ['two'] }]) {
+      answer(200, body)
+      await expect(send(['one']), JSON.stringify(body)).rejects.toMatchObject({ code: 'unconfirmed_write' })
+    }
+  })
+
+  it('calls a setting write refused only on a coded refusal', async () => {
+    const send = () => core.confirmSetting('chat', 'c_1', 'allowedSenders', 'all', 'r')
+    useCoreTransport(async () => Promise.reject(new TypeError('connection lost')))
+    await expect(send()).rejects.toMatchObject({ code: 'unconfirmed_write' })
+    for (const [status, body] of [
+      [500, { error: 'internal' }],
+      [502, {}],
+      [409, {}]
+    ] as const) {
+      answer(status, body)
+      await expect(send(), `${status} ${JSON.stringify(body)}`).rejects.toMatchObject({ code: 'unconfirmed_write' })
+    }
+    answer(409, { error: 'stale_revision' })
+    await expect(send()).rejects.toMatchObject({ code: 'stale_revision' })
+  })
+
+  it('sends the reviewed pack revision with a character write, and none otherwise', async () => {
+    const bodies: unknown[] = []
+    useCoreTransport(async (_path, init) => {
+      bodies.push(JSON.parse(String(init.body)))
+      return new Response('{}', { status: 200 })
+    })
+    await core.confirmSetting('chat', 'c_1', 'character', 'a', 's', 'p').catch(() => undefined)
+    await core.confirmSetting('chat', 'c_1', 'character', 'a', 's').catch(() => undefined)
+    expect(bodies[0]).toMatchObject({ characterRevision: 'p' })
+    expect(bodies[1]).not.toHaveProperty('characterRevision')
+  })
+
+  it('takes a Chat Defaults answer without its parts as a failed read', () => {
+    const snapshot = { revision: 'r', values: {}, effective: { language: { level: 'default', value: 'auto' } } }
+    expect(defaultsSnapshot(snapshot)).toBe(snapshot)
+    for (const body of [
+      {},
+      null,
+      { ...snapshot, revision: undefined },
+      { ...snapshot, values: undefined },
+      { ...snapshot, effective: undefined },
+      { ...snapshot, effective: { language: null } }
+    ])
+      expect(() => defaultsSnapshot(body), JSON.stringify(body)).toThrow('invalid_answer')
   })
 
   it('words every refusal about the past', () => {
