@@ -25,8 +25,12 @@ describe('overview card state', () => {
 
   it('separates a refused credential from a silent source', () => {
     const retry = () => undefined
-    for (const status of [401, 403])
-      expect(cardState({ error: new CoreError(status, 'refused') }, isEmpty, retry)).toEqual({ status: 'denied' })
+    expect(cardState({ error: new CoreError(401, 'refused') }, isEmpty, retry)).toEqual({ status: 'denied' })
+    // Every 403 is the address, whatever reason it names.
+    expect(cardState({ error: new CoreError(403, 'refused') }, isEmpty, retry)).toEqual({
+      status: 'denied',
+      address: true
+    })
     // The credential is fine there, so a card must not blame it.
     for (const code of ['origin_refused', 'host_refused'])
       expect(cardState({ error: new CoreError(403, code) }, isEmpty, retry)).toEqual({

@@ -103,7 +103,14 @@ describe('the pairing answers the dashboard accepts', () => {
         return [f.link.pair(asked), () => core.pairWhatsApp(asked.expectedGeneration)]
       }
     ],
-    ['Confirm', (f) => asked(f.linked(), (attemptId) => [f.link.confirm({ attemptId }), core.confirmWhatsApp])],
+    [
+      'Confirm',
+      (f) =>
+        asked(f.linked(), (attemptId) => {
+          const answer = f.link.confirm({ attemptId })
+          return [answer, (id) => core.confirmWhatsApp(id, answer.account!)]
+        })
+    ],
     ['Cancel', (f) => asked(f.pair(), (attemptId) => [f.link.cancel({ attemptId }), core.cancelWhatsApp])],
     [
       'a Cancel of a confirmed account',

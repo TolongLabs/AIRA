@@ -165,6 +165,8 @@ describe('WhatsApp pairing answers', () => {
       view({ schemaVersion: 2 }),
       view({ state: 'linking' }),
       view({ generation: -1 }),
+      view({ generation: 9007199254740992 }),
+      view({ generation: 9007199254740991 }),
       view({ online: 'yes' }),
       view({ online: true }),
       view({ ...open, attemptId: null }),
@@ -188,7 +190,9 @@ describe('WhatsApp pairing answers', () => {
     ]) {
       answers(body)
       await expect(core.whatsapp(), JSON.stringify(body)).rejects.toMatchObject(failed)
-      await expect(core.confirmWhatsApp('fixture-attempt'), JSON.stringify(body)).rejects.toMatchObject(failed)
+      await expect(core.confirmWhatsApp('fixture-attempt', '1234567890'), JSON.stringify(body)).rejects.toMatchObject(
+        failed
+      )
       await expect(core.pairWhatsApp(0), JSON.stringify(body)).rejects.toMatchObject(failed)
     }
   })
@@ -199,8 +203,9 @@ describe('WhatsApp pairing answers', () => {
     const wrong: [string, () => Promise<unknown>, unknown][] = [
       ['Show Code unchanged', () => core.pairWhatsApp(1), view()],
       ['Show Code at the same generation', () => core.pairWhatsApp(1), view(open)],
-      ['Confirm not ready', () => core.confirmWhatsApp(at), view(linked)],
-      ['Confirm of another attempt', () => core.confirmWhatsApp('other'), ready],
+      ['Confirm not ready', () => core.confirmWhatsApp(at, '1234567890'), view(linked)],
+      ['Confirm of another attempt', () => core.confirmWhatsApp('other', '1234567890'), ready],
+      ['Confirm of another account', () => core.confirmWhatsApp(at, '9999999999'), ready],
       ['Cancel still open', () => core.cancelWhatsApp(at), view(open)],
       ['Cancel still waiting', () => core.cancelWhatsApp(at), view(linked)],
       ['Unlink still linked', () => core.unlinkWhatsApp(1), ready],
