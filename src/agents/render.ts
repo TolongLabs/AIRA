@@ -261,6 +261,8 @@ export function renderList({ sessions, now, page = 1, groupId, groups = [], miss
 
 const replies = {
   notAllowed: '*Not Available To You Yet*\nAsk The Person Who Runs This Bot',
+  requestSent: '*Invite Request Sent*\nAsk The Owner To Approve It, Then Send `/dev` Again',
+  approved: '*You Can Connect Your Agent Now*\nSend `/dev`',
   stale: '*That List Is Old*\nSend `/dev` Again, Then Use Its Numbers',
   left: '*Cannot Share There*\nReason: You Are Not In That Group Now',
   disabled: '*Cannot Share There*\nReason: Agents Are Off There',

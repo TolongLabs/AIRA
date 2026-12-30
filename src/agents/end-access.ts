@@ -176,6 +176,7 @@ function cancel(db: Db, scope: EndScope, reason: string, now: Date): Cleanup {
       `UPDATE agent_person SET state='removed', changed_at=?, changed_by='restore'
       WHERE state='allowed'`
     ).run(at)
+    db.prepare("DELETE FROM agent_request WHERE state<>'blocked'").run()
     db.prepare('DELETE FROM agent_alias').run()
     db.prepare('DELETE FROM agent_member').run()
   }

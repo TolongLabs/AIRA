@@ -98,8 +98,14 @@ def maybe_agent(message, marks=None):
     if not isinstance(chat, str) or (marks is not None and chat not in marks):
         return False
     mark = marks.get(chat) if isinstance(marks, dict) else None
-    return _quote(message) or (mark is not False and
-                               (not isinstance(mark, dict) or mark.get("on") is not False) and _command(message))
+    if _quote(message):
+        return True
+    if isinstance(mark, dict) and mark.get("on") is False:
+        # Someone without access can only ask for it. Everything else stays ordinary chat.
+        body = message.get("body")
+        return (mark.get("request") is True and message.get("isGroup") is False and isinstance(body, str)
+                and bool(_COMMAND.match(body.strip())))
+    return mark is not False and _command(message)
 
 
 def _approval_candidate(m, mark):

@@ -20,6 +20,8 @@ function purge(db: Db, now: Date) {
   prune('DELETE FROM agent_outcome WHERE at<=?', month)
   prune('DELETE FROM agent_event WHERE at<=?', before(1))
   prune('DELETE FROM agent_listing WHERE created_at<=?', before(1))
+  prune("DELETE FROM agent_request WHERE state='pending' AND requested_at<=?", week)
+  prune("DELETE FROM agent_request WHERE state='declined' AND decided_at<=?", before(1))
   prune("DELETE FROM agent_draft WHERE state<>'open' AND created_at<=?", before(1))
   prune("DELETE FROM agent_login WHERE state IN ('expired','denied','redeemed') AND expires_at<=?", before(1))
   prune('DELETE FROM agent_token WHERE expires_at<=?', week)

@@ -1,7 +1,9 @@
 import { setSetting } from '../settings/settings.js'
 import type { Db } from '../storage/database.js'
 import { displayLabel } from './membership.js'
-import { AgentError, type AgentRuntime, type AgentsAdmin, type EndAccess } from './types.js'
+import { renderSlash } from './render.js'
+import { accessRequest } from './requests.js'
+import { AgentError, type AgentRuntime, type AgentsAdmin, type EndAccess, type Outbox, TEXT_TTL_MS } from './types.js'
 
 // Keep the selected DM stable when the same subject has several identities.
 const candidates = `
@@ -30,7 +32,7 @@ interface Person {
   conflicted: number
 }
 
-function listPeople(db: Db) {
+function listPeople(db: Db, now: Date) {
   const rows = db
     .prepare<[], Person>(
       `${candidates}
@@ -44,23 +46,35 @@ function listPeople(db: Db) {
     GROUP BY d.subject_id ORDER BY d.subject_id`
     )
     .all()
-  return rows.map(({ label, allowed, conflicted, ...counts }) => ({
-    ...counts,
-    name: displayLabel(label) ?? 'Unnamed person',
-    allowed: !!allowed,
-    conflicted: !!conflicted
-  }))
+  const people = rows.map(({ label, allowed, conflicted, ...counts }) => {
+    const open = allowed ? undefined : accessRequest(db, counts.subjectId, now)
+    return {
+      ...counts,
+      name: displayLabel(label) ?? 'Unnamed person',
+      allowed: !!allowed,
+      conflicted: !!conflicted,
+      request: open && open.state !== 'declined' ? { state: open.state, at: open.requested_at } : null
+    }
+  })
+  // The oldest waiting request comes first.
+  const waiting = (person: (typeof people)[number]) => (person.request?.state === 'pending' ? person.request.at : '~')
+  return people.sort((a, b) => (waiting(a) < waiting(b) ? -1 : waiting(a) > waiting(b) ? 1 : 0))
 }
 
 export function createAgentsAdmin(
   runtime: AgentRuntime,
-  options: { endAccess: EndAccess; status: AgentsAdmin['status']; checkPack: (chatId: string) => void }
+  options: {
+    endAccess: EndAccess
+    status: AgentsAdmin['status']
+    checkPack: (chatId: string) => void
+    outbox: Pick<Outbox, 'queue'>
+  }
 ): AgentsAdmin {
   const { storage } = runtime
   return {
     status: options.status,
-    people: () => storage.read(listPeople),
-    setPerson(subjectId, change, actor) {
+    people: () => storage.read((db) => listPeople(db, runtime.now())),
+    setPerson(subjectId, change, actor, requestedAt) {
       storage.tx((db) => {
         // Validate before endAccess publishes an epoch that a rejected change cannot roll back.
         const person = db
@@ -75,6 +89,12 @@ export function createAgentsAdmin(
         const now = runtime.now()
         const at = now.toISOString()
         const previous = person.state
+        const open = accessRequest(db, subjectId, now)
+        const pending = open?.state === 'pending' ? open : undefined
+        const seen = change === 'unblock' ? open : pending
+        const deciding = change === 'decline' || change === 'block'
+        if ((deciding && !pending) || (requestedAt !== undefined && seen?.requested_at !== requestedAt))
+          throw new AgentError('stale_request', 'This request has changed')
         const audit = (writer: Db, next = previous) => {
           writer
             .prepare(
@@ -92,20 +112,44 @@ export function createAgentsAdmin(
         }
 
         if (change === 'allow') {
-          if (!person.chat_id) throw new AgentError('unknown_person', 'No active direct chat')
-          options.checkPack(person.chat_id)
-          setSetting(
-            storage,
-            { level: 'chat', scope: person.chat_id, key: 'features.agents', value: true, actor },
-            () => now
-          )
+          // Someone with several DMs gets access in the one they asked from.
+          const asked = db
+            .prepare<[string, string], string>(
+              `SELECT chat_id FROM chat JOIN identity USING(wa_id)
+              WHERE chat_id=? AND subject_id=? AND type='dm' AND status='active'`
+            )
+            .pluck()
+            .get(pending?.dm_chat_id ?? '', subjectId)
+          const chatId = asked ?? person.chat_id
+          if (!chatId || (pending && !asked)) throw new AgentError('unknown_person', 'No active direct chat')
+          options.checkPack(chatId)
+          setSetting(storage, { level: 'chat', scope: chatId, key: 'features.agents', value: true, actor }, () => now)
           db.prepare(
             `INSERT INTO agent_person (subject_id,state,dm_chat_id,changed_by,changed_at)
             VALUES (?,'allowed',?,?,?) ON CONFLICT(subject_id) DO UPDATE SET
             state='allowed', dm_chat_id=excluded.dm_chat_id, changed_by=excluded.changed_by,
             changed_at=excluded.changed_at`
-          ).run(subjectId, person.chat_id, actor, at)
+          ).run(subjectId, chatId, actor, at)
+          db.prepare('DELETE FROM agent_request WHERE subject_id=?').run(subjectId)
           audit(db, 'allowed')
+          if (pending)
+            options.outbox.queue(db, {
+              class: 'reply',
+              chatId,
+              forSubject: subjectId,
+              moment: 'slash',
+              text: { body: renderSlash({ kind: 'approved' }), deadline: new Date(+now + TEXT_TTL_MS) }
+            })
+        } else if (deciding) {
+          db.prepare('UPDATE agent_request SET state=?,decided_at=? WHERE subject_id=?').run(
+            change === 'block' ? 'blocked' : 'declined',
+            at,
+            subjectId
+          )
+          audit(db)
+        } else if (change === 'unblock') {
+          db.prepare("DELETE FROM agent_request WHERE subject_id=? AND state='blocked'").run(subjectId)
+          audit(db)
         } else if (change === 'clear_conflict') {
           db.prepare('DELETE FROM agent_alias WHERE subject_id=? AND conflicted=1').run(subjectId)
           db.prepare('DELETE FROM agent_member WHERE subject_id=?').run(subjectId)

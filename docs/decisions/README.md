@@ -255,6 +255,7 @@ social readers. 171 records, in ID order.
 | ADR-0236 | 2026-12-30 | [Bound Social Reads by Evidence][ADR-0236]                                              | Accepted                                                      |
 | ADR-0237 | 2026-12-30 | [Answer Image Questions With Pixels][ADR-0237]                                          | Accepted                                                      |
 | ADR-0238 | 2026-12-30 | [Verify Web Photos at the Recipient][ADR-0238]                                          | Accepted                                                      |
+| ADR-0250 | 2026-12-30 | [Let People Request Agent Access From Their DM][ADR-0250]                               | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -303,6 +304,7 @@ social readers. 171 records, in ID order.
 [ADR-0236]: 0236-bound-social-reads-by-evidence.md
 [ADR-0237]: 0237-answer-image-questions-with-pixels.md
 [ADR-0238]: 0238-verify-web-photos-at-the-recipient.md
+[ADR-0250]: 0250-let-people-request-agent-access-from-their-dm.md
 [ADR-0181]: 0181-recover-malformed-api-replies.md
 [ADR-0180]: 0180-fetch-only-verified-youtube-shorts.md
 [ADR-0001]: 0001-build-the-core-as-a-typescript-service-on-node-24.md

@@ -14,8 +14,9 @@ function setup() {
     adapterSeenAt: null,
     packsMissingLines: []
   })
-  const admin = createAgentsAdmin(f.runtime, { endAccess: f.endAccess, status, checkPack })
-  return { ...f, admin, checkPack, status, at: f.runtime.now().toISOString() }
+  const outbox = { queue: vi.fn(() => 'delivery') }
+  const admin = createAgentsAdmin(f.runtime, { endAccess: f.endAccess, status, checkPack, outbox })
+  return { ...f, outbox, admin, checkPack, status, at: f.runtime.now().toISOString() }
 }
 
 it('checks the pack and enables the selected DM atomically while the listener is off', () => {
@@ -61,7 +62,8 @@ it('lists each subject once, hides native labels and counts only live machines a
       machines: 2,
       apps: 2,
       lastUsedAt: at,
-      conflicted: false
+      conflicted: false,
+      request: null
     },
     {
       subjectId: 'peer',
@@ -71,7 +73,8 @@ it('lists each subject once, hides native labels and counts only live machines a
       machines: 0,
       apps: 0,
       lastUsedAt: null,
-      conflicted: false
+      conflicted: false,
+      request: null
     }
   ])
   admin.setPerson('owner', 'disconnect', 'site')
