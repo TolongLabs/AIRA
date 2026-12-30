@@ -21,18 +21,18 @@ function fixture() {
   })
   at += 10_000
   const runtimeId = randomUUID()
-  const sync = () =>
+  const sync = (phase = 'idle') =>
     link.sync({
       schemaVersion: 3,
       runtimeId,
       bundleId,
       buildSha: 'unknown',
-      phase: 'idle',
+      phase,
       session: link.view().attemptId,
       account: null,
       connected: false,
-      attemptId: null,
-      generation: null
+      attemptId: phase === 'pairing' ? link.view().attemptId : null,
+      generation: phase === 'pairing' ? link.view().generation : null
     })
   const send = (body: Record<string, unknown>) => {
     const { attemptId, generation } = link.view()
@@ -94,6 +94,8 @@ describe('the pairing answers the dashboard accepts', () => {
   it('takes the real code answer', async () => {
     const f = fixture()
     const attemptId = f.pair()
+    // The pairing bridge reports itself before it shows a code.
+    f.sync('pairing')
     f.send({ type: 'code', size: 21, modules: '1'.repeat(441), expiresInMs: 20_000 })
     const code = f.link.code({ attemptId })
     answers(code)

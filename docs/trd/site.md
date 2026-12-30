@@ -637,45 +637,52 @@ advanced path. A legacy installation shows neither pane and requests no such rou
 | `ready`             | The linked number, `Online` or `Offline`, and that AIRA stays silent until the owner allows a chat | Unlink                  |
 | All others          | The reason in words                                                                                | New Code or Check Again |
 
+- **One state:** the pane's state lives in one place for the page, not in the pane. It belongs to the credential, so
+  leaving Service Health and coming back keeps an action that is still out and a result that is still unresolved. A
+  refused or replaced credential clears the number, the code, the notice and the lock.
 - **Reading the state:** the pane reads the state on load, on focus and after each action. It reads once a second only
-  in `awaiting_scan` and only while the page is visible. An answer with an older generation than the one shown, or one
-  that a later request has overtaken, is dropped.
+  in `awaiting_scan` or while a settled action waits for a read, and only while the page is visible. An answer with an
+  older generation than the one shown, or one that a later request has overtaken, is dropped.
 - **Checked answers:** a state or code answer that is malformed, truncated or inconsistent is a failed read, never a
-  state. A time is a full ISO 8601 instant in UTC. An open attempt has an id and an expiry; `absent` and `prepared`
-  have neither an attempt nor an account; `account` appears in `linked_unapproved` and `ready` only; only an ended
-  state has a reason; and `modules` has `size` times `size` bits.
+  state. It has no field outside its schema. A time is a full ISO 8601 instant in UTC on a real calendar day. An open
+  attempt has an id and an expiry; `absent` and `prepared` have neither an attempt nor an account; `account` appears in
+  `linked_unapproved` and `ready` only; only an ended state has a reason; and `modules` has `size` times `size` bits.
 - **Code:** the pane requests it for the open attempt, again after its own expiry, and draws it as inline SVG with dark
   modules on white and a four-module border in both themes. The accessible name is `WhatsApp Pairing Code`. The pane
   discards the code when the state changes, the attempt ends, the code or the attempt expires, the page is hidden or the
-  pane closes. An answer that arrives after its own expiry is never drawn. The code never enters the URL, storage, a
-  title, a log, the clipboard or a download.
+  pane closes. At the attempt's expiry it starts no request and drops an answer that is still out. An answer that
+  arrives after its own expiry is never drawn. The code never enters the URL, storage, a title, a log, the clipboard or
+  a download.
 - **Time:** the time left is the server's expiry minus the `Date` header of the same answer, counted on the browser's
   monotonic clock from the moment the request started. Neither a slow answer nor a wrong browser clock extends it.
 - **Actions:** each action sends the generation or attempt the owner saw. The pane never confirms an attempt or account
   other than the one shown, and the Confirm control names the number. A control is replaced when its attempt changes.
-- **Refused and unknown results:** after a 4xx refusal the pane reads the state, gives the refusal's own reason and
-  says that the state changed elsewhere. A Cancel that another attempt has overtaken says the second only. A 5xx, lost
-  or malformed answer to an action is an unknown result: the pane says so and allows no action until a state read that
-  started afterwards succeeds. A request with no answer in 15 seconds is lost. While an action is out, no other action
-  is accepted. The pane never repeats an action itself.
+- **Refused and unknown results:** a 4xx refusal shows its own reason at once. The reason stays until a state read that
+  started afterwards succeeds; only then does the pane also say that the state changed elsewhere and that the current
+  state is shown. A Cancel that another attempt has overtaken says the second only. A 5xx, lost or malformed answer to
+  an action is an unknown result, and the pane says so. After either, no action is allowed until that later read
+  succeeds. A request with no answer in 15 seconds is lost. One action is out at a time, also across leaving and coming
+  back. The pane never repeats an action itself.
 - **Two tabs:** the rules above hold when another tab cancels, confirms, unlinks or starts an attempt.
 - **Unlink:** it asks once in the shared confirmation dialog. Afterwards the pane tells the owner to remove the device
   under **Linked devices** on the phone. When another tab removes the link while the dialog is open, the dialog closes
   and focus moves to the pane heading.
 - **Setup:** when an action settles, also after the pane has closed, every view of the pairing state and of setup
   progress reads again. Setup progress also reads again when the pane sees the state move or finds it damaged.
-- **Errors:** `whatsapp_unavailable` from any of these requests replaces the pane at once: the number, the code and
-  every control go. It says that the private WhatsApp state is damaged or was replaced and that AIRA changed no file.
-  It tells the owner to restore `standalone/whatsapp.json` and `standalone/whatsapp-link.token` from one backup, or to
-  move both aside to link again, then to restart AIRA and run `aira whatsapp prepare --apply`. An unreachable core
-  offers Retry. A refused credential withdraws the state, the number and the code at once, then follows the shared
-  sign-in. A pending answer restores nothing.
+- **Errors:** `whatsapp_unavailable` from any of these requests replaces the pane at once, whatever else is out: the
+  number, the code and every control go, and only a read that started afterwards brings them back. It says that the
+  private WhatsApp state is damaged or was replaced and that AIRA changed no file. It tells the owner to restore
+  `standalone/whatsapp.json` and `standalone/whatsapp-link.token` from one backup, or to move both aside to link again,
+  then to restart AIRA and run `aira whatsapp prepare --apply`. An unreachable core offers Retry. A refused address says
+  so, as Setup Progress does, and never blames the owner token. A refused credential withdraws the state, the number and
+  the code at once, then follows the shared sign-in. A pending answer restores nothing.
 
 The phone steps are one ordered list: open WhatsApp on the bot phone, open **Settings**, then **Linked devices**, then
 **Link a device**, and scan. The warning says that WhatsApp can restrict automated accounts and advises a dedicated
 number. The remaining time is text, updates each second, and is announced only at the start, at 30 seconds and at the
-end, for each attempt anew. Focus moves to the pane heading when a state replaces the focused control. At every width
-the Hermes Route pane is below the WhatsApp Connection pane, in the same column.
+end. Each attempt is announced anew, also when the words are the same. Focus moves to the pane heading when a state
+replaces the focused control. At every width the Hermes Route pane is below the WhatsApp Connection pane, in the same
+column.
 
 The WhatsApp Route unit in Service Health is online when the Hermes route is connected or the managed runtime is `ready`
 and online. Chatbot readiness does not change with the managed runtime until chats can be admitted through it.

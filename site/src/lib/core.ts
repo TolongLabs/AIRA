@@ -507,11 +507,18 @@ export interface WhatsAppCode {
   deadline: number
 }
 
-/** A full ISO 8601 instant in UTC, as the core writes it. */
+/** A full ISO 8601 instant in UTC on a real calendar day, as the core writes it. */
 const isInstant = (value: unknown): value is string =>
   typeof value === 'string' &&
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(value) &&
+  isDay(value.slice(0, 10)) &&
   !Number.isNaN(Date.parse(value))
+
+/** The answers' own fields. Anything else makes it another answer than the one the page knows. */
+const viewFields = ['schemaVersion', 'state', 'reason', 'generation', 'attemptId', 'expiresAt', 'online', 'account']
+const codeFields = ['size', 'modules', 'expiresAt']
+const onlyFields = (value: Record<string, unknown>, fields: string[]) =>
+  Object.keys(value).every((key) => fields.includes(key))
 
 /** When a request started on the steady clock, and the `Date` header of its answer. */
 interface Sent {
@@ -536,6 +543,7 @@ function whatsAppView(value: unknown, sent: Sent): WhatsAppView {
   const linked = state === 'linked_unapproved' || state === 'ready'
   const ended = oneOf(state, ['expired', 'failed', 'cancelled', 'unlinked'])
   const valid =
+    onlyFields(value, viewFields) &&
     value.schemaVersion === 1 &&
     oneOf(state, linkStates) &&
     (reason === null ? !ended : ended && oneOf(reason, linkReasons)) &&
@@ -557,6 +565,7 @@ function whatsAppCode(value: unknown, sent: Sent): WhatsAppCode {
   const size = isRecord(value) ? (value.size as number) : 0
   const valid =
     isRecord(value) &&
+    onlyFields(value, codeFields) &&
     Number.isInteger(size) &&
     size >= 21 &&
     size <= 177 &&
