@@ -95,6 +95,8 @@ export interface CoreHealth {
   chatbot?: StandaloneChatbot
   chatbotReason?: string | null
   appliedRevision?: string | null
+  /** False once the monthly spend cap stops every reply. */
+  repliesAllowed?: boolean
   capabilities?: StandaloneCapabilities
   hermes?: StandaloneHermes
 }
@@ -279,6 +281,7 @@ function standaloneHealth(value: unknown): CoreHealth {
     isRevision(value.appliedRevision) &&
     oneOf(value.chatbot, ['inactive', 'ready', 'degraded']) &&
     isTextOrNone(value.chatbotReason) &&
+    typeof value.repliesAllowed === 'boolean' &&
     isRecord(value.hermes) &&
     oneOf(value.hermes.state, ['connected', 'disconnected', 'invalid', 'unsupported']) &&
     (value.hermes.state === 'connected' ? isReceipt(value.hermes) : isNoReceipt(value.hermes))

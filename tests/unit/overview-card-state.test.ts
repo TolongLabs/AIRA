@@ -57,37 +57,48 @@ describe('standalone service units', () => {
     verifiedAt: null
   })
 
-  const main = (configured: boolean) => ({ roles: { main: { configured, breakerOpen: false } } })
+  const main = (configured: boolean) => ({
+    roles: { main: { configured, breakerOpen: false } },
+    repliesAllowed: true
+  })
 
   it('names the reply model truly for every fact the core can report', () => {
-    const seen: Record<string, number> = {}
     const flags = [true, false]
+    const seen: Record<string, number> = {}
     for (const configuration of ['setup_required', 'configured', 'invalid', 'pending_activation'] as const)
-      for (const loaded of flags)
-        for (const mainOpen of flags)
-          for (const spare of flags)
-            for (const spareOpen of flags) {
-              const roles = {
-                main: { configured: loaded, breakerOpen: mainOpen },
-                fallback: { configured: spare, breakerOpen: spareOpen }
-              }
-              const unit = standaloneUnits(health({ configuration, roles }))['Reply Model']!
-              const facts = JSON.stringify({ configuration, roles, unit })
-              const answers = loaded && (!mainOpen || (spare && !spareOpen))
-              // Online says that a model can answer now, and that the stored settings are the ones it runs.
-              expect(unit === 'active', facts).toBe(configuration === 'configured' && answers)
-              // Inactive says that nothing is loaded.
-              if (unit === 'inactive') expect(loaded, facts).toBe(false)
-              if (unit === 'breaker_open') expect(loaded && !answers, facts).toBe(true)
-              seen[unit] = (seen[unit] ?? 0) + 1
-            }
+      for (const [loaded, mainOpen, spare, spareOpen, repliesAllowed] of flags.flatMap((a) =>
+        flags.flatMap((b) => flags.flatMap((c) => flags.flatMap((d) => flags.map((e) => [a, b, c, d, e] as const))))
+      )) {
+        const roles = {
+          main: { configured: loaded, breakerOpen: mainOpen },
+          fallback: { configured: spare, breakerOpen: spareOpen }
+        }
+        const unit = standaloneUnits(health({ configuration, roles, repliesAllowed }))['Reply Model']!
+        // Stated apart from the code: each name with the one set of facts it may stand for.
+        const stored = configuration === 'configured'
+        const known = stored || configuration === 'setup_required'
+        const reachable = !mainOpen || (spare && !spareOpen)
+        const truth = {
+          changes_pending: configuration === 'pending_activation',
+          invalid_configuration: configuration === 'invalid',
+          inactive: known && !loaded,
+          budget_reached: known && loaded && !repliesAllowed,
+          breaker_open: known && loaded && repliesAllowed && !reachable,
+          setup_required: configuration === 'setup_required' && loaded && repliesAllowed && reachable,
+          active: stored && loaded && repliesAllowed && reachable
+        }
+        const names = Object.entries(truth).filter(([, holds]) => holds)
+        expect(names.map(([name]) => name)).toEqual([unit])
+        seen[unit] = (seen[unit] ?? 0) + 1
+      }
     expect(seen).toEqual({
       active: 5,
-      inactive: 16,
-      changes_pending: 16,
-      invalid_configuration: 16,
+      setup_required: 5,
       breaker_open: 6,
-      setup_required: 5
+      budget_reached: 16,
+      inactive: 32,
+      changes_pending: 32,
+      invalid_configuration: 32
     })
   })
 
@@ -191,6 +202,7 @@ describe('checked Overview answers', () => {
     configuration: 'configured',
     appliedRevision: '11111111-1111-4111-8111-111111111111',
     chatbot: 'ready',
+    repliesAllowed: true,
     hermes: {
       state: 'connected',
       adapterVersion: 'hermes-v0.23.4',
@@ -239,6 +251,7 @@ describe('checked Overview answers', () => {
       bad({ ...health, activeTurns: -1 }),
       bad({ ...health, activeTurns: 1.5 }),
       bad({ ...health, chatbotReason: {} }),
+      bad({ ...health, repliesAllowed: undefined }),
       bad({ ...health, hermes: { ...health.hermes, profile: {} } }),
       bad({ ...health, hermes: { ...health.hermes, adapterVersion: 1 } }),
       bad({ ...health, hermes: { ...health.hermes, verifiedAt: 'yesterday' } }),

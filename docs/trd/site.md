@@ -271,7 +271,8 @@ replaces it. The operator retrieves the credential only through the interactive 
 The browser keeps the existing storage key and sends the credential only on protected requests.
 
 Authenticated `GET /owner-api/core/health` retains its legacy envelope. In standalone it also includes
-`schemaVersion: 1`, `installationMode: standalone`, `configuration`, `chatbot`, `chatbotReason`, and
+`schemaVersion: 1`, `installationMode: standalone`, `configuration`, `chatbot`, `chatbotReason`,
+`repliesAllowed` (false once the [monthly spend cap](models.md#spend) stops replies) and
 `capabilities`. Until the corresponding integration is implemented and verified, the boolean capability
 fields `hostOwnerService`, `subscriptionRunner`, `fileBrowser`, and `gatewayConnection`
 are false; the dashboard must not call absent services or treat those capabilities as an error.
@@ -321,14 +322,16 @@ row that matches decides:
 | **Inactive**              | No main model is loaded, and the stored configuration is `configured` or `setup_required` |
 | **Changes Pending**       | `pending_activation`: an earlier revision can still run                                   |
 | **Invalid Configuration** | `invalid`: an earlier revision can still run                                              |
+| **Budget Reached**        | `repliesAllowed: false`: the monthly spend cap stops every reply                          |
 | **Breaker Open**          | The main breaker is open, and no fallback is configured with a closed breaker             |
 | **Setup Required**        | `setup_required` while a main model is loaded: the stored files are gone                  |
 | **Active**                | Everything else: a stored and loaded main model that can answer, itself or by fallback    |
 
-Only **Active** counts as online, and only a model that is not loaded is called inactive. Chatbot readiness follows from
-the units and is not a fourth one. An unsupported integration is never counted as offline. The destination of an
-unsupported card, reached from the card, the navigation or a direct URL, shows the capability notice and makes no host
-request.
+Only **Active** counts as online, and only a model that is not loaded is called inactive. These rows cover everything
+that stops the replies of a whole installation; a setting of one chat is not a fact about the model. Chatbot readiness
+follows from the units and is not a fourth one. An unsupported integration is never counted as offline. The destination
+of an unsupported card, reached from the card, the navigation or a direct URL, shows the capability notice and makes no
+host request.
 
 ### Setup Progress
 
