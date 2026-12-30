@@ -1,63 +1,14 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { parse } from 'yaml'
-import { z } from 'zod'
 import type { ChatSession } from '../bench/chat.js'
 import { fourthWallBreak, identityClaim } from '../format/fourth-wall.js'
 import { isoNow } from '../storage/database.js'
+import { caseId, type LiveSet } from './set.js'
+
+export { type LiveCase, type LiveSet, loadLiveSet } from './set.js'
 
 // Live checks (docs/trd/harness.md#live-checks): fixed cases against real models, before a release.
-
-export interface LiveCase {
-  prompt: string
-  expect?: { tools?: string[]; noTools?: boolean }
-}
-
-export interface LiveSet {
-  name: string
-  description: string
-  cases: LiveCase[]
-}
-
-const nonEmpty = z.string().refine((s) => s.trim().length > 0, 'must be non-empty')
-
-const caseSchema = z.strictObject({
-  prompt: nonEmpty,
-  expect: z
-    .strictObject({
-      tools: z.array(nonEmpty).min(1).optional(),
-      noTools: z.literal(true).optional()
-    })
-    .refine((e) => !(e.tools && e.noTools), 'expect takes tools or noTools, not both')
-    .optional()
-})
-
-const setSchema = z.strictObject({
-  name: z.string().trim().min(1),
-  description: z.string(),
-  cases: z.array(caseSchema).min(1).max(50)
-})
-
-export function loadLiveSet(path: string): LiveSet {
-  let source: string
-  try {
-    source = readFileSync(path, 'utf8')
-  } catch (cause) {
-    throw new Error(`cannot read live set ${path}: ${(cause as Error).message}`)
-  }
-  let raw: unknown
-  try {
-    raw = parse(source)
-  } catch (cause) {
-    throw new Error(`live set ${path} is not valid YAML: ${(cause as Error).message}`)
-  }
-  const result = setSchema.safeParse(raw)
-  if (!result.success) {
-    const lines = result.error.issues.map((issue) => `  ${issue.path.join('.') || '(root)'}: ${issue.message}`)
-    throw new Error(`live set ${path} is invalid:\n${lines.join('\n')}`)
-  }
-  return result.data as LiveSet
-}
 
 const HEADING = /^\s{0,3}#{1,6}\s/m
 const TABLE = /^\s*\|.*\|\s*$/m
@@ -82,8 +33,38 @@ export function personaFailures(reply: string, maxChars: number, toolNames: read
   return failed
 }
 
+export interface LiveIdentity {
+  commit: string | null
+  tree: string | null
+  clean: boolean
+}
+
+const UNKNOWN: LiveIdentity = { commit: null, tree: null, clean: false }
+
+/** The checkout at `root`; unknown without git. Ignored files do not make it dirty. */
+export function gitIdentity(root: string): LiveIdentity {
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  try {
+    const [commit, tree] = git('rev-parse', 'HEAD', 'HEAD^{tree}').split('\n') as [string, string]
+    return { commit, tree, clean: git('status', '--porcelain', '--untracked-files=normal') === '' }
+  } catch {
+    return UNKNOWN
+  }
+}
+
+export interface LiveHeader extends LiveIdentity {
+  header: true
+  schemaVersion: 1
+  set: string
+  mode: 'live' | 'synthetic'
+  startedAt: string
+  cases: string[]
+}
+
 export interface LiveRow {
   set: string
+  id: string
   index: number
   ms: number
   state: string
@@ -93,6 +74,7 @@ export interface LiveRow {
 }
 
 export interface LiveResult {
+  header: LiveHeader
   startedAt: string
   set: string
   rows: LiveRow[]
@@ -106,7 +88,11 @@ export async function runLive(options: {
   now?: () => Date
   /** The registry's tool names for the fourth-wall check. Absent: the session's own. */
   toolNames?: readonly string[]
+  /** The checkout the run is of, read before and after it. Absent: unknown. */
+  identity?: () => LiveIdentity
 }): Promise<LiveResult> {
+  const identity = options.identity ?? (() => UNKNOWN)
+  const before = identity()
   const startedAt = isoNow(options.now ?? (() => new Date()))
   const rows: LiveRow[] = []
   const toolNames = options.toolNames ?? options.session.toolNames ?? []
@@ -127,6 +113,7 @@ export async function runLive(options: {
       }
       row = {
         set: options.set.name,
+        id: caseId(item),
         index,
         ms: reply.ms,
         state,
@@ -136,13 +123,27 @@ export async function runLive(options: {
       }
     } catch {
       const ms = Math.round(performance.now() - start)
-      row = { set: options.set.name, index, ms, state: 'failed', tools: [], passed: false, failed: ['error'] }
+      const id = caseId(item)
+      row = { set: options.set.name, id, index, ms, state: 'failed', tools: [], passed: false, failed: ['error'] }
     }
     rows.push(row)
   }
 
   const passed = rows.filter((row) => row.passed).length
+  const after = identity()
+  const header: LiveHeader = {
+    header: true,
+    schemaVersion: 1,
+    set: options.set.name,
+    ...before,
+    clean: before.clean && after.clean && before.tree === after.tree,
+    // Only a session that says it uses the real endpoints is live.
+    mode: options.session.mode === 'live' ? 'live' : 'synthetic',
+    startedAt,
+    cases: options.set.cases.map(caseId).sort()
+  }
   return {
+    header,
     startedAt,
     set: options.set.name,
     rows,
@@ -150,12 +151,12 @@ export async function runLive(options: {
   }
 }
 
-/** Writes one result as JSON lines (one row per case, then one summary line with "summary": true). */
+/** Writes one result as JSON lines: the header, one row per case, then one summary line. */
 export function writeLiveResult(dir: string, result: LiveResult): string {
   mkdirSync(dir, { recursive: true })
   const compact = result.startedAt.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
   const filePath = join(dir, `${compact}-live-${result.set}.jsonl`)
-  const lines = result.rows.map((row) => JSON.stringify(row))
+  const lines = [result.header, ...result.rows].map((line) => JSON.stringify(line))
   lines.push(JSON.stringify({ summary: true, startedAt: result.startedAt, set: result.set, ...result.summary }))
   writeFileSync(filePath, `${lines.join('\n')}\n`, 'utf8')
   return filePath

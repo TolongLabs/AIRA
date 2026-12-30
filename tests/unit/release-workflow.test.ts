@@ -3,7 +3,9 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
+import { realOps } from '../../scripts/release/ops.js'
 import { BUDGET, CANDIDATE_TYPE, READY_TYPE } from '../../scripts/release/promote.js'
+import { releaseNotesFile } from '../support/release-notes.js'
 import { tmpDir } from '../support/tmp.js'
 
 interface Step {
@@ -47,12 +49,20 @@ const arm = `sha256:${'2'.repeat(64)}`
 /** Run the workflow's own `prepare` command, with `gh`, `git` and `docker` replaced by local fixtures. */
 function prepare(tagCommit: string) {
   const dir = tmpDir('aira-release-test-')
-  const notes = '## [1.6.1](https://example.test) (2026-11-26)'
-  const release = { tag_name: 'v1.6.1', draft: false, prerelease: false, body: notes, assets: [] }
+  const entry = '## [1.6.1](https://example.test) (2026-11-26)'
+  const file = releaseNotesFile('1.6.1')
+  const release = {
+    tag_name: 'v1.6.1',
+    draft: false,
+    prerelease: false,
+    body: `${file.trim()}\n\n${entry}`,
+    assets: []
+  }
   const files: Record<string, string> = {
     'package.json': '{"version":"1.6.1"}',
     '.release-please-manifest.json': '{".":"1.6.1"}',
-    'CHANGELOG.md': `${notes}\n`,
+    'CHANGELOG.md': `${entry}\n`,
+    'docs/releases/1.6.1.md': file,
     '.github/workflows/ci.yml': [
       'jobs:',
       '  deploy:',
@@ -225,39 +235,72 @@ describe('release promotion workflow', () => {
     expect(deadline + BUDGET.attestStepMinutes).toBeLessThanOrEqual(promote['timeout-minutes'] - 5)
   })
 
-  it('opens no release pull request without the release App', () => {
-    const steps = load('release.yml').jobs['release']!.steps
-    const at = steps.findIndex((step) => step.name === 'Require the release App')
-    const please = steps.findIndex((step) => step.id === 'rp')
-    expect(at).toBeGreaterThanOrEqual(0)
-    expect(at).toBeLessThan(please)
-    expect(steps[at]!.if).toBe(
-      "github.event_name == 'push' && (vars.RELEASE_APP_ID == '' || env.HAS_APP_KEY != 'true')"
-    )
-    const result = spawnSync('bash', ['-euo', 'pipefail', '-c', steps[at]!.run!], { encoding: 'utf8' })
-    expect(result.status).toBe(1)
-    expect(result.stdout).toContain('::error')
-    expect(steps[please]!.with?.['token']).toBe(expression('steps.app-token.outputs.token'))
-  })
-
-  it('gives the workflow token of the release job no permission, because only the App writes', () => {
-    expect(load('release.yml').jobs['release']!.permissions).toEqual({})
-  })
-
   it('installs the locked dependencies before the first script', () => {
     const at = (test: (run: string) => boolean) => promote.steps.findIndex((step) => test(step.run ?? ''))
     const install = at((run) => run === 'bun install --frozen-lockfile --production --ignore-scripts')
     expect(install).toBeGreaterThanOrEqual(0)
     expect(install).toBeLessThan(at((run) => run.includes('run.ts')))
   })
+})
 
-  it('no longer publishes from the release workflow', () => {
-    const release = load('release.yml')
-    expect(Object.keys(release.on)).toEqual(['push'])
+describe('release preparation workflow', () => {
+  const release = load('release.yml') as ReturnType<typeof load> & { concurrency: Record<string, unknown> }
+  const job = release.jobs['release']!
+  const please = job.steps.find((step) => step.id === 'rp')!
+  const named = (name: string) => job.steps.find((step) => step.name === name)!
+
+  it('runs weekly or by hand with a reason, never on a push', () => {
+    expect(Object.keys(release.on)).toEqual(['schedule', 'workflow_dispatch'])
+    expect(release.on['schedule']).toEqual([{ cron: '0 9 * * 2' }])
+    expect(release.on['workflow_dispatch']!.inputs).toMatchObject({ reason: { required: true, type: 'string' } })
+  })
+
+  it('cannot publish', () => {
     expect(Object.keys(release.jobs)).toEqual(['release'])
-    expect(release.jobs['release']).not.toHaveProperty('outputs')
-    const please = release.jobs['release']!.steps.find((step) => step.id === 'rp')!
+    expect(release.permissions).toEqual({ contents: 'read' })
+    // Only the App writes, so the workflow token gets nothing.
+    expect(job.permissions).toEqual({})
+    expect(job).not.toHaveProperty('outputs')
     expect(please.with?.['skip-github-release']).toBe(true)
+    expect(job.steps.map((step) => step.run ?? '').join('\n')).not.toMatch(/gh |git |docker|release\//)
+  })
+
+  // Configuration only: that release-please updates its one branch is its behaviour, not something run here.
+  it('serialises runs on the one release branch, so a duplicate run keeps one candidate', () => {
+    expect(release.concurrency).toEqual({ group: 'aira-release-cut', 'cancel-in-progress': false })
+    expect(please.uses).toBe('googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc')
+  })
+
+  it('opens the pull request only with the App token and fails visibly without the App', () => {
+    expect(please.with?.['token']).toBe(expression('steps.app-token.outputs.token'))
+    const guard = named('Require the release App')
+    expect(job.steps.indexOf(guard)).toBeLessThan(job.steps.indexOf(please))
+    expect(guard.if).toBe("vars.RELEASE_APP_ID == '' || env.HAS_APP_KEY != 'true'")
+    const result = spawnSync('bash', ['-euo', 'pipefail', '-c', guard.run!], { encoding: 'utf8' })
+    expect(result.status).toBe(1)
+    expect(result.stdout).toContain('::error::')
+  })
+
+  it('writes the reason to the summary as data, and refuses a blank one', () => {
+    const step = named('Record why this cut is urgent')
+    expect(step.env).toEqual({ REASON: expression('inputs.reason') })
+    expect(step.run).not.toContain('${{')
+    const summary = join(tmpDir('aira-reason-test-'), 'summary')
+    const record = (reason: string) => {
+      writeFileSync(summary, '')
+      const env = { PATH: process.env['PATH'], REASON: reason, GITHUB_STEP_SUMMARY: summary }
+      const { status } = spawnSync('bash', ['-euo', 'pipefail', '-c', step.run!], { env })
+      return { status, written: readFileSync(summary, 'utf8') }
+    }
+    const reason = '$(exit 7) `id` "quoted"'
+    expect(record(reason)).toEqual({ status: 0, written: `Urgent cut: ${reason}\n` })
+    expect(record('  ')).toEqual({ status: 1, written: '' })
+  })
+
+  it('leaves opening pull requests out of promotion', () => {
+    expect(JSON.stringify(workflow)).not.toMatch(/release-please|gh pr create/)
+    expect(Object.keys(realOps(1)).join(' ')).not.toMatch(/createPull|openPull/i)
+    expect(readFileSync('scripts/release/ops.ts', 'utf8')).not.toMatch(/'pr',|\/pulls['`]/)
   })
 })
 

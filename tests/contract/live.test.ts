@@ -1,8 +1,9 @@
+import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { type ChatSession, openChatSession } from '../../src/bench/chat.js'
-import { loadLiveSet, personaFailures, runLive, writeLiveResult } from '../../src/live/run.js'
+import { gitIdentity, loadLiveSet, personaFailures, runLive, writeLiveResult } from '../../src/live/run.js'
 import { queueModel } from '../support/app.js'
 import { testConfig } from '../support/core.js'
 import { tmpDir } from '../support/tmp.js'
@@ -41,7 +42,8 @@ describe('live checks', () => {
     const bad = {
       both: 'name: b\ndescription: b\ncases:\n  - prompt: hi\n    expect: { tools: [web_search], noTools: true }\n',
       blank: 'name: b\ndescription: b\ncases:\n  - prompt: "  "\n',
-      none: 'name: b\ndescription: b\ncases: []\n'
+      none: 'name: b\ndescription: b\ncases: []\n',
+      twice: 'name: b\ndescription: b\ncases:\n  - prompt: hi\n  - prompt: hi\n'
     }
     for (const [name, body] of Object.entries(bad)) {
       const path = join(dir, `${name}.yml`)
@@ -93,9 +95,39 @@ describe('live checks', () => {
 
     const raw = readFileSync(writeLiveResult(tmpDir('aira-live-out-'), result), 'utf8')
     const lines = raw.trimEnd().split('\n')
-    expect(lines).toHaveLength(5)
-    expect(JSON.parse(lines[4]!)).toMatchObject({ summary: true, passed: 1, failed: 3 })
+    expect(lines).toHaveLength(6)
+    const header = JSON.parse(lines[0]!)
+    // A session that does not say it is live is synthetic, and an unknown checkout is null.
+    expect(header).toMatchObject({ header: true, schemaVersion: 1, set: 'mini', mode: 'synthetic' })
+    expect(header).toMatchObject({ commit: null, tree: null, clean: false, startedAt: '2026-01-02T03:04:05.000Z' })
+    const ids = lines.slice(1, 5).map((line) => JSON.parse(line).id)
+    expect(new Set(ids).size).toBe(4)
+    expect(header.cases).toEqual([...ids].sort())
+    expect(JSON.parse(lines[5]!)).toMatchObject({ summary: true, passed: 1, failed: 3 })
     for (const forbidden of ['secret prompt', 'secret reply', 'As an AI']) expect(raw).not.toContain(forbidden)
+  })
+
+  it('reads the checkout, and says it is dirty or unknown when it is', async () => {
+    const dir = tmpDir('aira-live-git-')
+    expect(gitIdentity(dir)).toEqual({ commit: null, tree: null, clean: false })
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
+        cwd: dir,
+        encoding: 'utf8'
+      }).trim()
+    git('init', '-q')
+    git('-c', 'commit.gpgsign=false', 'commit', '-qm', 'one', '--allow-empty')
+    const commit = git('rev-parse', 'HEAD')
+    expect(gitIdentity(dir)).toEqual({ commit, tree: git('rev-parse', 'HEAD^{tree}'), clean: true })
+    const set = { name: 'one', description: 'one', cases: [{ prompt: 'hi' }] }
+    const session = fakeSession([{ content: 'Hello.' }])
+    let calls = 0
+    const identity = () => {
+      if (calls++ > 0) writeFileSync(join(dir, 'changed'), 'x')
+      return gitIdentity(dir)
+    }
+    const result = await runLive({ set, session, maxChars: 3800, identity })
+    expect(result.header).toMatchObject({ commit, clean: false })
   })
 
   it('reads the tools a real turn called from its tool_call rows', async () => {
@@ -127,6 +159,8 @@ describe('live checks', () => {
         maxChars: config.format.bubbleMaxChars
       })
       expect(result.rows[0]).toMatchObject({ state: 'delivered', tools: ['reminder_list'], passed: true })
+      // Scripted model clients are never a live run.
+      expect(result.header.mode).toBe('synthetic')
     } finally {
       await session.close()
     }

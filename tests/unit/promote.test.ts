@@ -13,11 +13,14 @@ import {
   RELEASE_AUTHOR,
   RELEASE_BRANCH,
   type Release,
+  releaseBody,
   releaseNotes,
   TAGGED,
   TransportError,
   WriteRejected
 } from '../../scripts/release/promote.js'
+import { createRealOps } from '../../scripts/updater/ops.js'
+import { releaseNotesFile } from '../support/release-notes.js'
 
 const sha = (letter: string) => letter.repeat(40)
 const hex = (letter: string) => `sha256:${letter.repeat(64)}`
@@ -42,6 +45,7 @@ const changelog = `# Changelog
 
 * before
 `
+const NOTES = 'docs/releases/1.8.1.md'
 const child = (architecture: string, digest: string) => ({ digest, platform: { os: 'linux', architecture } })
 const OUTPUT = '${{ needs.image-index.outputs.digest }}'
 const CI = '.github/workflows/ci.yml'
@@ -60,11 +64,16 @@ const index = {
   mediaType: 'application/vnd.oci.image.index.v1+json',
   manifests: [child('amd64', AMD), child('arm64', ARM)]
 }
+const BODY = releaseBody(
+  { readFile: (_, path) => (path === NOTES ? releaseNotesFile('1.8.1') : changelog) },
+  COMMIT,
+  '1.8.1'
+)
 const release = (tag: string, assets: string[] = []): Release => ({
   tag,
   draft: false,
   prerelease: false,
-  body: tag === 'v1.8.1' ? releaseNotes(changelog, '1.8.1') : 'notes',
+  body: tag === 'v1.8.1' ? BODY : 'notes',
   assets
 })
 
@@ -102,7 +111,8 @@ function world() {
       'package.json': JSON.stringify({ version: '1.8.1' }),
       '.release-please-manifest.json': JSON.stringify({ '.': '1.8.1' }),
       'CHANGELOG.md': changelog,
-      [CI]: byDigest()
+      [CI]: byDigest(),
+      [NOTES]: releaseNotesFile('1.8.1')
     } as Record<string, string>,
     tags: new Map([['v1.8.0', PRIOR]]),
     releases: [release('v1.8.0')],
@@ -181,7 +191,9 @@ function world() {
     readFile: (commit, path) => {
       alive()
       expect(commit).toBe(COMMIT)
-      return state.files[path]!
+      const content = state.files[path]
+      if (content === undefined) throw new Error(`no ${path} at ${commit}`)
+      return content
     },
     tree: () => sha('c'),
     mainHead: () => {
@@ -1446,5 +1458,37 @@ describe('real adapter', () => {
     const late = adapter(() => '', 5000, 5000)
     expect(() => late.ops.tagImage('stable', INDEX)).toThrow(/deadline/)
     expect(late.calls).toEqual([])
+  })
+})
+
+describe('hand-written release notes', () => {
+  it.each([
+    ['missing', undefined, 'cannot be read'],
+    ['incomplete', releaseNotesFile('1.8.1').replace('## Recovery', '## Other'), 'notes_section_missing:recovery'],
+    ['undated', releaseNotesFile('1.8.1').replace(/- \*\*Date.*\n/, ''), 'notes_undated']
+  ])('stops before the first write when they are %s', (_name, content, message) => {
+    const w = world()
+    if (content === undefined) delete w.state.files[NOTES]
+    else w.state.files[NOTES] = content
+    expect(() => w.run()).toThrow(message)
+    expect(w.state.writes).toEqual([])
+  })
+
+  it.each([
+    ['None.', false],
+    ['Manual: restart the timer.', true]
+  ])('publishes the notes, then the changelog entry, which the updater reads: %s', async (action, manual) => {
+    const w = world()
+    w.state.files[NOTES] = releaseNotesFile('1.8.1', action)
+    w.run()
+    const { body } = w.state.releases.at(-1)!
+    expect(body).toBe(`${releaseNotesFile('1.8.1', action).trim()}\n\n${releaseNotes(changelog, '1.8.1')}`)
+    expect(body.split('\n')).toContain(action)
+    const updater = createRealOps({
+      repository: 'example/repo',
+      coreUrl: 'http://127.0.0.1:1',
+      fetch: async () => Response.json({ tag_name: 'v1.8.1', body: body.replace(/\n/g, '\r\n') })
+    } as unknown as Parameters<typeof createRealOps>[0])
+    expect((await updater.newestRelease())?.manual).toBe(manual)
   })
 })

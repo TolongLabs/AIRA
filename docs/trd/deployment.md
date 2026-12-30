@@ -159,8 +159,8 @@ A cut is one reviewed release candidate. Preparing it and publishing it are sepa
 - **Release notes:** `docs/releases/<version>.md` lands on `main` before the cut. It is dated and has these sections:
   Impact, Fixes, Compatibility, Limitations, Migration, Backup, Recovery, Operator Action and Evidence. When the operator
   must act, a line starting with `Manual:` stands alone under Operator Action, and the timer updater then skips the
-  release. Otherwise the section says `None.` `promote` publishes this file, followed by the changelog entry, as the
-  release body.
+  release. Otherwise the section says `None.` The release body that `promote` publishes is this file at the release
+  commit, a blank line and the changelog entry.
 - **Decision:** within 24 hours of a new or changed candidate the owner records ship or hold, the reason and the next
   decision date. No decision means hold.
 
@@ -169,14 +169,35 @@ holds, and otherwise lists what is missing:
 
 1. It is the only open release pull request, opened by the release App, and it changes only `package.json`,
    `.release-please-manifest.json` and `CHANGELOG.md`.
-2. The version follows from the commits since the last published tag, and all three files name it. The changelog entry is
-   dated and lists every releasable commit in the range.
+2. The version follows from the commits since the last published release, and all three files name it. A `Release-As`
+   version is greater than that release. The changelog entry is dated. Each commit reference in it (the generated link or
+   `(hash)` form) is a prefix of exactly one commit in the range, and every releasable commit has one.
 3. The release notes exist on the base, are complete, and carry `Manual:` when the range has a breaking change, a
    database migration, or a changed host unit, timer updater or gateway patch.
 4. The [review record](../references/git-workflow.md#review-record) for this exact head and base says `proceed`.
 5. The [live checks](harness.md#live-checks) of [ADR-0176](../decisions/0176-run-live-checks-before-a-release.md) passed on
-   this candidate tree. The decision names the result file and its hash. A synthetic or recorded run does not count.
-6. The owner's decision says ship, names this head, base, tree and version, and is not older than the candidate.
+   this candidate tree. The decision names the result file and its hash. For both sets the file says mode `live`, a clean
+   working tree and this tree, holds every case of the set in the candidate tree exactly once and passed, has no other
+   line, and each summary equals the recomputed counts.
+6. The owner's decision says ship and names this head, base, tree and version. It is later than the head commit, the base
+   commit and each live run's start, and at most 5 minutes ahead of the checker's clock.
+7. The last release is proven. After `v1.8.0`, its `release-record.json` names the tag's version and commit and equals the
+   signed ready record that [promotion](#exact-promotion) verifies. `v1.8.0` must be at
+   `4a13492b6d17f331742b63df83305e3b9f4af41f`, pinned in the checker. Any other release without a record holds.
+8. The release pull requests, `main`, the latest release, its tag and its record read the same again just before the
+   answer. A difference holds as `moved`.
+
+The candidate tree is what a rebase merge would give. On a current base it differs from `main` only in the three version
+files. To run the live checks on it, start from a clean clone:
+
+```bash
+git fetch origin main release-please--branches--main
+git switch --detach origin/main
+git cherry-pick origin/main..origin/release-please--branches--main
+git rev-parse 'HEAD^{tree}'   # must equal the tree in the review record
+bun install --frozen-lockfile
+bun run live --out live-results/cut
+```
 
 The tool reads and reports. It never merges, tags or publishes, and it cannot tell who wrote the decision file.
 
@@ -200,8 +221,8 @@ It verifies all of this before the first write of every run:
 1. The commit is on `main`, its `package.json`, release manifest and dated changelog entry all name the version, and an
    existing version tag resolves to it.
 2. For a new version, the commit is still the head of `main` and no equal or newer version is published. To resume a
-   published version, it is still the latest release, and its body equals the notes at the commit byte for byte, with
-   only line endings normalised.
+   published version, it is still the latest release, and its body equals the [release body](#release-cuts) built from
+   the commit, byte for byte, with only line endings normalised.
 3. A run of `.github/workflows/ci.yml` for a push of exactly that commit to `main` owns the newest successful
    `image-index` job. That run succeeded, and its `deploy` job succeeded and started after that job completed. A
    green run of a neighbouring commit proves nothing. Every returned job names that run and commit, and no attempt
@@ -242,15 +263,15 @@ before the job reports success, is not seen either.
 Then it writes in this order. Before each write it reads the destination, checks points 1 and 2 again, and reads back
 everything written so far:
 
-| Step | Write                                                                                | If It Is Already There                   |
-| ---- | ------------------------------------------------------------------------------------ | ---------------------------------------- |
-| 1    | A signed candidate record: version, tag, commit, tree, CI run and attempt, digests   | It must match exactly                    |
-| 2    | Image tag `vX.Y.Z`                                                                   | Same digest: go on. Another digest: stop |
-| 3    | The git ref `refs/tags/vX.Y.Z` at the commit                                         | Same commit: go on. Another commit: stop |
-| 4    | The GitHub release for that tag, with the [release notes](#release-cuts) as its body | Same commit: go on. Another commit: stop |
-| 5    | Image tag `vX.Y`                                                                     | Same digest: go on                       |
-| 6    | Image tag `stable`                                                                   | Same digest: go on                       |
-| 7    | A signed ready record, also attached to the release as `release-record.json`         | It must match exactly                    |
+| Step | Write                                                                              | If It Is Already There                   |
+| ---- | ---------------------------------------------------------------------------------- | ---------------------------------------- |
+| 1    | A signed candidate record: version, tag, commit, tree, CI run and attempt, digests | It must match exactly                    |
+| 2    | Image tag `vX.Y.Z`                                                                 | Same digest: go on. Another digest: stop |
+| 3    | The git ref `refs/tags/vX.Y.Z` at the commit                                       | Same commit: go on. Another commit: stop |
+| 4    | The GitHub release for that tag, with the [release body](#release-cuts)            | Same commit: go on. Another commit: stop |
+| 5    | Image tag `vX.Y`                                                                   | Same digest: go on                       |
+| 6    | Image tag `stable`                                                                 | Same digest: go on                       |
+| 7    | A signed ready record, also attached to the release as `release-record.json`       | It must match exactly                    |
 
 - **The tag comes first.** Just before, the job reads `main` and the version tag again. Just before the release, its
   last reads are the version image digest and the tag commit. It creates the ref through the

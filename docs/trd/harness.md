@@ -150,7 +150,8 @@ in [Test Layers](#test-layers). It does not gate a commit; a failed case blocks 
 
 - A set is YAML with a non-empty name and description and 1 to 50 cases. A case has a non-empty `prompt` and an
   optional `expect`: `tools`, a list of tool names of which the turn must call at least one, or `noTools: true`, for a
-  turn that must call none. `loadLiveSet` rejects anything else, including a case with both.
+  turn that must call none. `loadLiveSet` rejects anything else, including a case with both and two equal cases.
+- A case id is a hash of its prompt and expectation, so a changed case has a new id.
 - Cases run in order through one local core session (`openChatSession`), as benchmarks do. The tools a turn called
   are read from its `tool_call` rows.
 - Every case also runs the persona checks on its delivered reply. The reply is not empty and is not `NO_REPLY`. It
@@ -158,8 +159,13 @@ in [Test Layers](#test-layers). It does not gate a commit; a failed case blocks 
   Markdown heading, table or link text. It is at most `format.bubbleMaxChars` characters long.
 - A case passes when its turn is delivered, its tool expectation holds and every persona check passes. A failed case
   records the name of each check it failed, never the reply text.
-- `writeLiveResult` writes one JSON line per case plus a summary line with `"summary": true`, named like a benchmark
-  result. The script exits 1 when any case fails.
+- `writeLiveResult` writes JSON lines, named like a benchmark result. The first line has `"header": true`,
+  `schemaVersion`, `set`, `commit`, `tree`, `clean`, `mode`, `startedAt` and `cases`, the sorted case ids. Then comes one
+  line per case with its `id`, and a summary line with `"summary": true`. The script exits 1 when any case fails.
+- `mode` is `live` only when the session uses the configured model endpoints. A session given its own model clients, or
+  any other session, is `synthetic`.
+- `commit`, `tree` and `clean` describe the checkout that holds the runner. `clean` is true only when the working tree
+  has no change before and after the run and the tree stayed the same. Without git, `commit` and `tree` are `null`.
 - Shipped sets: `live/tools.yml` (search, page reading, reminders and recall) and `live/persona.yml` (identity
   questions, format requests and casual messages that must call no tool).
 - The runner lives in `src/live/run.ts`; the script lives in `scripts/live.ts`.
