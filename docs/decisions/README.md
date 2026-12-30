@@ -552,7 +552,7 @@ The owner site: its front end, write protection, hosting and footer editing. 14 
 
 ## Deployment
 
-Images, deploys, repository process, records of failures and retention checks. 29 records, in ID order.
+Images, deploys, repository process, records of failures and retention checks. 30 records, in ID order.
 
 | ID       | Date       | Decision                                                               | Status                   |
 | -------- | ---------- | ---------------------------------------------------------------------- | ------------------------ |
@@ -585,6 +585,7 @@ Images, deploys, repository process, records of failures and retention checks. 2
 | ADR-0252 | 2026-12-30 | [Rehearse on a Copy, Then Switch the Host][ADR-0252]                   | Accepted                 |
 | ADR-0251 | 2026-12-30 | [Install the Published Tag][ADR-0251]                                  | Accepted                 |
 | ADR-0263 | 2026-12-30 | [Hold Messages While the Core Restarts][ADR-0263]                      | Accepted                 |
+| ADR-0265 | 2026-12-30 | [Offer Update Notices That Only the CLI Shows][ADR-0265]               | Accepted                 |
 
 [ADR-0163]: 0163-build-one-container-image-per-tagged-release.md
 [ADR-0164]: 0164-deploy-every-merge-to-main-through-a-self-hosted-runner.md
@@ -615,6 +616,7 @@ Images, deploys, repository process, records of failures and retention checks. 2
 [ADR-0252]: 0252-rehearse-on-a-copy-then-switch-the-host.md
 [ADR-0251]: 0251-install-the-published-tag.md
 [ADR-0263]: 0263-hold-messages-while-the-core-restarts.md
+[ADR-0265]: 0265-offer-update-notices-that-only-the-cli-shows.md
 
 ## Search Depth
 

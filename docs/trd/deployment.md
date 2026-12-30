@@ -515,6 +515,7 @@ Global flags: `--home PATH`, `--json`, `--non-interactive`. `--help` and `--vers
 `setup` takes `--site-port`, `--core-port`, `--image`, `--no-open`; `dashboard` takes
 `--open`, `--no-open`, `--show-token`; `login` takes `--new`. `status` and `doctor` are read-only. Config, attach, logs,
 and update follow their typed contracts as integrated, not generic file or host operations.
+[Update notices](#update-notices) are `update` subcommands.
 
 For non-streaming `--json`, stdout is one object with `schemaVersion: 1`, `command`, `outcome`
 (`ok` or `error`), `operationId`, `state`, `checks`, `warnings`, and `dashboard` when observed.
@@ -1075,6 +1076,73 @@ backup reference and journal retained. A later update first recovers an unfinish
 another candidate. A routine rollback uses current data; it never restores an older snapshot over later writes.
 Do not prune images or mutate another project. Record the operation ID, stage, result and previous/candidate image
 IDs in the bounded private update log. There is no automatic stable update timer in the portable milestone.
+
+### Update Notices
+
+The owner chooses manual updates or notices ([ADR-0265](../decisions/0265-offer-update-notices-that-only-the-cli-shows.md)).
+Manual is the default: with no `notices.json` in the install, only an explicit `check` sends a notice request, and
+there is no schedule.
+Setup, a launcher upgrade and `aira update` never turn notices on. A notice never pulls, restarts, edits Hermes or sends
+a message. `aira update` stays the only command that switches the core.
+
+All commands are `aira update notices <action>`, with the usual `--json` envelope (field `notices`) and exit codes:
+
+| Action                      | Effect                                                                          |
+| --------------------------- | ------------------------------------------------------------------------------- |
+| `status`                    | Shows mode, installed and offered release, source, last result and next check   |
+| `on`                        | The explicit yes to one daily systemd user timer for this installation          |
+| `on --on-use`               | The explicit yes to a check during `aira status`, at most once a day, no timer  |
+| `off`                       | Removes this installation's timer and `notices.json`, pin and snooze included   |
+| `check`                     | Checks now, in any mode, and ignores backoff                                    |
+| `pin vX.Y.Z`, `pin --clear` | Offers no release other than the pinned one. It does not restrict `aira update` |
+| `snooze 1`, `7` or `30`     | Hides the notice and sends no scheduled or on-use request for that many days    |
+
+- **Eligibility.** `on` and `check` need an installed, running standalone stable installation whose container runs
+  the committed image. Otherwise they refuse with `legacy_install`, `ci_managed`, `not_installed`,
+  `install_incomplete`, `repair_required`, `service_stopped`, `install_ambiguous`, `docker_unreachable` or
+  `unsupported_platform`.
+- **Timer.** Units are `aira-notices-<installId>.service` and `.timer` under the user's systemd folder, so a second `on`
+  rewrites the same pair. The timer is daily, with a fixed random delay of up to 24 hours, and catches up one missed
+  run. The CLI never enables lingering and never uses `sudo`. Without lingering the timer runs only while the owner is
+  logged in, and `status` says so. It needs the installed launcher; a checkout run refuses with `launcher_required`.
+- **No timer possible.** Without a systemd user manager `on` refuses with `user_manager_unavailable`, and with a Docker
+  context that is not local with `docker_not_local`. Both name `on --on-use`. With a remote context the CLI asks that
+  daemon nothing, so the installed release is unknown. For a remote host, run the CLI over SSH on the host itself.
+- **Uninstall.** Run `aira --home PATH update notices off` before or after removing the install folder. It removes
+  only units that name that folder, or this installation's units when the folder they name is gone. Until then a timer
+  of a removed install sends nothing.
+- **Concurrency.** Changes run under `deploy.lock`. A scheduled or on-use check that finds the lock taken or an
+  `update.json` journal does nothing and reports `busy`.
+
+**What A Notice Verifies.** The host has no Bun, Node, `gh` or cosign, and [`aira update`](#standalone-stable-update)
+checks no signature: it trusts TLS to `ghcr.io`, content digests, the contract label and the native platform. A check
+therefore does **not** verify the signed [promotion records](#exact-promotion), and every notice says
+`signature: not_checked`. It reads, over HTTPS only:
+
+1. The `ghcr.io/tolonglabs/aira:stable` index. Its digest is computed from the received bytes, and it must hold a
+   child for the native platform.
+2. `release-record.json` of the latest GitHub release. Its version, tag and commit must agree, and its `stable` digest
+   and native child must equal those of point 1.
+3. Only when the installed commit is not that release's commit: the repository's tag list, to name the installed
+   version. The image itself carries the commit (`AIRA_BUILD_SHA`), not the version.
+
+A notice does not check the contract label; `aira update` checks it before it interrupts the service. An installed
+version newer than the offer is never offered. The same version with another digest is offered and marked.
+
+**Failure.** Each request is bounded to 10 seconds and 256 KiB, redirects go only to GitHub's release asset hosts, and
+no request carries an installation id, address or other identifying value beyond what HTTPS itself shows. An
+unreachable or malformed answer keeps the earlier offer, records the result and delays the next scheduled or on-use
+check by 1, 2, 4 and then 7 days at most, each less a random part of up to 12 hours. A missing release or record, or a
+record that disagrees with `stable`, withdraws the offer. An offer that no successful check confirmed for 7 days
+expires. A tampered, linked or foreign `notices.json` is refused with `config_invalid`; `off` removes it.
+
+**Where It Shows.** Only in `aira status` warnings and `aira update notices`. No dashboard part and no WhatsApp message.
+
+**Launcher Identity.** `aira --version` and `notices status` report the release of the checkout that built the launcher
+and the launcher bundle digest, or `checkout`.
+
+`python3 -m unittest tests.cli.test_notices -v` is the drill. It uses temporary homes, a fake user manager and a
+loopback release source.
 
 ## Shadow Period
 

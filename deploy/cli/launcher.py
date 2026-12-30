@@ -60,6 +60,29 @@ def shim_text(target):
     )
 
 
+def checkout_release(root):
+    try:
+        value = json.loads((root / "package.json").read_text(encoding="utf-8"))["version"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "unknown"
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-zA-Z.+-]{1,40}", value) else "unknown"
+
+
+def identity(root):
+    """(release, bundle digest prefix) of the running launcher; a checkout has no bundle."""
+    try:
+        digest = json.loads((root / "runtime.json").read_text(encoding="utf-8"))["digest"]
+        release = (root / "release").read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        if (root / "runtime.json").is_file():
+            return "unknown", root.name.rpartition("-")[2]  # a runtime built before the release was recorded
+        return checkout_release(root.parent), None
+    except (OSError, ValueError, KeyError, TypeError):
+        return "unknown", None
+    ok = isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+    return (release if re.fullmatch(r"[0-9a-zA-Z.+-]{1,40}", release) else "unknown"), digest[:16] if ok else None
+
+
 def install_runtime(repo_root):
     from .install import DeployLock, atomic_write_text, check_owned, ensure_private_dir, fsync_dir, read_owned_text
     from .result import conflict_error
@@ -89,6 +112,8 @@ def install_runtime(repo_root):
     for name in ("patches", "standalone_patch", "standalone_scheduler_patch", "standalone_photo_patch",
                  "legacy_photo", "standalone_photo_adapter"):
         files["gateway/" + name + ".py"] = (source.parent / "gateway" / (name + ".py")).read_text(encoding="utf-8")
+    # The package release of this checkout, so an installed launcher can say what it was built from.
+    files["release"] = checkout_release(Path(repo_root)) + "\n"
     digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
     target = runtime_dir(CLI_VERSION + "-" + digest[:16])
     ensure_private_dir(runtime_root())

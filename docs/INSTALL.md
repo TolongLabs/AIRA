@@ -285,6 +285,20 @@ settings, credentials and revision state with their permissions. It does not rep
 See [standalone deploy backup](trd/storage.md#standalone-deploy-backup) and
 [standalone update](trd/deployment.md#standalone-stable-update) for the complete recovery contract.
 
+### Update Notices
+
+**Not in v1.8.0:** `update notices`.
+
+Manual updates are the default and send no requests. To be told about a new release without applying it:
+
+```sh
+aira update notices on          # one daily user timer; add --on-use to check during aira status instead
+aira update notices status
+aira update notices off         # also run this before you remove the install folder
+```
+
+A notice is not signature-verified. See [what a notice verifies](trd/deployment.md#update-notices).
+
 ## Existing Installations
 
 From the new checkout, run `./aira status`, `./aira dashboard --no-open`, `./aira doctor` and `./aira logs`.
