@@ -1,4 +1,4 @@
-import { core, type WhatsAppView } from '../lib/core.js'
+import { core, CoreError, type WhatsAppView } from '../lib/core.js'
 import { credentialFeed } from './credential.js'
 import {
   type ActionKind,
@@ -24,13 +24,17 @@ const requests: Record<ActionKind, (seen: Seen) => Promise<WhatsAppView>> = {
 
 let state: PairingState = initialPairing
 const listeners = new Set<() => void>()
+/** The last state the pane saw, kept across failed reads and damage. */
+let known: WhatsAppView['state'] | undefined
 
 function dispatch(event: Unstamped<PairingEvent>) {
   const before = state
   state = reducePairing(before, { ...event, now: performance.now() } as PairingEvent)
-  // Setup progress follows a state that moved or turned out to be damaged.
-  const moved = before.view && state.view && before.view.state !== state.view.state
-  if (moved || (state.damage && !before.damage)) credentialFeed.written(core.setup)
+  // Setup progress follows a state that moved, and damage that was found or lifted.
+  const name = state.view?.state
+  const moved = Boolean(name && known && name !== known)
+  known = name ?? known
+  if (moved || Boolean(state.damage) !== Boolean(before.damage)) credentialFeed.written(core.setup)
   for (const listener of listeners) listener()
 }
 
@@ -68,6 +72,8 @@ async function act(kind: ActionKind, seen: WhatsAppView) {
     const view = await requests[kind](action.seen)
     dispatch({ type: 'actionAnswered', id: action.id, credential, view })
   } catch (error) {
+    // Refused with a 401: nothing was carried out and nothing is read here. The sign-in brings the next read.
+    if (error instanceof CoreError && error.status === 401) return dispatch({ type: 'actionUnsent', id: action.id })
     dispatch({ type: 'actionFailed', id: action.id, credential, error })
   }
   // Every view of the pairing and of setup progress reads again, wherever the owner is by now.
@@ -104,6 +110,10 @@ export const pairingStore = {
     if (!hidden) read()
   },
   read,
+  retryCode() {
+    dispatch({ type: 'codeRetry' })
+    requestCode()
+  },
   /** Time has passed: an expired code and an ended attempt leave the state. */
   tick() {
     dispatch({ type: 'tick' })

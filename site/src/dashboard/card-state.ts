@@ -13,8 +13,9 @@ export function isDenied(error: unknown): boolean {
   return error instanceof CoreError && (error.status === 401 || error.status === 403)
 }
 
+/** Only a 401 refuses the credential: a 403 without a readable reason (`http_403`) is the address too. */
 export function isAddressRefused(error: unknown): boolean {
-  return error instanceof CoreError && (error.code === 'origin_refused' || error.code === 'host_refused')
+  return error instanceof CoreError && ['origin_refused', 'host_refused', 'http_403'].includes(error.code)
 }
 
 export const refusalText = (address: boolean | undefined) =>

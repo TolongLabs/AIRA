@@ -561,6 +561,17 @@ function whatsAppView(value: unknown, sent: Sent): WhatsAppView {
   return { ...(value as unknown as WhatsAppView), deadline, sentAt: sent.at }
 }
 
+/** An action's answer also has to fit what was asked. */
+const answering = (fits: (view: WhatsAppView) => boolean) => (value: unknown, sent: Sent) => {
+  const view = whatsAppView(value, sent)
+  if (!fits(view)) throw new CoreError(502, 'invalid_answer')
+  return view
+}
+
+/** One owner action. It is never sent again after a sign-in. */
+const ownerAction = (action: string, body: unknown, fits: (view: WhatsAppView) => boolean) =>
+  dated(answering(fits), '/api/whatsapp/' + action, body, true)
+
 function whatsAppCode(value: unknown, sent: Sent): WhatsAppCode {
   const size = isRecord(value) ? (value.size as number) : 0
   const valid =
@@ -677,12 +688,19 @@ function post<T>(path: string, body: unknown, init?: CoreInit, seen?: (headers: 
 const ANSWER_MS = 15_000
 
 /** A pairing answer checked together with when it was asked for and served. A body makes the request a POST. */
-async function dated<T>(check: (value: unknown, sent: Sent) => T, path: string, body?: unknown): Promise<T> {
+async function dated<T>(
+  check: (value: unknown, sent: Sent) => T,
+  path: string,
+  body?: unknown,
+  once?: boolean
+): Promise<T> {
   const sent: Sent = { at: performance.now(), date: null }
   const seen = (headers: Headers) => (sent.date = headers.get('date'))
   const signal = AbortSignal.timeout(ANSWER_MS)
   const answer =
-    body === undefined ? call<unknown>(path, { signal }, seen) : post<unknown>(path, body, { signal }, seen)
+    body === undefined
+      ? call<unknown>(path, { signal }, seen)
+      : post<unknown>(path, body, { signal, ...(once ? { once } : {}) }, seen)
   return check(await answer, sent)
 }
 
@@ -817,12 +835,28 @@ export const core = {
   confirmSetup: () => post<unknown>('/api/setup/confirm', {}).then(setupAnswer),
   /** Managed WhatsApp runtime. Each action names the generation or attempt the owner saw. */
   whatsapp: () => dated(whatsAppView, '/api/whatsapp'),
-  pairWhatsApp: (expectedGeneration: number) => dated(whatsAppView, '/api/whatsapp/pair', { expectedGeneration }),
+  pairWhatsApp: (expectedGeneration: number) =>
+    ownerAction(
+      'pair',
+      { expectedGeneration },
+      (view) => view.state === 'awaiting_scan' && view.generation === expectedGeneration + 1
+    ),
   /** A POST, so that no cache, prefetch or history entry holds the code. */
   whatsAppCode: (attemptId: string) => dated(whatsAppCode, '/api/whatsapp/code', { attemptId }),
-  cancelWhatsApp: (attemptId: string) => dated(whatsAppView, '/api/whatsapp/cancel', { attemptId }),
-  confirmWhatsApp: (attemptId: string) => dated(whatsAppView, '/api/whatsapp/confirm', { attemptId }),
-  unlinkWhatsApp: (expectedGeneration: number) => dated(whatsAppView, '/api/whatsapp/unlink', { expectedGeneration }),
+  cancelWhatsApp: (attemptId: string) =>
+    ownerAction(
+      'cancel',
+      { attemptId },
+      (view) => view.attemptId !== attemptId || !['awaiting_scan', 'linked_unapproved'].includes(view.state)
+    ),
+  confirmWhatsApp: (attemptId: string) =>
+    ownerAction('confirm', { attemptId }, (view) => view.state === 'ready' && view.attemptId === attemptId),
+  unlinkWhatsApp: (expectedGeneration: number) =>
+    ownerAction('unlink', { expectedGeneration }, ({ state, generation }) =>
+      state === 'absent'
+        ? generation === expectedGeneration
+        : state === 'unlinked' && generation === expectedGeneration + 1
+    ),
   /** Standalone model revisions: sanitized saved/applied pairs, revision ids and activation status. */
   standaloneConfig: () => call<unknown>('/api/standalone-config').then((value) => configAnswer(value)),
   /** Save a standalone model revision. The reply is the readback, not proof of activation. */
@@ -906,6 +940,7 @@ export function reasonText(error: unknown): string {
     unconfirmed_write: 'The save result is not confirmed. Check the value once the page has read it again.',
     internal: 'The core hit an internal error while saving. Reload to check the current value.',
     origin_refused: 'This page is not on the core’s own address.',
+    http_403: 'The core refused this address.',
     host_refused: 'Open the site by its IP address, not a name.',
     model_config_invalid: 'That model setup is not valid. Check the fields and save again.',
     activation_in_progress: 'An activation is already running. Wait for the readback to settle.',

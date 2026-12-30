@@ -37,6 +37,11 @@ describe('overview card state', () => {
       expect(cardState({ error }, isEmpty, retry)).toEqual({ status: 'offline', retry })
   })
 
+  it('takes a 403 without a readable reason for a refused address', () => {
+    expect(cardState({ error: new CoreError(403, 'http_403') }, isEmpty)).toEqual({ status: 'denied', address: true })
+    expect(cardState({ error: new CoreError(401, 'http_401') }, isEmpty)).toEqual({ status: 'denied' })
+  })
+
   it('keeps data a source already answered with', () => {
     expect(cardState({ data: [1], error: 'late failure' }, isEmpty)).toEqual({ status: 'ready', data: [1] })
   })
