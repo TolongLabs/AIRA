@@ -6,6 +6,16 @@ export interface ChatFeatureDefinition {
   hint: string
 }
 
+/** The refusals of an activation. Each needs a fresh read and a new choice. A unit test holds this to the server's. */
+export const ACTIVATION_REFUSAL_CODES: readonly string[] = [
+  'unknown_character',
+  'unverifiable_character',
+  'stale_character',
+  'chat_not_pending',
+  'stale_revision',
+  'pack_lines_missing'
+]
+
 export const STARTER_ID = 'example'
 
 /** The bundled starter pack. An uploaded pack with the same id is an ordinary pack. */

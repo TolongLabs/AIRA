@@ -254,17 +254,26 @@ preview: the pack's display name, id, languages and source. Selecting or preview
 preview holds the pack's revision and the chat's `activationRevision` from the moment it was made. If either changes,
 or the pack disappears, the form keeps the choice visible, says why and asks the owner to choose again.
 
+- The block stays while an activation is unanswered or unread, whatever status the page holds by then.
 - Activation is disabled while the page is reading chats or characters, and after such a read fails.
-- A refusal stays until Reload has read both again and the owner has chosen again.
+- A 4xx answer is a refusal. Each refusal code above stays until Reload has read both again and the owner has chosen
+  again.
+- A 5xx answer, a lost response or a network failure leaves the result unknown, not refused. The page says it is not
+  confirmed, reads the chat again, offers Retry if that read fails and allows no activation until a read that started
+  afterwards succeeds.
 - After an activation, the chat is not shown as pending until a read that started after the answer succeeds. A failed
   read reports the failed refresh, offers Retry and keeps activation disabled.
+
+Every character write from a standalone Chat Settings page obeys the same rule, including a draft applied after a
+conflict. Before it writes to a chat it shows as active, the page reads the status again. A chat that needs the block
+gets the choice staged in the preview and nothing written; a clear writes nothing and says why.
 
 Character Studio's Import source list and the Simulator's saved persona list follow the same rule in standalone; a
 host-managed installation lists every pack there.
 
 A shared picker changes a value only from its open list. Enter on a closed picker opens it. Its button never submits a
-form, its highlighted option is the one the keyboard takes, its list has an accessible name and a disabled picker has no
-open list.
+form, its highlighted option is the one the keyboard takes, also after the pointer moves, its list has an accessible
+name and a disabled picker has no open list.
 
 The [operation contract](#character-studio-operation-contract) describes validation, revisions, expression
 conversion and recovery. The [state matrix](dashboard-state.md) identifies read-only sources and activation.

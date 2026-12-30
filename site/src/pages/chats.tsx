@@ -775,10 +775,9 @@ function ChatRow({
   const character = vm.effectiveCharacterId
   const pack = vm.boundPack
   const charactersError = charactersRead.error
-  const activation = useActivation(chat, chatsRead, charactersRead)
-  const unconfirmed = activation.unread
-  // A pending standalone chat is activated only by the preview's one write, so it has no switch.
-  const previewToActivate = standalone && chat.status === 'pending'
+  const activation = useActivation(standalone, chat, chatsRead, charactersRead)
+  // A gated chat is activated only by the preview's one write, so it has no switch.
+  const { gated, unread } = activation
 
   useEffect(() => {
     if (focusRequest && focusRequest.chatId === chat.chatId) {
@@ -801,7 +800,7 @@ function ChatRow({
       setBusy(false)
     }
   }
-  const save = (key: string, value: unknown) =>
+  const write = (key: string, value: unknown) =>
     run(
       async () => {
         try {
@@ -816,10 +815,37 @@ function ChatRow({
       },
       value === null ? 'This chat now inherits it.' : 'Saved for this chat.'
     )
+  /* Every character write from this page passes here (docs/trd/site.md#starter-selection). A standalone chat that
+     is gated, or turns out to be on a fresh read, gets the choice staged and nothing written. */
+  const saveCharacter = async (id: string | null): Promise<boolean> => {
+    if (!standalone) return write('character', id)
+    let revision = chat.activationRevision
+    if (!gated) {
+      setBusy(true)
+      try {
+        const now = (await core.chats()).chats.find((item) => item.chatId === chat.chatId)
+        if (now?.status === 'active') return await write('character', id)
+        revision = now?.activationRevision
+        onChanged()
+      } catch (error) {
+        toast(reasonText(error), false)
+        return false
+      } finally {
+        setBusy(false)
+      }
+    }
+    setConflict((value) => (value?.key === 'character' ? null : value))
+    const staged = characters.find((item) => item.id === id)
+    if (staged) activation.choose(staged, revision)
+    else if (id === null)
+      toast('This chat is not answering, so its character was not cleared. Choose one and turn replies on.', false)
+    else toast(reasonText(new CoreError(400, 'unknown_character')), false)
+    return staged !== undefined
+  }
+  const save = (key: string, value: unknown) =>
+    key === 'character' ? saveCharacter(value as string | null) : write(key, value)
   const clear = (key: string) => save(key, null)
-  const pickedCharacter = (previewToActivate ? activation.preview?.pack.id : undefined) ?? character
-  const pickCharacter = (id: string) =>
-    previewToActivate ? activation.choose(characters.find((item) => item.id === id)) : void save('character', id)
+  const pickedCharacter = (gated ? activation.preview?.pack.id : undefined) ?? character
 
   const facts = [
     pack?.displayName ?? (character ? `${character} (not loaded)` : 'no character'),
@@ -828,7 +854,7 @@ function ChatRow({
 
   const accessControls = (
     <>
-      {previewToActivate ? (
+      {gated ? (
         <ChatActivation
           activation={activation}
           chat={chat}
@@ -921,9 +947,7 @@ function ChatRow({
               <span className="shrink-0 font-mono text-[0.66rem] tracking-[0.08em] text-faint uppercase">
                 {chat.type === 'dm' ? 'DM' : 'group'}
               </span>
-              {chat.status === 'pending' && !unconfirmed && (
-                <span className="shrink-0 text-[0.72rem] text-amber">off</span>
-              )}
+              {chat.status === 'pending' && !unread && <span className="shrink-0 text-[0.72rem] text-amber">off</span>}
             </span>
             {chat.type === 'dm' && (
               <span className="block text-xs text-faint">
@@ -952,7 +976,7 @@ function ChatRow({
             <strong>{name}</strong>
             <small>
               {chat.type === 'dm' ? 'Direct Chat' : 'Group Chat'} · Replies{' '}
-              {unconfirmed ? 'Not Refreshed' : chat.status === 'active' ? 'On' : 'Off'}
+              {unread ? 'Not Refreshed' : chat.status === 'active' ? 'On' : 'Off'}
             </small>
           </div>
           <span>Changes Apply to This Chat</span>
@@ -1045,11 +1069,11 @@ function ChatRow({
                     name="character"
                     label={onToggle ? 'Character' : 'Character Persona'}
                     hint={
-                      previewToActivate
+                      gated
                         ? `Nothing is saved until you turn replies on ${onToggle ? 'above' : 'in the Access tab'}.`
                         : undefined
                     }
-                    onClear={previewToActivate ? undefined : clear}
+                    onClear={gated ? undefined : clear}
                   >
                     {characters.length && !onToggle ? (
                       <div className="persona-choices" role="group" aria-label="Choose a character">
@@ -1060,8 +1084,8 @@ function ChatRow({
                               name={'persona-' + chat.chatId}
                               value={persona.id}
                               checked={pickedCharacter === persona.id}
-                              disabled={busy || activation.busy || unconfirmed}
-                              onChange={() => pickCharacter(persona.id)}
+                              disabled={busy || activation.busy || unread}
+                              onChange={() => void save('character', persona.id)}
                             />
                             <ProfileImage
                               kind="characters"
@@ -1085,8 +1109,8 @@ function ChatRow({
                           hint: `${c.id} · ${c.source === 'data' ? 'uploaded' : 'built in'}`
                         }))}
                         value={pickedCharacter ?? null}
-                        onChange={pickCharacter}
-                        disabled={busy || activation.busy || unconfirmed}
+                        onChange={(id) => void save('character', id)}
+                        disabled={busy || activation.busy || unread}
                       />
                     ) : charactersError ? (
                       <Empty>Character list unavailable: {charactersError}</Empty>
