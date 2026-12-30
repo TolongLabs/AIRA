@@ -201,20 +201,27 @@ retry becomes due or is cancelled, without changing its state.
 | ack     | Confirm, fail or mark uncertain. Retain native ids even after deletion.                                   |
 
 Before Hermes builds any event, isolate potential bot replies, first-token `/dev` and whole code messages in marked
-chats. A code message is a DM that the core's login parser accepts: ignore the style marks, any JavaScript white space
-around it and between its two words, and letter case. In an enabled chat, never release it, whatever it quotes: send it
-to ingress without a quote lookup or a quoted id, and drop it unless its authorship is proven. Until the first poll is
-answered, hold a code message from any DM. The saved marks file records that answer, also when it lists no chat.
-For an enabled DM with an open draft, poll also sets `approval: true` before card delivery. Offer short
-unquoted authored replies (up to 96 Unicode characters before trimming) to ingress with `approvalOnly: true`.
-Match complete decisions. A reply like “2 pm works” is ordinary chat. Only an explicit
-`ordinary: true` refusal releases these to normal chat. Never record an agent turn for that refusal.
-Check raw origin, gateway sender rules, identity and authorship in order. Never let a failed classifier pass
-a possible agent quote to the window, autofetch or group context. Preserve ordinary chat. Persist marks before
-claiming. A verified group address followed by a leading agent command stays isolated even if a second address
-prevents proof of the full text. Never execute such ambiguous text. Poll every second. Hold a failed lookup for up to
-30 seconds, then use the chat's outage line.
-Journal only ids and times. Delete temporary files at startup and after sending.
+chats.
+
+A code message is a DM that the core's login parser accepts: ignore the style marks, any JavaScript white space around
+it and between its two words, and letter case. Hold it from any DM, and judge it only by the marks of a poll that
+started after it arrived. If they enable its chat, send it to ingress without a quote lookup or a quoted id, and drop it
+unless its authorship is proven. Otherwise it is ordinary chat, and a reply to an agent card stays an agent event. Codes
+have their own ordered queue per chat and never delay other messages or their batch. A code wakes the poll, so the wait
+is usually under a second, plus the next fetch. A running poll cycle finishes its sends first. Drop a code that no such
+poll has judged within 30 seconds, and drop at once one longer than the ingress text limit of 16,384 UTF-16 units. A
+failed helper cannot know newer marks: the offline filter drops a code from every DM whose saved mark does not say that
+agents are off.
+
+For an enabled DM with an open draft, poll also sets `approval: true` before card delivery. Offer short unquoted
+authored replies (up to 96 Unicode characters before trimming) to ingress with `approvalOnly: true`. Match complete
+decisions. A reply like “2 pm works” is ordinary chat. Only an explicit `ordinary: true` refusal releases these to
+normal chat. Never record an agent turn for that refusal. Check raw origin, gateway sender rules, identity and
+authorship in order. Never let a failed classifier pass a possible agent quote to the window, autofetch or group
+context. Preserve ordinary chat. Persist marks before claiming. A verified group address followed by a leading agent
+command stays isolated even if a second address prevents proof of the full text. Never execute such ambiguous text. Poll
+every second. Hold a failed lookup for up to 30 seconds, then use the chat's outage line. Journal only ids and times.
+Delete temporary files at startup and after sending.
 
 ### Adapter Installation
 

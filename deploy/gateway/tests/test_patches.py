@@ -164,19 +164,26 @@ class AgentOverlayTests(unittest.IsolatedAsyncioTestCase):
             message("fixture"), message("/help /dev"), message("link Q3XZ"),
             message("no ABCD", "direct"), message("yes Q3XZ extra", "direct"),
             message("send K7 @bot"), message("/dev", "retired"), message("/dev", "unknown"),
-            message("link\x85Q3XZ", "direct"), message("link Q3XZ", "retired"),
+            message("link\x85Q3XZ", "direct"), dict(message("link Q3XZ", "retired"), isGroup=False),
             message("fixture", quotedMessageId="other", quotedParticipant="peer@lid"),
         ]
         batch = held + ordinary
         with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, HERMES_HOME=home):
             path = Path(home) / "aira-agents-chats.json"
-            # No poll has been answered: only sign-in codes are held, from any DM.
+            # A failed helper cannot know newer marks: a code is held unless its chat is saved as off.
             codes = [message("link Q3XZ", "direct"), dict(message("*yes\xa0ab2d*", "stranger"), isGroup=False)]
             talk = [message("hello", "direct"), message("/dev", "direct"), message("link Q3XZ")]
+            off = [dict(message("link Q3XZ", "retired"), isGroup=False),
+                   dict(message("yes ab2d", "retired", quotedMessageId="other", quotedParticipant="peer@lid"),
+                        isGroup=False)]
             with self.assertLogs(namespace["__name__"], "WARNING"):
                 self.assertEqual(adapter._aira_offline([*codes, *talk]), talk)
-            path.write_text("[]")
-            self.assertEqual(adapter._aira_offline(codes), codes)
+                path.write_text("[]")
+                self.assertEqual(adapter._aira_offline([*codes, *talk]), talk)
+                path.write_text(json.dumps([dict(id="retired", on=False, outage="fixture")]))
+                self.assertEqual(adapter._aira_offline([*off, *codes]), off)
+                card = dict(off[0], quotedMessageId="card", quotedParticipant="bot@lid")
+                self.assertEqual(adapter._aira_offline([card]), [])
             path.write_text("invalid")
             with self.assertLogs(namespace["__name__"], "WARNING"):
                 self.assertEqual(adapter._aira_offline([held[0], ordinary[0]]), ordinary[:1])

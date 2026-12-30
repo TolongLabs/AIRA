@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -140,11 +141,14 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([body["text"] for body in self.bodies("ingress")], ["/dev"])
         self.assertNotIn("approvalOnly", self.bodies("ingress")[0])
         # Everything else, and any quote, stays ordinary chat without a lookup.
-        others = [message(text, chat=chat) for text in ("link 7K4P", "send K7", "what is /dev", "hello")]
+        others = [message(text, chat=chat) for text in ("send K7", "what is /dev", "hello")]
         others += [message("/dev", "fixture-quote", chat=chat), message("hi", "fixture-quote", chat=chat)]
         self.assertEqual(await self.before(*others), others)
         self.assertEqual(len(self.bodies("ingress")), 1)
         self.assertEqual(self.bodies("quote"), [])
+        code = message("link 7K4P", chat=chat)
+        self.assertEqual(await self.before(code), [])
+        self.assertEqual(await self.judged(), [code])
         # A core that refuses the request must not cost the person their message.
         self.answers["ingress"] = {"accepted": False}
         self.assertEqual(await self.before(ask), [ask])
@@ -241,11 +245,14 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         commands = [dict(message(text), approvalOnly=True)
                     for text in ("/dev", "send K7", "cancel K7", "yes ab2d", "link 7K4P")]
         self.assertEqual(await self.before(*ordinary, short, *commands, message("fixture", "card")), ordinary)
+        await self.retry()
         events = self.bodies("ingress")
-        self.assertEqual([e["text"] for e in events], [short["body"], *(m["body"] for m in commands), "fixture"])
+        queued = [m["body"] for m in commands if not agents._login(m)]
+        codes = [m["body"] for m in commands if agents._login(m)]
+        self.assertEqual([e["text"] for e in events], [short["body"], *queued, "fixture", *codes])
         self.assertIs(events[0]["approvalOnly"], True)
         self.assertTrue(all("approvalOnly" not in e for e in events[1:]))
-        self.assertEqual(events[-1]["quotedMid"], "card")
+        self.assertEqual(events[-len(codes) - 1]["quotedMid"], "card")
 
     async def test_approval_requires_enabled_chat_and_boolean_flag(self):
         reply = message("fixture")
@@ -356,13 +363,18 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         for text in ("l\u0131nk 7K4P", "link 7K4\u212a", "ye\u017f ab2d", "link \uff17K4P", "link 7K4P."):
             self.assertFalse(agents.maybe_agent(message(text)), ascii(text))
 
+    async def judged(self):
+        """What the code queue released, once a poll after its arrival has judged it."""
+        await self.retry()
+        return await self.before()
+
     async def test_sign_in_code_is_never_released_whatever_it_quotes(self):
         self.answers["quote"] = {"is": "other"}
         codes = [message(text, "fixture-card", mid=f"code-{i}")
                  for i, text in enumerate(("link 7K4P", "*yes\xa0ab2d*", "\ufeffno 1234\u3000"))]
         reply = message("sounds good", "fixture-card", mid="reply")
-        self.assertEqual(await self.before(*codes), [])
-        self.assertEqual(await self.before(reply), [reply])
+        self.assertEqual(await self.before(*codes, reply), [reply])
+        self.assertEqual(await self.judged(), [])
         self.assertEqual([e["text"] for e in self.bodies("ingress")], [m["body"] for m in codes])
         self.assertTrue(all("quotedMid" not in e for e in self.bodies("ingress")))
         self.assertEqual(len(self.bodies("quote")), 1)
@@ -375,37 +387,102 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.adapter._is_sender_authorized = lambda sender, *_: sender != refused["senderId"]
         batch = [forwarded, echo, refused]
         self.assertEqual(await self.before(*batch), [])
+        self.assertEqual(await self.judged(), [])
         for m in batch:
             m.update(quotedMessageId="fixture-card", hasQuotedMessage=True)
             m["airaPhotoOrigin"]["quoted"] = True
         self.assertEqual(await self.before(*batch), [])
+        self.assertEqual(await self.judged(), [])
         self.assertEqual(self.bodies("ingress"), [])
 
-    async def test_sign_in_code_before_the_first_answered_poll(self):
-        self.marks.unlink()
-        self.answers["poll"] = self.answers["ingress"] = OSError()
-        code, other = message("link 7K4P"), message("hello", mid="other")
-        reply = message("sounds good", "fixture-card", mid="reply")
-        group = message("link 7K4P", chat=GROUP, mid="group")
-        self.assertEqual(await self.before(code, other, reply, group), [other, reply, group])
-        self.adapter._aira_agents.pending[DM, False][0].deadline = 0
-        await self.retry()
-        self.assertEqual(await self.before(), [])
+    async def test_refused_code_never_holds_an_ordinary_reply(self):
+        self.answers["quote"] = {"is": "other"}
+        code, reply = message("link 7K4P", "fixture-card"), message("sounds good", "fixture-card", mid="reply")
+        for refusal in (OSError(), {"accepted": False}):
+            self.answers["ingress"] = refusal
+            self.assertEqual(await self.before(code, reply), [reply])
 
-    async def test_first_answered_poll_is_recorded_without_any_chat(self):
-        self.marks.unlink()
+    async def test_code_never_delays_the_batch_that_brings_it(self):
+        post = agents._post
+
+        async def slow(adapter, route, body):
+            if route in ("poll", "ingress"):
+                await asyncio.sleep(60)
+            return await post(adapter, route, body)
+
+        batch = message("link 7K4P"), message("hello", mid="other"), message("hi", chat=GROUP, mid="group")
+        with patch.object(agents, "_post", slow):
+            start = time.monotonic()
+            self.assertEqual(await self.before(*batch), list(batch[1:]))
+            self.assertLess(time.monotonic() - start, 0.5)
+
+    async def test_code_wakes_the_poll(self):
+        await self.before()
+        await asyncio.sleep(0.1)
+        start = time.monotonic()
+        await self.before(message("link 7K4P"))
+        await self.retry()
+        self.assertLess(time.monotonic() - start, 0.5)
+        self.assertEqual(len(self.bodies("ingress")), 1)
+
+    async def test_code_sent_after_an_approval_but_before_the_next_poll(self):
         self.answers["poll"]["chats"] = []
         await agents.poll_once(self.adapter)
-        self.assertEqual(json.loads(self.marks.read_text()), [])
-        code = message("link 7K4P")
-        self.assertEqual(await self.before(code), [code])
+        self.answers["poll"]["chats"] = MARKS
+        self.assertEqual(await self.before(message("link 7K4P")), [])
+        self.assertEqual(await self.judged(), [])
+        self.assertEqual([e["text"] for e in self.bodies("ingress")], ["link 7K4P"])
 
-    async def test_sign_in_code_in_a_chat_without_agents_stays_ordinary(self):
-        self.marks.write_text(json.dumps([dict(MARKS[0], on=False)]))
+    async def test_a_poll_that_started_before_the_code_does_not_judge_it(self):
+        post, gate, started = agents._post, asyncio.Event(), asyncio.Event()
+        answers = [[], MARKS]
+
+        async def gated(adapter, route, body):
+            if route != "poll":
+                return await post(adapter, route, body)
+            chats = answers.pop(0) if answers else MARKS
+            if not chats:
+                started.set()
+                await gate.wait()
+            return dict(self.answers["poll"], chats=chats)
+
+        with patch.object(agents, "_post", gated):
+            await self.before()
+            await started.wait()
+            self.assertEqual(await self.before(message("link 7K4P")), [])
+            gate.set()
+            self.assertEqual(await self.judged(), [])
+        self.assertEqual(len(self.bodies("ingress")), 1)
+
+    async def test_code_without_an_answered_poll_is_held_then_dropped(self):
+        self.marks.unlink()
+        self.answers["poll"] = OSError()
+        code, other = message("link 7K4P"), message("hello", mid="other")
+        self.assertEqual(await self.before(code, other), [other])
+        self.adapter._aira_agents.pending[DM, "code"][0].deadline = 0
+        self.assertEqual(await self.judged(), [])
+        self.assertEqual(self.bodies("ingress"), [])
+
+    async def test_code_in_a_chat_without_agents_is_ordinary_after_a_new_poll(self):
         self.answers["quote"] = {"is": "other"}
         batch = [message("link 7K4P"), message("link 7K4P", "fixture-card", mid="reply")]
-        self.assertEqual(await self.before(*batch), batch)
-        self.assertEqual(self.bodies("ingress"), [])
+        for chats in ([], [dict(MARKS[0], on=False)]):
+            self.answers["poll"]["chats"] = chats
+            await agents.poll_once(self.adapter)
+            self.assertEqual(await self.before(*batch), [])
+            self.assertEqual(await self.judged(), batch)
+        # A reply to an agent card is still an agent event there.
+        self.answers["quote"] = {"is": "agent"}
+        self.assertEqual(await self.before(batch[1]), [])
+        self.assertEqual(await self.judged(), [])
+        self.assertEqual([e["quotedMid"] for e in self.bodies("ingress")], ["fixture-card"])
+
+    async def test_code_over_the_ingress_limit_is_dropped_at_once(self):
+        self.answers["poll"] = OSError()
+        for text in ("link 7K4P" + " " * 16376, "link 7K4P" + "*" * 40000):
+            self.assertEqual(await self.before(message(text)), [])
+            await asyncio.wait_for(self.retry(), 0.5)
+        self.assertEqual(self.bodies("ingress") + self.bodies("quote"), [])
 
     async def retry(self):
         await asyncio.wait_for(asyncio.gather(*self.adapter._aira_agents.drains), 2)
