@@ -15,6 +15,7 @@ import { createMembership } from './membership.js'
 import { createLogin } from './oauth.js'
 import { createOutbox, sweepDeliveries } from './outbox.js'
 import { createReplies } from './replies.js'
+import { mayRequest } from './requests.js'
 import { createAgentServer } from './server.js'
 import { createSessions } from './sessions.js'
 import { createSpool } from './spool.js'
@@ -56,6 +57,7 @@ function bridge(runtime: AgentRuntime, options: Options, outbox: Outbox) {
     if (on) sweepDeliveries(runtime, now)
     const deliveries = on ? outbox.due(now) : []
     const members: string[] = []
+    const requests: string[] = []
     const chats: ReturnType<AgentsService['poll']>['chats'] = []
     const rows = runtime.storage.read((db) =>
       db
@@ -69,13 +71,10 @@ function bridge(runtime: AgentRuntime, options: Options, outbox: Outbox) {
             marked: number
             checked_at: string | null
             approval: number
-            allowed: number
           }
         >(
           `SELECT chat_id,wa_id,type,status,g.checked_at,
        c.chat_id IN (SELECT chat_id FROM agent_draft WHERE state='open' AND expires_at>?) approval,
-       EXISTS(SELECT 1 FROM identity i JOIN agent_person p USING(subject_id)
-         WHERE i.wa_id=c.wa_id AND p.state='allowed') allowed,
        (EXISTS(SELECT 1 FROM agent_native n WHERE n.chat_id=c.chat_id)
        OR EXISTS(SELECT 1 FROM agent_outbox o WHERE o.chat_id=c.chat_id AND o.state IN ('unknown','claimed'))) marked
        FROM chat c LEFT JOIN agent_group g USING(chat_id)
@@ -84,23 +83,18 @@ function bridge(runtime: AgentRuntime, options: Options, outbox: Outbox) {
         .all(now.toISOString())
     )
     for (const row of rows) {
-      const enabled = on && row.status === 'active' && runtime.enabledHere(row.chat_id)
-      // Agents is off here, but this person may still ask for access with /dev.
-      const request =
-        on &&
-        !enabled &&
-        row.type === 'dm' &&
-        row.status === 'active' &&
-        !row.allowed &&
-        !options.settings(row.chat_id).muted
-      if (!enabled && !row.marked && !request) continue
+      // Without access, this DM is ordinary chat apart from a request.
+      const asks =
+        on && row.type === 'dm' && row.status === 'active' && runtime.storage.read((db) => mayRequest(db, row.wa_id))
+      if (asks && !options.settings(row.chat_id).muted) requests.push(row.wa_id)
+      const enabled = on && !asks && row.status === 'active' && runtime.enabledHere(row.chat_id)
+      if (!enabled && !row.marked) continue
       const approval = enabled && row.type === 'dm' && row.approval ? true : undefined
       chats.push({
         id: row.wa_id,
         on: enabled,
         outage: options.outage(row.chat_id),
-        approval,
-        request: request || undefined
+        approval
       })
       if (!enabled || row.type !== 'group') continue
       if (row.checked_at && +now - Date.parse(row.checked_at) < 300000) continue
@@ -109,7 +103,7 @@ function bridge(runtime: AgentRuntime, options: Options, outbox: Outbox) {
       requested.set(row.chat_id, +now)
       members.push(row.wa_id)
     }
-    return { members, chats, deliveries }
+    return { members, chats, deliveries, requests }
   }
   function check(now: Date) {
     if (runtime.config.enabled !== 'on') return
@@ -202,6 +196,7 @@ export function createAgents(runtime: AgentRuntime, options: Options) {
       commands,
       reply: replies.reply,
       wake: handoff.wake,
+      muted: (chat) => !!options.settings(chat).muted,
       outbox,
       explain: (input, subjectId) =>
         explainOnce(

@@ -29,6 +29,7 @@ interface Options {
   reply: (db: Db, actor: Speaker, event: InboundEvent) => Response
   outbox: Pick<Outbox, 'queue'>
   wake: () => void
+  muted: (chat: string) => boolean
   explain: (input: Explanation, subject: string) => Promise<'explained' | 'gone' | 'unavailable' | 'limit' | 'failed'>
 }
 
@@ -98,7 +99,8 @@ export function createIngress(runtime: AgentRuntime, options: Options): AgentsSe
         .pluck()
         .get(event.chat, event.kind)
       if (!chat) return false
-      if (requestAccess(runtime, options.outbox, db, chat, event)) return true
+      // The adapter's list can be a second old, so check mute again here.
+      if (!options.muted(chat) && requestAccess(runtime, options.outbox, db, chat, event)) return true
       if (!runtime.enabledHere(chat)) return false
       const subject = options.authority.person(db, event.sender)
       if (

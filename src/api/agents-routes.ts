@@ -28,7 +28,8 @@ export async function agentsRoute(
     } catch (error) {
       if (error instanceof Error && 'code' in error) {
         if (error.code === 'unknown_person') return { status: 404, body: { error: error.code } }
-        if (error.code === 'stale_request') return { status: 409, body: { error: error.code } }
+        if (error.code === 'stale_request' || error.code === 'identity_conflict')
+          return { status: 409, body: { error: error.code } }
         if (error.code === 'pack_lines_missing') return { status: 400, body: { error: error.code } }
       }
       throw error

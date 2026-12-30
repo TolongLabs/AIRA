@@ -101,7 +101,8 @@ describe('shared agent service', () => {
     expect(off.service.poll(capabilities)).toEqual({
       deliveries: [],
       members: [],
-      chats: [{ id: 'owner@lid', on: false, outage: 'outage' }]
+      chats: [{ id: 'owner@lid', on: false, outage: 'outage' }],
+      requests: []
     })
     expect(f.value("SELECT count(*) FROM agent_outbox WHERE state='pending'")).toBe(0)
     expect(off.outbox.quoted('owner@lid', 'sent', '')).toBe('agent')

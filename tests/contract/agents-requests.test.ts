@@ -1,4 +1,7 @@
+import { rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { recoverEpoch } from '../../src/agents/end-access.js'
 import { createAgents } from '../../src/agents/service.js'
 import { AGENT_MOMENTS, AgentError, type AgentMoment, type InboundEvent } from '../../src/agents/types.js'
 import { setChatStatus } from '../../src/settings/chats.js'
@@ -57,10 +60,13 @@ function fixture() {
   }
   const person = () => agents.admin.people().find((p) => p.subjectId === 'peer')!
   const mark = () => poll().chats.find((c) => c.id === 'peer@lid')
+  const asks = () => poll().requests.includes('peer@lid')
   const decide = (change: 'allow' | 'decline' | 'block' | 'unblock', at = person().request?.at) =>
     agents.admin.setPerson('peer', change, 'site', at)
   return {
     ...f,
+    agents,
+    asks,
     peer,
     send,
     poll,
@@ -76,7 +82,9 @@ const refused = '*Not Available To You Yet*\nAsk The Person Who Runs This Bot'
 
 it('records one request, answers it and grants nothing', async () => {
   const f = fixture()
-  expect(f.mark()).toMatchObject({ on: false, request: true })
+  expect(f.asks()).toBe(true)
+  // No agent history here, so nothing holds this chat's quotes.
+  expect(f.mark()).toBeUndefined()
   expect(await f.send('/dev')).toBe(true)
   expect(f.delivered()).toEqual([sent])
   const at = f.person().request!.at
@@ -108,18 +116,21 @@ it('ignores groups, quotes, forwards, unknown and inactive chats', async () => {
   expect(await f.send('/dev', { chat: 'fixture@g.us', kind: 'group' })).toBe(false)
   expect(await f.send('/dev', { chat: 'stranger@lid', sender: 'stranger@lid' })).toBe(false)
   setChatStatus(f.storage, { chatId: f.peer, status: 'pending', actor: 'fixture' })
-  expect(f.mark()).toBeUndefined()
+  expect(f.asks()).toBe(false)
   expect(await f.send('/dev')).toBe(false)
   expect(f.value('SELECT count(*) FROM agent_request')).toBe(0)
 })
 
-it('does not offer requests in a muted chat or while Agents is off', () => {
+it('does not offer or accept requests in a muted chat or while Agents is off', async () => {
   const f = fixture()
   f.mute()
-  expect(f.mark()).toBeUndefined()
+  expect(f.asks()).toBe(false)
+  // The adapter can still act on the list from its last poll.
+  expect(await f.send('/dev')).toBe(false)
+  expect(f.value('SELECT count(*) FROM agent_request')).toBe(0)
   const g = fixture()
   g.runtime.config.enabled = 'off'
-  expect(g.mark()).toBeUndefined()
+  expect(g.asks()).toBe(false)
 })
 
 it('approves the request the owner saw and tells the person once', async () => {
@@ -132,7 +143,7 @@ it('approves the request the owner saw and tells the person once', async () => {
   expect(f.person()).toMatchObject({ allowed: true, request: null })
   expect(f.delivered()).toEqual(['*You Can Connect Your Agent Now*\nSend `/dev`'])
   expect(f.mark()).toMatchObject({ on: true })
-  expect(f.mark()?.request).toBeUndefined()
+  expect(f.asks()).toBe(false)
   await f.send('/dev')
   expect(f.delivered()[0]).toContain('*Connect Your Coding Agent*')
   expect(() => f.decide('decline')).toThrow('This request has changed')
@@ -179,4 +190,115 @@ it('drops waiting requests on a restore but keeps blocks', async () => {
   f.decide('block')
   f.endAccess('everything', 'restore')
   expect(f.person().request?.state).toBe('blocked')
+})
+
+it('accepts only the person the DM belongs to', async () => {
+  const f = fixture()
+  expect(await f.send('/dev', { sender: 'stranger@lid' })).toBe(false)
+  expect(await f.send('/dev', { sender: 'owner@lid' })).toBe(false)
+  expect(f.value('SELECT count(*) FROM agent_request')).toBe(0)
+})
+
+it('lets only the fixed answer leave a DM where Agents is off', async () => {
+  const f = fixture()
+  await f.send('/dev')
+  f.storage.tx((db) =>
+    f.agents.outbox.queue(db, {
+      class: 'reply',
+      chatId: f.peer,
+      forSubject: 'peer',
+      moment: 'slash',
+      text: { body: 'PRIVATE-MACHINE', deadline: new Date(+f.runtime.now() + day) }
+    })
+  )
+  expect(f.delivered()).toEqual([sent])
+  f.advance(3600_000)
+  expect(f.delivered()).toEqual([])
+})
+
+it.each(['allow', 'decline', 'block'] as const)('cancels an unsent answer on %s', async (change) => {
+  const f = fixture()
+  await f.send('/dev')
+  const id = f.poll().deliveries[0]!.id
+  const claim = f.agents.outbox.claim(id, f.runtime.now())!
+  f.agents.outbox.ack(id, claim.chat, 'failed', [])
+  f.decide(change)
+  f.advance(10_000)
+  expect(f.delivered()).toEqual(change === 'allow' ? ['*You Can Connect Your Agent Now*\nSend `/dev`'] : [])
+})
+
+it('answers and approves the right DM for a person with two', async () => {
+  const f = fixture()
+  const at = f.runtime.now().toISOString()
+  f.storage.tx((db) => {
+    db.prepare("INSERT INTO chat VALUES ('second','second@lid','dm','Second DM','active',?)").run(at)
+    db.prepare("INSERT INTO identity (wa_id,subject_id,created_at) VALUES ('second@lid','peer',?)").run(at)
+  })
+  await f.send('/dev', { chat: 'second@lid', sender: 'second@lid' })
+  await f.send('/dev')
+  expect(f.delivered()).toEqual([sent, sent])
+  expect(f.person().name).toBe('Second DM')
+  f.decide('allow')
+  expect(f.value("SELECT dm_chat_id FROM agent_person WHERE subject_id='peer'")).toBe('second')
+})
+
+it('refuses to approve a chat the bridge ties to somebody else', async () => {
+  const f = fixture()
+  await f.send('/dev')
+  f.storage.tx((db) =>
+    db.prepare("INSERT INTO agent_alias VALUES ('peer@lid','owner',0,?)").run(f.runtime.now().toISOString())
+  )
+  expect(() => f.decide('allow')).toThrow('ties this chat to another person')
+  expect(f.person().allowed).toBe(false)
+})
+
+it('returns a DM to ordinary chat, apart from requests, when access ends', async () => {
+  const f = fixture()
+  await f.send('/dev')
+  f.decide('allow')
+  f.agents.admin.setPerson('peer', 'remove', 'site')
+  expect(f.asks()).toBe(true)
+  expect(f.mark()?.on ?? false).toBe(false)
+  await f.send('/dev')
+  expect(f.person().request?.state).toBe('pending')
+})
+
+it('applies an unblock only to the block the owner saw', async () => {
+  const f = fixture()
+  await f.send('/dev')
+  f.decide('block')
+  const old = f.person().request!.at
+  f.decide('unblock')
+  f.advance(1000)
+  await f.send('/dev')
+  f.decide('block')
+  expect(() => f.decide('unblock', old)).toThrow('This request has changed')
+  expect(() => f.agents.admin.setPerson('peer', 'unblock', 'site')).toThrow('This request has changed')
+  expect(f.person().request?.state).toBe('blocked')
+})
+
+it('removes lapsed rows in the sweep', async () => {
+  const f = fixture()
+  await f.send('/dev')
+  f.advance(6 * day)
+  f.agents.service.sweep(f.runtime.now())
+  expect(f.value('SELECT count(*) FROM agent_request')).toBe(1)
+  f.advance(day)
+  f.agents.service.sweep(f.runtime.now())
+  expect(f.value('SELECT count(*) FROM agent_request')).toBe(0)
+})
+
+it('detects a restored database that holds only requests', () => {
+  const f = agentFixture()
+  f.storage.tx((db) => {
+    db.exec('DELETE FROM agent_connection; DELETE FROM agent_person')
+    db.prepare("INSERT INTO agent_request VALUES ('peer',?,'pending',?,NULL)").run(
+      f.peer,
+      f.runtime.now().toISOString()
+    )
+  })
+  expect(f.value('SELECT epoch FROM agent_state')).toBe(0)
+  rmSync(join(f.root, 'agents/epoch'))
+  recoverEpoch(f.runtime, f.endAccess)
+  expect(f.value('SELECT count(*) FROM agent_request')).toBe(0)
 })

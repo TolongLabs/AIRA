@@ -225,7 +225,9 @@ export interface AgentsService {
   poll(capabilities: BridgeCapabilities): {
     deliveries: { id: string; group?: string }[]
     members: string[]
-    chats: { id: string; on: boolean; outage: string; approval?: true; request?: true }[]
+    chats: { id: string; on: boolean; outage: string; approval?: true }[]
+    /** DMs where Agents is off and the person may ask for access with /dev. */
+    requests: string[]
   }
   // Turn door
   factsLine(a: Actor, enabledHere: boolean): string

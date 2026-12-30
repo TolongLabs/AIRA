@@ -98,14 +98,15 @@ def maybe_agent(message, marks=None):
     if not isinstance(chat, str) or (marks is not None and chat not in marks):
         return False
     mark = marks.get(chat) if isinstance(marks, dict) else None
-    if _quote(message):
-        return True
-    if isinstance(mark, dict) and mark.get("on") is False:
-        # Someone without access can only ask for it. Everything else stays ordinary chat.
-        body = message.get("body")
-        return (mark.get("request") is True and message.get("isGroup") is False and isinstance(body, str)
-                and bool(_COMMAND.match(body.strip())))
-    return mark is not False and _command(message)
+    return _quote(message) or (mark is not False and
+                               (not isinstance(mark, dict) or mark.get("on") is not False) and _command(message))
+
+
+def _request(m):
+    # Someone without access can only ask for it. Never include a quote, even of their own message.
+    body = m.get("body")
+    return (m.get("isGroup") is False and not m.get("quotedMessageId") and isinstance(body, str)
+            and bool(_COMMAND.match(body.strip())))
 
 
 def _approval_candidate(m, mark):
@@ -187,6 +188,8 @@ async def _take(adapter, item):
     m, mark = item.message, item.mark
     chat = m["chatId"]
     if time.monotonic() >= item.deadline:
+        if item.request:
+            return False
         await _drop(adapter, mark, chat)
         return True
     try:
@@ -218,7 +221,7 @@ async def _take(adapter, item):
                                         item.deadline - time.monotonic())
         accepted = answer["accepted"]
         if accepted is False:
-            if item.approval_only and answer.get("ordinary") is True:
+            if item.request or item.approval_only and answer.get("ordinary") is True:
                 return False
             await _drop(adapter, mark, chat)
         return True if type(accepted) is bool else None
@@ -253,6 +256,8 @@ class _State:
         self.capabilities = None
         self.journal = home / "aira-agents-attempts.json"
         self.pending = {}
+        # DMs where the person may ask for access. Memory only: without a fresh poll /dev is ordinary chat.
+        self.requests = frozenset()
         self.ready = []
         self.lock = asyncio.Lock()
         self.worker = None
@@ -294,7 +299,8 @@ async def before_hermes(adapter, messages):
         chat = m.get("chatId") if isinstance(m, dict) else None
         mark = marks.get(chat) if marks and isinstance(chat, str) else None
         approval_only = not maybe_agent(m, marks if marks is not None else {chat})
-        if approval_only and not _approval_candidate(m, mark):
+        request = approval_only and chat in state.requests and _request(m)
+        if approval_only and not request and not _approval_candidate(m, mark):
             state.ready.append(m)
             continue
         if chat not in state.pending:
@@ -304,8 +310,9 @@ async def before_hermes(adapter, messages):
             state.drains.add(task)
             task.add_done_callback(state.drains.discard)
             fresh.append(first.wait())
-        state.pending[chat].append(SimpleNamespace(message=m, mark=mark, event=None, approval_only=approval_only,
-                                                   deadline=time.monotonic() + 30))
+        state.pending[chat].append(SimpleNamespace(message=m, mark=mark, event=None, request=request,
+                                                   approval_only=approval_only and not request,
+                                                   deadline=time.monotonic() + (5 if request else 30)))
     # Bound the whole batch, including replies in the same chat. An "other"
     # released later rejoins Hermes on the next fetch, including empty fetches.
     if fresh:
@@ -500,6 +507,7 @@ async def poll_once(adapter):
             "groups": live and state.capabilities["groups"], "resolveLid": live and state.capabilities["resolveLid"],
         }})
         marks = _index(poll["chats"])
+        state.requests = frozenset(chat for chat in poll.get("requests") or [] if isinstance(chat, str))
         if marks != _marks():
             _save(_home() / "aira-agents-chats.json", poll["chats"])
         groups = {due.get("group") for due in poll["deliveries"]}
