@@ -79,9 +79,13 @@ class Source:
                           {"digest": "sha256:" + "f" * 64, "platform": {"os": "linux", "architecture": "arm64"}}],
         }).encode()
         self.digest = sha(index)
-        self.record = {"version": tag[1:], "tag": tag, "commit": commit, "digest": self.digest,
+        minor = tag.rsplit(".", 1)[0]
+        self.record = {"version": tag[1:], "tag": tag, "commit": commit, "tree": "3" * 40, "ciRun": 7,
+                       "ciAttempt": 1, "digest": self.digest,
                        "platforms": {"linux/amd64": child, "linux/arm64": "sha256:" + "f" * 64},
+                       "channels": [tag, minor, "stable"],
                        "published": {"versionTag": self.digest, "stable": self.digest,
+                                     "minorTag": {"tag": minor, "digest": self.digest},
                                      "release": {"tag": tag, "commit": commit}}}
         self.record.update(record or {})
         asset = f"/TolongLabs/AIRA/releases/download/{tag}/release-record.json"
@@ -116,6 +120,7 @@ class NoticeCase(unittest.TestCase):
         self.linger = "no"
         self.context = "unix:///var/run/docker.sock"
         self.running = True
+        self.inspect_fails = False
         self.image = OLD_IMAGE
         self.image_commit = OLD_COMMIT
         self.repo_digests = []
@@ -166,6 +171,8 @@ class NoticeCase(unittest.TestCase):
         if argv[:3] == ["docker", "context", "inspect"]:
             return 0, self.context + "\n", ""
         if argv[:3] == ["docker", "image", "inspect"]:
+            if self.inspect_fails:
+                return 1, "", "fixture"
             return 0, json.dumps(self.repo_digests) + "\n" + json.dumps(
                 [f"AIRA_BUILD_SHA={self.image_commit}", "NODE_ENV=production"]) + "\n", ""
         raise AssertionError(f"unexpected command {argv}")
@@ -202,7 +209,7 @@ class NoticeCase(unittest.TestCase):
 
     def snapshot(self):
         """Every byte of the install except what notices own."""
-        return {p.name: p.read_bytes() for p in self.home.iterdir() if p.name not in ("notices.json", "deploy.lock")}
+        return {p.name: p.read_bytes() for p in self.home.iterdir() if p.name not in ("notices.json", "notices.lock", "deploy.lock")}
 
     def assert_untouched(self, before):
         self.assertEqual(self.snapshot(), before)
@@ -270,6 +277,7 @@ class UatTests(NoticeCase):
                 self.assertEqual(self.ok("on", "--on-use")["mode"], "on-use")
                 shown = self.ok("check")
                 self.assertIsNone(shown["installed"]["commit"])
+                self.assertEqual((shown["notice"], shown["reason"]), ("unknown", "docker_not_local"))
             self.assertFalse([a for a in self.commands if a[:2] in (["docker", "image"], ["docker", "info"])])
             self.assertEqual(self.units(), [])
             self.ok("off")
@@ -396,7 +404,7 @@ class UatTests(NoticeCase):
             except OSError:
                 pass
 
-        with patch.object(notices, "TIMEOUT_S", 0.3), \
+        with patch.object(notices, "TOTAL_S", 0.3), \
                 patch.object(self.source.server.RequestHandlerClass, "do_GET", drip):
             started = time.monotonic()
             code, result = self.notices("check")
@@ -471,7 +479,9 @@ class UatTests(NoticeCase):
         manifest.imageId = self.image = "sha256:" + "b" * 64
         self.image_commit, self.repo_digests = NEW_COMMIT, ["ghcr.io/tolonglabs/aira@" + self.source.digest]
         install.write_manifest(self.home, manifest)
-        self.assertEqual(self.ok("status")["notice"], "none")
+        shown = self.ok("status")
+        self.assertEqual((shown["notice"], shown["reason"]), ("unknown", "image_changed"))
+        self.assertEqual(self.ok("check")["notice"], "none")
 
     def test_uat_drill_off_and_uninstall_remove_only_this_installation(self):
         other = self.install("second", "d" * 32)
@@ -651,6 +661,240 @@ class HostileTests(NoticeCase):
             self.ok("check", "--scheduled")
         self.assertFalse((self.home / "notices.json").exists())
         self.assertEqual(self.units(), [])
+
+
+class NoticeTableTests(NoticeCase):
+    """`available` needs a release known to be newer than, or other bytes of, the installed one."""
+
+    def test_installed_version_by_offer_by_docker(self):
+        self.ok("check")
+        base = self.state()
+        other = ["ghcr.io/tolonglabs/aira@sha256:" + "9" * 64]
+        versions = {"older": "v1.8.0", "same": "v1.9.0", "newer": "v2.0.0", "unknown": None}
+        for installed, version in versions.items():
+            for offer in ("fresh", "expired", "absent", "other image since the check"):
+                for docker in ("ok", "inspect fails", "remote"):
+                    state = json.loads(json.dumps(base))
+                    state["installed"] = {"imageId": OLD_IMAGE, "commit": "5" * 40, "version": version}
+                    if offer == "expired":
+                        state["offer"]["checkedAt"] = NOW - 8 * DAY
+                    elif offer == "absent":
+                        state["offer"] = None
+                    elif offer != "fresh":
+                        state["installed"]["imageId"] = "sha256:" + "8" * 64
+                    private(self.home / "notices.json", json.dumps(state))
+                    self.image_commit, self.repo_digests = "5" * 40, other
+                    self.inspect_fails = docker == "inspect fails"
+                    self.context = "tcp://fixture.invalid" if docker == "remote" else "unix:///run/docker.sock"
+                    if offer == "expired":
+                        expected = "expired"
+                    elif offer != "fresh" or docker != "ok" or installed == "unknown":
+                        expected = "unknown"
+                    else:
+                        expected = "none" if installed == "newer" else "available"
+                    shown = self.ok("status")
+                    cell = (installed, offer, docker)
+                    self.assertEqual(shown["notice"], expected, cell)
+                    self.assertEqual(shown["reason"] is not None, expected == "unknown", cell)
+                    warned = any("is available" in w for w in self.cli("status")[1]["warnings"])
+                    self.assertEqual(warned, expected == "available", cell)
+
+    def test_same_version_without_a_repository_digest_is_unknown(self):
+        self.image_commit = NEW_COMMIT
+        shown = self.ok("check")
+        self.assertEqual((shown["notice"], shown["reason"]), ("unknown", "image_unknown"))
+
+    def test_a_failed_tag_request_keeps_only_a_version_known_for_that_image(self):
+        tags = "/repos/TolongLabs/AIRA/tags?per_page=100"
+        self.source.publish("v1.7.0", "7" * 40)
+        del self.source.routes[tags]
+        shown = self.ok("check")
+        self.assertEqual((shown["notice"], shown["reason"]), ("unknown", "version_unknown"))
+        self.source.publish("v1.7.0", "7" * 40)
+        self.assertEqual(self.ok("check")["notice"], "none")
+        del self.source.routes[tags]
+        shown = self.ok("check")
+        self.assertEqual((shown["notice"], shown["installed"]["version"]), ("none", "v1.8.0"))
+        self.inspect_fails = True
+        self.ok("check")
+        self.assertEqual(self.state()["installed"]["version"], "v1.8.0")
+
+
+class RecordTests(NoticeCase):
+    def test_every_place_that_names_the_release_must_agree(self):
+        zero = "sha256:" + "0" * 64
+        changes = (
+            ("version", "1.9.1"), ("tag", "v1.9.1"), ("commit", "4" * 40), ("digest", zero),
+            ("platforms.linux/amd64", zero), ("platforms.linux/arm64", zero), ("platforms.linux/s390x", zero),
+            ("channels", ["v1.9.0", "v1.8", "stable"]), ("published.versionTag", zero), ("published.stable", zero),
+            ("published.release.tag", "v1.2.3"), ("published.release.commit", "4" * 40),
+            ("published.minorTag.tag", "v1.8"), ("published.minorTag.digest", zero),
+        )
+        for path, value in changes:
+            self.source.publish("v1.9.0", NEW_COMMIT)
+            record = json.loads(json.dumps(self.source.record))
+            *parents, last = path.split(".")
+            target = record
+            for name in parents:
+                target = target[name]
+            target[last] = value
+            self.source.routes["/signed-asset"] = (200, json.dumps(record).encode(), {})
+            code, result = self.notices("check")
+            self.assertEqual((code, result["notices"]["lastCheck"]["result"]), (1, "mismatch"), path)
+        # The tag list names the offered version's commit too.
+        self.source.publish("v1.9.0", NEW_COMMIT)
+        self.source.routes["/repos/TolongLabs/AIRA/tags?per_page=100"] = (
+            200, json.dumps([{"name": "v1.9.0", "commit": {"sha": "4" * 40}}]).encode(), {})
+        self.assertEqual(self.notices("check")[1]["notices"]["lastCheck"]["result"], "mismatch")
+
+
+class UnitTests(NoticeCase):
+    def unit(self, suffix, install_id="c" * 32):
+        return self.user / ".config/systemd/user" / f"aira-notices-{install_id}{suffix}"
+
+    def test_an_unreadable_or_foreign_service_is_left_and_named(self):
+        self.ok("on")
+        copy = self.root / "copy"
+        shutil.copytree(self.home, copy)
+        copy.chmod(0o700)
+        real = install.read_owned_text
+
+        def unreadable(path, *args, **kwargs):
+            if Path(path) == self.unit(".service"):
+                raise OSError("fixture")
+            return real(path, *args, **kwargs)
+
+        units = self.units()
+        with patch.object(install, "read_owned_text", side_effect=unreadable):
+            code, result = self.notices("off", home=copy)
+            self.assertEqual(code, 0, result)
+            self.assertTrue(any("left" in w for w in result["warnings"]), result)
+            self.refused("install_ambiguous", "on", home=copy)
+        self.assertEqual(self.units(), units)
+
+    def test_other_unit_names_are_never_candidates(self):
+        self.ok("on")
+        extra = self.unit(".service").with_name("aira-notices-backup.service")
+        private(extra, self.unit(".service").read_text())
+        self.ok("off")
+        self.assertEqual(self.units(), [extra.name])
+
+    def test_a_failed_reload_restores_the_units_it_found(self):
+        self.ok("on")
+        before = {s: self.unit(s).read_text() for s in (".service", ".timer")}
+        private(self.unit(".timer"), before[".timer"] + "# earlier\n")
+        before[".timer"] += "# earlier\n"
+        real, failed = self.run_command, []
+
+        def fail_once(argv, *args, **kwargs):
+            if argv[-1] == "daemon-reload" and not failed:
+                failed.append(True)
+                return 1, "", ""
+            return real(argv, *args, **kwargs)
+
+        with patch.object(compose, "run", side_effect=fail_once):
+            self.refused("user_manager_unavailable", "on")
+        self.assertEqual({s: self.unit(s).read_text() for s in before}, before)
+        self.assertEqual(self.state()["mode"], "timer")
+
+    def test_off_with_an_invalid_manifest_touches_only_this_folders_units(self):
+        other = self.install("second", "d" * 32)
+        self.ok("on")
+        self.ok("on", home=other)
+        private(self.home / "install.json", "{")
+        before = {p.name: p.read_bytes() for p in self.home.iterdir()}
+        self.ok("off")
+        self.assertEqual({p.name: p.read_bytes() for p in self.home.iterdir()}, before)
+        self.assertEqual(self.units(), ["aira-notices-" + "d" * 32 + ".service",
+                                        "aira-notices-" + "d" * 32 + ".timer"])
+
+    def test_a_manual_scheduled_run_creates_no_file(self):
+        before = sorted(p.name for p in self.home.iterdir())
+        self.ok("check", "--scheduled")
+        self.assertEqual(sorted(p.name for p in self.home.iterdir()), before)
+
+
+class OneCheckTests(NoticeCase):
+    def manifests(self):
+        return self.paths().count("/v2/tolonglabs/aira/manifests/stable")
+
+    def test_two_due_status_runs_make_one_check(self):
+        self.ok("on", "--on-use")
+        inside, release = threading.Event(), threading.Event()
+        real, calls = notices._fetch_release, []
+
+        def held(arch):
+            calls.append(1)
+            inside.set()
+            release.wait(10)
+            return real(arch)
+
+        with patch.object(notices, "_fetch_release", side_effect=held):
+            first = threading.Thread(target=notices.on_status, args=(self.home, []))
+            first.start()
+            self.assertTrue(inside.wait(10))
+            second = threading.Thread(target=notices.on_status, args=(self.home, []))
+            second.start()
+            second.join(10)
+            release.set()
+            first.join(10)
+        self.assertEqual((len(calls), self.manifests()), (1, 1))
+
+    def test_off_during_eligibility_sends_nothing(self):
+        self.ok("on")
+        real = notices._eligible
+
+        def off_meanwhile(home):
+            answer = real(home)
+            self.ok("off")
+            return answer
+
+        with patch.object(notices, "_eligible", side_effect=off_meanwhile):
+            self.ok("check", "--scheduled")
+        self.assertEqual(self.paths(), [])
+
+    def test_a_journal_that_appears_during_the_fetch_saves_nothing(self):
+        self.ok("on")
+        before = (self.home / "notices.json").read_bytes()
+        real = notices._fetch_release
+
+        def update_starts(arch):
+            answer = real(arch)
+            private(self.home / "update.json", "{}")
+            return answer
+
+        with patch.object(notices, "_fetch_release", side_effect=update_starts):
+            self.assertTrue(self.ok("check", "--scheduled")["busy"])
+            (self.home / "update.json").unlink()
+            self.assertTrue(self.ok("check")["busy"])
+        self.assertEqual((self.home / "notices.json").read_bytes(), before)
+
+    def test_a_hung_resolver_is_bounded(self):
+        self.ok("on", "--on-use")
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+
+        def hang(*_args, **_kwargs):
+            gate.wait(5)
+            raise OSError("fixture")
+
+        with patch.object(notices, "TOTAL_S", 0.3), patch("socket.getaddrinfo", side_effect=hang):
+            started = time.monotonic()
+            self.assertEqual(self.cli("status")[0], 0)
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(self.state()["lastCheck"]["result"], "offline")
+
+    def test_the_process_still_exits_with_a_hung_resolver(self):
+        import subprocess
+        import sys
+
+        script = ("import socket, time\nfrom deploy.cli import notices\n"
+                  "socket.getaddrinfo = lambda *a, **k: time.sleep(60)\nnotices.TOTAL_S = 0.3\n"
+                  "try:\n    notices._bounded(lambda: notices._get(notices.API + '/x'), time.monotonic() + 0.3)\n"
+                  "except notices._Failed as exc:\n    print(exc.result)\n")
+        out = subprocess.run([sys.executable, "-B", "-c", script], cwd=REPO_ROOT, capture_output=True, text=True,
+                             timeout=20)
+        self.assertEqual(out.stdout.strip(), "offline", out.stderr)
 
 
 class IdentityTests(NoticeCase):

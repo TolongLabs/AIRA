@@ -1108,11 +1108,18 @@ All commands are `aira update notices <action>`, with the usual `--json` envelop
 - **No timer possible.** Without a systemd user manager `on` refuses with `user_manager_unavailable`, and with a Docker
   context that is not local with `docker_not_local`. Both name `on --on-use`. With a remote context the CLI asks that
   daemon nothing, so the installed release is unknown. For a remote host, run the CLI over SSH on the host itself.
-- **Uninstall.** Run `aira --home PATH update notices off` before or after removing the install folder. It removes
-  only units that name that folder, or this installation's units when the folder they name is gone. Until then a timer
-  of a removed install sends nothing.
-- **Concurrency.** Changes run under `deploy.lock`. A scheduled or on-use check that finds the lock taken or an
-  `update.json` journal does nothing and reports `busy`.
+- **Uninstall.** Run `aira --home PATH update notices off` before or after removing the install folder. A unit is
+  removed or replaced only when its service file was read and names that folder, or a folder that no longer exists.
+  Otherwise it is left and the output says so. The only candidates are `aira-notices-<installId>`; when `install.json`
+  is gone or unreadable, a unit of that name form is removed only if it names this very folder, and no file in the
+  folder is touched. Until `off`, a timer of a removed install sends nothing.
+- **Failed reload.** A repeated `on` that cannot reload puts the units that it found back.
+- **Older launcher.** Reinstalling a launcher without notices leaves the timer, and each run of it then fails with
+  `invalid_args`. Run `off` first.
+- **Concurrency.** Changes run under `deploy.lock`, and a whole check under `notices.lock`, so a second unattended check
+  stands aside. An unattended check reads the mode again before its first request. No check saves anything when it finds
+  an `update.json` journal or a taken deploy lock, before or after its requests; it reports `busy`. An `off` during the
+  requests lets them finish, and nothing is saved.
 
 **What A Notice Verifies.** The host has no Bun, Node, `gh` or cosign, and [`aira update`](#standalone-stable-update)
 checks no signature: it trusts TLS to `ghcr.io`, content digests, the contract label and the native platform. A check
@@ -1121,15 +1128,21 @@ therefore does **not** verify the signed [promotion records](#exact-promotion), 
 
 1. The `ghcr.io/tolonglabs/aira:stable` index. Its digest is computed from the received bytes, and it must hold a
    child for the native platform.
-2. `release-record.json` of the latest GitHub release. Its version, tag and commit must agree, and its `stable` digest
-   and native child must equal those of point 1.
+2. `release-record.json` of the latest GitHub release. Its version, tag, commit, channels and published destinations
+   must agree with each other, and its digest and both platform children with point 1.
 3. Only when the installed commit is not that release's commit: the repository's tag list, to name the installed
-   version. The image itself carries the commit (`AIRA_BUILD_SHA`), not the version.
+   version. The image itself carries the commit (`AIRA_BUILD_SHA`), not the version. A list that puts the offered
+   version at another commit is a disagreement.
 
-A notice does not check the contract label; `aira update` checks it before it interrupts the service. An installed
-version newer than the offer is never offered. The same version with another digest is offered and marked.
+A notice says `available` only when the offer is known to be newer than the installed release, or another image of
+the same version. It says `unknown`, with a reason, when the installed version is not known, the image changed since
+the last check, or Docker cannot be asked. A failed request keeps a version that was already known for the same image.
+After `aira update`, run `check` or wait for the next one.
 
-**Failure.** Each request is bounded to 10 seconds and 256 KiB, redirects go only to GitHub's release asset hosts, and
+A notice does not check the contract label; `aira update` checks it before it interrupts the service.
+
+**Failure.** The requests of one check together take at most 20 seconds, the name lookup included, so that is the most
+they add to `aira status`. Each answer is bounded to 256 KiB, redirects go only to GitHub's release asset hosts, and
 no request carries an installation id, address or other identifying value beyond what HTTPS itself shows. An
 unreachable or malformed answer keeps the earlier offer, records the result and delays the next scheduled or on-use
 check by 1, 2, 4 and then 7 days at most, each less a random part of up to 12 hours. A missing release or record, or a
