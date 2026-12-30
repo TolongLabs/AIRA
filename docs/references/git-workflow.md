@@ -22,9 +22,9 @@ Contents:
 1. **Branch.** `git switch -c <type>/<short-description>` off an up-to-date `main`.
 2. **Commit small.** One reason to change per commit, and every commit builds on its own. A commit that needs the word
    "and" in its subject is two commits.
-3. **Push the branch.** `git push -u origin HEAD`. Pushing to `main` is refused by the pre-push hook.
+3. **Push the branch.** `git push -u origin HEAD`. The ruleset refuses a push to `main`.
 4. **Open a pull request.** `gh pr create --fill-first`, then check the title. Not `--fill`: on a branch with more than
-   one commit that takes the title from the branch name, which the title check rejects. `--fill-first` takes it from the
+   one commit that takes the title from the branch name, which is not a conventional title. `--fill-first` takes it from the
    first commit, which may not describe the whole branch, so pass `--title` when it does not. The body follows
    `.github/pull_request_template.md`, and `scripts/pr-header.ts` checks it. Never turn on auto-merge.
 5. **Review.** Get an independent verdict on the full diff at its exact head and base. For an outside contribution, a
@@ -118,7 +118,7 @@ BREAKING CHANGE: responses are now the bare object. Callers reading
 
 Both use the commit format. An issue describes the change you want as though you were committing it:
 `fix(auth): expired refresh tokens are accepted`. Neither becomes a commit subject: this repository rebase-merges, so
-the commits land exactly as written and the pull request title is discarded. The title is linted anyway, because it is
+the commits land exactly as written and the pull request title is discarded. Write it with care anyway, because it is
 what the pull request list, the notification, and the reviewer see first.
 
 ## What Enforces What
@@ -127,7 +127,6 @@ what the pull request list, the notification, and the reviewer see first.
 | ------------------------------------- | -------------------------------------------------------------------------------------- |
 | The `main` ruleset                    | A merge without its required checks, or with open conversations. Not a missing verdict |
 | `.husky/commit-msg`                   | A commit whose message is not conventional                                             |
-| `.husky/pre-push`                     | A push straight to the default branch                                                  |
 | `.github/workflows/ci.yml` `check`    | A failing test, a type error, a lint error or an unformatted tree                      |
 | `.github/workflows/ci.yml` `site`     | A site that does not build                                                             |
 | `.github/workflows/ci.yml` `scan`     | A secret in the history (gitleaks)                                                     |
@@ -153,8 +152,8 @@ Commit messages are checked only by the local hook; no workflow lints them or th
 
 It also refuses a push straight to `main`, a force push, and deleting the branch.
 
-The local hooks and the workflows share one rule set, `commitlint.config.mjs`, so they cannot drift apart. The hooks are
-the fast feedback; the workflows are the part that cannot be skipped with `--no-verify`.
+The local `commit-msg` hook reads its rules from `commitlint.config.mjs`. `--no-verify` skips it, so check the subjects in
+review.
 
 ## Secrets
 
