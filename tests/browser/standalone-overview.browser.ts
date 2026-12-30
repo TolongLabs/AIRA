@@ -775,6 +775,26 @@ step('repeats every reading on any Retry, so that no card contradicts the strip'
   await board.getByText('1 Active', { exact: true }).waitFor({ timeout: 5_000 })
 })
 
+step('says that model changes are pending, not that the running model is inactive', async (core) => {
+  const { board, page, refocus, token } = core
+  await core.reply()
+  await board.getByText('3 of 3 Online', { exact: true }).waitFor()
+  const url = new URL('/owner-api/core/standalone-config', page.url())
+  const headers = { 'x-tolongai-token': token, 'content-type': 'application/json' }
+  const current = (await (await fetch(url, { headers })).json()) as { savedRevision: string }
+  const target = { provider: 'openai-compatible', model: 'fixture-next', baseUrl: 'http://127.0.0.1:12345/v1' }
+  const prices = { effort: '', deepEffort: '', usdPerMTokIn: 0, usdPerMTokOut: 0, usdPerMTokCached: 0 }
+  const saved = await fetch(url, {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify({ expectedRevision: current.savedRevision, main: { ...target, ...prices }, fallback: null })
+  })
+  expect(saved.status).toBe(200)
+  await refocus()
+  await board.getByText('2 of 3 Online', { exact: true }).waitFor()
+  await board.getByRole('listitem').filter({ hasText: 'Reply Model' }).getByText('Changes Pending').waitFor()
+})
+
 step('shows a stored confirmation although a newer read was still open and the next one hangs', async (core) => {
   const { page } = core
   await core.reply()

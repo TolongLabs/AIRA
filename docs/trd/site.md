@@ -313,9 +313,11 @@ Each card shows exactly one state:
 
 Standalone Service Health counts three units and no others: AIRA Core, Reply Model and WhatsApp Route. A unit is
 online only when the authenticated health answer proves it: `status: ready`, `configuration: configured`, and
-`hermes.state: connected`. Chatbot readiness follows from these and is not a fourth unit. An unsupported
-integration is never counted as offline. The destination of an unsupported card, reached from the card, the
-navigation or a direct URL, shows the capability notice and makes no host request.
+`hermes.state: connected`. With `configuration: pending_activation` the Reply Model reads **Changes Pending**: it is
+not counted as online, and not called inactive either, because the earlier revision can still run. Chatbot readiness
+follows from these and is not a fourth unit. An unsupported integration is never counted as offline. The destination of
+an unsupported card, reached from the card, the navigation or a direct URL, shows the capability notice and makes no
+host request.
 
 ### Setup Progress
 
