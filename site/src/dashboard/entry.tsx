@@ -17,7 +17,7 @@ import {
   Sun
 } from 'lucide-react'
 import { DashboardContext, InstallationContext } from './context'
-import { CREDENTIAL_REFUSED, CREDENTIAL_RENEWED } from './core-read'
+import { signedTransport } from './credential'
 import { CapabilityUnavailable, StandaloneHealth, StandaloneSettings } from './standalone-setup'
 import { SidebarLinks } from './sidebar-links'
 import { WorkspaceToolsContext, WorkspaceTabs } from './workspace-tools'
@@ -35,15 +35,17 @@ import './shell.css'
 // Non-secret mode hint from the static document, read once. Authenticated routes remain the authority.
 const standalone = document.documentElement.dataset.airaInstallMode === 'standalone'
 
+const signed = signedTransport(() => authHeaders()['X-TolongAI-Token'] ?? null, requestToken)
+
 useCoreTransport(async (path, init) => {
   const url = path.replace(/^\/api\//, '/owner-api/core/')
   const load = () =>
     fetch(url, { ...init, headers: authHeaders(Object.fromEntries(new Headers(init.headers).entries())) })
+  // Only the standalone views hold readbacks that a refused credential must withdraw.
+  if (standalone) return signed(load)
   const result = await load()
   if (result.status !== 401) return result
-  if (standalone) window.dispatchEvent(new Event(CREDENTIAL_REFUSED))
   await requestToken()
-  if (standalone) window.dispatchEvent(new Event(CREDENTIAL_RENEWED))
   return load()
 })
 
@@ -246,6 +248,13 @@ function Dashboard() {
   useEffect(() => {
     document.title = title + ' · AIRA'
   }, [title])
+  // The send form is also reached as a section of a chat's settings, which only the hash names.
+  const [, redrawForHash] = useState(0)
+  useEffect(() => {
+    const redraw = () => redrawForHash((n) => n + 1)
+    addEventListener('hashchange', redraw)
+    return () => removeEventListener('hashchange', redraw)
+  }, [])
   const chatRoute = /^chats\/(c_[a-zA-Z0-9_-]+)\/(settings|send)$/.exec(path)
   const edit = /^characters\/([a-z0-9_-]+)\/edit$/.exec(path)
   const item = /^library\/item\/([^/]+)$/.exec(path)
@@ -266,7 +275,7 @@ function Dashboard() {
           ? 'Automations'
           : path === 'chats/files'
             ? 'Send File'
-            : chatRoute?.[2] === 'send'
+            : chatRoute?.[2] === 'send' || (chatRoute && location.hash === '#send')
               ? 'Send Message'
               : null
   const hostOnly = standalone && hostOnlyLabel !== null
@@ -331,7 +340,7 @@ function Dashboard() {
               <img alt="" src="/app/dashboard/glyph.svg" />
             </button>
             <span aria-hidden="true">
-              {chatRoute ? (chatRoute[2] === 'send' ? 'Send Message' : 'Chat Settings') : title}
+              {chatRoute ? (hostOnly || chatRoute[2] === 'send' ? 'Send Message' : 'Chat Settings') : title}
             </span>
           </header>
           <dialog ref={drawer} aria-label="Navigation">

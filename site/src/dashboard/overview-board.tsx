@@ -2,11 +2,11 @@ import { ArrowUpRight, CalendarClock, CircleCheck, CirclePause, LibraryBig, Mess
 import type { ReactNode } from 'react'
 import { Button } from '@/components/ui'
 import type { CronJob } from '@/lib/api'
-import type { CoreChat } from '@/lib/core'
+import type { CoreChat, InboundActivity } from '@/lib/core'
 import type { CardState } from './card-state'
 import { dashboardHref } from './navigation'
 import { Loading } from './loading'
-import { ActivityCalendar, ChatStatusBars, type InboundActivity } from './overview-activity'
+import { ActivityCalendar, ChatStatusBars } from './overview-activity'
 import './overview.css'
 
 const stamp = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })

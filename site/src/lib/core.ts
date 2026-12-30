@@ -205,6 +205,47 @@ function chatList(value: unknown): { chats: CoreChat[] } {
   return answer as { chats: CoreChat[] }
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+const oneOf = (value: unknown, allowed: readonly string[]) => typeof value === 'string' && allowed.includes(value)
+const isDay = (value: unknown) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+
+export interface InboundActivity {
+  start: string
+  today: string
+  counts: { day: string; count: number }[]
+}
+
+/** The health fields the standalone views draw. Anything else is a failed read, never a unit shown as down. */
+function standaloneHealth(value: unknown): CoreHealth {
+  const valid =
+    isRecord(value) &&
+    oneOf(value.status, ['ready', 'starting']) &&
+    typeof value.activeTurns === 'number' &&
+    isRecord(value.roles) &&
+    Object.values(value.roles).every(
+      (role) => isRecord(role) && typeof role.configured === 'boolean' && typeof role.breakerOpen === 'boolean'
+    ) &&
+    value.schemaVersion === 1 &&
+    value.installationMode === 'standalone' &&
+    oneOf(value.configuration, ['setup_required', 'configured', 'invalid', 'pending_activation']) &&
+    (value.hermes === undefined ||
+      (isRecord(value.hermes) && oneOf(value.hermes.state, ['connected', 'disconnected', 'invalid', 'unsupported'])))
+  if (!valid) throw new CoreError(502, 'invalid_answer')
+  return value as unknown as CoreHealth
+}
+
+function inboundActivity(value: unknown): InboundActivity {
+  const valid =
+    isRecord(value) &&
+    isDay(value.start) &&
+    isDay(value.today) &&
+    Array.isArray(value.counts) &&
+    value.counts.every((row) => isRecord(row) && isDay(row.day) && typeof row.count === 'number' && row.count >= 0)
+  if (!valid) throw new CoreError(502, 'invalid_answer')
+  return value as unknown as InboundActivity
+}
+
 export interface CoreConfigStatus {
   appliedRevision: string | null
   currentRevision: string | null
@@ -228,7 +269,9 @@ export class CoreError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
-    readonly requestId?: string
+    readonly requestId?: string,
+    /** The core had verified completion before it failed to read its setup record. */
+    readonly completed?: boolean
   ) {
     super(code)
   }
@@ -245,9 +288,14 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   headers.set('accept', 'application/json')
   const res = await transport(path, { ...init, headers })
-  const body = (await res.json().catch(() => ({}))) as { error?: string }
+  const body = (await res.json().catch(() => ({}))) as { error?: string; completed?: boolean }
   if (!res.ok)
-    throw new CoreError(res.status, body.error ?? `http_${res.status}`, res.headers.get('x-request-id') ?? undefined)
+    throw new CoreError(
+      res.status,
+      body.error ?? `http_${res.status}`,
+      res.headers.get('x-request-id') ?? undefined,
+      body.completed === true
+    )
   return body as T
 }
 
@@ -316,7 +364,9 @@ export const core = {
   health: () => call<CoreHealth>('/api/health'),
   senders: (id: string) =>
     call<{ senders: { id: string; label: string | null }[] }>('/api/chats/' + encodeURIComponent(id) + '/senders'),
-  activity: () => call<{ start: string; today: string; counts: { day: string; count: number }[] }>('/api/activity'),
+  activity: () => call<InboundActivity>('/api/activity'),
+  checkedActivity: () => call<unknown>('/api/activity').then(inboundActivity),
+  checkedHealth: () => call<unknown>('/api/health').then(standaloneHealth),
   profileImage: (kind: 'chats' | 'characters', id: string) =>
     call<{ image: string | null }>(`/api/${kind}/${encodeURIComponent(id)}/profile-image`),
   saveImage: (kind: 'chats' | 'characters', id: string, image: string, mime: string) =>

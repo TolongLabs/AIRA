@@ -332,7 +332,11 @@ export function createSiteApiServer(options: SiteApiServerOptions): Server {
         try {
           return json(response, 200, confirm ? setup.confirm(data.body) : setup.read())
         } catch (error) {
-          if (error instanceof StandaloneSetupError) return json(response, error.status, { error: error.code })
+          if (error instanceof StandaloneSetupError)
+            return json(response, error.status, {
+              error: error.code,
+              ...(error.completed ? { completed: true } : {})
+            })
           throw error
         }
       }
@@ -549,14 +553,15 @@ export function createSiteApiServer(options: SiteApiServerOptions): Server {
     }
     // Resolved once: what is decided below is exactly what is served.
     const target = options.siteDir && path.startsWith('/app/') ? siteFilePath(options.siteDir, path) : undefined
+    const resolved = target && '/app/' + relative(resolve(options.siteDir!), target).split(sep).join('/')
     // The only HTML standalone serves is the dashboard document, under whatever spelling the request used.
     if (
       options.installationMode === 'standalone' &&
-      target &&
-      TYPES[extname(target).toLowerCase()]?.startsWith('text/html') &&
-      target !== resolve(options.siteDir!, 'preview.html')
+      resolved &&
+      TYPES[extname(resolved).toLowerCase()]?.startsWith('text/html') &&
+      resolved !== '/app/preview.html'
     ) {
-      const alias = entryAliases.get('/app/' + relative(resolve(options.siteDir!), target).split(sep).join('/'))
+      const alias = resolved === '/app/notices.html' ? '/automations/routines' : entryAliases.get(resolved)
       if (!alias) return json(response, 404, { error: 'not_found' })
       response.writeHead(302, { location: alias + query, 'cache-control': 'no-store' }).end()
       return
@@ -567,7 +572,7 @@ export function createSiteApiServer(options: SiteApiServerOptions): Server {
       return
     }
     // Hashed assets never change; pages are checked again on every load.
-    const cache = path.startsWith('/app/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache'
+    const cache = resolved?.startsWith('/app/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache'
     response.writeHead(200, {
       'content-type': file.type,
       'cache-control': cache,

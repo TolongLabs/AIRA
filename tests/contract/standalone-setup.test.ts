@@ -58,11 +58,15 @@ function applyModel(root: string) {
   store.requestActivation({ expectedRevision: saved.savedRevision })
 }
 
-async function boot(root: string, env: NodeJS.ProcessEnv = { AIRA_INSTALL_MODE: 'standalone' }) {
+async function boot(
+  root: string,
+  env: NodeJS.ProcessEnv = { AIRA_INSTALL_MODE: 'standalone' },
+  answer = 'fixture reply alpha'
+) {
   const app = await createApp({
     config: setupConfig(root),
     env,
-    clients: { main: queueModel([{ text: 'fixture reply alpha' }]) },
+    clients: { main: queueModel([{ text: answer }]) },
     logger: createLogger({ level: 'error', module: 'test', sink: () => undefined })
   })
   apps.push(app)
@@ -292,6 +296,45 @@ describe('standalone setup progress', () => {
     expect(existsSync(record(root))).toBe(false)
     const core = await boot(root)
     expect((await core.setup()).body).toMatchObject({ state: 'open', milestones: { model: false } })
+  })
+
+  it('wires the sendable length into a standalone turn', async () => {
+    const root = tmpDir('aira-setup-')
+    applyModel(root)
+    // The route sends nothing for the sentinel, although the stored reply has a length.
+    const core = await boot(root, undefined, 'NO_REPLY')
+    await replyOnce(core)
+    const last = `SELECT t.reply_chars AS chars, s.content AS content FROM turn t
+                  JOIN session_message s ON s.turn_id = t.turn_id AND s.role = 'assistant'`
+    expect(core.app.storage.read((db) => db.prepare(last).get())).toEqual({ chars: 0, content: 'NO_REPLY' })
+    expect((await core.setup()).body).toMatchObject({ milestones: { reply: 'none' }, next: 'reply' })
+  })
+
+  it('remembers a verified completion while the record is damaged, and forgets it at a restart', async () => {
+    const root = tmpDir('aira-setup-')
+    applyModel(root)
+    let core = await boot(root)
+    await replyOnce(core)
+    expect((await core.confirm()).status).toBe(200)
+    writeFileSync(record(root), '{ not json')
+    const remembered = { status: 503, body: { error: 'setup_unavailable', completed: true } }
+    expect(await core.setup()).toEqual(remembered)
+    expect(await core.confirm()).toEqual(remembered)
+    await core.close()
+    core = await boot(root)
+    expect(await core.setup()).toEqual({ status: 503, body: { error: 'setup_unavailable' } })
+  })
+
+  it('remembers a completion that was only read at start-up', async () => {
+    const root = tmpDir('aira-setup-')
+    await (await boot(root)).close()
+    writeFileSync(
+      record(root),
+      JSON.stringify({ schemaVersion: 1, state: 'complete', completedBy: 'owner', at: new Date().toISOString() })
+    )
+    const core = await boot(root)
+    rmSync(record(root))
+    expect(await core.setup()).toEqual({ status: 503, body: { error: 'setup_unavailable', completed: true } })
   })
 
   it('applies the core prefix authentication, origin and method checks', async () => {

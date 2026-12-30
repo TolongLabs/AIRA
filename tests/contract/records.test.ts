@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { BUBBLE_BREAK } from '../../src/gateway/response.js'
+import { standaloneReplyChars, standaloneReplyText } from '../../src/gateway/standalone-delivery.js'
 import { FAILURE_KINDS, isFailureKind } from '../../src/records/kinds.js'
 import { createRedactor } from '../../src/records/redact.js'
 import { pruneRecords } from '../../src/records/retention.js'
@@ -15,6 +17,7 @@ import {
 import { formatTurn, readTurn, stageDurations } from '../../src/records/turn-view.js'
 import { type Storage } from '../../src/storage/database.js'
 import { closeTurn, openTurn, receiveInbound } from '../../src/storage/turns.js'
+import { scriptedRunner, startTestCore } from '../support/core.js'
 import { tmpStorage } from '../support/tmp.js'
 
 const clockAt = (iso: string) => () => new Date(iso)
@@ -437,5 +440,55 @@ describe('retention pruning', () => {
     expect(JSON.parse(jobRow.counts)).toEqual(result.counts)
 
     expect(() => storage.check()).not.toThrow()
+  })
+})
+
+describe('recorded reply length', () => {
+  const replies = [
+    ' NO_REPLY ',
+    'NO_REPLY',
+    'MEDIA:fixture',
+    'MEDIA:fixture\nMEDIA:other',
+    'MEDIA:fixture\ncaption',
+    `first${BUBBLE_BREAK}second`,
+    `${BUBBLE_BREAK}${BUBBLE_BREAK}`,
+    'x'.repeat(32_768),
+    'x'.repeat(32_769),
+    '   ',
+    'ordinary reply'
+  ]
+
+  async function recorded(deps: { replyLength?: (content: string) => number }) {
+    const core = await startTestCore({ runner: scriptedRunner((_, call) => replies[call - 1]!), deps })
+    core.activate('fixture-length')
+    for (const [index] of replies.entries())
+      await core.gateway.send({
+        chat: { waId: 'fixture-length', kind: 'group' },
+        sender: 'a',
+        mid: 'm' + index,
+        text: 'hi'
+      })
+    return core.storage.read(
+      (db) =>
+        db
+          .prepare(
+            `SELECT t.reply_chars AS chars, s.content AS content FROM turn t
+             JOIN session_message s ON s.turn_id = t.turn_id AND s.role = 'assistant'
+             ORDER BY s.id`
+          )
+          .all() as { chars: number; content: string }[]
+    )
+  }
+
+  it('records what the standalone route would send', async () => {
+    const rows = await recorded({ replyLength: standaloneReplyChars })
+    expect(rows.length).toBeGreaterThanOrEqual(9)
+    for (const row of rows)
+      expect(row.chars, JSON.stringify(row.content.slice(0, 40))).toBe(standaloneReplyText(row.content)?.length ?? 0)
+    expect(rows.some((row) => row.chars === 0 && row.content.startsWith('MEDIA:'))).toBe(true)
+  })
+
+  it('records the returned length on a host-managed installation', async () => {
+    for (const row of await recorded({})) expect(row.chars).toBe(row.content.length)
   })
 })

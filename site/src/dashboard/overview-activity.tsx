@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
 import { Activity } from 'lucide-react'
-import type { core, CoreChat } from '@/lib/core'
+import type { CoreChat, InboundActivity } from '@/lib/core'
 import type { CardState } from './card-state'
 import { ChartTooltip, useChartTooltip } from './chart-tooltip'
 import { Loading } from './loading'
@@ -103,8 +103,6 @@ const fullDate = new Intl.DateTimeFormat(undefined, {
 })
 const messages = (count: number) => count.toLocaleString() + ' inbound ' + (count === 1 ? 'message' : 'messages')
 const format = (day: string) => shortDate.format(new Date(day + 'T12:00Z'))
-
-export type InboundActivity = Awaited<ReturnType<typeof core.activity>>
 
 export function ActivityCalendar({ state }: { state: CardState<InboundActivity> }) {
   const data = state.status === 'ready' || state.status === 'empty' ? state.data : null

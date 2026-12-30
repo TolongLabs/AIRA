@@ -1,7 +1,7 @@
 import type { CronJob, Dashboard } from '@/lib/api'
 import { core } from '@/lib/core'
 import { useApi } from '@/lib/hooks'
-import { cardState, standaloneUnits } from './card-state'
+import { cardState, hostSummary, standaloneUnits } from './card-state'
 import { useCoreRead, useRecheck } from './core-read'
 import { OverviewBoard } from './overview-board'
 import { SetupStrip } from './setup-strip'
@@ -17,14 +17,17 @@ export function Overview() {
   const host = useApi<Dashboard>('/api/dashboard')
   const routines = useApi<{ jobs: CronJob[] }>('/api/cron')
   const chats = useCoreRead(core.checkedChats)
-  const activity = useCoreRead(core.activity)
+  const activity = useCoreRead(core.checkedActivity)
+  const summary = host.data ? hostSummary(host.data) : undefined
+  // A success without the fields the board draws is a failed read, worded as any other.
+  const hostError = host.error ?? (host.data && !summary ? 'invalid_answer' : null)
   return (
     <OverviewBoard
-      health={cardState({ data: host.data && (host.data.services ?? {}), error: host.error }, noEntries)}
+      health={cardState({ data: summary?.services, error: hostError }, noEntries)}
       // The host board words every core failure the same way, a refused credential included.
       chats={cardState({ data: chats.data?.chats, error: chats.error !== undefined }, noRows)}
       routines={cardState({ data: routines.data?.jobs, error: routines.error }, noRows)}
-      library={cardState({ data: host.data && (host.data.brain ?? {}), error: host.error }, noEntries)}
+      library={cardState({ data: summary && (summary.brain ?? {}), error: hostError }, noEntries)}
       activity={cardState({ data: activity.data, error: activity.error !== undefined }, none)}
     />
   )
@@ -33,9 +36,9 @@ export function Overview() {
 /** Standalone installation: protected core routes only, never a host request. */
 export function StandaloneOverview() {
   const [tick, reload] = useRecheck()
-  const health = useCoreRead(core.health, tick)
+  const health = useCoreRead(core.checkedHealth, tick)
   const chats = useCoreRead(core.checkedChats, tick)
-  const activity = useCoreRead(core.activity, tick)
+  const activity = useCoreRead(core.checkedActivity, tick)
   return (
     <>
       <SetupStrip chats={chats.data?.chats} />

@@ -235,6 +235,8 @@ export interface TurnServiceDeps {
   runner: TurnRunner
   prompt: PromptBuilder
   cleaner: ReplyCleaner
+  /** The reply length a turn records, when it is not the returned length (docs/trd/records.md#turn-record). */
+  replyLength?: (content: string) => number
   footerLinks?: (reply: CleanedReply, timeLeftMs: number) => Promise<string>
   nativePhotos?: {
     delivery: ReturnType<typeof createPhotoDelivery>
@@ -1885,7 +1887,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         content = undefined
         currentOutcome.content = undefined
       }
-      currentOutcome.fields.replyChars = content?.length ?? 0
+      currentOutcome.fields.replyChars = content === undefined ? 0 : (deps.replyLength?.(content) ?? content.length)
       const returnedAt = now()
       currentOutcome.fields.totalMs = Math.max(0, returnedAt.getTime() - Date.parse(arrivedAt))
       currentOutcome.fields.toolMs = storage.read((db) =>
@@ -2086,7 +2088,11 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
                 replyMid: newest.mid,
                 closeInbound: !shouldReject,
                 also: (db, stage) => {
-                  updateTurnRecord(db, turnId, { outcome: 'failed', failureKind: 'storage_error' })
+                  updateTurnRecord(db, turnId, {
+                    outcome: 'failed',
+                    failureKind: 'storage_error',
+                    ...(deps.replyLength && { replyChars: fallbackLine ? deps.replyLength(fallbackLine) : 0 })
+                  })
                   recordFailure(
                     db,
                     {

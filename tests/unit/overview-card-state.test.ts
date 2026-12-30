@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createAnswerGuard } from '../../site/src/dashboard/answer-guard.js'
-import { cardState, standaloneUnits } from '../../site/src/dashboard/card-state.js'
+import { cardState, hostSummary, standaloneUnits } from '../../site/src/dashboard/card-state.js'
+import { credentialFeed, signedTransport } from '../../site/src/dashboard/credential.js'
 import { setupAction, setupSteps } from '../../site/src/dashboard/setup-progress.js'
 import { CoreError, type CoreHealth, core, type SetupProgress, useCoreTransport } from '../../site/src/lib/core.js'
 
@@ -127,5 +128,157 @@ describe('answer order', () => {
     expect(before()).toBe(false)
     expect(during()).toBe(false)
     expect(guard.read()()).toBe(true)
+  })
+})
+
+describe('checked Overview answers', () => {
+  const health = {
+    status: 'ready',
+    version: '0.0.0',
+    activeTurns: 0,
+    roles: { main: { configured: true, breakerOpen: false } },
+    schemaVersion: 1,
+    installationMode: 'standalone',
+    configuration: 'configured',
+    hermes: { state: 'connected', adapterVersion: null, profile: null, verifiedAt: null }
+  }
+  const activity = { start: '2026-01-01', today: '2026-01-02', counts: [{ day: '2026-01-01', count: 2 }] }
+  const answer = (body: string) => useCoreTransport(async () => new Response(body, { status: 200 }))
+
+  it('passes a valid answer on unchanged', async () => {
+    answer(JSON.stringify(health))
+    await expect(core.checkedHealth()).resolves.toEqual(health)
+    answer(JSON.stringify(activity))
+    await expect(core.checkedActivity()).resolves.toEqual(activity)
+  })
+
+  it('refuses a truncated or malformed success', async () => {
+    const bad = (value: object) => JSON.stringify(value)
+    for (const body of [
+      '{"status":',
+      '{}',
+      'null',
+      bad({ ...health, status: 'fine' }),
+      bad({ ...health, configuration: undefined }),
+      bad({ ...health, roles: null }),
+      bad({ ...health, hermes: { state: 'maybe' } })
+    ]) {
+      answer(body)
+      await expect(core.checkedHealth(), body).rejects.toMatchObject({ code: 'invalid_answer' })
+    }
+    for (const body of [
+      '{"start":',
+      '{}',
+      'null',
+      bad({ ...activity, counts: undefined }),
+      bad({ ...activity, today: 'later' }),
+      bad({ ...activity, counts: [{ day: '2026-01-01' }] })
+    ]) {
+      answer(body)
+      await expect(core.checkedActivity(), body).rejects.toMatchObject({ code: 'invalid_answer' })
+    }
+  })
+
+  it('takes the host summary only with its services and library', () => {
+    const host = { services: { Core: 'active' }, brain: { note: 3 } }
+    expect(hostSummary(host)).toBe(host)
+    const noLibrary = { services: {} }
+    expect(hostSummary(noLibrary)).toBe(noLibrary)
+    for (const value of [{}, { brain: {} }, { services: { Core: 1 } }, { services: {}, brain: null }])
+      expect(hostSummary(value)).toBeUndefined()
+  })
+})
+
+describe('credential transport', () => {
+  function fixture() {
+    let token = 'old'
+    let prompts = 0
+    let open: Promise<void> | undefined
+    let signIn = () => {}
+    const events: string[] = []
+    credentialFeed.subscribe({
+      refused: () => events.push('refused'),
+      renewed: () => events.push('renewed'),
+      written: () => {}
+    })
+    const send = signedTransport(
+      () => token,
+      () => {
+        open ??= new Promise<void>((done) => {
+          prompts++
+          signIn = () => {
+            token = 'new'
+            open = undefined
+            done()
+          }
+        })
+        return open
+      }
+    )
+    /** A request whose answer the test decides, one status for each time it is sent. */
+    function request() {
+      const sent: string[] = []
+      const answers: ((status: number) => void)[] = []
+      const result = send(() => {
+        sent.push(token)
+        return new Promise<Response>((done) => answers.push((status) => done(new Response(null, { status }))))
+      })
+      return { sent, result, answer: (status: number) => answers.shift()!(status) }
+    }
+    const settle = () => new Promise((done) => setTimeout(done))
+    return { request, settle, signIn: () => signIn(), prompts: () => prompts, events }
+  }
+
+  it('shares one prompt between refusals that arrive together', async () => {
+    const t = fixture()
+    const [a, b] = [t.request(), t.request()]
+    a.answer(401)
+    b.answer(401)
+    await t.settle()
+    t.signIn()
+    await t.settle()
+    a.answer(200)
+    b.answer(200)
+    expect([(await a.result).status, (await b.result).status]).toEqual([200, 200])
+    expect(t.prompts()).toBe(1)
+    expect(t.events.filter((event) => event === 'renewed')).toHaveLength(1)
+  })
+
+  it('sends a late refusal of a replaced credential once more, without a prompt or a withdrawal', async () => {
+    const t = fixture()
+    const [first, late] = [t.request(), t.request()]
+    first.answer(401)
+    await t.settle()
+    t.signIn()
+    await t.settle()
+    first.answer(200)
+    await first.result
+    const seen = t.events.length
+    late.answer(401)
+    await t.settle()
+    late.answer(200)
+    expect((await late.result).status).toBe(200)
+    expect(late.sent).toEqual(['old', 'new'])
+    expect(t.prompts()).toBe(1)
+    expect(t.events).toHaveLength(seen)
+  })
+
+  it('asks again when the current credential is refused as well', async () => {
+    const t = fixture()
+    const [first, late] = [t.request(), t.request()]
+    first.answer(401)
+    await t.settle()
+    t.signIn()
+    await t.settle()
+    first.answer(200)
+    late.answer(401)
+    await t.settle()
+    late.answer(401)
+    await t.settle()
+    expect(t.prompts()).toBe(2)
+    t.signIn()
+    await t.settle()
+    late.answer(200)
+    expect((await late.result).status).toBe(200)
   })
 })

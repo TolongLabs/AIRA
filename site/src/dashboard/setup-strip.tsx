@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Button } from '@/components/ui'
-import { core, type CoreChat, reasonText } from '@/lib/core'
+import { core, type CoreChat, CoreError, reasonText } from '@/lib/core'
 import { toast } from '@/lib/hooks'
 import { isDenied } from './card-state'
 import { useCoreRead, useRecheck } from './core-read'
@@ -14,18 +14,18 @@ export function useSetup() {
   const [tick, reload] = useRecheck()
   const { data: progress, error, write } = useCoreRead(core.setup, tick)
   const [busy, setBusy] = useState(false)
-  if (progress?.state === 'complete') completionSeen = true
+  if (progress?.state === 'complete' || (error instanceof CoreError && error.completed)) completionSeen = true
   async function confirm() {
     setBusy(true)
     const written = write()
     try {
-      written(await core.confirmSetup())
+      const answer = await core.confirmSetup()
+      if (answer.state === 'complete') completionSeen = true
+      written(answer)
     } catch (failure) {
       written()
       toast(reasonText(failure), false)
     } finally {
-      // Whatever the answer, the current state is read again.
-      reload()
       setBusy(false)
     }
   }

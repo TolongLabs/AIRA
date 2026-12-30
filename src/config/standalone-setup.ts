@@ -36,7 +36,9 @@ export interface SetupProgress {
 export class StandaloneSetupError extends Error {
   constructor(
     readonly status: number,
-    readonly code: string
+    readonly code: string,
+    /** Completion was verified earlier in this run, although the record cannot be read now. */
+    readonly completed = false
   ) {
     super(code)
   }
@@ -98,7 +100,9 @@ export function createStandaloneSetup(deps: StandaloneSetupDeps) {
   const serialized = (record: Pick<SetupRecord, 'state' | 'completedBy'>): string =>
     JSON.stringify({ schemaVersion: 1, ...record, at: now().toISOString() }) + '\n'
 
-  const unavailable = (): StandaloneSetupError => new StandaloneSetupError(503, 'setup_unavailable')
+  /** The last completion verified while this process runs. A damaged record cannot take it back. */
+  let completed = false
+  const unavailable = (): StandaloneSetupError => new StandaloneSetupError(503, 'setup_unavailable', completed)
 
   /** The first decision while its write has not succeeded. A restart before then decides again. */
   let unstored: string | undefined
@@ -120,7 +124,11 @@ export function createStandaloneSetup(deps: StandaloneSetupDeps) {
     store()
     try {
       const raw = readPrivateText(path, 4096)
-      if (raw !== undefined) return recordSchema.parse(JSON.parse(raw))
+      if (raw !== undefined) {
+        const record = recordSchema.parse(JSON.parse(raw))
+        completed = record.state === 'complete'
+        return record
+      }
     } catch {
       /* Reported below. The file is left as it is. */
     }
@@ -151,9 +159,13 @@ export function createStandaloneSetup(deps: StandaloneSetupDeps) {
     seed(): void {
       try {
         if (unstored === undefined) {
-          if (readPrivateText(path, 4096) !== undefined) return
+          if (readPrivateText(path, 4096) !== undefined) {
+            load()
+            return
+          }
           const done = milestones()
           const existing = done.model && done.whatsapp && done.chat && done.reply !== 'none'
+          completed = existing
           unstored = serialized(
             existing ? { state: 'complete', completedBy: 'existing' } : { state: 'open', completedBy: null }
           )
@@ -174,6 +186,7 @@ export function createStandaloneSetup(deps: StandaloneSetupDeps) {
       } catch {
         throw unavailable()
       }
+      completed = true
       return read()
     }
   }
