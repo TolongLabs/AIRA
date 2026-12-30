@@ -1,6 +1,6 @@
 // Every effect of a CI deploy on the host. The timer updater keeps its own, smaller interface (update.ts).
 import { spawn } from 'node:child_process'
-import { stat, statfs } from 'node:fs/promises'
+import { readFile, stat, statfs } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type Guard, spawnGuard } from './guard.js'
@@ -20,6 +20,21 @@ import {
 import { type RehearsalInput, rehearse, sweepRehearsal } from './rehearsal.js'
 import { quietRun, SafeError } from './safe.js'
 import type { DeployRecord, UpdaterOps } from './update.js'
+
+// docs/trd/deployment.md#corrected-gateway-helper-evidence. Only a corrected helper writes this file, and it rewrites
+// it every 5 seconds, so a stopped or rolled back helper soon stops counting.
+async function holdingHelperLive(folder: string): Promise<boolean> {
+  try {
+    const path = join(folder, 'gateway-helper.json')
+    const age = Date.now() - (await stat(path)).mtimeMs
+    if (age > 20_000 || age < -5_000) return false
+    const beat = JSON.parse(await readFile(path, 'utf8'))
+    const route = JSON.parse(await readFile(join(folder, 'route.json'), 'utf8'))
+    return beat.schemaVersion === 1 && typeof route.routeId === 'string' && beat.routeId === route.routeId
+  } catch {
+    return false
+  }
+}
 
 /** A container of the service, as `docker inspect` shows it. */
 export interface Core {
@@ -258,14 +273,17 @@ export async function createHostOps(options: HostOpsOptions): Promise<HostOps> {
     },
 
     // The same test as legacyPhoto.selected() (src/gateway/legacy-photo-authority.ts): the marker exists. A marker
-    // that cannot be read counts as there. The owner may accept the loss in the install's .env.
+    // that cannot be read counts as there. It does not block while a helper that holds messages is live for its
+    // route. The owner may accept the loss in the install's .env.
     async photoRouteActive(dataRoot) {
       const accepted = installValue((await readOptional(envFile)) ?? '', 'AIRA_DEPLOY_ACCEPT_PHOTO_LOSS') === '1'
       if (accepted) return false
-      return stat(join(dataRoot, 'legacy-photo', 'route.json')).then(
+      const folder = join(dataRoot, 'legacy-photo')
+      const present = await stat(join(folder, 'route.json')).then(
         () => true,
         (err: NodeJS.ErrnoException) => err.code !== 'ENOENT'
       )
+      return present && !(await holdingHelperLive(folder))
     },
 
     rehearse: (input) =>

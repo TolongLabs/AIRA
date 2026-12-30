@@ -80,12 +80,46 @@ timer path writes `/var/lib/aira/deploys.jsonl`.
 | `recovered`                                          | An interrupted deploy was cleaned up.                 | Check what runs: a first install may have left a core, or none.          |
 | `deployed_site_failed`, `deployed_host_files_failed` | The new core is live, but a part beside it is not.    | Repair that part. The core stays.                                        |
 
-- **`photo_route_active`:** the legacy photo route is on, and a photo that arrives during the switch can be lost. To
-  accept that, set `AIRA_DEPLOY_ACCEPT_PHOTO_LOSS=1` in the install's `.env`.
+- **`photo_route_active`:** the legacy photo route is on and no
+  [corrected gateway helper](trd/deployment.md#corrected-gateway-helper-evidence) is live. An older helper loses every
+  message of an authorized sender that arrives during the switch, not only a photo request.
+  [Install the corrected helper](#install-the-corrected-photo-helper). To accept the loss instead, set
+  `AIRA_DEPLOY_ACCEPT_PHOTO_LOSS=1` in the install's `.env`.
 - **`install_drift`:** the running container does not match the installed Compose files. Bring them in line by hand.
 - **`restore_incomplete`:** a host file or user unit still differs from before the failed install. Check them by hand.
 - **A stopped core:** [deploy by hand](#deploy-by-hand) with `--recover`. It refuses a core that is not stopped.
 - **Never rerun an old deploy job.** A run from before this deploy contract executes its own old script.
+
+### Install the Corrected Photo Helper
+
+Only `gateway/aira_legacy_photo.py` changes. The `legacy-photo` patch revision, `route.json`, the credential and the
+journal stay as they are. Set the paths of the gateway host first. `SOURCE` is the pinned Hermes checkout,
+`OWNER_PYTHON` its interpreter, and `CHECKOUT` an AIRA checkout of the head of `main`.
+
+1. Confirm that `AIRA_PHOTO_TOKEN_FILE` of the gateway service is `<data>/legacy-photo/gateway.token`. Elsewhere, the
+   helper works, but the deploy sees no evidence and keeps deferring.
+1. Run the [owner source fixture](trd/deployment.md#separate-web-photo-activation) from `CHECKOUT`.
+1. Stop the selected gateway.
+1. Back up the live helper, then install the new one and check the pin and the patch:
+
+   ```sh
+   cp -p "$SOURCE/gateway/aira_legacy_photo.py" "$HOME/aira_legacy_photo.py.before"
+   sha256sum "$SOURCE/gateway/aira_legacy_photo.py" "$CHECKOUT/deploy/gateway/legacy_photo.py"
+   install -m 0644 "$CHECKOUT/deploy/gateway/legacy_photo.py" "$SOURCE/gateway/aira_legacy_photo.py"
+   cd "$CHECKOUT" && python3 deploy/gateway/patches.py --hermes-agent "$SOURCE" \
+     --only legacy-photo --check --python "$OWNER_PYTHON"
+   ```
+
+   If the check refuses the patch because an older `legacy-photo` revision is installed, run the same command without
+   `--check`. It upgrades that exact revision in place. It refuses any other source: then restore the backup.
+
+1. Run `sha256sum` on the installed file again. It must equal the checkout's `legacy_photo.py`.
+1. Start the gateway. Within 10 seconds, `<data>/legacy-photo/gateway-helper.json` must exist, and
+   `stat -c %y` on it must advance every 5 seconds.
+1. Remove `AIRA_DEPLOY_ACCEPT_PHOTO_LOSS` from the install's `.env`, if set.
+
+To roll back, stop the gateway, copy the backup over `gateway/aira_legacy_photo.py` and start it. The deploy defers
+again within 20 seconds.
 
 ### Deploy By Hand
 
