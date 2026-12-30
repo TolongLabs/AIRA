@@ -47,7 +47,9 @@ Contents:
 
 - **Choose a Model** explains the choices before it opens the page: Anthropic, or a service with an
   OpenAI-compatible address. For each it says that messages go to that provider and that the provider bills them, and
-  names the spend limit on the same page. It recommends the first, names no price and stores no choice.
+  that the owner sets a spend limit with the provider, on the provider's own site. The model page takes the key, saves
+  and applies: the command names no control that the page does not have. It recommends the first, names no price and
+  stores no choice.
 - **Link WhatsApp** is done without the managed runtime when an attached Hermes profile is connected. With an attached
   but disconnected profile the command prepares nothing and names `aira attach-hermes`.
 - **Approve a Chat** says that AIRA stays silent on the first message and that approving sends nothing.
@@ -95,7 +97,11 @@ current step.
 
 `bun run test:journey` creates a disposable installation in a private directory with its own ports and project, and
 removes only what it created. It drives the real CLI through a pseudo-terminal and the real dashboard in a browser. The
-model provider, the WhatsApp transport and the sender's phone are simulated, and no request leaves the host.
+model provider, the WhatsApp transport and the sender's phone are simulated, and no request leaves the host. So the
+command line alone, under test, takes the bridge files and packages from a local copy (`AIRA_BRIDGE_FIXTURE`) with a
+fake WhatsApp library in it, and installs an image built from the checkout instead of pulling a release. Docker, both
+containers, the core, the runtime, the pinned bridge and the dashboard are real. The journey is not part of
+`bun run test`.
 
 It passes only when the first message stays unanswered, one approval opens one chat, the second message gets exactly one
 reply, a restart repeats nothing, and a neighboring installation has not changed. It also covers Esc and resume at every

@@ -20,6 +20,7 @@
     "test:visual": "node scripts/check-vision.mjs",
     "test:photos": "node scripts/check-vision.mjs --photos",
     "test:dashboard": "vitest run --config vitest.browser.config.ts",
+    "test:journey": "tsx tests/journey/run.ts",
     "test:restart": "vitest run tests/restart",
     "test:migration": "vitest run tests/migration",
     "test:simulator": "vitest run tests/simulator",
