@@ -121002,7 +121002,7 @@
       "node_kind": "heading",
       "norm_label": "canvas and shell",
       "source_file": "docs/DESIGN.md",
-      "source_location": "L16"
+      "source_location": "L21"
     },
     {
       "id": "docs_design_destinations",
@@ -121014,7 +121014,7 @@
       "node_kind": "heading",
       "norm_label": "destinations",
       "source_file": "docs/DESIGN.md",
-      "source_location": "L40"
+      "source_location": "L45"
     },
     {
       "id": "docs_design_references",
@@ -121026,7 +121026,7 @@
       "node_kind": "heading",
       "norm_label": "references",
       "source_file": "docs/DESIGN.md",
-      "source_location": "L136"
+      "source_location": "L141"
     },
     {
       "id": "docs_design_source_of_truth",
@@ -121050,7 +121050,7 @@
       "node_kind": "heading",
       "norm_label": "standalone first run",
       "source_file": "docs/DESIGN.md",
-      "source_location": "L63"
+      "source_location": "L68"
     },
     {
       "id": "docs_design_surfaces_layout_and_modality",
@@ -121062,7 +121062,7 @@
       "node_kind": "heading",
       "norm_label": "surfaces, layout, and modality",
       "source_file": "docs/DESIGN.md",
-      "source_location": "L85"
+      "source_location": "L90"
     },
     {
       "id": "docs_design_tables_and_bulk_actions",
@@ -121074,7 +121074,7 @@
       "node_kind": "heading",
       "norm_label": "tables and bulk actions",
       "source_file": "docs/DESIGN.md",
-      "source_location": "L77"
+      "source_location": "L82"
     },
     {
       "id": "docs_design_typography",
@@ -121086,7 +121086,7 @@
       "node_kind": "heading",
       "norm_label": "typography",
       "source_file": "docs/DESIGN.md",
-      "source_location": "L124"
+      "source_location": "L129"
     },
     {
       "id": "docs_trd_models_configuration",
@@ -386067,7 +386067,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/DESIGN.md",
-      "source_location": "L124",
+      "source_location": "L129",
       "weight": 1.0
     },
     {
@@ -386078,7 +386078,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/DESIGN.md",
-      "source_location": "L136",
+      "source_location": "L141",
       "weight": 1.0
     },
     {
@@ -386089,7 +386089,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/DESIGN.md",
-      "source_location": "L16",
+      "source_location": "L21",
       "weight": 1.0
     },
     {
@@ -386100,7 +386100,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/DESIGN.md",
-      "source_location": "L40",
+      "source_location": "L45",
       "weight": 1.0
     },
     {
@@ -386111,18 +386111,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/DESIGN.md",
-      "source_location": "L63",
-      "weight": 1.0
-    },
-    {
-      "source": "docs_design_aira_web_design_contract",
-      "target": "docs_design_tables_and_bulk_actions",
-      "relation": "contains",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "source_file": "docs/DESIGN.md",
-      "source_location": "L77",
+      "source_location": "L68",
       "weight": 1.0
     },
     {
@@ -386138,13 +386127,24 @@
     },
     {
       "source": "docs_design_aira_web_design_contract",
+      "target": "docs_design_tables_and_bulk_actions",
+      "relation": "contains",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "docs/DESIGN.md",
+      "source_location": "L82",
+      "weight": 1.0
+    },
+    {
+      "source": "docs_design_aira_web_design_contract",
       "target": "docs_design_surfaces_layout_and_modality",
       "relation": "contains",
       "_origin": "ast",
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/DESIGN.md",
-      "source_location": "L85",
+      "source_location": "L90",
       "weight": 1.0
     },
     {
@@ -478196,5 +478196,5 @@
     }
   ],
   "hyperedges": [],
-  "built_at_commit": "de610282b054938edd6109c52358c01bbe74aff3"
+  "built_at_commit": "1680b24c1c57cfe64fc282bf2146871f64b1932f"
 }
