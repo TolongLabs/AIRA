@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 import shlex
 
+SHELL_FENCES = ("", "sh", "bash", "zsh", "shell", "console")
 TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 MARK_RE = re.compile(r"\*\*Not in (v\d+\.\d+\.\d+):\*\*((?:(?:\s|,|\band\b)*`[a-z][a-z-]*`)+)\.")
 # Every value that may enter the report or the log. Anything else is written as "other".
@@ -57,7 +58,7 @@ def code_snippets(text: str) -> list[str]:
             fence = line.strip()[3:].strip() if fence is None else None
         elif fence is None:
             prose.append(line)
-        elif fence in ("", "sh", "bash", "zsh", "shell", "console"):
+        elif fence in SHELL_FENCES:
             pending += line.strip()
             if pending.endswith("\\"):
                 pending = pending[:-1] + " "
@@ -100,7 +101,7 @@ def guide_commands(text: str) -> list[list[str]]:
 def clone_branches(text: str) -> list[str | None]:
     """The branch of every documented clone of this repository."""
     return [argv[argv.index("--branch") + 1] if "--branch" in argv[:-1] else None for argv in shell_commands(text)
-            if argv[:2] == ["git", "clone"] and any("TolongLabs/AIRA" in word for word in argv)]
+            if argv[:2] == ["git", "clone"] and any("tolonglabs/aira" in word.lower() for word in argv)]
 
 
 def quick_start(readme: str) -> str:
@@ -140,15 +141,58 @@ def check_guide(commands: list[list[str]], marked: set[str], judge) -> None:
         raise Fail("guide_differs_from_release", refused=refused, marked_but_released=stale)
 
 
+def install_block(text: str, heading: str) -> list[str]:
+    """The lines of the first code block a reader sees under the heading; empty unless it is a shell block."""
+    lines, found, fence = [], False, None
+    for line in re.sub(r"<!--.*?-->", "", text, flags=re.S).splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            if fence is not None and found:
+                return lines
+            fence = line.strip()[3:].strip() if fence is None else None
+            if found and fence not in SHELL_FENCES:
+                return []
+        elif fence is None and line.startswith("#"):
+            if found:
+                return []
+            found = line == heading
+        elif found and fence is not None and line.strip():
+            lines.append(line.strip())
+    return []
+
+
+def check_documents(guide: str, readme: str, release: str, url: str, judge) -> tuple[int, set[str]]:
+    """What a new user would copy. Returns the number of commands judged and the guide's exempt names."""
+    fresh = [f"git clone --branch {release} {url}", "cd AIRA", "./aira setup"]
+    wrong = [name for name, text, heading in (("guide", guide, "## Install and Open the Dashboard"),
+                                              ("readme", readme, "### Quick Setup"))
+             if install_block(text, heading) != fresh]
+    if wrong:
+        raise Fail("fresh_install_block_differs", documents=wrong, release=release)
+    quick = quick_start(readme)
+    branches = clone_branches(guide) + clone_branches(quick)
+    if any(branch != release for branch in clone_branches(quick)) \
+            or any(branch not in (release, "vX.Y.Z") for branch in branches):
+        raise Fail("documented_clone_is_not_the_release", branches=branches, release=release)
+    marked = unreleased(guide, release)
+    in_guide, in_quick = guide_commands(guide), guide_commands(quick)
+    if not in_guide or not in_quick:
+        raise Fail("no_documented_commands")
+    check_guide(in_quick, set(), judge)  # The quick start has no exemption.
+    check_guide(in_guide, marked, judge)
+    return len(in_guide) + len(in_quick), marked
+
+
 def expect(command: str, code: int, envelope: dict, *, exit: int = 0, error: str | None = None,
-           cause: str | None = None, stage: str | None = None, service: str | None = None) -> None:
+           cause: str | None = None, stage: str | None = None, service: str | None = None,
+           installation: str | None = None) -> None:
     """Assert one launcher result: exit, outcome, error code, recorded rollback cause and service state."""
     failure = envelope.get("error") or {}
     recorded = re.match(r"Update failed \(([a-z_]+)\);", str(failure.get("message", "")))
     got = {"exit": code, "outcome": envelope.get("outcome"), "error": failure.get("code")}
     want = {"exit": exit, "outcome": "error" if error else "ok", "error": error}
     for key, wanted, value in (("cause", cause, recorded and recorded.group(1)), ("stage", stage, failure.get("stage")),
-                               ("state", service, (envelope.get("state") or {}).get("service"))):
+                               ("state", service, (envelope.get("state") or {}).get("service")),
+                               ("installation", installation, (envelope.get("state") or {}).get("installation"))):
         if wanted:
             want[key], got[key] = wanted, value
     if got != want:

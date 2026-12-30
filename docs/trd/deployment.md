@@ -213,21 +213,21 @@ differ from both the tag and the latest published release.
 `tests/install/public_path.py` is the check that proves this path with the public release. Exit 0 means every stage
 passed, 1 a failure and 2 a blocked or interrupted run.
 
-- **Docker ownership:** the check wants a machine without any AIRA image and refuses otherwise (exit 2). It then removes
-  only what was absent before and appeared through its own successful action, plus what carries the label of its run. It
-  fails when something of its own is left, or when Docker cannot answer.
-- **`--allow-existing-images`** runs on a machine that has AIRA images, and removes no image. A public tag there must
-  already hold its published digest.
-- **Results:** every command's exit code, outcome, state and error code is asserted. The failed-probe stage also needs a
+- **Disposable runner only:** the check runs on a GitHub-hosted runner and refuses every other machine, a self-hosted
+  runner included, before it touches Docker (exit 2). No flag overrides this.
+- **No cleanup:** it deletes no image, container, network, volume or folder. The runner is thrown away. Stopping the
+  service is part of a tested stage.
+- **Results:** every command's exit code, outcome, state and error code is asserted. A running install must report
+  `installed`, hold no `update.json` journal and run the image its manifest names. The failed-probe stage also needs a
   receipt that the injected probe wrote, so a rollback for another reason never passes. A degraded setup blocks its
   stage.
 - **Isolation:** `--work` inside an AIRA checkout is refused. The installed runtime must match the runtime built from
   the tag. Both release images are pulled by digest, and each image's `AIRA_BUILD_SHA` must equal its tag's commit.
-- **Guide:** the tag's parser must accept each `aira` command in `docs/INSTALL.md` and the README quick start of the
-  checkout, except a command that the guide lists as not in that release. Each clone there names the release tag.
+- **Guide:** the first shell block of the README quick start and of the `docs/INSTALL.md` install section must be
+  exactly the clone of the release tag, `cd AIRA` and `./aira setup`. The tag's parser must accept each `aira` command
+  in both documents. Only `docs/INSTALL.md` may except a command, by listing it as not in that release.
 - **Output:** the report and the log hold fixed codes and allowlisted values only: no subprocess output, exception text,
-  URL or path. `--report` must name a new file, which is created with mode 600.
-- **Limits:** a kill during a pull can leave that image behind, and teardown then fails. `SIGKILL` leaves everything.
+  URL or path. Raw command output is never stored. `--report` must name a new file, which is created with mode 600.
 
 The `public-install` workflow runs the check on a clean Ubuntu 24.04 runner when the guide, the README or the check
 changes, and by hand after every move of `stable`. It has read permissions only.
