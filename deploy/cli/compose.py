@@ -175,14 +175,25 @@ def _json_entries(out):
             return []
 
 
+def unique_fields(pairs):
+    """A repeated field is no answer: the parser would keep the last one and drop, say, a mount."""
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("repeated field")
+    return value
+
+
 def listing(out, fields, key=None):
-    """One JSON list, or one object a line, each with these text fields and, with `key`, named once."""
+    """One JSON list, or one object a line, each with these text fields and, with `key`, named once. No output at all
+    is not an empty list."""
+    if not out.strip():
+        raise RunError("invalid_output")
     try:
         try:
-            value = json.loads(out)
+            value = json.loads(out, object_pairs_hook=unique_fields)
             entries = value if isinstance(value, list) else [value]
         except ValueError:
-            entries = [json.loads(line) for line in out.splitlines() if line.strip()]
+            entries = [json.loads(line, object_pairs_hook=unique_fields) for line in out.splitlines() if line.strip()]
     except (ValueError, RecursionError) as exc:
         raise RunError("invalid_output") from exc
     if not all(isinstance(entry, dict) and all(isinstance(entry.get(field), str) for field in fields)
@@ -222,7 +233,8 @@ def ps_entries(home, project, service="aira", strict=False):
         raise RunError("unreachable")
     if strict:
         entries = listing(out, ("ID", "State"), "ID") if out.strip() else []
-        if not all(re.fullmatch(r"[0-9a-f]{12,64}", entry["ID"]) and entry["State"] in CONTAINER_STATES
+        # The service has one container, so more is no answer to act on.
+        if len(entries) > 1 or not all(re.fullmatch(r"[0-9a-f]{12,64}", entry["ID"]) and entry["State"] in CONTAINER_STATES
                    for entry in entries):
             raise RunError("invalid_output")
         return entries
@@ -258,6 +270,12 @@ def _binding(text):
     return None
 
 
+def _exact(host, port):
+    """A binding as Docker writes it: text, with a port in plain digits."""
+    return (isinstance(host, str) and isinstance(port, str) and re.fullmatch(r"[0-9]+", port) is not None
+            and _binding(f"{host or '0.0.0.0'}:{port}") is not None)
+
+
 def published_bindings(home, project, strict=False):
     """Read actual mappings; stopped container bindings come from Docker inspect."""
     entries = ps_entries(home, project, strict=strict)
@@ -266,7 +284,7 @@ def published_bindings(home, project, strict=False):
         for target in (9881, 9890):
             code, out, _ = compose_run(home, project, ["port", "aira", str(target)], timeout_s=20)
             binding = _binding(out) if code == 0 else None
-            if binding:
+            if binding and (not strict or _exact(binding[0], out.strip().rpartition(":")[2])):
                 result[target] = binding
             elif strict:
                 raise RunError("invalid_output")
@@ -275,7 +293,8 @@ def published_bindings(home, project, strict=False):
     if cid:
         code, out, _ = run(["docker", "inspect", "--format", "{{json .HostConfig.PortBindings}}", cid], 20)
         try:
-            if strict and (code != 0 or not isinstance(json.loads(out), (dict, type(None)))):
+            hook = unique_fields if strict else None
+            if strict and (code != 0 or not isinstance(json.loads(out, object_pairs_hook=hook), (dict, type(None)))):
                 raise RunError("invalid_output")
             bindings = json.loads(out) if code == 0 else {}
             for target in (9881, 9890):
@@ -283,7 +302,7 @@ def published_bindings(home, project, strict=False):
                 if strict and candidates is not None:
                     # One binding a port. A blank host is Docker's own notation for every address.
                     if not isinstance(candidates, list) or len(candidates) > 1 or not all(
-                            _binding(f"{e['HostIp'] or '0.0.0.0'}:{e['HostPort']}") for e in candidates):
+                            _exact(e["HostIp"], e["HostPort"]) for e in candidates):
                         raise RunError("invalid_output")
                 candidates = candidates or []
                 if len(candidates) == 1:
@@ -438,10 +457,13 @@ def probe_core(core_port, deadline_s=HEALTH_VERIFY_TIMEOUT_S, mode="standalone")
     return "down", None
 
 
-def probe_owner_standalone(site_port, token, deadline_s=HEALTH_VERIFY_TIMEOUT_S):
+def probe_owner_standalone(site_port, token, deadline_s=HEALTH_VERIFY_TIMEOUT_S, before_send=None):
+    """`before_send` runs before each attempt, and stops the token from going by raising."""
     url = f"http://127.0.0.1:{site_port}/owner-api/core/health"
     deadline = time.monotonic() + deadline_s
     while (remaining := deadline - time.monotonic()) > 0:
+        if before_send:
+            before_send()
         status, body, _ = http_get_json(url, min(remaining, 5), {"X-TolongAI-Token": token})
         if status == 200:
             return is_standalone_health(body), body

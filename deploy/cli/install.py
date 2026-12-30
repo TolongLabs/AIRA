@@ -184,7 +184,8 @@ def fsync_dir(directory):
         os.close(fd)
 
 
-def atomic_write_text(path, text, mode=0o600):
+def atomic_write_text(path, text, mode=0o600, before_replace=None):
+    """`before_replace` gets the written-through staging file right before the rename, and refuses by raising."""
     path = canonical(path)
     check_owned(path, "target")
     if path.exists() and not path.is_file():
@@ -198,6 +199,8 @@ def atomic_write_text(path, text, mode=0o600):
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
+        if before_replace:
+            before_replace(Path(name))
         os.replace(name, path)
         fsync_dir(path.parent)
     finally:
@@ -423,8 +426,14 @@ def _mode(home, manifest):
     return "legacy"
 
 
-def _project(home, manifest, **strict):
-    name = compose.detect_project(home, **strict)
+def _project(home, manifest, strict=False):
+    if strict:
+        # Only the file proves whose a project is: a copy carries the original's project name in its manifest. So a
+        # project that does not list exactly our file, or none at all, is not asked anything.
+        ours = [p["Name"] for p in compose.projects(True) if p["ConfigFiles"] == str(home / "compose.yml")]
+        name = manifest.project if manifest else next(iter(ours), None)
+        return name if name in ours else None
+    name = compose.detect_project(home)
     if manifest and name and name != manifest.project:
         raise conflict_error("install_ambiguous", "The observed Compose project differs from the manifest.",
                              recovery="Inspect the existing project; no automatic rerouting.")
@@ -490,8 +499,13 @@ def observe(home, manifest, quick=True, strict=False):
                     if valid and (mode != "standalone" or compose.is_standalone_health(body)):
                         owner_body = None
                         if mode == "standalone":
+                            def still_ours():
+                                # The calls before take time: ask again right before the credential goes.
+                                if _project(home, manifest, strict=True) != project:
+                                    raise compose.RunError("invalid_output")
                             token = read_owner_token(home / "data" / "standalone" / "owner.token")
-                            owner_ok, owner_body = compose.probe_owner_standalone(bindings[9890][1], token, deadline_s=5)
+                            owner_ok, owner_body = compose.probe_owner_standalone(
+                                bindings[9890][1], token, deadline_s=5, **({"before_send": still_ours} if strict else {}))
                         else:
                             owner_ok = _owner_ready(home, mode, bindings)
                         if owner_ok:
