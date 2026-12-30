@@ -5,6 +5,7 @@ request. Nothing here reaches the real user's units, home, Docker daemon or the 
 """
 
 import contextlib
+import gc
 import hashlib
 import io
 import json
@@ -15,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+import warnings
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -664,6 +666,15 @@ class HostileTests(NoticeCase):
             self.ok("check")
         self.assertFalse((self.home / "notices.json").exists())
         self.assertEqual(self.units(), [])
+
+    def test_every_connection_is_closed(self):
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            self.ok("check")
+            self.source.down = True
+            self.refused("metadata_unavailable", "check")
+            gc.collect()
+        self.assertEqual([str(w.message) for w in seen if issubclass(w.category, ResourceWarning)], [])
 
     def test_two_commits_for_one_tag_are_a_mismatch(self):
         for name, order in (("v1.9.0", 1), ("v1.9.0", -1), ("v1.8.0", 1)):
