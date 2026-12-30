@@ -1792,6 +1792,25 @@ it('shows no running model from before an activation that another tab made', () 
     await expect.poll(() => cards.count()).toBe(2)
   }))
 
+it('does not call a file that was changed by hand Active before the core has restarted', () =>
+  onHost('current', async (page) => {
+    let activation = 'pending_restart'
+    await page.route('**/owner-api/core/deployment-settings', async (route) => {
+      const response = await route.fetch()
+      await route.fulfill({ response, json: { ...(await response.json()), activation } })
+    })
+    await refreshButton(page).click()
+    await page.getByText(/^File changes await restart/).waitFor()
+    await state(page, 'Saved').waitFor()
+    await page.getByText('The installed file has changes that need a core restart.').waitFor()
+    expect(await state(page, 'Active').count()).toBe(0)
+    expect(await page.getByRole('button', { name: 'Apply saved changes' }).count()).toBe(0)
+
+    activation = 'current'
+    await refreshButton(page).click()
+    await state(page, 'Active').waitFor()
+  }))
+
 it('shows no running model that was read before the host first answered', () =>
   onHost('current', async (page) => {
     const cards = page.locator('.core-model')

@@ -29,14 +29,16 @@ export type RouterStatus = HostSettingsSnapshot['router']
 type Change =
   | { revision: string; group: string; changes: Record<string, unknown> }
   | { revision: string; credential: string; replacement: string }
-type FileName = 'config.yml' | '.env'
+const fileNames = ['config.yml', '.env'] as const
+type FileName = (typeof fileNames)[number]
 interface Pending {
   revision: string
   prepare?: { before: string; file: FileName }
   files: FileName[]
   phase: 'pending' | 'applying' | 'restored' | 'failed'
   /** The earlier files are being put back. Stored first, so a restart goes on with that. It holds a digest of the
-   *  failed and the earlier content of each file: any other content is somebody's repair and stays. */
+   *  failed and the earlier content of both files, which are equal for one that this Apply did not change: any other
+   *  content is somebody's repair and stays. */
   restoring?: Partial<Record<FileName, [string, string]>>
 }
 
@@ -304,7 +306,8 @@ export class DashboardSettingsStore {
       const { config, env } = this.files()
       if (this.revision(config, env) !== state.revision) return this.fail(state)
       state.restoring = {}
-      for (const name of state.files) state.restoring[name] = [this.digest(name), this.digest(name, true)]
+      for (const name of fileNames)
+        state.restoring[name] = [this.digest(name), this.digest(name, state.files.includes(name))]
       this.setState(state)
       return this.restore(state, recreate)
     }
@@ -327,7 +330,9 @@ export class DashboardSettingsStore {
   }
   /** Puts the earlier files back and starts them. It always throws: the Apply did not succeed. */
   private async restore(state: Pending, recreate: () => Promise<void>): Promise<never> {
-    if (state.files.some((name) => !state.restoring?.[name]?.includes(this.digest(name)))) return this.fail(state)
+    const known = state.restoring ?? {}
+    if (fileNames.some((name) => !known[name]?.includes(this.digest(name)))) return this.fail(state)
+    if (state.files.some((name) => known[name]?.[1] !== this.digest(name, true))) return this.fail(state)
     for (const name of state.files)
       replace(join(this.root, name), readFileSync(join(this.dir, name + '.previous'), 'utf8'))
     try {
@@ -335,11 +340,13 @@ export class DashboardSettingsStore {
     } catch {
       return this.fail(state)
     }
+    // What was changed while the containers started may or may not run.
+    if (fileNames.some((name) => known[name]?.[1] !== this.digest(name))) return this.fail(state)
     delete state.restoring
     state.phase = 'restored'
     state.files = []
     this.setState(state)
-    for (const name of ['config.yml', '.env']) rmSync(join(this.dir, name + '.previous'), { force: true })
+    for (const name of fileNames) rmSync(join(this.dir, name + '.previous'), { force: true })
     throw new SettingsError(409, 'The core did not become healthy. The previous settings were restored.')
   }
   /** A restart of this service interrupted an activation or its rollback. */
