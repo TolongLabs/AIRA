@@ -67,8 +67,9 @@ loopback address with a random per-start token.
 
 Preparation never reads, adopts, patches, updates or stops another Hermes installation, profile or container.
 
-A record that is larger than its reader takes, or that holds more than 64 opening brackets, is damage. The host
-receipt and the attachment record are then `whatsapp_state_conflict`, on every Python version.
+A record that is larger than its reader takes, holds more than 64 opening brackets, names a field twice or has a
+`schemaVersion` that is not an integer is damage. The host receipt, the attachment records and the update record are
+then `whatsapp_state_conflict`, also while the core reports a connected route, on every Python version.
 
 The host account that owns the installation is trusted: it can read the session and replace any file. These rules stop
 other accounts, containers, remote parties, mistakes, damage, restored backups and interrupted work. They do not claim
@@ -94,7 +95,9 @@ to stop that account from deceiving its own installation.
 
 Preparation needs positive evidence that the running core belongs to the selected installation: the core's Compose
 project, as the manifest names it, must list exactly `<home>/compose.yml`. A copy of an installation has no such
-evidence while the original runs.
+evidence while the original runs. `prepare`, `status` and `remove` check this before any authenticated request to the
+core, and all three answer `standalone_required` when the core's project lists other files. A copy is then only a
+directory, which its owner can delete.
 
 The Compose project must have exactly the rendered file, without an override. That file is generated: preparation
 overwrites it and removal deletes it, with any edit in it. Compose always gets exactly that path, never a file that it
@@ -104,7 +107,9 @@ and the new one, publishes the new one, and only then takes down or deletes anyt
 failure up to that point leaves the earlier bundles, containers and receipt as they were: a publication that fails, or
 that cannot be written through to the disk, takes the new bundle back first and then puts the earlier receipt back. If
 the bundle cannot be taken back, the new receipt stays, because it names every bundle, and a repeat completes the
-preparation. That repeat first writes the published directory through to the disk. Staging takes minutes, so three
+preparation. That repeat first writes the published directory through to the disk. Right before the first write of the
+receipt, preparation proves the directory again against what it planned with: the receipt is unchanged, and no entry of
+the directory has appeared or been replaced. Otherwise it publishes nothing. Staging takes minutes, so three
 checks are made three times, in the plan, after publication and right before the container starts: that the directory is
 still ours, that it holds no host mount, and that no container reaches the session. After the last of them preparation
 checks the core's three private credentials again, and nothing but the start follows. A foreign mount or a credential
@@ -120,6 +125,9 @@ Removal therefore reads the session again once the runtime has stopped. A pairin
 attended removal, and foreign content stops every removal, before anything is deleted. When a stopped replacement left
 two containers, preparation takes both down once the new bundle is published and starts one; the session stays.
 
+Removal deletes only the entries of the directory that it proved under the lock. An entry that has appeared or was
+replaced since then is `whatsapp_state_conflict`, and nothing more is deleted.
+
 Only a file that does not exist is absent. A receipt or runtime directory that cannot be looked up stops `prepare`,
 `remove`, `status` and `attach-hermes` with `whatsapp_state_conflict`, and gives `aira update` a warning. An attachment
 or update record that cannot be looked up or read stops `prepare` the same way: what a readable one would mean is not
@@ -133,13 +141,16 @@ malformed or repeating answer is `docker_unreachable`: never `image_unsupported`
 "not current" and never a successful status. So is a container that Docker could not run (exit 125, 126 or 127). The
 registry is read with `cat`, so any exit of that container but 0 or 1 is such a failure too. An image that ran and has
 no valid registry is `image_unsupported`. The native platform gate, which setup shares, keeps its own codes.
+A container state that Docker does not define, an invalid published port, an empty bind source, more than one answer
+where one is expected, and a restart policy that cannot be inspected are such answers too. A host without `systemctl`
+is not: whether Docker starts at boot is then unknown, as for every other command.
 `aira status` and `aira doctor` are not held to these checks.
 
 Staging directories carry the installation id in their name. The command deletes nothing below a mount point and
 nothing that it cannot prove to be its own. Right before every recursive delete below `<home>/whatsapp`, with or without
-a container, it proves again that the directory is ours and holds no host mount. When the proof fails, it deletes
-nothing and answers `whatsapp_state_conflict`. In the clean-up after a failure, the staged files then stay, and the
-command reports that first failure.
+a container, it proves again that the directory is ours and holds no host mount, and that no other container reaches the
+session. When the proof fails, it deletes nothing and answers `whatsapp_state_conflict`. In the clean-up after a
+failure, the staged files then stay, and the command reports that first failure.
 
 Results follow [CLI Results and Commands](deployment.md#cli-results-and-commands). The plan refuses, before any write:
 
