@@ -744,8 +744,9 @@ a character and enable the chat. Standalone gates legacy-only library, market, r
 host-settings views using authenticated capabilities; the navigation still lists them. The Agents tab and page appear
 only while health reports `capabilities.agents: true`, and the Agents switch then appears for direct messages and in
 the Global and Direct Messages defaults, never for groups. With `agentsReason: agents_transport_missing` the page says
-that no connected Hermes profile offers Agents. A failed health read keeps the last answer; before any answer the page
-asks for its own list and shows the result.
+that no connected Hermes profile offers Agents. All standalone views share one answer: the newest success counts, a
+failed health read keeps it, and a refused or replaced credential withdraws it. Before any answer, after a failed read,
+the page asks for its own list and shows the result.
 Preserve all legacy views when the standalone DTO is absent. A direct unsupported link shows an explicit capability-unavailable
 message, not fake empty data. The existing sign-in prompt includes the standalone TTY reveal path
 and the existing legacy credential path. See [dashboard design](../DESIGN.md#standalone-first-run).

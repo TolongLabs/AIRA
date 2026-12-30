@@ -10,9 +10,10 @@ import { queueModel } from '../support/app.js'
 import { testConfig } from '../support/core.js'
 import { tmpDir } from '../support/tmp.js'
 
-/** The health answer is the real core's. Only the two Agents fields change, as docs/trd/agents.md defines them. */
+/** The health answer is the real core's. Only the two Agents fields change, as docs/trd/agents.md defines them, and
+ *  `scheduler`: its Reminders switch shows that the page has applied the answer. */
 interface Agents {
-  health: 'held' | 'missing' | 'off' | 'old' | 'failed'
+  health: 'held' | 'missing' | 'off' | 'old' | 'failed' | 'refused'
 }
 
 const person = {
@@ -71,18 +72,21 @@ async function withDashboard(
     const agents: Agents = { health: 'held' }
     const calls: string[] = []
     await page.route('**/owner-api/core/health', async (route) => {
-      if (agents.health === 'failed') return route.fulfill({ status: 503, json: { error: 'unavailable' } })
+      // Of the moment it was asked, not of the moment the core has answered.
+      const now = agents.health
+      if (now === 'refused') return route.fulfill({ status: 401, json: { error: 'owner_token_required' } })
+      if (now === 'failed') return route.fulfill({ status: 503, json: { error: 'unavailable' } })
       const response = await route.fetch()
       if (!response.ok()) return route.fulfill({ response })
       const { agentsReason: _, ...health } = await response.json()
       const { agents: __, ...capabilities } = health.capabilities
-      const held = agents.health === 'held'
+      const held = now === 'held'
       return route.fulfill({
         response,
         json: {
           ...health,
-          capabilities: agents.health === 'old' ? capabilities : { ...capabilities, agents: held },
-          ...(agents.health === 'missing' ? { agentsReason: 'agents_transport_missing' } : {})
+          capabilities: { ...capabilities, scheduler: true, ...(now === 'old' ? {} : { agents: held }) },
+          ...(now === 'missing' ? { agentsReason: 'agents_transport_missing' } : {})
         }
       })
     })
@@ -122,7 +126,8 @@ it('shows the Agents tab and page on a standalone installation that holds the ca
     agents.health = 'failed'
     const failed = page.waitForResponse((r) => r.url().endsWith('/core/health') && r.status() === 503)
     await focus(page)
-    await failed
+    await (await failed).finished()
+    await page.waitForTimeout(300)
     await expect(page.getByRole('table', { name: 'Agent access' })).toBeVisible()
 
     // The capability went, for example because the profile was detached.
@@ -144,7 +149,7 @@ it('hides Agents without the capability and reads no list', async () => {
       await page.goto(at(page, 'automations/agents'))
       await expect(page.getByText('Agents is not available on this standalone', { exact: false })).toBeVisible()
       await page.goto(dm + '#features')
-      await expect(page.getByRole('switch', { name: 'Web search' })).toBeVisible()
+      await expect(page.getByRole('switch', { name: /^Reminders/ })).toBeVisible()
       await expect(page.getByRole('switch', { name: /^Agents/ })).toHaveCount(0)
     }
     expect(calls).toEqual([])
@@ -157,7 +162,63 @@ it('offers the Agents switch in direct messages only', async () => {
     await expect(page.getByRole('switch', { name: /^Agents/ })).toBeVisible()
     await page.goto(group + '#features')
     await page.reload()
-    await expect(page.getByRole('switch', { name: 'Web search' })).toBeVisible()
+    await expect(page.getByRole('switch', { name: /^Reminders/ })).toBeVisible()
     await expect(page.getByRole('switch', { name: /^Agents/ })).toHaveCount(0)
+  })
+})
+
+it('counts who waits also when the first look at health failed', async () => {
+  await withDashboard(async (page, agents) => {
+    agents.health = 'failed'
+    await page.goto(at(page, 'automations/agents'))
+    await expect(page.getByRole('table', { name: 'Agent access' })).toContainText('Fixture Person')
+    await expect(page.getByRole('link', { name: /^Agents/ })).toHaveCount(0)
+    agents.health = 'held'
+    await focus(page)
+    await expect(page.getByRole('link', { name: 'Agents (1)', exact: true })).toBeVisible()
+  })
+})
+
+it('withdraws the people and their count with a refused credential, and reads both again after the sign-in', async () => {
+  await withDashboard(async (page, agents, calls) => {
+    await page.goto(at(page, 'automations/agents'))
+    await expect(page.getByRole('link', { name: 'Agents (1)', exact: true })).toBeVisible()
+    const token = await page.evaluate<string>('JSON.stringify(Object.values(localStorage))')
+    agents.health = 'refused'
+    await focus(page)
+    await expect(page.getByPlaceholder('owner token')).toBeVisible()
+    await expect(page.getByText('Fixture Person')).toHaveCount(0)
+    await expect(page.getByRole('link', { name: /^Agents/ })).toHaveCount(0)
+    const before = calls.length
+    agents.health = 'held'
+    const stored = (JSON.parse(token) as string[]).find((value) => /^[A-Za-z0-9_-]{30,}$/.test(value))
+    await page.getByPlaceholder('owner token').fill(stored!)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    await expect(page.getByRole('table', { name: 'Agent access' })).toContainText('Fixture Person')
+    expect(calls.length).toBeGreaterThan(before)
+  })
+})
+
+it('offers the Agents default for all chats and for direct messages, never for groups', async () => {
+  await withDashboard(async (page, agents) => {
+    await page.goto(at(page, 'chats/defaults'))
+    const level = (name: string) => page.getByLabel('Defaults level').getByText(name, { exact: true }).click()
+    const agentsSwitch = page.getByRole('switch', { name: /^Agents/ })
+    const applied = () => expect(page.getByRole('switch', { name: /^Reminders/ })).toBeVisible()
+    await applied()
+    await expect(agentsSwitch).toBeVisible()
+    await level('DM defaults')
+    await applied()
+    await expect(agentsSwitch).toBeVisible()
+    await level('Group defaults')
+    await applied()
+    await expect(agentsSwitch).toHaveCount(0)
+    // A failed look keeps the switch that the last answer allowed.
+    await level('Global')
+    await expect(agentsSwitch).toBeVisible()
+    agents.health = 'failed'
+    await focus(page)
+    await expect(page.getByRole('switch', { name: /^Reminders/ })).toHaveCount(0)
+    await expect(agentsSwitch).toBeVisible()
   })
 })
