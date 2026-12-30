@@ -17,7 +17,7 @@ one night.
 | `qa-*`          | Native QA shards in parallel: `qa-install`, `qa-attachments`, `qa-rollback`                    | Every push and pull request |
 | `image-cache`   | Writes the registry build cache                                                                | Push to `main` only         |
 | `image-publish` | Loads the saved artifact, checks its image ID, and publishes and proves the child              | Push to `main` only         |
-| `image-index`   | Assembles the exact proved manifests as `sha-<7>`, then moves `edge` while the commit is head  | Push to `main` only         |
+| `image-index`   | Assembles the exact proved manifests as `sha-<7>`, and moves `edge` if the commit is the head  | Push to `main` only         |
 | `image`         | Requires every native job and, on `main`, the index                                            | After the native jobs       |
 | `images-ok`     | Re-reports the image result, so a skipped or failed build still fails the gate                 | After `image`, always       |
 | `deploy`        | [Held](#deploy-hold): reports that nothing was deployed, and fails                             | Push to `main` only         |
@@ -44,25 +44,28 @@ The ruleset does not enforce the verdict yet, so this is a rule for people and a
 The hosted install gate builds the candidate once per native Linux architecture (amd64 and arm64) in
 `image-build`, records its local image ID and config digest, and saves the exact image with `docker save` as a
 workflow artifact. Each `qa-*` shard that needs the candidate loads that artifact and checks the image ID before it
-runs; `qa-rollback` needs no candidate and starts without waiting for the build. The Hermes admission and
-delivery fixtures run in the shard whose smoke run installed AIRA's adapter into them. The build cache
-is a GHCR registry cache per architecture (`ghcr.io/tolonglabs/aira:buildcache-<arch>`), read by every run and
-written only by `image-cache` on a push to `main`; it does not use the Actions cache. The shards run `tests/install/smoke.py` on a non-root, non-1000 UID Ubuntu runner for each architecture.
-It exercises the real CLI, protected service, occupied ports, model save/restart, selected stock Hermes profile
-dry-run/apply, deterministic synthetic transport, update/rollback and private backup/restore. It never sends a WhatsApp
-message or contacts a real model. The pinned Hermes upstream admission/group and platform delivery fixtures
-run under an isolated profile root. The historical v1.6.1 refusal fixture runs on amd64 only, since that
-released image has no arm64 manifest. An absent native image or failed smoke fails `image` and therefore `images-ok`;
-the production runner cannot start before this gate. A pull request whose files all match `docs/`, `graphify-out/` or
-a `.md` suffix still builds and verifies the candidate image, but skips the `qa-*` shards, which are the slowest part
-of the gate; `image` accepts a skipped shard only then. A push to `main` always runs the full gate, because `deploy` consumes the image that
-job publishes. Release promotion waits for the exact main commit's
-successful CI run (including deployment) and re-tags the already-built manifest, not a newer `edge`.
-The target is the published version tag resolved to its commit, not the release workflow's triggering push SHA:
-release-please can create a release for a newer main commit while an earlier push workflow is running.
-A manual dispatch of `release` on `main` retries promotion of the latest published non-prerelease version only,
-without creating a release. Promotion serializes image tag writes without replacing pending jobs, and rechecks
-the latest release and its commit before writing; a superseded target is skipped and a moved tag or mismatched digest fails the job.
+runs; `qa-rollback` needs no candidate and starts without waiting for the build. The Hermes admission and delivery
+fixtures run in the shard whose smoke run installed AIRA's adapter into them. The build cache is a GHCR registry cache
+per architecture (`ghcr.io/tolonglabs/aira:buildcache-<arch>`), read by every run and written only by `image-cache` on
+a push to `main`; it does not use the Actions cache. The shards run `tests/install/smoke.py` on a non-root, non-1000
+UID Ubuntu runner for each architecture. It exercises the real CLI, protected service, occupied ports, model
+save/restart, selected stock Hermes profile dry-run/apply, deterministic synthetic transport, update/rollback and
+private backup/restore. It never sends a WhatsApp message or contacts a real model. The pinned Hermes upstream
+admission/group and platform delivery fixtures run under an isolated profile root. The historical v1.6.1 refusal
+fixture runs on amd64 only, since that released image has no arm64 manifest. An absent native image or failed smoke
+fails `image` and therefore `images-ok`; nothing is published before this gate. A pull request whose files all match
+`docs/`, `graphify-out/` or a `.md` suffix still builds and verifies the candidate image, but skips the `qa-*` shards,
+which are the slowest part of the gate; `image` accepts a skipped shard only then. A push to `main` always runs the
+full gate, because its images are published. Each commit on `main` has its own run, which a later push neither cancels
+nor replaces. When a later commit is already the head, the older run publishes its `sha-<7>` image, leaves `edge` alone
+and passes. Release promotion waits for the exact main commit's successful CI run (including deployment) and re-tags
+the already-built manifest, not a newer `edge`. Before it writes a tag it checks that both native images name the full
+release commit, because `sha-<7>` holds only seven characters of it. The target is the published version tag resolved
+to its commit, not the release workflow's triggering push SHA: release-please can create a release for a newer main
+commit while an earlier push workflow is running. A manual dispatch of `release` on `main` retries promotion of the
+latest published non-prerelease version only, without creating a release. Promotion serializes image tag writes without
+replacing pending jobs, and rechecks the latest release and its commit before writing; a superseded target is skipped
+and a moved tag or mismatched digest fails the job.
 
 ## Release Image
 
@@ -539,20 +542,22 @@ Since 30 Dec 2026 no workflow deploys to the maintained host, and the host keeps
 still builds, proves and publishes the `sha-<7>` and `edge` images. The `deploy` job then fails without reaching the
 host, a secret or the self-hosted runner, so CI on `main` is red and `promote` refuses the commit.
 
+**Runs from before the hold are not covered.** A workflow run keeps the files of its own commit. Rerunning a `ci` run
+from before this change still deploys, and rerunning a `graph` run can still merge a pull request. Never rerun one.
+Only a platform setting can prevent it, such as a required approval on the `production` environment or removing the
+runner.
+
 The steps below can replace a core that is busy or in an unknown state, and they change host files first. See
 [ADR-0239](../decisions/0239-hold-merges-and-host-deploys.md). A reviewed pull request that replaces them ends the hold.
 An owner can still run `scripts/deploy-host.ts` on the host and accepts that risk. Standalone installs are not affected.
 
 ### Deploy Steps
 
-A GitHub Actions runner on the host, labelled `aira-dev2`, takes the `deploy` job after `check`, `scan` and `image`
-pass on a push to `main`. Deploys run one at a time. Every merge to `main` goes live. Before the deploy, the job
-installs the host CLI from the commit being deployed into `~/.local/share/aira/cli/` with the launcher
-`~/.local/bin/aira`, so `aira login` exists on the host. After a failed deploy the CLI can be one commit ahead of the
-running image; it reads only stable host files and routes. Each changed CLI bundle adds a small versioned folder there;
-nothing prunes them yet.
+What `scripts/deploy-host.ts` does when an owner runs it. Before the hold, the `deploy` job ran it on the host's own
+runner after every push to `main`, and first installed the host units and the host CLI in `~/.local/share/aira/cli/`.
+Nothing installs those now.
 
-![How one merge to main becomes a running container](../diagrams/release-deploy.svg)
+![How a merge became a running container before the hold](../diagrams/release-deploy.svg)
 
 1. If a turn is in flight, wait up to `AIRA_WAIT_FOR_IDLE_MS` (default 120000).
 2. Take a verified snapshot of the database. When no image runs yet, this step is skipped. The updater signals the core
@@ -574,11 +579,10 @@ nothing prunes them yet.
 6. On failure: start the previous image, append the record, post the failure, and fail the job. No data is
    restored, because a migration keeps the previous release working. See [Persistence](storage.md#migrations).
 
-- **The repository is public.** The runner takes only the `deploy` job, which runs only on a push to `main`. The
-  job runs inside the `production` GitHub environment and serialises on the `aira-deploy` concurrency group with
-  `cancel-in-progress: false`. Workflows from forks and outside contributors need the owner's approval before they
-  run, so no outside pull request can reach the runner.
-- The CI runner deploys main-branch SHA images. The user timer follows release tags. They share a host
+- **The repository is public.** No workflow file on `main` selects the self-hosted runner or the `production`
+  environment while the hold lasts. Workflows from forks and outside contributors need the owner's approval before they
+  run.
+- The script deploys main-branch SHA images. The user timer follows release tags. They share a host
   `flock` for the full deployment, including rollback. A mutable running tag is pinned to its image ID before
   a pull. With a stopped core, take a fresh verified SQLite backup from the host volume. A failed restore or
   an unhealthy previous version is recorded as `rollback_failed`.
