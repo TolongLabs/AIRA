@@ -96,7 +96,7 @@ class OutputTests(TempTest):
         def boom():
             raise RuntimeError("https://example.test/?token=SECRET /home/someone")
 
-        run.stage("guide", "expected", boom)
+        run.stage("setup", "expected", boom)
         self.assertEqual(run.rows[0]["observed"], "harness_fault type=RuntimeError")
         self.assertEqual(run.rows[0]["result"], "fail")
 
@@ -205,6 +205,18 @@ class RunningTests(TempTest):
             with self.subTest(installation=installation), self.assertRaises(public_path.Fail):
                 self.setup_result(installation)
 
+    def test_a_refusal_that_reports_a_running_service_must_report_installed(self):
+        refused = cli_result.conflict_error("owner_auth_failed", "Refused.")
+        for installation, passes in (("installed", True), ("repair_required", False)):
+            state = {"service": "running", "installation": installation}
+            envelope = cli_result.error_envelope("dashboard", "0" * 32, refused, state)
+            with self.subTest(installation=installation):
+                if passes:
+                    public_rules.expect("dashboard", 4, envelope, exit=4, error="owner_auth_failed")
+                else:
+                    with self.assertRaises(public_path.Fail):
+                        public_rules.expect("dashboard", 4, envelope, exit=4, error="owner_auth_failed")
+
     def sign_in(self, advertised, forwarded):
         run, token = self.make_run(), "owner-token-value"
         run.ctx["installed"] = True
@@ -258,7 +270,7 @@ class LeakTests(TempTest):
     def test_a_broken_log_pipe_does_not_stop_the_run(self):
         run = self.make_run()
         with mock.patch.object(sys, "stderr", mock.Mock(write=mock.Mock(side_effect=BrokenPipeError))):
-            run.stage("guide", "expected", lambda: "done")
+            run.stage("setup", "expected", lambda: "done")
         self.assertEqual(run.rows[0]["result"], "pass")
 
     def test_the_fixture_never_touches_a_report_in_the_work_folder(self):
@@ -354,147 +366,6 @@ class StartupTests(TempTest):
         self.assertEqual(public_rules.safe("OSError"), "OSError")
 
 
-class GuideTests(TempTest):
-    def test_commands_come_from_shell_blocks_and_inline_code(self):
-        text = """Standalone aira opens the dashboard. Run `./aira setup`, then `aira config
-get`. See `ghcr.io/tolonglabs/aira:stable`, `~/aira/` and `~/.local/bin/aira`.
-
-```sh
-git clone --branch v1.8.0 https://github.com/TolongLabs/AIRA.git  # then use aira later
-aira --home PATH --json status && aira logs --component core
-$ sudo aira restore --backup-id ID \\
-  --destination ./copy
-```
-
-```text
-aira nonsense
-```
-"""
-        self.assertEqual(public_rules.guide_commands(text), [
-            ["--home", "PATH", "--json", "status"], ["logs", "--component", "core"],
-            ["restore", "--backup-id", "ID", "--destination", "./copy"], ["nonsense"], ["setup"], ["config", "get"]])
-        self.assertEqual(public_rules.clone_branches(text), ["v1.8.0"])
-        self.assertEqual(public_rules.clone_branches("`git clone https://github.com/TolongLabs/AIRA.git`"), [None])
-
-    def test_the_marking_has_one_form_and_one_release(self):
-        text = "**Not in v1.8.0:** `login`, `pack`\nand `attach-web-photos`. Run `aira setup`."
-        self.assertEqual(public_rules.unreleased(text, "v1.8.0"), {"login", "pack", "attach-web-photos"})
-        self.assertEqual(public_rules.unreleased(text, "v1.9.0"), set())
-        self.assertEqual(public_rules.unreleased("`login` is not in v1.8.0", "v1.8.0"), set())
-
-    def test_the_release_parser_judges_flags_and_subcommands(self):
-        commands = [["status"], ["status", "--nope"], ["config", "bogus"], ["restore", "--help"], ["nonsense"]]
-        self.assertEqual(self.make_run().parser_verdicts(ROOT, commands), [True, False, False, True, False])
-
-    def test_an_unknown_command_fails(self):
-        judge = lambda commands: [c[0] != "nonsense" and c[0] != "login" for c in commands]  # noqa: E731
-        public_rules.check_guide([["status"], ["login"]], {"login"}, judge)
-        for commands, marked in (([["nonsense"]], set()), ([["login"]], set()), ([["status"]], {"status"})):
-            with self.assertRaises(public_path.Fail):
-                public_rules.check_guide(commands, marked, judge)
-
-    def test_the_exemption_is_for_the_subcommand_only(self):
-        judge = lambda commands: [False for _ in commands]  # noqa: E731
-        public_rules.check_guide([["login"], ["--home", "PATH", "login", "--new"]], {"login"}, judge)
-        for argv in (["dashboard", "login"], ["--home", "login", "status"]):
-            with self.assertRaises(public_path.Fail):
-                public_rules.check_guide([argv], {"login"}, judge)
-
-    def test_help_cannot_hide_a_bad_command(self):
-        commands = [["--help"], ["config", "get", "--help"], ["--help", "nonsense"], ["status", "--nope", "--help"]]
-        self.assertEqual(self.make_run().parser_verdicts(ROOT, commands), [True, True, False, False])
-
-    def test_an_unclosed_fence_hides_nothing(self):
-        with self.assertRaises(public_path.Fail):
-            public_rules.guide_commands("```text\naira nonsense\n\nRun `aira status`.\n")
-
-
-class DocumentTests(unittest.TestCase):
-    clone = f"git clone --branch v1.8.0 {public_path.GIT_URL}"
-
-    def documents(self, readme=None, guide=None, extra="", after=""):
-        block = "\n".join(("```sh", self.clone, "cd AIRA", "./aira setup", "```"))
-        readme = readme if readme is not None else block
-        guide = guide if guide is not None else block
-        return (f"## Install and Open the Dashboard\n\n{guide}\n\n**Not in v1.8.0:** `login`.\n",
-                f"## Getting Started\n\n### Quick Setup\n\n{readme}\n{extra}\n"
-                f"### Try The Simulator (Development)\n{after}\n")
-
-    def check(self, **kwargs):
-        judge = lambda commands: [argv[0] != "login" for argv in commands]  # noqa: E731
-        guide, readme = self.documents(**kwargs)
-        return public_rules.check_documents(guide, readme, "v1.8.0", public_path.GIT_URL, judge)
-
-    def test_the_documents_of_this_shape_pass(self):
-        self.assertEqual(self.check()[1], {"login"})
-
-    def test_each_fresh_install_block_is_exact(self):
-        good = [self.clone, "cd AIRA", "./aira setup"]
-        for lines in (good[:2], [*good[:2], "./aira login"], [*good[:2], "./aira setup --no-open"],
-                      [*good[:2], "./aira status"], [good[0].replace("v1.8.0", "vX.Y.Z"), *good[1:]],
-                      ["git clone https://github.com/tolonglabs/aira.git", *good[1:]], [*good, "./aira update"]):
-            block = "\n".join(("```sh", *lines, "```"))
-            for name in ("readme", "guide"):
-                with self.subTest(name=name, lines=lines), self.assertRaises(public_path.Fail):
-                    self.check(**{name: block})
-
-    def test_a_block_in_a_later_section_does_not_count(self):
-        block = "\n".join(("```sh", self.clone, "cd AIRA", "./aira setup", "```"))
-        with self.assertRaises(public_path.Fail):
-            self.check(guide="Nothing.\n\n## Another Section\n\n" + block)
-
-    def test_nothing_hides_the_first_block_a_reader_sees(self):
-        good = "\n".join(("```sh", self.clone, "cd AIRA", "./aira setup", "```"))
-        wrong = good.replace("./aira setup", "./aira status")
-        for name, block in (("comment", f"<!--\n{good}\n-->\n{wrong}"), ("text", f"```text\n./aira x\n```\n{good}"),
-                            ("tilde", f"~~~sh\n./aira status\n~~~\n{good}"), ("open", good[:-3])):
-            with self.subTest(name=name), self.assertRaises(public_rules.Fail):
-                self.check(readme=block)
-
-    def both(self, block):
-        for name in ("readme", "guide"):
-            with self.subTest(name=name, block=block), self.assertRaises(public_rules.Fail):
-                self.check(**{name: block})
-
-    def test_a_comment_inside_the_block_is_part_of_what_a_reader_copies(self):
-        self.both("\n".join(("```sh", self.clone, "cd AIRA <!-- enter the checkout -->", "./aira setup", "```")))
-
-    def test_an_earlier_indented_block_is_never_skipped(self):
-        good = "\n".join(("```sh", self.clone, "cd AIRA", "./aira setup", "```"))
-        self.both(f"    git clone {public_path.GIT_URL}\n    cd AIRA\n    ./aira setup\n\n{good}")
-        self.both(f"<pre>\ngit clone {public_path.GIT_URL}\n</pre>\n\n{good}")
-        self.both(f"> ```sh\n> git clone {public_path.GIT_URL}\n> ```\n\n{good}")
-
-    def test_the_launcher_is_found_anywhere_under_any_path(self):
-        for text in ("Run `~/AIRA/aira login`.", "Run `$HOME/AIRA/aira login`.", "Run `python3 ./aira login`.",
-                     "```sh\n~/AIRA/aira login\n```", "~~~sh\n./aira login\n~~~", "```text\naira login\n```",
-                     "    aira login", "~~~\ngit clone https://github.com/TolongLabs/AIRA.git\n~~~"):
-            # A later section of the README is as public as its quick start.
-            readme_extra = f"## Operations\n\n{text}"
-            with self.subTest(text=text), self.assertRaises(public_rules.Fail):
-                self.check(after=readme_extra)
-
-    def test_a_stray_mark_cannot_hide_a_later_command(self):
-        for text in ("A stray ` mark.\n\nRun `aira login` now.", "Type `<!--` first, then `aira login`. -->"):
-            with self.subTest(text=text), self.assertRaises(public_rules.Fail):
-                self.check(after=text)
-
-    def test_a_drawing_of_the_tree_is_not_a_command(self):
-        self.check(after="## Layout\n\n```\n├── aira                 portable host CLI launcher\n```")
-
-    def test_a_marking_that_no_reader_sees_exempts_nothing(self):
-        judge = lambda commands: [argv[0] != "login" for argv in commands]  # noqa: E731
-        guide, readme = self.documents()
-        guide = guide.replace("**Not in v1.8.0:** `login`.", "<!-- **Not in v1.8.0:** `login`. -->\n`aira login`")
-        with self.assertRaises(public_rules.Fail):
-            public_rules.check_documents(guide, readme, "v1.8.0", public_path.GIT_URL, judge)
-
-    def test_the_quick_start_has_no_exemption_and_no_unpinned_clone(self):
-        for extra in ("Run `./aira login`.", "`git clone https://github.com/tolonglabs/aira.git`"):
-            with self.subTest(extra=extra), self.assertRaises(public_path.Fail):
-                self.check(extra=extra)
-
-
 class ReleaseTests(unittest.TestCase):
     def test_digest_comparison(self):
         same = {"v1.8.0": "a", "v1.8": "a", "stable": "a"}
@@ -521,7 +392,7 @@ class ExitTests(unittest.TestCase):
 
     def test_a_missing_or_skipped_stage_never_passes(self):
         self.assertEqual(public_path.exit_code(self.rows()[:-1]), 2)
-        self.assertEqual(public_path.exit_code(self.rows(guide="skipped")), 2)
+        self.assertEqual(public_path.exit_code(self.rows(setup="skipped")), 2)
 
 
 if __name__ == "__main__":

@@ -1,12 +1,11 @@
 name: public-install
 
-# Follows the advertised install path with the public release, not a candidate (docs/trd/deployment.md).
+# Follows the published install path with the public release, not a candidate, and does not read the documents
+# (docs/trd/deployment.md).
 on:
   workflow_dispatch:
   pull_request:
     paths:
-      - README.md
-      - docs/INSTALL.md
       - tests/install/public_path.py
       - tests/install/public_rules.py
       - tests/install/smoke.py

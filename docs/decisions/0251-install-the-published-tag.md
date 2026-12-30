@@ -9,7 +9,8 @@
 The public quick start clones the tag of the latest published release, never the default branch. Its guide names only
 commands that this release has, and lists the others as not in it.
 
-The automatic check of this path runs only on a disposable GitHub-hosted runner, and deletes nothing.
+The automatic check of this path runs only on a disposable GitHub-hosted runner, and deletes nothing. It follows the
+path with steps of its own and does not read the documents. Only review finds a wrong command in them.
 
 ## Rationale
 
@@ -18,6 +19,9 @@ launcher and a guide that did not match the published image.
 
 A check that cleans up a shared machine was rejected. Docker cannot say which client created a public image reference,
 so the cleanup could remove what another client pulled.
+
+A check that reads the documents was rejected. Markdown has many forms, and review kept finding ones that hid a wrong
+command from it.
 
 ## Consequences
 
