@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, expect, vi } from 'vitest'
+import { afterEach, expect, onTestFailed, vi } from 'vitest'
 import { activationRevision } from '../../../src/character/revision.js'
 import type { ModelClient, ModelRequest } from '../../../src/models/types.js'
 import type { LinkAnswer } from '../../../src/whatsapp/protocol.js'
 import { createLinkClient, type LinkClient } from '../../../src/whatsapp-runtime/client.js'
-import { createRuntime } from '../../../src/whatsapp-runtime/runtime.js'
+import { createRuntime, STOP_AFTER_MS } from '../../../src/whatsapp-runtime/runtime.js'
 import { type Answer, queueModel } from '../../support/app.js'
 import { tmpDir } from '../../support/tmp.js'
 import { fakeBundle } from './bundle.js'
@@ -76,6 +76,8 @@ export async function accessFlow(
   const events: string[] = []
   /** What the runtime asked the access routes, in order. */
   const asked: { path: string; body: Record<string, unknown>; answer?: unknown }[] = []
+  // Without this record a lost report looks like one that was never sent.
+  onTestFailed(() => console.error('runtime:', events, 'asked:', JSON.stringify(asked)))
   const faults = {
     lose: undefined as string | undefined,
     /** Runs before a synchronization leaves the runtime. */
@@ -122,7 +124,8 @@ export async function accessFlow(
       gate: bundle.gate,
       log: (event, reason) => events.push(reason ? `${event} ${reason}` : event),
       syncMs: 50,
-      lossMs: 2000,
+      // The real limit: a bridge that a short stall stops takes the reports it still holds with it.
+      lossMs: STOP_AFTER_MS,
       killMs: 300
     })
     runtimes.push(runtime)
