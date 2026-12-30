@@ -717,6 +717,10 @@ it('keeps every desktop rail icon fixed through reveal, conceal, reversal and re
     await expect(page.getByRole('heading', { name: 'Overview', level: 1 })).toBeVisible()
     const aside = page.locator('aside')
     await screenshot(page, 'rail-expanded')
+    // A loaded runner can skip every frame of a short slide. At a tenth of the speed, one always lands inside it.
+    const devtools = await page.context().newCDPSession(page)
+    await devtools.send('Animation.enable')
+    await devtools.send('Animation.setPlaybackRate', { playbackRate: 0.1 })
     const sample = (reverse = false) =>
       aside.evaluate(async (el, reverse) => {
         const view = el.ownerDocument.defaultView!
@@ -761,7 +765,7 @@ it('keeps every desktop rail icon fixed through reveal, conceal, reversal and re
           ) {
             break
           }
-        } while (view.performance.now() - start < 1500)
+        } while (view.performance.now() - start < 10_000)
         return frames
       }, reverse)
     const collapse = await sample()
@@ -769,6 +773,7 @@ it('keeps every desktop rail icon fixed through reveal, conceal, reversal and re
     const expand = await sample()
     const collapseAgain = await sample()
     const reversal = await sample(true)
+    await devtools.detach()
     const anchor = collapse[0]!
     expect(anchor.width).toBe(248)
     expect(anchor.icons).toHaveLength(9)
