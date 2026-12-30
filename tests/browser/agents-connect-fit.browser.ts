@@ -1,4 +1,4 @@
-import { chromium, type Page } from 'playwright'
+import { type Browser, chromium, type Page } from 'playwright'
 import { expect } from 'playwright/test'
 import { it } from 'vitest'
 import type { Client } from '../../src/agents/clients.js'
@@ -28,7 +28,7 @@ const sizes = [
 
 async function open(page: Page, source: Client['source'] = 'registered') {
   const client: Client = { id: 'fixture', app: 'codex', redirects: [], source }
-  const state = { status: 'waiting', left: 600, http: 200 }
+  const state = { status: 'waiting', http: 200 }
   await page.route(url + '**', async (route) => {
     const { pathname } = new URL(route.request().url())
     if (pathname === '/oauth/connect') return route.fulfill({ json: { code: 'K7M4' } })
@@ -133,7 +133,8 @@ it('fits every sign-in view in any window without scrolling', async () => {
         'names, projects, computers, apps, status and times',
         'seven silent days',
         '30 more days',
-        'stay for a year',
+        'a week if you sent them',
+        'a year after the session ends',
         'WhatsApp keeps',
         'backups after you delete',
         'history',
@@ -237,15 +238,6 @@ it('recovers from faults, stops at the deadline and stays quiet between changes'
     await expect(alert).toBeVisible()
     await expect(alert).toHaveText('Cannot connect. Start a new login in your agent.')
 
-    // This page has no consent form. An outage must not keep a dead code on screen.
-    state.status = 'waiting'
-    state.left = 4
-    await page.goto(url + 'waiting')
-    await expect(page.locator('#clock')).toHaveText(/^Expires in 0:0[1-4]$/)
-    await expect(page.locator('#clock')).toHaveText(/^Expires in 0:0[12]$/)
-    state.http = 503
-    await expect(page.locator('#expired')).toBeVisible({ timeout: 15000 })
-
     // Going back must ask for consent again.
     state.http = 200
     await page.goto(url)
@@ -259,47 +251,132 @@ it('recovers from faults, stops at the deadline and stays quiet between changes'
   }
 })
 
-it('never outlives the server deadline and leaves the copy button alone', async () => {
+/** A waiting page on a test clock, with one status answer that can be held back. */
+async function waiting(browser: Browser) {
+  // The clock replays its past on every navigation, so each case needs a fresh page.
+  const page = await (await browser.newContext()).newPage()
+  await page.addInitScript(`Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => {} } })`)
+  const state = Object.assign(await open(page), { polls: 0, release: () => {} })
+  let held = false
+  let hang = false
+  await page.route(url + 'oauth/connect/status*', async (route) => {
+    state.polls++
+    if (hang) {
+      hang = false
+      await new Promise<void>((done) => {
+        state.release = done
+        held = true
+      })
+    }
+    await route.fallback()
+  })
+  await page.clock.install()
+  const answered = page.waitForResponse(url + 'oauth/connect/status*')
+  await page.goto(url + 'waiting')
+  await (await answered).finished()
+  const hold = async () => {
+    hang = true
+    await expect
+      .poll(async () => {
+        await page.clock.runFor(500)
+        return held
+      })
+      .toBe(true)
+  }
+  return { page, state, hold, expired: page.locator('#expired'), finish: page.locator('#finish') }
+}
+
+it('keeps one deadline whatever the network does', async () => {
   const browser = await chromium.launch()
   try {
-    const page = await browser.newPage()
-    await page.addInitScript(`Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => {} } })`)
-    const state = await open(page)
-    let polls = 0
-    // Each answer spends two seconds on its way back.
-    await page.route(url + 'oauth/connect/status*', async (route) => {
-      polls++
-      const left = state.left
-      await new Promise((done) => setTimeout(done, 2000))
-      await route.fulfill({ json: { status: state.status, left } })
-    })
-    state.left = 5
-    const started = Date.now()
-    await page.goto(url + 'waiting')
-    await expect(page.locator('#expired')).toBeVisible({ timeout: 8000 })
-    expect(Date.now() - started).toBeLessThan(6500)
-    const before = polls
-    await page.waitForTimeout(1500)
-    expect(polls).toBe(before)
+    // A slow answer neither shortens nor extends the ten minutes.
+    const slow = await waiting(browser)
+    await slow.hold()
+    await slow.page.clock.runFor(20_000)
+    slow.state.release()
+    await slow.page.clock.runFor(560_000)
+    await expect(slow.expired).toBeHidden()
+    await slow.page.clock.runFor(20_000)
+    await expect(slow.expired).toBeVisible()
+    const { polls } = slow.state
+    await slow.page.clock.runFor(10_000)
+    expect(slow.state.polls).toBe(polls)
 
-    // A claim without a copy changes nothing live. A late reset must not clear a newer confirmation.
-    await page.unroute(url + 'oauth/connect/status*')
-    state.left = 600
-    await page.goto(url + 'waiting')
+    // An approval that arrives after the deadline, but before the next tick, cannot open Finish.
+    const late = await waiting(browser)
+    await late.hold()
+    late.state.status = 'approved'
+    await late.page.evaluate(`(() => {
+      const now = Date.now
+      Date.now = () => now() + 700000
+      window.finishShown = false
+      new MutationObserver(() => (window.finishShown ||= !document.getElementById('finish').hidden))
+        .observe(document.getElementById('finish'), { attributes: true })
+    })()`)
+    late.state.release()
+    await expect(late.expired).toBeVisible()
+    expect(await late.page.evaluate('window.finishShown')).toBe(false)
+
+    // Finish has the same deadline.
+    const approved = await waiting(browser)
+    approved.state.status = 'approved'
+    await approved.page.clock.runFor(2000)
+    await expect(approved.finish).toBeVisible()
+    await approved.page.clock.runFor(600_000)
+    await expect(approved.expired).toBeVisible()
+    await expect(approved.finish).toBeHidden()
+  } finally {
+    await browser.close()
+  }
+})
+
+it('counts down and stops in an outage', async () => {
+  const browser = await chromium.launch()
+  try {
+    // This page has no consent form. An outage must not keep a dead code on screen.
+    const { page, state, expired } = await waiting(browser)
+    const clock = page.locator('#clock')
+    const left = async () => {
+      const [, minutes, seconds] = /^Expires in (\d+):(\d\d)$/.exec((await clock.textContent()) ?? '') ?? []
+      return Number(minutes) * 60 + Number(seconds)
+    }
+    await expect.poll(left).toBeGreaterThan(590)
+    await page.clock.runFor(200_000)
+    const later = await left()
+    expect(later).toBeGreaterThan(380)
+    expect(later).toBeLessThanOrEqual(400)
+    await page.clock.runFor(3000)
+    expect(await left()).toBeLessThan(later)
+    state.http = 503
+    await page.clock.runFor(400_000)
+    await expect(expired).toBeVisible()
+  } finally {
+    await browser.close()
+  }
+})
+
+it('leaves the live copy button alone', async () => {
+  const browser = await chromium.launch()
+  try {
+    const { page, state } = await waiting(browser)
     const copy = page.locator('#approval .copy')
     await expect(page.locator('#approval code')).toHaveText('link K7M4')
     await page.evaluate(
       `new MutationObserver((list) => (window.writes = (window.writes ?? 0) + list.length)).observe(document.querySelector('#approval .copy'), { childList: true, characterData: true, subtree: true })`
     )
+    // A claim without a copy changes nothing live.
     state.status = 'claimed'
     await expect(page.locator('#approval code')).toHaveText('yes K7M4')
     expect(await page.evaluate('window.writes ?? 0')).toBe(0)
+    // A late reset must not clear a newer confirmation.
     await copy.click()
-    await page.waitForTimeout(1500)
+    await expect(copy).toHaveText('Copied')
+    await page.clock.runFor(1500)
     await copy.click()
-    await page.waitForTimeout(1000)
-    await expect(copy).toHaveText('Copied', { timeout: 1 })
-    await expect(copy).toHaveText('Copy')
+    await page.clock.runFor(1000)
+    expect(await copy.textContent()).toBe('Copied')
+    await page.clock.runFor(1500)
+    expect(await copy.textContent()).toBe('Copy')
   } finally {
     await browser.close()
   }

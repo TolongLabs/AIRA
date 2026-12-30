@@ -353,9 +353,8 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
       requireValid(login)
       pollLimit(id, now, 1, 1000)
       if (login.expires_at <= iso(now)) return { status: 'expired' }
-      const left = Math.floor((Date.parse(login.expires_at) - now) / 1000)
-      if (login.state === 'coded') return { status: 'waiting', left }
-      if (login.state === 'claimed') return { status: 'claimed', left }
+      if (login.state === 'coded') return { status: 'waiting' }
+      if (login.state === 'claimed') return { status: 'claimed' }
       if (login.state === 'denied') return { status: 'denied' }
       if (login.state !== 'approved') return { status: 'expired' }
       const name = approver(runtime, db, login.subject_id)

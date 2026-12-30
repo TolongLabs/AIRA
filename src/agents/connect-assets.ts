@@ -233,7 +233,7 @@ function fail(text) {
   get('error').textContent = text
   fit()
 }
-// The server set the deadline after this was sent, so the clock can only stop early.
+// The server's ten minutes start after this was sent, so the clock never runs past them.
 function wait(sent) {
   approval.querySelector('code').textContent = 'link ' + code
   ends = sent + 600000
@@ -262,6 +262,7 @@ async function submit(event) {
     if (!response.ok) throw new Error()
     const result = await response.json()
     if (target === form) {
+      clearInterval(ticking)
       location.assign(result.location)
       return
     }
@@ -276,17 +277,16 @@ async function poll() {
   if (state === 'ended') return
   clock()
   if (state === 'ended') return
-  const sent = Date.now()
   try {
     const response = await fetch('/oauth/connect/status?login_id=' + encodeURIComponent(form.elements.login_id.value))
     if (response.status === 429) return setTimeout(poll, 1200)
     if (response.status === 400) return end('expired')
     if (!response.ok) throw new Error()
     const result = await response.json()
+    // The answer can arrive after the deadline.
+    clock()
     if (state === 'ended') return
     if (result.status === 'claimed' || result.status === 'waiting') {
-      // A slow answer must never extend the deadline.
-      ends = Math.min(ends, sent + result.left * 1000)
       const claimed = result.status === 'claimed'
       if (claimed && state !== 'claimed') {
         state = 'claimed'
@@ -305,7 +305,8 @@ async function poll() {
       get('name').textContent = result.name
       get('machine').textContent = result.machine
       form.elements.csrf.value = result.csrf
-      end('finish')
+      // The same deadline holds for Finish, so the clock keeps running.
+      show('finish', 'h1')
     } else end(result.status === 'denied' ? 'denied' : 'expired')
   } catch {
     if (state === 'ended') return
@@ -315,6 +316,6 @@ async function poll() {
 }
 form?.addEventListener('submit', submit)
 if (consent) consent.querySelector('form').addEventListener('submit', submit)
-if (approval && !consent) wait(performance.timeOrigin)
+if (approval && !consent) wait(Date.now() - performance.now())
 else fit()
 `
