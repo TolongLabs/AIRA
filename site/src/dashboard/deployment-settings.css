@@ -222,6 +222,16 @@
 .core-secret-edit {
   flex: 1 1 100%;
 }
+.core-save-state strong {
+  margin-inline-end: 8px;
+}
+.core-edit-form label:has([role='switch']) {
+  display: flex;
+}
+.core-edit-form small,
+.core-compare {
+  color: var(--muted);
+}
 .dashboard-select-option[data-disabled] {
   opacity: 0.5;
   cursor: not-allowed;

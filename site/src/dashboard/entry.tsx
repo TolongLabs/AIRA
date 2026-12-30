@@ -18,7 +18,7 @@ import {
 } from 'lucide-react'
 import { DashboardContext, InstallationContext } from './context'
 import { credentialFeed, signedTransport } from './credential'
-import { CapabilityUnavailable, StandaloneHealth, StandaloneSettings } from './standalone-setup'
+import { CapabilityUnavailable, StandaloneHealth } from './standalone-setup'
 import { SidebarLinks } from './sidebar-links'
 import { WorkspaceToolsContext, WorkspaceTabs } from './workspace-tools'
 import { translateLegacyBookmark } from './legacy-bookmarks'
@@ -372,43 +372,23 @@ function Dashboard() {
                   {section === 'system' && (
                     <WorkspaceTabs
                       label="System views"
-                      entries={
-                        standalone
-                          ? [
-                              {
-                                label: 'Service Health',
-                                href: dashboardHref('system/health'),
-                                active: path === 'system' || path === 'system/health'
-                              },
-                              {
-                                label: 'System Settings',
-                                href: dashboardHref('system/settings'),
-                                active: path === 'system/settings'
-                              },
-                              {
-                                label: 'Appearance',
-                                href: dashboardHref('system/appearance'),
-                                active: path === 'system/appearance'
-                              }
-                            ]
-                          : [
-                              {
-                                label: 'Service Health',
-                                href: dashboardHref('system/health'),
-                                active: path === 'system' || path === 'system/health'
-                              },
-                              {
-                                label: 'Host Settings',
-                                href: dashboardHref('system/settings'),
-                                active: path === 'system/settings'
-                              },
-                              {
-                                label: 'Appearance',
-                                href: dashboardHref('system/appearance'),
-                                active: path === 'system/appearance'
-                              }
-                            ]
-                      }
+                      entries={[
+                        {
+                          label: 'Service Health',
+                          href: dashboardHref('system/health'),
+                          active: path === 'system' || path === 'system/health'
+                        },
+                        {
+                          label: 'Host Settings',
+                          href: dashboardHref('system/settings'),
+                          active: path === 'system/settings'
+                        },
+                        {
+                          label: 'Appearance',
+                          href: dashboardHref('system/appearance'),
+                          active: path === 'system/appearance'
+                        }
+                      ]}
                     />
                   )}
                 </div>
@@ -422,8 +402,6 @@ function Dashboard() {
                       <StandaloneOverview />
                     ) : (path === 'system' || path === 'system/health') && standalone ? (
                       <StandaloneHealth />
-                    ) : path === 'system/settings' && standalone ? (
-                      <StandaloneSettings />
                     ) : hostOnly ? (
                       <CapabilityUnavailable label={hostOnlyLabel ?? 'This view'} />
                     ) : path === 'overview' ? (

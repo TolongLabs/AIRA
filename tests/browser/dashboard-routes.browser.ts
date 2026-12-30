@@ -1849,7 +1849,7 @@ it('keeps System tabs and device appearance usable on desktop and phone', async 
     const page = await browser.newPage({ viewport: { width: 1440, height: 810 } })
     await auth(page, fixture.origin)
     for (const [hash, heading] of [
-      ['models', 'Primary model'],
+      ['models', 'Primary Model'],
       ['core-config', 'Core Configuration'],
       ['credentials', 'Core Credentials'],
       ['providers', 'Web search'],
@@ -1861,7 +1861,7 @@ it('keeps System tabs and device appearance usable on desktop and phone', async 
       await page.goto(fixture.origin + '/app/preview/system/settings#' + hash)
       await expect(page.getByRole('heading', { name: heading, exact: true }).first()).toBeVisible()
       if (hash === 'models') {
-        await expect(page.getByRole('heading', { name: 'Fallback model' })).toBeVisible()
+        await expect(page.getByRole('heading', { name: 'Fallback Model' })).toBeVisible()
         await expect(page.getByRole('heading', { name: 'Local Models' })).toHaveCount(0)
       }
       if (hash === 'core-config') {

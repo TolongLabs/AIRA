@@ -14,7 +14,8 @@ import {
 import { toast, Toaster, useApi } from '@/lib/hooks'
 import { cn } from '@/lib/utils'
 import { Shell } from '@/components/shell'
-import { DashboardContext } from '@/dashboard/context'
+import { DashboardContext, InstallationContext } from '@/dashboard/context'
+import { StandaloneModels } from '@/dashboard/standalone-models'
 import { WorkspaceTabs } from '@/dashboard/workspace-tools'
 import {
   Badge,
@@ -1821,7 +1822,25 @@ function FilesTab({ settings, onChanged, active }: { settings: Settings; onChang
 
 /* ── page ─────────────────────────────────────────────────────────────── */
 
+/** The standalone page keeps the host page frame. Only Models has a backend there, so every hash opens it. */
+function StandaloneSettingsPage() {
+  return (
+    <Shell page="settings" title="Settings">
+      <div className="host-settings-view">
+        <WorkspaceTabs label="Host setting categories" entries={[{ href: '#models', label: 'Models', active: true }]} />
+        <div className="min-w-0">
+          <StandaloneModels />
+        </div>
+      </div>
+    </Shell>
+  )
+}
+
 export default function SettingsPage() {
+  return useContext(InstallationContext) === 'standalone' ? <StandaloneSettingsPage /> : <HostSettingsPage />
+}
+
+function HostSettingsPage() {
   const dashboard = useContext(DashboardContext)
   const [tab, setTab] = useState<Tab>(() => {
     const h = location.hash.slice(1) as Tab
