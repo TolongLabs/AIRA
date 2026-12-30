@@ -7,23 +7,23 @@ one night.
 
 ## CI
 
-| Job             | Runs                                                                                           | Trigger                     |
-| --------------- | ---------------------------------------------------------------------------------------------- | --------------------------- |
-| `check`         | Typecheck, lint, format, unit, contract and replay tests                                       | Every push and pull request |
-| `scan`          | Secret scan of the repository history with gitleaks                                            | Every push and pull request |
-| `site`          | Site typecheck and build                                                                       | Every push and pull request |
-| `image-scope`   | Decides whether a pull request changes only documents and the committed graph                  | Every push and pull request |
-| `image-build`   | Builds each native Linux image once, checks it, and saves it as a workflow artifact            | Every push and pull request |
-| `qa-*`          | Native QA shards in parallel: `qa-install`, `qa-attachments`, `qa-rollback`                    | Every push and pull request |
-| `image-cache`   | Writes the registry build cache                                                                | Push to `main` only         |
-| `image-publish` | Loads the saved artifact, checks its image ID, and publishes and proves the child              | Push to `main` only         |
-| `image-index`   | Assembles the exact proved manifests as `sha-<7>`, and moves `edge` if the commit is the head  | Push to `main` only         |
-| `image`         | Requires every native job and, on `main`, the index                                            | After the native jobs       |
-| `images-ok`     | Re-reports the image result, so a skipped or failed build still fails the gate                 | After `image`, always       |
-| `deploy`        | [Held](#deploy-hold): reports that nothing was deployed, and fails                             | Push to `main` only         |
-| `release`       | Version and changelog pull request from commit messages                                        | Push to `main`              |
-| `promote`       | Tags the image the host runs `vX.Y.Z`, `vX.Y` and `stable`, after the exact commit's CI passes | Published release or retry  |
-| `refresh`       | Rebuilds the knowledge graph and opens or updates its pull request; it never merges            | Manual                      |
+| Job             | Runs                                                                                            | Trigger                     |
+| --------------- | ----------------------------------------------------------------------------------------------- | --------------------------- |
+| `check`         | Typecheck, lint, format, unit, contract and replay tests                                        | Every push and pull request |
+| `scan`          | Secret scan of the repository history with gitleaks                                             | Every push and pull request |
+| `site`          | Site typecheck and build                                                                        | Every push and pull request |
+| `image-scope`   | Decides whether a pull request is a reproduced graph refresh, the only one that skips native QA | Every push and pull request |
+| `image-build`   | Builds each native Linux image once, checks it, and saves it as a workflow artifact             | Every push and pull request |
+| `qa-*`          | Native QA shards in parallel: `qa-install`, `qa-attachments`, `qa-rollback`                     | Every push and pull request |
+| `image-cache`   | Writes the registry build cache                                                                 | Push to `main` only         |
+| `image-publish` | Loads the saved artifact, checks its image ID, and publishes and proves the child               | Push to `main` only         |
+| `image-index`   | Assembles the exact proved manifests as `sha-<7>`, and moves `edge` if the commit is the head   | Push to `main` only         |
+| `image`         | Requires every native job and, on `main`, the index                                             | After the native jobs       |
+| `images-ok`     | Re-reports the image result, so a skipped or failed build still fails the gate                  | After `image`, always       |
+| `deploy`        | [Held](#deploy-hold): reports that nothing was deployed, and fails                              | Push to `main` only         |
+| `release`       | Version and changelog pull request from commit messages                                         | Push to `main`              |
+| `promote`       | Tags the image the host runs `vX.Y.Z`, `vX.Y` and `stable`, after the exact commit's CI passes  | Published release or retry  |
+| `refresh`       | Rebuilds the knowledge graph and opens or updates its pull request; it never merges             | Daily, or manual            |
 
 ### Workflow Privileges
 
@@ -35,6 +35,37 @@ one night.
 - Every action is pinned to a full commit SHA, with its version in a comment.
 - A test reads the workflows and fails when one of these rules is broken. It proves what the files ask for. It does not
   prove a platform setting, such as which workflows may reach a runner or an environment.
+
+### Graph Refresh Schedule
+
+`refresh` runs every day at 02:00 UTC and by hand, so one batch holds a day of changes.
+
+- It reads the commit the committed graph was built at. When nothing but the graph changed since then, it generates
+  nothing. An unknown commit counts as changed.
+- It rebuilds, validates the schema, and compares everything except the build stamp. An unchanged graph opens no pull
+  request.
+- When `main` moved during the rebuild, it starts again from the new head once. A second move fails the job.
+- It reports the graph's source commit and the age of the oldest change that the graph does not hold yet. An age over
+  24 hours is a warning on the run.
+
+### Reproduced Graph Refresh
+
+Every pull request runs full native QA, documents included, because a Markdown file can ship in the image. The one
+exception is decided by `scripts/ci/pr_scope.py`, which `image-scope` runs from the base commit, never from the pull
+request. All of this must hold:
+
+1. The complete comparison of the base and head trees has exactly one entry: `graphify-out/graph.json`, modified, a
+   regular file with mode 100644 on both sides.
+2. The release App opened the pull request from `automation/graph` in this repository.
+3. The pull request's one commit has the current base as its parent.
+4. A rebuild from the base commit, with the pinned Graphify version, gives the same graph. Only `built_at_commit` may
+   differ.
+
+- **Anything else runs full QA.** A missing answer, a failed command or an unexpected value is never an exception.
+- **A lone graph change that does not reproduce fails `image-scope`,** and so `image` and `images-ok`. A graph nobody can
+  rebuild must not merge.
+- The job writes its decision to the run summary: rule version, base, head, reason and the jobs that may skip. `image`
+  fails when a shard was skipped or cancelled without that decision.
 
 ### Merge Hold
 
@@ -54,9 +85,9 @@ save/restart, selected stock Hermes profile dry-run/apply, deterministic synthet
 private backup/restore. It never sends a WhatsApp message or contacts a real model. The pinned Hermes upstream
 admission/group and platform delivery fixtures run under an isolated profile root. The historical v1.6.1 refusal
 fixture runs on amd64 only, since that released image has no arm64 manifest. An absent native image or failed smoke
-fails `image` and therefore `images-ok`; nothing is published before this gate. A pull request whose files all match
-`docs/`, `graphify-out/` or a `.md` suffix still builds and verifies the candidate image, but skips the `qa-*` shards,
-which are the slowest part of the gate; `image` accepts a skipped shard only then. A push to `main` always runs the
+fails `image` and therefore `images-ok`; nothing is published before this gate. Only a
+[reproduced graph refresh](#reproduced-graph-refresh) skips the `qa-*` shards on a pull request, and `image` accepts a
+skipped shard only then. A push to `main` always runs the
 full gate, because its images are published. Each commit on `main` has its own run, which a later push neither cancels
 nor replaces. When a later commit is already the head, the older run publishes its `sha-<7>` image, leaves `edge` alone
 and passes. Release promotion waits for the exact main commit's successful CI run (including deployment) and re-tags
