@@ -389,14 +389,7 @@ class UpdateTests(unittest.TestCase):
 
     def test_an_interrupt_at_the_first_look_is_a_warning(self):
         self.runtime_receipt()
-        real = os.path.lexists
-
-        def look(path):
-            if str(path).endswith("whatsapp/runtime.json"):
-                raise KeyboardInterrupt
-            return real(path)
-
-        with patch.object(os.path, "lexists", look):
+        with patch.object(whatsapp, "receipt_present", side_effect=KeyboardInterrupt):
             result = self.run_update()
         self.assertEqual((result["outcome"], len(result["warnings"])), ("ok", 1))
         self.assertIn("whatsapp_move_failed", result["warnings"][0])

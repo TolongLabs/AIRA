@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from deploy.cli.result import CommandError, prereq_error
-from deploy.cli import compose, install, launcher, main, update, whatsapp
+from deploy.cli import compose, hermes, install, launcher, main, update, whatsapp
 
 REPO = Path(__file__).resolve().parents[2]
 IMAGE = "sha256:" + "a" * 64
@@ -37,9 +37,9 @@ class Docker:
         self.npm_code, self.npm_error, self.interrupt, self.up_code = 0, "", None, 0
         self.registry, self.registry_code = b"", 0
         self.daemon, self.listing = "daemon-fixture-1", None
-        self.other_mounts, self.ps_code = [], 0
+        self.other_mounts, self.ps_code, self.ps_out, self.total = {}, 0, None, None
         self.up_error, self.compose_ps, self.bundle = False, None, None
-        self.container, self.second = "c" * 64, None
+        self.container, self.second, self.session = "c" * 64, None, None
 
     def read_output(self, argv, limit, timeout_s):
         self.calls.append(argv)
@@ -62,10 +62,16 @@ class Docker:
                 raise KeyboardInterrupt
             return self.npm_code, SECRET, self.npm_error + SECRET
         elif argv[1] == "info":
-            out = self.daemon
+            known = len(self.entries()) + len(self.other_mounts) if self.total is None else self.total
+            out = str(known) if "{{.Containers}}" in argv else self.daemon
         elif argv[1] == "ps":
-            ids = [e["ID"] for e in self.entries()] + self.other_mounts
-            return self.ps_code, "".join(i + "\n" for i in ids), SECRET
+            ids = [e["ID"] for e in self.entries()] + list(self.other_mounts)
+            return self.ps_code, "".join(i + "\n" for i in ids) if self.ps_out is None else self.ps_out, SECRET
+        elif argv[1] == "inspect" and "{{json .Id}}" in argv[3]:
+            own = {e["ID"]: [self.session] for e in self.entries()}
+            out = "".join(json.dumps({"id": cid, "mounts": [{"Type": "bind", "Source": source} for source in
+                                                             {**own, **self.other_mounts}[cid]]}) + "\n"
+                          for cid in argv[4:])
         elif argv[1] == "inspect":
             out = self.image if "{{.Image}}" in argv else json.dumps(
                 [{"Type": "bind", "Destination": "/bridge",
@@ -131,6 +137,7 @@ class WhatsAppTests(unittest.TestCase):
         (hermes / "config.yaml").write_text("unrelated: true\n")
 
         self.docker = Docker()
+        self.docker.session = str(self.home / "whatsapp/session")
         self.docker.registry = self.registry
         self.patch(patch.object(whatsapp, "_read_output", self.docker.read_output))
         self.state = {"installation": "installed", "service": "running", "hermes": "detected"}
@@ -420,14 +427,30 @@ class WhatsAppTests(unittest.TestCase):
         self.prepare()
         before = tree(self.home)
         compose_file = str(self.home / "whatsapp/compose.yml")
-        self.docker.listing = json.dumps([{"Name": "whatsapp", "ConfigFiles": "/x.yml," + compose_file}])
-        self.assert_error(self.cli("remove", "--apply", "--yes"), "whatsapp_state_conflict", 4)
+        # Our file with an override beside it, under our name or another, is not what we started.
+        for name, files in (("whatsapp", "/x.yml," + compose_file),
+                            ("aira-fixture-whatsapp", compose_file + ",/override.yml")):
+            self.docker.listing = json.dumps([{"Name": name, "ConfigFiles": files}])
+            self.assert_error(self.cli("remove", "--apply", "--yes"), "whatsapp_state_conflict", 4)
         self.docker.listing = None
-        for others, code, error, status in (([], 1, "docker_unreachable", 1), (["short"], 0, "docker_unreachable", 1),
-                                            (["e" * 64], 0, "whatsapp_state_conflict", 4)):
+        session = str(self.home / "whatsapp/session")
+        for others, code, error, status in (
+                ({}, 1, "docker_unreachable", 1), ({"short": []}, 0, "docker_unreachable", 1),
+                *(({"e" * 64: ["/elsewhere", source]}, 0, "whatsapp_state_conflict", 4)
+                  for source in (session, session + "/creds.json", str(self.home / "whatsapp"), str(self.home)))):
             self.docker.other_mounts, self.docker.ps_code = others, code
             self.assert_error(self.cli("remove", "--apply", "--yes"), error, status)
+        self.docker.other_mounts, self.docker.ps_code = {}, 0
+        # Docker knows containers, but the listing is blank or misses the runtime's own.
+        for blank in ("", "\n"):
+            self.docker.ps_out = blank
+            self.assert_error(self.cli("remove", "--apply", "--yes"), "docker_unreachable", 1)
+        self.docker.other_mounts, self.docker.ps_out = {"e" * 64: []}, "e" * 64 + "\n"
+        self.assert_error(self.cli("remove", "--apply", "--yes"), "docker_unreachable", 1)
         self.assertEqual(tree(self.home), before)
+        # Unrelated containers, also one that mounts something wider than the installation, stop nothing.
+        self.docker.other_mounts, self.docker.ps_out = {"e" * 64: [str(self.home) + "-other", "/"]}, None
+        self.assertEqual(self.cli("remove", "--apply", "--yes")[0], 0)
 
     def test_a_replaced_session_directory_recreates_the_container(self):
         self.prepare()
@@ -505,6 +528,9 @@ class WhatsAppTests(unittest.TestCase):
         self.served = {name: b"other" for name in FILES}
         self.assertEqual(self.prepare()[0], 1)
         self.assertIn(self.bundle_id, self.published())
+        # A failed download retires nothing: the receipt and the Compose file still name the last published bundle.
+        self.assertEqual(self.published(), {self.bundle_id, new})
+        self.assertEqual(set(self.receipt()["bundles"]), {self.bundle_id, new})
         self.served, self.docker.up_error = dict(FILES), False
         self.assertEqual(self.prepare()[0], 0)
         self.assertEqual(self.published(), {self.receipt()["bundleId"]})
@@ -589,6 +615,83 @@ class WhatsAppTests(unittest.TestCase):
             self.assertEqual(self.published(), {new})
             self.assertTrue((self.home / "whatsapp/session").is_dir())
 
+    def test_two_containers_stay_until_the_new_bundle_is_verified(self):
+        self.prepare()
+        self.docker.second = str(self.home / "whatsapp/runtime" / self.bundle_id)
+        self.next_bundle()
+        self.served = {name: b"other" for name in FILES}
+        self.assert_error(self.prepare(), "artifact_invalid", 1)
+        self.assertFalse(self.docker.ran("down"))
+        self.served = dict(FILES)
+        self.assertEqual(self.prepare()[0], 0)
+        self.assertEqual(len(self.docker.ran("down")), 1)
+
+    def test_a_confirmation_covers_exactly_the_shown_operation(self):
+        self.prepare()
+        self.docker.up_error = True
+        self.next_bundle()
+        root, real = self.home / "whatsapp", install.DeployLock
+
+        def second():
+            self.docker.second = str(root / "runtime" / self.bundle_id)
+
+        def stage():
+            (root / f".stage-{self.manifest.installId}-late").mkdir(mode=0o700)
+
+        def runtime():
+            (root / "runtime").rename(self.root / "moved")
+            shutil.copytree(self.root / "moved", root / "runtime", symlinks=True)
+        for change in (second, stage, runtime):
+            for action in ("prepare", "remove"):
+                def lock(home, change=change):
+                    change()
+                    return real(home)
+                before = len(self.docker.ran("down")) + len(self.docker.ran("up"))
+                with patch.object(install, "DeployLock", lock):
+                    self.assertEqual(self.attended(action, "--apply"), (4, 1), (change, action))
+                self.assertEqual(len(self.docker.ran("down")) + len(self.docker.ran("up")), before)
+                self.docker.second = None
+                shutil.rmtree(self.root / "moved", ignore_errors=True)
+                for left in root.glob(".stage-*"):
+                    left.rmdir()
+
+    def test_a_bundle_published_meanwhile_is_a_conflict_not_a_crash(self):
+        self.prepare()
+        for receipt in (None, {**self.receipt(), "bundles": {}}):
+            with patch.object(whatsapp, "scan", return_value=receipt), \
+                    patch.object(whatsapp, "containers", return_value=[]):
+                self.assert_error(self.cli("prepare", "--dry-run"), "whatsapp_state_conflict", 4)
+
+    def test_an_unreadable_receipt_is_never_absent(self):
+        self.prepare()
+        real = Path.lstat
+
+        def denied(path, *rest, **options):
+            if str(path).endswith("whatsapp/runtime.json"):
+                raise PermissionError(13, "denied")
+            return real(path, *rest, **options)
+        with patch.object(Path, "lstat", denied):
+            with self.assertRaises(CommandError) as caught:
+                whatsapp.receipt_present(self.home)
+            self.assertEqual(caught.exception.code, "whatsapp_state_conflict")
+            for action in (("status",), ("remove", "--apply", "--yes")):
+                self.assert_error(self.cli(*action), "whatsapp_state_conflict", 4)
+            warnings = []
+            update._move_whatsapp_runtime(SimpleNamespace(repo_root=str(self.repo)), self.home, self.manifest, warnings)
+            self.assertIn("whatsapp_state_conflict", warnings[0])
+            with patch.object(hermes.configure, "selected_api", return_value={
+                    "home": self.home, "manifest": self.manifest}), self.assertRaises(CommandError) as caught:
+                hermes._plan(SimpleNamespace(home=str(self.home)))
+            self.assertEqual(caught.exception.code, "whatsapp_state_conflict")
+
+    def test_status_finds_a_runtime_without_its_receipt(self):
+        self.assertEqual(self.cli("status")[1]["whatsapp"]["stage"], "absent")
+        self.prepare()
+        (self.home / "whatsapp/runtime.json").unlink()
+        self.assert_error(self.cli("status"), "whatsapp_state_conflict", 4)
+        shutil.rmtree(self.home / "whatsapp")
+        self.assert_error(self.cli("status"), "whatsapp_state_conflict", 4)
+
     def test_a_receipt_with_three_bundles_or_a_linked_credential_is_refused(self):
         self.prepare()
         path = self.home / "whatsapp/runtime.json"
@@ -626,6 +729,13 @@ class WhatsAppTests(unittest.TestCase):
         self.assertEqual(self.prepare()[0], 0)
         self.assertEqual(len(self.docker.ran("up")), ups + 1)
         self.assertNotIn("12" * 32, (self.home / "whatsapp/compose.yml").read_text())
+        # The container holds the replaced file, also when the new one has the same bytes.
+        text = (self.home / "whatsapp/compose.yml").read_text()
+        self.private("data/standalone/fresh", "12" * 32 + "\n")
+        (self.home / "data/standalone/fresh").rename(self.home / "data/standalone/whatsapp-link.token")
+        self.assertEqual(self.prepare()[0], 0)
+        self.assertEqual(len(self.docker.ran("up")), ups + 2)
+        self.assertNotEqual((self.home / "whatsapp/compose.yml").read_text(), text)
 
     def test_a_changed_or_missing_package_stops_reuse(self):
         self.prepare()
