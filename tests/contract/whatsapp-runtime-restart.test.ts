@@ -166,7 +166,8 @@ describe('two runtimes and a restarted core', () => {
     skew += 10_000
     await until(() => expect(a.reports.slice(before).some((r) => r.answered && r.account === ACCOUNT)).toBe(true))
     expect(most).toBe(1)
-  })
+    // It starts several real processes, and each wait above may take eight seconds.
+  }, 30_000)
 
   it.each(['inside', 'after'])(
     'keeps the failure of a bridge that died during a core restart, its event %s the start window',
