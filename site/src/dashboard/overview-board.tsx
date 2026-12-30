@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { Button } from '@/components/ui'
 import type { CronJob } from '@/lib/api'
 import type { CoreChat, InboundActivity } from '@/lib/core'
-import type { CardState } from './card-state'
+import { type CardState, refusalText } from './card-state'
 import { dashboardHref } from './navigation'
 import { Loading } from './loading'
 import { ActivityCalendar, ChatStatusBars } from './overview-activity'
@@ -280,7 +280,7 @@ export function CardNotice({
         </>
       )
     case 'denied':
-      return <p>The Core Refused the Owner Token</p>
+      return <p>{refusalText(state.address)}</p>
     case 'unsupported':
       return <p>{state.reason}</p>
     default:

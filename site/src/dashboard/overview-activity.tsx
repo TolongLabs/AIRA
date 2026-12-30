@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
 import { Activity } from 'lucide-react'
-import type { CoreChat, InboundActivity } from '@/lib/core'
+import { ACTIVITY_DAYS, type CoreChat, type InboundActivity } from '@/lib/core'
 import type { CardState } from './card-state'
 import { ChartTooltip, useChartTooltip } from './chart-tooltip'
 import { Loading } from './loading'
@@ -111,7 +111,7 @@ export function ActivityCalendar({ state }: { state: CardState<InboundActivity> 
   const counts = new Map(data?.counts?.map((row) => [row.day, row.count]))
   const days: string[] = []
   if (data)
-    for (let ms = Date.parse(data.start); ms <= Date.parse(data.today) && days.length < 91; ms += 86400000)
+    for (let ms = Date.parse(data.start); ms <= Date.parse(data.today) && days.length < ACTIVITY_DAYS; ms += 86400000)
       days.push(new Date(ms).toISOString().slice(0, 10))
   const max = Math.max(1, ...counts.values())
   // A selection that left the returned range hands the tab stop back to the latest day.

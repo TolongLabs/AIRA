@@ -398,10 +398,15 @@ The strip and the progress list follow these rules:
   and asks nothing: the request is sent again with the current one. A request asks for a sign-in once; when the new
   credential is refused too, its readbacks are withdrawn and the request fails. Several refusals at once share one
   prompt.
+- A 403 for the page's address or origin says that the core refused the address. It never blames the owner token.
+- The refusal of a confirmation that a newer sign-in replaced is not shown.
+- The host commands on Service Health name `--protocol v2` for a typed route, because the host command refuses to guess.
 - A settled confirmation makes every mounted view of setup progress read again, also when its own view was left.
   Another browser tab reads it when its window gains focus.
 - The health and activity answers are checked like setup answers, and on a host-managed Overview the host's
-  services and library counts are too. A malformed or truncated success shows the unavailable state, never zero.
+  services and library counts are too. A malformed or truncated success shows the unavailable state, never zero. That
+  includes a connected route without its receipt, a date that does not exist, a day counted twice and a range longer
+  than the 91 days of the calendar.
 - Standalone has no send form: `/chats/<id>/send` and its `settings#send` form show the capability notice.
 
 The example pack is available in Studio before activation. The model step links to System Settings, where the typed

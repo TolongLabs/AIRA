@@ -19,6 +19,12 @@ describe('overview card state', () => {
     const retry = () => undefined
     for (const status of [401, 403])
       expect(cardState({ error: new CoreError(status, 'refused') }, isEmpty, retry)).toEqual({ status: 'denied' })
+    // The credential is fine there, so a card must not blame it.
+    for (const code of ['origin_refused', 'host_refused'])
+      expect(cardState({ error: new CoreError(403, code) }, isEmpty, retry)).toEqual({
+        status: 'denied',
+        address: true
+      })
     for (const error of [new CoreError(503, 'unavailable'), new TypeError('failed'), true])
       expect(cardState({ error }, isEmpty, retry)).toEqual({ status: 'offline', retry })
   })
@@ -155,7 +161,12 @@ describe('checked Overview answers', () => {
     schemaVersion: 1,
     installationMode: 'standalone',
     configuration: 'configured',
-    hermes: { state: 'connected', adapterVersion: null, profile: null, verifiedAt: null }
+    hermes: {
+      state: 'connected',
+      adapterVersion: '0.21.0',
+      profile: 'fixture',
+      verifiedAt: '2026-01-01T00:00:00.000Z'
+    }
   }
   const activity = { start: '2026-01-01', today: '2026-01-02', counts: [{ day: '2026-01-01', count: 2 }] }
   const answer = (body: string) => useCoreTransport(async () => new Response(body, { status: 200 }))
@@ -163,6 +174,12 @@ describe('checked Overview answers', () => {
   it('passes a valid answer on unchanged', async () => {
     answer(JSON.stringify(health))
     await expect(core.checkedHealth()).resolves.toEqual(health)
+    const detached = {
+      ...health,
+      hermes: { state: 'disconnected', adapterVersion: null, profile: null, verifiedAt: null }
+    }
+    answer(JSON.stringify(detached))
+    await expect(core.checkedHealth()).resolves.toEqual(detached)
     answer(JSON.stringify(activity))
     await expect(core.checkedActivity()).resolves.toEqual(activity)
   })
@@ -183,7 +200,11 @@ describe('checked Overview answers', () => {
       bad({ ...health, chatbotReason: {} }),
       bad({ ...health, hermes: { ...health.hermes, profile: {} } }),
       bad({ ...health, hermes: { ...health.hermes, adapterVersion: 1 } }),
-      bad({ ...health, hermes: { ...health.hermes, verifiedAt: 'yesterday' } })
+      bad({ ...health, hermes: { ...health.hermes, verifiedAt: 'yesterday' } }),
+      bad({ ...health, hermes: { ...health.hermes, verifiedAt: '2026-02-30T12:00:00.000Z' } }),
+      bad({ ...health, hermes: { ...health.hermes, protocolVersion: '2' } }),
+      bad({ ...health, hermes: { state: 'connected' } }),
+      bad({ ...health, chatbot: 'maybe' })
     ]) {
       answer(body)
       await expect(core.checkedHealth(), body).rejects.toMatchObject({ code: 'invalid_answer' })
@@ -198,10 +219,28 @@ describe('checked Overview answers', () => {
       bad({ ...activity, start: '2026-01-03' }),
       bad({ ...activity, start: '2025-02-30' }),
       bad({ ...activity, counts: [{ day: '2026-01-03', count: 1 }] }),
-      bad({ ...activity, counts: [{ day: '2026-01-01', count: 1.5 }] })
+      bad({ ...activity, counts: [{ day: '2026-01-01', count: 1.5 }] }),
+      bad({ ...activity, counts: [activity.counts[0], activity.counts[0]] }),
+      // One day more than the calendar draws.
+      bad({ start: '2026-01-01', today: '2026-04-02', counts: [] })
     ]) {
       answer(body)
       await expect(core.checkedActivity(), body).rejects.toMatchObject({ code: 'invalid_answer' })
+    }
+  })
+
+  it('accepts the whole range the calendar draws', async () => {
+    answer(JSON.stringify({ start: '2026-01-01', today: '2026-04-01', counts: [] }))
+    await expect(core.checkedActivity()).resolves.toMatchObject({ today: '2026-04-01' })
+  })
+
+  it('refuses model revisions that Service Health cannot draw', async () => {
+    const config = { configuration: 'configured', savedRevision: null, appliedRevision: 'a1' }
+    answer(JSON.stringify(config))
+    await expect(core.standaloneConfig()).resolves.toEqual(config)
+    for (const patch of [{ appliedRevision: 4 }, { savedRevision: {} }, { configuration: 'maybe' }]) {
+      answer(JSON.stringify({ ...config, ...patch }))
+      await expect(core.standaloneConfig()).rejects.toMatchObject({ code: 'invalid_answer' })
     }
   })
 
@@ -211,7 +250,7 @@ describe('checked Overview answers', () => {
       answer(JSON.stringify({ chats: [{ ...chat, lastInboundAt }] }))
       await expect(core.checkedChats()).resolves.toMatchObject({ chats: [{ chatId: 'c_1' }] })
     }
-    for (const lastInboundAt of [5, 'soon', {}]) {
+    for (const lastInboundAt of [5, 'soon', {}, '2026-02-30T12:00:00.000Z']) {
       answer(JSON.stringify({ chats: [{ ...chat, lastInboundAt }] }))
       await expect(core.checkedChats()).rejects.toMatchObject({ code: 'invalid_answer' })
     }

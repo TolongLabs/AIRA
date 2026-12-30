@@ -569,6 +569,47 @@ step('never lets a late confirm answer overwrite a newer readback', async (core)
   await core.listed('WhatsApp Route: Not Done').waitFor({ timeout: 5_000 })
 })
 
+step('drops the refusal of a confirmation that a newer sign-in replaced', async (core) => {
+  const { page, token } = core
+  await core.reply()
+  await core.nav('System')
+  let release = () => {}
+  const gate = new Promise<void>((done) => (release = done))
+  await page.route(setupRoute + '/confirm', async (r) => {
+    await gate
+    await r.fulfill({ status: 409, json: { error: 'setup_incomplete' } })
+  })
+  await page.getByRole('button', { name: 'I received the reply' }).click()
+  await page.evaluate((value) => localStorage.setItem('tolongai-token', value), 'a'.repeat(64))
+  await page.getByRole('button', { name: 'Refresh status' }).click()
+  await page.getByPlaceholder('owner token').fill(token)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await core.listed('Reply Model: Done').waitFor()
+  const settled = page.waitForResponse(setupRoute + '/confirm')
+  const fresh = page.waitForResponse(setupRoute)
+  release()
+  await settled
+  await fresh
+  await page.waitForTimeout(300)
+  expect(await page.locator('[role="status"], [role="alert"]').allInnerTexts()).not.toContainEqual(
+    expect.stringMatching(/setup/i)
+  )
+})
+
+step('names the typed protocol in the commands for a typed route', async (core) => {
+  const { page } = core
+  await page.route('**/owner-api/core/health', async (r) => {
+    const response = await r.fetch()
+    const health = await response.json()
+    await r.fulfill({ response, json: { ...health, hermes: { ...health.hermes, protocolVersion: 2 } } })
+  })
+  await core.nav('System')
+  for (const mode of ['--dry-run', '--apply'])
+    await page
+      .getByText(`aira attach-hermes --profile fixture --protocol v2 ${mode}`, { exact: true })
+      .waitFor({ timeout: 5_000 })
+})
+
 step('gives no wrong chat instruction from an unavailable or malformed chat list', async (core) => {
   const { page, strip } = core
   const first = 'Message the Bot First, Then Enable the Chat with a Character'
