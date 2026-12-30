@@ -11,7 +11,15 @@ import {
   pinnedStarter,
   standaloneChatFeature
 } from '@/lib/chat-view-model'
-import { CoreError, core, reasonText, type CoreCharacter, type CoreChat, type Resolved } from '@/lib/core'
+import {
+  answerFailure,
+  CoreError,
+  core,
+  reasonText,
+  type CoreCharacter,
+  type CoreChat,
+  type Resolved
+} from '@/lib/core'
 import { toast, Toaster } from '@/lib/hooks'
 import { cn } from '@/lib/utils'
 import { InstallationContext } from './context'
@@ -81,8 +89,7 @@ async function loadDefaults(level: string, scope: string): Promise<DefaultsSnaps
     res = await go()
   }
   const body = (await res.json().catch(() => ({}))) as { error?: string }
-  if (!res.ok)
-    throw new CoreError(res.status, body.error ?? `http_${res.status}`, undefined, undefined, Boolean(body.error))
+  if (!res.ok) throw answerFailure(res, body)
   return body as DefaultsSnapshot
 }
 

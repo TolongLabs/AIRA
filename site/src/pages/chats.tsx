@@ -11,7 +11,7 @@ import Composer from '@/dashboard/composer'
 import { chatHref, dashboardHref } from '@/dashboard/navigation'
 import * as Tooltip from '@radix-ui/react-tooltip'
 import { ChevronRight, X } from 'lucide-react'
-import { Fragment, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { Shell } from '@/components/shell'
 import { Badge, Button, Card, Empty, Field, Input, Picker, Section, Segmented, Spinner, Toggle } from '@/components/ui'
 import {
@@ -35,6 +35,7 @@ import {
   reasonText
 } from '@/lib/core'
 import { toast, Toaster } from '@/lib/hooks'
+import { type Draft, draftBook } from '@/lib/drafts'
 import { pageReads, type ReadsState, unreadState } from '@/lib/page-reads'
 import { cn, midTrunc } from '@/lib/utils'
 
@@ -47,10 +48,11 @@ import { cn, midTrunc } from '@/lib/utils'
 
 type Load<T> = PageRead<T>
 
-function useCore<T>(fetcher: () => Promise<T>): Load<T> {
+/** `latestOnly`: a host-managed page drops a read that a newer one has replaced. */
+function useCore<T>(fetcher: () => Promise<T>, latestOnly: boolean): Load<T> {
   const [state, setState] = useState<ReadsState<T>>(unreadState)
   const [tick, setTick] = useState(0)
-  const reads = useMemo(() => pageReads(fetcher, setState, reasonText), [fetcher])
+  const reads = useMemo(() => pageReads(fetcher, setState, reasonText, latestOnly), [fetcher, latestOnly])
   // biome-ignore lint/correctness/useExhaustiveDependencies: tick is the reload signal
   useEffect(() => {
     // The failure is in the state.
@@ -768,12 +770,13 @@ function ChatRow({
       )
   }
   const [busy, setBusy] = useState(false)
-  // Drafts that met a change made elsewhere. A standalone page holds one per key until that key is settled.
-  const [conflicts, setConflicts] = useState<{ key: string; value: unknown; revision?: string; sent: number }[]>([])
-  // Writes are numbered as they are sent, so that a late answer leaves the draft of a later write alone.
-  const sent = useRef(0)
-  const dropConflict = (key: string, upTo = sent.current) =>
-    setConflicts((list) => (standalone ? list.filter((item) => item.key !== key || item.sent > upTo) : []))
+  // Drafts of writes that met a change made elsewhere (lib/drafts.ts).
+  const [conflicts, setConflicts] = useState<Draft[]>([])
+  const [drafts] = useState(() => draftBook(standalone, setConflicts))
+  useEffect(() => {
+    drafts.enter()
+    return drafts.leave
+  }, [drafts])
   const name = chat.label || (onToggle ? midTrunc(chat.waId, 28) : 'Unnamed Chat')
   const character = vm.effectiveCharacterId
   const pack = vm.boundPack
@@ -791,37 +794,20 @@ function ChatRow({
 
   const run = async (work: () => Promise<{ changed: boolean }>, done: string): Promise<boolean> => {
     setBusy(true)
-    try {
-      const result = await work()
-      toast(result.changed ? done : 'Nothing changed.')
-      onChanged()
-      return true
-    } catch (error) {
-      toast(reasonText(error), false)
-      return false
-    } finally {
-      setBusy(false)
-    }
+    const ok = await drafts.deliver(work, {
+      done: (result) => toast(result.changed ? done : 'Nothing changed.'),
+      failed: (error) => toast(reasonText(error), false)
+    })
+    if (ok) onChanged()
+    setBusy(false)
+    return ok
   }
   const write = (key: string, value: unknown) =>
     run(
-      async () => {
-        const number = ++sent.current
-        try {
-          const result = await core.setSetting('chat', chat.chatId, key, value, chat.settingsRevision)
-          dropConflict(key, number)
-          return result
-        } catch (error) {
-          if (error instanceof CoreError && error.code === 'stale_revision')
-            setConflicts((list) => {
-              const draft = { key, value, revision: chat.settingsRevision, sent: number }
-              if (!standalone) return [draft]
-              if (list.some((item) => item.key === key && item.sent > number)) return list
-              return [...list.filter((item) => item.key !== key), draft]
-            })
-          throw error
-        }
-      },
+      () =>
+        drafts.write(key, value, chat.settingsRevision, () =>
+          core.setSetting('chat', chat.chatId, key, value, chat.settingsRevision)
+        ),
       value === null ? 'This chat now inherits it.' : 'Saved for this chat.'
     )
   /* Every character write from this page passes here (docs/trd/site.md#starter-selection). A standalone chat that
@@ -850,9 +836,11 @@ function ChatRow({
     if (outcome.name === 'overtaken') return false
     if (outcome.name === 'failed') toast(reasonText(outcome.error), false)
     if (outcome.name === 'refused') toast(reasonText(new CoreError(400, 'unknown_character')), false)
-    if (outcome.name === 'kept')
+    if (outcome.name === 'kept') {
+      drafts.keep('character')
       toast('This chat is not answering, so its character was not cleared. Choose one and turn replies on.', false)
-    if (outcome.name === 'staged') dropConflict('character')
+    }
+    if (outcome.name === 'staged') drafts.resolve('character')
     return outcome.name === 'written' || outcome.name === 'staged'
   }
   const save = (key: string, value: unknown) =>
@@ -949,7 +937,7 @@ function ChatRow({
             <Button
               onClick={() => {
                 if (standalone && conflict.key === 'character') activation.begin()
-                dropConflict(conflict.key)
+                drafts.discard(conflict.key)
                 onChanged()
               }}
             >
@@ -1493,7 +1481,7 @@ function ChatRow({
                 <>
                   {!onToggle && (
                     <>
-                      <PortraitUpload kind="chats" id={chat.chatId} onSaved={onChanged} />
+                      <PortraitUpload kind="chats" id={chat.chatId} onSaved={onChanged} speaks={drafts.speaks} />
                       {accessControls}
                     </>
                   )}
@@ -1956,9 +1944,9 @@ export default function ChatsPage({
 }: { selectedId?: string; footerId?: string } = {}) {
   const standalone = useContext(InstallationContext) === 'standalone'
   // Standalone activation rests on these reads, so there an unreadable or malformed answer is a failed read.
-  const chats = useCore(standalone ? core.settingsChats : core.chats)
-  const packs = useCore(standalone ? core.checkedCharacters : core.characters)
-  const tools = useCore(core.tools)
+  const chats = useCore(standalone ? core.settingsChats : core.chats, !standalone)
+  const packs = useCore(standalone ? core.checkedCharacters : core.characters, !standalone)
+  const tools = useCore(core.tools, !standalone)
   const controls = useStandaloneCapabilities(standalone)
   const all = chats.data?.chats ?? []
   const on = useMemo(() => all.filter((c) => c.status === 'active'), [all])
@@ -2030,7 +2018,7 @@ export default function ChatsPage({
           <h1>Chat Settings</h1>
         </div>
         <ChatRow
-          key={chat.chatId}
+          key={standalone ? chat.chatId : undefined}
           chat={chat}
           characters={characters}
           chatsRead={chats}

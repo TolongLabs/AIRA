@@ -127,6 +127,9 @@ export function Picker({
   const [q, setQ] = useState('')
   // The highlighted option by its value, so that it stays the same one when the options change.
   const [activeValue, setActiveValue] = useState<string>()
+  // The one a cut list makes room for: as activeValue, except that the pointer does not move it.
+  const [heldValue, setHeldValue] = useState<string>()
+  const pointing = useRef(false)
   const searchRef = useRef<HTMLInputElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -147,7 +150,7 @@ export function Picker({
 
   /** The options a filter leaves. A list cut short still has a place for the highlighted option, and an unfiltered
    *  one for the option it keeps. */
-  function listed(filter: string, highlight = activeValue) {
+  function listed(filter: string, held = heldValue) {
     const needle = filter.trim().toLowerCase()
     const matches = needle
       ? options.filter(
@@ -158,11 +161,11 @@ export function Picker({
         )
       : options
     const cut = matches.slice(0, MAX_RENDERED)
-    const held = (o: PickerOption) => o.value === highlight || (!needle && !!o.keep)
-    const past = matches.slice(MAX_RENDERED).filter(held)
+    const kept = (o: PickerOption) => o.value === held || (!needle && !!o.keep)
+    const past = matches.slice(MAX_RENDERED).filter(kept)
     // Room for those past the cut comes from the last of the others.
     for (let i = cut.length - 1, room = past.length; i >= 0 && room > 0; i--)
-      if (!held(cut[i]!)) {
+      if (!kept(cut[i]!)) {
         cut.splice(i, 1)
         room--
       }
@@ -177,6 +180,18 @@ export function Picker({
   )
   const highlighted = shown[active]?.value
   const shownKey = JSON.stringify(shown.map((o) => o.value))
+  const optionsKey = JSON.stringify(options.map((o) => o.value))
+
+  /** A highlight set by opening, filtering, new options or the keyboard, which the list also makes room for. */
+  function highlight(next?: string) {
+    setActiveValue(next)
+    setHeldValue(next)
+  }
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: optionsKey is the change to react to
+  useLayoutEffect(() => {
+    if (open) setHeldValue(highlighted)
+  }, [optionsKey])
 
   // New options: the highlight settles on one that is shown, and focus that was in the list goes with it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: shownKey is the change to react to
@@ -216,7 +231,7 @@ export function Picker({
   function toggle() {
     if (open) return setOpen(false)
     // Recorded now, so that options arriving later cannot move the highlight.
-    setActiveValue(options.some((o) => o.value === value) ? value! : shown[0]?.value)
+    highlight(options.some((o) => o.value === value) ? value! : shown[0]?.value)
     setOpen(true)
   }
 
@@ -230,7 +245,8 @@ export function Picker({
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
       const next = Math.max(0, Math.min(shown.length - 1, e.key === 'ArrowDown' ? active + 1 : active - 1))
-      setActiveValue(shown[next]?.value)
+      pointing.current = false
+      highlight(shown[next]?.value)
       const option = listRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[next]
       if (e.target !== searchRef.current) option?.focus()
       // The list's scroll padding keeps the option clear of the pinned one.
@@ -289,7 +305,7 @@ export function Picker({
               aria-activedescendant={shown[active] ? `${listId}-${active}` : undefined}
               onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
                 setQ(e.target.value)
-                setActiveValue(listed(e.target.value, '').shown[0]?.value)
+                highlight(listed(e.target.value, '').shown[0]?.value)
               }}
               className="mb-1"
             />
@@ -308,7 +324,9 @@ export function Picker({
                   id={`${listId}-${i}`}
                   data-active={i === active}
                   onFocus={(e) => {
-                    setActiveValue(o.value)
+                    // Focus that followed the pointer moves neither the list nor what it holds.
+                    if (pointing.current) return setActiveValue(o.value)
+                    highlight(o.value)
                     if (e.currentTarget.matches(':focus-visible')) e.currentTarget.scrollIntoView({ block: 'nearest' })
                   }}
                   type="button"
@@ -317,8 +335,11 @@ export function Picker({
                   onMouseMove={(e) => {
                     setActiveValue(o.value)
                     // Focus already on an option follows the pointer, so Enter takes the option shown.
-                    if (listRef.current?.contains(document.activeElement))
+                    if (listRef.current?.contains(document.activeElement)) {
+                      pointing.current = true
                       e.currentTarget.focus({ preventScroll: true })
+                      pointing.current = false
+                    }
                   }}
                   onClick={() => commit(o.value)}
                   className={cn(

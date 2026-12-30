@@ -261,7 +261,8 @@ or the pack disappears, the form keeps the choice visible, says why and asks the
   the chat's page overtakes every action still out.
 - An activation refusal is worded about the past, so that it stays true whatever a later read shows.
 - A refusal has a readable `error` code only when the server itself supplied a nonblank one.
-- Reads are ordered by when they started. A success newer than the last success is applied even when a newer read has
+- A standalone page orders its reads by when they started; a host-managed one drops a read that a newer one has
+  replaced. In standalone, a success newer than the last success is applied even when a newer read has
   failed; that failure stays reported and keeps activation disabled. An older success never replaces a newer one.
 - Only a 400 to 499 answer with such a code is a refusal. The refusal and its preview stay, unchanged and
   also on a chat that is active by then, until the owner has asked for Reload and both reads made after it succeed. A
@@ -284,13 +285,15 @@ with that reason.
 
 Every character write from a standalone Chat Settings page obeys the same rule, including a draft applied after a
 conflict. Before it writes to a chat it shows as active, the page reads the status again. A chat that needs the block
-gets the choice staged in the preview and nothing written; a clear writes nothing, says why and stays a draft. What that read returned
-stays on the page even if a later read fails.
+gets the choice staged in the preview and nothing written; a clear writes nothing, says why and stays a draft. What that
+read returned stays on the page even if a later read fails.
 
 A conflicting character draft can be applied only while the preview accepts a choice. A conflict closes only when its
 own key was written, its choice was accepted or the owner discards it; a write of another key leaves it, and so does the
-late answer of a write sent before the draft's own. A draft whose
-pack is no longer loaded stays, says why and offers Discard.
+late answer of a write sent before the draft's own. Once a key is written, resolved or discarded, the late refusal of an
+earlier write brings no draft back. A clear that writes nothing becomes a draft to inherit, whether or not one was
+there. After the page is left, no late write tells the owner anything, and none is undone. A draft whose pack is no
+longer loaded stays, says why and offers Discard.
 
 Character Studio's Import source list and the Simulator's saved persona list follow the same rule in standalone; a
 host-managed installation lists every pack there.
@@ -299,8 +302,10 @@ A shared picker changes a value only from its open list. Enter on a closed picke
 form, its highlighted option is the one the keyboard takes, also after the pointer moves, its list has an accessible
 name and a disabled picker has no open list. The highlight and the focus follow one option by its value, chosen at
 opening, when the options change. A list too long to show in full keeps a place for the highlighted option, which is in
-view after opening and after an update. It also keeps the standalone starter visible at its foot until a filter is typed,
-without covering the focused option. A long list without the starter scrolls its "more" note with its options.
+view after opening and after an update. That place follows the option highlighted at opening, by filtering, by new
+options or by the keyboard: moving the pointer neither scrolls the list nor changes which options it shows. It also
+keeps the standalone starter visible at its foot until a filter is typed, without covering the focused option. A long
+list without the starter scrolls its "more" note with its options.
 
 The [operation contract](#character-studio-operation-contract) describes validation, revisions, expression
 conversion and recovery. The [state matrix](dashboard-state.md) identifies read-only sources and activation.

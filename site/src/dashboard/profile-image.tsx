@@ -62,7 +62,18 @@ export function ChatGlyph({ chat }: { chat: CoreChat }) {
   )
 }
 
-export function PortraitUpload({ kind, id, onSaved }: { kind: Kind; id: string; onSaved?: () => void }) {
+export function PortraitUpload({
+  kind,
+  id,
+  onSaved,
+  speaks = () => true
+}: {
+  kind: Kind
+  id: string
+  onSaved?: () => void
+  /** Whether the result of an upload may still be told. */
+  speaks?: () => boolean
+}) {
   const [version, setVersion] = useState(0)
   const [busy, setBusy] = useState(false)
   async function upload(file: File) {
@@ -82,9 +93,10 @@ export function PortraitUpload({ kind, id, onSaved }: { kind: Kind; id: string; 
       dispatchEvent(new CustomEvent('aira:portrait', { detail: kind + '/' + id }))
       setVersion((n) => n + 1)
       onSaved?.()
-      toast('Profile image saved.')
+      if (speaks()) toast('Profile image saved.')
     } catch {
-      toast('Image could not be saved. Choose a static image up to 4096 pixels per side and try again.', false)
+      if (speaks())
+        toast('Image could not be saved. Choose a static image up to 4096 pixels per side and try again.', false)
     } finally {
       setBusy(false)
     }

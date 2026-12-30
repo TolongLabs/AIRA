@@ -14,7 +14,9 @@ export const unreadState = { loading: true, read: 0, settled: 0 }
 export function pageReads<T>(
   fetcher: () => Promise<T>,
   publish: (next: ReadsState<T>) => void,
-  describe: (error: unknown) => string
+  describe: (error: unknown) => string,
+  /** Drops every answer but that of the read that started last, as a host-managed page does. */
+  latestOnly = false
 ) {
   let state: ReadsState<T> = unreadState
   let started = 0
@@ -33,14 +35,19 @@ export function pageReads<T>(
       try {
         const data = await fetcher()
         const loading = --out > 0
+        if (latestOnly) {
+          if (n === started) apply({ data, loading: false, read: n, settled: n })
+        }
         // A success newer than the last one counts, even when a newer read has already failed.
-        if (n <= state.read) apply({ ...state, loading })
+        else if (n <= state.read) apply({ ...state, loading })
         else if (n > state.settled) apply({ data, loading, read: n, settled: n })
         else apply({ ...state, data, loading, read: n })
         return { n, data }
       } catch (error) {
         const loading = --out > 0
-        if (n <= state.settled) apply({ ...state, loading })
+        if (latestOnly) {
+          if (n === started) apply({ ...state, error: describe(error), loading: false, settled: n })
+        } else if (n <= state.settled) apply({ ...state, loading })
         else apply({ ...state, error: describe(error), loading, settled: n })
         throw error
       }

@@ -295,10 +295,35 @@ it('keeps the bundled starter out of the chat picker and Chat Defaults on a host
     await page.keyboard.press('Enter')
     await expect.poll(global).toEqual({ value: '"sample"', changes: before.changes + 2 })
 
+    // A read that a newer one replaced is dropped, also when the newer one fails, with no new warning.
+    await page.goto(`${origin}/app/preview/chats/${chat.chatId}/settings#access`)
+    await page.getByLabel(/^Label for /).waitFor()
+    const late = gate()
+    let reads = 0
+    await page.route(CHATS, async (route) => {
+      if (reads++) return route.fulfill(down)
+      const response = await route.fetch()
+      await late.opened
+      await route.fulfill({ response })
+    })
+    const label = page.getByLabel(/^Label for /)
+    await label.fill('Label B')
+    await label.press('Enter')
+    await expect.poll(() => reads).toBe(1)
+    await expect.poll(() => label.isEnabled()).toBe(true)
+    await label.fill('Label C')
+    await label.press('Enter')
+    await expect.poll(() => reads).toBe(2)
+    late.open()
+    await page.waitForTimeout(800)
+    expect(await label.inputValue()).toBe('Label C')
+    expect(await page.getByText('could not refresh', { exact: false }).count()).toBe(0)
+    await page.unroute(CHATS)
+
     // A filter that matches every option moves the highlight to the first one, which comes into view.
     for (let i = 0; i < 10; i++) addPack(dataDir, 'z' + i)
     setSetting(app.storage, { level: 'global', scope: '', key: 'character', value: 'z9', actor: 'fixture' })
-    await page.reload()
+    await page.goto(origin + '/app/preview/chats/defaults')
     await trigger.click()
     const highlighted = page.locator('[role="option"][data-active="true"]')
     await highlighted.filter({ hasText: 'z9 · ' }).waitFor()
@@ -1363,6 +1388,147 @@ it('draws a platform switch the chat did not report as off and unavailable', asy
     const toggle = row.getByRole('switch')
     expect(await toggle.isChecked()).toBe(false)
     expect(await toggle.isDisabled()).toBe(true)
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('keeps the first clear a stale page refused to write as a draft to inherit', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    setSetting(at.app.storage, { level: 'global', scope: '', key: 'character', value: 'example', actor: 'fixture' })
+    const character = answering(at)
+    await page.goto(at.settings + '#character')
+    const clear = page.getByRole('button', { name: 'Use Defaults', exact: true })
+    await clear.waitFor()
+    elsewhere(at).off()
+    await clear.click()
+    await page.getByText('its character was not cleared', { exact: false }).waitFor()
+    await page.getByText('Your draft for character: Inherit').waitFor({ timeout: 8_000 })
+    expect(character()).toBe('"example"')
+    await page.getByRole('button', { name: 'Discard draft', exact: true }).click()
+    await page.getByText('Your draft for character: Inherit').waitFor({ state: 'hidden' })
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('says nothing about a write that answers after its page was left', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    addPack(at.root, 'sample')
+    const character = answering(at)
+    await page.goto(at.settings + '#character')
+    const answer = gate()
+    let sent = 0
+    await page.route(SETTINGS, async (route) => {
+      const response = await route.fetch()
+      sent++
+      await answer.opened
+      await route.fulfill({ response })
+    })
+    await page.getByRole('radio', { name: /sample$/ }).click()
+    await expect.poll(() => sent).toBe(1)
+    await page.getByRole('link', { name: 'Chat Directory', exact: true }).first().click()
+    await page.getByRole('radio', { name: /sample$/ }).waitFor({ state: 'hidden' })
+    answer.open()
+    await page.waitForTimeout(800)
+    expect(await page.getByText('this chat', { exact: false }).count()).toBe(0)
+    // What was written stays.
+    expect(character()).toBe('"sample"')
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('brings no draft back once a newer draft of the same key was discarded', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    answering(at)
+    await page.goto(at.settings + '#character')
+    const field = page.getByPlaceholder('auto')
+    await field.waitFor()
+    elsewhere(at).language('fr')
+    const first = gate()
+    let writes = 0
+    await page.route(SETTINGS, async (route) => {
+      const response = await route.fetch()
+      if (!writes++) await first.opened
+      await route.fulfill({ response })
+    })
+    const save = page.getByRole('button', { name: 'Save language', exact: true })
+    await field.fill('en')
+    await save.click()
+    await expect.poll(() => writes).toBe(1)
+    await field.fill('ms')
+    await save.click()
+    await page.getByText('Your draft for language: "ms"').waitFor()
+    await page.getByRole('button', { name: 'Discard draft', exact: true }).click()
+    first.open()
+    await page.waitForTimeout(800)
+    expect(await page.getByText('Your draft for language', { exact: false }).count()).toBe(0)
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('leaves the list and the scroll of a long picker alone when the pointer moves', async () => {
+  const at = await standalone()
+  try {
+    const { page, block } = at
+    for (let i = 0; i < 59; i++) addPack(at.root, 'pack' + String(i).padStart(2, '0'))
+    await page.goto(at.settings + '#access')
+    const trigger = block.getByRole('button', { name: /^Character, / })
+    await trigger.click()
+    await page.getByLabel('filter the list').fill('pack58 · ')
+    await page.getByRole('option').filter({ hasText: 'pack58 · ' }).click()
+    await trigger.click()
+    const list = page.getByRole('listbox')
+    await page.locator('[role="option"][data-active="true"]').filter({ hasText: 'pack58 · ' }).waitFor()
+    // Scroll an ordinary option half out of the top, then move the pointer onto what is left of it.
+    await list.evaluate((node) => {
+      node.scrollTop = 520
+    })
+    const box = (await list.boundingBox())!
+    const state = () =>
+      list.evaluate((node) => ({
+        top: node.scrollTop,
+        options: [...node.querySelectorAll('[role="option"]')].map((option) => option.textContent)
+      }))
+    const before = await state()
+    await page.mouse.move(box.x + 40, box.y + 3)
+    await page.mouse.move(box.x + 60, box.y + 4)
+    await page.waitForTimeout(300)
+    expect(await state()).toEqual(before)
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('says nothing about a profile image that is saved after its page was left', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    await page.goto(at.settings + '#access')
+    const answer = gate()
+    let sent = 0
+    await page.route('**/owner-api/core/chats/*/profile-image', async (route) => {
+      if (route.request().method() === 'GET') return route.continue()
+      sent++
+      await answer.opened
+      await route.fulfill({ status: 200, json: {} })
+    })
+    const image = { name: 'fixture.png', mimeType: 'image/png', buffer: Buffer.from('fixture') }
+    await page.locator('.portrait-upload input[type="file"]').setInputFiles(image)
+    await expect.poll(() => sent).toBe(1)
+    await page.getByRole('link', { name: 'Chat Directory', exact: true }).first().click()
+    await page.locator('.portrait-upload').waitFor({ state: 'hidden' })
+    answer.open()
+    await page.waitForTimeout(800)
+    expect(await page.getByText('Profile image', { exact: false }).count()).toBe(0)
   } finally {
     await at.close()
   }
