@@ -73,14 +73,22 @@ export async function accessSite(options: { mode?: 'standalone' | 'legacy'; herm
     standaloneOwnerToken: OWNER_TOKEN,
     access,
     ...(mode === 'legacy' ? { ownerApiOrigin: await listen(host), dashboardEntry: true } : {}),
-    ...(options.hermes
+    // Complete, as a real standalone core answers: the dashboard refuses anything less.
+    ...(mode === 'standalone'
       ? {
           standaloneReadiness: () => ({
             configuration: 'configured',
-            chatbot: 'ready',
-            chatbotReason: null,
+            chatbot: options.hermes ? 'ready' : 'inactive',
+            chatbotReason: options.hermes ? null : 'hermes_disconnected',
             appliedRevision: null,
-            hermes: { state: 'connected', adapterVersion: null, profile: null, verifiedAt: null }
+            hermes: options.hermes
+              ? {
+                  state: 'connected',
+                  adapterVersion: 'hermes-v0.23.4',
+                  profile: 'fixture',
+                  verifiedAt: '2030-01-01T00:00:00.000Z'
+                }
+              : { state: 'disconnected', adapterVersion: null, profile: null, verifiedAt: null }
           })
         }
       : {})

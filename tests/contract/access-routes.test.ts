@@ -1,9 +1,11 @@
 import { createServer } from 'node:http'
 import { afterEach, describe, expect, it } from 'vitest'
+import { core, useCoreTransport } from '../../site/src/lib/core.js'
 import { createSiteApiServer } from '../../src/api/server.js'
 import { createLogger } from '../../src/records/logger.js'
 import { ensureChat } from '../../src/settings/chats.js'
 import { harness, PHONE } from '../support/access.js'
+import { accessSite, OWNER_TOKEN } from '../support/access-site.js'
 
 const TOKEN = 'a'.repeat(64)
 const servers: ReturnType<typeof createSiteApiServer>[] = []
@@ -99,3 +101,22 @@ describe('access owner routes', () => {
     expect(await response.json()).toEqual({ error: 'approval_required' })
   })
 })
+
+// The browser tests of the Requests page run on this site. The dashboard refuses an incomplete health answer.
+it.each([false, true])(
+  'gives the browser fixture a health answer that the dashboard accepts, attached: %s',
+  async (hermes) => {
+    const site = await accessSite({ hermes })
+    try {
+      useCoreTransport((path, init) =>
+        fetch(site.origin + path.replace(/^\/api/, '/owner-api/core'), {
+          ...init,
+          headers: { 'x-tolongai-token': OWNER_TOKEN }
+        })
+      )
+      expect((await core.checkedHealth()).hermes?.state).toBe(hermes ? 'connected' : 'disconnected')
+    } finally {
+      await site.stop()
+    }
+  }
+)
