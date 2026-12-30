@@ -495,6 +495,8 @@ export interface WhatsAppView {
   account: string | null
   /** `expiresAt` on this page's steady clock. The page adds it; the core does not send it. */
   deadline: number | null
+  /** When the request for this answer started, on the same clock. The page adds it too. */
+  sentAt: number
 }
 
 /** The drawn pairing code. It stays in memory only: never stored, logged or worded into an error. */
@@ -505,17 +507,29 @@ export interface WhatsAppCode {
   deadline: number
 }
 
-const isTime = (value: unknown): value is string => typeof value === 'string' && !Number.isNaN(Date.parse(value))
+/** A full ISO 8601 instant in UTC, as the core writes it. */
+const isInstant = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(value) &&
+  !Number.isNaN(Date.parse(value))
 
-/** What is left of a server time, measured from the answer's own `Date` header and counted on the steady clock. */
-function deadlineOf(expiresAt: string, date: string | null): number {
-  const served = Date.parse(date ?? '')
+/** When a request started on the steady clock, and the `Date` header of its answer. */
+interface Sent {
+  at: number
+  date: string | null
+}
+
+/** A server time on the steady clock, counted from the start of the request so that a slow answer adds nothing. */
+function deadlineOf(expiresAt: string, sent: Sent): number {
+  const served = Date.parse(sent.date ?? '')
   // The header has whole seconds, so one is held back. Without it only the browser's clock is left.
-  return performance.now() + Date.parse(expiresAt) - (Number.isNaN(served) ? Date.now() : served + 1000)
+  return Number.isNaN(served)
+    ? performance.now() + Date.parse(expiresAt) - Date.now()
+    : sent.at + Date.parse(expiresAt) - served - 1000
 }
 
 /** A malformed, truncated or inconsistent answer is a failed read, never a state. */
-function whatsAppView(value: unknown, date: string | null): WhatsAppView {
+function whatsAppView(value: unknown, sent: Sent): WhatsAppView {
   const invalid = () => new CoreError(502, 'invalid_answer')
   if (!isRecord(value)) throw invalid()
   const { state, reason, generation, attemptId, expiresAt, online, account } = value
@@ -528,17 +542,18 @@ function whatsAppView(value: unknown, date: string | null): WhatsAppView {
     Number.isInteger(generation) &&
     (generation as number) >= 0 &&
     (attemptId === null || (typeof attemptId === 'string' && attemptId !== '')) &&
-    (state === 'awaiting_scan' ? isTime(expiresAt) : expiresAt === null) &&
+    (state === 'awaiting_scan' ? isInstant(expiresAt) : expiresAt === null) &&
+    (attemptId === null || !(state === 'absent' || state === 'prepared')) &&
     (linked ? typeof account === 'string' && /^[0-9]{5,20}$/.test(account) : account === null) &&
     (attemptId !== null || !(linked || state === 'awaiting_scan' || (ended && state !== 'unlinked'))) &&
     typeof online === 'boolean' &&
     (!online || state === 'ready')
   if (!valid) throw invalid()
-  const deadline = isTime(expiresAt) ? deadlineOf(expiresAt, date) : null
-  return { ...(value as unknown as WhatsAppView), deadline }
+  const deadline = isInstant(expiresAt) ? deadlineOf(expiresAt, sent) : null
+  return { ...(value as unknown as WhatsAppView), deadline, sentAt: sent.at }
 }
 
-function whatsAppCode(value: unknown, date: string | null): WhatsAppCode {
+function whatsAppCode(value: unknown, sent: Sent): WhatsAppCode {
   const size = isRecord(value) ? (value.size as number) : 0
   const valid =
     isRecord(value) &&
@@ -549,10 +564,10 @@ function whatsAppCode(value: unknown, date: string | null): WhatsAppCode {
     typeof value.modules === 'string' &&
     value.modules.length === size * size &&
     /^[01]+$/.test(value.modules) &&
-    isTime(value.expiresAt)
+    isInstant(value.expiresAt)
   if (!valid) throw new CoreError(502, 'invalid_answer')
   const code = value as unknown as WhatsAppCode
-  return { ...code, deadline: deadlineOf(code.expiresAt, date) }
+  return { ...code, deadline: deadlineOf(code.expiresAt, sent) }
 }
 
 export interface CoreConfigStatus {
@@ -649,16 +664,17 @@ function post<T>(path: string, body: unknown, init?: CoreInit, seen?: (headers: 
   return call<T>(path, { ...init, method: 'POST', headers, body: JSON.stringify(body) }, seen)
 }
 
-/** A request that is never answered is a lost answer: it must not hold back the reads for ever. */
+/** A request that is never answered is a lost one: it must not hold back the reads for ever. */
 const ANSWER_MS = 15_000
 
-/** A readback checked together with the `Date` header that came with it. A body makes it a POST. */
-async function dated<T>(check: (value: unknown, date: string | null) => T, path: string, body?: unknown): Promise<T> {
-  let date: string | null = null
-  const seen = (headers: Headers) => (date = headers.get('date'))
+/** A pairing answer checked together with when it was asked for and served. A body makes the request a POST. */
+async function dated<T>(check: (value: unknown, sent: Sent) => T, path: string, body?: unknown): Promise<T> {
+  const sent: Sent = { at: performance.now(), date: null }
+  const seen = (headers: Headers) => (sent.date = headers.get('date'))
+  const signal = AbortSignal.timeout(ANSWER_MS)
   const answer =
-    body === undefined ? call<unknown>(path, {}, seen) : post<unknown>(path, body, { signal: AbortSignal.timeout(ANSWER_MS) }, seen)
-  return check(await answer, date)
+    body === undefined ? call<unknown>(path, { signal }, seen) : post<unknown>(path, body, { signal }, seen)
+  return check(await answer, sent)
 }
 
 export type AgentChange = 'allow' | 'remove' | 'disconnect' | 'clear_conflict' | 'decline' | 'block' | 'unblock'
