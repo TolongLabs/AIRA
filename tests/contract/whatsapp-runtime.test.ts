@@ -4,6 +4,7 @@ import {
   appendFileSync,
   cpSync,
   existsSync,
+  linkSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -75,6 +76,7 @@ async function setup() {
   const events: string[] = []
   const real = createLinkClient(core.gatewayUrl, core.linkToken)
   const net = { down: false, slowMs: 0, dropCodes: 0 }
+  const bundleCheck = { slowMs: 0 }
   const sent: Record<string, unknown>[] = []
   let skew = 0
   const client: LinkClient = {
@@ -108,6 +110,10 @@ async function setup() {
       buildSha: 'unknown',
       registry: bundle.registry,
       treeId: bundle.tree,
+      afterBundleCheck: () => {
+        skew += bundleCheck.slowMs
+        bundleCheck.slowMs = 0
+      },
       monotonic: () => performance.now() + skew,
       log: (event, reason) => events.push(reason ? `${event} ${reason}` : event),
       syncMs: 20,
@@ -149,7 +155,7 @@ async function setup() {
     await until(async () => expect(await core.view()).toMatchObject({ state: 'ready', online: true }))
     return attempt
   }
-  return { core, bundle, session, control, events, sent, net, start, bridge, trigger, state, pair, ready }
+  return { core, bundle, session, control, events, sent, net, bundleCheck, start, bridge, trigger, state, pair, ready }
 }
 
 function gone(pid: number): boolean {
@@ -350,6 +356,71 @@ describe('managed WhatsApp runtime', () => {
     writeFileSync(join(f.session, 'notes.txt'), 'kept')
     await f.core.owner('/unlink', { expectedGeneration: (await f.core.view()).generation })
     await until(() => expect(readdirSync(f.session)).toEqual(['notes.txt']))
+  })
+
+  it('keeps an account it saw until the core has answered it, although the bridge disconnected', async () => {
+    const f = await setup()
+    f.start()
+    const attempt = await f.pair()
+    writeFileSync(join(f.control, 'flap'), '')
+    f.trigger('scan')
+    await f.state('linked_unapproved')
+    writeFileSync(join(f.control, 'account'), '123456789')
+    await f.core.owner('/confirm', { attemptId: attempt.attemptId })
+    await f.state('failed', 'wrong_account')
+  })
+
+  it('stops by itself on a second account, without any answer from the core', async () => {
+    const f = await setup()
+    f.start(5000)
+    await f.ready()
+    const { pid } = f.bridge()
+    f.net.down = true
+    writeFileSync(join(f.control, 'account'), '123456789')
+    f.trigger('reconnect')
+    await vi.waitFor(() => expect(gone(pid)).toBe(true), { timeout: 2000, interval: 20 })
+    f.net.down = false
+    await f.state('failed', 'wrong_account')
+  })
+
+  it('touches no session and starts no bridge on an answer that went stale during the bundle check', async () => {
+    const f = await setup()
+    writeFileSync(join(f.session, 'earlier.json'), '{}')
+    f.bundleCheck.slowMs = 11_000
+    f.start()
+    await until(async () => expect((await f.core.view()).state).toBe('prepared'))
+    await f.core.owner('/pair', { expectedGeneration: 0 })
+    await until(() => expect(f.events).toContain('link.stale'))
+    expect(f.events).not.toContain('bridge.started')
+    expect(readdirSync(f.session)).toEqual(['earlier.json'])
+    // The next answer is fresh.
+    await until(() => expect(f.events).toContain('bridge.started'))
+  })
+
+  it('refuses a session file with a second hard link, and deletes nothing', async () => {
+    const f = await setup()
+    writeFileSync(join(f.session, 'creds.json'), '{}')
+    linkSync(join(f.session, 'creds.json'), join(f.control, 'elsewhere'))
+    writeFileSync(join(f.session, 'other.json'), '{}')
+    f.start()
+    await until(async () => expect((await f.core.view()).state).toBe('prepared'))
+    await f.core.owner('/pair', { expectedGeneration: 0 })
+    await f.state('failed', 'bridge_exited')
+    expect(readdirSync(f.session).sort()).toEqual(['creds.json', 'other.json'])
+    expect(f.events).not.toContain('bridge.started')
+  })
+
+  it('does not run over a hard-linked session file', async () => {
+    const f = await setup()
+    const first = f.start()
+    await f.ready()
+    await first.stop()
+    rmSync(join(f.control, 'started.json'))
+    linkSync(join(f.session, 'creds.json'), join(f.control, 'elsewhere'))
+    f.core.advance(10_000)
+    f.start()
+    await f.state('failed', 'bridge_exited')
+    expect(existsSync(join(f.control, 'started.json'))).toBe(false)
   })
 
   it('sends one expiry per code, however often the code is retried', async () => {

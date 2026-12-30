@@ -29,6 +29,7 @@ export async function startCore() {
     env: { AIRA_INSTALL_MODE: 'standalone' },
     logger: createLogger({ level: 'debug', module: 'test', sink: (line) => logs.push(line) }),
     now: () => new Date(Date.now() + offset),
+    monotonic: () => performance.now() + offset,
     clients: { main: queueModel([]) }
   })
   apps.push(app)

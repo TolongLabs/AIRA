@@ -25,6 +25,8 @@ export interface RuntimeOptions {
   registry: BundleRegistry
   /** The expected `treeId` of the whole bridge directory. */
   treeId: string
+  /** Runs between the bundle check and the freshness check. Tests make the check slow with it. */
+  afterBundleCheck?: () => void
   /** Fixed event names and reason codes only. */
   log: (event: string, reason?: LinkReason) => void
   encode?: (payload: string) => DrawnCode
@@ -67,6 +69,8 @@ export function createRuntime(options: RuntimeOptions) {
   const monotonic = options.monotonic ?? (() => performance.now())
   const encode = options.encode ?? ((payload: string) => drawCode(options.bridgeDir, payload))
   const outbox: Outgoing[] = []
+  /** Accounts a bridge showed that the core has not answered yet. */
+  const unreported: string[] = []
   let running: Running | undefined
   /** Settles when the last stopped child has gone, so that two bridges never overlap. */
   let stopping: Promise<void> = Promise.resolve()
@@ -93,6 +97,9 @@ export function createRuntime(options: RuntimeOptions) {
     send(attempt, 'failed', { reason })
   }
 
+  /** The core saw this runtime recently enough to act on what it said. */
+  const fresh = (): boolean => !stopped && monotonic() - lastContact < lossMs
+
   function stopBridge(): Promise<void> {
     const bridge = running?.bridge
     running = undefined
@@ -109,7 +116,11 @@ export function createRuntime(options: RuntimeOptions) {
   /** The bridge ran into something it cannot continue from. */
   function abandon(current: Running, reason: LinkReason): void {
     if (running !== current) return
-    fail(current, reason)
+    // The account report carries this one: the core decides which account is wrong.
+    if (reason === 'wrong_account') {
+      finished = { ...current, phase: 'idle' }
+      options.log('bridge.failed', reason)
+    } else fail(current, reason)
     void stopBridge()
   }
 
@@ -134,8 +145,13 @@ export function createRuntime(options: RuntimeOptions) {
         abandon(current, 'bridge_exited')
         return
       }
+      const second = current.account !== undefined && current.account !== account
       current.account = account
       current.connected = true
+      if (current.mode !== 'run') return
+      if (!unreported.includes(account)) unreported.push(account)
+      // A second account is never the bound one: stop without waiting for the core.
+      if (second) abandon(current, 'wrong_account')
     } else if (event['event'] === 'disconnected') {
       current.connected = false
       current.codes = 0
@@ -163,6 +179,12 @@ export function createRuntime(options: RuntimeOptions) {
       !treeMatches(options.bridgeDir, options.treeId)
     )
       return fail(attempt, 'bundle_mismatch')
+    options.afterBundleCheck?.()
+    // Hashing takes time. An answer that went stale meanwhile starts nothing and touches no session.
+    if (!fresh()) {
+      options.log('link.stale')
+      return
+    }
     try {
       // A new pairing starts from nothing, or the bridge would reuse an earlier login without a code.
       if (mode === 'pair') deleteSession(options.sessionDir)
@@ -176,9 +198,14 @@ export function createRuntime(options: RuntimeOptions) {
     running = current
     try {
       current.bridge = await startBridge(
-        { ...options, mode, killMs: options.killMs ?? KILL_AFTER_MS },
+        { ...options, mode, killMs: options.killMs ?? KILL_AFTER_MS, fresh },
         { event: (event) => onEvent(current, event), exit: (code) => onExit(current, code) }
       )
+      if (!current.bridge) {
+        if (running === current) running = undefined
+        options.log('link.stale')
+        return
+      }
       options.log('bridge.started')
     } catch {
       running = undefined
@@ -223,6 +250,7 @@ export function createRuntime(options: RuntimeOptions) {
   async function tick(): Promise<void> {
     const about = running ?? finished
     const sentAt = monotonic()
+    const seen = unreported[0]
     const answer = await options.client.sync({
       schemaVersion: 3,
       runtimeId,
@@ -230,12 +258,13 @@ export function createRuntime(options: RuntimeOptions) {
       buildSha: options.buildSha,
       phase: phase(),
       session: sessionAttempt(options.sessionDir, running !== undefined || isStopping),
-      account: running?.mode === 'run' && running.connected ? running.account : null,
+      account: seen ?? (running?.mode === 'run' && running.connected ? running.account : null),
       attemptId: about?.attemptId ?? null,
       generation: about?.generation ?? null
     })
     if (stopped || !answer) return
     lastContact = sentAt
+    if (seen !== undefined && unreported[0] === seen) unreported.shift()
     // Events about an earlier generation would only be refused.
     for (let i = outbox.length - 1; i >= 0; i--) if (outbox[i]!.generation !== answer.generation) outbox.splice(i, 1)
     await apply(answer)

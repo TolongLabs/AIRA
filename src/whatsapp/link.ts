@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { readPrivateText, writePrivateText } from '../config/private-store.js'
@@ -20,8 +20,10 @@ import {
 // The core's side of the managed WhatsApp runtime (docs/trd/whatsapp-runtime.md#pairing-states).
 
 const ATTEMPT_MS = 180_000
-/** After its own start the core starts no bridge, so that one still running can report first. */
+/** After its own start the core hears only a runtime with a bridge, so that one still running reports first. */
 const START_WAIT_MS = 10_000
+/** Far more codes than one attempt can show. Beyond it no new one is taken. */
+const MAX_CODES = 64
 
 const recordSchema = z.strictObject({
   schemaVersion: z.literal(1),
@@ -47,13 +49,20 @@ const recordSchema = z.strictObject({
   cleanup: z.boolean()
 })
 const isLinked = (state: string): boolean => state === 'linked_unapproved' || state === 'ready'
-/** Each state has required fields. A record that breaks this is damaged and is never replaced. */
+/** The fields each state allows. A record that breaks this is damaged and is never replaced. */
 const storedSchema = recordSchema.refine((value) => {
-  if (value.state === 'awaiting_scan') return value.attemptId !== null && value.expiresAt !== null
-  return !isLinked(value.state) || (value.attemptId !== null && value.bundleId !== null && value.account !== null)
+  const { state, attemptId, bundleId, account, expiresAt, cleanup } = value
+  const ended = state === 'expired' || state === 'failed' || state === 'cancelled' || state === 'unlinked'
+  if ((value.reason !== null) !== ended || (expiresAt !== null) !== (state === 'awaiting_scan')) return false
+  if (cleanup && !ended) return false
+  if (state === 'absent' || state === 'prepared') return attemptId === null && bundleId === null && account === null
+  if (state === 'unlinked') return account === null
+  if (state === 'awaiting_scan') return attemptId !== null && bundleId !== null
+  return ended ? attemptId !== null : attemptId !== null && bundleId !== null && account !== null
 })
 type LinkRecord = z.infer<typeof recordSchema>
 export type LinkState = LinkRecord['state']
+type Binding = { installationId: string; account: string }
 
 export interface LinkView {
   schemaVersion: 1
@@ -79,20 +88,28 @@ export interface LinkOptions {
   dataRoot: string
   bundleId: string
   buildSha: string
+  /** Wall time, for the expiry of attempts and codes. */
   now?: () => Date
+  /** Milliseconds that never jump, for the lease and the start window. */
+  monotonic?: () => number
   /** True while a Hermes route is connected. One installation uses one of the two. */
   hermesActive?: () => boolean
   /** Every grant of this binding ends. It runs before the new binding is stored. */
-  onBindingInvalidated?: (binding: { installationId: string; account: string }) => void
+  onBindingInvalidated?: (binding: Binding) => void
 }
 
 interface Runtime {
   id: string
   lastSeen: number
+  /** The latest synchronization was judged completely. */
+  judged: boolean
   compatible: boolean
   phase: RuntimePhase
+  session: string | null
   account: string | null
 }
+
+type Sync = z.infer<typeof syncSchema>
 
 function parse<T>(schema: z.ZodType<T>, input: unknown): T {
   const parsed = schema.safeParse(input)
@@ -102,25 +119,24 @@ function parse<T>(schema: z.ZodType<T>, input: unknown): T {
 
 const attemptBody = z.strictObject({ attemptId: z.uuid() })
 const generationBody = z.strictObject({ expectedGeneration: z.number().int().nonnegative() })
+const encode = (record: LinkRecord): string => JSON.stringify(record) + '\n'
 
 export function createWhatsAppLink(options: LinkOptions) {
   const now = options.now ?? (() => new Date())
-  const token = ensurePrivateToken(options.dataRoot, LINK_TOKEN_FILE)
+  const monotonic = options.monotonic ?? (() => performance.now())
+  // Each is checked for its exact form, and no two may be equal: the link credential must open nothing else.
+  const tokens = ['owner.token', 'gateway.token', LINK_TOKEN_FILE].map((name) =>
+    ensurePrivateToken(options.dataRoot, name)
+  )
+  if (new Set(tokens).size !== tokens.length) throw new Error('private credentials are not separate')
+  const token = tokens[2]!
   const path = join(options.dataRoot, 'standalone', 'whatsapp.json')
-  let runtime: Runtime | undefined
-  let code: { size: number; modules: string; expiresAt: number } | 'expired' | undefined
-  /** The generation whose bridge reported another account. It holds even when the result cannot be stored. */
-  let refused: number | undefined
-  const startedAt = now().getTime()
+  const startedAt = monotonic()
 
-  // The link credential must open nothing else.
-  for (const other of ['owner.token', 'gateway.token']) {
-    if (readPrivateText(join(options.dataRoot, 'standalone', other), 65)?.trim() === token)
-      throw new Error('the link credential is not separate')
-  }
-  const stored = readPrivateText(path, 4096)
+  /** The exact text last known to be stored. */
+  let published = readPrivateText(path, 4096)
   let record: LinkRecord =
-    stored === undefined
+    published === undefined
       ? {
           schemaVersion: 1,
           installationId: randomBytes(16).toString('hex'),
@@ -133,40 +149,98 @@ export function createWhatsAppLink(options: LinkOptions) {
           account: null,
           cleanup: false
         }
-      : storedSchema.parse(JSON.parse(stored))
+      : storedSchema.parse(JSON.parse(published))
+  /**
+   * Doubt. While this is set, the stored record may differ from `record`, or something failed unjudged: the link is
+   * closed. Only `recover` clears it.
+   */
+  let pending: { next: LinkRecord; ends?: Binding } | undefined
+  /** The generation whose bridge reported another account. Only a new pairing moves past it. */
+  let refused: number | undefined
+  let runtime: Runtime | undefined
+  let code: { size: number; modules: string; expiresAt: number } | 'expired' | undefined
+  const shown = new Set<string>()
 
-  function commit(change: Partial<LinkRecord>): void {
-    const next = storedSchema.parse({ ...record, ...change })
-    const body = JSON.stringify(next) + '\n'
-    if (body === JSON.stringify(record) + '\n') return
+  /** Reads the record back, ends grants, and writes the pending result. Any failure leaves the doubt in place. */
+  function recover(): void {
+    if (!pending) return
+    const body = encode(pending.next)
+    const current = readPrivateText(path, 4096)
+    if (current !== published && current !== body) throw new Error('the stored record is not the known one')
+    if (pending.ends) {
+      options.onBindingInvalidated?.(pending.ends)
+      pending.ends = undefined
+    }
     writePrivateText(path, body, true)
-    record = next
-    if (record.state !== 'awaiting_scan') code = undefined
+    if (pending.next.generation !== record.generation) shown.clear()
+    record = pending.next
+    published = body
+    pending = undefined
   }
 
-  function invalidate(): void {
-    if (record.account !== null)
-      options.onBindingInvalidated?.({ installationId: record.installationId, account: record.account })
+  function publish(change: Partial<LinkRecord>, ends?: Binding): void {
+    const next = storedSchema.parse({ ...record, ...change })
+    if (!ends && encode(next) === encode(record)) return
+    pending = { next, ends }
+    if (next.state !== 'awaiting_scan') code = undefined
+    recover()
   }
+
+  /** Runs one operation. An unexpected failure closes the link before anything else happens. */
+  function guarded<T>(operation: () => T): T {
+    try {
+      return operation()
+    } catch (error) {
+      if (!(error instanceof LinkError)) pending ??= { next: record }
+      throw error
+    }
+  }
+
+  const binding = (): Binding | undefined =>
+    record.account === null ? undefined : { installationId: record.installationId, account: record.account }
 
   /** An attempt that ends without a confirmed account leaves no session behind. */
   function endAttempt(state: 'expired' | 'failed' | 'cancelled', reason: LinkReason): void {
-    commit({ state, reason, expiresAt: null, cleanup: true })
+    publish({ state, reason, expiresAt: null, cleanup: true })
   }
 
   if (record.state === 'awaiting_scan') endAttempt('failed', 'interrupted')
 
-  const alive = (): boolean => runtime !== undefined && now().getTime() - runtime.lastSeen < LINK_LOSS_MS
+  const alive = (): boolean => runtime !== undefined && monotonic() - runtime.lastSeen < LINK_LOSS_MS
+  const starting = (): boolean => monotonic() - startedAt < START_WAIT_MS
 
-  function settle(): void {
+  /** The one place that opens the link: `run` and `online` both come from here. */
+  function open(current: Runtime): boolean {
+    return (
+      pending === undefined &&
+      current.judged &&
+      current.compatible &&
+      record.state === 'ready' &&
+      refused !== record.generation &&
+      current.session === record.attemptId &&
+      (current.account === null || current.account === record.account) &&
+      !options.hermesActive?.()
+    )
+  }
+
+  function refresh(): void {
+    recover()
     if (code && code !== 'expired' && now().getTime() >= code.expiresAt) code = 'expired'
     if (record.state !== 'awaiting_scan') return
     if (now().getTime() >= Date.parse(record.expiresAt!)) endAttempt('expired', 'timeout')
     else if (!alive()) endAttempt('failed', 'runtime_lost')
   }
 
-  function view(): LinkView {
-    settle()
+  /** For readers: a failure leaves the doubt in place, and the answer shows the record in memory, offline. */
+  function tryRefresh(): void {
+    try {
+      guarded(refresh)
+    } catch {
+      // Closed. The next synchronization tries again.
+    }
+  }
+
+  function snapshot(): LinkView {
     const { state, reason, generation, attemptId, expiresAt, account } = record
     return {
       schemaVersion: 1,
@@ -175,9 +249,24 @@ export function createWhatsAppLink(options: LinkOptions) {
       generation,
       attemptId,
       expiresAt,
-      online: state === 'ready' && refused !== generation && alive() && runtime!.account === account,
+      online:
+        runtime !== undefined && alive() && runtime.phase === 'running' && runtime.account === account && open(runtime),
       account: isLinked(state) ? account : null
     }
+  }
+
+  function view(): LinkView {
+    tryRefresh()
+    return guarded(snapshot)
+  }
+
+  /** An owner's change. It starts from a recovered record or not at all. */
+  function change(apply: () => void): LinkView {
+    return guarded(() => {
+      refresh()
+      apply()
+      return snapshot()
+    })
   }
 
   function requireGeneration(input: unknown): void {
@@ -185,26 +274,25 @@ export function createWhatsAppLink(options: LinkOptions) {
       throw new LinkError(409, 'stale_generation')
   }
 
-  function pair(input: unknown): LinkView {
-    settle()
-    requireGeneration(input)
-    if (record.state === 'awaiting_scan' || isLinked(record.state)) throw new LinkError(409, 'pairing_in_progress')
-    if (options.hermesActive?.()) throw new LinkError(409, 'hermes_route_active')
-    if (!alive() || !runtime!.compatible) throw new LinkError(409, 'runtime_absent')
-    commit({
-      state: 'awaiting_scan',
-      reason: null,
-      generation: record.generation + 1,
-      attemptId: randomUUID(),
-      expiresAt: new Date(now().getTime() + ATTEMPT_MS).toISOString(),
-      bundleId: options.bundleId,
-      cleanup: false
+  const pair = (input: unknown): LinkView =>
+    change(() => {
+      requireGeneration(input)
+      if (record.state === 'awaiting_scan' || isLinked(record.state)) throw new LinkError(409, 'pairing_in_progress')
+      if (options.hermesActive?.()) throw new LinkError(409, 'hermes_route_active')
+      if (!alive() || !runtime!.compatible) throw new LinkError(409, 'runtime_absent')
+      publish({
+        state: 'awaiting_scan',
+        reason: null,
+        generation: record.generation + 1,
+        attemptId: randomUUID(),
+        expiresAt: new Date(now().getTime() + ATTEMPT_MS).toISOString(),
+        bundleId: options.bundleId,
+        cleanup: false
+      })
     })
-    return view()
-  }
 
   function readCode(input: unknown) {
-    settle()
+    guarded(refresh)
     const { attemptId } = parse(attemptBody, input)
     if (record.state !== 'awaiting_scan' || record.attemptId !== attemptId) throw new LinkError(410, 'code_expired')
     if (!code) throw new LinkError(409, 'code_pending')
@@ -213,93 +301,123 @@ export function createWhatsAppLink(options: LinkOptions) {
   }
 
   /** A cancel for an earlier attempt, or for one that has already ended, changes nothing. */
-  function cancel(input: unknown): LinkView {
-    settle()
-    const { attemptId } = parse(attemptBody, input)
-    if (record.attemptId === attemptId && (record.state === 'awaiting_scan' || record.state === 'linked_unapproved'))
-      endAttempt('cancelled', 'owner_cancelled')
-    return view()
-  }
-
-  function confirm(input: unknown): LinkView {
-    settle()
-    const { attemptId } = parse(attemptBody, input)
-    if (record.attemptId !== attemptId) throw new LinkError(409, 'stale_generation')
-    if (record.state === 'linked_unapproved') commit({ state: 'ready', reason: null })
-    else if (record.state !== 'ready') throw new LinkError(409, 'not_linked')
-    return view()
-  }
-
-  function unlink(input: unknown): LinkView {
-    settle()
-    requireGeneration(input)
-    if (record.state === 'absent') return view()
-    invalidate()
-    commit({
-      state: 'unlinked',
-      reason: 'owner_cancelled',
-      generation: record.generation + 1,
-      expiresAt: null,
-      account: null,
-      cleanup: true
+  const cancel = (input: unknown): LinkView =>
+    change(() => {
+      const { attemptId } = parse(attemptBody, input)
+      if (record.attemptId === attemptId && (record.state === 'awaiting_scan' || record.state === 'linked_unapproved'))
+        endAttempt('cancelled', 'owner_cancelled')
     })
-    return view()
-  }
+
+  const confirm = (input: unknown): LinkView =>
+    change(() => {
+      const { attemptId } = parse(attemptBody, input)
+      if (record.attemptId !== attemptId) throw new LinkError(409, 'stale_generation')
+      if (record.state === 'linked_unapproved') publish({ state: 'ready' })
+      else if (record.state !== 'ready') throw new LinkError(409, 'not_linked')
+    })
+
+  const unlink = (input: unknown): LinkView =>
+    change(() => {
+      requireGeneration(input)
+      if (record.state === 'absent') return
+      publish(
+        {
+          state: 'unlinked',
+          reason: 'owner_cancelled',
+          generation: record.generation + 1,
+          expiresAt: null,
+          account: null,
+          cleanup: true
+        },
+        binding()
+      )
+    })
 
   function claim(runtimeId: string): Runtime {
     if (runtime && runtime.id !== runtimeId && alive()) throw new LinkError(409, 'runtime_conflict')
     if (runtime?.id !== runtimeId)
-      runtime = { id: runtimeId, lastSeen: now().getTime(), compatible: false, phase: 'idle', account: null }
+      runtime = {
+        id: runtimeId,
+        lastSeen: monotonic(),
+        judged: false,
+        compatible: false,
+        phase: 'idle',
+        session: null,
+        account: null
+      }
     return runtime
+  }
+
+  const answer = (desired: LinkAnswer['desired']): LinkAnswer => ({
+    desired,
+    attemptId: record.attemptId,
+    generation: record.generation
+  })
+
+  /** Everything a synchronization changes in the record. */
+  function judge(current: Runtime, data: Sync): void {
+    refresh()
+    if (current.compatible && record.state === 'absent') publish({ state: 'prepared' })
+    const linked = isLinked(record.state)
+    // A restored backup holds the binding but never the session, and may be older than the session on disk.
+    if (linked && data.session !== record.attemptId) {
+      publish(
+        {
+          state: 'unlinked',
+          reason: 'session_missing',
+          generation: record.generation + 1,
+          expiresAt: null,
+          account: null
+        },
+        binding()
+      )
+    } else if (linked && refused === record.generation) {
+      publish({ state: 'failed', reason: 'wrong_account', expiresAt: null })
+    } else if (linked && current.compatible) {
+      publish({ bundleId: options.bundleId })
+    }
+    if (!current.compatible && record.state === 'awaiting_scan') endAttempt('failed', 'bundle_mismatch')
+  }
+
+  function desired(current: Runtime): LinkAnswer['desired'] {
+    if (pending || !current.compatible || options.hermesActive?.()) return 'idle'
+    if (record.cleanup) return 'unlink'
+    if (record.state === 'awaiting_scan') return 'pair'
+    return open(current) ? 'run' : 'idle'
   }
 
   function sync(input: unknown): LinkAnswer {
     const data = parse(syncSchema, input)
+    const hasBridge = data.phase === 'pairing' || data.phase === 'running' || data.account !== null
+    // No lease and no change: the bridge that may still be running has not reported yet.
+    if (starting() && !hasBridge) return answer('idle')
     // Judge the earlier runtime's silence before this contact refreshes it.
-    settle()
+    if (!alive()) tryRefresh()
     const current = claim(data.runtimeId)
-    current.lastSeen = now().getTime()
-    current.compatible = data.bundleId === options.bundleId && data.buildSha === options.buildSha
-    current.phase = data.phase
-    current.account = data.account
-    if (current.compatible && record.state === 'absent') commit({ state: 'prepared' })
-    // A restored backup holds the binding but never the session, and may be older than the session on disk.
-    if (isLinked(record.state) && data.session !== record.attemptId) {
-      invalidate()
-      commit({
-        state: 'unlinked',
-        reason: 'session_missing',
-        generation: record.generation + 1,
-        expiresAt: null,
-        account: null
+    Object.assign(current, {
+      lastSeen: monotonic(),
+      judged: false,
+      compatible: data.bundleId === options.bundleId && data.buildSha === options.buildSha,
+      phase: data.phase,
+      session: data.session,
+      account: data.account
+    })
+    // Another account is noted before anything that can fail.
+    const bound = isLinked(record.state) ? record.account : null
+    if (bound !== null && data.account !== null && data.account !== bound) refused = record.generation
+    try {
+      return guarded(() => {
+        judge(current, data)
+        current.judged = true
+        return answer(desired(current))
       })
+    } catch {
+      return answer('idle')
     }
-    if (record.state === 'ready' && data.account !== null && data.account !== record.account)
-      refused = record.generation
-    if (record.state === 'ready' && refused === record.generation) {
-      try {
-        commit({ state: 'failed', reason: 'wrong_account' })
-      } catch {
-        // The answer below stops the bridge whether or not the result is stored.
-      }
-    }
-    if (current.compatible && isLinked(record.state)) commit({ bundleId: options.bundleId })
-    if (!current.compatible && record.state === 'awaiting_scan') endAttempt('failed', 'bundle_mismatch')
-    return { desired: desired(current), attemptId: record.attemptId, generation: record.generation }
   }
 
-  function desired(current: Runtime): LinkAnswer['desired'] {
-    if (!current.compatible || options.hermesActive?.()) return 'idle'
-    const hasBridge = current.phase === 'pairing' || current.phase === 'running'
-    if (!hasBridge && now().getTime() - startedAt < START_WAIT_MS) return 'idle'
-    if (record.cleanup) return 'unlink'
-    if (record.state === 'awaiting_scan') return 'pair'
-    return record.state === 'ready' && refused !== record.generation ? 'run' : 'idle'
-  }
-
-  function event(input: unknown): void {
-    const data = parse(eventSchema, input)
-    settle()
+  function apply(data: z.infer<typeof eventSchema>): void {
+    refresh()
     if (!runtime || runtime.id !== data.runtimeId || !alive()) throw new LinkError(409, 'runtime_conflict')
     if (!runtime.compatible) throw new LinkError(409, 'bundle_mismatch')
     const stale = () => new LinkError(409, 'stale_event')
@@ -310,9 +428,10 @@ export function createWhatsAppLink(options: LinkOptions) {
         {
           const expiresAt = Date.parse(data.expiresAt)
           if (expiresAt > now().getTime() + CODE_MAX_TTL_MS) throw new LinkError(400, 'invalid_body')
-          // A repeat never extends a code, and an expired one stays forgotten.
-          if (expiresAt <= now().getTime()) return
-          if (code && code !== 'expired' && code.modules === data.modules) return
+          // A code is taken once: a repeat extends nothing, and an earlier one never comes back.
+          const print = createHash('sha256').update(data.modules).digest('hex')
+          if (expiresAt <= now().getTime() || shown.has(print) || shown.size >= MAX_CODES) return
+          shown.add(print)
           code = {
             size: data.size,
             modules: data.modules,
@@ -322,20 +441,28 @@ export function createWhatsAppLink(options: LinkOptions) {
         }
       case 'linked':
         // A repeat after a lost answer changes nothing.
-        if ((record.state === 'linked_unapproved' || record.state === 'ready') && record.account === data.account)
-          return
+        if (isLinked(record.state) && record.account === data.account) return
         if (record.state !== 'awaiting_scan') throw stale()
-        if (record.account !== data.account) invalidate()
-        commit({ state: 'linked_unapproved', account: data.account, expiresAt: null })
+        publish(
+          { state: 'linked_unapproved', account: data.account, expiresAt: null },
+          record.account === data.account ? undefined : binding()
+        )
         return
       case 'failed':
         if (record.state === 'awaiting_scan') endAttempt(data.reason === 'timeout' ? 'expired' : 'failed', data.reason)
-        else if (record.state === 'ready') commit({ state: 'failed', reason: data.reason })
+        else if (record.state === 'ready') publish({ state: 'failed', reason: data.reason })
         else throw stale()
         return
       case 'unlinked':
-        commit({ cleanup: false })
+        publish({ cleanup: false })
     }
+  }
+
+  function event(input: unknown): void {
+    const data = parse(eventSchema, input)
+    // Not heard yet, so not refused for good: the runtime sends it again.
+    if (starting() && runtime?.id !== data.runtimeId) throw new LinkError(503, 'starting')
+    guarded(() => apply(data))
   }
 
   return {
@@ -344,10 +471,13 @@ export function createWhatsAppLink(options: LinkOptions) {
       return candidate !== undefined && verifyStandaloneOwnerToken(token, candidate)
     },
     view,
-    /** A runtime is in contact or a pairing is open. A binding alone is not active. */
+    /**
+     * A runtime is in contact or a pairing is open. A binding alone is not active, except in the start window, where
+     * its bridge may still be running unheard.
+     */
     active(): boolean {
-      settle()
-      return alive() || record.state === 'awaiting_scan'
+      tryRefresh()
+      return alive() || record.state === 'awaiting_scan' || (starting() && record.state === 'ready')
     },
     pair,
     code: readCode,

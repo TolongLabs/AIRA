@@ -31,14 +31,14 @@ Contents:
 
 ## Ownership and Isolation
 
-| Item              | Location                                | Rule                                                                            |
-| ----------------- | --------------------------------------- | ------------------------------------------------------------------------------- |
-| Bridge bundle     | `<home>/whatsapp/runtime/<bundleId>/`   | Read-only mount. Content-addressed. Published atomically                        |
-| WhatsApp session  | `<home>/whatsapp/session/`              | 0700. The runtime only. Never in a backup, log or API answer                    |
-| Compose file      | `<home>/whatsapp/compose.yml`           | Its own Compose project, `<project>-whatsapp`                                   |
-| Host receipt      | `<home>/whatsapp/runtime.json`          | 0600. `schemaVersion`, `installId`, `bundleId`, `imageId`, `treeId` and `stage` |
-| Link credential   | `<data>/standalone/whatsapp-link.token` | 0600. 32 random bytes, separate from the owner and gateway credentials          |
-| Binding and state | `<data>/standalone/whatsapp.json`       | 0600. Written by the core only                                                  |
+| Item              | Location                                | Rule                                                                                         |
+| ----------------- | --------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Bridge bundle     | `<home>/whatsapp/runtime/<bundleId>/`   | Read-only mount. Content-addressed. Published atomically                                     |
+| WhatsApp session  | `<home>/whatsapp/session/`              | 0700. The runtime only. Never in a backup, log or API answer                                 |
+| Compose file      | `<home>/whatsapp/compose.yml`           | Its own Compose project, `<project>-whatsapp`                                                |
+| Host receipt      | `<home>/whatsapp/runtime.json`          | 0600. `schemaVersion`, `installId`, `bundleId`, `imageId`, `bundles`, `daemonId` and `stage` |
+| Link credential   | `<data>/standalone/whatsapp-link.token` | 0600. 32 random bytes, separate from the owner and gateway credentials                       |
+| Binding and state | `<data>/standalone/whatsapp.json`       | 0600. Written by the core only                                                               |
 
 The bundle holds the bridge files of Hermes revision `8fc0374447313e276f6b9a2764bfc750190c966a`, each checked against
 a SHA-256 in the reviewed registry, and the packages of the pinned `package-lock.json`. The host downloads the files by
@@ -48,7 +48,12 @@ every package is checked against the integrity value in the lock. AIRA's image d
 `treeId` is the SHA-256 of the whole published directory, taken right after that install. It hashes one line per entry,
 sorted by the bytes of the relative path: `f <sha256> <path>` for a file and `l <target> <path>` for a symbolic link,
 each ended by a newline. Any other entry type is refused. The host checks it before each reuse, and the runtime checks
-it before each bridge start. A published directory without a receipt has no such evidence, so it is built again.
+it before each bridge start.
+
+The receipt is written before anything it names appears. It lists every published bundle id with its `treeId`, and the
+id of the Docker daemon that runs the project. A bundle directory that the receipt does not name, a session entry that
+is not a regular `*.json` file, and a file with a second hard link are foreign: every command refuses them and deletes
+nothing. The runtime refuses such a session file too.
 
 The registry is the file `dist/src/whatsapp-runtime/bundle.json` of the installed image, and `bundleId` is its SHA-256.
 Its `files` list holds one `path` and `sha256` per file, with no repeated path.
@@ -62,6 +67,10 @@ loopback address with a random per-start token.
 
 Preparation never reads, adopts, patches, updates or stops another Hermes installation, profile or container.
 
+The host account that owns the installation is trusted: it can read the session and replace any file. These rules stop
+other accounts, containers, remote parties, mistakes, damage, restored backups and interrupted work. They do not claim
+to stop that account from deceiving its own installation.
+
 ## Host Commands
 
 - `aira whatsapp prepare --dry-run` prints the plan and changes nothing in the installation: image, bundle, files,
@@ -71,8 +80,8 @@ Preparation never reads, adopts, patches, updates or stops another Hermes instal
 - `aira whatsapp status` reads the host receipt, the container with the image it really runs, and the core state. It
   never prints a code or account.
 - `aira whatsapp remove --apply` stops and removes the runtime and deletes its session after the same confirmation.
-  `--dry-run` lists what it would remove. It needs the same local Docker daemon as preparation, checked again under the
-  lock.
+  `--dry-run` lists what it would remove. It needs the same Docker daemon as preparation, by its id, checked again under
+  the lock. A Docker answer that cannot be read is an error, never an empty list.
 
 Staging directories carry the installation id in their name. The command deletes nothing below a mount point and
 nothing that it cannot prove to be its own.
@@ -119,8 +128,17 @@ attempt, a cancel or an expiry invalidates every code of the earlier one. An eve
 generation is refused and changes nothing.
 
 Each state has required fields: an open attempt has an id and an expiry; `linked_unapproved` and `ready` have an attempt
-id, a bundle id and an account. A stored record that breaks this is [damaged](#recovery-and-removal). So is a link
-credential that equals the owner or the gateway credential, and the host then refuses to mount it.
+id, a bundle id and an account. Only an ended state has a reason; `ready` has none, no expiry and no pending cleanup. A
+stored record that breaks this is [damaged](#recovery-and-removal). So are private credentials that are malformed or of
+which any two are equal, and the host then refuses to mount the link credential. Preparation recreates the container
+when that credential has changed.
+
+**Doubt closes the link.** The core may answer `run` only while all of this holds: the stored record is known to equal
+the one in memory, the latest synchronization of this runtime was judged completely, and no contradiction is open. A
+failed or uncertain write, a failed invalidation of grants, a wrong account or an unexpected error closes the link in
+memory first, before any other step. The core then answers `idle`, shows `online: false`, and opens the link again only
+after it has read the stored record back, checked it and written the pending result. A wrong account opens again only
+through a new pairing.
 
 The core keeps a code in memory only. It drops the code on replacement, expiry, scan, cancel and shutdown. A restart
 during `awaiting_scan` becomes `failed` with `interrupted`. The reason codes are `interrupted`, `timeout`,
@@ -128,10 +146,10 @@ during `awaiting_scan` becomes `failed` with `interrupted`. The reason codes are
 `session_missing` and `bridge_exited`.
 
 The binding holds the installation id, the bundle id, the generation and the linked account. When a new link names a
-different account, the core invalidates every grant of the earlier binding before the bridge can start. When the
-running bridge reports an account other than the bound one, the core stops it with `wrong_account`. The bridge stays
-stopped even when the core cannot store that result. The dashboard owner
-is never derived from the linked account or from a sender.
+different account, the core invalidates every grant of the earlier binding before the bridge can start. When the running
+bridge reports an account other than the bound one, the core stops it with `wrong_account`. The bridge stays stopped
+even when the core cannot store that result. The dashboard owner is never derived from the linked account or from a
+sender.
 
 ## Owner Routes
 
@@ -171,10 +189,15 @@ other credential with 401, and the link credential opens no other route.
   pairing starts, and reports null without usable credentials. The core answers `run` only when it equals the attempt
   of the binding.
 - `account` is the account of a bridge that is connected in `run`, repeated on every sync. The core sets `online` from
-  it and answers `run` only while it is null or equals the bound account. A restart of either side needs no replay.
+  it and answers `run` only while it is null or equals the bound account. A restart of either side needs no replay. The
+  runtime keeps an account it has seen until the core has answered that report, also when the bridge disconnects first,
+  and stops the bridge by itself when a second account appears.
 - **One bridge:** the runtime starts to stop the bridge after five seconds without a valid answer and ends it by force
   three seconds later. The core admits another runtime only after ten seconds without contact. In the first ten seconds
-  after its own start, the core answers `idle` to a runtime that has no running bridge.
+  after its own start, the core answers `idle` to a runtime that has no running bridge, gives it no lease, changes no
+  binding because of it, and refuses Hermes attachments when a binding is `ready`. Both sides measure these times with
+  a monotonic clock. The runtime checks that its answer is still fresh after the bundle check, before it touches the
+  session or starts the bridge.
 - **New bundle:** after an update, a compatible runtime with a reviewed newer bundle keeps the binding, and the core
   stores the new bundle id.
 
@@ -188,7 +211,8 @@ other credential with 401, and the link credential opens no other route.
 | `unlinked` |                                | Confirms that the session is deleted           |
 
 `expiresAt` is set once, when the bridge shows the code, and is at most 60 seconds ahead. A repeated event never extends
-it, and the core forgets an expired code.
+it, and the core forgets an expired code. It keeps a fingerprint of each code of the attempt, so an earlier code never
+comes back.
 
 A second runtime id within ten seconds of the first is refused with 409 `runtime_conflict`. One installation never runs
 two bridges for one account.
