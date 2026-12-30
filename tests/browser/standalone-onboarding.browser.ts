@@ -536,7 +536,8 @@ it('keeps the shared Overview and one setup strip from first run until the owner
     const refused = '**/owner-api/core/health'
     await page.route(refused, (route) => route.fulfill({ status: 403, json: { error: 'origin_refused' } }))
     await page.reload()
-    await board.getByText('The Core Refused the Owner Token', { exact: true }).waitFor()
+    await board.getByText('The Core Refused This Address', { exact: true }).waitFor()
+    expect(await board.getByText('The Core Refused the Owner Token', { exact: true }).count()).toBe(0)
     await page.unroute(refused)
     await page.reload()
 

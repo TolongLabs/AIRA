@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Button } from '@/components/ui'
 import { core, type CoreChat, CoreError, reasonText } from '@/lib/core'
 import { toast } from '@/lib/hooks'
-import { isDenied } from './card-state'
+import { isAddressRefused, isDenied, refusalText } from './card-state'
 import { useCoreRead, useRecheck } from './core-read'
 import { dashboardHref } from './navigation'
 import { setupAction, setupSteps } from './setup-progress'
@@ -22,8 +22,8 @@ export function useSetup() {
       const answer = await core.confirmSetup()
       if (written(answer) && answer.state === 'complete') completionSeen = true
     } catch (failure) {
-      written()
-      toast(reasonText(failure), false)
+      // The refusal of a write that a newer sign-in replaced says nothing about now.
+      if (written()) toast(reasonText(failure), false)
     } finally {
       setBusy(false)
     }
@@ -32,11 +32,12 @@ export function useSetup() {
 }
 
 export function SetupUnavailable({ error, reload }: { error: unknown; reload: () => void }) {
+  const address = isAddressRefused(error)
   return (
     <>
       <div role="alert">
-        <strong>{isDenied(error) ? 'The Core Refused the Owner Token' : 'Setup Progress Unavailable'}</strong>
-        {!isDenied(error) && <p>{reasonText(error)}</p>}
+        <strong>{isDenied(error) ? refusalText(address) : 'Setup Progress Unavailable'}</strong>
+        {(address || !isDenied(error)) && <p>{reasonText(error)}</p>}
       </div>
       <Button size="sm" variant="outline" onClick={reload}>
         Retry

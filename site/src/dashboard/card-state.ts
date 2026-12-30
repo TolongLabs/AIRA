@@ -5,12 +5,20 @@ export type CardState<T> =
   | { status: 'loading' }
   | { status: 'ready' | 'empty'; data: T }
   | { status: 'offline'; retry?: () => void }
-  | { status: 'denied' }
+  /** `address`: the core refused where the page was opened, not the credential. */
+  | { status: 'denied'; address?: true }
   | { status: 'unsupported'; reason: string }
 
 export function isDenied(error: unknown): boolean {
   return error instanceof CoreError && (error.status === 401 || error.status === 403)
 }
+
+export function isAddressRefused(error: unknown): boolean {
+  return error instanceof CoreError && (error.code === 'origin_refused' || error.code === 'host_refused')
+}
+
+export const refusalText = (address: boolean | undefined) =>
+  address ? 'The Core Refused This Address' : 'The Core Refused the Owner Token'
 
 export function cardState<T>(
   read: { data?: T | null; error?: unknown },
@@ -20,6 +28,7 @@ export function cardState<T>(
   if (read.data !== undefined && read.data !== null)
     return { status: isEmpty(read.data) ? 'empty' : 'ready', data: read.data }
   if (!read.error) return { status: 'loading' }
+  if (isAddressRefused(read.error)) return { status: 'denied', address: true }
   if (isDenied(read.error)) return { status: 'denied' }
   return retry ? { status: 'offline', retry } : { status: 'offline' }
 }

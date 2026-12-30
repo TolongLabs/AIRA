@@ -100,9 +100,10 @@ async function copyCommand(text: string) {
 
 /** The exact host commands for Hermes attachment, selectable and copyable.
  *  The dashboard never runs them (docs/trd/system.md#standalone-hermes-transport). */
-function HermesCommands({ profile }: { profile: string | null }) {
-  const name = profile ?? 'default'
-  const commands = [`aira attach-hermes --profile ${name} --dry-run`, `aira attach-hermes --profile ${name} --apply`]
+function HermesCommands({ profile, typed }: { profile: string | null; typed?: boolean }) {
+  // The host command refuses to guess the protocol of a typed route.
+  const attach = `aira attach-hermes --profile ${profile ?? 'default'}${typed ? ' --protocol v2' : ''}`
+  const commands = [`${attach} --dry-run`, `${attach} --apply`]
   return (
     <div className="flex flex-col gap-2">
       <p className="m-0 text-[0.8rem] text-faint">
@@ -273,7 +274,7 @@ export function StandaloneHealth() {
               <dt>Verified</dt>
               <dd>{formatTime(health.hermes.verifiedAt)}</dd>
             </dl>
-            <HermesCommands profile={health.hermes.profile} />
+            <HermesCommands profile={health.hermes.profile} typed={health.hermes.protocolVersion === 2} />
             <Button size="sm" variant="outline" onClick={refresh}>
               Refresh status
             </Button>

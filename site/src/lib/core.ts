@@ -62,6 +62,8 @@ export interface StandaloneHermes {
   adapterVersion: string | null
   profile: string | null
   verifiedAt: string | null
+  /** Present on a typed route only. */
+  protocolVersion?: 2
 }
 
 export interface StandaloneCapabilities {
@@ -209,8 +211,10 @@ function chatList(value: unknown): { chats: CoreChat[] } {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 const oneOf = (value: unknown, allowed: readonly string[]) => typeof value === 'string' && allowed.includes(value)
-const isTextOrNone = (value: unknown) => value === undefined || value === null || typeof value === 'string'
-const isTimeOrNone = (value: unknown) => isTextOrNone(value) && (!value || !Number.isNaN(Date.parse(value as string)))
+const isTextOrNone = (value: unknown): value is string | null | undefined =>
+  value === undefined || value === null || typeof value === 'string'
+const isTimeOrNone = (value: unknown) =>
+  isTextOrNone(value) && (!value || (isDay(value.slice(0, 10)) && !Number.isNaN(Date.parse(value))))
 const isCount = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0
 /** A real calendar day: 30 February parses to another one. */
 const isDay = (value: unknown): value is string => {
@@ -238,16 +242,34 @@ function standaloneHealth(value: unknown): CoreHealth {
     value.installationMode === 'standalone' &&
     oneOf(value.configuration, ['setup_required', 'configured', 'invalid', 'pending_activation']) &&
     isTextOrNone(value.appliedRevision) &&
+    (value.chatbot === undefined || oneOf(value.chatbot, ['inactive', 'ready', 'degraded'])) &&
     isTextOrNone(value.chatbotReason) &&
     (value.hermes === undefined ||
       (isRecord(value.hermes) &&
         oneOf(value.hermes.state, ['connected', 'disconnected', 'invalid', 'unsupported']) &&
         isTextOrNone(value.hermes.profile) &&
         isTextOrNone(value.hermes.adapterVersion) &&
-        isTimeOrNone(value.hermes.verifiedAt)))
+        isTimeOrNone(value.hermes.verifiedAt) &&
+        (value.hermes.protocolVersion === undefined || value.hermes.protocolVersion === 2) &&
+        (value.hermes.state !== 'connected' ||
+          Boolean(value.hermes.profile && value.hermes.adapterVersion && value.hermes.verifiedAt))))
   if (!valid) throw new CoreError(502, 'invalid_answer')
   return value as unknown as CoreHealth
 }
+
+/** The revisions Service Health falls back to. */
+function standaloneConfigState(value: unknown): StandaloneConfigState {
+  const valid =
+    isRecord(value) &&
+    oneOf(value.configuration, ['setup_required', 'configured', 'invalid', 'pending_activation']) &&
+    isTextOrNone(value.savedRevision) &&
+    isTextOrNone(value.appliedRevision)
+  if (!valid) throw new CoreError(502, 'invalid_answer')
+  return value as unknown as StandaloneConfigState
+}
+
+/** The days the activity calendar draws. */
+export const ACTIVITY_DAYS = 91
 
 function inboundActivity(value: unknown): InboundActivity {
   const valid =
@@ -255,6 +277,7 @@ function inboundActivity(value: unknown): InboundActivity {
     isDay(value.start) &&
     isDay(value.today) &&
     value.start <= value.today &&
+    Date.parse(value.today) - Date.parse(value.start) < ACTIVITY_DAYS * 86400000 &&
     Array.isArray(value.counts) &&
     value.counts.every(
       (row) =>
@@ -263,7 +286,8 @@ function inboundActivity(value: unknown): InboundActivity {
         row.day >= (value.start as string) &&
         row.day <= (value.today as string) &&
         isCount(row.count)
-    )
+    ) &&
+    new Set(value.counts.map((row) => row.day)).size === value.counts.length
   if (!valid) throw new CoreError(502, 'invalid_answer')
   return value as unknown as InboundActivity
 }
@@ -428,7 +452,7 @@ export const core = {
   setup: () => call<unknown>('/api/setup').then(setupAnswer),
   confirmSetup: () => post<unknown>('/api/setup/confirm', {}).then(setupAnswer),
   /** Standalone model revisions: sanitized saved/applied pairs, revision ids and activation status. */
-  standaloneConfig: () => call<StandaloneConfigState>('/api/standalone-config'),
+  standaloneConfig: () => call<unknown>('/api/standalone-config').then(standaloneConfigState),
   /** Save a standalone model revision. The reply is the readback, not proof of activation. */
   saveStandaloneConfig: (body: {
     expectedRevision: string | null
