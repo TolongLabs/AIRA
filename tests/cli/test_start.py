@@ -539,6 +539,18 @@ class JourneyTests(Base):
                 self.assertEqual(run.finish(), 0, run.text)
         self.assertEqual((self.changes(), self.core.posts), ([], []))
 
+    def test_ctrl_c_pauses_also_when_the_caller_ignored_it(self):
+        # A script that starts commands in the background hands them an ignored SIGINT.
+        self.installed()
+        inherited = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            run = self.start()
+        finally:
+            signal.signal(signal.SIGINT, inherited)
+        run.ask("Open the model page?", CTRL_C)
+        run.expect("Resume with: aira start")
+        self.assertEqual(run.finish(), 0, run.text)
+
     def test_sigterm_restores_the_terminal_at_a_question_and_while_waiting(self):
         self.installed()
         run = self.start()
