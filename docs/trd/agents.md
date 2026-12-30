@@ -39,11 +39,17 @@ unverified. Use secure, HttpOnly, SameSite=Lax per-login cookies, signed forms, 
 Evict only unclaimed logins and unused registrations under pressure.
 
 Explain app scope, sensitive text, data retention, operator access, WhatsApp copies, model exposure and history.
+Name Cloudflare as a carrier only when the public address is under `workers.dev`. The first view shows a summary and
+one warning. Privacy Details replaces the card's contents with the rest. The sign-in pages never scroll. The card
+changes layout, splits the details into pages and shrinks last, so every disclosure stays reachable in any window.
+Follow the system theme, embed the dashboard fonts and load nothing from another origin. Suggest an editable computer
+name from the browser's operating system. Show the approver, app and computer before Finish.
 Use same-origin fetch requests in CORS mode for both browser forms. This preserves the page origin even under
 `no-referrer`. Keep the exact origin check for all requests. The forms request JSON explicitly, receiving the
 link code at Connect and the checked loopback destination at Finish. Navigate only after the second user click.
 For ordinary form clients keep the HTML and HTTP 303 responses.
-Require a machine name and consent. Show a four-character random code containing a digit. The allowed person must
+Require a machine name and consent. Show a four-character random code containing a digit, with a copy button and
+the time left. The allowed person must
 type `link CODE` and `yes CODE` in their DM within ten minutes. The gateway helper and the core both ignore WhatsApp
 code, bold, italic and strikethrough marks around a login reply. Bind the claim to that person. Five wrong claims in
 an hour block further claims for an hour. Show the approver before Finish. Issue a one-use 60-second grant, bound to

@@ -100,8 +100,8 @@ for (const engine of [chromium, firefox, webkit]) {
       expect(posts).toHaveLength(0)
       await page.getByRole('checkbox').check()
       await button.click()
-      await expect(page.locator('code')).toBeVisible()
-      const link = (await page.locator('code').textContent()) ?? ''
+      await expect(page.locator('#approval code')).toBeVisible()
+      const link = (await page.locator('#approval code').textContent()) ?? ''
       expect(link).toMatch(/^link [A-Z0-9]{4}$/)
       for (const text of [link, link.replace('link', 'yes')]) {
         await service.ingress({
@@ -117,7 +117,7 @@ for (const engine of [chromium, firefox, webkit]) {
       }
       const finish = page.getByRole('button', { name: 'Finish' })
       await expect(finish).toBeVisible()
-      await expect(page.locator('#status')).toContainText('Example Owner')
+      await expect(page.locator('#name')).toHaveText('Example Owner')
       expect(new URL(page.url()).origin).toBe(issuer)
       await finish.click()
       await page.waitForURL(redirect + '?**')

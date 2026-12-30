@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import type { Db } from '../storage/database.js'
 import { type Client, createClients, matches, OAuthError, requireValid, saveClient } from './clients.js'
-import { consentPage, page, waitingPage } from './connect-page.js'
+import { consentPage, errorPage, waitingPage } from './connect-page.js'
 import { allowedDm, displayLabel } from './membership.js'
 import type { AgentRuntime, ClientApp, EndAccess, Login } from './types.js'
 
@@ -282,7 +282,7 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
       'Set-Cookie',
       cookieName(id) + '=' + cookie + '; Path=/; Max-Age=1200; HttpOnly; Secure; SameSite=Lax'
     )
-    return consentPage(nonce, client, request, mac('connect:' + id + ':' + cookie), id)
+    return consentPage(nonce, client, request, mac('connect:' + id + ':' + cookie), id, config.publicUrl)
   }
 
   function connect(req: IncomingMessage, params: URLSearchParams, address: string) {
@@ -330,7 +330,7 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
       )
       return code
     })
-    return { id, code }
+    return { id, code, app: auth.client.app }
   }
 
   function status(req: IncomingMessage, params: URLSearchParams) {
@@ -350,7 +350,7 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
       if (login.state !== 'approved') return { status: 'expired' }
       const name = approver(runtime, db, login.subject_id)
       if (!name) return { status: 'denied' }
-      return { status: 'approved', name, csrf: mac('finish:' + id + ':' + cookie + ':' + name) }
+      return { status: 'approved', name, machine: login.machine, csrf: mac('finish:' + id + ':' + cookie + ':' + name) }
     })
   }
 
@@ -496,7 +496,7 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
       'Cache-Control': 'no-store',
       'Referrer-Policy': 'no-referrer',
       'X-Frame-Options': 'DENY',
-      'Content-Security-Policy': `default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' http://localhost:* http://127.0.0.1:* http://[::1]:* https://localhost:* https://127.0.0.1:* https://[::1]:*; connect-src 'self'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'`
+      'Content-Security-Policy': `default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' http://localhost:* http://127.0.0.1:* http://[::1]:* https://localhost:* https://127.0.0.1:* https://[::1]:*; connect-src 'self'; font-src data:; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'`
     }
     function send(status: number, data: unknown, html = false) {
       runtime.log('agents.login', { route, status })
@@ -524,9 +524,9 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
           limit('authorize' + address, now, 60, hour)
           return send(200, await authorize(paramsFromQuery(), res, nonce), true)
         case 'POST /oauth/connect': {
-          const { id, code } = connect(req, unique(new URLSearchParams(await body(req, 4096))), address)
+          const { id, code, app } = connect(req, unique(new URLSearchParams(await body(req, 4096))), address)
           if (req.headers.accept === 'application/json') return send(200, { code })
-          return send(200, waitingPage(nonce, id, code), true)
+          return send(200, waitingPage(nonce, id, code, app), true)
         }
         case 'GET /oauth/connect/status':
           return send(200, status(req, paramsFromQuery()))
@@ -551,8 +551,7 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
       }
     } catch (error) {
       const problem = error instanceof OAuthError ? error : new OAuthError()
-      if (isPage)
-        return send(problem.status, page(nonce, '<h1>Cannot Connect</h1><p>Start a new login in your agent.</p>'), true)
+      if (isPage) return send(problem.status, errorPage(nonce), true)
       return send(problem.status, { error: problem.message })
     }
   }
