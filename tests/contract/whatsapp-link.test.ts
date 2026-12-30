@@ -1264,6 +1264,71 @@ describe('managed WhatsApp pairing states', () => {
     }
   })
 
+  it('keeps a later contradiction when an earlier run of the binding is reported after it', () => {
+    const { root, link, invalidated, ready, pair, send, sync } = setup()
+    const first = ready()
+    send({ type: 'failed', reason: 'logged_out' })
+    const second = pair()
+    send({ type: 'linked', account: ACCOUNT })
+    link.confirm({ attemptId: second.attemptId })
+    send({ type: 'failed', reason: 'bridge_exited' })
+    const path = join(root, 'standalone', 'whatsapp.json')
+    const good = stored(root)
+    writeFileSync(path, 'damaged')
+    for (const [attemptId, generation] of [
+      [second.attemptId, 2],
+      [first.attemptId, 1]
+    ] as const)
+      expect(refusal(() => sync({ account: observed(OTHER, attemptId, generation) }))).toEqual(UNAVAILABLE)
+    writeFileSync(path, good)
+    sync()
+    expect(link.view()).toMatchObject({ state: 'failed', reason: 'wrong_account', generation: 2 })
+    expect(invalidated).toEqual([bound(ACCOUNT, 1)])
+  })
+
+  it('counts the life of a code from its arrival, not from the end of the reads behind it', () => {
+    for (const [ttl, kept] of [
+      [200, false],
+      [2_000, true]
+    ] as const) {
+      const { time, link, runtimeId, pair, ahead } = setup()
+      const { attemptId, generation } = pair()
+      const expiresAt = ahead(ttl)
+      let slow = true
+      // Only the reads behind the event are slow: the helpers would read the record before it arrives.
+      disk.onOpen = (path) => {
+        if (slow && path.endsWith('whatsapp.json')) {
+          slow = false
+          time.advance(1_200)
+        }
+      }
+      const code = { type: 'code', ordinal: 1, size: 21, modules: MODULES, expiresInMs: ttl }
+      link.event({ schemaVersion: 3, runtimeId, attemptId, generation, ...code })
+      expect(slow).toBe(false)
+      if (kept) expect(link.code({ attemptId }).expiresAt).toBe(expiresAt)
+      else expect(refusal(() => link.code({ attemptId }))).toEqual([410, 'code_expired'])
+    }
+  })
+
+  it('counts the lease of a successor from its arrival, however long its reads took', () => {
+    const { time, link, pair } = setup()
+    pair()
+    time.advance(10_000)
+    const successor = syncBody(randomUUID())
+    let slow = true
+    disk.onOpen = (path) => {
+      if (slow && path.endsWith('whatsapp.json')) {
+        slow = false
+        time.advance(3_000)
+      }
+    }
+    link.sync(successor)
+    expect(slow).toBe(false)
+    expect(link.view()).toMatchObject({ state: 'failed', reason: 'runtime_lost' })
+    time.advance(7_000)
+    expect(() => link.sync(syncBody(randomUUID()))).not.toThrow()
+  })
+
   it('ends the grants of a binding once when its bridge reports another account', () => {
     const { link, ready, connected, invalidated, send, pair } = setup()
     ready()
@@ -1387,7 +1452,7 @@ describe('managed WhatsApp pairing states', () => {
 
 const ids = (view: ReturnType<WhatsAppLink['view']>) => ({ attemptId: view.attemptId, generation: view.generation })
 
-async function start(root: string) {
+async function start(root: string, settled = true) {
   const time = clock()
   const app = await createApp({
     config: testConfig((value) => {
@@ -1404,7 +1469,7 @@ async function start(root: string) {
   })
   apps.push(app)
   app.completeStartup()
-  time.advance(10_000)
+  if (settled) time.advance(10_000)
   const core = await app.listen(0, '127.0.0.1')
   const site = await app.listenSite(0, '127.0.0.1')
   const token = (file: string) => readFileSync(join(root, 'standalone', file), 'utf8').trim()
@@ -1916,6 +1981,48 @@ describe('managed WhatsApp routes', () => {
       expect(readFileSync(path, 'utf8')).toBe(damaged)
       expect(logs.join('\n')).toContain('whatsapp.state_unavailable')
       expect(logs.join('\n')).not.toContain(ACCOUNT)
+    }
+  })
+
+  it('excludes a Hermes attachment at its start although the link could not be loaded', async () => {
+    const connect = {
+      schemaVersion: 2,
+      adapterVersion: 'hermes-v0.23.4',
+      profile: 'fixture',
+      action: 'connect',
+      capabilities: ['text']
+    }
+    const cases = [
+      ['whatsapp-link.token', true, 409],
+      ['whatsapp.json', true, 409],
+      // Neither a binding that is not ready nor no binding at all can have a bridge in `run`.
+      ['whatsapp-link.token', 'unlinked', 200],
+      ['whatsapp-link.token', false, 200]
+    ] as const
+    for (const [file, binding, status] of cases) {
+      const before = setup()
+      if (binding) {
+        const { generation } = before.ready()
+        if (binding === 'unlinked') before.link.unlink({ expectedGeneration: generation })
+      }
+      writeFileSync(join(before.root, 'standalone', file), 'damaged\n')
+      // The token file is read for the link only after it is damaged.
+      const f = await start(before.root, false)
+      const attach = async () => {
+        const response = await fetch(f.gateway + '/v2/aira/attach-check', {
+          method: 'POST',
+          headers: { authorization: 'Bearer ' + f.adapter, 'content-type': 'application/json' },
+          body: JSON.stringify({ ...connect, deadlineMs: f.time.now().getTime() + 5_000 })
+        })
+        return [response.status, ((await response.json()) as { error?: { code: string } }).error?.code]
+      }
+      const label = `${file}, binding ${binding}`
+      const refused = [409, 'whatsapp_runtime_active']
+      expect(await attach(), label).toEqual(status === 409 ? refused : [200, undefined])
+      f.time.advance(9_999)
+      expect(await attach(), label).toEqual(status === 409 ? refused : [200, undefined])
+      f.time.advance(1)
+      expect(await attach(), label).toEqual([200, undefined])
     }
   })
 

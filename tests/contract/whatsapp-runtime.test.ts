@@ -37,7 +37,9 @@ const disk = vi.hoisted(() => ({
   /** A file that cannot be read right now. */
   unreadable: undefined as string | undefined,
   /** A file that cannot be opened right now. */
-  unopenable: undefined as string | undefined
+  unopenable: undefined as string | undefined,
+  /** Runs as a file is read or opened. A test makes that read slow with it. */
+  onRead: undefined as ((path: string) => void) | undefined
 }))
 const failure = () => Object.assign(new Error('EIO'), { code: 'EIO' })
 vi.mock('node:fs', async (load) => {
@@ -47,6 +49,7 @@ vi.mock('node:fs', async (load) => {
     if (disk.unopenable !== undefined && String(path).endsWith(disk.unopenable)) throw failure()
     if (String(path).endsWith('/aira-attempt.json') && typeof rest[0] === 'number' && rest[0] & fs.constants.O_CREAT)
       disk.onMarkerOpen?.()
+    disk.onRead?.(String(path))
     const fd = fs.openSync(path, ...rest)
     if (String(path).endsWith('/session')) sessions.add(fd)
     else sessions.delete(fd)
@@ -70,6 +73,7 @@ vi.mock('node:fs', async (load) => {
   }
   const readFileSync = ((...args: Parameters<typeof fs.readFileSync>) => {
     if (disk.unreadable !== undefined && String(args[0]).endsWith(disk.unreadable)) throw failure()
+    disk.onRead?.(String(args[0]))
     return fs.readFileSync(...args)
   }) as typeof fs.readFileSync
   /** A marker published by renaming over its path counts like one opened in place. */
@@ -104,6 +108,7 @@ afterEach(async () => {
   disk.removals = undefined
   disk.unreadable = undefined
   disk.unopenable = undefined
+  disk.onRead = undefined
 })
 
 const until = (check: () => unknown) => vi.waitFor(check, { timeout: 8000, interval: 20 })
@@ -899,6 +904,102 @@ describe('managed WhatsApp runtime', () => {
     f.elapse(5_000)
     await f.state('unlinked', 'session_missing')
   })
+
+  it('counts the tolerance of an incomplete session from the start of the read', async () => {
+    const f = await setup()
+    f.start(200_000)
+    await f.ready()
+    const creds = join(f.session, 'creds.json')
+    let slow = true
+    disk.onRead = (path) => {
+      if (slow && path === creds && readdirSync(f.session).length && statSync(creds).size === 1) {
+        slow = false
+        f.elapse(4_000)
+      }
+    }
+    writeFileSync(creds, '{')
+    await until(() => expect(slow).toBe(false))
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    f.elapse(1_500)
+    // Well before the 3.5 seconds that would be left if the tolerance had started after the read.
+    await vi.waitFor(async () => expect(await f.core.view()).toMatchObject({ reason: 'session_missing' }), {
+      timeout: 2_000,
+      interval: 20
+    })
+  })
+
+  it('repeats an unread session no longer than five seconds from the start of the last good read', async () => {
+    const session = join(tmpDir('aira-wa-known-'), 'session')
+    mkdirSync(session, { mode: 0o700 })
+    const attemptId = randomUUID()
+    writeFileSync(join(session, 'creds.json'), JSON.stringify(syntheticCreds()), { mode: 0o600 })
+    writeFileSync(join(session, 'aira-attempt.json'), JSON.stringify({ attemptId }), { mode: 0o600 })
+    const bundle = fakeBundle()
+    const reported: unknown[] = []
+    let time = 0
+    let slow = true
+    disk.onRead = (path) => {
+      if (slow && path.endsWith('/aira-attempt.json')) {
+        slow = false
+        time += 4_000
+      }
+    }
+    const runtime = createRuntime({
+      client: {
+        ...createLinkClient('http://core.invalid', 'a'.repeat(64)),
+        sync: async (body) => {
+          reported.push((body as { session: unknown }).session)
+          if (reported.length === 1) {
+            // The next read fails, 5.5 seconds after the good one began.
+            disk.unopenable = '/aira-attempt.json'
+            time += 1_500
+          }
+          return undefined
+        }
+      },
+      bridgeDir: bundle.dir,
+      sessionDir: session,
+      bundleId: bundle.registry.id,
+      buildSha: 'unknown',
+      registry: bundle.registry,
+      treeId: bundle.tree,
+      monotonic: () => time,
+      log: () => {},
+      syncMs: 10
+    })
+    runtimes.push(runtime)
+    runtime.start()
+    await until(() => expect(reported.length).toBeGreaterThan(1))
+    expect(reported.slice(0, 2)).toEqual([attemptId, 'unknown'])
+  })
+
+  it('takes only a phone-number identity for an account', async () => {
+    for (const [id, account] of [
+      ['1234567890:7@s.whatsapp.net', '1234567890'],
+      ['123456789:7@lid', undefined],
+      ['123456789:7@hosted', undefined],
+      ['123456789:7@x', undefined],
+      ['123456789', undefined],
+      ['1234567890_1:7@s.whatsapp.net', '1234567890']
+    ] as const) {
+      const f = await setup()
+      const runtime = f.start()
+      await f.pair()
+      writeFileSync(join(f.control, 'identity'), id)
+      f.trigger('scan')
+      if (account) {
+        await f.state('linked_unapproved')
+        expect(await f.core.view(), id).toMatchObject({ account })
+      } else {
+        await f.state('failed', 'bridge_exited')
+        expect(
+          f.sent.map((event) => event['type']),
+          id
+        ).not.toContain('linked')
+      }
+      await runtime.stop()
+    }
+  }, 30_000)
 
   it('counts the silence from when the last answered request was sent', async () => {
     const f = await setup()

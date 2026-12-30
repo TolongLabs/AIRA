@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import {
-  accountSchema,
   type BundleRegistry,
   type LinkAnswer,
   type LinkReason,
+  parseIdentity,
   type RuntimePhase,
   STOP_AFTER_MS
 } from '../whatsapp/protocol.js'
@@ -76,11 +76,11 @@ type Outgoing = Attempt & Record<string, unknown> & { type: string }
 
 const keyOf = (answer: LinkAnswer): string => `${answer.desired}:${answer.attemptId}:${answer.generation}`
 
-/** WhatsApp gives `<number>:<device>@<server>`. The owner compares the number. */
+/** The owner compares a phone number, so no other kind of identity is an account. */
 function accountOf(user: unknown): string | undefined {
   const id = (user as { id?: unknown } | null)?.id
-  if (typeof id !== 'string') return undefined
-  return accountSchema.safeParse(id.split(/[:@]/, 1)[0]).data
+  const identity = typeof id === 'string' ? parseIdentity(id) : undefined
+  return identity?.server === 's.whatsapp.net' ? identity.number : undefined
 }
 
 export function createRuntime(options: RuntimeOptions) {
@@ -360,21 +360,24 @@ export function createRuntime(options: RuntimeOptions) {
 
   /** What the directory holds. While a bridge may be writing it, a short incomplete spell is no loss. */
   function readSession(): string | null {
+    // The tolerance counts from before the read, however long that takes.
+    const readAt = monotonic()
     const complete = sessionAttempt(options.sessionDir, false)
     if (complete === 'unknown') return complete
     if (complete !== null || (running === undefined && !isStopping)) {
       unreadableSince = undefined
       return complete
     }
-    unreadableSince ??= monotonic()
+    unreadableSince ??= readAt
     return monotonic() - unreadableSince < REWRITE_TOLERANCE_MS ? sessionAttempt(options.sessionDir, true) : null
   }
 
   /** What to report. A read that fails for a moment repeats what was read before, and never longer than this. */
   function session(): string | null {
+    const readAt = monotonic()
     const read = readSession()
     if (read !== 'unknown') {
-      known = read === null ? undefined : { attemptId: read, at: monotonic() }
+      known = read === null ? undefined : { attemptId: read, at: readAt }
       return read
     }
     return known && monotonic() - known.at < REWRITE_TOLERANCE_MS ? known.attemptId : read

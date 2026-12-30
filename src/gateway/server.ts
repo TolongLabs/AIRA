@@ -50,6 +50,8 @@ export interface GatewayServerOptions {
   photoGateway?: PhotoGateway
   /** Standalone only. The managed WhatsApp runtime's link routes, with their own credential. */
   whatsapp?: WhatsAppLink
+  /** Set when that link could not be loaded: true while a bridge of an earlier process may still run. */
+  whatsappUnloadedStart?: () => boolean
   /** More fields for the health report, such as the newest snapshot. The updater reads them. */
   health?: () => Record<string, unknown>
   /** Called after each turn request has been answered. It must not throw. */
@@ -469,7 +471,8 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
       const attaches = action === 'v1Attach' || action === 'v2Attach' || action === 'v3AttachPhoto'
       try {
         // Disconnect and downgrade stay allowed (docs/trd/whatsapp-runtime.md#runtime-at-a-glance).
-        if (attaches && (input as { action?: unknown } | null)?.action === 'connect' && options.whatsapp?.active())
+        const managed = (): boolean => Boolean(options.whatsapp?.active() || options.whatsappUnloadedStart?.())
+        if (attaches && (input as { action?: unknown } | null)?.action === 'connect' && managed())
           throw new StandaloneGatewayError(409, 'whatsapp_runtime_active')
         if (action === 'v1Attach') {
           if (response.destroyed) return

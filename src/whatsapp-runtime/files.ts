@@ -19,7 +19,7 @@ import {
   readPrivateText,
   syncDirectory
 } from '../config/private-store.js'
-import type { BundleRegistry } from '../whatsapp/protocol.js'
+import { type BundleRegistry, parseIdentity } from '../whatsapp/protocol.js'
 
 // What must be true on disk before the bridge starts (docs/trd/whatsapp-runtime.md#closed-by-default).
 
@@ -121,15 +121,13 @@ const bytes = (length: number) =>
       .regex(BASE64)
       .refine((data) => Buffer.from(data, 'base64').length === length)
   })
-/** The device identity as the pinned library's `jidEncode` writes it. */
-const IDENTITY = /^[0-9]{5,20}(_[0-9]+)?(:[0-9]+)?@(s\.whatsapp\.net|lid|hosted|hosted\.lid)$/
 const keyPair = z.object({ private: bytes(32), public: bytes(32) })
 /**
  * What the pinned library needs to log in again instead of showing a code: the account and device it logs in as, the
  * noise key of the handshake, and the Signal identity, signed pre-key and registration id of its sessions.
  */
 const credsSchema = z.object({
-  me: z.object({ id: z.string().regex(IDENTITY) }),
+  me: z.object({ id: z.string().refine((id) => parseIdentity(id) !== undefined) }),
   noiseKey: keyPair,
   signedIdentityKey: keyPair,
   signedPreKey: z.object({ keyPair, signature: bytes(64), keyId: z.number().int().nonnegative() }),

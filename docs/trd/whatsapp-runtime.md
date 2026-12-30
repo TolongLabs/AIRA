@@ -202,7 +202,8 @@ still to be stored, or in a later attempt that has not linked again. Recovery se
 it never publishes a result that a contradiction has already overtaken. The grants still to end are a list of bindings,
 each listed once. The core stores the list before it ends any of them, together with or before the recovered state, and
 a recovery ends all of them before it opens the link. A linked state becomes `failed` with `wrong_account` or `unlinked`
-with `session_missing`; so does the ended run that showed the wrong account. A later attempt that only kept the binding
+with `session_missing`; so does the ended run that showed the wrong account. The core remembers every generation that
+showed it, so a report of an earlier run never replaces that of a later one. A later attempt that only kept the binding
 keeps its own state without it. An open one goes on: the owner started it on purpose, its pairing starts from an empty
 session, and its link makes a new binding that the owner confirms.
 
@@ -216,6 +217,11 @@ that long between a freshness check and the removal behind it can still delete o
 
 An attempt and a code end at their stored time or after the same span on the monotonic clock, whichever comes first. A
 changed wall clock never extends them.
+
+The core reads both clocks when a synchronization or an event enters it, before it reads any file. A code's expiry, the
+lease, the last word on a pairing bridge and the times in the limits above count from that moment. A code whose deadline
+passed while the core processed it is never kept or returned. The runtime likewise measures the five seconds that it
+tolerates an unread or incomplete session from the start of the read.
 
 The core keeps a code in memory only. It drops the code on replacement, when the pairing bridge is gone, expiry, scan,
 cancel and shutdown. The owner gets a code only while the pairing bridge is known to be alive: until the code's own
@@ -311,11 +317,13 @@ read changes nothing.
   only a report with its own attempt and generation. A binding that a later attempt keeps without having linked again,
   or that an ended run keeps, takes a report of an earlier generation too, from the binding's own generation on. For any
   other binding the report changes nothing and counts as answered. The core answers `run` only while no such account
-  differs from the bound one. It proves nothing about a bridge that runs now. The runtime keeps each observation until
-  the core has answered it, also when the bridge disconnects first, sends no `failed` or `linked` event of that attempt
-  and generation before then and no `unlinked` event while any observation of that attempt is open, sends every
-  observation of one bridge run before it starts the next one, and stops the bridge by itself when a second account
-  appears.
+  differs from the bound one. It proves nothing about a bridge that runs now. The `id` is the phone number of the
+  identity that the bridge reported, `<number>[_agent][:device]@s.whatsapp.net`. Only that server names a phone number:
+  an `@lid` identity, another server or no server is no account, and ends the run or the pairing with `bridge_exited`.
+  The runtime keeps each observation until the core has answered it, also when the bridge disconnects first, sends no
+  `failed` or `linked` event of that attempt and generation before then and no `unlinked` event while any observation of
+  that attempt is open, sends every observation of one bridge run before it starts the next one, and stops the bridge by
+  itself when a second account appears.
 - `connected` is true only while a bridge is connected now, and only about the bridge run that the `account` of the same
   sync came from. `online` needs it and the bound account. In a pairing it means that the code was scanned, and it stays
   true until the attempt ends: the runtime drops its queued codes, takes no further one and reports it at once. `online`
@@ -327,7 +335,8 @@ read changes nothing.
   after its own start, the core answers `idle` to a runtime that has no running bridge, gives it no lease, changes no
   binding because of it. Only the phase tells whether a bridge exists: `pairing`, `running` or `stopping`. An `account`
   without a bridge gets 503 `starting`, so the runtime keeps it and reports it again. In that window the core also
-  refuses Hermes attachments when a binding is `ready`. Both sides measure these times with a monotonic clock. The
+  refuses Hermes attachments when a binding is `ready`, also when it could not load the link
+  ([Damaged state](#recovery-and-removal)). Both sides measure these times with a monotonic clock. The
   runtime checks that its answer is still fresh after the bundle check, and again immediately before every change to the
   session directory and before it starts the bridge. When it stops a pairing bridge for lack of contact, it ends that
   attempt with `runtime_lost` and drops its queued codes; when it stops one because the core answers `idle`, with
@@ -399,6 +408,12 @@ capability with their own contract.
   a pairing event or a new attempt needs a newly judged synchronization. To recover, restore `whatsapp.json` and
   `whatsapp-link.token` in `<data>/standalone` from one backup, or move both aside to start without a binding. Then
   restart AIRA and run `aira whatsapp prepare --apply`.
+
+  A core that finds damage at its start has no link for the whole life of the process: the runtime gets no valid answer
+  and its bridge stops. In the first ten seconds, while a bridge of the earlier process may still run, the core refuses
+  every Hermes attachment with 409 `whatsapp_runtime_active`, unless the stored binding file is absent or reads as valid
+  with a state other than `ready`. After those ten seconds it refuses none.
+
 - **Remove:** touches only the paths and the Compose project in the host receipt. It leaves chats and settings intact.
 - **Restore:** a backup holds the binding and the link credential, never the session. When a runtime reports
   another `session`, or none, for a linked binding, the core moves it to `unlinked` with `session_missing` and

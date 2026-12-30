@@ -91,6 +91,7 @@ const storedSchema = recordSchema.refine((value) => {
   return ended ? attemptId !== null : attemptId !== null && bundleId !== null && binding !== null
 })
 type LinkRecord = z.infer<typeof recordSchema>
+const recordPath = (dataRoot: string): string => join(dataRoot, 'standalone', 'whatsapp.json')
 export type LinkState = LinkRecord['state']
 /** A record still to be stored, and the bindings whose grants all end before it is. */
 type Plan = { next: LinkRecord; ends: Binding[] }
@@ -118,6 +119,22 @@ export class CredentialsNotSeparate extends Error {
   constructor() {
     super('private credentials are not separate')
   }
+}
+
+/**
+ * For a core that could not load its link: whether a Hermes attachment is still refused. In the start window, the bridge
+ * of a stored `ready` binding may run unheard, and only a record that reads as something else rules that out.
+ */
+export function unloadedStartExclusion(dataRoot: string, monotonic: () => number = () => performance.now()) {
+  const startedAt = monotonic()
+  let possible = true
+  try {
+    const stored = readPrivateText(recordPath(dataRoot), RECORD_BYTES)
+    possible = stored !== undefined && storedSchema.parse(JSON.parse(stored)).state === 'ready'
+  } catch {
+    // What cannot be read rules nothing out.
+  }
+  return (): boolean => possible && monotonic() - startedAt < START_WAIT_MS
 }
 
 export interface LinkOptions {
@@ -167,7 +184,7 @@ const encode = (record: LinkRecord): string => JSON.stringify(record) + '\n'
 export function createWhatsAppLink(options: LinkOptions) {
   const now = options.now ?? (() => new Date())
   const monotonic = options.monotonic ?? (() => performance.now())
-  const path = join(options.dataRoot, 'standalone', 'whatsapp.json')
+  const path = recordPath(options.dataRoot)
   const tokenPath = join(options.dataRoot, 'standalone', LINK_TOKEN_FILE)
   // A stored binding without its credential is damage: a new one would hide that.
   if (readPrivateText(path, RECORD_BYTES) !== undefined && readPrivateText(tokenPath, 65) === undefined)
@@ -208,8 +225,8 @@ export function createWhatsAppLink(options: LinkOptions) {
   /** A file was damaged. Events and a new attempt wait for a newly judged synchronization. */
   let suspect = false
   // Contradictions, by binding. They are noted before anything that can fail, and follow the binding wherever it is.
-  /** Bindings that a bridge showed another account for, with the generation of that bridge. */
-  const refused = new Map<string, number>()
+  /** Bindings that a bridge showed another account for, with the generations of those bridges. */
+  const refused = new Map<string, Set<number>>()
   /** Bindings of which the runtime has no session. */
   const lost = new Set<string>()
   /** The monotonic end of the open attempt, so that a changed wall clock never extends it. */
@@ -239,7 +256,8 @@ export function createWhatsAppLink(options: LinkOptions) {
     const ends = unique([...plan.ends, binding!])
     const end = { ...next, binding: null }
     // A later attempt that only kept the binding goes on, or keeps its own outcome, without it.
-    const own = isLinked(next.state) || (next.state !== 'awaiting_scan' && refused.get(key) === next.generation)
+    const own =
+      isLinked(next.state) || (next.state !== 'awaiting_scan' && refused.get(key)?.has(next.generation) === true)
     if (next.state !== 'awaiting_scan' && lost.has(key))
       return {
         ends,
@@ -541,11 +559,11 @@ export function createWhatsAppLink(options: LinkOptions) {
       )
     })
 
-  function claim(runtimeId: string): Runtime {
+  function claim(runtimeId: string, arrived: number): Runtime {
     if (runtime?.id !== runtimeId)
       runtime = {
         id: runtimeId,
-        lastSeen: monotonic(),
+        lastSeen: arrived,
         judged: false,
         compatible: false,
         phase: 'idle',
@@ -589,8 +607,10 @@ export function createWhatsAppLink(options: LinkOptions) {
       if (!held?.binding) continue
       // An ended run keeps no session, so only a linked binding can miss one. A session that was not read is no news.
       if (isLinked(held.state) && session !== 'unknown' && session !== held.attemptId) lost.add(keyOf(held.binding))
-      if (account && account.id !== held.binding.account && ranFor(account, held))
-        refused.set(keyOf(held.binding), account.generation)
+      if (account && account.id !== held.binding.account && ranFor(account, held)) {
+        const key = keyOf(held.binding)
+        refused.set(key, (refused.get(key) ?? new Set()).add(account.generation))
+      }
     }
   }
 
@@ -602,14 +622,14 @@ export function createWhatsAppLink(options: LinkOptions) {
   }
 
   /** A code is worth nothing once its bridge is gone or has connected. One that has expired stays expired. */
-  function reportPairing(data: Sync): void {
+  function reportPairing(data: Sync, arrived: number): void {
     // Scanned or gone is a fact about the attempt: no later report takes it back.
     const past = pairing?.attemptId === record.attemptId && pairing.gone
     if (data.phase === 'pairing') {
       // A pairing report of another attempt or generation says nothing about this bridge.
       if (data.attemptId === null || data.attemptId !== record.attemptId || data.generation !== record.generation)
         return
-      pairing = { attemptId: data.attemptId, at: monotonic(), gone: past || data.connected }
+      pairing = { attemptId: data.attemptId, at: arrived, gone: past || data.connected }
     } else if (pairing) pairing.gone = true
     if (pairing?.gone && code !== 'expired') code = undefined
   }
@@ -636,6 +656,7 @@ export function createWhatsAppLink(options: LinkOptions) {
   }
 
   function sync(input: unknown): LinkAnswer {
+    const arrived = monotonic()
     const parsed = syncSchema.safeParse(input)
     if (parsed.success) {
       const { runtimeId, seq } = parsed.data
@@ -678,9 +699,9 @@ export function createWhatsAppLink(options: LinkOptions) {
         return answer('idle')
       }
     }
-    const current = claim(data.runtimeId)
+    const current = claim(data.runtimeId, arrived)
     Object.assign(current, {
-      lastSeen: monotonic(),
+      lastSeen: arrived,
       judged: false,
       compatible: data.bundleId === options.bundleId && data.buildSha === options.buildSha,
       phase: data.phase,
@@ -690,7 +711,7 @@ export function createWhatsAppLink(options: LinkOptions) {
       attemptId: data.attemptId,
       generation: data.generation
     })
-    reportPairing(data)
+    reportPairing(data, arrived)
     requireIntact()
     try {
       return guarded(() => {
@@ -705,7 +726,7 @@ export function createWhatsAppLink(options: LinkOptions) {
     }
   }
 
-  function apply(data: z.infer<typeof eventSchema>): void {
+  function apply(data: z.infer<typeof eventSchema>, arrived: { wall: number; monotonic: number }): void {
     refresh()
     if (!runtime || runtime.id !== data.runtimeId || !alive()) throw new LinkError(409, 'runtime_conflict')
     if (!runtime.compatible) throw new LinkError(409, 'bundle_mismatch')
@@ -721,13 +742,15 @@ export function createWhatsAppLink(options: LinkOptions) {
           // Only a later code replaces one: a repeat extends nothing, and an earlier one never comes back.
           if (data.ordinal <= ordinal) return
           ordinal = data.ordinal
-          // Both ends come from the core's own clocks: the wall one for the owner, the monotonic one to decide.
-          code = {
+          // Both ends count from the arrival, on the core's own clocks: the wall one for the owner, the monotonic one
+          // to decide. The reads behind it may have used them up.
+          const next = {
             size: data.size,
             modules: data.modules,
-            expiresAt: Math.min(now().getTime() + data.expiresInMs, Date.parse(record.expiresAt!)),
-            deadline: monotonic() + data.expiresInMs
+            expiresAt: Math.min(arrived.wall + data.expiresInMs, Date.parse(record.expiresAt!)),
+            deadline: arrived.monotonic + data.expiresInMs
           }
+          code = ended(next) ? 'expired' : next
           return
         }
       case 'linked': {
@@ -754,12 +777,13 @@ export function createWhatsAppLink(options: LinkOptions) {
   }
 
   function event(input: unknown): void {
+    const arrived = { wall: now().getTime(), monotonic: monotonic() }
     const data = parse(eventSchema, input)
     // Not heard yet, so not refused for good: the runtime sends it again.
     if (starting() && runtime?.id !== data.runtimeId) throw new LinkError(503, 'starting')
     requireIntact()
     if (suspect) throw new LinkError(503, 'starting')
-    guarded(() => apply(data))
+    guarded(() => apply(data, arrived))
   }
 
   return {

@@ -12,8 +12,10 @@ const session = value('session')
 const home = join(dirname(session), 'control')
 const emit = (event) => process.stdout.write(JSON.stringify({ ts: Date.now(), ...event }) + '\n')
 const account = () => (existsSync(join(home, 'account')) ? readFileSync(join(home, 'account'), 'utf8') : '1234567890')
-const connected = () =>
-  emit({ event: 'connected', user: { id: account() + ':7@s.whatsapp.net', name: 'sentinel-name' } })
+// A test may name the whole identity, as the library reports it.
+const identity = () =>
+  existsSync(join(home, 'identity')) ? readFileSync(join(home, 'identity'), 'utf8') : account() + ':7@s.whatsapp.net'
+const connected = () => emit({ event: 'connected', user: { id: identity(), name: 'sentinel-name' } })
 
 writeFileSync(join(home, 'started.tmp'), JSON.stringify({ pid: process.pid, args, env: process.env, pairOnly }))
 renameSync(join(home, 'started.tmp'), join(home, 'started.json'))

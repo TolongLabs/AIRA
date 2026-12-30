@@ -46,6 +46,15 @@ const generation = z.number().int().nonnegative()
 export const accountSchema = z.string().regex(/^[0-9]{5,20}$/)
 export const bundleIdSchema = z.string().regex(/^[0-9a-f]{64}$/)
 
+/** A device identity as the pinned library's `jidEncode` writes it: `<number>[_agent][:device]@<server>`. */
+const IDENTITY = /^([0-9]{5,20})(?:_[0-9]+)?(?::[0-9]+)?@(s\.whatsapp\.net|lid|hosted|hosted\.lid)$/
+
+/** The number and server of an identity, or nothing. The number is a phone number only at `s.whatsapp.net`. */
+export function parseIdentity(id: string): { number: string; server: string } | undefined {
+  const [, number, server] = IDENTITY.exec(id) ?? []
+  return number && server ? { number, server } : undefined
+}
+
 export const syncSchema = z.strictObject({
   schemaVersion: z.literal(3),
   runtimeId: z.uuid(),
