@@ -463,6 +463,7 @@ def observe(home, manifest, quick=True):
     image = None
     route = None
     chatbot_reason = None
+    docker_unverified = False
     try:
         project = _project(home, manifest)
         if project:
@@ -527,6 +528,7 @@ def observe(home, manifest, quick=True):
         else:
             warnings.append("No observed Compose project.")
     except compose.RunError:
+        docker_unverified = True
         state["service"] = "unhealthy"
         warnings.append("Docker state is unavailable.")
     except CommandError as exc:
@@ -556,7 +558,8 @@ def observe(home, manifest, quick=True):
             warnings.append("The configured image reference could not be validated.")
     return dict(state=state, checks=checks, warnings=warnings, dashboard=_dashboard(bindings),
                 manifest=manifest, project=project, mode=mode, bindings=bindings, imageId=image,
-                management=management, release=release, hermesRoute=route, chatbotReason=chatbot_reason)
+                management=management, release=release, hermesRoute=route, chatbotReason=chatbot_reason,
+                dockerUnverified=docker_unverified)
 
 
 def port_free(port):
