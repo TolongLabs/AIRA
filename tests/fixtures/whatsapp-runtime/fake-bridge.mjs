@@ -85,6 +85,7 @@ setInterval(() => {
   const path = join(home, 'trigger')
   if (!existsSync(path)) return
   const trigger = readFileSync(path, 'utf8')
+  if (trigger === '') return // created and not written yet
   rmSync(path)
   if (trigger === 'scan') {
     writeFileSync(join(session, 'creds.json'), JSON.stringify({ ...syntheticCreds(), sentinel: 'sentinel-secret' }))
