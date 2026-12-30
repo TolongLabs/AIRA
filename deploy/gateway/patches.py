@@ -710,8 +710,7 @@ AGENTS_FALLBACK = r'''    @staticmethod
             body = m.get("body")
             code = (m.get("isGroup") is False and isinstance(body, str)
                     and bool(login.fullmatch(body.translate(style).translate(spaces).strip(" "))))
-            # A newer poll may have enabled this chat: hold a code unless its saved mark says agents are off.
-            if code and (marks is None or marks.get(chat) is not False):
+            if code:  # A newer poll may have enabled this chat, whatever its saved mark says.
                 return True
             if marks is not None and chat not in marks:
                 return False
@@ -775,8 +774,7 @@ AGENTS_CODE_LINES = (
             body = m.get("body")
             code = (m.get("isGroup") is False and isinstance(body, str)
                     and bool(login.fullmatch(body.translate(style).translate(spaces).strip(" "))))
-            # A newer poll may have enabled this chat: hold a code unless its saved mark says agents are off.
-            if code and (marks is None or marks.get(chat) is not False):
+            if code:  # A newer poll may have enabled this chat, whatever its saved mark says.
                 return True
             if marks is not None and chat not in marks:
                 return False

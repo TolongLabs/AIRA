@@ -399,8 +399,33 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.answers["quote"] = {"is": "other"}
         code, reply = message("link 7K4P", "fixture-card"), message("sounds good", "fixture-card", mid="reply")
         for refusal in (OSError(), {"accepted": False}):
-            self.answers["ingress"] = refusal
-            self.assertEqual(await self.before(code, reply), [reply])
+            tried = asyncio.Event()
+
+            def refuse():
+                tried.set()
+                return refusal
+
+            self.answers["ingress"] = refuse
+            self.assertEqual(await self.before(code), [])
+            await asyncio.wait_for(tried.wait(), 2)
+            self.assertEqual(await self.before(reply), [reply])
+
+    async def test_a_poll_answered_before_the_deadline_decides(self):
+        clock = SimpleNamespace(monotonic=lambda: self.now, time=agents.time.time)
+        for answered, released in ((129.99, True), (130.0, False)):
+            with self.subTest(answered=answered), patch.object(agents, "time", clock):
+                self.now = 100.0
+                self.answers["poll"] = OSError()
+                # Two codes: the one behind the queue's head is judged in time too.
+                codes = [message("link 7K4P", mid="first"), message("no 1234", mid="second")]
+                self.assertEqual(await self.before(*codes), [])
+                await asyncio.sleep(0.01)
+                self.now = answered
+                self.answers["poll"] = {"chats": [], "members": [], "deliveries": []}
+                await agents.poll_once(self.adapter)
+                self.now = 130.0
+                self.assertEqual(await self.judged(), codes if released else [])
+        self.assertEqual(self.bodies("ingress"), [])
 
     async def test_code_never_delays_the_batch_that_brings_it(self):
         post = agents._post

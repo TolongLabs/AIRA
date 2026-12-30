@@ -206,12 +206,13 @@ chats.
 A code message is a DM that the core's login parser accepts: ignore the style marks, any JavaScript white space around
 it and between its two words, and letter case. Hold it from any DM, and judge it only by the marks of a poll that
 started after it arrived. If they enable its chat, send it to ingress without a quote lookup or a quoted id, and drop it
-unless its authorship is proven. Otherwise it is ordinary chat, and a reply to an agent card stays an agent event. Codes
-have their own ordered queue per chat and never delay other messages or their batch. A code wakes the poll, so the wait
-is usually under a second, plus the next fetch. A running poll cycle finishes its sends first. Drop a code that no such
-poll has judged within 30 seconds, and drop at once one longer than the ingress text limit of 16,384 UTF-16 units. A
-failed helper cannot know newer marks: the offline filter drops a code from every DM whose saved mark does not say that
-agents are off.
+unless its authorship is proven. Otherwise it is ordinary chat. A code that replies to an agent card in a chat with
+agents off stays an agent event, because the card may hold agent content. Codes have their own ordered queue per chat
+and never delay other messages or their batch. A code wakes the poll, so the wait is usually under a second, plus the
+next fetch. A running poll cycle finishes its sends first. The first such poll answered within 30 seconds decides, also
+when the helper acts on it later. Drop a code that none has judged by then, and drop at once one longer than the ingress
+text limit of 16,384 UTF-16 units. A failed helper cannot know newer marks: the offline filter drops every code from a
+DM, whatever the saved marks say.
 
 For an enabled DM with an open draft, poll also sets `approval: true` before card delivery. Offer short unquoted
 authored replies (up to 96 Unicode characters before trimming) to ingress with `approvalOnly: true`. Match complete
