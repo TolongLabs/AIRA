@@ -166,7 +166,8 @@ export function Picker({
       })
       return
     }
-    if (e.key === 'Enter' && shown[active]) {
+    // Enter on the closed picker is left to the button, which opens it. A focused option takes its own Enter.
+    if (e.key === 'Enter' && open && shown[active] && !(e.target as HTMLElement).closest('[role="option"]')) {
       e.preventDefault()
       commit(shown[active].value)
     }

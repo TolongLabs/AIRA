@@ -265,6 +265,10 @@ describe('starter selection', () => {
     }
   })
 
+  it('words an unverifiable character refusal', () => {
+    expect(reasonText(new CoreError(409, 'unverifiable_character'))).toContain('could not be read in full')
+  })
+
   it('words a stale character refusal', () => {
     expect(reasonText(new CoreError(409, 'stale_character'))).toContain('changed since you previewed it')
   })
