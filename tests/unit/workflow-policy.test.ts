@@ -21,6 +21,7 @@ interface Job {
   secrets?: unknown
   environment?: unknown
   permissions?: Permissions
+  concurrency?: unknown
   'runs-on'?: unknown
   strategy?: { matrix?: Record<string, unknown> }
   outputs?: Record<string, string>
@@ -30,6 +31,7 @@ interface Job {
 interface Workflow {
   on: string | string[] | Record<string, unknown>
   permissions?: Permissions
+  concurrency?: { group: string }
   env?: Record<string, string>
   jobs: Record<string, Job>
 }
@@ -39,6 +41,8 @@ const files = Object.fromEntries(
   readdirSync(directory).map((file) => [file, readFileSync(join(directory, file), 'utf8')])
 )
 const workflows = Object.fromEntries(Object.entries(files).map(([file, text]) => [file, parse(text) as Workflow]))
+
+const ci = workflows['ci.yml']!
 
 const triggers = (workflow: Workflow) =>
   typeof workflow.on === 'string' ? [workflow.on] : Array.isArray(workflow.on) ? workflow.on : Object.keys(workflow.on)
@@ -148,6 +152,31 @@ describe('workflow privilege policy', () => {
     expect(job.steps).toHaveLength(1)
     expect(job.steps![0]!.run!.trim().split('\n').at(-1)).toBe('exit 1')
     expect(usesSecrets(job)).toBe(false)
+    expect(JSON.stringify(job)).not.toContain('continue-on-error')
+  })
+
+  it('names every job that may write packages, and no default beyond reading contents', () => {
+    const writers = Object.entries(workflows).flatMap(([file, workflow]) => {
+      expect([{}, { contents: 'read' }], file).toContainEqual(workflow.permissions)
+      return Object.entries(workflow.jobs)
+        .filter(([, job]) => typeof job.permissions === 'string' || job.permissions?.['packages'] === 'write')
+        .map(([name]) => `${file}:${name}`)
+    })
+    expect(writers.sort()).toEqual([
+      'ci.yml:image-cache',
+      'ci.yml:image-index',
+      'ci.yml:image-publish',
+      'release.yml:promote'
+    ])
+  })
+
+  it('keeps the runs of two commits on main apart', () => {
+    expect(ci.concurrency?.group).toBe("ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}")
+    expect(ci.jobs['image-index']!.concurrency).toEqual({
+      group: 'aira-image-index',
+      queue: 'max',
+      'cancel-in-progress': false
+    })
   })
 
   it('lets only the PR header job read pull requests', () => {
@@ -200,7 +229,6 @@ describe('workflow privilege policy', () => {
   })
 })
 
-const ci = workflows['ci.yml']!
 const sha = 'b'.repeat(40)
 const digest = `sha256:${'c'.repeat(64)}`
 
@@ -290,8 +318,14 @@ describe('edge tag', () => {
     expect(move({ EDGE_DIGEST: `sha256:${'d'.repeat(64)}` }).exit).not.toBe(0)
   })
 
+  it('leaves edge alone and passes when a later commit is the head', () => {
+    const result = move({ HEAD_SHA: 'a'.repeat(40) })
+    expect(result.exit).toBe(0)
+    expect(result.stdout).toContain('edge was not moved')
+    expect(result.calls).not.toContain('docker')
+  })
+
   it.each([
-    ['stale', 'a'.repeat(40), 'edge was not moved'],
     ['prefix-only', sha.slice(0, 7), 'Cannot resolve'],
     ['missing', '', 'Cannot resolve'],
     ['unreachable', 'unreachable', 'Cannot resolve']

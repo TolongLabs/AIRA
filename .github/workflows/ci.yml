@@ -9,7 +9,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # One group per commit on main, so a later push never cancels or replaces a commit's own checks and images.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -629,6 +630,11 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # Runs of two commits can overlap. Only one at a time may compare the head and move edge.
+    concurrency:
+      group: aira-image-index
+      queue: max
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
@@ -709,8 +715,8 @@ jobs:
             exit 1
           fi
           if [[ "$head" != "$GITHUB_SHA" ]]; then
-            echo "::error::main is at $head, not $GITHUB_SHA; edge was not moved."
-            exit 1
+            echo "::notice::main is at $head, not $GITHUB_SHA; edge was not moved."
+            exit 0
           fi
           docker buildx imagetools create --prefer-index=false -t "$image:edge" "$image@$DIGEST"
           docker logout ghcr.io
