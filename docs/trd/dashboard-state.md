@@ -146,10 +146,10 @@ previous files and image. The UI shows pending edits and distinguishes saved val
 
 ## Standalone Configuration
 
-Standalone keeps the same chat settings, character selection and Studio authority. The startup-only deploy
-configuration stays read-only; it is not an arbitrary file editor. The standalone owner uses the per-install
-credential, not the Hermes host credential. See [standalone owner authentication](site.md#standalone-owner-authentication).
-Host-only operations remain unavailable until their capabilities are verified.
+Standalone keeps the same chat settings, character selection and Studio authority. The startup-only deploy configuration
+stays read-only; it is not an arbitrary file editor. The standalone owner uses the per-install credential, not the
+Hermes host credential. See [standalone owner authentication](site.md#standalone-owner-authentication). Host-only
+operations remain unavailable until their capabilities are verified.
 
 ### Model Revision Authority
 
@@ -195,11 +195,11 @@ New revisions write both sidecars and the unchanged main/fallback schema-1 files
 pointer. This preserves the previous core's main/fallback readback and restore; a new revision saved by an
 older core contains no media sidecars and therefore disables the optional role, rather than inheriting it.
 
-For the optional role only, an omitted `media` edit preserves the previous saved role and credential.
-Explicit `media:null` disables it; a nonnull target has optional write-only `apiKey` with the same absent,
-empty and explicit-null semantics. Only the applied revision and a configured main may supply the media
-watcher model/key at runtime; never inherit a legacy environment key, base config target or host media directory. Preparing and
-applying a role does not negotiate an inbound transport capability and makes no provider call.
+For the optional role only, an omitted `media` edit preserves the previous saved role and credential. Explicit
+`media:null` disables it; a nonnull target has optional write-only `apiKey` with the same absent, empty and
+explicit-null semantics. Only the applied revision and a configured main may supply the media watcher model/key at
+runtime; never inherit a legacy environment key, base config target or host media directory. Preparing and applying a
+role does not negotiate an inbound transport capability and makes no provider call.
 
 ### Shared Model Editor
 
@@ -237,27 +237,41 @@ adapter keeps its own save and apply behaviour. A failed host settings read show
 control and reports the read error separately.
 
 One validator judges every standalone configuration answer, read or write: the required properties of every role, the
-credential flags, the prices and the agreement of revisions, configuration and activation. Equal revision ids carry
-equal values, and `configured` needs a primary model with a key. A save answer must also hold the values that were
-submitted, and an activation answer must name the requested revision as pending or applied. Anything else is a failed
-answer. It changes no baseline, clears no draft and no typed key, and the page shows Unknown until a new readback. A
-status answer has its own validator; one that fails it counts as an unavailable status and leaves the editor as it is.
+credential flags, the prices and the agreement of revisions, configuration and activation. A revision id is a UUID. A
+target names a provider, a model and an endpoint. Equal revision ids carry equal values. Outside an invalid store,
+`configuration` is `pending_activation` exactly when the saved and applied ids differ; otherwise it is `configured`
+exactly when the applied primary model has a key, and `setup_required` when not. An activation that is not idle has a
+saved revision that differs from the applied one, and an applied revision implies a saved one. An invalid store carries
+no targets and no activation. A save answer must also hold the values that were submitted, and an activation answer must
+name the requested revision as pending or applied. Anything else is a failed answer. It changes no baseline, clears no
+draft and no typed key, and the page shows Unknown until a new readback. A status answer has its own validator; one that
+fails it counts as an unavailable status and leaves the editor as it is.
 
 Save and Apply each have one deadline, 60 seconds after they start. It covers the request and every read that recovers
-from it. At the deadline the controls return, the page shows Unknown, and no later answer of that operation counts. A
-status refresh stops waiting after 60 seconds too. A request that was waiting for sign-in is not sent again. A timeout
-outranks what was read before it, until a new readback. An activation that times out shows Unknown, also after an
-earlier failure. So does every refused or lost write until it has been read again.
+from it. At the deadline the controls return, the page shows Unknown, and no later answer of that operation counts, also
+when the timer itself runs late. A status refresh stops waiting after 60 seconds too. A request that was waiting for
+sign-in is not sent again. An activation that times out shows Unknown, also after an earlier failure.
+
+A timeout, a refused or lost write and a replaced credential leave the state Unknown until a valid readback that started
+afterwards. A new Save does not end that. After a timeout the readback must also show no activation. The page shows
+**Applying** only while an answer or a readback shows the activation accepted. While an accepted activation is pending
+the fields can be edited, and Save and Apply wait.
+
+The standalone page keeps all of this in one reducer without React, `site/src/dashboard/model-editor-state.ts`. The page
+feeds it events and renders its state.
 
 On a standalone page a model write and a live status refresh are [sent once](site.md#setup-progress): a 401 is not
 answered by sending them again. The page says that the change was not sent and asks the owner to sign in and try again.
 The host page keeps its own request transport. A refused owner
 credential withdraws the configuration, status and balance from the page. It ends the writes and reads in flight: no
 answer of theirs counts. A credential that another tab replaces does the same to the answers that are out, and the page
-reads again with the new one. The draft stays in memory.
+reads again with the new one. The draft stays in memory. The notice that a status refresh was not sent belongs to that
+refresh: a newer refresh removes it, and a late refusal of an older one adds none.
 
 While the store is invalid, the applied revision is named as the last recorded one. The page says that it still runs
-only when health reports a running primary model for that revision.
+only when health reports a running primary model for that revision. When the applied revision cannot be read either, the
+page says that the saved state cannot be read and that it is not known which revision runs. **No revision runs yet** is
+said only of a valid store.
 
 A standalone draft moves onto a newer revision only when the other session changed no role that the owner changed,
 where a typed key counts as a change. Then the page offers **Save my draft over the new revision**. When both changed
@@ -268,10 +282,11 @@ belongs to one exact provider, model and endpoint.
 
 When the owner changes the provider or endpoint of a role with a saved key and types no new key, the page says next to
 the key field that the saved key would be sent to the new endpoint. It saves only after the owner chooses to keep it,
-enters another or removes it. A typed key belongs to the provider and endpoint it was typed for: on a change the page
-clears it and says so. A key that leaves the page with its field no longer counts. A typed key alone edits an empty
-role, and a role without a model and an endpoint is not sent. On a role without a saved target, leaving Anthropic clears
-the untouched recommended endpoint.
+enters another or removes it. A typed key belongs to the provider and endpoint it was typed for. On a change by any
+path, an edit, a readback, a move onto a newer revision or a first baseline, the page clears it and says so, and a save
+sends it only to that target. No field accepts input before there is a baseline. A key that leaves the page with its
+field no longer counts. A typed key alone edits an empty role, and a role without a model and an endpoint is not sent.
+On a role without a saved target, leaving Anthropic clears the untouched recommended endpoint.
 
 The draft keeps the last complete valid readback. The page refuses to save while the newest readback is invalid or
 incomplete. A capability that any accepted answer offered earlier in the same visit (image input or the media role) can
@@ -283,8 +298,8 @@ A card is **Configured** only when the core runs that model: without a primary k
 model status only when the status answer names the applied revision and the card's model. A host card too shows a status
 only for its own model, and drops it when the applied settings change. The host page shows Unknown whenever the settings
 read fails, on the first load and while applying. A Save or Apply whose answer is lost or refused shows Unknown, without
-an Active or success line, until another settings read succeeds. The page stops waiting for such
-an answer after 60 seconds.
+an Active or success line, until a settings read that started after the write settled succeeds. The read after a
+successful Save counts. The page stops waiting for such an answer after 60 seconds.
 
 On a standalone page the model status shows the last call only. The live check of
 [Model Status](site.md#model-status) runs when the owner presses **Refresh status**, never on opening the page or

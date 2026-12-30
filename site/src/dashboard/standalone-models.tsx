@@ -1,41 +1,43 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { Button, Input, Spinner, Toggle } from '@/components/ui'
 import { toast } from '@/lib/hooks'
-import { CoreError, core, reasonText, type StandaloneConfigState, type StandaloneModelPair } from '@/lib/core'
+import { CoreError, core, reasonText, type StandaloneModelPair } from '@/lib/core'
 import { Loading } from './loading'
 import { ModelCards } from './model-card'
 import { ModelRoleFields, providerOptions, RouteForm, type RoleField } from './model-role-fields'
 import { ModelsHead, SaveState } from './model-save-state'
-import { createAnswerGuard } from './answer-guard'
 import {
   boundStatus,
-  capabilities,
   cardModel,
   conflicts,
   configurationLabel,
   differences,
-  editMedia,
-  editRole,
-  followDraft,
   formMedia,
   formRole,
   isComplete,
   lostCapability,
   movesSavedKey,
-  rebaseDraft,
-  sameEndpoint,
   saveBody,
   saveProblem,
-  saveState,
   seedDraft,
   shortRevision,
   type Keys,
   type MediaValues,
-  type ModelDraft,
   type ReplyRole,
-  type RoleValues,
-  type Typed
+  type RoleValues
 } from './standalone-model-adapter'
+import {
+  boundKeys,
+  editable,
+  editorView,
+  initialEditor,
+  reduce,
+  submittable,
+  typedPresence,
+  type EditorEvent,
+  type KeyRole,
+  type WriteFailure
+} from './model-editor-state'
 import { credentialFeed } from './credential'
 import { useModelStatus } from './use-model-status'
 import './deployment-settings.css'
@@ -52,21 +54,13 @@ const placeholders: Partial<Record<RoleField, string>> = {
   baseUrl: 'https://…'
 }
 
-/** A write ends with its controller: at the deadline or at a refused credential. A transport that was waiting for
- *  sign-in then does not send it again, and whatever it answers is dropped. */
-function abandonable<T>(controller: AbortController, request: Promise<T>): Promise<T> {
-  const ended = new Promise<never>((_, reject) => controller.signal.addEventListener('abort', () => reject()))
-  return Promise.race([request, ended])
-}
-
-const unsent = (error: unknown) => error instanceof CoreError && error.status === 401
-const notSent = 'The change was not sent. Sign in and try again.'
-const replacedMidway = 'The owner token changed before the answer. Check the saved state before trying again.'
-
-/** One Save or Apply: its request and every read that recovers from it share this deadline. */
-interface Operation {
-  controller: AbortController
-  deadline: number
+/** What the core's refusal or silence means for a write. */
+function failure(error: unknown): { error: WriteFailure; text?: string } {
+  const code = error instanceof CoreError ? error.code : ''
+  if (error instanceof CoreError && error.status === 401) return { error: 'unsent' }
+  if (code === 'model_config_invalid') return { error: 'invalid' }
+  if (code === 'stale_revision' || code === 'revision_required') return { error: 'stale' }
+  return { error: 'lost', text: reasonText(error) }
 }
 
 function PairSummary({ pair, title }: { pair: StandaloneModelPair | null; title: string }) {
@@ -199,11 +193,7 @@ function RoleEditor({
       <Toggle
         checked={values.clearKey}
         disabled={off}
-        onChange={(clearKey) => {
-          if (clearKey && keyInput.current) keyInput.current.value = ''
-          if (clearKey) onKey(false)
-          onChange({ clearKey })
-        }}
+        onChange={(clearKey) => onChange({ clearKey })}
         label="Remove the saved key on save"
       />
       {supportsImageInput && (
@@ -287,11 +277,7 @@ function MediaEditor({
       <Toggle
         checked={values.clearKey}
         disabled={off}
-        onChange={(clearKey) => {
-          if (clearKey && keyInput.current) keyInput.current.value = ''
-          if (clearKey) onKey(false)
-          onChange({ clearKey })
-        }}
+        onChange={(clearKey) => onChange({ clearKey })}
         label="Remove the saved media key on save"
       />
     </fieldset>
@@ -299,31 +285,21 @@ function MediaEditor({
 }
 
 export function StandaloneModels() {
-  const [snapshot, setSnapshot] = useState<StandaloneConfigState | null>(null)
-  const [draft, setDraft] = useState<ModelDraft | null>(null)
-  const [offline, setOffline] = useState(false)
-  const [saving, setSaving] = useState(false)
-  /** An activation in hand. `recovering` follows a lost answer: the first settled readback ends it. */
-  const [activation, setActivation] = useState<{ revision: string; accepted: boolean; recovering?: boolean } | null>(
-    null
-  )
-  const [deadline, setDeadline] = useState<number | null>(null)
-  const running = useRef<Operation | null>(null)
+  const [state, setState] = useState(initialEditor)
+  const editor = useRef(state)
+  const send = useCallback((event: EditorEvent) => {
+    editor.current = reduce(editor.current, event)
+    setState(editor.current)
+    return editor.current
+  }, [])
+  const issued = useRef(0)
+  const write = useRef<{ id: number; controller: AbortController } | null>(null)
   /** Health's word that an unreadable store still has a running primary model. */
   const [runs, setRuns] = useState(false)
-  /** A refused or lost write leaves the shown state unconfirmed until the next readback. */
-  const [doubted, setDoubted] = useState(false)
-  const [timedOut, setTimedOut] = useState(false)
-  const [saveError, setSaveError] = useState('')
-  const [typed, setTyped] = useState<Typed>({})
-  const [offered, setOffered] = useState({ media: false, images: false })
-  const seen = useRef(offered)
-  const [cleared, setCleared] = useState<Typed>({})
-  const [refused, setRefused] = useState(false)
-  const [guard] = useState(createAnswerGuard)
   const mainKey = useRef<HTMLInputElement>(null)
   const fallbackKey = useRef<HTMLInputElement>(null)
   const mediaKey = useRef<HTMLInputElement>(null)
+  const { snapshot, operation, offered, offline, refused, notice } = state
   // Only a core that serves the cached address is read without the owner asking.
   const cachedStatus = snapshot?.cachedStatus === true
   const status = useModelStatus({
@@ -338,154 +314,98 @@ export function StandaloneModels() {
     fallback: fallbackKey.current?.value,
     media: mediaKey.current?.value
   })
-  const clearKeys = useCallback(() => {
-    for (const input of [mainKey, fallbackKey, mediaKey]) if (input.current) input.current.value = ''
-    setTyped({})
-    setCleared({})
-  }, [])
-  const accept = useCallback((next: StandaloneConfigState) => {
-    setSnapshot(next)
-    setOffline(false)
-    setDoubted(false)
-    const now = capabilities(next)
-    const all = { media: seen.current.media || now.media, images: seen.current.images || now.images }
-    seen.current = all
-    setOffered(all)
-    // A settled readback ends the doubt an expired deadline left.
-    if (next.activation === 'idle') setTimedOut(false)
-    // Only a complete valid readback becomes a baseline.
-    setDraft((current) => {
-      if (current) return followDraft(current, next, all)
-      return isComplete(next) && !lostCapability(all, next) ? seedDraft(next) : null
-    })
-  }, [])
-  /** The readback, or null when it failed, came too late or a newer answer is already shown. */
-  const load = useCallback(
-    async (until = Infinity) => {
-      for (;;) {
-        const current = guard.read()
-        const sent = credentialFeed.epoch()
-        try {
-          const next = await core.standaloneConfig()
-          if (!current() || Date.now() >= until) return null
-          // Read under a credential that has been replaced since: read again under the new one.
-          if (credentialFeed.epoch() !== sent) continue
-          accept(next)
-          return next
-        } catch {
-          if (current() && Date.now() < until) setOffline(true)
-          return null
-        }
-      }
-    },
-    [guard, accept]
-  )
+  // The fields follow the state: a key that it has let go of leaves the page too.
+  useLayoutEffect(() => {
+    for (const [role, input] of [
+      ['main', mainKey],
+      ['fallback', fallbackKey],
+      ['media', mediaKey]
+    ] as const)
+      if (input.current?.value && !state.typed[role]) input.current.value = ''
+  }, [state.typed])
 
-  const begin = useCallback((): Operation => {
-    const operation = { controller: new AbortController(), deadline: Date.now() + 60_000 }
-    running.current = operation
-    setDeadline(operation.deadline)
-    setTimedOut(false)
-    return operation
-  }, [])
-  /** Releases the controls. Whatever the operation still hears no longer counts. */
-  const finish = useCallback(() => {
-    running.current = null
-    setDeadline(null)
-    setSaving(false)
-    setActivation(null)
-  }, [])
-  useEffect(() => {
-    if (deadline === null) return
-    const timer = window.setTimeout(
-      () => {
-        running.current?.controller.abort()
-        guard.withdraw()
-        finish()
-        setTimedOut(true)
-      },
-      Math.max(0, deadline - Date.now())
-    )
-    return () => window.clearTimeout(timer)
-  }, [deadline, guard, finish])
-  useEffect(
-    () => () => {
-      running.current = null
-    },
-    []
-  )
+  const load = useCallback(async () => {
+    for (;;) {
+      const id = ++issued.current
+      send({ type: 'read', id, now: Date.now() })
+      const sent = credentialFeed.epoch()
+      try {
+        const answer = await core.standaloneConfig()
+        // Read under a credential that has been replaced since: read again, unless the answer no longer counts.
+        if (credentialFeed.epoch() !== sent && editor.current.floor < id) continue
+        send({ type: 'answered', id, answer, now: Date.now() })
+      } catch {
+        send({ type: 'failed', id, error: 'lost', now: Date.now() })
+      }
+      return
+    }
+  }, [send])
 
   useEffect(
     () =>
       credentialFeed.subscribe({
-        refused() {
-          // Nothing started under this credential counts any more. The draft stays in memory.
-          guard.withdraw()
-          setSaveError(running.current ? 'The last change is unconfirmed. Check the saved state.' : '')
-          finish()
-          setRefused(true)
-          setSnapshot(null)
-          setOffline(false)
-          setTimedOut(false)
-        },
+        refused: () => void send({ type: 'refused' }),
         renewed() {
-          setRefused(false)
+          send({ type: 'renewed' })
           void load()
         },
         replaced() {
-          // Answers that are out belong to the old credential.
-          guard.withdraw()
-          setRefused(false)
-          setDoubted(true)
+          send({ type: 'replaced' })
           void load()
         },
         written: () => {}
       }),
-    [guard, load, finish]
+    [send, load]
   )
-
   useEffect(() => {
     void load()
   }, [load])
+  const reading = !operation || operation.kind === 'save'
   useEffect(() => {
-    if (activation) return
+    if (!reading) return
     const onFocus = () => void load()
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
-  }, [load, activation])
-  // An activation that another tab or an earlier visit started is followed too.
+  }, [load, reading])
+
+  // The deadline of the operation in hand. A timer may fire a moment before the clock says so.
+  const deadline = operation?.deadline
   useEffect(() => {
-    if (running.current || timedOut || !snapshot?.savedRevision || snapshot.activation === 'idle') return
-    begin()
-    setActivation({ revision: snapshot.savedRevision, accepted: true })
-  }, [timedOut, snapshot, begin])
+    if (deadline === undefined) return
+    let timer = 0
+    const arm = () => {
+      timer = window.setTimeout(
+        () => (Date.now() < deadline ? arm() : void send({ type: 'tick', now: Date.now() })),
+        Math.max(1, deadline - Date.now())
+      )
+    }
+    arm()
+    return () => window.clearTimeout(timer)
+  }, [deadline, send])
+  // A write that its operation no longer waits for is abandoned, so a waiting transport does not send it.
   useEffect(() => {
-    const operation = running.current
-    if (!activation?.accepted || !operation) return
+    if (write.current && write.current.id !== operation?.id) write.current.controller.abort()
+  }, [operation])
+  // Once a request is answered or lost, its operation reads until a readback ends it.
+  const following = operation && !operation.writing ? operation.id : null
+  useEffect(() => {
+    if (following === null) return
     let live = true
     let timer = 0
     async function poll() {
       // A failed read is not a failed activation. Keep polling until the deadline.
-      const next = await load(operation!.deadline)
-      if (!live || running.current !== operation) return
-      if (next && next.activation === 'idle') {
-        const applied = next.appliedRevision === activation!.revision
-        if (applied || next.lastFailure || activation!.recovering) {
-          finish()
-          if (next.lastFailure) toast('Activation failed. The previous applied revision is unchanged.', false)
-          else if (applied)
-            toast(next.configuration === 'configured' ? 'Model revision applied.' : 'Setup still required.')
-          return
-        }
-      }
-      timer = window.setTimeout(() => void poll(), 2000)
+      await load()
+      if (live && editor.current.operation?.id === following) timer = window.setTimeout(() => void poll(), 2000)
     }
     void poll()
     return () => {
       live = false
       window.clearTimeout(timer)
     }
-  }, [activation, load, finish])
+  }, [following, load])
+  useEffect(() => {
+    if (notice) toast(notice.text, notice.failed ? false : undefined)
+  }, [notice])
 
   // Only health can say that an unreadable store still has a running model.
   useEffect(() => {
@@ -503,85 +423,20 @@ export function StandaloneModels() {
     }
   }, [snapshot])
 
-  // A call, so that the compiler does not take the operation in hand for gone for good.
-  const inHand = () => running.current !== null
-
-  async function save(from: ModelDraft) {
-    if (!snapshot || inHand() || offline || snapshot.activation !== 'idle') return
-    const problem = saveProblem(from, snapshot, { offered, typed })
-    // A lost capability is already said above the buttons.
-    if (problem) return setSaveError(lostCapability(offered, snapshot) ? '' : problem)
-    setSaveError('')
-    setSaving(true)
-    const operation = begin()
-    const answered = guard.write()
+  async function submit(kind: 'save' | 'apply') {
+    const id = ++issued.current
+    const next = send({ type: kind, id, now: Date.now() })
+    if (next.operation?.id !== id) return
+    const controller = new AbortController()
+    write.current = { id, controller }
     const sent = credentialFeed.epoch()
     try {
-      const body = saveBody(from, snapshot, keys())
-      const request = core.saveStandaloneConfig(body, operation.controller.signal)
-      const next = await abandonable(operation.controller, request)
-      answered()
-      if (running.current !== operation) return
-      if (credentialFeed.epoch() !== sent) {
-        setDoubted(true)
-        setSaveError(replacedMidway)
-        await abandonable(operation.controller, load(operation.deadline)).catch(() => {})
-        return
-      }
-      accept(next)
-      // A core that lost an offered role does not become the baseline.
-      if (!lostCapability(seen.current, next)) setDraft(seedDraft(next))
-      clearKeys()
-      toast('Saved. Apply to activate it.')
+      const answer = await (kind === 'save'
+        ? core.saveStandaloneConfig(saveBody(next.draft!, next.snapshot!, boundKeys(next, keys())), controller.signal)
+        : core.activateStandaloneConfig(next.operation.revision, controller.signal))
+      send({ type: 'answered', id, answer, replaced: credentialFeed.epoch() !== sent, now: Date.now() })
     } catch (error) {
-      answered()
-      if (unsent(error)) setSaveError(notSent)
-      if (running.current !== operation) return
-      // Refused or lost, the write is unconfirmed until read again.
-      setDoubted(true)
-      if (error instanceof CoreError && error.code === 'model_config_invalid')
-        setSaveError('The core refused the model setup (model_config_invalid). Check the fields and save again.')
-      else if (
-        !unsent(error) &&
-        !(error instanceof CoreError && (error.code === 'stale_revision' || error.code === 'revision_required'))
-      )
-        toast(reasonText(error), false)
-      await abandonable(operation.controller, load(operation.deadline)).catch(() => {})
-    } finally {
-      if (running.current === operation) finish()
-    }
-  }
-
-  async function applyRevision() {
-    const revision = snapshot?.savedRevision
-    if (!revision || inHand() || offline || snapshot.activation !== 'idle') return
-    if (lostCapability(offered, snapshot)) return
-    setSaveError('')
-    const operation = begin()
-    setActivation({ revision, accepted: false })
-    const answered = guard.write()
-    const sent = credentialFeed.epoch()
-    try {
-      const request = core.activateStandaloneConfig(revision, operation.controller.signal)
-      const next = await abandonable(operation.controller, request)
-      answered()
-      if (running.current !== operation) return
-      if (credentialFeed.epoch() !== sent) {
-        setDoubted(true)
-        setSaveError(replacedMidway)
-        return setActivation({ revision, accepted: true, recovering: true })
-      }
-      accept(next)
-      setActivation({ revision, accepted: true })
-    } catch (error) {
-      answered()
-      if (unsent(error)) setSaveError(notSent)
-      if (running.current !== operation) return
-      setDoubted(true)
-      if (unsent(error)) return finish()
-      toast(reasonText(error), false)
-      // Recovery reads until one settles, under the same deadline.
-      setActivation({ revision, accepted: true, recovering: true })
+      send({ type: 'failed', id, ...failure(error), now: Date.now() })
     }
   }
 
@@ -604,26 +459,25 @@ export function StandaloneModels() {
   }
 
   // Without a baseline yet the form shows what was read, locked.
-  const shown = draft ?? seedDraft(snapshot)
+  const shown = state.draft ?? seedDraft(snapshot)
   const complete = isComplete(snapshot)
   const stale = complete && shown.revision !== snapshot.savedRevision
-  const applying = Boolean(activation)
+  const saving = operation?.kind === 'save'
+  const applying = operation?.kind === 'apply'
   const lost = lostCapability(offered, snapshot)
+  const typed = typedPresence(state)
   // With a role unknown there is nothing to compare, and nothing to move onto.
   const blocked = stale && !lost && conflicts(shown, snapshot, typed).length > 0
-  const locked = saving || applying || offline || !complete || snapshot.activation !== 'idle'
-  const view = saveState(snapshot, { applying, timedOut, unconfirmed: doubted || offline, runs })
+  const locked = !editable(state)
+  const waiting = !submittable(state)
+  const view = editorView(state, runs)
   const media = formMedia(shown)
   const offersMedia = snapshot.optionalRoles?.includes('media')
   const watcherEnabled = Boolean(
     media.enabled && !media.clearKey && (typed.media || snapshot.saved?.media?.credentialConfigured)
   )
-  const discard = () => {
-    clearKeys()
-    setSaveError('')
-    // While a role is unknown, only the owner's changes go: the kept baseline stays.
-    setDraft(lost && draft ? { ...draft, main: {}, fallback: {}, media: {} } : seedDraft(snapshot))
-  }
+  const onKey = (role: KeyRole) => (entered: boolean) => void send({ type: 'key', role, entered })
+  const discard = () => void send({ type: 'discard' })
   return (
     <div className="core-settings">
       <ModelsHead
@@ -639,7 +493,7 @@ export function StandaloneModels() {
           action={
             !blocked &&
             snapshot.savedRevision !== snapshot.appliedRevision && (
-              <Button disabled={locked || lost} onClick={() => void applyRevision()}>
+              <Button disabled={waiting || lost} onClick={() => void submit('apply')}>
                 {applying && <Spinner />} Apply saved revision
               </Button>
             )
@@ -665,11 +519,10 @@ export function StandaloneModels() {
             {!blocked && !lost && (
               <Button
                 size="sm"
-                disabled={locked}
+                disabled={waiting}
                 onClick={() => {
-                  const rebased = rebaseDraft(shown, snapshot, typed)
-                  setDraft(rebased)
-                  void save(rebased)
+                  send({ type: 'rebase' })
+                  void submit('save')
                 }}
               >
                 Save my draft over the new revision
@@ -693,7 +546,7 @@ export function StandaloneModels() {
         <h2>Reply Routes</h2>
         <RouteForm
           onSubmit={() => {
-            if (!stale) void save(shown)
+            if (!stale) void submit('save')
           }}
           roles={(['main', 'fallback'] as const).map((role) => (
             <RoleEditor
@@ -706,31 +559,23 @@ export function StandaloneModels() {
               disabled={locked}
               keyInput={role === 'main' ? mainKey : fallbackKey}
               movesKey={movesSavedKey(shown, role, typed)}
-              keyCleared={Boolean(cleared[role])}
-              onKey={(entered) => {
-                setTyped((current) => ({ ...current, [role]: entered }))
-                if (entered) setCleared((current) => ({ ...current, [role]: false }))
-              }}
-              onChange={(patch) => {
-                if (!draft) return
-                const next = editRole(draft, role, patch)
-                const input = (role === 'main' ? mainKey : fallbackKey).current
-                if (input?.value && !sameEndpoint(formRole(draft, role), formRole(next, role))) {
-                  input.value = ''
-                  setTyped((current) => ({ ...current, [role]: false }))
-                  setCleared((current) => ({ ...current, [role]: true }))
-                }
-                setDraft(next)
-              }}
+              keyCleared={Boolean(state.cleared[role])}
+              onKey={onKey(role)}
+              onChange={(patch) => void send({ type: 'edit', role, patch })}
             />
           ))}
           actions={
             <>
-              <Button type="submit" disabled={locked || stale}>
+              <Button type="submit" disabled={waiting || stale}>
                 {saving && <Spinner />} Save revision
               </Button>
               {!blocked && (
-                <Button type="button" variant="ghost" disabled={saving || applying || !complete} onClick={discard}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={saving || (applying && !operation.accepted) || !complete}
+                  onClick={discard}
+                >
                   Reset to saved
                 </Button>
               )}
@@ -742,12 +587,12 @@ export function StandaloneModels() {
               values={media}
               disabled={locked}
               keyInput={mediaKey}
-              onKey={(entered) => setTyped((current) => ({ ...current, media: entered }))}
-              onChange={(patch) => setDraft((current) => current && editMedia(current, patch))}
+              onKey={onKey('media')}
+              onChange={(patch) => void send({ type: 'media', patch })}
             />
           )}
           {(!complete || lost) && <p role="alert">{saveProblem(shown, snapshot, { offered })}</p>}
-          {saveError && <p role="alert">{saveError}</p>}
+          {state.error && <p role="alert">{state.error}</p>}
         </RouteForm>
       </section>
       <section className="dashboard-pane">

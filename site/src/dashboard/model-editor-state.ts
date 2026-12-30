@@ -1,0 +1,330 @@
+/* The operation state of the standalone model editor (docs/trd/dashboard-state.md#shared-model-editor). One pure
+   reducer: the page feeds it events and renders. It holds which readback is shown, the one write in hand, what is in
+   doubt and the target each typed key was typed for. It never holds a key. */
+import type { StandaloneConfigState } from '../lib/core.js'
+import {
+  capabilities,
+  editMedia,
+  editRole,
+  followDraft,
+  formMedia,
+  formRole,
+  isComplete,
+  lostCapability,
+  rebaseDraft,
+  sameEndpoint,
+  saveProblem,
+  saveState,
+  seedDraft,
+  type Capabilities,
+  type Keys,
+  type MediaValues,
+  type ModelDraft,
+  type ReplyRole,
+  type RoleValues,
+  type SaveStateView,
+  type Typed
+} from './standalone-model-adapter.js'
+
+export type KeyRole = ReplyRole | 'media'
+type KeyTarget = { provider: string; baseUrl: string }
+
+/** One Save or Apply: its request and every read that recovers from it share the deadline. */
+export interface Operation {
+  id: number
+  kind: 'save' | 'apply'
+  deadline: number
+  revision: string | null
+  /** The request is out: a read that is answered meanwhile may be older than what it does. */
+  writing: boolean
+  /** An answer or a readback showed the activation accepted. */
+  accepted: boolean
+  /** The answer was lost: the first settled readback ends the operation. */
+  recovering: boolean
+  /** Another tab replaced the credential under the request. */
+  replaced: boolean
+}
+
+export interface EditorState {
+  /** The newest readback, and the draft over the last complete one. */
+  snapshot: StandaloneConfigState | null
+  draft: ModelDraft | null
+  offered: Capabilities
+  offline: boolean
+  refused: boolean
+  /** The newest request started, and the one up to which reads are too old. */
+  issued: number
+  floor: number
+  operation: Operation | null
+  written: number
+  /** Why the shown state is not to be trusted until a later readback. */
+  doubt: 'unconfirmed' | 'timeout' | null
+  error: string
+  notice: { id: number; text: string; failed?: boolean } | null
+  typed: Partial<Record<KeyRole, KeyTarget>>
+  cleared: Typed
+}
+
+export type WriteFailure = 'unsent' | 'invalid' | 'stale' | 'lost'
+export type EditorEvent =
+  | { type: 'read' | 'save' | 'apply'; id: number; now: number }
+  | { type: 'answered'; id: number; answer: StandaloneConfigState; now: number; replaced?: boolean }
+  | { type: 'failed'; id: number; error: WriteFailure; now: number; text?: string }
+  | { type: 'tick'; now: number }
+  | { type: 'refused' | 'renewed' | 'replaced' | 'discard' | 'rebase' }
+  | { type: 'edit'; role: ReplyRole; patch: Partial<RoleValues> }
+  | { type: 'media'; patch: Partial<MediaValues> }
+  | { type: 'key'; role: KeyRole; entered: boolean }
+
+export const initialEditor: EditorState = {
+  snapshot: null,
+  draft: null,
+  offered: { media: false, images: false },
+  offline: false,
+  refused: false,
+  issued: 0,
+  floor: 0,
+  operation: null,
+  written: 0,
+  doubt: null,
+  error: '',
+  notice: null,
+  typed: {},
+  cleared: {}
+}
+
+const LIMIT = 60_000
+const notSent = 'The change was not sent. Sign in and try again.'
+const replacedMidway = 'The owner token changed before the answer. Check the saved state before trying again.'
+const failures: Record<WriteFailure, string> = {
+  unsent: notSent,
+  invalid: 'The core refused the model setup (model_config_invalid). Check the fields and save again.',
+  stale: '',
+  lost: ''
+}
+
+export const typedPresence = (state: EditorState): Typed =>
+  Object.fromEntries(Object.keys(state.typed).map((role) => [role, true]))
+
+const targetOf = (draft: ModelDraft, role: KeyRole): KeyTarget => {
+  if (role === 'media') return { provider: 'gemini', baseUrl: '' }
+  const { provider, baseUrl } = formRole(draft, role)
+  return { provider, baseUrl }
+}
+const boundTo = (state: EditorState, role: KeyRole): boolean => {
+  const target = state.typed[role]
+  return Boolean(state.draft && target && sameEndpoint(targetOf(state.draft, role), target))
+}
+
+/** The typed keys that may be sent: each only to the target it was typed for. */
+export const boundKeys = (state: EditorState, keys: Keys): Keys =>
+  Object.fromEntries(Object.entries(keys).filter(([role]) => boundTo(state, role as KeyRole)))
+
+export const editable = (state: EditorState): boolean => {
+  const { snapshot, draft, operation } = state
+  if (!snapshot || !draft || state.offline || !isComplete(snapshot)) return false
+  return !operation || (operation.kind === 'apply' && operation.accepted)
+}
+
+export const submittable = (state: EditorState): boolean =>
+  editable(state) && !state.operation && state.snapshot!.activation === 'idle'
+
+export function editorView(state: EditorState, runs = false): SaveStateView | null {
+  if (!state.snapshot) return null
+  return saveState(state.snapshot, {
+    applying: state.operation?.kind === 'apply' && state.operation.accepted,
+    timedOut: state.doubt === 'timeout',
+    unconfirmed: state.doubt === 'unconfirmed' || state.offline,
+    runs
+  })
+}
+
+const announce = (state: EditorState, id: number, text: string, failed?: boolean): EditorState => ({
+  ...state,
+  notice: { id, text, failed }
+})
+
+/** A deadline that has passed ends its operation before anything else is looked at, also when no timer ran yet. */
+function expire(state: EditorState, now: number): EditorState {
+  if (!state.operation || now < state.operation.deadline) return state
+  return { ...state, operation: null, doubt: 'timeout', floor: state.issued }
+}
+
+/** Show a readback. `written` means it answers a write, so it is newer than any doubt. */
+function accept(state: EditorState, next: StandaloneConfigState, written: boolean): EditorState {
+  const now = capabilities(next)
+  const offered = { media: state.offered.media || now.media, images: state.offered.images || now.images }
+  const seeded = isComplete(next) && !lostCapability(offered, next) ? seedDraft(next) : null
+  // After a timeout only a readback without an activation settles the question.
+  const settles = written || state.doubt === 'unconfirmed' || next.activation === 'idle'
+  return {
+    ...state,
+    snapshot: next,
+    offline: false,
+    offered,
+    doubt: settles ? null : state.doubt,
+    draft: state.draft ? followDraft(state.draft, next, offered) : seeded
+  }
+}
+
+/** What a readback means for the operation in hand. */
+function settle(state: EditorState, id: number, now: number): EditorState {
+  const { operation, doubt } = state
+  const next = state.snapshot!
+  if (!operation) {
+    // An activation that another tab or an earlier visit started is followed too.
+    if (next.activation === 'idle' || doubt === 'timeout' || !next.savedRevision) return state
+    const revision = next.savedRevision
+    const followed = { id, kind: 'apply' as const, deadline: now + LIMIT, revision }
+    return { ...state, operation: { ...followed, writing: false, accepted: true, recovering: false, replaced: false } }
+  }
+  if (operation.writing) return state
+  if (operation.kind === 'save') return { ...state, operation: null }
+  if (next.activation !== 'idle') return { ...state, operation: { ...operation, accepted: true } }
+  const applied = next.appliedRevision === operation.revision
+  if (!applied && !next.lastFailure && !operation.recovering) return state
+  const done = { ...state, operation: null }
+  if (next.lastFailure)
+    return announce(done, id, 'Activation failed. The previous applied revision is unchanged.', true)
+  if (!applied) return done
+  return announce(done, id, next.configuration === 'configured' ? 'Model revision applied.' : 'Setup still required.')
+}
+
+/** A read counts only while nothing newer is shown and no write is out. */
+const counts = (state: EditorState, id: number) =>
+  id > state.floor && !(state.operation?.writing && !state.operation.replaced)
+
+function answered(state: EditorState, event: Extract<EditorEvent, { type: 'answered' }>): EditorState {
+  const { id, answer, now } = event
+  const { operation } = state
+  if (operation?.id === id && operation.writing) {
+    const after = { ...operation, writing: false }
+    if (event.replaced || operation.replaced) {
+      const doubted = { ...state, doubt: 'unconfirmed' as const, floor: state.issued, error: replacedMidway }
+      return { ...doubted, operation: { ...after, recovering: true } }
+    }
+    const shown = { ...accept(state, answer, true), floor: state.issued }
+    if (operation.kind === 'apply') return settle({ ...shown, operation: { ...after, accepted: true } }, id, now)
+    // A core that lost an offered role does not become the baseline.
+    const draft = lostCapability(shown.offered, answer) ? shown.draft : seedDraft(answer)
+    return announce({ ...shown, draft, operation: null, typed: {}, cleared: {} }, id, 'Saved. Apply to activate it.')
+  }
+  if (!counts(state, id) || id === state.written) return state
+  return settle({ ...accept(state, answer, false), floor: id }, id, now)
+}
+
+function failed(state: EditorState, event: Extract<EditorEvent, { type: 'failed' }>): EditorState {
+  const { id, error } = event
+  const { operation } = state
+  if (operation?.id === id && operation.writing) {
+    const doubted = { ...state, doubt: 'unconfirmed' as const, floor: state.issued, error: failures[error] }
+    const told = error === 'lost' && event.text ? announce(doubted, id, event.text, true) : doubted
+    if (error === 'unsent' && operation.kind === 'apply') return { ...told, operation: null }
+    return { ...told, operation: { ...operation, writing: false, recovering: true } }
+  }
+  if (id === state.written) return error === 'unsent' ? { ...state, error: notSent } : state
+  if (!counts(state, id)) return state
+  const ends = operation?.kind === 'save' && !operation.writing
+  return { ...state, offline: true, floor: id, operation: ends ? null : operation }
+}
+
+function start(state: EditorState, event: { type: 'save' | 'apply'; id: number; now: number }): EditorState {
+  const { snapshot, draft, offline, operation, offered } = state
+  if (operation || offline || !snapshot || snapshot.activation !== 'idle') return state
+  if (event.type === 'save') {
+    if (!draft || (isComplete(snapshot) && draft.revision !== snapshot.savedRevision)) return state
+    const problem = saveProblem(draft, snapshot, { offered, typed: typedPresence(state) })
+    // A lost capability is already said above the buttons.
+    if (problem) return { ...state, error: lostCapability(offered, snapshot) ? '' : problem }
+  } else if (!snapshot.savedRevision || lostCapability(offered, snapshot)) return state
+  const next = {
+    id: event.id,
+    kind: event.type,
+    deadline: event.now + LIMIT,
+    revision: snapshot.savedRevision,
+    writing: true,
+    accepted: false,
+    recovering: false,
+    replaced: false
+  }
+  return { ...state, issued: event.id, written: event.id, error: '', operation: next }
+}
+
+function step(state: EditorState, event: EditorEvent): EditorState {
+  const { draft, snapshot, operation } = state
+  switch (event.type) {
+    case 'read':
+      return { ...state, issued: event.id }
+    case 'save':
+    case 'apply':
+      return start(state, { type: event.type, id: event.id, now: event.now })
+    case 'answered':
+      return answered(state, event)
+    case 'failed':
+      return failed(state, event)
+    case 'tick':
+      return state
+    case 'refused':
+      // Nothing started under this credential counts any more. The draft stays in memory.
+      return {
+        ...state,
+        snapshot: null,
+        refused: true,
+        offline: false,
+        operation: null,
+        floor: state.issued,
+        doubt: operation || state.doubt ? 'unconfirmed' : null,
+        error: operation ? 'The last change is unconfirmed. Check the saved state.' : ''
+      }
+    case 'renewed':
+      return { ...state, refused: false }
+    case 'replaced':
+      return {
+        ...state,
+        refused: false,
+        floor: state.issued,
+        doubt: state.doubt ?? 'unconfirmed',
+        operation: operation && { ...operation, replaced: operation.writing }
+      }
+    case 'edit': {
+      if (!draft) return state
+      return { ...state, draft: editRole(draft, event.role, event.patch) }
+    }
+    case 'media':
+      return draft ? { ...state, draft: editMedia(draft, event.patch) } : state
+    case 'key': {
+      const typed = { ...state.typed }
+      if (!event.entered || !draft) delete typed[event.role]
+      else typed[event.role] = targetOf(draft, event.role)
+      return { ...state, typed, cleared: event.entered ? { ...state.cleared, [event.role]: false } : state.cleared }
+    }
+    case 'discard': {
+      if (!snapshot) return state
+      // While a role is unknown, only the owner's changes go: the kept baseline stays.
+      const lost = lostCapability(state.offered, snapshot) || !isComplete(snapshot)
+      const next = lost ? draft && { ...draft, main: {}, fallback: {}, media: {} } : seedDraft(snapshot)
+      return { ...state, draft: next, typed: {}, cleared: {}, error: '' }
+    }
+    case 'rebase':
+      if (!draft || !snapshot || !isComplete(snapshot) || lostCapability(state.offered, snapshot)) return state
+      return { ...state, draft: rebaseDraft(draft, snapshot, typedPresence(state)) }
+  }
+}
+
+/** The one place that lets go of a typed key: whenever its role no longer points at what it was typed for, by any
+ *  path, or its removal is asked for. */
+function bindKeys(state: EditorState): EditorState {
+  let next = state
+  for (const role of Object.keys(state.typed) as KeyRole[]) {
+    const draft = state.draft
+    const removed = draft && (role === 'media' ? formMedia(draft) : formRole(draft, role)).clearKey
+    if (boundTo(state, role) && !removed) continue
+    const typed = { ...next.typed }
+    delete typed[role]
+    next = { ...next, typed, cleared: removed ? next.cleared : { ...next.cleared, [role]: true } }
+  }
+  return next
+}
+
+export const reduce = (state: EditorState, event: EditorEvent): EditorState =>
+  bindKeys(step('now' in event ? expire(state, event.now) : state, event))

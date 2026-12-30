@@ -3,7 +3,7 @@
  * The server binds to a private loopback or Tailscale address and enforces Host
  * and Origin checks on writes, so calls need no bearer token. */
 
-import { confirmsSave, isConfigAnswer } from './model-answers.js'
+import { confirmsSave, isConfigAnswer, isUuid } from './model-answers.js'
 
 export type SettingLevel = 'global' | 'type' | 'chat'
 export type SourceLevel = SettingLevel | 'default' | 'unset'
@@ -219,8 +219,6 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const oneOf = (value: unknown, allowed: readonly string[]) => typeof value === 'string' && allowed.includes(value)
 const isTextOrNone = (value: unknown): value is string | null | undefined =>
   value === undefined || value === null || typeof value === 'string'
-const isUuid = (value: unknown) =>
-  typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
 const isRevision = (value: unknown) => value === null || isUuid(value)
 const isTimeOrNone = (value: unknown) =>
   isTextOrNone(value) && (!value || (isDay(value.slice(0, 10)) && !Number.isNaN(Date.parse(value))))

@@ -1,8 +1,9 @@
 import { ChevronDown } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { DeploymentSettings, HostSettingsSnapshot } from '../../../src/config/dashboard-types'
 import { Button, Input } from '@/components/ui'
 import { get, post } from '@/lib/api'
+import { createAnswerGuard } from './answer-guard'
 import { CredentialEditor, GroupEditor, ModelEditor, type SaveSettings, tregHelp } from './settings-editor'
 import { useApi } from '@/lib/hooks'
 import { Loading } from './loading'
@@ -149,6 +150,15 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
   /** A Save or Apply that was refused or lost: the last read no longer speaks for the host. */
   const [unconfirmed, setUnconfirmed] = useState(false)
   const data = result.data
+  // Orders settings reads against writes: only a read that started after the last write settled speaks for the host.
+  const [guard] = useState(createAnswerGuard)
+  const reload = file.reload
+  const readHost = useCallback(async () => {
+    const counts = guard.read()
+    const next = await reload()
+    if (next && counts()) setUnconfirmed(false)
+    return next
+  }, [guard, reload])
   const modelStatus = useModelStatus({ read: readStatus, active: tab === 'models', applied: data?.appliedAt })
   const busy = saving || applying || host?.state === 'applying'
   useEffect(() => {
@@ -156,9 +166,8 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
     let live = true
     let timer: ReturnType<typeof setTimeout>
     async function poll() {
-      const next = await file.reload()
+      const next = await readHost()
       if (!live) return
-      if (next) setUnconfirmed(false)
       if (next && ['current', 'restored', 'failed'].includes(next.state)) {
         setApplying(false)
         setNotice(next.state === 'current' ? 'Changes are active.' : '')
@@ -176,18 +185,21 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
       live = false
       clearTimeout(timer)
     }
-  }, [applying, host?.state, file.reload, result.reload])
+  }, [applying, host?.state, readHost, result.reload])
   const save: SaveSettings = async (payload) => {
     if (!host || busy) return false
     setSaving(true)
     setFailure('')
     setNotice('')
+    const settled = guard.write()
     try {
       await answered(post('/api/settings/core_save', { revision: host.revision, ...payload }))
-      await file.reload()
+      settled()
+      await readHost()
       setNotice('Saved on the host.')
       return true
     } catch (e) {
+      settled()
       setUnconfirmed(true)
       setFailure(e instanceof Error ? e.message : 'Save failed')
       return false
@@ -200,10 +212,13 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
     setSaving(true)
     setFailure('')
     setNotice('')
+    const settled = guard.write()
     try {
       await answered(post('/api/settings/core_apply', { revision: host.revision }))
+      settled()
       setApplying(true)
     } catch (e) {
+      settled()
       setUnconfirmed(true)
       setFailure(e instanceof Error ? e.message : 'Could not apply settings')
     } finally {
@@ -232,7 +247,7 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
         disabled={result.loading || busy}
         onRefresh={() => {
           void result.reload()
-          void file.reload().then((next) => next && setUnconfirmed(false))
+          void readHost()
         }}
       />
       {(host || file.error) && (

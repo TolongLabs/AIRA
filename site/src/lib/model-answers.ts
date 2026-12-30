@@ -9,17 +9,22 @@ const isBoolean = (value: unknown) => typeof value === 'boolean'
 const isAmount = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0
 const optional = (value: unknown, valid: (value: unknown) => boolean) => value === undefined || valid(value)
 const oneOf = (value: unknown, allowed: readonly string[]) => typeof value === 'string' && allowed.includes(value)
-const isId = (value: unknown) => value === null || (typeof value === 'string' && value !== '')
+export const isUuid = (value: unknown) =>
+  typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+const isId = (value: unknown) => value === null || isUuid(value)
+/** A name the core never leaves empty. */
+const isName = (value: unknown) => typeof value === 'string' && value !== ''
 
 const isTarget = (value: unknown) =>
   isRecord(value) &&
-  ['provider', 'model', 'baseUrl', 'effort', 'deepEffort'].every((key) => isString(value[key])) &&
+  ['provider', 'model', 'baseUrl'].every((key) => isName(value[key])) &&
+  ['effort', 'deepEffort'].every((key) => isString(value[key])) &&
   ['usdPerMTokIn', 'usdPerMTokOut', 'usdPerMTokCached'].every((key) => isAmount(value[key])) &&
   isBoolean(value.credentialConfigured) &&
   optional(value.imageInput, isBoolean)
 
 const isMedia = (value: unknown) =>
-  isRecord(value) && value.provider === 'gemini' && isString(value.model) && isBoolean(value.credentialConfigured)
+  isRecord(value) && value.provider === 'gemini' && isName(value.model) && isBoolean(value.credentialConfigured)
 
 /** The same values, whatever the order of their keys. */
 const same = (a: unknown, b: unknown): boolean =>
@@ -80,16 +85,18 @@ export function isConfigAnswer(value: unknown): boolean {
     isPair(saved, media) &&
     isPair(applied, media)
   if (!shaped) return false
-  // An unreadable store has no pairs to agree with its revisions.
-  if (configuration === 'invalid') return true
+  // An unreadable store has no pairs to agree with its revisions, and nothing of it is being activated.
+  if (configuration === 'invalid') return saved === null && applied === null && activation === 'idle'
   const main = isRecord(applied) && isRecord(applied.main) ? applied.main : null
+  const moved = savedRevision !== appliedRevision
+  const settled = main?.credentialConfigured === true ? 'configured' : 'setup_required'
   return (
-    (savedRevision !== appliedRevision || same(saved, applied)) &&
-    (configuration !== 'configured' || main?.credentialConfigured === true) &&
+    (moved || same(saved, applied)) &&
+    configuration === (moved ? 'pending_activation' : settled) &&
     (savedRevision === null) === (saved === null) &&
     (appliedRevision === null) === (applied === null) &&
-    (configuration === 'pending_activation') === (savedRevision !== appliedRevision) &&
-    (activation === 'idle' || savedRevision !== appliedRevision)
+    (appliedRevision === null || savedRevision !== null) &&
+    (activation === 'idle' || (moved && savedRevision !== null))
   )
 }
 

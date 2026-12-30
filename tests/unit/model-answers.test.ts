@@ -14,6 +14,8 @@ const target = {
   usdPerMTokCached: 0,
   credentialConfigured: true
 }
+const ONE = '11111111-1111-4111-8111-111111111111'
+const TWO = '22222222-2222-4222-8222-222222222222'
 const pair = { main: target, fallback: null, media: null }
 const answer = {
   schemaVersion: 1,
@@ -21,8 +23,8 @@ const answer = {
   supportsImageInput: true,
   cachedStatus: true,
   configuration: 'configured',
-  savedRevision: 'one',
-  appliedRevision: 'one',
+  savedRevision: ONE,
+  appliedRevision: ONE,
   activation: 'idle',
   lastFailure: null,
   saved: pair,
@@ -61,7 +63,7 @@ describe('configuration answers', () => {
       { ...answer, saved: null },
       { ...answer, applied: null },
       { ...answer, savedRevision: null },
-      { ...answer, savedRevision: 'two' },
+      { ...answer, savedRevision: TWO },
       { ...answer, configuration: 'pending_activation' },
       { ...answer, activation: 'starting' },
       without(answer, 'lastFailure')
@@ -78,6 +80,30 @@ describe('contradictory answers', () => {
       const none = { ...pair, main }
       expect(isConfigAnswer({ ...answer, saved: none, applied: none })).toBe(false)
     }
+  })
+
+  it('refuses a revision id, a target or a state that this core cannot send', () => {
+    const keyless = { ...pair, main: { ...target, credentialConfigured: false } }
+    const moved = { ...answer, configuration: 'pending_activation', savedRevision: TWO, activation: 'requested' }
+    const invalid = { ...answer, configuration: 'invalid', saved: null, applied: null }
+    expect(isConfigAnswer(moved)).toBe(true)
+    const named = (field: string) => ({ ...pair, main: { ...target, [field]: '' } })
+    for (const value of [
+      { ...answer, savedRevision: 'a1', appliedRevision: 'a1' },
+      ...['provider', 'model', 'baseUrl'].map((field) => ({ ...answer, saved: named(field), applied: named(field) })),
+      { ...answer, saved: { ...pair, media: { provider: 'gemini', model: '', credentialConfigured: true } } },
+      // setup_required with a primary model that could run.
+      { ...answer, configuration: 'setup_required' },
+      // pending_activation with nothing saved, and an applied revision without a saved one.
+      { ...moved, savedRevision: null, saved: null },
+      { ...answer, configuration: 'pending_activation', savedRevision: null, saved: null },
+      { ...invalid, activation: 'requested' },
+      { ...invalid, saved: pair },
+      { ...invalid, savedRevision: 'a1' }
+    ])
+      expect(isConfigAnswer(value), JSON.stringify(value)).toBe(false)
+    expect(isConfigAnswer({ ...answer, configuration: 'setup_required', saved: keyless, applied: keyless })).toBe(true)
+    expect(isStatusAnswer({ revision: 'a1', roles: [] })).toBe(false)
   })
 
   it('confirms a save only when it holds the submitted values', () => {
@@ -103,6 +129,7 @@ describe('status answers', () => {
   it('refuses anything the cards could not draw', () => {
     expect(isStatusAnswer({ roles: [role] })).toBe(true)
     expect(isStatusAnswer({ revision: null, roles: [] })).toBe(true)
+    expect(isStatusAnswer({ revision: ONE, roles: [] })).toBe(true)
     for (const value of [
       {},
       { revision: 'one' },

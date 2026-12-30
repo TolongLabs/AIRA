@@ -23,15 +23,19 @@ export function useModelStatus({
   /** A refresh that met a refused credential was not sent again. */
   const [unsent, setUnsent] = useState(false)
   const generation = useRef(0)
+  /** The newest refresh the owner asked for. Only its refusal is still worth telling. */
+  const asked = useRef(0)
   const load = useCallback(
     async (refresh: boolean) => {
       const id = ++generation.current
+      const mine = refresh ? ++asked.current : 0
       setLoading(true)
       // Only the standalone page reads under a credential that can change beneath it.
       const sent = reload ? credentialFeed.epoch() : null
       const stop = window.setTimeout(() => {
         if (id !== generation.current) return
         generation.current++
+        if (refresh) asked.current++
         setFailed(true)
         setLoading(false)
       }, 60_000)
@@ -42,7 +46,7 @@ export function useModelStatus({
         setStatus(next as ModelStatus)
         setFailed(false)
       } catch (error) {
-        if (refresh && error instanceof CoreError && error.status === 401) setUnsent(true)
+        if (mine === asked.current && error instanceof CoreError && error.status === 401) setUnsent(true)
         // The last good answer stays.
         if (id === generation.current) setFailed(true)
       } finally {

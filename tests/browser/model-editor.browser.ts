@@ -641,7 +641,9 @@ it('ends a hanging activation at the deadline and shows Unknown, not the earlier
       await route.fulfill({ status: 500, json: { error: 'internal' } })
     })
     await apply(page).click()
-    await state(page, 'Applying').waitFor()
+    // Unanswered, the activation is not known to be accepted.
+    await expect.poll(() => apply(page).isDisabled()).toBe(true)
+    expect(await state(page, 'Applying').count()).toBe(0)
     await page.clock.fastForward(61_000)
     await state(page, 'Unknown').waitFor()
     // Refresh reads again, and the answer counts.
@@ -671,7 +673,7 @@ it('shows no status that another revision or model answered for', () =>
     await page.route('**/owner-api/core/model-status**', async (route) => {
       const response = await route.fetch()
       const body = await response.json()
-      body.revision = 'another-revision'
+      body.revision = '99999999-9999-4999-8999-999999999999'
       await route.fulfill({ response, json: body })
     })
     await page.reload()
@@ -1290,3 +1292,208 @@ for (const action of ['save', 'apply'] as const)
       host.server.close()
     }
   })
+
+it('takes no key before there is a baseline, so none can follow an endpoint it was not typed for', () =>
+  applied(async (page, fixture) => {
+    let answer: 'invalid' | 'older' | 'current' = 'invalid'
+    await reshape(page, {
+      read: (body) => {
+        if (answer === 'invalid') Object.assign(body, { configuration: 'invalid', saved: null, applied: null })
+        if (answer === 'older') olderCore(body)
+      }
+    })
+    await page.reload()
+    await page.getByText(/cannot be read completely/).waitFor()
+    answer = 'older'
+    await refocus(page)
+    await page.getByText(/An older core may be running/).waitFor()
+    expect(await secret(page, 'main').isDisabled()).toBe(true)
+    fixture.store.save({
+      expectedRevision: revisionOf(fixture),
+      main: { ...target, baseUrl: target.baseUrl + '/moved' },
+      fallback: null
+    })
+    answer = 'current'
+    await refocus(page)
+    await expect.poll(() => secret(page, 'main').isDisabled()).toBe(false)
+    expect(await secret(page, 'main').inputValue()).toBe('')
+  }))
+
+it('lets no host read that started before a lost save restore Active', async () => {
+  const host = await hostFixture()
+  const browser = await chromium.launch()
+  try {
+    const page = await open(browser, host.origin, host.token)
+    page.setDefaultTimeout(8_000)
+    await state(page, 'Active').waitFor()
+    await page.getByRole('button', { name: 'Edit reply routes' }).click()
+    await field(page, 'main effort').fill('low')
+    let release = () => {}
+    let held = false
+    await page.route('**/owner-api/settings/core_config', async (route) => {
+      if (held) return route.continue()
+      const response = await route.fetch()
+      held = true
+      await new Promise<void>((done) => (release = done))
+      await route.fulfill({ response })
+    })
+    await page.getByRole('button', { name: 'Refresh', ...exact }).click()
+    await expect.poll(() => held).toBe(true)
+    await page.route('**/owner-api/settings/core_save', (route) => route.abort())
+    await page.getByRole('button', { name: 'Save routes' }).click()
+    await state(page, 'Unknown').waitFor()
+    release()
+    await page.waitForTimeout(700)
+    expect(await state(page, 'Unknown').count()).toBe(1)
+    expect(await page.getByText('The core runs the saved settings.').count()).toBe(0)
+  } finally {
+    await browser.close()
+    host.server.closeAllConnections()
+    host.server.close()
+  }
+})
+
+it('counts the read of a successful host retry against the earlier refused save', async () => {
+  const host = await hostFixture()
+  const browser = await chromium.launch()
+  try {
+    const page = await open(browser, host.origin, host.token)
+    page.setDefaultTimeout(8_000)
+    await state(page, 'Active').waitFor()
+    let sends = 0
+    await page.route('**/owner-api/settings/core_save', (route) =>
+      ++sends === 1 ? route.abort() : route.fulfill({ json: { ok: true } })
+    )
+    await page.route('**/owner-api/settings/core_config', async (route) => {
+      const response = await route.fetch()
+      const body = await response.json()
+      await route.fulfill({ response, json: sends > 1 ? { ...body, state: 'pending' } : body })
+    })
+    await page.getByRole('button', { name: 'Edit reply routes' }).click()
+    await field(page, 'main effort').fill('low')
+    await page.getByRole('button', { name: 'Save routes' }).click()
+    await state(page, 'Unknown').waitFor()
+    await page.getByRole('button', { name: 'Save routes' }).click()
+    await state(page, 'Saved').waitFor()
+  } finally {
+    await browser.close()
+    host.server.closeAllConnections()
+    host.server.close()
+  }
+})
+
+/** A standalone page under a clock the test moves. */
+const timed = (run: Parameters<typeof applied>[0]) =>
+  applied(async (page, fixture) => {
+    await page.clock.install()
+    await page.reload()
+    await state(page, 'Active').waitFor()
+    await run(page, fixture)
+  })
+
+it('stays Unknown while a save is retried after a timeout', () =>
+  timed(async (page) => {
+    let sends = 0
+    await page.route(configAddress, (route) => {
+      if (route.request().method() !== 'PUT') return route.continue()
+      sends++
+    })
+    await field(page, 'main effort').fill('low')
+    await save(page).click()
+    await expect.poll(() => sends).toBe(1)
+    await page.clock.fastForward(61_000)
+    await state(page, 'Unknown').waitFor()
+    await save(page).click()
+    await expect.poll(() => sends).toBe(2)
+    await page.waitForTimeout(500)
+    expect(await state(page, 'Unknown').count()).toBe(1)
+  }))
+
+it('ignores a save answer that is handled after the deadline and before the timer', () =>
+  timed(async (page) => {
+    let release = () => {}
+    let held = false
+    await page.route(configAddress, async (route) => {
+      if (route.request().method() !== 'PUT') return route.continue()
+      const response = await route.fetch()
+      held = true
+      await new Promise<void>((done) => (release = done))
+      await route.fulfill({ response })
+    })
+    await secret(page, 'main').fill(replacement)
+    await save(page).click()
+    await expect.poll(() => held).toBe(true)
+    // A suspended tab: the time has passed and no timer has run.
+    await page.clock.setSystemTime(Date.now() + 120_000)
+    release()
+    await state(page, 'Unknown').waitFor()
+    await page.waitForTimeout(500)
+    expect(await page.getByText('Saved. Apply to activate it.').count()).toBe(0)
+    expect(await secret(page, 'main').inputValue()).toBe(replacement)
+  }))
+
+it('shows Unknown, not Applying, while the recovery of a lost activation hangs', () =>
+  applied(async (page) => {
+    await field(page, 'main model').fill('next-model')
+    await save(page).click()
+    await state(page, 'Saved').waitFor()
+    let lost = false
+    await page.route(configAddress, (route) => (lost ? undefined : route.continue()))
+    await page.route(configAddress + '/activate', async (route) => {
+      await route.fetch()
+      lost = true
+      await route.abort()
+    })
+    await apply(page).click()
+    await expect.poll(() => lost).toBe(true)
+    await state(page, 'Unknown').waitFor()
+    expect(await state(page, 'Applying').count()).toBe(0)
+  }))
+
+it('lets the owner edit while an accepted activation is pending, also after its deadline', () =>
+  timed(async (page) => {
+    await field(page, 'main model').fill('next-model')
+    await save(page).click()
+    await state(page, 'Saved').waitFor()
+    await apply(page).click()
+    await state(page, 'Applying').waitFor()
+    await expect.poll(() => field(page, 'main model').isDisabled()).toBe(false)
+    expect(await save(page).isDisabled()).toBe(true)
+    await page.clock.fastForward(61_000)
+    await state(page, 'Unknown').waitFor()
+    expect(await field(page, 'main model').isDisabled()).toBe(false)
+    expect(await save(page).isDisabled()).toBe(true)
+  }))
+
+it('does not claim that nothing runs when the revision pointer cannot be read', () =>
+  applied(async (page, fixture) => {
+    writeFileSync(join(fixture.root, 'standalone', 'models.json'), 'unreadable')
+    await refocus(page)
+    await page.getByText(/it is not known which revision runs/).waitFor()
+    expect(await page.getByText('No revision runs yet.').count()).toBe(0)
+  }))
+
+it('adds no refusal notice from a status refresh that a newer one replaced', () =>
+  applied(async (page, fixture) => {
+    const other = await page.context().newPage()
+    await other.goto(fixture.origin + '/app/preview/system/appearance')
+    let release = () => {}
+    let sends = 0
+    await page.route('**/owner-api/core/model-status?refresh=1', async (route) => {
+      if (++sends > 1) return route.continue()
+      await new Promise<void>((done) => (release = done))
+      await route.fulfill({ status: 401, json: { error: 'unauthorized' } })
+    })
+    const button = page.getByRole('button', { name: 'Refresh status', ...exact })
+    await button.click()
+    await expect.poll(() => sends).toBe(1)
+    await other.evaluate(
+      `localStorage.setItem('tolongai-token', 'x'); localStorage.setItem('tolongai-token', ${JSON.stringify(fixture.token)})`
+    )
+    await button.click()
+    await expect.poll(() => sends).toBe(2)
+    await card(page, 'Primary Model').locator('.core-model-status p').first().waitFor()
+    release()
+    await page.waitForTimeout(700)
+    expect(await page.getByText(/status check was not sent/).count()).toBe(0)
+  }))
