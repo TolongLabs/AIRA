@@ -72,6 +72,7 @@ export default function SelectionTable<T>({
   const selectable = bulkActions.length > 0
   const statusId = useId()
   const headerBox = useRef<HTMLInputElement>(null)
+  const table = useRef<HTMLTableElement>(null)
   const cancelButton = useRef<HTMLButtonElement>(null)
   const dialogTrigger = useRef<HTMLElement | null>(null)
   const configuration = useRef<HTMLSpanElement>(null)
@@ -105,7 +106,7 @@ export default function SelectionTable<T>({
   useLayoutEffect(() => {
     if (!pagerChanged.current) return
     pagerChanged.current = false
-    headerBox.current?.focus()
+    ;(headerBox.current ?? table.current)?.focus()
   }, [safePage])
 
   const visibleSelected = visibleKeys.filter((key) => selected.has(key))
@@ -205,7 +206,7 @@ export default function SelectionTable<T>({
       onKeyDown={onKeyDown}
     >
       <div className="selection-scroll">
-        <table aria-describedby={statusId}>
+        <table ref={table} tabIndex={-1} aria-describedby={statusId}>
           <caption className="sr-only">{caption}</caption>
           <thead>
             <tr>

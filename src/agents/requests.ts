@@ -7,6 +7,9 @@ import { type AgentRuntime, type InboundEvent, type Outbox, TEXT_TTL_MS } from '
 const day = 86_400_000
 const before = (now: Date, days: number) => new Date(+now - days * day).toISOString()
 
+/** Marks the fixed answer to a request in the outbox. Nothing else may use these reasons. */
+const answers = { pending: 'access_pending', refused: 'access_refused' }
+
 export interface AccessRequest {
   dm_chat_id: string
   state: 'pending' | 'declined' | 'blocked'
@@ -23,12 +26,29 @@ export function accessRequest(db: Db, subject: string, now: Date) {
     .get(subject, before(now, 7), before(now, 1))
 }
 
-/** Agents is off in this DM until approval. Only the fixed answer to its own request may still leave. */
-export function answersRequest(db: Db, chat: string, subject: string, moment: string) {
-  return (
-    moment === 'slash' &&
-    !!db.prepare('SELECT 1 FROM agent_request WHERE subject_id=? AND dm_chat_id=?').get(subject, chat)
-  )
+/**
+ * Whether an outbox row is the fixed answer to a request, and still true. Null for every other row. Agents is off in
+ * that DM, so this is the only text that may leave it. A decision makes an unsent answer false.
+ */
+export function requestAnswer(db: Db, reason: string | null, subject: string, now: Date): boolean | null {
+  if (reason !== answers.pending && reason !== answers.refused) return null
+  const open = accessRequest(db, subject, now)
+  return !!open && (open.state === 'pending') === (reason === answers.pending)
+}
+
+/** Nobody in this DM has agent access, in it or through another active DM. */
+export function mayRequest(db: Db, waId: string) {
+  return !db
+    .prepare(
+      `SELECT 1 FROM identity i JOIN agent_person p USING(subject_id) JOIN chat d ON d.chat_id=p.dm_chat_id
+      WHERE i.wa_id=? AND p.state='allowed' AND d.status='active'`
+    )
+    .get(waId)
+}
+
+/** The bridge has tied this id to somebody else, or to two people. */
+export function contested(db: Db, waId: string, subject: string) {
+  return !!db.prepare('SELECT 1 FROM agent_alias WHERE wa_id=? AND (conflicted=1 OR subject_id<>?)').get(waId, subject)
 }
 
 /** Records one request from a DM without access. It grants nothing. False leaves the event to the normal path. */
@@ -40,11 +60,13 @@ export function requestAccess(
   event: InboundEvent
 ): boolean {
   if (event.kind !== 'dm' || event.quotedMid || event.approvalOnly || event.provenance !== 'authored') return false
-  if (!/^\s*\/dev(?=$|\s|[.,!?;:](?=\s|$))/i.test(event.text)) return false
+  if (!/^\s*\/dev(?=$|\s|[.,!?;:](?=\s|$))/i.test(event.text) || !mayRequest(db, event.chat)) return false
   const now = runtime.now()
   const at = now.toISOString()
   const subject = ensureSubject(runtime.storage, event.chat, runtime.now)
-  if (db.prepare("SELECT 1 FROM agent_person WHERE subject_id=? AND state='allowed'").get(subject)) return false
+  // The sender must be the person this DM belongs to.
+  const sender = db.prepare('SELECT subject_id FROM identity WHERE wa_id=?').pluck().get(event.sender)
+  if (event.sender !== event.chat && (sender !== subject || contested(db, event.sender, subject))) return false
   if (db.prepare('SELECT 1 FROM agent_inbound WHERE chat_id=? AND mid=?').get(chat, event.mid)) return true
   const open = accessRequest(db, subject, now)
   if (!open)
@@ -53,14 +75,18 @@ export function requestAccess(
       dm_chat_id=excluded.dm_chat_id, state='pending', requested_at=excluded.requested_at, decided_at=NULL`
     ).run(subject, chat, at)
   // The same answer for a declined and a blocked request reveals neither.
-  const kind = !open || open.state === 'pending' ? 'requestSent' : 'notAllowed'
+  const waiting = !open || open.state === 'pending'
   outbox.queue(db, {
     class: 'reply',
     chatId: chat,
     forSubject: subject,
     moment: 'slash',
+    reason: waiting ? answers.pending : answers.refused,
     replyTo: event.mid,
-    text: { body: renderSlash({ kind }), deadline: new Date(+now + TEXT_TTL_MS) }
+    text: {
+      body: renderSlash({ kind: waiting ? 'requestSent' : 'notAllowed' }),
+      deadline: new Date(+now + TEXT_TTL_MS)
+    }
   })
   db.prepare('INSERT INTO agent_inbound VALUES (?,?,?,?)').run(chat, event.mid, subject, at)
   db.prepare(

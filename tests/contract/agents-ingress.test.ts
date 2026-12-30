@@ -17,6 +17,7 @@ function setup() {
     commands,
     reply,
     wake,
+    muted: () => false,
     outbox: { queue },
     explain: async () => 'gone'
   })

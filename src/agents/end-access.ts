@@ -40,7 +40,8 @@ export function recoverEpoch(runtime: AgentRuntime, endAccess: EndAccess): void 
     populated: db
       .prepare(
         `SELECT 1 FROM agent_connection UNION ALL SELECT 1 FROM agent_login
-      UNION ALL SELECT 1 FROM agent_person WHERE state='allowed' LIMIT 1`
+      UNION ALL SELECT 1 FROM agent_person WHERE state='allowed'
+      UNION ALL SELECT 1 FROM agent_request WHERE state<>'blocked' LIMIT 1`
       )
       .get()
   }))

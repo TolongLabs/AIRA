@@ -2,7 +2,7 @@ import { setSetting } from '../settings/settings.js'
 import type { Db } from '../storage/database.js'
 import { displayLabel } from './membership.js'
 import { renderSlash } from './render.js'
-import { accessRequest } from './requests.js'
+import { accessRequest, contested } from './requests.js'
 import { AgentError, type AgentRuntime, type AgentsAdmin, type EndAccess, type Outbox, TEXT_TTL_MS } from './types.js'
 
 // Keep the selected DM stable when the same subject has several identities.
@@ -10,9 +10,10 @@ const candidates = `
   WITH active AS (
     SELECT i.subject_id, c.chat_id, coalesce(nullif(trim(c.label),''),i.display_name) AS label, c.wa_id,
       row_number() OVER (PARTITION BY i.subject_id ORDER BY
-        c.chat_id IS p.dm_chat_id DESC, c.created_at, c.chat_id) AS priority
+        c.chat_id IS coalesce(r.dm_chat_id,p.dm_chat_id) DESC, c.created_at, c.chat_id) AS priority
     FROM identity i JOIN chat c USING(wa_id)
     LEFT JOIN agent_person p USING(subject_id)
+    LEFT JOIN agent_request r ON r.subject_id=i.subject_id AND r.state='pending'
     WHERE c.type='dm' AND c.status='active'
   ), people AS (
     SELECT subject_id, chat_id, label, wa_id FROM active WHERE priority=1
@@ -47,7 +48,7 @@ function listPeople(db: Db, now: Date) {
     )
     .all()
   const people = rows.map(({ label, allowed, conflicted, ...counts }) => {
-    const open = allowed ? undefined : accessRequest(db, counts.subjectId, now)
+    const open = accessRequest(db, counts.subjectId, now)
     return {
       ...counts,
       name: displayLabel(label) ?? 'Unnamed person',
@@ -78,9 +79,9 @@ export function createAgentsAdmin(
       storage.tx((db) => {
         // Validate before endAccess publishes an epoch that a rejected change cannot roll back.
         const person = db
-          .prepare<[string], { chat_id: string | null; state: string | null }>(
+          .prepare<[string], { chat_id: string | null; wa_id: string | null; state: string | null }>(
             `${candidates}
-          SELECT chat_id, state FROM people LEFT JOIN agent_person USING(subject_id) WHERE subject_id=?`
+          SELECT chat_id, wa_id, state FROM people LEFT JOIN agent_person USING(subject_id) WHERE subject_id=?`
           )
           .get(subjectId)
         if (!person) {
@@ -91,10 +92,13 @@ export function createAgentsAdmin(
         const previous = person.state
         const open = accessRequest(db, subjectId, now)
         const pending = open?.state === 'pending' ? open : undefined
-        const seen = change === 'unblock' ? open : pending
         const deciding = change === 'decline' || change === 'block'
-        if ((deciding && !pending) || (requestedAt !== undefined && seen?.requested_at !== requestedAt))
-          throw new AgentError('stale_request', 'This request has changed')
+        const wanted = change === 'unblock' ? (open?.state === 'blocked' ? open : undefined) : pending
+        // Bind the decision to the request the owner saw.
+        if (deciding || change === 'unblock' || (change === 'allow' && (pending || requestedAt !== undefined))) {
+          if (!wanted || wanted.requested_at !== requestedAt)
+            throw new AgentError('stale_request', 'This request has changed')
+        }
         const audit = (writer: Db, next = previous) => {
           writer
             .prepare(
@@ -112,16 +116,12 @@ export function createAgentsAdmin(
         }
 
         if (change === 'allow') {
-          // Someone with several DMs gets access in the one they asked from.
-          const asked = db
-            .prepare<[string, string], string>(
-              `SELECT chat_id FROM chat JOIN identity USING(wa_id)
-              WHERE chat_id=? AND subject_id=? AND type='dm' AND status='active'`
-            )
-            .pluck()
-            .get(pending?.dm_chat_id ?? '', subjectId)
-          const chatId = asked ?? person.chat_id
-          if (!chatId || (pending && !asked)) throw new AgentError('unknown_person', 'No active direct chat')
+          // The candidate query puts the DM that asked first.
+          const chatId = person.chat_id
+          if (!chatId || (pending && pending.dm_chat_id !== chatId))
+            throw new AgentError('unknown_person', 'No active direct chat')
+          if (contested(db, person.wa_id ?? '', subjectId))
+            throw new AgentError('identity_conflict', 'The bridge ties this chat to another person')
           options.checkPack(chatId)
           setSetting(storage, { level: 'chat', scope: chatId, key: 'features.agents', value: true, actor }, () => now)
           db.prepare(

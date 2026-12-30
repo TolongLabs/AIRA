@@ -55,7 +55,10 @@ it('cannot enable the public listener without a strict gateway and existing key'
 })
 
 it('parses only typed fields from the adapter and returns only the expected result', async () => {
-  const service = { ingress: vi.fn(async () => true), poll: vi.fn(() => ({ deliveries: [], members: [], chats: [] })) }
+  const service = {
+    ingress: vi.fn(async () => true),
+    poll: vi.fn(() => ({ deliveries: [], members: [], chats: [], requests: [] }))
+  }
   const outbox = { quoted: vi.fn(() => 'other' as const), claim: vi.fn(() => null), ack: vi.fn(() => true) }
   const membership = { put: vi.fn(() => true) }
   const now = new Date()
@@ -91,6 +94,6 @@ it('parses only typed fields from the adapter and returns only the expected resu
   })
   expect(
     await gateway('poll', { capabilities: { send: true, mentions: true, groups: false, resolveLid: false } })
-  ).toEqual({ deliveries: [], members: [], chats: [] })
+  ).toEqual({ deliveries: [], members: [], chats: [], requests: [] })
   expect(await gateway('poll', { capabilities: { send: 1 } })).toBeUndefined()
 })

@@ -246,15 +246,24 @@ export function onAgentRequests(listener: (count: number) => void) {
   requestListeners.add(listener)
   return () => void requestListeners.delete(listener)
 }
-function announceRequests(data: AgentDashboard) {
+let started = 0
+let latest = 0
+/** A slow read can finish after a newer decision. Its count is then old. */
+async function announceRequests(work: () => Promise<AgentDashboard>) {
+  const order = ++started
+  const data = await work()
+  if (order < latest) return data
+  latest = order
   const count = data.people.filter((p) => p.request?.state === 'pending').length
   for (const listener of requestListeners) listener(count)
   return data
 }
 export const core = {
-  agents: () => call<AgentDashboard>('/api/agents').then(announceRequests),
+  agents: () => announceRequests(() => call<AgentDashboard>('/api/agents')),
   changeAgentPerson: (id: string, change: AgentChange, requestedAt?: string) =>
-    put<AgentDashboard>('/api/agents/people/' + encodeURIComponent(id), { change, requestedAt }).then(announceRequests),
+    announceRequests(() =>
+      put<AgentDashboard>('/api/agents/people/' + encodeURIComponent(id), { change, requestedAt })
+    ),
   health: () => call<CoreHealth>('/api/health'),
   senders: (id: string) =>
     call<{ senders: { id: string; label: string | null }[] }>('/api/chats/' + encodeURIComponent(id) + '/senders'),
@@ -315,6 +324,7 @@ export function reasonText(error: unknown): string {
     revision_required: 'This form needs a fresh revision. Reload to compare before saving again.',
     pack_lines_missing: 'Add agent lines in Character Studio or choose a character that has them.',
     stale_request: 'This request has changed. Refresh the list and decide again.',
+    identity_conflict: 'WhatsApp ties this chat to another person. Clear that conflict first.',
     unknown_person: 'This person is no longer available. Refresh the list.',
     invalid_setting: 'That value is not allowed for this setting.',
     unknown_character: 'That character is not loaded.',

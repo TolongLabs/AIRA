@@ -107,16 +107,20 @@ login commands together, because they run in order. Then explain the browser app
 Three permissions stay separate: who may DM the bot, which groups it answers and who may connect a coding agent. A
 request asks only for the last one and grants nothing.
 
-While Agents is on, an active, unmuted DM without agent access carries a `request` mark. The adapter then forwards
-only a leading `/dev`. Sign-in codes, questions and every other message stay ordinary chat. An older adapter ignores
-the mark. Quotes, forwards and groups never create a request.
+While Agents is on, the poll lists each active, unmuted DM without agent access in `requests`, apart from the chat
+marks. The adapter keeps that list in memory only and forwards a leading `/dev` from it. Sign-in codes, questions and
+every other message stay ordinary chat, also after access ends. If the core refuses the request or stays unreachable
+for five seconds, `/dev` becomes ordinary chat too. An older adapter ignores the list. Quotes, forwards and groups
+never create a request. Check mute again at admission, and require the sender to be the person the DM belongs to.
 
 Keep one `agent_request` row per person with the DM, state and times, never the text. A waiting request lapses after
 seven days. A declined person can ask again after a day. A block lasts until the owner clears it. Repeating `/dev`
 keeps the first request time. Reply with fixed text and no model call. A decline and a block give the same later
-answer. These replies are the only agent text that can leave a DM where Agents is off.
+answer. Mark these replies in the outbox with the reason `access_pending` or `access_refused`. They are the only agent
+text that can leave a DM where Agents is off, and a decision cancels one that no longer holds.
 
-Approval enables Agents in the DM that asked and sends one DM that says to use `/dev`. Declining, blocking and
+Approval enables Agents in the DM that asked and sends one DM that says to use `/dev`. Refuse it with
+`identity_conflict` when the bridge ties that DM to another person. Declining, blocking and
 unblocking send nothing. A restore removes waiting and declined requests and keeps blocks.
 
 DM `/dev help` uses the grouped bullets of `/help`. Bold commands and put kebab-case argument labels in inline code.
@@ -262,8 +266,8 @@ The Agents tab lives under Automations. Require owner sign-in for GET `/owner-ap
 `/owner-api/core/agents/people/:subjectId`. The classic prefix returns 404. Show listener and adapter readiness,
 missing lines, people and counts only. Return `{status,people}` for both routes. Accept a single `change` field
 with `allow`, `remove`, `disconnect`, `clear_conflict`, `decline`, `block` or `unblock`. Audit each change. Allow
-enables the DM. An optional `requestedAt` names the request the owner saw. Return 409 with `stale_request` when it is
-no longer the live one. List the oldest waiting request first and show the number waiting on the tab. The dashboard
+enables the DM. `requestedAt` names the request the owner saw. A decision on a request and `unblock` require it. Return
+409 with `stale_request` when it is no longer the live one, and with `identity_conflict` as above. List the oldest waiting request first and show the number waiting on the tab. The dashboard
 lists only people who asked, have access, are blocked or have an identity conflict.
 Return 400 with `pack_lines_missing` for an incomplete pack, and 404 for an unknown subject. An inherited
 setting must pass the same pack check when an override is cleared or a chat becomes active.

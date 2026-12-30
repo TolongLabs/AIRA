@@ -24,7 +24,7 @@ spoken with the bot. Here the person already chats with it and asked, so silence
 
 - The owner sends `/dev` and approves the request to get their own access.
 - The adapter forwards a leading `/dev` from DMs where Agents is off. Fixed answers to a request can leave them too.
-- An older adapter ignores the new mark, so `/dev` stays ordinary chat there until the adapter is updated.
+- An older adapter ignores the new `requests` list, so `/dev` stays ordinary chat there until the adapter is updated.
 
 ## Source
 

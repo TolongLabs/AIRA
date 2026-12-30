@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import hmac
+import itertools
 import json
 import os
 import tempfile
@@ -124,18 +125,51 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(agents.maybe_agent(dict(m, quotedParticipant=BOT)))
         self.assertFalse(agents.maybe_agent(message("link 7K4P"), {DM: {"on": False}}))
         self.assertTrue(agents.maybe_agent(m, {DM: {"on": False}}))
-        asks = {DM: {"on": False, "request": True}}
-        for text in ("/dev", " /DEV help", "/dev!"):
-            self.assertTrue(agents.maybe_agent(message(text), asks), text)
-            self.assertFalse(agents.maybe_agent(message(text), {DM: {"on": False}}), text)
-        for text in ("link 7K4P", "`yes ab2d`", "send K7", "what is /dev", "/device", "hello"):
-            self.assertFalse(agents.maybe_agent(message(text), asks), text)
-        self.assertFalse(agents.maybe_agent(message("/dev", chat=GROUP), {GROUP: {"on": False, "request": True}}))
         self.marks.unlink()
         self.assertFalse(agents.maybe_agent(m))
         self.marks.write_text("{")
         self.assertTrue(agents.maybe_agent(m))
         self.assertFalse(agents.maybe_agent(message("fixture")))
+
+    async def test_access_requests(self):
+        chat = "fixture-asks@lid"
+        self.answers["poll"]["requests"] = [chat]
+        await agents.poll_once(self.adapter)
+        self.assertNotIn(chat, self.marks.read_text())
+        ask = message("/dev", chat=chat)
+        self.assertEqual(await self.before(ask), [])
+        self.assertEqual([body["text"] for body in self.bodies("ingress")], ["/dev"])
+        self.assertNotIn("approvalOnly", self.bodies("ingress")[0])
+        # Everything else, and any quote, stays ordinary chat without a lookup.
+        others = [message(text, chat=chat) for text in ("link 7K4P", "send K7", "what is /dev", "hello")]
+        others += [message("/dev", "fixture-quote", chat=chat), message("hi", "fixture-quote", chat=chat)]
+        self.assertEqual(await self.before(*others), others)
+        self.assertEqual(len(self.bodies("ingress")), 1)
+        self.assertEqual(self.bodies("quote"), [])
+        # A core that refuses the request must not cost the person their message.
+        self.answers["ingress"] = {"accepted": False}
+        self.assertEqual(await self.before(ask), [ask])
+        self.assertEqual(self.bodies("send"), [])
+        # An older core sends no list.
+        del self.answers["poll"]["requests"]
+        await agents.poll_once(self.adapter)
+        count = len(self.bodies("ingress"))
+        self.assertEqual(await self.before(ask), [ask])
+        self.assertEqual(len(self.bodies("ingress")), count)
+
+    async def test_access_request_survives_an_unreachable_core(self):
+        chat = "fixture-asks@lid"
+        self.answers["poll"]["requests"] = [chat]
+        await agents.poll_once(self.adapter)
+        self.answers["ingress"] = OSError()
+        ask = message("/dev", chat=chat)
+        with patch.object(agents.time, "monotonic", side_effect=itertools.count(0, 2)):
+            released = await self.before(ask)
+            for _ in range(20):
+                await asyncio.sleep(0.05)
+        released += await self.before()
+        self.assertEqual(released, [ask])
+        self.assertEqual(self.bodies("send"), [])
 
     async def enable_approval(self):
         self.answers["poll"]["chats"] = [dict(row, approval=True) for row in MARKS]

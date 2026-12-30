@@ -78,7 +78,6 @@ export default function AgentsPage() {
     return request(core.agents)
   }
   function changeAccess(person: AgentPerson, change: AgentChange) {
-    const asked = person.request?.state === 'pending'
     const messages = {
       allow: 'Access allowed',
       remove: 'Access removed',
@@ -89,7 +88,12 @@ export default function AgentsPage() {
       unblock: 'Requests unblocked'
     }
     return request(
-      () => core.changeAgentPerson(person.subjectId, change, asked ? person.request?.at : undefined),
+      () =>
+        core.changeAgentPerson(
+          person.subjectId,
+          change,
+          ['allow', 'decline', 'block', 'unblock'].includes(change) ? person.request?.at : undefined
+        ),
       messages[change] + ' for ' + person.name + '.',
       !['allow', 'decline', 'unblock'].includes(change)
     )
@@ -234,8 +238,10 @@ export default function AgentsPage() {
                           <span className="agent-request">Requested access · {time(p.request.at)}</span>
                         ) : p.allowed ? (
                           'Allowed'
-                        ) : (
+                        ) : p.request ? (
                           'Blocked'
+                        ) : (
+                          'No access'
                         )}
                         {p.conflicted ? ' · Identity conflict' : ''}
                       </small>

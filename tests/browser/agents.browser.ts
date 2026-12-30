@@ -89,7 +89,9 @@ it('manages agent access on the signed-in dashboard through confirmation and can
       await refresh.click()
       // A decision on a request that changed meanwhile is refused.
       await expect(other).toBeVisible()
-      app.storage.tx((db) => db.exec("UPDATE agent_request SET requested_at='2020-01-01T00:00:00.000Z'"))
+      app.storage.tx((db) =>
+        db.prepare('UPDATE agent_request SET requested_at=?').run(new Date(Date.now() - 3600000).toISOString())
+      )
       await other.getByRole('button', { name: 'Decline' }).click()
       await expect(page.getByRole('alert')).toContainText('This request has changed')
       ask(quiet)
