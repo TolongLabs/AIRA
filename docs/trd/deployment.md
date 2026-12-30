@@ -217,15 +217,18 @@ passed, 1 a failure and 2 a blocked or interrupted run.
   runner included, before it touches Docker (exit 2). No flag overrides this.
 - **No cleanup:** it deletes no image, container, network, volume or folder. The runner is thrown away. Stopping the
   service is part of a tested stage.
-- **Results:** every command's exit code, outcome, state and error code is asserted. A running install must report
-  `installed`, hold no `update.json` journal and run the image its manifest names. The failed-probe stage also needs a
-  receipt that the injected probe wrote, so a rollback for another reason never passes. A degraded setup blocks its
-  stage.
+- **Results:** every command's exit code, outcome, state and error code is asserted. A result that reports a running
+  service must report `installed`. A running install must hold no `update.json` journal and run the image its manifest
+  names. The printed dashboard URL and forwarding target must match the Docker mapping. The failed-probe stage also
+  needs a receipt that the injected probe wrote, so a rollback for another reason never passes. A degraded setup blocks
+  its stage.
 - **Isolation:** `--work` inside an AIRA checkout is refused. The installed runtime must match the runtime built from
   the tag. Both release images are pulled by digest, and each image's `AIRA_BUILD_SHA` must equal its tag's commit.
-- **Guide:** the first shell block of the README quick start and of the `docs/INSTALL.md` install section must be
-  exactly the clone of the release tag, `cd AIRA` and `./aira setup`. The tag's parser must accept each `aira` command
-  in both documents. Only `docs/INSTALL.md` may except a command, by listing it as not in that release.
+- **Guide:** the check reads all of the README and of `docs/INSTALL.md`: every code block of any language and every
+  inline code span. The first block of the README quick start and of the guide's install section must be exactly the
+  clone of the release tag, `cd AIRA` and `./aira setup`. The tag's parser must accept what follows any path named
+  `aira`. Only the guide may except a command, by listing it as not in that release. A code block that the check cannot
+  read fails it: `<pre>`, `<code>`, a quoted block, and an indented block in an install section.
 - **Output:** the report and the log hold fixed codes and allowlisted values only: no subprocess output, exception text,
   URL or path. Raw command output is never stored. `--report` must name a new file, which is created with mode 600.
 

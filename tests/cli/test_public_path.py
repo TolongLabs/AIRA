@@ -31,7 +31,7 @@ def rolled_back(cause, stage, previous=NEW, candidate=BAD):
         f"Update failed ({cause}); the previous image was restored. "
         f"Check backup {'0' * 32} under data/deploy-recovery/.",
         stage=stage)
-    envelope = cli_result.error_envelope("update", "0" * 32, err, {"service": "running"})
+    envelope = cli_result.error_envelope("update", "0" * 32, err, {"service": "running", "installation": "installed"})
     envelope.update(backupId="0" * 32, previousImageId=previous, candidateImageId=candidate)
     return envelope
 
@@ -192,6 +192,54 @@ class JournalTests(TempTest):
                 self.assertIn(code, caught.exception.observed)
 
 
+class RunningTests(TempTest):
+    def setup_result(self, installation):
+        run = self.make_run()
+        state = {"service": "running", "installation": installation}
+        run.cli = lambda *args, **kwargs: (0, cli_result.ok_envelope("setup", "0" * 32, state))
+        return run.setup_service("./aira", [])
+
+    def test_a_running_result_must_also_be_installed(self):
+        self.setup_result("installed")
+        for installation in ("repair_required", "not_installed"):
+            with self.subTest(installation=installation), self.assertRaises(public_path.Fail):
+                self.setup_result(installation)
+
+    def sign_in(self, advertised, forwarded):
+        run, token = self.make_run(), "owner-token-value"
+        run.ctx["installed"] = True
+        run.snapshot = lambda: {"ports": (9891, 9882), "token": token}
+        refusal = json.dumps(cli_result.error_envelope(
+            "dashboard", "0" * 32, cli_result.conflict_error("owner_auth_failed", "Refused.")))
+        shown = "\r\n".join((token, "ok: dashboard", "state: installation=installed service=running",
+                             f"dashboard: http://127.0.0.1:{advertised}/overview",
+                             f"forwarding: ssh -N -L 127.0.0.1:9890:127.0.0.1:{forwarded} <user>@<host>"))
+        answers = {"--json": (4, refusal), "--non-interactive": (4, "error [owner_auth_failed]: no")}
+        run.pty_output = lambda argv: answers.get(argv[1], (0, shown))
+        run.run = lambda *args, **kwargs: (4, "", "error [owner_auth_failed]: no")
+        with mock.patch.object(public_path.smoke, "http_call", side_effect=LookupError("probed")):
+            run.sign_in()
+
+    def test_the_printed_address_must_be_the_mapped_one(self):
+        with self.assertRaises(LookupError):  # Right addresses: the stage goes on to open them.
+            self.sign_in(9891, 9891)
+        for advertised, forwarded in ((9890, 9891), (9891, 9890)):
+            with self.subTest(advertised=advertised, forwarded=forwarded):
+                with self.assertRaises(public_path.Fail) as caught:
+                    self.sign_in(advertised, forwarded)
+                self.assertIn("printed_address_differs_from_the_mapping", caught.exception.observed)
+
+    def test_an_unreachable_service_still_leaves_its_stage_row(self):
+        run = self.make_run()
+
+        def unreachable():
+            raise public_path.smoke.SmokeError("http_unreachable", "GET /overview failed")
+
+        run.stage("sign-in", "expected", unreachable)
+        self.assertEqual((run.rows[0]["result"], run.rows[0]["observed"]),
+                         ("fail", "smoke_error reason=http_unreachable"))
+
+
 class LeakTests(TempTest):
     def test_a_killed_update_leaves_no_raw_output_on_disk(self):
         run = self.make_run()
@@ -324,7 +372,7 @@ aira nonsense
 """
         self.assertEqual(public_rules.guide_commands(text), [
             ["--home", "PATH", "--json", "status"], ["logs", "--component", "core"],
-            ["restore", "--backup-id", "ID", "--destination", "./copy"], ["setup"], ["config", "get"]])
+            ["restore", "--backup-id", "ID", "--destination", "./copy"], ["nonsense"], ["setup"], ["config", "get"]])
         self.assertEqual(public_rules.clone_branches(text), ["v1.8.0"])
         self.assertEqual(public_rules.clone_branches("`git clone https://github.com/TolongLabs/AIRA.git`"), [None])
 
@@ -364,12 +412,13 @@ aira nonsense
 class DocumentTests(unittest.TestCase):
     clone = f"git clone --branch v1.8.0 {public_path.GIT_URL}"
 
-    def documents(self, readme=None, guide=None, extra=""):
+    def documents(self, readme=None, guide=None, extra="", after=""):
         block = "\n".join(("```sh", self.clone, "cd AIRA", "./aira setup", "```"))
         readme = readme if readme is not None else block
         guide = guide if guide is not None else block
         return (f"## Install and Open the Dashboard\n\n{guide}\n\n**Not in v1.8.0:** `login`.\n",
-                f"### Quick Setup\n\n{readme}\n{extra}\n### Try The Simulator (Development)\n")
+                f"## Getting Started\n\n### Quick Setup\n\n{readme}\n{extra}\n"
+                f"### Try The Simulator (Development)\n{after}\n")
 
     def check(self, **kwargs):
         judge = lambda commands: [argv[0] != "login" for argv in commands]  # noqa: E731
@@ -401,6 +450,44 @@ class DocumentTests(unittest.TestCase):
                             ("tilde", f"~~~sh\n./aira status\n~~~\n{good}"), ("open", good[:-3])):
             with self.subTest(name=name), self.assertRaises(public_rules.Fail):
                 self.check(readme=block)
+
+    def both(self, block):
+        for name in ("readme", "guide"):
+            with self.subTest(name=name, block=block), self.assertRaises(public_rules.Fail):
+                self.check(**{name: block})
+
+    def test_a_comment_inside_the_block_is_part_of_what_a_reader_copies(self):
+        self.both("\n".join(("```sh", self.clone, "cd AIRA <!-- enter the checkout -->", "./aira setup", "```")))
+
+    def test_an_earlier_indented_block_is_never_skipped(self):
+        good = "\n".join(("```sh", self.clone, "cd AIRA", "./aira setup", "```"))
+        self.both(f"    git clone {public_path.GIT_URL}\n    cd AIRA\n    ./aira setup\n\n{good}")
+        self.both(f"<pre>\ngit clone {public_path.GIT_URL}\n</pre>\n\n{good}")
+        self.both(f"> ```sh\n> git clone {public_path.GIT_URL}\n> ```\n\n{good}")
+
+    def test_the_launcher_is_found_anywhere_under_any_path(self):
+        for text in ("Run `~/AIRA/aira login`.", "Run `$HOME/AIRA/aira login`.", "Run `python3 ./aira login`.",
+                     "```sh\n~/AIRA/aira login\n```", "~~~sh\n./aira login\n~~~", "```text\naira login\n```",
+                     "    aira login", "~~~\ngit clone https://github.com/TolongLabs/AIRA.git\n~~~"):
+            # A later section of the README is as public as its quick start.
+            readme_extra = f"## Operations\n\n{text}"
+            with self.subTest(text=text), self.assertRaises(public_rules.Fail):
+                self.check(after=readme_extra)
+
+    def test_a_stray_mark_cannot_hide_a_later_command(self):
+        for text in ("A stray ` mark.\n\nRun `aira login` now.", "Type `<!--` first, then `aira login`. -->"):
+            with self.subTest(text=text), self.assertRaises(public_rules.Fail):
+                self.check(after=text)
+
+    def test_a_drawing_of_the_tree_is_not_a_command(self):
+        self.check(after="## Layout\n\n```\n├── aira                 portable host CLI launcher\n```")
+
+    def test_a_marking_that_no_reader_sees_exempts_nothing(self):
+        judge = lambda commands: [argv[0] != "login" for argv in commands]  # noqa: E731
+        guide, readme = self.documents()
+        guide = guide.replace("**Not in v1.8.0:** `login`.", "<!-- **Not in v1.8.0:** `login`. -->\n`aira login`")
+        with self.assertRaises(public_rules.Fail):
+            public_rules.check_documents(guide, readme, "v1.8.0", public_path.GIT_URL, judge)
 
     def test_the_quick_start_has_no_exemption_and_no_unpinned_clone(self):
         for extra in ("Run `./aira login`.", "`git clone https://github.com/tolonglabs/aira.git`"):
