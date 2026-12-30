@@ -231,14 +231,16 @@ export interface InboundActivity {
   counts: { day: string; count: number }[]
 }
 
-const typedCapabilities = 'text document receive-image receive-audio receive-video receive-pdf scheduler'.split(' ')
-
-/** What a typed route negotiated (docs/trd/system.md#standalone-typed-delivery): always text, each name once. */
+/** What a typed route can negotiate, in this exact order (docs/trd/system.md#standalone-typed-delivery). */
+const typedCapabilities = [
+  'text',
+  'text document',
+  'text document receive-image receive-audio receive-video receive-pdf',
+  'text document receive-image receive-audio receive-video receive-pdf scheduler'
+]
 const isCapabilityList = (value: unknown) =>
-  Array.isArray(value) &&
-  value[0] === 'text' &&
-  new Set(value).size === value.length &&
-  value.every((name) => oneOf(name, typedCapabilities))
+  Array.isArray(value) && value.every(isName) && typedCapabilities.includes(value.join(' '))
+const isName = (value: unknown) => typeof value === 'string' && !value.includes(' ')
 
 /** The health fields the standalone views draw. Anything else is a failed read, never a unit shown as down. */
 function standaloneHealth(value: unknown): CoreHealth {

@@ -16,6 +16,11 @@ export function useCoreRead<T>(read: () => Promise<T>, tick = 0) {
         setResult({ error: new CoreError(401, 'owner_token_required') })
       },
       renewed: again,
+      /** What is out belongs to the old credential. What is shown stays until the fresh read answers or is refused. */
+      replaced() {
+        guard.withdraw()
+        again()
+      },
       written(changed) {
         if (changed === read) again()
       }
