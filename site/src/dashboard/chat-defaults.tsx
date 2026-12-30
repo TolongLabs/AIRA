@@ -985,17 +985,19 @@ function DefaultsForm({
       )}
 
       <Section title="Features">
-        {CHAT_FEATURE_DEFINITIONS.filter((f) => !standalone || standaloneChatFeature(f.key, controls)).map((f) => (
-          <DefaultsRow key={f.key} label={f.label} {...row(f.key)} busy={busy} onClear={clear(f.key)}>
-            <ToggleRow
-              current={asBool(valueOf(f.key), FEATURE_DEFAULTS[f.key] ?? false)}
-              label={f.label}
-              hint={f.hint}
-              busy={busy}
-              onSave={(v) => void save(f.key, v)()}
-            />
-          </DefaultsRow>
-        ))}
+        {CHAT_FEATURE_DEFINITIONS.filter((f) => !standalone || standaloneChatFeature(f.key, controls, desc.key)).map(
+          (f) => (
+            <DefaultsRow key={f.key} label={f.label} {...row(f.key)} busy={busy} onClear={clear(f.key)}>
+              <ToggleRow
+                current={asBool(valueOf(f.key), FEATURE_DEFAULTS[f.key] ?? false)}
+                label={f.label}
+                hint={f.hint}
+                busy={busy}
+                onSave={(v) => void save(f.key, v)()}
+              />
+            </DefaultsRow>
+          )
+        )}
       </Section>
     </div>
   )

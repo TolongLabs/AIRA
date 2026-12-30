@@ -1468,68 +1468,68 @@ function ChatRow({
                 </>
               )}
               {tab === 'features' &&
-                CHAT_FEATURE_DEFINITIONS.filter((f) => !standalone || standaloneChatFeature(f.key, controls)).map(
-                  (f) => {
-                    const postMedia = f.key === 'features.autofetch'
-                    const socialKey = postMedia || f.key === 'features.social' ? (f.key as SocialCapabilityKey) : null
-                    return (
-                      <Fragment key={f.key}>
-                        <SettingRow vm={vm} name={f.key} label={f.label} onClear={clear}>
-                          <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-1">
-                            <div className="min-w-0 flex-1 basis-48">
-                              <Toggle
-                                checked={vm.settingValue(f.key, false)}
-                                disabled={busy}
-                                onChange={(v) => save(f.key, v)}
-                                label={f.label}
-                                hint={f.hint}
-                              />
-                              {postMedia && (
-                                <p className="mt-2 mb-0 text-[0.8rem] text-faint">
-                                  YouTube delivery is limited to verified Shorts.
-                                  {chat.status !== 'active'
-                                    ? ' This chat is off.'
-                                    : vm.settingValue('muted', false)
-                                      ? ' This chat is muted.'
-                                      : ''}
-                                </p>
-                              )}
-                              {socialKey && (
-                                <SocialPlatforms
-                                  catalog={toolCatalog}
-                                  feature={socialKey}
-                                  vm={vm}
-                                  standalone={standalone}
-                                  disabled={busy || !vm.settingValue(f.key, false)}
-                                  save={save}
-                                  clear={clear}
-                                />
-                              )}
-                            </div>
-                            <FeatureTools tools={toolFeatures.find((feature) => feature.key === f.key)?.tools ?? []} />
-                          </div>
-                        </SettingRow>
-                        {f.key === 'features.reports' && (
-                          <SettingRow
-                            vm={vm}
-                            name="report.defaultFormat"
-                            label="Default document format"
-                            hint="Format for /doc when a message names none."
-                            onClear={clear}
-                          >
-                            <Segmented
-                              options={['pdf', 'markdown'] as const}
-                              labels={{ pdf: 'PDF', markdown: 'Markdown' }}
-                              value={vm.settingValue<'pdf' | 'markdown'>('report.defaultFormat', 'pdf')}
+                CHAT_FEATURE_DEFINITIONS.filter(
+                  (f) => !standalone || standaloneChatFeature(f.key, controls, chat.type)
+                ).map((f) => {
+                  const postMedia = f.key === 'features.autofetch'
+                  const socialKey = postMedia || f.key === 'features.social' ? (f.key as SocialCapabilityKey) : null
+                  return (
+                    <Fragment key={f.key}>
+                      <SettingRow vm={vm} name={f.key} label={f.label} onClear={clear}>
+                        <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-1">
+                          <div className="min-w-0 flex-1 basis-48">
+                            <Toggle
+                              checked={vm.settingValue(f.key, false)}
                               disabled={busy}
-                              onChange={(v) => void save('report.defaultFormat', v)}
+                              onChange={(v) => save(f.key, v)}
+                              label={f.label}
+                              hint={f.hint}
                             />
-                          </SettingRow>
-                        )}
-                      </Fragment>
-                    )
-                  }
-                )}
+                            {postMedia && (
+                              <p className="mt-2 mb-0 text-[0.8rem] text-faint">
+                                YouTube delivery is limited to verified Shorts.
+                                {chat.status !== 'active'
+                                  ? ' This chat is off.'
+                                  : vm.settingValue('muted', false)
+                                    ? ' This chat is muted.'
+                                    : ''}
+                              </p>
+                            )}
+                            {socialKey && (
+                              <SocialPlatforms
+                                catalog={toolCatalog}
+                                feature={socialKey}
+                                vm={vm}
+                                standalone={standalone}
+                                disabled={busy || !vm.settingValue(f.key, false)}
+                                save={save}
+                                clear={clear}
+                              />
+                            )}
+                          </div>
+                          <FeatureTools tools={toolFeatures.find((feature) => feature.key === f.key)?.tools ?? []} />
+                        </div>
+                      </SettingRow>
+                      {f.key === 'features.reports' && (
+                        <SettingRow
+                          vm={vm}
+                          name="report.defaultFormat"
+                          label="Default document format"
+                          hint="Format for /doc when a message names none."
+                          onClear={clear}
+                        >
+                          <Segmented
+                            options={['pdf', 'markdown'] as const}
+                            labels={{ pdf: 'PDF', markdown: 'Markdown' }}
+                            value={vm.settingValue<'pdf' | 'markdown'>('report.defaultFormat', 'pdf')}
+                            disabled={busy}
+                            onChange={(v) => void save('report.defaultFormat', v)}
+                          />
+                        </SettingRow>
+                      )}
+                    </Fragment>
+                  )
+                })}
               {tab === 'quiet' && (
                 <SettingRow
                   vm={vm}

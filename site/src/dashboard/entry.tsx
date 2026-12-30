@@ -18,7 +18,8 @@ import {
 } from 'lucide-react'
 import { DashboardContext, InstallationContext } from './context'
 import { credentialFeed, signedTransport } from './credential'
-import { CapabilityUnavailable, StandaloneHealth } from './standalone-setup'
+import { useStandaloneAgents } from './standalone-capability'
+import { AgentsTransportMissing, CapabilityUnavailable, StandaloneHealth } from './standalone-setup'
 import { SidebarLinks } from './sidebar-links'
 import { WorkspaceToolsContext, WorkspaceTabs } from './workspace-tools'
 import { translateLegacyBookmark } from './legacy-bookmarks'
@@ -238,14 +239,16 @@ function Dashboard() {
     document.documentElement.dataset.theme = theme
     persist(themeKey, theme)
   }, [theme])
+  const agents = useStandaloneAgents(standalone && section === 'automations')
+  const agentsTab = !standalone || agents === 'on'
   const [requests, setRequests] = useState(0)
   useEffect(() => {
-    if (section !== 'automations' || standalone) return
+    if (section !== 'automations' || !agentsTab) return
     const stop = onAgentRequests(setRequests)
     // The Agents page loads and reports its own list. Elsewhere, only the count is needed.
     if (path !== 'automations/agents') void core.agents().catch(() => {})
     return stop
-  }, [path, section, standalone])
+  }, [path, section, agentsTab])
   useEffect(() => {
     document.title = title + ' · AIRA'
   }, [title])
@@ -273,13 +276,17 @@ function Dashboard() {
       : section === 'markets'
         ? 'Markets'
         : section === 'automations'
-          ? 'Automations'
+          ? path === 'automations/agents'
+            ? 'Agents'
+            : 'Automations'
           : path === 'chats/files'
             ? 'Send File'
             : chatRoute?.[2] === 'send' || (chatRoute && location.hash === '#send')
               ? 'Send Message'
               : null
-  const hostOnly = standalone && hostOnlyLabel !== null
+  // A read that failed says nothing about Agents, so the page then asks for its own list and shows that answer.
+  const agentsPage = path === 'automations/agents' && (agents === 'on' || agents === 'unread')
+  const hostOnly = standalone && hostOnlyLabel !== null && !agentsPage
   function nav(mobile: boolean) {
     return (
       <>
@@ -352,7 +359,7 @@ function Dashboard() {
               <div className="workspace-heading">
                 <h1>{title}</h1>
                 <div ref={setToolsHost} className="workspace-tools">
-                  {section === 'automations' && !standalone && (
+                  {section === 'automations' && agentsTab && (
                     <WorkspaceTabs
                       label="Automation views"
                       entries={[
@@ -402,6 +409,10 @@ function Dashboard() {
                       <StandaloneOverview />
                     ) : (path === 'system' || path === 'system/health') && standalone ? (
                       <StandaloneHealth />
+                    ) : standalone && path === 'automations/agents' && agents === 'checking' ? (
+                      <Loading layout="cards">Loading Agents…</Loading>
+                    ) : standalone && path === 'automations/agents' && agents === 'missing' ? (
+                      <AgentsTransportMissing />
                     ) : hostOnly ? (
                       <CapabilityUnavailable label={hostOnlyLabel ?? 'This view'} />
                     ) : path === 'overview' ? (
