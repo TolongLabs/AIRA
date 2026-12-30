@@ -9,6 +9,7 @@ services:
     restart: unless-stopped
     labels:
       io.tolonglabs.aira.link-credential: '@TOKEN_ID@'
+      io.tolonglabs.aira.session-directory: '@SESSION_ID@'
     user: '@USER@'
     read_only: true
     tmpfs:
