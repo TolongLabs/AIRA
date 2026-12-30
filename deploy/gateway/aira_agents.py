@@ -37,6 +37,7 @@ _SPACES = dict.fromkeys(map(ord, "\t\n\x0b\x0c\r \xa0\u1680\u2028\u2029\u202f\u2
 _CONFIRM = re.compile(r"(?:send|cancel)\s+[a-z][0-9]", re.I | re.ASCII)
 _PERSON = re.compile(r"[A-Za-z0-9._+-]+(?::[0-9]+)?@(?:lid|s\.whatsapp\.net)")
 _GROUP = re.compile(r"[A-Za-z0-9._+-]+@g\.us")
+_TEXT_LIMIT = 16384  # The core's ingress limit, in UTF-16 units (src/agents/gateway.ts).
 
 
 def _home():
@@ -103,11 +104,8 @@ def maybe_agent(message, marks=None):
     if isinstance(marks, list):
         marks = _index(marks)
     chat = message.get("chatId")
-    if not isinstance(chat, str):
+    if not isinstance(chat, str) or (marks is not None and chat not in marks):
         return False
-    if marks is not None and chat not in marks:
-        # Until a first poll has been answered, any DM may be one where a code signs someone in.
-        return _login(message) and not (_home() / "aira-agents-chats.json").exists()
     mark = marks.get(chat) if isinstance(marks, dict) else None
     return _quote(message) or (mark is not False and
                                (not isinstance(mark, dict) or mark.get("on") is not False) and _command(message))
@@ -205,9 +203,21 @@ async def _take(adapter, item):
         return True
     try:
         if item.event is None:
+            code = _login(m)
+            if code:
+                if len(m["body"].encode("utf-16-le", "surrogatepass")) > 2 * _TEXT_LIMIT:
+                    _LOG.warning("Dropped 1 held agent event")
+                    return True
+                # Only the marks of a poll that started after the code arrived may judge it.
+                state = adapter._aira_agents
+                if state.answered <= item.after:
+                    return None
+                mark = item.mark = state.marks.get(chat)
+                if not (mark and mark["on"]):
+                    if not maybe_agent(m, state.marks):
+                        return False
+                    code = False  # it quotes an agent card: the ordinary rule for that applies
             event = _event(adapter, m)
-            # A code is judged by its content alone, unless the chat is known to have agents off.
-            code = _login(m) and (mark is None or mark["on"])
             if _quote(m) and not code:
                 answer = await asyncio.wait_for(_post(adapter, "quote", {
                     "chat": chat, "quotedMid": m["quotedMessageId"], "preview": m.get("quotedText") or "",
@@ -272,6 +282,10 @@ class _State:
         self.capabilities = None
         self.journal = home / "aira-agents-attempts.json"
         self.pending = {}
+        # Polls started, the newest one answered, and its marks. A code waits for a poll that started after it.
+        self.started = self.answered = 0
+        self.marks = {}
+        self.wake = asyncio.Event()
         # DMs where the person may ask for access. Memory only: without a fresh poll /dev is ordinary chat.
         self.requests = frozenset()
         self.ready = []
@@ -293,7 +307,8 @@ async def _drain(adapter, state, key, first):
         taken = await _take(adapter, item)
         if taken is None:
             first.set()
-            await asyncio.sleep(max(0, min(1, item.deadline - time.monotonic())))
+            waiting = item.event is None and state.answered <= item.after and _login(item.message)
+            await asyncio.sleep(max(0, min(0.05 if waiting else 1, item.deadline - time.monotonic())))
             continue
         if not taken:
             state.ready.append(item.message)
@@ -314,22 +329,26 @@ async def before_hermes(adapter, messages):
         positions[id(m)] = index
         chat = m.get("chatId") if isinstance(m, dict) else None
         mark = marks.get(chat) if marks and isinstance(chat, str) else None
-        approval_only = not maybe_agent(m, marks if marks is not None else {chat})
+        code = isinstance(chat, str) and _login(m)
+        approval_only = not code and not maybe_agent(m, marks if marks is not None else {chat})
         request = approval_only and isinstance(chat, str) and chat in state.requests and _request(m)
         if approval_only and not request and not _approval_candidate(m, mark):
             state.ready.append(m)
             continue
-        # A request has its own queue, so an older event in the chat cannot hold it past its deadline.
-        key = (chat, request)
+        # Requests and codes have their own queues, so neither they nor an older event can hold the other.
+        key = (chat, "code" if code else request)
         if key not in state.pending:
             state.pending[key] = deque()
             first = asyncio.Event()
             task = asyncio.create_task(_drain(adapter, state, key, first))
             state.drains.add(task)
             task.add_done_callback(state.drains.discard)
-            fresh.append(first.wait())
+            if not code:  # A code never holds the batch: it waits for a later poll.
+                fresh.append(first.wait())
+        if code:
+            state.wake.set()
         state.pending[key].append(SimpleNamespace(message=m, mark=mark, event=None, request=request,
-                                                   approval_only=approval_only and not request,
+                                                   approval_only=approval_only and not request, after=state.started,
                                                    deadline=time.monotonic() + (5 if request else 30)))
     # Bound the whole batch, including replies in the same chat. An "other"
     # released later rejoins Hermes on the next fetch, including empty fetches.
@@ -345,11 +364,18 @@ async def before_hermes(adapter, messages):
 async def _worker(adapter, state):
     try:
         while getattr(adapter, "_running", True) and not getattr(adapter, "_shutting_down", False):
+            state.wake.clear()
             try:
                 await poll_once(adapter)
             except Exception:
                 pass
-            await asyncio.sleep(1)
+            # A code that arrived meanwhile brings the next poll forward.
+            pause = [asyncio.ensure_future(asyncio.sleep(1)), asyncio.ensure_future(state.wake.wait())]
+            try:
+                await asyncio.wait(pause, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for task in pause:
+                    task.cancel()
     finally:
         for task in state.drains:
             task.cancel()
@@ -520,15 +546,17 @@ async def poll_once(adapter):
         if live and state.capabilities is None:
             groups, resolve = await asyncio.gather(_probe(adapter, "groups"), _probe(adapter, "resolve-lid", {}))
             state.capabilities = {"groups": groups, "resolveLid": resolve}
+        state.started += 1
+        started = state.started
         poll = await _post(adapter, "poll", {"capabilities": {
             "send": live, "mentions": live and bool(getattr(adapter, "_aira_bridge_mentions", False)),
             "groups": live and state.capabilities["groups"], "resolveLid": live and state.capabilities["resolveLid"],
         }})
         marks = _index(poll["chats"])
         state.requests = frozenset(chat for chat in poll.get("requests") or [] if isinstance(chat, str))
-        saved = _home() / "aira-agents-chats.json"
-        if marks != _marks() or not saved.exists():  # The file also records that a poll has been answered.
-            _save(saved, poll["chats"])
+        state.marks, state.answered = marks, started
+        if marks != _marks():
+            _save(_home() / "aira-agents-chats.json", poll["chats"])
         groups = {due.get("group") for due in poll["deliveries"]}
         for chat in poll["members"]:
             if chat in groups:

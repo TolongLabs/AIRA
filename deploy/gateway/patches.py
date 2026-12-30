@@ -669,7 +669,6 @@ AGENTS_FALLBACK = r'''    @staticmethod
     def _aira_offline(messages):
         import json
 
-        unpolled = False
         try:
             path = Path(os.environ.get("HERMES_HOME", "~/.hermes")).expanduser() / "aira-agents-chats.json"
             rows = json.loads(path.read_text("utf-8"))
@@ -682,7 +681,7 @@ AGENTS_FALLBACK = r'''    @staticmethod
                     raise ValueError
                 marks[row["id"]] = row["on"]
         except FileNotFoundError:
-            marks, unpolled = {}, True  # No poll has been answered: hold sign-in codes from any DM.
+            marks = {}  # No poll has been answered: only sign-in codes are held.
         except Exception:
             marks = None
 
@@ -711,8 +710,11 @@ AGENTS_FALLBACK = r'''    @staticmethod
             body = m.get("body")
             code = (m.get("isGroup") is False and isinstance(body, str)
                     and bool(login.fullmatch(body.translate(style).translate(spaces).strip(" "))))
+            # A newer poll may have enabled this chat: hold a code unless its saved mark says agents are off.
+            if code and (marks is None or marks.get(chat) is not False):
+                return True
             if marks is not None and chat not in marks:
-                return code and unpolled
+                return False
             bots = identities(m.get("botIds"))
             participant = m.get("quotedParticipant")
             if m.get("quotedMessageId") and (not participant or bots & identities([participant])):
@@ -734,7 +736,7 @@ AGENTS_FALLBACK = r'''    @staticmethod
                         cleaned = re.sub(rf"(?<!\S)@{bare}(?=$|\s|[,.!?;，。！？；]|[:\-](?=\s|$))[,:\-]*\s*", "", cleaned)
                 if cleaned.strip() and "@" not in cleaned and cleaned.strip() == stock.strip():
                     text = cleaned.strip()
-            return bool(_COMMAND.match(text) or confirm.fullmatch(text) or code)
+            return bool(_COMMAND.match(text) or confirm.fullmatch(text))
 
         ordinary = [m for m in messages if not _aira_maybe_agent(m)]
         if len(ordinary) != len(messages):
@@ -745,22 +747,13 @@ AGENTS_FALLBACK = r'''    @staticmethod
 
 # The offline filter's lines that changed, as (released, current), to upgrade an attached gateway in place.
 AGENTS_CODE_LINES = (
-    (r'''        import json
-
-        try:
-''',
-     r'''        import json
-
-        unpolled = False
-        try:
-'''),
     (r'''        except FileNotFoundError:
             return messages
         except Exception:
             marks = None
 ''',
      r'''        except FileNotFoundError:
-            marks, unpolled = {}, True  # No poll has been answered: hold sign-in codes from any DM.
+            marks = {}  # No poll has been answered: only sign-in codes are held.
         except Exception:
             marks = None
 '''),
@@ -782,8 +775,11 @@ AGENTS_CODE_LINES = (
             body = m.get("body")
             code = (m.get("isGroup") is False and isinstance(body, str)
                     and bool(login.fullmatch(body.translate(style).translate(spaces).strip(" "))))
+            # A newer poll may have enabled this chat: hold a code unless its saved mark says agents are off.
+            if code and (marks is None or marks.get(chat) is not False):
+                return True
             if marks is not None and chat not in marks:
-                return code and unpolled
+                return False
             bots'''),
     (r'''                return True
             body = m.get("body")
@@ -793,7 +789,7 @@ AGENTS_CODE_LINES = (
     (r'''            return bool(_COMMAND.match(text) or confirm.fullmatch(text)
                         or (m.get("isGroup") is False and login.fullmatch(text)))
 ''',
-     r'''            return bool(_COMMAND.match(text) or confirm.fullmatch(text) or code)
+     r'''            return bool(_COMMAND.match(text) or confirm.fullmatch(text))
 '''),
 )
 
