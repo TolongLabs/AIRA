@@ -188,6 +188,14 @@ export const mine = (journal: Journal, core: Core) =>
 export const isNewLive = (journal: Journal, core: Core) =>
   !journal.live || (core.id !== journal.live && core.imageId === journal.liveImage)
 
+/** Saves a core that just answered as the live one, before anything else is read or written. */
+export async function recordLive(installDir: string, journal: Journal, core: Core): Promise<void> {
+  if (!isNewLive(journal, core)) return
+  journal.live = core.id
+  journal.liveImage = core.imageId
+  await writeJournal(installDir, journal)
+}
+
 /** Not recorded, and it runs or has run. One that was only created holds nothing: an interrupted create leaves it. */
 export const foreign = (journal: Journal, core: Core) => !mine(journal, core) && core.status !== 'created'
 
