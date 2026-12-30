@@ -195,7 +195,7 @@ export function releaseBody(ops: Pick<Ops, 'readFile'>, commit: string, version:
   } catch {
     return fail(`The release notes ${path} cannot be read at ${commit}`)
   }
-  const problems = notesProblems(notes)
+  const problems = notesProblems(notes, version)
   if (problems.length) fail(`The release notes ${path} are incomplete: ${problems.join(', ')}`)
   return `${lineEndings(notes).trim()}\n\n${releaseNotes(ops.readFile(commit, 'CHANGELOG.md'), version)}`
 }

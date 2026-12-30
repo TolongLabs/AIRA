@@ -25,8 +25,12 @@ interface State {
   asset: string | null
   signed: unknown[]
   records?: (digest: string) => unknown[]
-  /** Runs once, while the review reads the job lists: the world moving while the tool works. */
-  midway: (() => void) | null
+  draft: boolean
+  baseRef: string
+  /** An unresolved review thread. */
+  thread: boolean
+  /** Runs once, after the first review, when the range is read: the world moving after `proceed`. */
+  later: (() => void) | null
 }
 let state: State
 let baseline: { version: string; commit: string }
@@ -52,7 +56,6 @@ const setFile = (set: string) => readFileSync(`live/${set}.yml`, 'utf8')
 
 beforeAll(async () => {
   const session: ChatSession = {
-    mode: 'live',
     async send(prompt) {
       const cases = SETS.flatMap((set) => loadLiveSet(`live/${set}.yml`).cases)
       const tools = cases.find((entry) => entry.prompt === prompt)?.expect?.tools?.slice(0, 1) ?? []
@@ -77,11 +80,16 @@ beforeAll(async () => {
 
 type Lines = Record<string, unknown>[]
 const isRow = (line: Record<string, unknown>) => !line['header'] && !line['summary']
+/** The position of the row at `at` among the rows of its set. */
+const indexOf = (lines: Record<string, unknown>[], at: number) =>
+  lines.slice(0, at).filter((line) => isRow(line) && line['set'] === lines[at]!['set']).length
 
 /** The runner's result for `tree`, after `change`. */
 function liveFile(tree: string, change: (lines: Lines) => Lines = (all) => all): string {
   const all: Lines = structuredClone(runnerLines)
-  for (const line of all) if (line['header']) Object.assign(line, { tree, startedAt: new Date().toISOString() })
+  for (const line of all) {
+    if (line['header']) Object.assign(line, { tree, mode: 'live', startedAt: new Date().toISOString() })
+  }
   for (const line of all) {
     if (line['summary']) line['startedAt'] = all.find((h) => h['header'] && h['set'] === line['set'])!['startedAt']
   }
@@ -118,8 +126,11 @@ function land(message: string, path = `src/f${lines.length}.ts`): string {
   return hash
 }
 
+/** The reference release-please writes. */
+const link = (hash: string) => `([${hash.slice(0, 7)}](https://github.com/TolongLabs/AIRA/commit/${hash}))`
+
 const changelog = (version: string, hashes: string[], date = ' (2026-12-30)') =>
-  `# Changelog\n\n## [${version}](https://example.test/c)${date}\n\n${hashes.map((h) => `* change (${h})`).join('\n')}\n\n` +
+  `# Changelog\n\n## [${version}](https://example.test/c)${date}\n\n${hashes.map((h) => `* change ${link(h)}`).join('\n')}\n\n` +
   '## [1.8.0](https://example.test/c) (2026-11-26)\n\n* before\n'
 
 const versionFiles = (version: string, hashes = listed) => ({
@@ -145,7 +156,14 @@ function candidate(version: string, files: Record<string, string> = versionFiles
 const head = () => git('rev-parse', RELEASE_BRANCH)
 
 const run: Run = (command, args) => {
-  if (command === 'git') return makeRun(work)(command, args)
+  if (command === 'git') {
+    if (args[0] === 'log') {
+      const later = state.later
+      state.later = null
+      later?.()
+    }
+    return makeRun(work)(command, args)
+  }
   const reply = (value: unknown) => ({ code: 0, stdout: JSON.stringify(value) })
   const joined = args.join(' ')
   if (state.down) return { code: 1, stdout: 'secret-token' }
@@ -155,6 +173,8 @@ const run: Run = (command, args) => {
     return reply([
       state.pulls.map((pull) => ({
         number: pull.number,
+        draft: state.draft,
+        base: { ref: state.baseRef, sha: git('rev-parse', 'main') },
         head: { ref, sha: state.candidate ? head() : git('rev-parse', 'main') },
         user: { login: pull.author }
       }))
@@ -171,16 +191,20 @@ const run: Run = (command, args) => {
           pullRequest: {
             number: 7,
             state: 'OPEN',
-            isDraft: false,
+            isDraft: state.draft,
             mergeable: 'MERGEABLE',
             authorAssociation: 'NONE',
             author: { __typename: 'Bot', login: 'tolonglabs-release' },
             headRefOid: head(),
             headRefName: RELEASE_BRANCH,
             headRepository: { nameWithOwner: 'TolongLabs/AIRA' },
-            baseRefName: 'main',
+            baseRefName: state.baseRef,
             baseRef: { target: { oid: git('rev-parse', 'main') } },
-            reviewThreads: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] }
+            reviewThreads: {
+              totalCount: state.thread ? 1 : 0,
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: state.thread ? [{ id: 't1', isResolved: false }] : []
+            }
           }
         }
       }
@@ -195,9 +219,6 @@ const run: Run = (command, args) => {
   if (joined.includes('/check-runs?')) return list('check_runs', data.checks)
   if (joined.includes('/actions/runs?')) return list('workflow_runs', data.runs)
   const [, runId] = /\/actions\/runs\/(\d+)\/attempts\/\d+\/jobs/.exec(joined)!
-  const move = state.midway
-  state.midway = null
-  move?.()
   return list(
     'jobs',
     data.jobs.filter((job) => job.run_id === Number(runId))
@@ -209,6 +230,8 @@ interface Options {
   decision?: Record<string, unknown> | null
   live?: ((lines: Lines) => Lines) | string | null
   liveDecision?: Record<string, unknown>
+  /** Rewrites the decision file's text. */
+  decisionText?: (json: string) => string
 }
 
 /** Records a review and a decision for the live candidate; `after` changes the world before the check. */
@@ -248,30 +271,30 @@ function cut(options: Options = {}, after: () => void = () => {}): Answer & { co
     const facts = state.candidate
       ? (JSON.parse(readFileSync(join(root, 'facts.json'), 'utf8')) as Facts)
       : { head: 'a'.repeat(40), base: git('rev-parse', 'main'), tree: 'a'.repeat(40) }
-    writeFileSync(
-      decision,
-      JSON.stringify({
-        schemaVersion: 1,
-        decision: 'ship',
-        version: JSON.parse(state.candidate ? git('show', `${RELEASE_BRANCH}:package.json`) : '{"version":"1.8.1"}')
-          .version,
+    const json = JSON.stringify({
+      schemaVersion: 1,
+      decision: 'ship',
+      version: JSON.parse(state.candidate ? git('show', `${RELEASE_BRANCH}:package.json`) : '{"version":"1.8.1"}')
+        .version,
+      head: facts.head,
+      base: facts.base,
+      tree: facts.tree,
+      decidedAt: new Date(Date.now() + 1000).toISOString(),
+      reason: 'ready',
+      nextDecisionAt: '2027-01-05',
+      live: {
+        file: 'live.jsonl',
+        sha256: createHash('sha256')
+          .update(live ?? '')
+          .digest('hex'),
         head: facts.head,
         base: facts.base,
         tree: facts.tree,
-        decidedAt: new Date(Date.now() + 1000).toISOString(),
-        reason: 'ready',
-        nextDecisionAt: '2027-01-05',
-        live: {
-          file: 'live.jsonl',
-          sha256: createHash('sha256')
-            .update(live ?? '')
-            .digest('hex'),
-          tree: facts.tree,
-          ...options.liveDecision
-        },
-        ...options.decision
-      })
-    )
+        ...options.liveDecision
+      },
+      ...options.decision
+    })
+    writeFileSync(decision, options.decisionText?.(json) ?? json)
   }
   after()
   const out: string[] = []
@@ -316,7 +339,18 @@ beforeEach(() => {
   push('v1.8.0')
   baseline = { version: '1.8.0', commit: git('rev-parse', 'HEAD') }
   const pulls = [{ number: 7, author: RELEASE_AUTHOR }]
-  state = { pulls, candidate: false, down: false, latest: 'v1.8.0', asset: null, signed: [], midway: null }
+  state = {
+    pulls,
+    candidate: false,
+    down: false,
+    latest: 'v1.8.0',
+    asset: null,
+    signed: [],
+    draft: false,
+    baseRef: 'main',
+    thread: false,
+    later: null
+  }
 })
 
 describe('version', () => {
@@ -460,23 +494,34 @@ describe('release notes', () => {
   })
 
   it('accepts only None. or Manual: lines that the updater reads', () => {
-    const problems = (action: string) => notesProblems(releaseNotesFile('1.8.1', action))
+    const problems = (action: string) => notesProblems(releaseNotesFile('1.8.1', action), '1.8.1')
     expect(problems('None.')).toEqual([])
     expect(problems('Manual: run it.\nThen check the log.')).toEqual([])
     for (const action of ['- Manual: run it.', 'Restart it.', 'None.\nManual: run it.', 'manual: run it.']) {
       expect(problems(action), action).toEqual(['notes_operator_action'])
     }
     expect(problems('')).toEqual(['notes_section_empty:operator-action'])
-    expect(notesProblems(`${releaseNotesFile('1.8.1')}\nmanual\n`)).toEqual(['notes_operator_action'])
+    expect(notesProblems(`${releaseNotesFile('1.8.1')}\nmanual\n`, '1.8.1')).toEqual(['notes_operator_action'])
     expect(requiresOperator(releaseNotesFile('1.8.1'))).toBe(false)
+  })
+
+  it.each([
+    ['an impossible date', releaseNotesFile('1.8.1').replace('2026-12-30', '2026-02-30'), 'notes_undated'],
+    ['the template heading', releaseNotesFile('<version>'), 'notes_heading'],
+    ['another version', releaseNotesFile('1.8.2'), 'notes_heading']
+  ])('refuses %s', (_name, content, problem) => {
+    expect(notesProblems(content, '1.8.1')).toEqual([problem])
   })
 
   it('gives a template that fails until it is dated and filled', () => {
     const guide = readFileSync('docs/releases/README.md', 'utf8')
     const template = /```markdown\n([\s\S]*?)\n```/.exec(guide)![1]!
-    expect(notesProblems(template)).toContain('notes_undated')
-    const filled = template.replace('YYYY-MM-DD', '2026-12-30').replace(/<!--.*?-->/g, 'None.')
-    expect(notesProblems(filled)).toEqual([])
+    expect(notesProblems(template, '1.8.1')).toContain('notes_undated')
+    const filled = template
+      .replace('<version>', '1.8.1')
+      .replace('YYYY-MM-DD', '2026-12-30')
+      .replace(/<!--.*?-->/g, 'None.')
+    expect(notesProblems(filled, '1.8.1')).toEqual([])
   })
 })
 
@@ -559,8 +604,6 @@ describe('decision and live checks', () => {
 })
 
 describe('changelog references', () => {
-  const link = (hash: string) =>
-    `([${hash.slice(0, 7)}](https://github.com/TolongLabs/AIRA/commit/${hash})), refs [#1](https://example.test/1)`
   const withEntry = (lines: string[]) => ({
     ...versionFiles('1.8.1', []),
     'CHANGELOG.md': changelog('1.8.1', []).replace('\n\n\n', `\n\n${lines.join('\n')}\n\n`)
@@ -572,7 +615,7 @@ describe('changelog references', () => {
   })
 
   it('reads the link form that release-please writes', () => {
-    candidate('1.8.1', withEntry([`* a fault ${link(hash)}`]))
+    candidate('1.8.1', withEntry([`* a fault ${link(hash)}, refs [#1](https://example.test/1)`]))
     expect(cut().reasons).toEqual([])
   })
 
@@ -582,7 +625,21 @@ describe('changelog references', () => {
     expectHold(cut(), 'changelog_missing_commit', 'changelog_unknown_commit')
   })
 
+  it('holds for a reference outside the range, even beside a valid link', () => {
+    candidate('1.8.1', withEntry([`* undo (4a13492) ${link(hash)}`]))
+    expectHold(cut(), 'changelog_unknown_commit')
+    candidate('1.8.1', withEntry([`* a fault ${link(hash)}`, '', 'Also see (4a13492).']))
+    expectHold(cut(), 'changelog_unknown_commit')
+  })
+
+  it('holds for a link whose text names another commit', () => {
+    candidate('1.8.1', withEntry([`* a fault ([4a13492](https://github.com/TolongLabs/AIRA/commit/${hash}))`]))
+    expectHold(cut(), 'changelog_unknown_commit')
+  })
+
   it('does not count a hash that is only words in a subject', () => {
+    candidate('1.8.1', withEntry([`* a fault (${hash.slice(0, 7)})`]))
+    expectHold(cut(), 'changelog_missing_commit')
     candidate('1.8.1', withEntry([`* undo (${hash.slice(0, 7)}) ${link('e'.repeat(40))}`]))
     expectHold(cut(), 'changelog_missing_commit')
   })
@@ -687,7 +744,7 @@ describe('last release', () => {
     const answer = cut()
     expect(answer.reasons).toEqual(['last_release_unproven'])
     // Nothing is verified when the list is absent.
-    expect(calls).toHaveLength(1)
+    expect(calls.map((args) => args[0])).not.toContain('attestation')
   })
 
   it('holds for an older release than the baseline', () => {
@@ -714,8 +771,120 @@ describe('one snapshot', () => {
     ]
   ])('holds when %s moves during the check', (_name, move) => {
     expectHold(
-      cut({}, () => (state.midway = move)),
+      cut({}, () => (state.later = move)),
       'moved'
     )
+  })
+})
+
+describe('after the review said proceed', () => {
+  beforeEach(() => ready())
+
+  it.each<[string, () => void]>([
+    ['the pull request becomes a draft', () => (state.draft = true)],
+    ['it is retargeted', () => (state.baseRef = 'release')],
+    ['a review thread opens', () => (state.thread = true)],
+    ['the signed records change', () => (state.signed = [{}])],
+    ['the decision turns to hold', () => writeFileSync(join(root, 'decision.json'), '{}')],
+    ['the review record changes', () => writeFileSync(join(root, 'record.json'), '{}')],
+    ['the live file changes', () => writeFileSync(join(root, 'live.jsonl'), '')]
+  ])('holds when %s', (name, move) => {
+    if (name === 'the signed records change') {
+      git('tag', 'v1.8.1', baseline.commit)
+      git('push', '-q', 'origin', 'v1.8.1')
+      const digest = `sha256:${'d'.repeat(64)}`
+      const record = { version: '1.8.1', tag: 'v1.8.1', commit: baseline.commit, digest }
+      Object.assign(state, { latest: 'v1.8.1', asset: JSON.stringify(record), signed: [record] })
+      notes('1.8.2')
+      candidate('1.8.2')
+    }
+    expectHold(
+      cut({}, () => (state.later = move)),
+      'moved'
+    )
+    expect(state.later).toBeNull()
+  })
+
+  it.each<[string, () => void, string]>([
+    ['a draft', () => (state.draft = true), 'pr_draft'],
+    ['aimed at another branch', () => (state.baseRef = 'release'), 'base_not_main']
+  ])('holds for a pull request that is %s', (_name, arrange, reason) => {
+    expectHold(cut({}, arrange), reason)
+  })
+})
+
+describe('evidence for this candidate', () => {
+  beforeEach(() => ready())
+
+  it.each([
+    [{ head: 'b'.repeat(40) }, 'live_other_head'],
+    [{ base: 'b'.repeat(40) }, 'live_other_base']
+  ])('holds for a live file named for %o', (liveDecision, reason) => {
+    expectHold(cut({ liveDecision }), reason)
+  })
+
+  it('holds for runs older than the head: a refreshed head voids them', () => {
+    const before = new Date(Date.now() - 3_600_000).toISOString()
+    const change = (all: Lines) => all.map((line) => ('startedAt' in line ? { ...line, startedAt: before } : line))
+    expectHold(cut({ live: change }), 'live_stale')
+  })
+
+  const swap = (all: Lines) => {
+    const [first, second] = all.filter((line) => isRow(line) && line['set'] === 'tools')
+    return all.map((line) => (line === first ? second! : line === second ? first! : line))
+  }
+
+  it.each<[string, (all: Lines) => Lines]>([
+    ['rows in another order', swap],
+    [
+      'rows and indexes in another order',
+      (all) => swap(all).map((line, at, lines) => (isRow(line) ? { ...line, index: indexOf(lines, at) } : line))
+    ],
+    [
+      'a wrong index',
+      (all) =>
+        all
+          .map((line) => (isRow(line) ? { ...line, index: line['index'] as number } : line))
+          .map((line, at, lines) => (at === lines.findIndex(isRow) ? { ...line, index: 40 } : line))
+    ],
+    [
+      'header cases in another order',
+      (all) =>
+        all.map((line) => (line['header'] ? { ...line, cases: [...(line['cases'] as string[])].reverse() } : line))
+    ]
+  ])('holds for %s', (_name, change) => {
+    expectHold(cut({ live: change }), 'live_cases:tools')
+  })
+})
+
+describe('one key once', () => {
+  beforeEach(() => ready())
+
+  it('holds for a decision that names its answer twice', () => {
+    const decisionText = (json: string) => json.replace('{', '{"decision":"hold",')
+    expectHold(cut({ decisionText }), 'decision_invalid')
+  })
+
+  it('holds for a live line that names a key twice', () => {
+    const tree = git('rev-parse', `${RELEASE_BRANCH}^{tree}`)
+    const live = liveFile(tree).replace('"passed":true', '"passed":false,"passed":true')
+    expectHold(cut({ live }), 'live_result_invalid')
+  })
+
+  it('holds for a version file that names the version twice', () => {
+    const files = versionFiles('1.8.1')
+    candidate('1.8.1', { ...files, 'package.json': '{"version":"9.9.9","version":"1.8.1"}' })
+    expectHold(cut({ decision: { version: '1.8.1' } }), 'version_mismatch:package')
+  })
+
+  it('holds for a ready record that names a key twice', () => {
+    git('tag', 'v1.8.1', baseline.commit)
+    git('push', '-q', 'origin', 'v1.8.1')
+    const digest = `sha256:${'d'.repeat(64)}`
+    const record = { version: '1.8.1', tag: 'v1.8.1', commit: baseline.commit, digest }
+    state.latest = 'v1.8.1'
+    state.asset = JSON.stringify(record).replace('{', '{"commit":"x",')
+    state.signed = [record]
+    expectHold(cut(), 'last_release_unproven')
   })
 })

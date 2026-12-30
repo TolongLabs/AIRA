@@ -160,10 +160,10 @@ in [Test Layers](#test-layers). It does not gate a commit; a failed case blocks 
 - A case passes when its turn is delivered, its tool expectation holds and every persona check passes. A failed case
   records the name of each check it failed, never the reply text.
 - `writeLiveResult` writes JSON lines, named like a benchmark result. The first line has `"header": true`,
-  `schemaVersion`, `set`, `commit`, `tree`, `clean`, `mode`, `startedAt` and `cases`, the sorted case ids. Then comes one
+  `schemaVersion`, `set`, `commit`, `tree`, `clean`, `mode`, `startedAt` and `cases`, the case ids in set order. Then comes one
   line per case with its `id`, and a summary line with `"summary": true`. The script exits 1 when any case fails.
-- `mode` is `live` only when the session uses the configured model endpoints. A session given its own model clients, or
-  any other session, is `synthetic`.
+- `mode` is `live` only for a session that `openChatSession` made with the configured model endpoints. A session given
+  its own model clients, or any other object, is `synthetic`; no session can declare itself live.
 - `commit`, `tree` and `clean` describe the checkout that holds the runner. `clean` is true only when the working tree
   has no change before and after the run and the tree stayed the same. Without git, `commit` and `tree` are `null`.
 - Shipped sets: `live/tools.yml` (search, page reading, reminders and recall) and `live/persona.yml` (identity

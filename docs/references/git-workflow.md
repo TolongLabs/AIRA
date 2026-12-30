@@ -225,6 +225,7 @@ either unset, the workflow stops with an error before it opens a pull request. T
 The workflow runs [weekly or by hand](../trd/deployment.md#release-cuts).
 
 The App needs, on this repository only: contents read and write, pull requests read and write, issues read and write.
+The `release` job asks for a token with only those three.
 
 The ruleset sets `require_extra_approval_for_unattributed_changes` to `false`. A release pull request's commits come
 from a bot, not a user, and with the setting on it needs an approval no agent account can give (owner's decision, 18 Nov

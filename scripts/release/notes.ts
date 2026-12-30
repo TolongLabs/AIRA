@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 /** The hand-written release notes (docs/releases/README.md). `cut.ts` and `promote.ts` share this validator. */
 
 export const NOTES_SECTIONS = [
@@ -30,11 +32,13 @@ function sections(text: string): Map<string, string> {
   return new Map([...found].map(([name, lines]) => [name, lines.join('\n').trim()]))
 }
 
-/** Stable reason codes; empty when the notes are dated and complete. */
-export function notesProblems(text: string): string[] {
+/** Stable reason codes; empty when the notes are headed for `version`, dated and complete. */
+export function notesProblems(text: string, version: string): string[] {
   const found = sections(text)
   const problems: string[] = []
-  if (!/^- \*\*Date:\*\* \d{4}-\d{2}-\d{2}\s*$/m.test(found.get('')!)) problems.push('notes_undated')
+  if (found.get('')!.split('\n')[0]!.trimEnd() !== `# AIRA ${version}`) problems.push('notes_heading')
+  const date = /^- \*\*Date:\*\* (\S+)\s*$/m.exec(found.get('')!)?.[1]
+  if (!z.iso.date().safeParse(date).success) problems.push('notes_undated')
   for (const name of NOTES_SECTIONS) {
     const slug = name.toLowerCase().replace(' ', '-')
     if (!found.has(name)) problems.push(`notes_section_missing:${slug}`)

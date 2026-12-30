@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { z } from 'zod'
 import { caseId, parseLiveSet } from '../../src/live/set.js'
-import { makeRun, type Result as Review, type Run, check as reviewCheck } from '../review-gate.js'
+import { hasDuplicateKey, makeRun, type Result as Review, type Run, check as reviewCheck } from '../review-gate.js'
 import { notesPath, notesProblems, requiresOperator } from './notes.js'
 import { realOps } from './ops.js'
 import { ASSET, BUDGET, READY_TYPE, RELEASE_AUTHOR, RELEASE_BRANCH, REPO, releaseNotes } from './promote.js'
@@ -25,6 +25,13 @@ const sha = z.string().regex(/^[0-9a-f]{40}$/)
 const text = z.string().trim().min(1)
 const version = z.string().regex(/^\d+\.\d+\.\d+$/)
 
+/** Every JSON file is read with this: a key named twice could show a reader the other value. */
+function strictJson(json: string): unknown {
+  const value = JSON.parse(json) as unknown
+  if (hasDuplicateKey(json)) throw new Error('duplicate key')
+  return value
+}
+
 const decisionSchema = z.strictObject({
   schemaVersion: z.literal(1),
   decision: z.enum(['ship', 'hold']),
@@ -36,12 +43,16 @@ const decisionSchema = z.strictObject({
   reason: text,
   nextDecisionAt: z.union([z.iso.date(), z.iso.datetime({ offset: true })]),
   overrideReason: text.optional(),
-  live: z.strictObject({ file: text, sha256: z.string().regex(/^[0-9a-f]{64}$/), tree: sha })
+  live: z.strictObject({ file: text, sha256: z.string().regex(/^[0-9a-f]{64}$/), head: sha, base: sha, tree: sha })
 })
 type Decision = z.infer<typeof decisionSchema>
 
 export interface OpenPull {
   number: number
+  draft: boolean
+  baseRef: string
+  /** The base commit GitHub recorded at the last push; it can be behind the branch. */
+  baseSha: string
   branch: string
   head: string
   author: string
@@ -109,21 +120,25 @@ const newer = (a: string, b: string) => {
   return at !== -1 && x[at]! > y[at]!
 }
 
-// release-please ends a bullet with `([short](.../commit/full))`; `(hash)` is the plain form.
-const REFERENCE = /\(\[[0-9a-f]{7,40}\]\([^()\s]*\/commit\/([0-9a-f]{7,40})\)\)|\(([0-9a-f]{7,40})\)/g
+// release-please ends a bullet with `([short](.../commit/full))`; a `(hash)` or any commit link is a reference too.
+const GENERATED = /\(\[([0-9a-f]{7,40})\]\([^()\s]*\/commit\/([0-9a-f]{7,40})\)\)/g
+const REFERENCE =
+  /\[([0-9a-f]{7,40})\]\([^()\s]*\/commit\/([0-9a-f]{7,40})\)|\/commit\/([0-9a-f]{7,40})|\(([0-9a-f]{7,40})\)/g
 
-/** Each bullet's last commit reference must name one commit of the range, and each releasable commit needs one. */
+/** Every reference must name one commit of the range; each releasable commit needs a generated link of its own. */
 function changelogReasons(entry: string, commits: Commit[], releasable: Commit[]): string[] {
   const reasons: string[] = []
+  const named = (prefix: string) => commits.filter((commit) => commit.hash.startsWith(prefix))
+  for (const [, label, address, bare, plain] of entry.matchAll(REFERENCE)) {
+    const [match, ...others] = named((address ?? bare ?? plain)!)
+    if (!match || (label && !match.hash.startsWith(label))) reasons.push('changelog_unknown_commit')
+    else if (others.length) reasons.push('changelog_ambiguous_commit')
+  }
   const covered = new Set<string>()
   for (const line of entry.split('\n').filter((line) => /^\s*[*-] /.test(line))) {
-    const last = [...line.matchAll(REFERENCE)].at(-1)
-    if (!last) continue
-    const prefix = (last[1] ?? last[2])!
-    const [match, ...others] = commits.filter((commit) => commit.hash.startsWith(prefix))
-    if (!match) reasons.push('changelog_unknown_commit')
-    else if (others.length) reasons.push('changelog_ambiguous_commit')
-    else covered.add(match.hash)
+    const [, label, address] = [...line.matchAll(GENERATED)].at(-1) ?? []
+    const [match, ...others] = address ? named(address) : []
+    if (match && !others.length && match.hash.startsWith(label!)) covered.add(match.hash)
   }
   if (releasable.some((commit) => !covered.has(commit.hash))) reasons.push('changelog_missing_commit')
   return reasons
@@ -138,7 +153,7 @@ function isProven(reads: Reads, last: LastRelease, baseline: typeof BASELINE): b
   let raw: unknown
   let record: z.infer<typeof readyRecord>
   try {
-    raw = JSON.parse(last.record)
+    raw = strictJson(last.record)
     record = readyRecord.parse(raw)
   } catch {
     return false
@@ -158,7 +173,7 @@ function bump(previous: string, size: number): string {
 function parseDecision(raw: Buffer | null): Decision | string {
   if (raw === null) return 'decision_missing'
   try {
-    return decisionSchema.parse(JSON.parse(raw.toString('utf8')))
+    return decisionSchema.parse(strictJson(raw.toString('utf8')))
   } catch {
     return 'decision_invalid'
   }
@@ -198,17 +213,21 @@ const liveLine = z.union([liveHeader, liveRow, liveSummary])
 
 /**
  * The result file is the JSON lines of the `tools` and `persona` runs (`src/live/run.ts`), in one file.
- * `started` is when the latest of those runs began.
+ * `started` is when the latest of those runs began; each must begin after `candidateAt`.
  */
 function liveEvidence(
   reads: Reads,
-  decisionPath: string,
+  raw: Buffer | null,
   live: Decision['live'],
-  tree: string | null
+  candidate: { head: string | null; base: string; tree: string | null },
+  candidateAt: number
 ): { reasons: string[]; started: number } {
-  const reasons = tree !== null && live.tree !== tree ? ['live_other_tree'] : []
+  const { tree } = candidate
+  const reasons: string[] = []
+  if (candidate.head !== null && live.head !== candidate.head) reasons.push('live_other_head')
+  if (live.base !== candidate.base) reasons.push('live_other_base')
+  if (tree !== null && live.tree !== tree) reasons.push('live_other_tree')
   const held = (reason: string) => ({ reasons: [...reasons, reason], started: 0 })
-  const raw = reads.localFile(resolve(dirname(decisionPath), live.file))
   if (raw === null) return held('live_file_missing')
   if (createHash('sha256').update(raw).digest('hex') !== live.sha256) return held('live_hash_mismatch')
   let lines: z.infer<typeof liveLine>[]
@@ -217,7 +236,7 @@ function liveEvidence(
       .toString('utf8')
       .split('\n')
       .filter((line) => line.trim())
-      .map((line) => liveLine.parse(JSON.parse(line)))
+      .map((line) => liveLine.parse(strictJson(line)))
   } catch {
     return held('live_result_invalid')
   }
@@ -235,6 +254,7 @@ function liveEvidence(
     }
     if (headers.length > 1 || summaries.length > 1) reasons.push(`live_duplicate:${set}`)
     started = Math.max(started, Date.parse(header.startedAt))
+    if (Date.parse(header.startedAt) <= candidateAt) reasons.push('live_stale')
     if (header.mode !== 'live') reasons.push(`live_synthetic:${set}`)
     if (!header.clean) reasons.push(`live_dirty:${set}`)
     if (tree !== null && header.tree !== tree) reasons.push('live_other_tree')
@@ -256,15 +276,14 @@ function liveEvidence(
     let expected: string[]
     try {
       const path = `live/${set}.yml`
-      expected = parseLiveSet(reads.show(tree, path) ?? '', path)
-        .cases.map(caseId)
-        .sort()
+      expected = parseLiveSet(reads.show(tree, path) ?? '', path).cases.map(caseId)
     } catch {
       reasons.push(`live_set_unreadable:${set}`)
       continue
     }
-    const ran = rows.map((row) => row.id).sort()
-    if (!isDeepStrictEqual(header.cases, expected) || !isDeepStrictEqual(ran, expected)) {
+    const ran = rows.map((row) => row.id)
+    const placed = rows.every((row, at) => row.index === at)
+    if (!placed || !isDeepStrictEqual(header.cases, expected) || !isDeepStrictEqual(ran, expected)) {
       reasons.push(`live_cases:${set}`)
     }
   }
@@ -282,39 +301,49 @@ export function cut(
   { now, baseline }: Trust = { now: Date.now, baseline: BASELINE }
 ): Answer {
   const reasons: string[] = []
+  /** The files this run was given, and the result file the decision names. */
+  const files = () => {
+    const decision = reads.localFile(inputs.decision)
+    const parsed = parseDecision(decision)
+    const live = typeof parsed === 'string' ? null : resolve(dirname(inputs.decision), parsed.live.file)
+    return { decision, record: reads.localFile(inputs.record), live: live === null ? null : reads.localFile(live) }
+  }
   /** Everything outside this run that the answer depends on. */
-  const snapshot = () => ({
-    releases: reads
+  const observe = () => {
+    const releases = reads
       .openPulls()
       .filter((pull) => pull.branch.startsWith(RELEASE_BRANCH))
-      .sort((a, b) => a.number - b.number),
-    base: reads.mainHead(),
-    last: reads.lastRelease()
-  })
-  const seen = snapshot()
-  const { releases, base, last } = seen
+      .sort((a, b) => a.number - b.number)
+    const review = releases.some((pull) => pull.number === inputs.pr) ? reads.review(inputs.pr, inputs.record) : null
+    const base = reads.mainHead()
+    const last = reads.lastRelease()
+    return { releases, review, base, last, proven: isProven(reads, last, baseline), files: files() }
+  }
+  const seen = observe()
+  const { releases, review, base, last } = seen
   const pull = releases.find((entry) => entry.number === inputs.pr)
   if (!pull) reasons.push('release_pr_missing')
   if (releases.some((entry) => entry.number !== inputs.pr)) reasons.push('second_release_pr')
   if (pull && pull.author !== RELEASE_AUTHOR) reasons.push('author_not_app')
+  if (pull?.draft) reasons.push('pr_draft')
+  if (pull && pull.baseRef !== 'main') reasons.push('base_not_main')
 
   const head = pull?.head ?? null
   reads.fetch([base, last.commit, ...(head ? [head] : [])])
 
   let tree: string | null = null
-  if (head) {
-    const review = reads.review(inputs.pr, inputs.record)
+  if (review) {
     reasons.push(...review.reasons.map((reason) => `review:${reason}`))
     if (review.decision !== 'proceed' && review.reasons.length === 0) reasons.push('review:hold')
     if ((review.head && review.head !== head) || (review.base && review.base !== base)) reasons.push('candidate_moved')
     tree = review.tree
   }
 
-  const parsed = parseDecision(reads.localFile(inputs.decision))
+  const parsed = parseDecision(seen.files.decision)
   const decision = typeof parsed === 'string' ? null : parsed
   if (typeof parsed === 'string') reasons.push(parsed)
 
-  if (!isProven(reads, last, baseline)) reasons.push('last_release_unproven')
+  if (!seen.proven) reasons.push('last_release_unproven')
   if (!reads.isAncestor(last.commit, base)) reasons.push('last_release_not_on_base')
   const commits = reads.commits(last.commit, base)
   const releasable = commits.filter((commit) => level(commit) > 0)
@@ -337,7 +366,7 @@ export function cut(
     if (candidate) {
       const named = (path: string, key: string): unknown => {
         try {
-          return JSON.parse(reads.show(candidate, path) ?? '')[key]
+          return (strictJson(reads.show(candidate, path) ?? '') as Record<string, unknown>)[key]
         } catch {
           return undefined
         }
@@ -356,7 +385,7 @@ export function cut(
     const notes = reads.show(base, notesPath(next))
     if (notes === null) reasons.push('notes_missing')
     else {
-      reasons.push(...notesProblems(notes))
+      reasons.push(...notesProblems(notes, next))
       const manual =
         commits.some(isBreaking) ||
         reads.changedFiles(last.commit, base).some((file) => OPERATOR_PATHS.some((path) => file.startsWith(path)))
@@ -370,15 +399,15 @@ export function cut(
     if (decision.base !== base) reasons.push('decision_other_base')
     if (tree && decision.tree !== tree) reasons.push('decision_other_tree')
     if (next && decision.version !== next) reasons.push('decision_other_version')
-    const live = liveEvidence(reads, inputs.decision, decision.live, tree)
+    const candidateAt = Math.max(reads.committedAt(base), ...(head ? [reads.committedAt(head)] : []))
+    const live = liveEvidence(reads, seen.files.live, decision.live, { head, base, tree }, candidateAt)
     reasons.push(...live.reasons)
     const decided = Date.parse(decision.decidedAt)
-    const before = [live.started, reads.committedAt(base), ...(head ? [reads.committedAt(head)] : [])]
-    if (decided <= Math.max(...before)) reasons.push('decision_stale')
+    if (decided <= Math.max(live.started, candidateAt)) reasons.push('decision_stale')
     if (decided > now() + CLOCK_SKEW_MS) reasons.push('decision_in_future')
   }
 
-  if (!isDeepStrictEqual(snapshot(), seen)) reasons.push('moved')
+  if (!isDeepStrictEqual(observe(), seen)) reasons.push('moved')
 
   const unique = [...new Set(reasons)]
   const answer = unique.length === 0 && tree !== null ? 'ship' : 'hold'
@@ -393,6 +422,17 @@ export function realReads(run: Run, records: Reads['readyRecords']): Reads {
     return result.stdout
   }
   const api = (path: string, ...flags: string[]) => JSON.parse(call('gh', ['api', ...flags, `repos/${REPO}/${path}`]))
+  const pullPages = z.array(
+    z.array(
+      z.object({
+        number: z.number().int().positive(),
+        draft: z.boolean(),
+        base: z.object({ ref: z.string(), sha }),
+        head: z.object({ ref: z.string(), sha }),
+        user: z.object({ login: z.string() }).nullable()
+      })
+    )
+  )
   const git = (...args: string[]) => call('git', args)
   const remote = (...refs: string[]) =>
     new Map(
@@ -406,12 +446,18 @@ export function realReads(run: Run, records: Reads['readyRecords']): Reads {
 
   return {
     openPulls: () =>
-      (api('pulls?state=open&per_page=100', '--paginate', '--slurp') as any[][]).flat().map((pull) => ({
-        number: pull.number,
-        branch: pull.head.ref,
-        head: sha.parse(pull.head.sha),
-        author: pull.user?.login ?? ''
-      })),
+      pullPages
+        .parse(api('pulls?state=open&per_page=100', '--paginate', '--slurp'))
+        .flat()
+        .map((pull) => ({
+          number: pull.number,
+          draft: pull.draft,
+          baseRef: pull.base.ref,
+          baseSha: pull.base.sha,
+          branch: pull.head.ref,
+          head: pull.head.sha,
+          author: pull.user?.login ?? ''
+        })),
     lastRelease() {
       const latest = z
         .object({ tag_name: z.string(), assets: z.array(z.object({ name: z.string() })) })
