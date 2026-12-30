@@ -40,7 +40,8 @@ function refused(refusal: RegExp, error: unknown) {
   const { code, signal } = error as { code?: unknown; signal?: unknown }
   if (code === 'ETIMEDOUT' || signal) return false
   const stderr = stderrOf(error)
-  const statuses = stderr.match(/\bHTTP [1-5]\d\d\b|\b[1-5]\d\d [A-Z]/g)
+  // Any second number outside a URL that could be a status makes it unknown, however it is written.
+  const statuses = stderr.replace(/https?:\S+/g, '').match(/(?<!\d)[1-5]\d\d(?!\d)/g)
   return !stderr.includes('\n') && statuses?.length === 1 && refusal.test(stderr)
 }
 
