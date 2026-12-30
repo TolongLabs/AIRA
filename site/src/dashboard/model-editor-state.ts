@@ -204,6 +204,8 @@ function settle(state: EditorState, id: number, now: number): EditorState {
   // A newer save replaced what was being activated: the readback speaks for itself.
   if ((next.savedRevision || isComplete(next)) && next.savedRevision !== operation.revision)
     return { ...state, operation: null }
+  // A store that cannot be read names what was recorded, which credits nothing.
+  if (next.configuration === 'invalid') return { ...state, operation: null }
   const applied = next.appliedRevision === operation.revision
   if (!applied && !next.lastFailure && !operation.recovering) return state
   const done = { ...state, operation: null }
@@ -243,7 +245,9 @@ function failed(state: EditorState, event: Extract<EditorEvent, { type: 'failed'
   const { id, error } = event
   const { operation } = state
   if (operation?.id === id && operation.writing) {
-    const doubted = { ...state, doubt: doubtOf(state), floor: state.issued, error: failures[error] }
+    // The refusal answers the credential before: what it says may no longer hold.
+    const said = operation.replaced && error === 'invalid' ? replacedMidway : failures[error]
+    const doubted = { ...state, doubt: doubtOf(state), floor: state.issued, error: said }
     const told = error === 'lost' && event.text ? announce(doubted, id, event.text, true) : doubted
     if (error === 'unsent' && operation.kind === 'apply') return { ...told, operation: null }
     return { ...told, operation: { ...operation, writing: false, recovering: true } }

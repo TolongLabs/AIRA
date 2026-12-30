@@ -13,6 +13,8 @@ export interface Async<T> {
   loading: boolean
   /** Reads again. `accept` is asked when the answer arrives; an answer that it refuses changes nothing. */
   reload: (accept?: () => boolean) => Promise<T | null>
+  /** Gives up the read that is out: its answer changes nothing. */
+  forget: () => void
 }
 
 /** GET a JSON endpoint, with the failure surfaced instead of swallowed. */
@@ -49,7 +51,11 @@ export function useApi<T>(path: string | null): Async<T> {
       generation.current++
     }
   }, [reload])
-  return { data, error, loading, reload }
+  const forget = useCallback(() => {
+    generation.current++
+    setLoading(false)
+  }, [])
+  return { data, error, loading, reload, forget }
 }
 
 /* ── theme colours, resolved ──────────────────────────────────────────────

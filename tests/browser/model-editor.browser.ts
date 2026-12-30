@@ -1677,9 +1677,13 @@ it('returns the controls when a host that was applying stops answering', () =>
     // It is followed past a minute for as long as it reports that it applies.
     for (let i = 0; i < 9; i++) {
       const { answers } = script
-      await page.clock.runFor(10_000)
-      // The clock jumps and the requests do not, so each look is waited for.
-      await expect.poll(() => script.answers).toBeGreaterThan(answers)
+      await page.clock.runFor(9_000)
+      // The clock jumps and the requests do not, so it goes on in small steps until the next look is answered.
+      const look = async () => {
+        await page.clock.runFor(1_000)
+        return script.answers
+      }
+      await expect.poll(look, { timeout: 8_000 }).toBeGreaterThan(answers)
     }
     expect(await state(page, 'Applying').count()).toBe(1)
     script.fails = true
@@ -1721,7 +1725,7 @@ it('shows no running model from before an Apply until the core is read again', (
       fails ? route.fulfill({ status: 503, json: { error: 'fixture' } }) : route.continue()
     )
     const cards = page.locator('.core-model')
-    expect(await cards.count()).toBe(2)
+    await expect.poll(() => cards.count()).toBe(2)
     await page.getByRole('button', { name: 'Apply saved changes' }).click()
     fails = true
     script.patch = { state: 'current' }
@@ -1735,6 +1739,46 @@ it('shows no running model from before an Apply until the core is read again', (
     fails = false
     await refreshButton(page).click()
     await expect.poll(() => cards.count()).toBe(2)
+  }))
+
+it('shows no running model after a host Apply whose answer was lost, until the core is read again', () =>
+  onHost('pending', async (page) => {
+    await scriptedHost(page)
+    let reads = 0
+    await page.route('**/owner-api/core/deployment-settings', (route) => {
+      reads++
+      return route.continue()
+    })
+    await page.route('**/owner-api/settings/core_apply', (route) => route.abort())
+    await page.route('**/owner-api/settings/core_save', (route) => route.fulfill({ json: { ok: true } }))
+    const cards = page.locator('.core-model')
+    await expect.poll(() => cards.count()).toBe(2)
+    await page.getByRole('button', { name: 'Apply saved changes' }).click()
+    await state(page, 'Unknown').waitFor()
+    // The host may have activated it, so what ran before is no longer known to run.
+    await page.getByText('Which models run now is not known. Refresh to read the host again.').waitFor()
+    expect(await cards.count()).toBe(0)
+    reads = 0
+    // A Save settles the file state only. The cards return with a read that started after it.
+    await page.getByRole('button', { name: 'Edit reply routes' }).click()
+    await field(page, 'main effort').fill('low')
+    await page.getByRole('button', { name: 'Save routes' }).click()
+    await state(page, 'Saved').waitFor()
+    await expect.poll(() => cards.count()).toBe(2)
+    expect(reads).toBe(1)
+  }))
+
+it('shows what a slow manual refresh found instead of the state before it', () =>
+  onHost('current', async (page) => {
+    await state(page, 'Active').waitFor()
+    const script = await scriptedHost(page)
+    Object.assign(script, { patch: { state: 'pending', revision: 'newer-revision' }, hold: true })
+    await refreshButton(page).click()
+    await expect.poll(() => script.held).toBe(1)
+    await page.clock.fastForward(61_000)
+    script.release()
+    await state(page, 'Saved').waitFor()
+    expect(await state(page, 'Active').count()).toBe(0)
   }))
 
 it('says that changes are active only for the revision that the host confirmed', () =>

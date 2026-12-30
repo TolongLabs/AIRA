@@ -1,5 +1,5 @@
 import { ChevronDown } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { DeploymentSettings, HostSettingsSnapshot } from '../../../src/config/dashboard-types'
 import { Button, Input } from '@/components/ui'
 import { get, post } from '@/lib/api'
@@ -163,16 +163,21 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
   /** A Save or Apply that was refused or lost: the last read no longer speaks for the host. */
   const [unconfirmed, setUnconfirmed] = useState(false)
   const data = result.data
-  /** The running settings that were shown when an Apply ended. They describe nothing until the core is read again. */
-  const [behind, setBehind] = useState<DeploymentSettings | null>(null)
-  const stale = behind !== null && behind === data
-  const shown = useRef(data)
-  shown.current = data
+  /** An Apply has ended, in any way: what ran before it describes nothing until the core is read again. */
+  const [stale, setStale] = useState(false)
+  const { reload: reloadRunning, forget: forgetRunning } = result
+  const withdrawRunning = useCallback(() => {
+    forgetRunning()
+    setStale(true)
+  }, [forgetRunning])
+  const readRunning = useCallback(async () => {
+    if (await reloadRunning()) setStale(false)
+  }, [reloadRunning])
   // Orders settings reads against writes: only a read that started after the last write settled speaks for the host.
   const [guard] = useState(createAnswerGuard)
   const reload = file.reload
   const readHost = useCallback(
-    async (until = Date.now() + 60_000) => {
+    async (until = Infinity) => {
       const counts = guard.read()
       // One that does not count is never shown: the page would offer to apply its revision.
       const next = await reload(() => counts() && Date.now() < until)
@@ -190,6 +195,10 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
   useEffect(() => {
     if (found && !applied) setApplied(startHostApply(host.revision, Date.now()))
   }, [found, applied, host])
+  // Only once the host has said what it does now: before that, an Apply can still be on its way.
+  useEffect(() => {
+    if (stale && !unconfirmed && !applying && !found) void readRunning()
+  }, [stale, unconfirmed, applying, found, readRunning])
   useEffect(() => {
     if (!applied) return
     let live = true
@@ -209,19 +218,17 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
       if (now === 'active') setConfirmed(apply.revision)
       if (now === 'restored') setFailure('Previous settings restored after a failed health check.')
       if (now === 'failed') setFailure('Recovery needs attention on the host.')
-      if (now !== 'silent') {
-        setBehind(shown.current)
-        return void result.reload()
-      }
+      withdrawRunning()
+      if (now !== 'silent') return
       setUnconfirmed(true)
       setFailure(silentHost)
     }
-    timer = setTimeout(() => void poll(applied), 1500)
+    timer = setTimeout(() => void poll(applied), nextLook(applied, Date.now(), 1500))
     return () => {
       live = false
       clearTimeout(timer)
     }
-  }, [applied, readHost, result.reload])
+  }, [applied, readHost, withdrawRunning])
   const save: SaveSettings = async (payload) => {
     if (!host || busy) return false
     setSaving(true)
@@ -262,6 +269,7 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
       setApplied(next)
     } catch (e) {
       settled()
+      withdrawRunning()
       setUnconfirmed(true)
       setFailure(e instanceof Error ? e.message : 'Could not apply settings')
     } finally {
@@ -289,7 +297,8 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
         }
         disabled={result.loading || busy}
         onRefresh={() => {
-          void result.reload()
+          // In doubt, the read of the running settings waits for what the host says.
+          if (!(stale && unconfirmed)) void readRunning()
           void readHost()
         }}
       />
@@ -343,7 +352,10 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
       )}
       {host?.state === 'failed' && !failure && <p role="alert">Recovery needs attention on the host.</p>}
       {result.error && <p role="alert">Could not read the running core settings. Use Refresh to retry.</p>}
-      {(!data || stale) && !result.error && <Loading layout="metric" />}
+      {stale && unconfirmed && !result.error && (
+        <p role="status">Which models run now is not known. Refresh to read the host again.</p>
+      )}
+      {(!data || (stale && !unconfirmed)) && !result.error && <Loading layout="metric" />}
       {data && (
         <>
           {!stale && (

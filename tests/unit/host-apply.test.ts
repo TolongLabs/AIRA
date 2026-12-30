@@ -40,5 +40,6 @@ describe('following an Apply on the host', () => {
   it('looks at the host again no later than the deadline', () => {
     const apply = startHostApply('b', 0)
     expect([0, 57_999, 59_999, 60_000, 61_000].map((now) => nextLook(apply, now))).toEqual([2000, 2000, 1, 0, 0])
+    expect([0, 59_500].map((now) => nextLook(apply, now, 1500))).toEqual([1500, 500])
   })
 })
