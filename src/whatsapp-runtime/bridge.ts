@@ -66,14 +66,14 @@ export interface BridgeHandlers {
 }
 
 export async function startBridge(
-  options: { bridgeDir: string; sessionDir: string; mode: BridgeMode; killMs: number; fresh: () => boolean },
+  options: { bridgeDir: string; sessionDir: string; mode: BridgeMode; killMs: number; mayStart: () => boolean },
   handlers: BridgeHandlers
 ) {
   const args = [join(options.bridgeDir, 'bridge.js'), '--session', options.sessionDir, '--mode', 'bot', '--pair-json']
   if (options.mode === 'pair') args.push('--pair-only')
   else args.push('--port', String(await freePort()))
   // Asked at the last moment before the child exists.
-  if (!options.fresh()) return undefined
+  if (!options.mayStart()) return undefined
   const child = spawn(process.execPath, args, {
     cwd: options.bridgeDir,
     env: bridgeEnv(),

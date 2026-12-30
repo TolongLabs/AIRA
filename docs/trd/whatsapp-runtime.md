@@ -84,7 +84,9 @@ to stop that account from deceiving its own installation.
   the lock. A Docker answer that cannot be read, or lacks a field that the check needs, is an error, never an empty
   list. Before it deletes anything, no container of any project may still mount the session.
 
-The receipt names at most the bundle in use and the one being prepared. A finished preparation deletes the other.
+The receipt names at most two bundles: the one that the existing container mounts and the one being prepared. A finished
+preparation deletes the other. When the state has changed between the shown plan and the lock, an attended command
+stops with `whatsapp_state_conflict` and asks the owner to repeat it.
 
 Staging directories carry the installation id in their name. The command deletes nothing below a mount point and
 nothing that it cannot prove to be its own.
@@ -202,8 +204,9 @@ answer is `desired` (`idle`, `pair`, `run` or `unlink`), `attemptId` and `genera
 
 - `session` is the attempt id that created the stored WhatsApp session. The runtime writes it beside the session when a
   pairing starts, and reports null without usable credentials: the fields that the pinned library needs to log in again
-  must be present and well formed. The core answers `run` only when it equals the attempt
-  of the binding.
+  must be present and well formed. A running bridge rewrites that file in place, so an unreadable one is tolerated for
+  five seconds only; after that the session is missing. The runtime checks the complete session again right before every
+  start in `run`. The core answers `run` only when `session` equals the attempt of the binding.
 - `account` is the account that a bridge in `run` has shown, repeated on every sync. The core answers `run` only while
   it is null or equals the bound account. It proves nothing about a bridge that runs now. `connected` is true only while
   the bridge is connected, and `online` needs both. A restart of either side needs no replay. The runtime keeps an
@@ -222,16 +225,16 @@ answer is `desired` (`idle`, `pair`, `run` or `unlink`), `attemptId` and `genera
 
 `POST /v3/aira/link/event` carries one strict event with `schemaVersion: 3`, `runtimeId`, `attemptId` and `generation`:
 
-| `type`     | Extra fields                   | Effect                                         |
-| ---------- | ------------------------------ | ---------------------------------------------- |
-| `code`     | `size`, `modules`, `expiresAt` | Replaces the code in memory                    |
-| `linked`   | `account`                      | `awaiting_scan` becomes `linked_unapproved`    |
-| `failed`   | `reason`                       | Ends the attempt or the run with a reason code |
-| `unlinked` |                                | Confirms that the session is deleted           |
+| `type`     | Extra fields                     | Effect                                         |
+| ---------- | -------------------------------- | ---------------------------------------------- |
+| `code`     | `size`, `modules`, `expiresInMs` | Replaces the code in memory                    |
+| `linked`   | `account`                        | `awaiting_scan` becomes `linked_unapproved`    |
+| `failed`   | `reason`                         | Ends the attempt or the run with a reason code |
+| `unlinked` |                                  | Confirms that the session is deleted           |
 
-`expiresAt` is set once, when the bridge shows the code, and is at most 60 seconds ahead. A repeated event never extends
-it, and the core forgets an expired code. It keeps a fingerprint of each code of the attempt, so an earlier code never
-comes back.
+`expiresInMs` is what remains of the code when the event is sent, at most 60,000. The runtime takes it from its monotonic
+clock and the moment the bridge showed the code, so neither a retry nor a changed wall clock extends it. The core
+forgets an expired code. It keeps a fingerprint of each code of the attempt, so an earlier code never comes back.
 
 A second runtime id within ten seconds of the first is refused with 409 `runtime_conflict`. One installation never runs
 two bridges for one account.
@@ -259,9 +262,10 @@ capability with their own contract.
 - **Unlink:** the core invalidates grants and leaves `ready` first. The runtime then stops the bridge, deletes the
   session, with any staging file of its own marker, and reports `unlinked`. The pinned bridge cannot log a device out,
   so the phone keeps listing it. The page always tells the owner to remove the device on the phone.
-- **Damaged state:** when the binding file or the link credential is unreadable or invalid, the core still starts and
-  never replaces the file. The owner routes answer 503 `whatsapp_unavailable`. The runtime gets no valid answer, so the
-  bridge stays stopped.
+- **Damaged state:** when the binding file or the link credential is unreadable, invalid or no longer the one the core
+  loaded, WhatsApp closes. The core checks both files again before every answer to the runtime and to the owner, in
+  every state, so damage during a pairing or a run counts too. It still runs otherwise and never replaces a file. The
+  owner routes answer 503 `whatsapp_unavailable`. The runtime gets no valid answer, so the bridge stops.
 - **Remove:** touches only the paths and the Compose project in the host receipt. It leaves chats and settings intact.
 - **Restore:** a backup holds the binding and the link credential, never the session. When a runtime reports
   another `session`, or none, for a linked binding, the core moves it to `unlinked` with `session_missing` and
