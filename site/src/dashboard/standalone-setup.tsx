@@ -175,8 +175,8 @@ function SetupList({ setup, refresh }: { setup: ReturnType<typeof useSetup>; ref
             ))}
           </ol>
           <p className="m-0">
-            Choose the example pack and defaults in <a href={dashboardHref('characters')}>Character Studio</a> and{' '}
-            <a href={dashboardHref('chats/defaults')}>Chat Defaults</a>.
+            To give a chat its character, select it in <a href={dashboardHref('chats')}>Chats</a> and choose Assign
+            Persona, then Example. To let AIRA answer there, select it again and choose Review, then Activate.
           </p>
           {setup.progress.next && (
             <div className="flex flex-wrap items-center gap-2">
