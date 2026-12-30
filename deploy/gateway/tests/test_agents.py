@@ -343,6 +343,70 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.before(m), [])
         self.assertEqual(self.bodies("ingress")[0]["text"], "")
 
+    async def test_sign_in_code_grammar_matches_the_core(self):
+        # JavaScript's white space, which the core trims and splits on.
+        spaces = "\t\n\x0b\x0c\r \xa0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff"
+        spaces += "".join(map(chr, range(0x2000, 0x200b)))
+        for space in spaces:
+            for text in (f"link{space}7K4P", f"{space}YES ab2d{space}", f"*{space}no{space}`1234`{space}*"):
+                self.assertTrue(agents.maybe_agent(message(text)), ascii(text))
+        for space in "\x1c\x1d\x1e\x1f\x85\u180e\u200b":  # White space to Python or to nobody, not to the core.
+            for text in (f"link{space}7K4P", f"{space}link 7K4P", f"link 7K4P{space}"):
+                self.assertFalse(agents.maybe_agent(message(text)), ascii(text))
+        for text in ("l\u0131nk 7K4P", "link 7K4\u212a", "ye\u017f ab2d", "link \uff17K4P", "link 7K4P."):
+            self.assertFalse(agents.maybe_agent(message(text)), ascii(text))
+
+    async def test_sign_in_code_is_never_released_whatever_it_quotes(self):
+        self.answers["quote"] = {"is": "other"}
+        codes = [message(text, "fixture-card", mid=f"code-{i}")
+                 for i, text in enumerate(("link 7K4P", "*yes\xa0ab2d*", "\ufeffno 1234\u3000"))]
+        reply = message("sounds good", "fixture-card", mid="reply")
+        self.assertEqual(await self.before(*codes), [])
+        self.assertEqual(await self.before(reply), [reply])
+        self.assertEqual([e["text"] for e in self.bodies("ingress")], [m["body"] for m in codes])
+        self.assertTrue(all("quotedMid" not in e for e in self.bodies("ingress")))
+        self.assertEqual(len(self.bodies("quote")), 1)
+
+    async def test_unproven_sign_in_code_is_dropped(self):
+        forwarded = message("link 7K4P")
+        forwarded["airaPhotoOrigin"].update(forwarded=True, provenance="forwarded")
+        echo = dict(message("yes ab2d"), fromOwner=True)
+        refused = dict(message("no 1234"), senderId="fixture-denied@lid")
+        self.adapter._is_sender_authorized = lambda sender, *_: sender != refused["senderId"]
+        batch = [forwarded, echo, refused]
+        self.assertEqual(await self.before(*batch), [])
+        for m in batch:
+            m.update(quotedMessageId="fixture-card", hasQuotedMessage=True)
+            m["airaPhotoOrigin"]["quoted"] = True
+        self.assertEqual(await self.before(*batch), [])
+        self.assertEqual(self.bodies("ingress"), [])
+
+    async def test_sign_in_code_before_the_first_answered_poll(self):
+        self.marks.unlink()
+        self.answers["poll"] = self.answers["ingress"] = OSError()
+        code, other = message("link 7K4P"), message("hello", mid="other")
+        reply = message("sounds good", "fixture-card", mid="reply")
+        group = message("link 7K4P", chat=GROUP, mid="group")
+        self.assertEqual(await self.before(code, other, reply, group), [other, reply, group])
+        self.adapter._aira_agents.pending[DM, False][0].deadline = 0
+        await self.retry()
+        self.assertEqual(await self.before(), [])
+
+    async def test_first_answered_poll_is_recorded_without_any_chat(self):
+        self.marks.unlink()
+        self.answers["poll"]["chats"] = []
+        await agents.poll_once(self.adapter)
+        self.assertEqual(json.loads(self.marks.read_text()), [])
+        code = message("link 7K4P")
+        self.assertEqual(await self.before(code), [code])
+
+    async def test_sign_in_code_in_a_chat_without_agents_stays_ordinary(self):
+        self.marks.write_text(json.dumps([dict(MARKS[0], on=False)]))
+        self.answers["quote"] = {"is": "other"}
+        batch = [message("link 7K4P"), message("link 7K4P", "fixture-card", mid="reply")]
+        self.assertEqual(await self.before(*batch), batch)
+        self.assertEqual(self.bodies("ingress"), [])
+
     async def retry(self):
         await asyncio.wait_for(asyncio.gather(*self.adapter._aira_agents.drains), 2)
 

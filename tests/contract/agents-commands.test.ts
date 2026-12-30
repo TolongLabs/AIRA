@@ -199,6 +199,16 @@ it.each(['`%`', '```%```', '*%*', '_%_', '~%~', '*_%_*'])('accepts login replies
   expect(f.value('SELECT state FROM agent_login')).toBe('approved')
 })
 
+// The gateway helper holds sign-in codes with its own copy of this grammar. Change both together.
+it('reads a login reply with any JavaScript white space, and no other separator', () => {
+  const f = fixture()
+  f.pending()
+  for (const space of ['\u00a0', '\u1680', '\u2003', '\u2028', '\u202f', '\u205f', '\u3000', '\ufeff'])
+    expect(f.send(`${space}link${space}0AAA${space}`), JSON.stringify(space)).toBe(true)
+  for (const other of ['\u001c', '\u0085', '\u180e', '\u200b'])
+    expect(f.send(`link${other}0AAA`), JSON.stringify(other)).toBe(false)
+})
+
 it('accepts a login reply with only the code formatted', () => {
   const f = fixture()
   f.pending()

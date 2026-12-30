@@ -201,7 +201,11 @@ retry becomes due or is cancelled, without changing its state.
 | ack     | Confirm, fail or mark uncertain. Retain native ids even after deletion.                                   |
 
 Before Hermes builds any event, isolate potential bot replies, first-token `/dev` and whole code messages in marked
-chats. For an enabled DM with an open draft, poll also sets `approval: true` before card delivery. Offer short
+chats. A code message is a DM that the core's login parser accepts: ignore the style marks, any JavaScript white space
+around it and between its two words, and letter case. In an enabled chat, never release it, whatever it quotes: send it
+to ingress without a quote lookup or a quoted id, and drop it unless its authorship is proven. Until the first poll is
+answered, hold a code message from any DM. The saved marks file records that answer, also when it lists no chat.
+For an enabled DM with an open draft, poll also sets `approval: true` before card delivery. Offer short
 unquoted authored replies (up to 96 Unicode characters before trimming) to ingress with `approvalOnly: true`.
 Match complete decisions. A reply like “2 pm works” is ordinary chat. Only an explicit
 `ordinary: true` refusal releases these to normal chat. Never record an agent turn for that refusal.
@@ -235,6 +239,10 @@ Run the [owner photo checks](deployment.md) on both baselines before installing 
 ordinary reply path, quoted replies, marks, outage text and mentions with synthetic data. A missing or failing
 helper after startup must still keep marked events from Hermes. Keep the filter and journal on rollback.
 Follow the [activation checklist](#activation) before enrolling anyone.
+
+To update an attached gateway, stop it, replace `gateway/aira_agents.py` with the release's file, then run the
+`agents-first` command above, with and without `--check`. The first `--check` reports an earlier overlay as absent.
+The apply run upgrades it in place.
 
 ## Delivery
 
