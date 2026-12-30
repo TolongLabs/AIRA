@@ -263,6 +263,8 @@ it('walks a standalone owner from the first save to a removed key without leakin
     }
     async function activate() {
       const requested = fixture.restart.mock.calls.length
+      // A key press does not wait for the button, which stays off until the page has the answer of the last Save.
+      await expect.poll(() => apply(page).isEnabled()).toBe(true)
       await apply(page).press('Enter')
       await expect.poll(() => fixture.restart.mock.calls.length).toBe(requested + 1)
       await state(page, 'Applying').waitFor()
