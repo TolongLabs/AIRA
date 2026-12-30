@@ -3,6 +3,7 @@
  * Each phase verifies everything again, compares before every write and reads back after it, so any run can resume.
  */
 import { parse } from 'yaml'
+import { notesPath, notesProblems } from './notes.js'
 
 export const REPO = 'TolongLabs/AIRA'
 export const IMAGE = 'ghcr.io/tolonglabs/aira'
@@ -185,9 +186,19 @@ export function releaseNotes(changelog: string, version: string): string {
     .trim()
 }
 
-/** The only place where the body of a release is built. */
-export const releaseBody = (ops: Pick<Ops, 'readFile'>, commit: string, version: string) =>
-  releaseNotes(ops.readFile(commit, 'CHANGELOG.md'), version)
+/** The only place where the body of a release is built: the hand-written notes at the commit, then its changelog entry. */
+export function releaseBody(ops: Pick<Ops, 'readFile'>, commit: string, version: string): string {
+  const path = notesPath(version)
+  let notes: string
+  try {
+    notes = ops.readFile(commit, path)
+  } catch {
+    return fail(`The release notes ${path} cannot be read at ${commit}`)
+  }
+  const problems = notesProblems(notes)
+  if (problems.length) fail(`The release notes ${path} are incomplete: ${problems.join(', ')}`)
+  return `${lineEndings(notes).trim()}\n\n${releaseNotes(ops.readFile(commit, 'CHANGELOG.md'), version)}`
+}
 
 const CI = '.github/workflows/ci.yml'
 const INDEX_OUTPUT = '${{needs.image-index.outputs.digest}}'

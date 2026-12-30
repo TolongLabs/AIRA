@@ -134,6 +134,8 @@ export interface ChatSession {
   }>
   /** The registry's tool names, for the live checks' fourth-wall check. A fake session may leave them out. */
   toolNames?: readonly string[]
+  /** `live` only when the configured endpoints answer; absent counts as synthetic. */
+  mode?: 'live' | 'synthetic'
   close(): Promise<void>
 }
 
@@ -213,6 +215,7 @@ export async function openChatSession(options: {
 
     return {
       toolNames: app.registry.toolNames(),
+      mode: options.clients ? 'synthetic' : 'live',
       async send(text: string) {
         seq += 1
         const mid = `bench-${run}-${seq}`
