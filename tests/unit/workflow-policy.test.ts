@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
@@ -326,7 +326,7 @@ describe('image gate', () => {
       )
     )
     const expected = cases.map(({ publish, only, refused, a, b, c }) => {
-      const skippable = only === 'true' && publish === 'skipped'
+      const skippable = only === 'true' && refused === 'false' && publish === 'skipped'
       const passed = [a, b, c].every((result) => result === 'success' || (skippable && result === 'skipped'))
       return refused === 'false' && (only === 'true' || only === 'false') && passed ? 0 : 1
     })
@@ -435,11 +435,77 @@ describe('graph refresh exception', () => {
     expect(`${files['graph.yml']}${files['ci.yml']}`).not.toContain('graphifyy')
   })
 
-  it('hands both outputs of the decision to the gate', () => {
+  const shards = ['qa-install', 'qa-attachments', 'qa-rollback']
+
+  /** Evaluate a job's `if`. A missing output is the empty string, as GitHub reads it. */
+  function runs(
+    job: string,
+    state: { cancelled: boolean; results: Record<string, string>; outputs: Record<string, string> }
+  ) {
+    const condition = ci.jobs[job]!.if ?? ''
+    // Without a status function GitHub adds success(), and a failed image-scope would skip the job.
+    expect(condition, job).toContain('!cancelled()')
+    const expression = condition
+      .replace(/^\$\{\{|\}\}$/g, '')
+      .replace(/needs\.([\w-]+)\.result/g, (_, need) => `'${state.results[need]}'`)
+      .replace(/needs\.image-scope\.outputs\.(\w+)/g, (_, name) => `'${state.outputs[name] ?? ''}'`)
+      .replace(/cancelled\(\)/g, String(state.cancelled))
+      .replace(/([!=])=/g, '$1==')
+    return new Function(`return (${expression})`)() as boolean
+  }
+
+  it('skips a shard only on the full decision, over every combination', () => {
     expect(Object.keys(scope.outputs!).sort()).toEqual(['graph_only', 'graph_refused'])
-    for (const shard of ['qa-install', 'qa-attachments', 'qa-rollback']) {
-      expect(ci.jobs[shard]!.if).toBe("needs.image-scope.outputs.graph_only != 'true'")
+    const results = ['success', 'failure', 'cancelled', 'skipped']
+    const values = ['true', 'false', '', undefined]
+    for (const cancelled of [false, true])
+      for (const result of results)
+        for (const only of values)
+          for (const refused of values)
+            for (const build of results) {
+              const outputs: Record<string, string> = {}
+              if (only !== undefined) outputs['graph_only'] = only
+              if (refused !== undefined) outputs['graph_refused'] = refused
+              const state = { cancelled, outputs, results: { 'image-scope': result, 'image-build': build } }
+              const skip = result === 'success' && only === 'true' && refused === 'false'
+              const label = JSON.stringify(state)
+              expect(runs('image-build', state), label).toBe(!cancelled)
+              expect(runs('qa-rollback', state), label).toBe(!cancelled && !skip)
+              for (const shard of ['qa-install', 'qa-attachments']) {
+                expect(runs(shard, state), label).toBe(!cancelled && build === 'success' && !skip)
+              }
+            }
+  })
+
+  it('publishes nothing unless the scope, the build and every shard succeeded', () => {
+    const needs = (job: string) => [ci.jobs[job]!.needs ?? []].flat()
+    expect(needs('image-publish')).toEqual(expect.arrayContaining(['image-scope', 'image-build', ...shards]))
+    expect(needs('image-cache')).toEqual(expect.arrayContaining(['image-scope', 'image-build']))
+    expect(needs('image-index')).toEqual(['image-publish'])
+    for (const job of ['image-publish', 'image-cache', 'image-index']) {
+      expect(ci.jobs[job]!.if, job).not.toMatch(/always|cancelled|failure|success/)
     }
+  })
+
+  it('refuses a head that cannot be fetched, without trying a proof', () => {
+    const dir = tmpDir('aira-fetch-test-')
+    const file = (name: string) => join(dir, name)
+    mkdirSync(file('scripts/ci'), { recursive: true })
+    writeFileSync(file('scripts/ci/pr_scope.py'), '')
+    writeFileSync(file('git'), '#!/bin/sh\nexit 128\n', { mode: 0o700 })
+    writeFileSync(file('python3'), `#!/bin/sh\ntouch '${file('proof')}'\n`, { mode: 0o700 })
+    const env = {
+      PATH: `${dir}:${process.env['PATH']}`,
+      EVENT_NAME: 'pull_request',
+      HEAD_SHA: sha,
+      GITHUB_OUTPUT: file('output'),
+      GITHUB_STEP_SUMMARY: file('summary')
+    }
+    const result = spawnSync('bash', ['-euo', 'pipefail', '-c', decide.run!], { cwd: dir, env, timeout: 5000 })
+    expect(result.status).toBe(0)
+    expect(readFileSync(file('output'), 'utf8')).toBe('graph_only=false\ngraph_refused=true\n')
+    expect(readFileSync(file('summary'), 'utf8')).toContain('fetch')
+    expect(existsSync(file('proof'))).toBe(false)
   })
 
   it("runs the base commit's copy of the script", () => {

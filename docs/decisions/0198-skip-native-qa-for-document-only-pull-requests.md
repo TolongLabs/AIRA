@@ -1,7 +1,7 @@
 # ADR-0198: Skip Native QA for Document-Only Pull Requests
 
 - **Date:** 2026-11-27
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0242](0242-batch-graph-refreshes-and-prove-the-qa-exception.md)
 - **Group:** [Deployment](README.md#deployment)
 
 ## Decision

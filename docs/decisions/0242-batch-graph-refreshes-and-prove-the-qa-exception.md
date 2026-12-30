@@ -3,7 +3,7 @@
 - **Date:** 2026-12-30
 - **Status:** Accepted
 - **Group:** [Deployment](README.md#deployment)
-- **Supersedes:** the document scope rule of [ADR-0210](0210-test-native-images-in-parallel-shards-and-auto-merge.md) and
+- **Supersedes:** the document exception of [ADR-0198](0198-skip-native-qa-for-document-only-pull-requests.md) and
   the manual-only graph refresh of [ADR-0239](0239-hold-merges-and-host-deploys.md)
 
 ## Decision

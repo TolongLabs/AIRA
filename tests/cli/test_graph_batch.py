@@ -45,9 +45,16 @@ if count <= int(os.environ.get("MOVES", "0")):
     git("push", "-q", "origin", "main", cwd=other)
 """
 
-# Real git, but `log` can fail and main can move right after a fetch.
-FAKE_GIT = r"""#!/bin/bash
-if [[ -n "$FAIL_LOG" && "$1" == log ]]; then exit 128; fi
+# The real tool, except that the chosen call exits with the chosen status.
+FAIL_ONE = r"""#!/bin/bash
+if [[ "$FAIL_TOOL" == "${0##*/}" && "$*" == $FAIL_ARGS ]]; then
+  echo hit >> "$HITS"
+  if (($(wc -l < "$HITS") == FAIL_NTH)); then exit "$FAIL_STATUS"; fi
+fi
+"""
+
+# Real git, but main can move right after a fetch.
+FAKE_GIT = FAIL_ONE + r"""
 "$REAL_GIT" "$@" || exit
 if [[ -n "$MOVE_ON_FETCH" && "$1" == fetch ]]; then
   echo x > "$OTHER/later"
@@ -67,12 +74,23 @@ class GraphBatchTest(unittest.TestCase):
         fake = self.root / "bin/graphify"
         fake.write_text(FAKE_GRAPHIFY)
         fake.chmod(0o700)
-        real_git = shutil.which("git")
-        (self.root / "bin/git").write_text(FAKE_GIT)
-        (self.root / "bin/git").chmod(0o700)
+        real = {name: shutil.which(name) for name in ("git", "jq", "date")}
+        for name, text in (
+            ("git", FAKE_GIT),
+            ("jq", FAIL_ONE + 'exec "$REAL_JQ" "$@"\n'),
+            ("date", FAIL_ONE + 'exec "$REAL_DATE" "$@"\n'),
+        ):
+            (self.root / "bin" / name).write_text(text)
+            (self.root / "bin" / name).chmod(0o700)
         self.env = {
-            "REAL_GIT": real_git,
-            "FAIL_LOG": "",
+            "REAL_GIT": real["git"],
+            "REAL_JQ": real["jq"],
+            "REAL_DATE": real["date"],
+            "FAIL_TOOL": "",
+            "FAIL_ARGS": "",
+            "FAIL_STATUS": "128",
+            "FAIL_NTH": "1",
+            "HITS": str(self.root / "hits"),
             "MOVE_ON_FETCH": "",
             "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}",
             "HOME": str(self.root),
@@ -90,6 +108,9 @@ class GraphBatchTest(unittest.TestCase):
             "GRAPH_TITLE": "chore(graph): refresh the repository graph",
         }
         self.work = self.root / "work"
+        self.create()
+
+    def create(self):
         self.git("init", "-q", "--bare", "-b", "main", str(self.root / "origin.git"), cwd=self.root)
         self.git("clone", "-q", str(self.root / "origin.git"), str(self.work), cwd=self.root)
         self.built = self.commit("a.txt", "1", NOW - 100 * HOUR)
@@ -108,6 +129,13 @@ class GraphBatchTest(unittest.TestCase):
         date = f"@{when} +0000"
         self.git("commit", "-qm", path, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
         return self.git("rev-parse", "HEAD")
+
+    def tearDownRepository(self):
+        """A fresh remote and checkout for the next case."""
+        for name in ("origin.git", "work", "other"):
+            shutil.rmtree(self.root / name, ignore_errors=True)
+        (self.root / "hits").write_text("")
+        self.create()
 
     def graph(self, built, when=NOW - 99 * HOUR):
         value = {"directed": False, "multigraph": False, "graph": {}, "nodes": [{"id": "a.txt"}], "links": []}
@@ -174,11 +202,13 @@ class GraphBatchTest(unittest.TestCase):
         result, calls, output, summary = self.batch()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((len(calls), output), (1, ""))
+        self.assertIn(f"Graph source commit: {self.built}.", summary)
         self.assertIn("Oldest unprocessed change: none.", summary)
 
     def test_unknown_built_commit_rebuilds(self):
         unrelated = self.git("commit-tree", "-m", "side", f"{self.built}^{{tree}}")
-        for built in (None, "f" * 40, unrelated, "HEAD"):
+        tree = self.git("rev-parse", f"{self.built}^{{tree}}")
+        for built in (None, "f" * 40, unrelated, "HEAD", tree, self.built[:12]):
             with self.subTest(built=built):
                 self.graph(built)
                 result, calls, _, summary = self.batch()
@@ -223,6 +253,12 @@ class GraphBatchTest(unittest.TestCase):
         self.assertEqual((len(calls), output), (1, ""))
         self.assertIn("main moved twice", result.stdout)
 
+    def test_missing_graph_rebuilds(self):
+        self.commit("b.txt", "2", NOW - HOUR)
+        result, calls, output, _ = self.batch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((len(calls), output), (1, "changed=true\n"))
+
     def test_new_graphify_pin_after_a_move_stops_the_job(self):
         self.graph(self.built)
         self.commit("b.txt", "2", NOW - HOUR)
@@ -233,10 +269,79 @@ class GraphBatchTest(unittest.TestCase):
 
     def test_failed_history_read_is_not_reported_as_up_to_date(self):
         self.graph(self.built)
-        result, _, _, summary = self.batch(FAIL_LOG="1")
+        self.commit("b.txt", "2", NOW - HOUR)
+        result, _, _, summary = self.batch(FAIL_TOOL="git", FAIL_ARGS="log --first-parent*")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertNotIn("none", summary)
         self.assertIn("::error::", result.stdout)
+
+    def test_every_failed_question_stops_the_job(self):
+        """Each command of the batch whose answer matters, failing on its own."""
+        skip = "diff --quiet * HEAD -- *"
+        product = {"product": True}
+        stamp_only = {"product": "a.txt"}
+        nothing = {"product": False}
+        cases = [
+            # (tool, arguments, which matching call, repository, batch options)
+            ("git", "rev-parse HEAD", 1, product, {}),
+            ("git", "ls-tree HEAD *", 1, product, {}),
+            ("git", "cat-file blob HEAD:*", 1, product, {}),
+            ("jq", "-r .built_at_commit*", 1, product, {}),
+            ("git", "rev-parse --verify --quiet *", 1, product, {}),
+            ("git", "merge-base --is-ancestor *", 1, product, {}),
+            ("git", skip, 1, stamp_only, {}),
+            ("git", skip, 1, nothing, {}),
+            ("git", skip, 2, product, {}),
+            ("git", "diff --quiet *^1 *", 1, product, {}),
+            ("git", "log --first-parent*", 1, product, {}),
+            ("date", "+%s", 1, product, {"GRAPH_NOW": ""}),
+            ("jq", "-es *length == 1*", 1, product, {}),
+            ("git", "ls-tree HEAD *", 2, product, {}),
+            ("git", "show HEAD:*", 1, product, {}),
+            ("jq", "-es map(del*", 1, product, {}),
+            ("jq", "-es map(del*", 1, stamp_only, {}),
+            ("git", "add -- *", 1, product, {}),
+            ("git", "*commit -m *", 1, product, {}),
+            ("git", "ls-remote *", 1, product, {}),
+            ("git", "ls-remote *", 1, nothing, {}),
+            ("git", "fetch *", 1, product, {"moves": 1}),
+            ("git", "diff --quiet *graphify-requirement.txt", 1, product, {"moves": 1}),
+            ("git", "checkout --force *", 1, product, {"moves": 1}),
+            ("git", "clean *", 1, product, {"moves": 1}),
+        ]
+        for tool, args, nth, repository, options in cases:
+            with self.subTest(tool=tool, args=args, nth=nth, repository=repository):
+                self.tearDownRepository()
+                self.graph(self.built)
+                if repository["product"]:
+                    path = "b.txt" if repository["product"] is True else repository["product"]
+                    self.commit(path, "2", NOW - HOUR)
+                status = "5" if tool == "jq" else "128"
+                result, _, output, _ = self.batch(
+                    FAIL_TOOL=tool, FAIL_ARGS=args, FAIL_NTH=str(nth), FAIL_STATUS=status, **options
+                )
+                self.assertGreaterEqual(len((self.root / "hits").read_text().split()), nth, "the call never ran")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn("changed=true", output)
+                self.assertIn("::error::", result.stdout)
+
+    def test_a_remote_answer_that_is_no_commit_stops_the_job(self):
+        self.graph(self.built)
+        (self.root / "bin/git").write_text('#!/bin/sh\n[ "$1" = ls-remote ] && exit 0\nexec "$REAL_GIT" "$@"\n')
+        result, _, output, _ = self.batch(push=False)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("main moved", result.stdout)
+        self.assertEqual(output, "")
+
+    def test_a_change_that_was_undone_is_not_unprocessed(self):
+        self.graph(self.built)
+        self.commit("b.txt", "2", NOW - 30 * HOUR)
+        self.git("revert", "--no-edit", "HEAD")
+        result, calls, _, summary = self.batch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [])
+        self.assertIn(f"{self.built}. Oldest unprocessed change: none.", summary)
+        self.assertNotIn("::warning::", result.stdout)
 
     def test_commits_exactly_the_rebuilt_bytes(self):
         self.graph(self.built)
