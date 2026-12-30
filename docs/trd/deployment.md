@@ -169,8 +169,8 @@ It verifies all of this before the first write of every run:
    green run of a neighbouring commit proves nothing. Every returned job names that run and commit, and no attempt
    later than the run's; otherwise the job stops. Promotion requires a deploy that pulls by digest: in `ci.yml` at
    the release commit, `deploy` needs `image-index` and passes its `digest` output to the `--digest` option of
-   `scripts/deploy-host.ts`, or the job stops with `deploy_not_by_digest`. The held `deploy` job does not, so every
-   promotion is refused now.
+   `scripts/deploy-host.ts`, or the job stops with `deploy_not_by_digest`. A commit from
+   before that deploy job therefore cannot be promoted.
 4. The index holds exactly one Linux amd64 and one Linux arm64 child. The registry tag `sha-<7>` of the commit
    resolves to the named index. The index and both children carry provenance signed by this repository's `ci.yml`,
    on `main`, for that commit, naming that run and the attempt that built the index. A re-run copies a kept job into
