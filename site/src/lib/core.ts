@@ -242,10 +242,13 @@ const isCapabilityList = (value: unknown) =>
   Array.isArray(value) && value.every(isName) && typedCapabilities.includes(value.join(' '))
 const isName = (value: unknown) => typeof value === 'string' && !value.includes(' ')
 
+const isMatch = (value: unknown, form: RegExp) => typeof value === 'string' && form.test(value)
 const receiptFields = ['profile', 'adapterVersion', 'verifiedAt']
 /** A connected route has its whole receipt. A typed one adds its protocol, route id and capabilities, all or none. */
 const isReceipt = (hermes: Record<string, unknown>) =>
-  receiptFields.every((field) => typeof hermes[field] === 'string' && hermes[field] !== '') &&
+  isMatch(hermes.profile, /^[a-z0-9][a-z0-9_-]{0,63}$/) &&
+  isMatch(hermes.adapterVersion, /^hermes-v\d+\.\d+\.\d+$/) &&
+  isMatch(hermes.verifiedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/) &&
   isTimeOrNone(hermes.verifiedAt) &&
   (hermes.protocolVersion === undefined
     ? hasNoTypedFields(hermes)

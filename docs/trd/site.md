@@ -386,7 +386,7 @@ The strip and the progress list follow these rules:
 - The dashboard checks the shape of each setup answer, including that `next` is the first unfinished item. A
   malformed one is a failed read with Retry.
 - Readbacks and confirmations are ordered. An answer that is older than one already applied is dropped, and a
-  confirmation is followed by a fresh read.
+  confirmation is followed by a fresh read. A confirmation that hangs hides no read that started after it.
 - Completion alone is permanent: the strip stays hidden afterwards. A later failed or malformed read still shows on
   Service Health with Retry, without the milestones of the earlier answer.
 - The Service Health refresh control reads progress and diagnostics together. A failed health refresh withdraws the
@@ -396,7 +396,7 @@ The strip and the progress list follow these rules:
   newer read.
 - Each request belongs to the credential it was sent with. A late 401 for a replaced credential withdraws nothing
   and asks nothing: the request is sent again with the current one. A request asks for a sign-in once; when the new
-  credential is refused too, its readbacks are withdrawn and the request fails. Several refusals at once share one
+  credential is refused too, its readbacks are withdrawn and the request fails. No request is sent again without one. Several refusals at once share one
   prompt.
 - A 403 for the page's address or origin says that the core refused the address, on every card, on Service Health and
   after a confirmation. It never blames the owner token.
