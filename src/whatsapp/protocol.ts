@@ -49,6 +49,8 @@ export const bundleIdSchema = z.string().regex(/^[0-9a-f]{64}$/)
 export const syncSchema = z.strictObject({
   schemaVersion: z.literal(3),
   runtimeId: z.uuid(),
+  /** Higher with each synchronization of this runtime, so that a late one is known as such. */
+  seq: z.number().int().positive(),
   bundleId: bundleIdSchema,
   buildSha: z.string().min(1).max(64),
   phase,

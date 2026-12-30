@@ -30,9 +30,10 @@ export function createLinkClient(url: string, token: string, timeoutMs = 3000): 
       try {
         const response = await post(LINK_EVENT_PATH, body)
         const text = await response.text()
-        if (response.ok) return true
-        // Without a refusal of the link protocol in the body, nothing has judged the event.
-        if (!FINAL_REFUSALS.has(JSON.parse(text)?.error?.code)) return false
+        const answer = JSON.parse(text)
+        if (response.ok && answer?.accepted === true) return true
+        // Without an acceptance or a refusal of the link protocol, nothing has judged the event.
+        if (!FINAL_REFUSALS.has(answer?.error?.code)) return false
         refused?.()
         return true
       } catch {

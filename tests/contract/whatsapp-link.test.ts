@@ -22,7 +22,13 @@ const bundleId = loadBundleRegistry().id
 const UNAVAILABLE = [503, 'whatsapp_unavailable']
 
 // A directory that cannot be synced: the rename has happened, its durability is unknown.
-const disk = vi.hoisted(() => ({ failDirectorySync: false, published: [] as string[], failOpen: 0, failed: false }))
+const disk = vi.hoisted(() => ({
+  failDirectorySync: false,
+  published: [] as string[],
+  failOpen: 0,
+  failed: false,
+  onOpen: undefined as ((path: string) => void) | undefined
+}))
 vi.mock('node:fs', async (load) => {
   const fs = await load<typeof import('node:fs')>()
   const fsyncSync = (fd: number) => {
@@ -36,6 +42,7 @@ vi.mock('node:fs', async (load) => {
   }
   /** `failOpen` counts down over opens of standalone files; the one that reaches zero fails as a disk would. */
   const openSync = ((path: string, ...rest: [number, number?]) => {
+    disk.onOpen?.(String(path))
     if (disk.failOpen > 0 && String(path).includes('/standalone/') && --disk.failOpen === 0) {
       disk.failed = true
       throw Object.assign(new Error('EIO'), { code: 'EIO' })
@@ -52,6 +59,7 @@ afterEach(async () => {
   logs.splice(0)
   disk.failDirectorySync = false
   disk.failOpen = 0
+  disk.onOpen = undefined
 })
 
 function clock() {
@@ -67,11 +75,13 @@ function clock() {
 /** An account as a bridge reports it: with the attempt and generation of that bridge. */
 const observed = (id: string, attemptId: unknown, generation = 1) => ({ id, attemptId, generation })
 
+let seq = 0
 function syncBody(runtimeId: string, over: Record<string, unknown> = {}) {
   const account = typeof over['account'] === 'string' ? observed(over['account'], over['session']) : over['account']
   return {
     schemaVersion: 3,
     runtimeId,
+    seq: ++seq,
     bundleId,
     buildSha: BUILD,
     phase: 'idle',
@@ -85,8 +95,15 @@ function syncBody(runtimeId: string, over: Record<string, unknown> = {}) {
   }
 }
 
+/** A binding as grants are keyed: all three fields. */
+const bound = (account: string, generation: number) => ({
+  installationId: expect.stringMatching(/^[0-9a-f]{32}$/),
+  account,
+  generation
+})
+
 function setup(root = tmpDir('aira-wa-'), time = clock(), hermes = { active: false }) {
-  const invalidated: string[] = []
+  const invalidated: { installationId: string; account: string; generation: number }[] = []
   const grants = { fail: false }
   const link = createWhatsAppLink({
     dataRoot: root,
@@ -97,7 +114,7 @@ function setup(root = tmpDir('aira-wa-'), time = clock(), hermes = { active: fal
     hermesActive: () => hermes.active,
     onBindingInvalidated: (binding) => {
       if (grants.fail) throw new Error('grants unavailable')
-      invalidated.push(binding.account)
+      invalidated.push({ ...binding })
     }
   })
   time.advance(10_000)
@@ -167,6 +184,21 @@ const restart = (root: string, time = clock()) =>
   createWhatsAppLink({ dataRoot: root, bundleId, buildSha: BUILD, now: time.now, monotonic: time.monotonic })
 
 describe('managed WhatsApp pairing states', () => {
+  it('judges no synchronization that a later one has overtaken', () => {
+    const { link, sync, runtimeId, ready, connected } = setup()
+    ready()
+    const late = syncBody(runtimeId, { session: null })
+    expect(connected().desired).toBe('run')
+    const before = link.view()
+    expect(before).toMatchObject({ state: 'ready', online: true })
+    // It would say that the session is missing and end the binding.
+    for (const body of [late, { ...late, phase: 'stopping' }]) {
+      expect(refusal(() => link.sync(body))).toEqual([409, 'stale_event'])
+      expect(link.view()).toEqual(before)
+    }
+    expect(sync({ session: null }).desired).not.toBe('run')
+  })
+
   it('goes from absent through a code to ready', () => {
     const { link, sync, send, pair, root, connected } = setup()
     expect(link.view()).toMatchObject({ state: 'absent', generation: 0, online: false, account: null })
@@ -307,7 +339,7 @@ describe('managed WhatsApp pairing states', () => {
     send({ type: 'failed', reason: 'logged_out' })
     const attempt = link.pair({ expectedGeneration: link.view().generation })
     send({ type: 'linked', account: OTHER })
-    expect(invalidated).toEqual([ACCOUNT])
+    expect(invalidated).toEqual([bound(ACCOUNT, 1)])
     expect(sync().desired).toBe('idle')
     expect(link.confirm({ attemptId: attempt.attemptId }).account).toBe(OTHER)
   })
@@ -322,7 +354,7 @@ describe('managed WhatsApp pairing states', () => {
       generation: generation + 1,
       account: null
     })
-    expect(invalidated).toEqual([ACCOUNT])
+    expect(invalidated).toEqual([bound(ACCOUNT, 1)])
     expect(sync().desired).toBe('unlink')
     send({ type: 'unlinked' })
     expect(sync().desired).toBe('idle')
@@ -396,7 +428,7 @@ describe('managed WhatsApp pairing states', () => {
       const answer = restored.sync({ session: null })
       expect(answer).toEqual({ desired: 'idle', attemptId, generation: generation + 1 })
       expect(restored.link.view()).toMatchObject({ state: 'unlinked', reason: 'session_missing', account: null })
-      expect(restored.invalidated).toEqual([ACCOUNT])
+      expect(restored.invalidated).toEqual([bound(ACCOUNT, 1)])
     }
   })
 
@@ -413,7 +445,7 @@ describe('managed WhatsApp pairing states', () => {
     const restored = setup(first.root)
     expect(restored.sync({ session: newer }).desired).toBe('idle')
     expect(restored.link.view()).toMatchObject({ state: 'unlinked', reason: 'session_missing' })
-    expect(restored.invalidated).toEqual([ACCOUNT])
+    expect(restored.invalidated).toEqual([bound(ACCOUNT, 1)])
   })
 
   it('needs no session before an account is linked', () => {
@@ -552,7 +584,7 @@ describe('managed WhatsApp pairing states', () => {
     }
     expect(sync({ session: attemptId }).desired).not.toBe('run')
     expect(link.view().state).not.toBe('ready')
-    expect(invalidated).toEqual([ACCOUNT])
+    expect(invalidated).toEqual([bound(ACCOUNT, 1)])
   })
 
   it('stays closed after an unlink whose durability is unknown, until the record is read back', () => {
@@ -590,7 +622,7 @@ describe('managed WhatsApp pairing states', () => {
     expect(sync({ session: attemptId }).desired).toBe('idle')
     grants.fail = false
     expect(sync({ session: attemptId }).desired).toBe('unlink')
-    expect(invalidated).toEqual([ACCOUNT])
+    expect(invalidated).toEqual([bound(ACCOUNT, 1)])
   })
 
   it('refuses credentials that are malformed or not all different', () => {
@@ -744,11 +776,11 @@ describe('managed WhatsApp pairing states', () => {
     const after = restart(before.root, before.time)
     const gone = syncBody(randomUUID(), { account: ACCOUNT, session: attemptId })
     for (const phase of ['idle', 'paired'])
-      expect(refusal(() => after.sync({ ...gone, phase }))).toEqual([503, 'starting'])
+      expect(refusal(() => after.sync({ ...gone, seq: ++seq, phase }))).toEqual([503, 'starting'])
     const real = syncBody(randomUUID(), { phase: 'running', account: ACCOUNT, connected: true, session: attemptId })
     expect(after.sync(real).desired).toBe('run')
     before.time.advance(9_000)
-    after.sync(real)
+    after.sync({ ...real, seq: ++seq })
     before.time.advance(1_000)
     expect(refusal(() => after.sync(gone))).toEqual([409, 'runtime_conflict'])
   })
@@ -760,10 +792,10 @@ describe('managed WhatsApp pairing states', () => {
     const id = randomUUID()
     const running = syncBody(id, { phase: 'running', account: ACCOUNT, connected: true, session: attemptId })
     for (const later of [{ ...running, phase: 'idle', account: null, connected: false }, { nope: true }]) {
-      after.sync(running)
+      after.sync({ ...running, seq: ++seq })
       expect(after.view().online).toBe(true)
       try {
-        after.sync(later)
+        after.sync({ ...later, seq: ++seq })
       } catch {
         // A body that cannot be read is refused.
       }
@@ -807,7 +839,7 @@ describe('managed WhatsApp pairing states', () => {
       expect(sync({ session: attemptId }).desired).not.toBe('run')
       expect(connected().desired).not.toBe('run')
       expect(link.view()).toMatchObject({ state: 'unlinked', reason: 'session_missing', online: false })
-      expect(invalidated).toEqual([ACCOUNT])
+      expect(invalidated).toEqual([bound(ACCOUNT, 1)])
     }
   })
 
@@ -1018,8 +1050,9 @@ describe('managed WhatsApp pairing states', () => {
         expect(sync({ session: attemptId }).desired, label).not.toBe('run')
         expect(connected().desired, label).not.toBe('run')
         expect(link.view(), label).toMatchObject({ state: 'unlinked', reason: 'session_missing', account: null })
-        expect(invalidated, label).toEqual([ACCOUNT])
-        expect(disk.published, label).toEqual(['unlinked'])
+        expect(invalidated, label).toEqual([bound(ACCOUNT, 1)])
+        // The grants still to end are stored before they end, so the final state is written twice.
+        expect(disk.published, label).toEqual(['unlinked', 'unlinked'])
       }
     }
   })
@@ -1029,10 +1062,10 @@ describe('managed WhatsApp pairing states', () => {
     ready()
     connected(OTHER)
     connected(OTHER)
-    expect(invalidated).toEqual([ACCOUNT])
+    expect(invalidated).toEqual([bound(ACCOUNT, 1)])
     pair()
     send({ type: 'linked', account: ACCOUNT })
-    expect(invalidated).toEqual([ACCOUNT])
+    expect(invalidated).toEqual([bound(ACCOUNT, 1)])
     expect(link.view().state).toBe('linked_unapproved')
   })
 
@@ -1305,7 +1338,7 @@ describe('managed WhatsApp routes', () => {
     }
     expect(invalidated).toEqual([])
     expect(connected(OTHER).desired).toBe('idle')
-    expect(invalidated).toEqual([ACCOUNT])
+    expect(invalidated).toEqual([bound(ACCOUNT, 1)])
   })
 
   it('ends the grants when a report about an ended run of the same binding arrives late', () => {
@@ -1314,7 +1347,7 @@ describe('managed WhatsApp routes', () => {
     send({ type: 'failed', reason: 'bridge_exited' })
     sync({ phase: 'idle', account: observed(OTHER, attemptId, generation) })
     expect(link.view()).toMatchObject({ state: 'failed', reason: 'wrong_account' })
-    expect(invalidated).toEqual([ACCOUNT])
+    expect(invalidated).toEqual([bound(ACCOUNT, 1)])
   })
 
   it('shows a code only while the pairing bridge is known to be alive', () => {
@@ -1353,7 +1386,7 @@ describe('managed WhatsApp routes', () => {
     // Sent directly: an owner read in between would recover the write first.
     expect(link.sync(syncBody(runtimeId)).desired).not.toBe('run')
     expect(link.view()).toMatchObject({ state: 'unlinked', reason: 'session_missing' })
-    expect(invalidated).toEqual([ACCOUNT, OTHER])
+    expect(invalidated).toEqual([bound(ACCOUNT, 1), bound(OTHER, 2)])
     expect(JSON.parse(stored(root)).attemptId).toBe(attempt.attemptId)
   })
 
@@ -1370,6 +1403,71 @@ describe('managed WhatsApp routes', () => {
       disk.failOpen = 0
       expect(failure, `read ${k}`).not.toBe('started')
     }
+  })
+
+  it('ends the grants under the identity they were given, whatever attempts came later', () => {
+    const { root, ready, send, pair, link, invalidated } = setup()
+    ready()
+    const { installationId } = JSON.parse(stored(root))
+    send({ type: 'failed', reason: 'bridge_exited' })
+    pair()
+    send({ type: 'linked', account: OTHER })
+    expect(invalidated).toEqual([{ installationId, account: ACCOUNT, generation: 1 }])
+    const { generation } = link.confirm({ attemptId: link.view().attemptId })
+    link.unlink({ expectedGeneration: generation })
+    expect(invalidated.slice(1)).toEqual([{ installationId, account: OTHER, generation: 2 }])
+  })
+
+  it('keeps the identity of a binding over a new link of the same account', () => {
+    const { link, ready, send, invalidated } = setup()
+    ready()
+    send({ type: 'failed', reason: 'logged_out' })
+    const { generation } = ready()
+    link.unlink({ expectedGeneration: generation })
+    expect(invalidated).toEqual([bound(ACCOUNT, 1)])
+  })
+
+  it('ends after a restart the grants that it could not end before', () => {
+    const before = setup()
+    const { generation } = before.ready()
+    before.grants.fail = true
+    expect(() => before.link.unlink({ expectedGeneration: generation })).toThrow()
+    const after = setup(before.root)
+    expect(after.link.view()).toMatchObject({ state: 'unlinked', reason: 'owner_cancelled' })
+    expect(after.invalidated).toEqual([bound(ACCOUNT, 1)])
+    expect(setup(before.root).invalidated).toEqual([])
+  })
+
+  it('never takes back that an attempt was scanned or lost its bridge', () => {
+    for (const gone of [{ phase: 'pairing', connected: true }, { phase: 'idle' }]) {
+      const { link, sync, send, pair } = setup()
+      const { attemptId } = pair()
+      sync(gone)
+      sync({ phase: 'pairing' })
+      const code = () => send({ type: 'code', size: 21, modules: MODULES, expiresInMs: 60_000 })
+      expect(refusal(code)).toEqual([409, 'stale_event'])
+      expect(refusal(() => link.code({ attemptId }))).toEqual([409, 'code_pending'])
+    }
+  })
+
+  it('refuses to start when two of the loaded credentials are equal, however the files changed meanwhile', async () => {
+    const { root } = setup()
+    const path = (name: string) => join(root, 'standalone', name)
+    let swapped = false
+    disk.onOpen = (opened) => {
+      // The gateway has loaded its credential. The link reads its record next, then the files.
+      if (swapped || !opened.endsWith('/standalone/whatsapp.json')) return
+      swapped = true
+      const [gateway, link] = [readFileSync(path('gateway.token')), readFileSync(path('whatsapp-link.token'))]
+      writeFileSync(path('gateway.token'), link)
+      writeFileSync(path('whatsapp-link.token'), gateway)
+    }
+    const failure = await start(root).then(
+      () => 'started',
+      (error: Error) => error.message
+    )
+    expect(swapped).toBe(true)
+    expect(failure).toBe('the standalone private credentials must all differ')
   })
 
   it('refuses to start when the link credential equals another one, and says nothing about it', async () => {

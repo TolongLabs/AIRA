@@ -1291,8 +1291,8 @@ export async function createApp(options: AppOptions): Promise<App> {
         logger.error('whatsapp.state_unavailable')
       }
       // The check above reads the files. This one compares what was loaded, before any listener opens.
-      const owner = `Bearer ${standaloneOwnerToken}`
-      if (standaloneGateway!.authorized(owner) || whatsapp?.authorized(owner)) throw new ConfigError(CREDENTIALS_EQUAL)
+      const loaded = [standaloneOwnerToken, standaloneGateway!.gatewayToken, ...(whatsapp ? [whatsapp.credential] : [])]
+      if (new Set(loaded).size !== loaded.length) throw new ConfigError(CREDENTIALS_EQUAL)
     }
     closers.push(() => whatsapp?.close())
     const chatbotReadyNow = (): boolean =>

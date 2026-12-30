@@ -44,6 +44,11 @@ setInterval(() => {
     writeFileSync(join(session, 'creds.json'), JSON.stringify(syntheticCreds()))
     connected()
   }
+  if (trigger === 'scanned-and-gone') {
+    writeFileSync(join(session, 'creds.json'), JSON.stringify(syntheticCreds()))
+    connected()
+    emit({ event: 'disconnected', reason: 408 })
+  }
   if (trigger === 'connect-and-die') {
     connected()
     setTimeout(() => process.exit(1), 100)
