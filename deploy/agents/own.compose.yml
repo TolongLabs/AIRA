@@ -1,0 +1,22 @@
+# Forwarder for an HTTPS address the owner runs (docs/trd/agents.md#connector-project). No connector.
+# Installed as <home>/agents/compose.yml by `aira agents setup`. Loopback only: the owner's proxy reaches it.
+services:
+  forward:
+    image: alpine/socat:1.8.1.3@sha256:c20bdf9720e300a0bf4995b28f795e45ff76ad1ad154a659e8e5f4e8e91e9ef6
+    command: TCP-LISTEN:9884,fork,reuseaddr,max-children=200 TCP:aira:9884
+    restart: unless-stopped
+    user: '65534:65534'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    ports:
+      - '127.0.0.1:${AIRA_AGENTS_PORT:?}:9884'
+    networks: [edge, core]
+    logging:
+      driver: json-file
+      options: { max-size: '1m', max-file: '1' }
+networks:
+  edge: {}
+  core:
+    external: true
+    name: ${AIRA_CORE_NETWORK:?}

@@ -166,6 +166,93 @@ The supported standalone messaging baseline remains ordinary admitted WhatsApp t
 Hermes admission rules. The existing legacy integration is unchanged. The following candidate work is separate
 from the supported messaging baseline.
 
+## Agents
+
+**Not in v1.8.0:** `agents setup`, `agents status` and `agents remove`.
+
+Agents MCP sends you a WhatsApp message when a coding agent finishes or needs an answer, and you reply from your
+phone. Coding agents run on other computers, so these commands give your install a permanent HTTPS address and turn the
+feature on. Only the Agents MCP routes answer at that address. The dashboard and the gateway stay private. The
+[Agents MCP contract](trd/agents.md#guided-setup) has the full rules.
+
+### Before You Start With Agents
+
+- A standalone install with your own **Hermes v0.23.4** gateway, attached with typed v2. The managed WhatsApp runtime
+  cannot carry agents, and all three commands refuse it.
+- The web-photo files. They may stay revoked. `aira update` refuses while photos are active.
+- Character packs that have `agents` lines.
+- One address: **Tailscale Funnel** (a free Tailscale account with admin rights; only you can read the messages in
+  transit), or **your own** HTTPS proxy (whoever runs the proxy can read them).
+
+### Set Up Agents
+
+1. Stop the gateway, then attach:
+
+   ```sh
+   hermes -p default gateway stop
+   aira attach-hermes --profile default --protocol v2 --apply
+   aira attach-web-photos --apply --yes
+   ```
+
+2. Check the plan. It creates nothing:
+
+   ```sh
+   aira agents setup --dry-run
+   ```
+
+3. For Funnel, do the two admin console steps that the plan prints: enable HTTPS certificates, and add the tag policy.
+4. Run setup. Confirm the plan, open the printed Tailscale link in your browser and confirm the account by name:
+
+   ```sh
+   aira agents setup
+   ```
+
+5. When setup asks, start the gateway in another terminal with `hermes -p default gateway start`. Setup then tests the
+   public address. A new address can take a few minutes.
+6. Send `/dev` to AIRA in your own WhatsApp DM.
+7. In the dashboard, open **Automations → Agents** and approve that request.
+8. Send `/dev` again. Run the commands it returns on the computer where your agent works, approve in the browser, send
+   AIRA the code it shows, then choose **Finish**.
+
+Without a terminal, pass `--non-interactive --address funnel --yes`. A Tailscale sign-in is then an error.
+
+For your own address, run `aira agents setup --address own --public-url https://agents.example.org`. Point your proxy at
+`http://127.0.0.1:9884` on this host (`--port` changes it). The proxy must keep the host name, refuse or redirect plain
+HTTP, and **replace** the `x-forwarded-for` header with the client address. `--client-ip-header` names another header.
+
+Each person sees only their own sessions. AIRA cannot start a session or wake an idle one.
+
+### Check and Remove Agents
+
+```sh
+aira agents status
+hermes -p default gateway stop
+aira agents remove
+```
+
+`remove` closes the address, signs every connected session out and takes the adapter out of Hermes. It keeps your
+allowed people and chats. It deletes only what setup made and names anything else that it leaves. Then delete the
+signed-out `aira-agents-...` device in the Tailscale admin console, and start the gateway again. To change the address,
+remove and set up again. Everyone must then sign in again.
+
+### Agents Problems
+
+| Code or Sign                     | What To Do                                                                           |
+| -------------------------------- | ------------------------------------------------------------------------------------ |
+| `agents_transport_unsupported`   | Use your own Hermes v0.23.4 gateway with a typed v2 attachment.                      |
+| `agents_photo_files_missing`     | With the gateway stopped, run `aira attach-web-photos --apply --yes`.                |
+| `pack_lines_missing`             | Add `agents` lines to the named packs.                                               |
+| `agents_not_ready`               | Run setup again, and start the gateway when it asks.                                 |
+| `agents_funnel_not_granted`      | Add the tag policy from the plan and enable HTTPS certificates.                      |
+| `agents_public_check_failed`     | Check the address, its proxy rules and its certificate, then run setup again.        |
+| `agents_rollback_failed`, exit 5 | Fix what the message names, stop the gateway, then run `aira agents remove`.         |
+| `agents_not_owned`               | This home did not set agents up. Run the command on the home that the message names. |
+| `agents_attached`                | Run `aira agents remove` before you change the attachment.                           |
+| `aira update` refuses            | Stop the gateway and run `aira attach-web-photos --disable --apply --yes`.           |
+
+With agents installed, `attach-web-photos --disable` still works. Photos cannot be turned on again until you run
+`aira agents remove`.
+
 ## Compatibility Evidence
 
 The verified foundation adds opt-in, synthetic-only compatibility evidence. It does not establish real account

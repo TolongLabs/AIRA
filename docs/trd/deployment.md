@@ -512,6 +512,7 @@ and the link. `aira dashboard` prints the same same-port tunnel and ends with a 
 ### CLI Results and Commands
 
 Global flags: `--home PATH`, `--json`, `--non-interactive`. `--help` and `--version` are install-independent.
+`aira agents setup|status|remove` follows [Guided Setup](agents.md#guided-setup).
 `setup` takes `--site-port`, `--core-port`, `--image`, `--no-open`; `dashboard` takes
 `--open`, `--no-open`, `--show-token`; `login` takes `--new`; `start` takes `--open` and `--no-open`
 ([Guided Start](guided-start.md)). `status` and `doctor` are read-only. Config, attach, logs,

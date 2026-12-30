@@ -101,6 +101,9 @@ export function loadConfig(path: string, options: { logger?: Logger } = {}): Con
   return parseConfig(source, { origin: path, ...(options.logger ? { logger: options.logger } : {}) })
 }
 
+/** The container port the agents forwarder connects to (deploy/agents/). The core's own port is 9881. */
+const AGENTS_FORWARD_PORT = 9884
+
 /**
  * Checks the values that are empty in the repository and set at install.
  * The service calls this at start-up; tests and the harness load the file without it.
@@ -112,6 +115,10 @@ export function requireDeployable(config: Config, mode: InstallationMode = 'lega
     throw new ConfigError('gateway.hostDataDir must be set to the absolute path of the data volume on the host')
   }
   if (mode === 'standalone') {
+    // `aira agents setup` publishes whatever listens here. Only the agents listener may, also while agents are off.
+    if (config.site.port === AGENTS_FORWARD_PORT) {
+      throw new ConfigError(`site.port must not be ${AGENTS_FORWARD_PORT} on a standalone install`)
+    }
     if (config.llm.transport !== 'api' || config.llm.fallbackTransport !== 'api') {
       throw new ConfigError('standalone installation supports only the api transport')
     }

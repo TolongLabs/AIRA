@@ -186,7 +186,7 @@ def fsync_dir(directory):
         os.close(fd)
 
 
-def atomic_write_text(path, text, mode=0o600, before_replace=None):
+def atomic_write_text(path, text, mode=0o600, before_replace=None, suffix=""):
     """`before_replace` gets the written-through staging file right before the rename, and refuses by raising."""
     path = canonical(path)
     check_owned(path, "target")
@@ -194,7 +194,7 @@ def atomic_write_text(path, text, mode=0o600, before_replace=None):
         raise conflict_error("path_unwritable", "Refusing to replace a non-regular file.")
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     check_owned(path.parent, "directory")
-    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=suffix, dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             os.fchmod(handle.fileno(), mode)

@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from . import (
-    backup, compose, configure, diagnostics, hermes, hermes_versions,
+    agents_cli, backup, compose, configure, diagnostics, hermes, hermes_versions,
     install, launcher, login, notices, operations, pack, prompt, start, update, whatsapp,
 )
 from .result import (
@@ -137,6 +137,7 @@ def build_parser():
             mode.add_argument("--dry-run", action="store_true")
             mode.add_argument("--apply", action="store_true")
             entry.add_argument("--yes", action="store_true")
+    agents_cli.add_parser(sub, _globals)
     update_parser = sub.add_parser("update", help="Verify and switch a standalone stable release.")
     _globals(update_parser, True)
     update_parser.add_argument("--image", help="Explicit loaded compatible fixture image.")
@@ -344,6 +345,8 @@ def main(argv=None, repo_root=None):
             result = whatsapp.run_whatsapp(args, op)
         elif command == "update" and args.update_command == "notices":
             result = notices.run(args, op)
+        elif command == "agents":
+            result = agents_cli.run_agents(args, op)
         elif command == "update":
             home, _ = install.resolve_home(args.home)
             result = update.update_command(args, home, install.read_manifest(home), op)

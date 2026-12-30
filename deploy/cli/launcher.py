@@ -108,9 +108,12 @@ def install_runtime(repo_root):
         (Path(repo_root) / "deploy" / "gateway" / "standalone_patch.py", "standalone_patch.py"),
     ):
         files[name] = source_path.read_text(encoding="utf-8")
+    for item in (source.parent / "agents").iterdir():
+        files["agents/" + item.name] = item.read_text(encoding="utf-8")
     # The native photo overlay uses the exact gateway package for its inverse patches.
     for name in ("patches", "standalone_patch", "standalone_scheduler_patch", "standalone_photo_patch",
-                 "legacy_photo", "standalone_photo_adapter"):
+                 "legacy_photo", "standalone_photo_adapter", "aira_agents", "standalone_agents_adapter",
+                 "standalone_agents_patch"):
         files["gateway/" + name + ".py"] = (source.parent / "gateway" / (name + ".py")).read_text(encoding="utf-8")
     # The package release of this checkout, so an installed launcher can say what it was built from.
     files["release"] = checkout_release(Path(repo_root)) + "\n"
@@ -126,6 +129,7 @@ def install_runtime(repo_root):
             try:
                 ensure_private_dir(staging / "cli")
                 ensure_private_dir(staging / "gateway")
+                ensure_private_dir(staging / "agents")
                 for name, contents in files.items():
                     atomic_write_text(staging / name, contents, mode=0o700 if name == "aira" else 0o600)
                 fsync_dir(staging)
@@ -135,7 +139,7 @@ def install_runtime(repo_root):
                 if staging.exists():
                     shutil.rmtree(staging)
         # An existing digest is reusable only if every owned byte matches.
-        for directory in (target, target / "cli", target / "gateway"):
+        for directory in (target, target / "cli", target / "gateway", target / "agents"):
             check_owned(directory, "runtime directory")
             if not directory.is_dir() or directory.stat().st_mode & 0o777 != 0o700:
                 raise conflict_error("install_ambiguous", "The immutable CLI runtime has unsafe permissions.")

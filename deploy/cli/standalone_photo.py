@@ -63,6 +63,9 @@ def _valid_reply(reply, profile):
 
 def _plan(args):
     plan, host = _parent(args)
+    # Revoking only withdraws a right and writes no source file, so it stays allowed with agents installed.
+    if args.apply and not args.disable:
+        hermes.refuse_agents_attached(plan["home"], plan["sourceDir"].parent)  # _parent proved the root.
     src, profile_dir = plan["sourceDir"], plan["profileDir"]
     roots = Path(args.repo_root) / "deploy/gateway" if args.repo_root else Path(__file__).resolve().parents[1] / "gateway"
     common = (roots / "legacy_photo.py").read_bytes()
