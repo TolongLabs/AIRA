@@ -252,7 +252,7 @@ async function submit(event) {
   fail('')
   try {
     const response = await fetch(target.action, {
-      method: 'POST', mode: 'cors', redirect: 'error',
+      method: 'POST', mode: 'cors', redirect: 'error', signal: AbortSignal.timeout(15000),
       headers: { Accept: 'application/json' },
       body: new URLSearchParams(new FormData(target))
     })
