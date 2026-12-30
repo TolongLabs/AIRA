@@ -11,6 +11,8 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+      # The image declares /data as a volume. This keeps Docker from creating one that outlives the container.
+      - /data
     cap_drop:
       - ALL
     security_opt:

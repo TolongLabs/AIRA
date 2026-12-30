@@ -259,7 +259,7 @@ class WhatsAppTests(unittest.TestCase):
         text = (root / "compose.yml").read_text()
         for forbidden in ("ports:", "env_file", "docker.sock", f'"{self.home / "data"}"', "AIRA_BUILD_SHA", "@"):
             self.assertNotIn(forbidden, text)
-        for required in (f'image: "{IMAGE}"', "read_only: true", "- ALL", "no-new-privileges", "mem_limit: 512m",
+        for required in (f'image: "{IMAGE}"', "read_only: true", "      - /data\n", "- ALL", "no-new-privileges", "mem_limit: 512m",
                          "restart: unless-stopped", 'name: "aira-fixture_default"', self.bundle_id):
             self.assertIn(required, text)
 
