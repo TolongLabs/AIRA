@@ -25,16 +25,24 @@ afterEach(async () => {
 
 const until = (check: () => unknown) => vi.waitFor(check, { timeout: 8000, interval: 10 })
 
-async function serve(link: () => WhatsAppLink) {
+async function serve(link: () => WhatsAppLink, before: (url: string) => void = () => {}) {
   const server = createServer(async (request, response) => {
     let body = ''
     for await (const chunk of request) body += chunk
+    try {
+      before(request.url!)
+    } catch {
+      // A core that is down answers nothing.
+      request.socket.destroy()
+      return
+    }
     try {
       const input = JSON.parse(body)
       const answer = request.url === LINK_EVENT_PATH ? link().event(input) : link().sync(input)
       response.end(JSON.stringify(answer ?? { accepted: true }))
     } catch (error) {
-      response.writeHead(error instanceof LinkError ? error.status : 500).end('{}')
+      const known = error instanceof LinkError ? error : { status: 500, code: 'failed' }
+      response.writeHead(known.status).end(JSON.stringify({ error: { code: known.code } }))
     }
   })
   servers.push(server)
@@ -157,6 +165,93 @@ describe('two runtimes and a restarted core', () => {
     skew += 10_000
     await until(() => expect(a.reports.slice(before).some((r) => r.answered && r.account === ACCOUNT)).toBe(true))
     expect(most).toBe(1)
+  })
+
+  it.each(['inside', 'after'])(
+    'keeps the failure of a bridge that died during a core restart, its event %s the start window',
+    async (boundary) => {
+      let skew = 0
+      const root = tmpDir('aira-wa-crash-')
+      const bundle = fakeBundle()
+      const home = tmpDir('aira-wa-crash-home-')
+      const session = join(home, 'session')
+      const control = join(home, 'control')
+      mkdirSync(session, { mode: 0o700 })
+      mkdirSync(control)
+      const open = () =>
+        createWhatsAppLink({
+          dataRoot: root,
+          bundleId: bundle.registry.id,
+          buildSha: 'unknown',
+          monotonic: () => performance.now() + skew
+        })
+      let link = open()
+      skew += 10_000
+      // The window closes between the synchronization that got `idle` and the event that follows it.
+      let crossAtEvent = false
+      let down = false
+      const url = await serve(
+        () => link,
+        (path) => {
+          if (down) throw new Error('down')
+          if (path === LINK_EVENT_PATH && crossAtEvent) {
+            crossAtEvent = false
+            skew += 10_000
+          }
+        }
+      )
+      const token = readFileSync(join(root, 'standalone', 'whatsapp-link.token'), 'utf8').trim()
+      const events: string[] = []
+      const runtime = createRuntime({
+        client: createLinkClient(url, token),
+        bridgeDir: bundle.dir,
+        sessionDir: session,
+        bundleId: bundle.registry.id,
+        buildSha: 'unknown',
+        registry: bundle.registry,
+        treeId: bundle.tree,
+        log: (event) => events.push(event),
+        syncMs: 20
+      })
+      runtimes.push(runtime)
+      runtime.start()
+      await until(() => expect(link.view().state).toBe('prepared'))
+      const { attemptId } = link.pair({ expectedGeneration: 0 })
+      await until(() => expect(link.code({ attemptId }).size).toBe(21))
+      writeFileSync(join(control, 'trigger'), 'scan')
+      await until(() => expect(link.view().state).toBe('linked_unapproved'))
+      link.confirm({ attemptId })
+      await until(() => expect(link.view().online).toBe(true))
+
+      // The bridge dies while the core is down, so the new core first hears an idle runtime.
+      down = true
+      writeFileSync(join(control, 'trigger'), 'crash')
+      await until(() => expect(events).toContain('bridge.failed'))
+      link = open()
+      crossAtEvent = boundary === 'after'
+      down = false
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      if (boundary === 'inside') skew += 10_000
+      await until(() => expect(link.view()).toMatchObject({ state: 'failed', reason: 'bridge_exited' }))
+    }
+  )
+
+  it('keeps an event that a lease conflict or the start window refused, and drops any other refusal', async () => {
+    for (const [status, code, judged] of [
+      [409, 'runtime_conflict', false],
+      [503, 'starting', false],
+      [409, 'stale_event', true],
+      [409, 'bundle_mismatch', true],
+      [400, 'invalid_body', true]
+    ] as const) {
+      const server = createServer((_request, response) =>
+        response.writeHead(status).end(JSON.stringify({ error: { code } }))
+      )
+      servers.push(server)
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const client = createLinkClient(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, 'a'.repeat(64))
+      expect(await client.event({}), code).toBe(judged)
+    }
   })
 
   it('takes a 503 as no answer', async () => {

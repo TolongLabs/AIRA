@@ -71,7 +71,8 @@ export function readPrivateText(path: string, maxBytes = 65_536): string | undef
   }
 }
 
-function syncDirectory(path: string): void {
+/** Writes the entries of a directory through to the disk. */
+export function syncDirectory(path: string): void {
   const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
   try {
     fsyncSync(fd)

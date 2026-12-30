@@ -24,6 +24,24 @@ import { startCore } from '../fixtures/whatsapp-runtime/core.js'
 import { syntheticCreds } from '../fixtures/whatsapp-runtime/creds.mjs'
 import { tmpDir } from '../support/tmp.js'
 
+// A session directory that cannot be synced: the files are gone, their removal is not durable.
+const disk = vi.hoisted(() => ({ failSessionSync: false }))
+vi.mock('node:fs', async (load) => {
+  const fs = await load<typeof import('node:fs')>()
+  const sessions = new Set<number>()
+  const openSync = ((path: string, ...rest: [number, number?]) => {
+    const fd = fs.openSync(path, ...rest)
+    if (String(path).endsWith('/session')) sessions.add(fd)
+    else sessions.delete(fd)
+    return fd
+  }) as typeof fs.openSync
+  const fsyncSync = (fd: number) => {
+    if (disk.failSessionSync && sessions.has(fd)) throw new Error('EIO')
+    fs.fsyncSync(fd)
+  }
+  return { ...fs, openSync, fsyncSync }
+})
+
 const ENV_KEYS = [
   'HERMES_WHATSAPP_BRIDGE_TOKEN',
   'HOME',
@@ -41,6 +59,7 @@ const runtimes: ReturnType<typeof createRuntime>[] = []
 afterEach(async () => {
   for (const runtime of runtimes.splice(0)) await runtime.stop()
   vi.unstubAllEnvs()
+  disk.failSessionSync = false
 })
 
 const until = (check: () => unknown) => vi.waitFor(check, { timeout: 8000, interval: 20 })
@@ -58,6 +77,7 @@ async function setup() {
   const net = { down: false, slowMs: 0, dropCodes: 0, hold: undefined as Promise<unknown> | undefined }
   let held = 0
   const bundleCheck = { slowMs: 0 }
+  const sessionCheck = { slowMs: 0 }
   const sent: Record<string, unknown>[] = []
   let skew = 0
   const client: LinkClient = {
@@ -104,6 +124,10 @@ async function setup() {
         bundleCheck.slowMs = 0
       },
       monotonic: () => performance.now() + skew,
+      afterSessionCheck: () => {
+        skew += sessionCheck.slowMs
+        sessionCheck.slowMs = 0
+      },
       log: (event, reason) => events.push(reason ? `${event} ${reason}` : event),
       syncMs: 20,
       lossMs,
@@ -153,6 +177,7 @@ async function setup() {
     sent,
     net,
     bundleCheck,
+    sessionCheck,
     held: () => held,
     elapse: (ms: number) => {
       skew += ms
@@ -433,7 +458,8 @@ describe('managed WhatsApp runtime', () => {
 
   it('is offline as soon as the bridge says it lost the connection', async () => {
     const f = await setup()
-    f.start()
+    // The real limit: with the short one of the other tests, a busy machine stops this bridge for lack of contact.
+    f.start(STOP_AFTER_MS)
     await f.ready()
     const { pid } = f.bridge()
     f.trigger('disconnect')
@@ -449,6 +475,76 @@ describe('managed WhatsApp runtime', () => {
     f.start()
     await f.ready()
     expect(readdirSync(f.session).sort()).toEqual(['aira-attempt.json', 'creds.json'])
+  })
+
+  it('ends the attempt of a pairing bridge that it stopped for lack of contact', async () => {
+    const f = await setup()
+    f.start()
+    const attempt = await f.pair()
+    await until(async () => expect((await f.core.owner('/code', { attemptId: attempt.attemptId })).status).toBe(200))
+    const { pid } = f.bridge()
+    f.net.down = true
+    await until(() => expect(gone(pid)).toBe(true))
+    f.net.down = false
+    await f.state('failed', 'runtime_lost')
+    expect((await f.core.owner('/code', { attemptId: attempt.attemptId })).status).toBe(410)
+    expect(f.events.filter((event) => event === 'bridge.started')).toHaveLength(1)
+  })
+
+  it('never delivers a queued code of a bridge that it stopped', async () => {
+    const f = await setup()
+    f.net.dropCodes = 1_000_000
+    f.start()
+    await f.pair()
+    await until(() => expect(f.sent.some((event) => event['type'] === 'code')).toBe(true))
+    f.net.down = true
+    await until(() => expect(f.events).toContain('link.lost'))
+    const before = f.sent.length
+    f.net.dropCodes = 0
+    f.net.down = false
+    await f.state('failed', 'runtime_lost')
+    expect(f.sent.slice(before).map((event) => event['type'])).not.toContain('code')
+  })
+
+  it('starts nothing when the session check used up the rest of the answer', async () => {
+    const f = await setup()
+    f.sessionCheck.slowMs = 11_000
+    f.start()
+    await until(async () => expect((await f.core.view()).state).toBe('prepared'))
+    await f.core.owner('/pair', { expectedGeneration: 0 })
+    await until(() => expect(f.events).toContain('link.stale'))
+    expect(f.events.filter((event) => event === 'bridge.started')).toHaveLength(0)
+    await until(() => expect(f.events).toContain('bridge.started'))
+  })
+
+  it('deletes no session on an answer that went stale', async () => {
+    const f = await setup()
+    f.start(1500)
+    await f.ready()
+    let release = () => {}
+    f.net.hold = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await f.core.owner('/unlink', { expectedGeneration: (await f.core.view()).generation })
+    await until(() => expect(f.held()).toBe(1))
+    f.elapse(1500)
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(readdirSync(f.session).sort()).toEqual(['aira-attempt.json', 'creds.json'])
+    f.net.down = false
+    await until(() => expect(readdirSync(f.session)).toEqual([]))
+  })
+
+  it('reports unlinked only once the deletion is on the disk', async () => {
+    const f = await setup()
+    f.start()
+    await f.ready()
+    disk.failSessionSync = true
+    await f.core.owner('/unlink', { expectedGeneration: (await f.core.view()).generation })
+    await until(() => expect(f.events).toContain('session.delete_failed'))
+    expect(f.sent.map((event) => event['type'])).not.toContain('unlinked')
+    disk.failSessionSync = false
+    await until(() => expect(f.sent.map((event) => event['type'])).toContain('unlinked'))
   })
 
   it('sends one expiry per code, however often the code is retried', async () => {
@@ -616,7 +712,17 @@ describe('session files', () => {
       { ...good, signedIdentityKey: { private: good.noiseKey.private } },
       { ...good, signedPreKey: { ...good.signedPreKey, signature: short } },
       { ...good, signedPreKey: { ...good.signedPreKey, keyId: undefined } },
-      { ...good, registrationId: '1' }
+      { ...good, registrationId: '1' },
+      { ...good, me: { id: '1@.' } },
+      { ...good, me: { id: '1234567890@lid.invalid' } },
+      {
+        ...good,
+        noiseKey: { private: { type: 'Buffer', data: good.noiseKey.private.data + '!!' }, public: good.noiseKey.public }
+      },
+      {
+        ...good,
+        noiseKey: { private: { type: 'Buffer', data: ' ' + good.noiseKey.private.data }, public: good.noiseKey.public }
+      }
     ]) {
       creds(bad)
       expect(sessionAttempt(session, false), JSON.stringify(bad)).toBeNull()
@@ -666,6 +772,25 @@ describe('bundle tree id', () => {
 describe('bridge process boundary', () => {
   it('starts to stop after five seconds of silence and forces three later', () => {
     expect([STOP_AFTER_MS, KILL_AFTER_MS, LINK_LOSS_MS]).toEqual([5000, 3000, 10_000])
+  })
+
+  it('accepts the link credential only as it is stored, newline included', () => {
+    const file = join(tmpDir('aira-wa-cred-'), 'whatsapp-link.token')
+    writeFileSync(file, 'a'.repeat(64), { mode: 0o600 })
+    const run = spawnSync(process.execPath, ['--import', 'tsx', 'src/whatsapp-runtime/main.ts'], {
+      env: {
+        AIRA_LINK_URL: 'http://127.0.0.1:9',
+        AIRA_LINK_TOKEN_FILE: file,
+        AIRA_BRIDGE_DIR: '/nonexistent/bridge',
+        AIRA_SESSION_DIR: '/nonexistent/session',
+        AIRA_BUNDLE_ID: 'b'.repeat(64),
+        AIRA_TREE_ID: 'c'.repeat(64)
+      },
+      encoding: 'utf8',
+      timeout: 4000
+    })
+    expect(run.status).toBe(1)
+    expect(run.stdout).toContain('runtime.configuration_invalid')
   })
 
   it('stops at start-up on a missing setting and names no value', () => {
