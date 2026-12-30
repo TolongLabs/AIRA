@@ -169,7 +169,8 @@ export function createLifecycle(runtime: AgentRuntime, { spool, handoff, endAcce
           WHERE state='uploading';
         DELETE FROM agent_group;`)
     })
-    return sweep(now)
+    // The sweep is a retention pass, not recovery: a candidate core leaves it to the core that replaces it.
+    if (!runtime.standby) sweep(now)
   }
   return { recover, sweep }
 }

@@ -23,6 +23,8 @@ interface Dependencies {
   logger: Logger
   alerter: Alerter
   diskOk: () => boolean
+  /** A candidate core starts no sweep. */
+  standby?: boolean
   packs: () => PackSet
   gatewayToken?: string
   api?: { client: ModelClient; model: string }
@@ -58,6 +60,7 @@ export function integrateAgents(deps: Dependencies) {
     config: config.agents,
     timeZone: config.format.timeZone,
     diskOk: deps.diskOk,
+    standby: deps.standby,
     enabledHere: (id) => settings(id)['features.agents']?.value === true,
     alert: (kind) => alerter.raise(kind, {}),
     log: (event, fields) => logger.info(event, fields)
@@ -145,15 +148,16 @@ export function integrateAgents(deps: Dependencies) {
       }
     : undefined
   if (!on) logger.info('agents.disabled', {})
-  const timer = setInterval(() => {
+  const sweep = () => {
     try {
       service.sweep(now())
     } catch {
       logger.error('agents.sweep_failed', {})
       alerter.raise('storage', { level: 'error' })
     }
-  }, 60000)
-  timer.unref()
+  }
+  const timer = deps.standby ? undefined : setInterval(sweep, 60000)
+  timer?.unref()
   let deadline = 0
   let inFlightAcks = 0
   let drained: (() => void) | undefined
