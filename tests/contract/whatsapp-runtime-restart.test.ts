@@ -267,6 +267,7 @@ describe('two runtimes and a restarted core', () => {
       [200, '{"accepted":false}'],
       [200, '{"error":{"code":"gateway_failed"}}'],
       [204, ''],
+      [202, '{"accepted":true}'],
       [200, 'not json']
     ] as const) {
       const server = createServer((_request, response) => response.writeHead(status).end(body))

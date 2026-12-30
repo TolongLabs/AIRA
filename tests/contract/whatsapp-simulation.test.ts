@@ -62,8 +62,15 @@ interface FakeBridge {
   account?: string
   /** An account it showed that no delivered synchronization has carried yet. */
   unanswered?: string
-  /** When the core last accepted a synchronization that reported this pairing bridge. */
+  /** A fault: this one ignores the request to end and has to be forced. */
+  stubborn?: boolean
+  /** The newest code of this bridge that the core took, by its count. */
+  latestCode?: number
+  /** Shows the next code, as the library does from time to time. */
+  show(): void
+  /** When the core last accepted a synchronization that reported this pairing bridge, and when that one left. */
   reportedAt?: number
+  reportedSentAt?: number
   emit(event: Record<string, unknown>): void
   /** The library reconnects by itself. */
   reconnect(): void
@@ -88,6 +95,7 @@ interface Report {
   account: string | { id: string; attemptId: string; generation: number } | null
   connected: boolean
   attemptId: string | null
+  generation: number | null
 }
 
 /** A binding the core stored as linked. Its identity is the account and generation it got then, until it ends. */
@@ -95,6 +103,8 @@ interface Grant {
   account: string
   generation: number
   generations: Set<number>
+  /** What happened to this binding that may end it. */
+  causes: Set<string>
   ended?: { restarts: number }
 }
 
@@ -129,8 +139,20 @@ async function simulate(seed: number): Promise<void> {
   const violate = (what: string) => violations.push(what)
   const grants: Grant[] = []
   let restarts = 0
-  /** Why a binding may end. */
-  const causes = { unlink: false, session: false, account: false }
+  const open = () => grants.filter((grant) => !grant.ended)
+  /** Notes why a binding may end: the named one, or whichever is open. Returns how to take the note back. */
+  function blame(cause: string, binding?: { account: string; generation: number } | null): () => void {
+    const hit = open().filter(
+      (g) =>
+        !g.causes.has(cause) && (!binding || (g.account === binding.account && g.generation === binding.generation))
+    )
+    for (const grant of hit) grant.causes.add(cause)
+    return () => {
+      for (const grant of hit) grant.causes.delete(cause)
+    }
+  }
+  /** A fault: the grant store fails once, before it has ended anything. */
+  let failGrants = false
   /** Accounts reported as linked: one call may store such a binding and end it before anything sees it. */
   const reported = new Set<string>()
   /** Generations whose bridge showed another account, and those that runtime 0 saw with the restart count. */
@@ -145,24 +167,28 @@ async function simulate(seed: number): Promise<void> {
     if (record?.state !== 'ready' && record?.state !== 'linked_unapproved') return
     const { account, generation } = boundTo(record)!
     if (grants.some((g) => g.account === account && g.ended && g.generations.has(record.generation))) return
-    const open = grants.find((g) => g.account === account && !g.ended)
+    const live = grants.find((g) => g.account === account && !g.ended)
     reported.delete(account)
-    if (open) open.generations.add(record.generation)
-    else grants.push({ account, generation, generations: new Set([record.generation]) })
+    if (live) live.generations.add(record.generation)
+    else grants.push({ account, generation, generations: new Set([record.generation]), causes: new Set() })
   }
   function invalidated({ account, generation }: { account: string; generation: number }): void {
-    const open = grants.find((g) => g.account === account && !g.ended)
-    if (!open && reported.delete(account)) return
-    if (!open) {
+    if (failGrants) {
+      failGrants = false
+      throw new Error('the grant store is gone')
+    }
+    const live = grants.find((g) => g.account === account && !g.ended)
+    if (!live && reported.delete(account)) return
+    if (!live) {
       // A core restart forgets that the grants already ended, when the result could not be stored.
       if (!grants.some((g) => g.account === account && g.ended && g.ended.restarts < restarts))
         violate('grants ended twice or without a binding: ' + account)
       return
     }
-    open.ended = { restarts }
-    if (generation !== open.generation) violate('grants ended under another identity')
-    const shown = [...open.generations].some((generation) => wrong.has(generation))
-    if (!causes.unlink && !causes.session && !causes.account && !shown) violate('grants ended without cause')
+    live.ended = { restarts }
+    if (generation !== live.generation) violate('grants ended under another identity')
+    const shown = [...live.generations].some((generation) => wrong.has(generation))
+    if (!live.causes.size && !shown) violate('grants ended without cause')
   }
   // Contradictions the core was told about, by attempt. A restart forgets them (an accepted limit).
   const contradicted = new Set<string>()
@@ -172,8 +198,11 @@ async function simulate(seed: number): Promise<void> {
   let link: WhatsAppLink | undefined
   let coreUp = true
   let openedAt = 0
+  /** The highest `seq` that reached this core from each runtime. */
+  const topSeq = new Map<string, number>()
   function openCore(): void {
     openedAt = Date.now()
+    topSeq.clear()
     try {
       link = createWhatsAppLink({
         dataRoot: root,
@@ -205,13 +234,23 @@ async function simulate(seed: number): Promise<void> {
   }
 
   /** The last synchronization the core answered, and when. */
-  let accepted: (Report & { at: number }) | undefined
+  let accepted: (Report & { at: number; sentAt: number }) | undefined
   const bridges: FakeBridge[] = []
   const alive = () => bridges.filter((bridge) => bridge.diedAt === undefined)
   let accounts = 1000000
   let pairAccount = ''
   let loseAnswer = 0
   let slow = 0
+  /** Requests that are held up on their way: the runtime gives up on them, and they arrive all the same. */
+  let holdSyncs = 0
+  let holdEvent: string | undefined
+  let lastPairing: (Report & Record<string, unknown>) | undefined
+  /** A runtime that stands still: its clock does not move, so its timers find nothing to do. */
+  const frozen: (number | undefined)[] = []
+  /** When runtime 0 sent the last request whose answer reached it: its stall is measured from there. */
+  let lastContact = 0
+  /** When each code was shown, and how long it may live. */
+  const shownCodes = new Map<string, { at: number; ttl: number }>()
   /** A fixed delay for the next answer, and whether the next answer to an event is a 200 that says nothing. */
   let slowBy: number | undefined
   let garble = false
@@ -228,19 +267,22 @@ async function simulate(seed: number): Promise<void> {
 
   const nets: { down: boolean }[] = []
   /** What one synchronization shows about the pairing bridge and the stored binding. */
-  function heard(body: Report, desired: string, before: Stored | undefined): void {
+  function heard(body: Report, desired: string, before: Stored | undefined, sentAt: number): void {
     // In its first ten seconds the core takes nothing from a runtime that has no bridge.
     if (Date.now() - openedAt >= 10_000 || ['pairing', 'running', 'stopping'].includes(body.phase))
-      accepted = { ...body, at: Date.now() }
+      accepted = { ...body, at: Date.now(), sentAt }
     if (body.phase === 'pairing')
-      for (const bridge of alive())
-        if (bridge.mode === 'pair' && bridge.attemptId === body.attemptId) bridge.reportedAt = Date.now()
+      // It counts from its arrival, also when the bridge it speaks of has ended since.
+      for (const bridge of bridges)
+        if (bridge.mode === 'pair' && bridge.attemptId === body.attemptId && bridge.generation === body.generation) {
+          bridge.reportedAt = Date.now()
+          bridge.reportedSentAt = Math.max(bridge.reportedSentAt ?? 0, sentAt)
+        }
     const linked = before && (before.state === 'ready' || before.state === 'linked_unapproved')
     if (linked) {
       const account = shownAbout(body, before.attemptId)
       const bound = boundTo(before)!.account
       const lost = body.session !== before.attemptId
-      if (lost) causes.session = true
       if (lost || (account !== null && account !== bound)) contradicted.add(before.attemptId!)
     }
     const after = stored()
@@ -259,14 +301,69 @@ async function simulate(seed: number): Promise<void> {
     if (after.attemptId && contradicted.has(after.attemptId)) violate('run over a contradiction')
   }
 
+  /** What reaches the core, at whatever moment it arrives. */
+  function deliver(body: Report & Record<string, unknown>, event: boolean, own: 0 | 1, sentAt = Date.now()) {
+    const before = stored()
+    let response: Response
+    let refusal: string | undefined
+    let undo = () => {}
+    if (!link) return { response: respond(500, {}), refusal }
+    try {
+      if (event) {
+        const bound = boundTo(before)?.account
+        if (body['type'] === 'linked' && bound && body.account !== bound) blame('account', boundTo(before))
+        if (body['type'] === 'linked') reported.add(body.account as string)
+        judgedEvent = false
+        link.event(body)
+        judgedEvent = true
+        if (body['type'] === 'code') {
+          const [id, count] = [0, 20].map((from) =>
+            Number.parseInt((body['modules'] as string).slice(from, from + 20), 2)
+          )
+          const bridge = bridges[id! - 1]!
+          bridge.latestCode = Math.max(bridge.latestCode ?? 0, count!)
+        }
+        if (body['type'] === 'unlinked')
+          if (bridges.some((b) => b.runtime === own && b.attemptId === body.attemptId && b.unanswered))
+            violate('unlinked overtook an observation')
+        if (body['type'] === 'failed' && body['reason'] === 'bridge_exited')
+          if (!bridges.some((b) => b.attemptId === body.attemptId)) violate('an attempt failed without a bridge')
+        // The runtime that saw another account reports it before it ends that run.
+        if (own === 0 && body['type'] === 'failed' && keptWrong.get(body['generation'] as number) === restarts)
+          if (stored()?.reason !== 'wrong_account') violate('a failure overtook a wrong account')
+        response = respond(200, { accepted: true })
+      } else {
+        if (before?.state === 'ready' || before?.state === 'linked_unapproved')
+          if (body.session !== before.attemptId) undo = blame('session', boundTo(before))
+        const top = topSeq.get(body.runtimeId) ?? 0
+        topSeq.set(body.runtimeId, Math.max(top, body['seq'] as number))
+        const answer = link.sync(body)
+        if ((body['seq'] as number) <= top) violate('an overtaken report was judged')
+        const seen = typeof body.account === 'object' ? body.account : null
+        const current = seen && seen.generation === before?.generation && seen.id !== boundTo(before)?.account
+        if (current && own === 0) heardWrong.add(seen.generation)
+        response = respond(200, answer)
+        heard(body, answer.desired, before, sentAt)
+      }
+      observe()
+    } catch (error) {
+      observe()
+      if (event) judgedEvent = false
+      if (!(error instanceof LinkError)) return { response: respond(500, {}), refusal }
+      // A report that was not looked at gives no reason to end anything.
+      if (['stale_event', 'runtime_conflict', 'starting'].includes(error.code)) undo()
+      if (event && error.code !== 'starting' && error.code !== 'runtime_conflict') refusal = error.code
+      if (refusal) judgedEvent = true
+      response = respond(error.status, { error: { code: error.code } })
+    }
+    return { response: response!, refusal }
+  }
+
   function transport(net: { down: boolean }): typeof fetch {
     return (async (input: URL, init: RequestInit) => {
       if (net.down || !coreUp || !link) throw new Error('unreachable')
       const body = JSON.parse(init.body as string) as Report & Record<string, unknown>
       const event = input.pathname === LINK_EVENT_PATH
-      const before = stored()
-      let response: Response
-      let refusal: string | undefined
       const own = owners.get(body.runtimeId) === nets[0] ? 0 : 1
       if (event && garble) {
         // Something between the two answers 200, and the core never saw the event.
@@ -279,40 +376,25 @@ async function simulate(seed: number): Promise<void> {
       const said = typeof body.account === 'object' ? body.account : null
       if (!event && body.connected && said && body.phase === 'running' && live && live.account !== said.id)
         violate('connected said of another bridge')
-      try {
-        if (event) {
-          const bound = boundTo(before)?.account
-          if (body['type'] === 'linked' && bound && body.account !== bound) causes.account = true
-          if (body['type'] === 'linked') reported.add(body.account as string)
-          judgedEvent = false
-          link.event(body)
-          judgedEvent = true
-          if (body['type'] === 'unlinked')
-            if (bridges.some((b) => b.runtime === own && b.attemptId === body.attemptId && b.unanswered))
-              violate('unlinked overtook an observation')
-          if (body['type'] === 'failed' && body['reason'] === 'bridge_exited')
-            if (!bridges.some((b) => b.attemptId === body.attemptId)) violate('an attempt failed without a bridge')
-          // The runtime that saw another account reports it before it ends that run.
-          if (own === 0 && body['type'] === 'failed' && keptWrong.get(body['generation'] as number) === restarts)
-            if (stored()?.reason !== 'wrong_account') violate('a failure overtook a wrong account')
-          response = respond(200, { accepted: true })
-        } else {
-          const answer = link.sync(body)
-          const seen = typeof body.account === 'object' ? body.account : null
-          const current = seen && seen.generation === before?.generation && seen.id !== boundTo(before)?.account
-          if (current && own === 0) heardWrong.add(seen.generation)
-          response = respond(200, answer)
-          heard(body, answer.desired, before)
-        }
-        observe()
-      } catch (error) {
-        observe()
+      if (!event && body.phase === 'pairing' && own === 0) lastPairing = body
+      if (own === 0 && (event ? holdEvent === body['type'] : holdSyncs > 0)) {
+        if (event) holdEvent = undefined
+        else holdSyncs--
+        const core = restarts
+        const sentAt = Date.now()
+        // A core that has restarted never gets it: the connection went with the old one.
+        setTimeout(
+          () => {
+            if (coreUp && restarts === core) deliver(body, event, own, sentAt)
+          },
+          4_000 + rng.below(6_000)
+        )
+        await new Promise((resolve) => setTimeout(resolve, 3_000))
         if (event) judgedEvent = false
-        if (!(error instanceof LinkError)) return respond(500, {})
-        if (event && error.code !== 'starting' && error.code !== 'runtime_conflict') refusal = error.code
-        if (refusal) judgedEvent = true
-        response = respond(error.status, { error: { code: error.code } })
+        throw new Error('timed out')
       }
+      const leftAt = Date.now()
+      const { response, refusal } = deliver(body, event, own)
       // The answer is on its way while the bridge and the owner carry on.
       if (slow > 0) {
         slow--
@@ -326,6 +408,7 @@ async function simulate(seed: number): Promise<void> {
       }
       if (event) finalRefusal = refusal
       else if (response.ok) {
+        if (own === 0) lastContact = leftAt
         const shown = typeof body.account === 'object' ? body.account : null
         for (const bridge of bridges)
           if (shown && bridge.runtime === own && bridge.attemptId === shown.attemptId && bridge.unanswered === shown.id)
@@ -345,6 +428,7 @@ async function simulate(seed: number): Promise<void> {
         return { id: creds.me.id as string }
       }
       const at = answered[runtime]!
+      let firstCode = true
       const bridge: FakeBridge = {
         id,
         mode: options.mode,
@@ -353,6 +437,7 @@ async function simulate(seed: number): Promise<void> {
         generation: at.generation,
         diedAt: undefined,
         stopping: false,
+        show: () => {},
         emit: (event) => {
           if (bridge.diedAt !== undefined || bridge.stopping) return
           if (event['event'] === 'connected') {
@@ -360,7 +445,11 @@ async function simulate(seed: number): Promise<void> {
             bridge.account = id
             if (bridge.mode === 'run') bridge.unanswered = id
           }
-          if (event['event'] === 'disconnected') bridge.account = undefined
+          if (event['event'] === 'disconnected') {
+            bridge.account = undefined
+            // The next code is a first one again, for as long as the runtime counts it.
+            firstCode = true
+          }
           handlers.event(event)
         },
         reconnect: () => {
@@ -381,23 +470,33 @@ async function simulate(seed: number): Promise<void> {
       if (alive().length > 1) violate('two bridges')
       if (options.mode === 'pair') {
         let codes = 0
-        const show = () => {
-          if (bridge.diedAt !== undefined) return
-          bridge.emit({ event: 'qr', qr: `${id}:${codes++}` })
-          setTimeout(show, codes === 1 ? 60_000 : 20_000)
+        bridge.show = () => {
+          if (bridge.diedAt !== undefined || bridge.stopping) return
+          const count = codes++
+          shownCodes.set(`${id}:${count}`, { at: Date.now(), ttl: firstCode ? 60_000 : 20_000 })
+          firstCode = false
+          bridge.emit({ event: 'qr', qr: `${id}:${count}` })
         }
-        setTimeout(show, 200)
+        const next = () => {
+          if (bridge.diedAt !== undefined) return
+          bridge.show()
+          setTimeout(next, codes === 1 ? 60_000 : 20_000)
+        }
+        setTimeout(next, 200)
       } else {
         setTimeout(() => (wrongStart ? startsWrong(bridge) : bridge.reconnect()), 200)
       }
       return {
-        stop: () =>
+        stop: (forceAfter = options.killMs) =>
           new Promise<void>((resolve) => {
             bridge.stopping = true
-            setTimeout(() => {
-              bridge.diedAt ??= Date.now()
-              resolve()
-            }, rng.below(300))
+            setTimeout(
+              () => {
+                bridge.diedAt ??= Date.now()
+                resolve()
+              },
+              bridge.stubborn ? forceAfter : Math.min(forceAfter, rng.below(300))
+            )
           })
       }
     }) as typeof startBridge
@@ -428,7 +527,7 @@ async function simulate(seed: number): Promise<void> {
       buildSha: 'sim',
       registry: bundle.registry,
       treeId: bundle.tree,
-      monotonic: () => Date.now(),
+      monotonic: () => frozen[index] ?? Date.now(),
       startBridge: spawn(index),
       encode: draw,
       log: (name, reason) => trace.push(`  ${index} ${name}${reason ? ' ' + reason : ''}`)
@@ -543,6 +642,13 @@ async function simulate(seed: number): Promise<void> {
     damaged = undefined
   }
 
+  /** Whether the owner can see a code of this bridge: without one there is nothing to scan. */
+  function obtained(bridge: FakeBridge): boolean {
+    const view = owner((core) => core.view())
+    const code = view?.attemptId ? owner((core) => core.code({ attemptId: view.attemptId })) : undefined
+    return code !== undefined && Number.parseInt(code.modules.slice(0, 20), 2) === bridge.id
+  }
+
   const actions: [number, string, () => void | Promise<void>][] = [
     [14, 'wait', () => settle(rng.below(4_000))],
     [3, 'wait long', () => settle(9_000 + rng.below(16_000))],
@@ -552,7 +658,7 @@ async function simulate(seed: number): Promise<void> {
       'scan',
       async () => {
         const bridge = alive().find((b) => b.mode === 'pair')
-        if (!bridge || bridge.stopping) return
+        if (!bridge || bridge.stopping || !obtained(bridge)) return
         // The owner often links the same phone again.
         if (!pairAccount || rng.chance(0.6)) pairAccount = String(++accounts)
         const creds = { ...syntheticCreds(), me: { id: pairAccount + ':1@s.whatsapp.net' } }
@@ -570,7 +676,7 @@ async function simulate(seed: number): Promise<void> {
       3,
       'unlink',
       () => {
-        causes.unlink = true
+        blame('unlink')
         owner((core) => core.unlink({ expectedGeneration: core.view().generation }))
       }
     ],
@@ -652,7 +758,7 @@ async function simulate(seed: number): Promise<void> {
       async () => {
         const bridge = alive().find((b) => b.mode === 'run' && b.runtime === 0 && !b.stopping)
         if (!bridge || nets[0]!.down) return
-        causes.unlink = true
+        blame('unlink')
         owner((core) => core.unlink({ expectedGeneration: core.view().generation }))
         slow = 1
         for (let waited = 0; slow > 0 && waited < 30; waited++) await settle(50)
@@ -671,7 +777,7 @@ async function simulate(seed: number): Promise<void> {
           bridge.reconnect()
         } else {
           // Scanned, and the connection is gone again while the pairing process lives on.
-          if (bridge.stopping || bridge.diedAt !== undefined) return
+          if (bridge.stopping || bridge.diedAt !== undefined || !obtained(bridge)) return
           bridge.scannedAt = Date.now()
           bridge.emit({ event: 'connected', user: { id: String(++accounts) + ':1@s.whatsapp.net' } })
         }
@@ -690,6 +796,82 @@ async function simulate(seed: number): Promise<void> {
       'a 200 that says nothing',
       () => {
         garble = true
+      }
+    ],
+    [
+      3,
+      'a report held up on its way',
+      async () => {
+        if (!runtimes[1] && rng.chance(0.7)) await startRuntime(1)
+        holdSyncs = 1
+      }
+    ],
+    [
+      3,
+      'an event held up on its way',
+      () => {
+        holdEvent = rng.chance(0.5) ? 'linked' : 'failed'
+      }
+    ],
+    [
+      4,
+      'a code overtaken by the next one',
+      async () => {
+        const bridge = alive().find((b) => b.mode === 'pair' && b.runtime === 0 && !b.stopping)
+        if (!bridge) return
+        holdEvent = 'code'
+        bridge.show()
+        await settle(1_500)
+        bridge.show()
+        await settle(9_000)
+      }
+    ],
+    [
+      4,
+      'a heartbeat of another generation',
+      async () => {
+        const bridge = alive().find((b) => b.mode === 'pair' && b.runtime === 0 && !b.stopping)
+        const last = lastPairing
+        if (!bridge || nets[0]!.down || last?.attemptId !== bridge.attemptId || !obtained(bridge)) return
+        partition(0)
+        await settle(5_500)
+        if (!coreUp) return
+        const late = { ...last, seq: (last['seq'] as number) + 1, generation: bridge.generation - 1 }
+        deliver(late, false, 0)
+        check()
+      }
+    ],
+    [
+      4,
+      'a runtime stands still with a bridge that will not end',
+      async () => {
+        const bridge = alive().find((b) => b.mode === 'run' && b.runtime === 0 && !b.stopping)
+        if (!bridge || nets[0]!.down) return
+        bridge.stubborn = true
+        if (!runtimes[1]) await startRuntime(1)
+        nets[0]!.down = true
+        frozen[0] = Date.now()
+        // Its watchdog next runs up to nine seconds after the last contact: within the accepted limit.
+        await settle(Math.max(0, lastContact + 7_300 + rng.below(1_700) - Date.now()))
+        frozen[0] = undefined
+        await settle(5_000)
+        nets[0]!.down = false
+      }
+    ],
+    [
+      4,
+      'the core dies while grants end',
+      async () => {
+        if (!coreUp || !open().length) return
+        failGrants = true
+        blame('unlink')
+        owner((core) => core.unlink({ expectedGeneration: core.view().generation }))
+        failGrants = false
+        restarts++
+        contradicted.clear()
+        accepted = undefined
+        openCore()
+        await settle(1_000)
       }
     ],
     [
@@ -760,7 +942,7 @@ async function simulate(seed: number): Promise<void> {
       1,
       'lose session',
       () => {
-        causes.session = true
+        blame('session')
         // The injected fault is for the runtime's deletions, not for this one.
         const armed = faults.removals
         faults.removals = undefined
@@ -790,10 +972,16 @@ async function simulate(seed: number): Promise<void> {
       const code = owner((core) => core.code({ attemptId: view.attemptId }))
       if (code) {
         const bridge = bridges[Number.parseInt(code.modules.slice(0, 20), 2) - 1]!
-        const unheard = Date.now() - (bridge.reportedAt ?? 0) >= 5_000
-        if (bridge.diedAt !== undefined && (unheard || (accepted && accepted.at > bridge.diedAt)))
+        if (Date.now() - (bridge.reportedAt ?? 0) >= 5_000) violate('a code of a bridge unheard for five seconds')
+        if (bridge.diedAt !== undefined && accepted && accepted.sentAt > bridge.diedAt)
           violate(`code of dead bridge ${bridge.id}`)
-        if (bridge.scannedAt !== undefined && (bridge.reportedAt ?? 0) > bridge.scannedAt) violate('code after scan')
+        const count = Number.parseInt(code.modules.slice(20, 40), 2)
+        if (count < (bridge.latestCode ?? 0)) violate('an earlier code replaced a later one')
+        // The core's end follows its receipt, so a code held up on its way ends that much later.
+        const shown = shownCodes.get(`${bridge.id}:${count}`)!
+        if (Date.now() - shown.at >= shown.ttl + 11_000) violate('a code past its lifetime')
+        if (bridge.scannedAt !== undefined && (bridge.reportedSentAt ?? 0) > bridge.scannedAt)
+          violate('code after scan')
       }
     }
   }
@@ -847,6 +1035,9 @@ async function simulate(seed: number): Promise<void> {
     wrongStart = false
     faults.removals = undefined
     garble = false
+    holdSyncs = 0
+    holdEvent = undefined
+    frozen.length = 0
     if (!link) {
       restarts++
       openCore()
@@ -863,10 +1054,11 @@ async function simulate(seed: number): Promise<void> {
       if (view.state !== 'ready' && alive().length) violate('a bridge runs in state ' + view.state)
     }
     if (record?.cleanup) violate('session cleanup never confirmed')
-    for (const grant of grants) {
-      if (grant.ended) continue
-      // Grants stay only with the account that the record still holds.
-      if (grant.account !== boundTo(record)?.account) violate('grants never ended: ' + grant.account)
+    for (const grant of open()) {
+      // Grants stay only with exactly the binding that the record still holds.
+      const kept = boundTo(record)
+      if (grant.account !== kept?.account || grant.generation !== kept.generation)
+        violate('grants never ended: ' + grant.account)
       // Unless the core restarted and could not have stored it, a wrong account that was seen ends them.
       if ([...grant.generations].some((generation) => keptWrong.get(generation) === restarts))
         violate('grants survived a wrong account')

@@ -150,8 +150,10 @@ attempt, a cancel or an expiry invalidates every code of the earlier one. An eve
 generation is refused and changes nothing.
 
 Each state has required fields: an open attempt has an id and an expiry; `linked_unapproved` and `ready` have an attempt
-id, a bundle id and a binding. Only an ended state has a reason; `ready` has none, no expiry and no pending cleanup. A
-stored record that breaks this is [damaged](#recovery-and-removal). So is a link credential that is not exactly 64
+id, a bundle id and a binding. Only an ended state has a reason; `ready` has none, no expiry and no pending cleanup. No
+binding has a later generation than the record, an open attempt has only one of an earlier generation, and no binding is
+both the live one and one whose grants are still to end. A stored record that breaks this is
+[damaged](#recovery-and-removal). So is a link credential that is not exactly 64
 lower-case hexadecimal digits and a newline. The host and the core apply the same form. When any two of the owner,
 gateway and link credentials are equal, the core refuses to start before it accepts any of them, because the runtime
 could otherwise act as the owner. It compares the three that it really loaded with each other, in one place. The host
@@ -170,10 +172,12 @@ state: it never publishes a pending state that a contradiction has already overt
 of bindings, each listed once. The core stores the list before it ends any of them, and a recovery ends all of them
 before it opens the link.
 
-Two limits are accepted. A contradiction whose result could not be stored is kept in memory only: if the core also
-restarts, the bridge can start once more until the runtime reports the contradiction again. And one bridge at a time
-relies on a runtime that still runs its own timers: a runtime process that is frozen for more than ten seconds and then
-continues can overlap with its successor until its next check.
+Three limits are accepted. The core cannot know how long an arrival was on its way, so it measures from the arrival: a
+heartbeat that a network holds after the runtime gave it up can show a code for five more seconds, or `online` for ten,
+when its bridge is already gone. A contradiction whose result could not be stored is kept in memory only: if the core
+also restarts, the bridge can start once more until the runtime reports the contradiction again. And one bridge at a
+time relies on a runtime that runs its own timers: a process whose timers stand still until more than ten seconds after
+its last answered request can overlap with its successor until its next check.
 
 An attempt and a code end at their stored time or after the same span on the monotonic clock, whichever comes first. A
 changed wall clock never extends them.
@@ -193,6 +197,10 @@ one it has. A link of the same account keeps the binding. A link of another acco
 missing session ends it, and the core then invalidates every grant of exactly that binding, before the bridge can start.
 A binding whose grants are still to end stays in the stored record until they have ended, so that a restart ends them
 too. The record also holds the bundle id.
+
+Ending the grants of a binding may happen more than once: after a crash or a failed write, the core asks again for the
+same three values. Whoever holds grants keys them by those three, has ended them durably when it returns, and reaches
+the same state each time.
 
 When the running bridge reports an account other than the bound one, the core stops it with `wrong_account`. The bridge
 stays stopped even when the core cannot store that result. The dashboard owner is never derived from the linked account
@@ -227,11 +235,23 @@ New Code by keyboard.
 The runtime calls the core's gateway listener with `Authorization: Bearer <link credential>`. The core refuses any
 other credential with 401, and the link credential opens no other route.
 
+**Every arrival is judged by who sent it, for which pairing, and its order.**
+
+- **Who:** the runtime id. Only the holder of the lease changes anything.
+- **Which pairing:** the attempt id and the generation together. A heartbeat or an event that matches only one of them
+  counts for nothing.
+- **Order:** `seq` for synchronizations and `ordinal` for codes. A network can deliver an earlier one later.
+
+The core keeps the highest `seq` of every runtime id since its own start, so that no other runtime's arrival resets it.
+It keeps at most 4,096 ids. Beyond that it refuses an unknown id with 409 `runtime_conflict` until it restarts, because
+forgetting one would let its late reports count again.
+
 `POST /v3/aira/link/sync` runs once a second. The body is strict: `schemaVersion: 3`, `runtimeId`, `seq`, `bundleId`,
 `buildSha`, `phase` (`idle`, `pairing`, `paired`, `running` or `stopping`), `session`, `account`, `connected`,
 `attemptId` and `generation`. `session`, `account`, `attemptId` and `generation` are null when they do not apply. `seq`
-rises with each synchronization of one runtime; one that is not higher than the last is refused with 409 `stale_event`
-and changes nothing. The answer is `desired` (`idle`, `pair`, `run` or `unlink`), `attemptId` and `generation`.
+rises with each synchronization of one runtime; one that is not higher than the highest one seen from that runtime is
+refused with 409 `stale_event` and changes nothing. The answer is `desired` (`idle`, `pair`, `run` or `unlink`),
+`attemptId` and `generation`.
 
 - `session` is the attempt id that created the stored WhatsApp session. The runtime writes it beside the session when a
   pairing starts, and reports null without usable credentials: the fields that the pinned library needs to log in again
@@ -249,33 +269,40 @@ and changes nothing. The answer is `desired` (`idle`, `pair`, `run` or `unlink`)
 - `connected` is true only while a bridge is connected now, and only about the bridge run that the `account` of the same
   sync came from. `online` needs it and the bound account. In a pairing it means that the code was scanned, and it stays
   true until the attempt ends: the runtime drops its queued codes, takes no further one and reports it at once.
-- **One bridge:** the runtime starts to stop the bridge after five seconds without a valid answer and ends it by force
-  three seconds later. The core admits another runtime only after ten seconds without contact. It first ends what the
-  lost runtime left open. If it cannot, the new runtime gets `idle` and no lease. In the first ten seconds after its own
-  start, the core answers `idle` to a runtime that has no running bridge, gives it no lease, changes no binding because
-  of it. Only the phase tells whether a bridge exists: `pairing`, `running` or `stopping`. An `account` without a bridge
-  gets 503 `starting`, so the runtime keeps it and reports it again. In that window the core also refuses Hermes
-  attachments when a binding is `ready`. Both sides measure these times with a monotonic clock. The runtime checks that
-  its answer is still fresh after the bundle check, before it touches the session or starts the bridge. When it stops a
+- **One bridge:** the runtime starts to stop the bridge after five seconds without a valid answer. It ends it by force
+  no later than eight seconds after it sent the last answered request, and at once when that moment has passed, also
+  when its own timers ran late. The core admits another runtime only after ten seconds without contact. It first ends
+  what the lost runtime left open. If it cannot, the new runtime gets `idle` and no lease. In the first ten seconds
+  after its own start, the core answers `idle` to a runtime that has no running bridge, gives it no lease, changes no
+  binding because of it. Only the phase tells whether a bridge exists: `pairing`, `running` or `stopping`. An `account`
+  without a bridge gets 503 `starting`, so the runtime keeps it and reports it again. In that window the core also
+  refuses Hermes attachments when a binding is `ready`. Both sides measure these times with a monotonic clock. The
+  runtime checks that its answer is still fresh after the bundle check, before it touches the session or starts the
+  bridge. When it stops a
   pairing bridge for lack of contact, it ends that attempt with `runtime_lost` and drops its queued codes; when it stops
-  one because the core answers `idle`, with `interrupted`. An attempt fails only when its bridge really ended or the
-  session directory holds something that is not a session file. An interrupted deletion or a disk error ends nothing:
-  the runtime reports nothing and repeats it after the next fresh answer.
+  one because the core answers `idle`, with `interrupted`. An attempt fails only when its bridge really ended, the
+  bundle is proven to differ or the session directory holds something that is not a session file. An interrupted
+  deletion, a failed read of the bundle or another disk error ends nothing: the bridge stays stopped, the runtime
+  reports nothing and repeats the step after the next fresh answer.
 - **New bundle:** after an update, a compatible runtime with a reviewed newer bundle keeps the binding, and the core
   stores the new bundle id.
 
 `POST /v3/aira/link/event` carries one strict event with `schemaVersion: 3`, `runtimeId`, `attemptId` and `generation`:
 
-| `type`     | Extra fields                     | Effect                                         |
-| ---------- | -------------------------------- | ---------------------------------------------- |
-| `code`     | `size`, `modules`, `expiresInMs` | Replaces the code in memory                    |
-| `linked`   | `account`                        | `awaiting_scan` becomes `linked_unapproved`    |
-| `failed`   | `reason`                         | Ends the attempt or the run with a reason code |
-| `unlinked` |                                  | Confirms that the session is deleted           |
+| `type`     | Extra fields                                | Effect                                         |
+| ---------- | ------------------------------------------- | ---------------------------------------------- |
+| `code`     | `ordinal`, `size`, `modules`, `expiresInMs` | Replaces an earlier code in memory             |
+| `linked`   | `account`                                   | `awaiting_scan` becomes `linked_unapproved`    |
+| `failed`   | `reason`                                    | Ends the attempt or the run with a reason code |
+| `unlinked` |                                             | Confirms that the session is deleted           |
+
+A `failed` event never carries `wrong_account` or `session_missing`: only a synchronization establishes a
+contradiction, and it ends the grants.
 
 `expiresInMs` is what remains of the code when the event is sent, at most 60,000. The runtime takes it from its
 monotonic clock and the moment the bridge showed the code, so neither a retry nor a changed wall clock extends it. The
-core forgets an expired code. It keeps a fingerprint of each code of the attempt, so an earlier code never comes back.
+core forgets an expired code. `ordinal` rises with each code of an attempt. The core takes one only when it is higher
+than the last it took, so a repeat changes nothing and an earlier code never comes back.
 
 A second runtime id within ten seconds of the first is refused with 409 `runtime_conflict`. One installation never runs
 two bridges for one account. An event is done after 200 with `{ "accepted": true }` or after a final refusal. A runtime
@@ -288,8 +315,10 @@ run is refused for good, the runtime may start that run again once the core asks
 ## Closed by Default
 
 Before each bridge start, the runtime checks every bundle file against the registry, and builds the bridge's
-environment from an empty one. It also checks `treeId`. It sets bot mode, an allowlist policy for direct messages with
-an empty allowlist, a disabled group policy, and no owner forwarding, read receipts or debug output. It passes on no
+environment from an empty one. It also checks `treeId`. A proven difference is `bundle_mismatch`: a file that is
+missing, of another type or with other content. A read that fails proves nothing. It sets bot mode, an allowlist policy
+for direct messages with an empty
+allowlist, a disabled group policy, and no owner forwarding, read receipts or debug output. It passes on no
 inherited variable. The session directory must be private and hold only session files. A pairing deletes only the
 session files of an earlier attempt, and refuses to start when anything else is present. Any difference keeps the bridge
 stopped.

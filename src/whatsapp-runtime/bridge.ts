@@ -100,10 +100,11 @@ export async function startBridge(
     child.on('error', () => {})
   })
   return {
-    async stop(): Promise<void> {
+    /** Asks the child to end, and forces it after `forceAfterMs`, or at once when nothing is left of that. */
+    async stop(forceAfterMs = options.killMs): Promise<void> {
       stopping = true
-      child.kill('SIGTERM')
-      const forced = setTimeout(() => child.kill('SIGKILL'), options.killMs)
+      child.kill(forceAfterMs > 0 ? 'SIGTERM' : 'SIGKILL')
+      const forced = setTimeout(() => child.kill('SIGKILL'), forceAfterMs)
       await closed
       clearTimeout(forced)
     }

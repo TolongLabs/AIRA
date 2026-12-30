@@ -13,6 +13,16 @@ import type { BundleRegistry } from '../whatsapp/protocol.js'
 
 // What must be true on disk before the bridge starts (docs/trd/whatsapp-runtime.md#closed-by-default).
 
+/**
+ * A file that is not there, or an entry of another kind, is a proven difference. Any other failure to read proves
+ * nothing and is thrown.
+ */
+function differs(error: unknown): false {
+  const { code } = error as NodeJS.ErrnoException
+  if (typeof code === 'string' && code !== 'ENOENT' && code !== 'ENOTDIR') throw error
+  return false
+}
+
 export function bundleMatches(bridgeDir: string, bundleId: string, registry: BundleRegistry): boolean {
   if (bundleId !== registry.id) return false
   try {
@@ -20,8 +30,8 @@ export function bundleMatches(bridgeDir: string, bundleId: string, registry: Bun
       const path = join(bridgeDir, name)
       return lstatSync(path).isFile() && createHash('sha256').update(readFileSync(path)).digest('hex') === hash
     })
-  } catch {
-    return false
+  } catch (error) {
+    return differs(error)
   }
 }
 
@@ -61,8 +71,8 @@ export function treeId(root: string): string {
 export function treeMatches(bridgeDir: string, expected: string): boolean {
   try {
     return treeId(bridgeDir) === expected
-  } catch {
-    return false
+  } catch (error) {
+    return differs(error)
   }
 }
 
