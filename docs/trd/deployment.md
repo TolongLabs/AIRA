@@ -498,8 +498,7 @@ python3 tests/install/run_hermes_legacy_photo_fixture.py "$PUBLIC_PIN" \
   --python "$FIXTURE_PYTHON" --owner-baseline "$REVIEWED_OWNER_BASELINE"
 ```
 
-Use the normal legacy image transaction (`bun scripts/deploy-host.ts --version "$CORE_TAG"
---install "$INSTALL_DIR"`) to establish the compatible core before the helper change. On the stopped
+Use the normal legacy image transaction, the [manual deploy command](../RUNBOOK.md#deploy-by-hand), to establish the compatible core before the helper change. On the stopped
 gateway, copy the candidate helper to `gateway/aira_legacy_photo.py` and run from that candidate's
 checkout:
 
@@ -641,9 +640,10 @@ is one short step.** The gateway sends a request again for 14 seconds, so the po
 
 Nothing here changes production. Any failure removes what the deploy made and leaves the running core alone.
 
-1. **Target.** The full commit must be the head of `main`, else `superseded`. The check repeats just before the freeze
-   and again while the core is frozen. The install folder and every file and folder the deploy writes must be this
-   user's own and not links (`unsafe_install`).
+1. **Target.** The full commit must be the head of `main`, else `superseded`. The check repeats before the freeze. The
+   last network read before the switch is the head again, after the backup of step 9. Before the lock, the `.env` read
+   and any record, the install folder and every file and folder the deploy writes must be this user's own and not links
+   (`unsafe_install`). The log and the lock are opened without following links.
 2. **Running core.** Exactly one running container, named by its id and start time from here on. Its image, `/data`,
    configuration and port mounts must equal what the installed Compose files resolve to, else defer as
    `install_drift`. No container at all is [first provisioning](#first-provisioning). Any other state defers.
@@ -652,11 +652,12 @@ Nothing here changes production. Any failure removes what the deploy made and le
    by tag.
 4. **Room.** Free disk must cover two database copies plus twice the core's own stop threshold, else defer as
    `low_disk`.
-5. **Rehearsal.** Take a verified online backup of the database into a private folder, with the character packs, the
-   agents gateway token and the new `config.yml`. Start the new version there in [standby](#standby), on a private port
-   and its own network, with none of production's folders writable. Require health, the built page, the chat list, the
-   owner dashboard and the synthetic turn. Measure the time from its start to its first ready answer. Then remove it and
-   the folder.
+5. **Rehearsal.** Take a verified online backup of the database into the private folder `deploy-rehearsal`, with the
+   character packs, the agents gateway token and the new `config.yml`. Start the new version there in
+   [standby](#standby), on a private port and its own network. Require health, the built page, the chat list, the owner
+   dashboard and the synthetic turn. Measure the time from its start to its first ready answer. Then remove it and the
+   folder. No configured host path may be inside that folder or hold it, else the rehearsal fails. A deploy removes
+   only a folder with its own marker file, or an empty one, and only containers with the rehearsal's project label.
 6. **Speed.** A new version that took more than 5 seconds to be ready defers as `slow_start`, because it could not
    switch inside the limit.
 
@@ -665,34 +666,66 @@ Nothing here changes production. Any failure removes what the deploy made and le
 7. **Idle.** Wait up to `AIRA_WAIT_FOR_IDLE_MS` (default 120000) for zero active turns. An unknown count is not zero.
 8. **Arm the guard.** Write the journal, then start the [guard](#guard-and-recovery), before the first command that
    affects the running core.
-9. **Freeze and look.** Pause the exact container. Read its database for open work: a running or batched turn, a leased
-   job, a claimed agent or photo delivery, an agent file upload, a reserved agent message. A message that waited longer
-   than 10 minutes counts as abandoned. Any open work, or a failed read, thaws the core and returns to step 7. Otherwise
-   take a verified backup of the frozen database, at most 5 seconds, else thaw and defer. The port still accepts
-   connections while the core is frozen; the clock below starts at the kill.
+9. **Freeze and look.** Check the image, mounts and ports again. Pause the exact container. Read its database for
+   [open work](#open-work). Any open work, or a failed read, thaws the core and returns to step 7. Otherwise take a
+   verified backup of the frozen database, at most 5 seconds. A backup that fails or is late defers at once, as
+   `backup_failed`, and its partial file is removed, also by the next backup after a kill.
 10. **Files.** Install the new `compose.yml` and `config.yml`, and select the version in `.env`, each with its original
-    in the journal. The other host files wait until step 13.
-11. **Replace.** Kill the frozen container, then create and start the new version on the public port.
-    Compose keeps one container for the service, so the new one cannot exist before. Watch the port itself, not the
-    kill command's answer. The new core must be ready within 7 seconds of the kill.
-12. **Commit.** The first ready answer makes the new core live, and the journal says so. From here on it is an ordinary
-    running core, and nothing kills it without steps 7 to 9.
+    in the journal. The files must then resolve to the target image with the same data folder. The other host files
+    wait until step 13.
+11. **Replace.** Write the journal's `killing` phase. Kill the frozen container, then create and start the new version
+    on the public port. Compose keeps one container for the service, so the new one cannot exist before. Watch the port
+    itself, not the kill command's answer. The new core must be ready within 7 seconds of the kill.
+12. **Commit.** A ready answer counts only after the deploy has seen which container runs: the target image, running,
+    with the planned mounts. The first answer that counts makes the new core live. From then on no failed inspection,
+    timeout or write leads to a kill. The repair, provisioning and a rollback's start use the same rule.
 13. **Host files.** Install the units, launcher and bridge. A failure restores these files and is reported as
-    `deployed_host_files_failed`; the new core stays.
+    `deployed_host_files_failed`; the new core stays. The restore is read back: if a file or unit still differs, the
+    reason is `restore_incomplete` and an owner must look.
 14. **Finish.** Check the site. Keep the previous image, remove older ones, append one line to `deploys.jsonl` and
     report to ntfy. A site that does not answer is `deployed_site_failed`: an alert for the owner, not a rollback.
 
-**If the new core is not ready in step 11,** kill it, restore the files of step 10 and start the previous image. That
-is safe because the new core never answered, and it leaves 5 seconds of the 12 for the previous version. The previous
-version is left running even when it is slow, and the outcome is `rollback_failed` if it is not ready after
-`AIRA_HEALTH_TIMEOUT_MS`. No data is restored: a migration keeps the previous release working. See
-[Persistence](storage.md#migrations).
+**If the new core is not ready in step 11,** look once more. If it is identified and answers ready, commit it. If it
+cannot be inspected, kill nothing and end as `rollback_failed`. Otherwise kill it, restore the files of step 10 and
+start the previous image. That leaves 5 seconds of the 12 for the previous version. The previous version is left
+running even when it is slow. One budget, `AIRA_HEALTH_TIMEOUT_MS` from the kill, covers the kill, the rollback and its
+start; after it the outcome is `rollback_failed`. A kill that has not taken effect is sent again by the rollback. The
+frozen core is never thawed after the `killing` phase, and its dead container is removed before a version starts, so a
+late kill finds nothing to hit. No data is restored: a migration keeps the previous release
+working. See [Persistence](storage.md#migrations).
+
+**Notifications** are collected and sent after the outcome and the lock release, so none delays a start. A
+notification that fails or hangs changes nothing.
+
+### Open Work
+
+Each count has a limit, so none defers deploys for good.
+
+| Work                                                          | Counted while                        |
+| ------------------------------------------------------------- | ------------------------------------ |
+| A running turn                                                | Received less than 10 minutes ago    |
+| An unanswered message, also one an interrupted turn gave back | Received less than 10 minutes ago    |
+| A research or memory job                                      | Its lease has not expired            |
+| An autofetch run                                              | Unfinished and under 2 minutes old   |
+| An autofetch run with no media, whose notice may follow       | Under 1 minute old                   |
+| An autofetch delivery key                                     | Not expired (10 minutes)             |
+| An owner message dispatch with no outcome                     | Under 1 minute old                   |
+| A claimed photo delivery                                      | Claimed less than 10 minutes ago     |
+| A photo reply checkpoint                                      | Its dispatch deadline has not passed |
+| A claimed agent card                                          | Claimed less than 2 minutes ago      |
+| An agent file upload                                          | The upload has not expired           |
+| A reserved agent message                                      | The message has not expired          |
 
 ### Standby
 
 `AIRA_STANDBY=1` starts a core that serves the gateway and the site but no background work: no research, memory or
 feedback worker, no scheduled snapshot, off-host copy or retention pass, no agents listener or sweep, and no gateway
 file. Only the rehearsal uses it, on its copy. A core on the public port that reports `standby` is a failure.
+
+The rehearsal mounts only its copy of the data and the new `config.yml`. Every other mount from the host is replaced
+by an empty folder, so the real owner socket cannot be reached. The owner checks talk to a read-only stub inside the
+rehearsal container, which answers only `GET`. So the rehearsal does not test the real owner service. Outbound calls,
+such as to a model, are not blocked. A standby core starts no sender of its own, and only the checks call it.
 
 The agents proxy is a separate Compose project that finds the core by name on the core's network. The rehearsal never
 joins that network, and a deploy never touches that project or takes the core's project down.
@@ -701,13 +734,23 @@ joins that network, and a deploy never touches that project or takes the core's 
 
 - The guard is a small process that outlives the deploy. It holds no lock while the deploy lives. When the deploy ends
   without closing the journal, it takes the deploy lock and then keeps looking for two minutes, because a Docker
-  command that was already sent can still land. It thaws the recorded container if it is paused. If no core runs, it
-  restores the files of step 10 when the journal is not committed, and starts the version that `.env` then selects. If
-  a core runs, it brings the files of step 10 in line with that core's image.
-- The next deploy finds an open journal before it does anything else. A committed one is closed. Otherwise it finishes
-  what the guard does, and stops as `recovered`. It never kills a running core.
-- A journal is private, holds a hash for each file it covers, and is opened without following links. One that is
-  incomplete or names an unexpected path is refused, and deploys stop until an owner looks.
+  command that was already sent can still land.
+- Before the `killing` phase it thaws the recorded container if it is paused. From that phase it never thaws it: a
+  paused one is killed again, and a version starts only when it is dead. One that runs unpaused was thawed by someone
+  else and is left alone.
+- If no core runs, it restores the files of step 10 when the journal is not committed, and starts the version that
+  `.env` then selects. If a core runs, it brings the files of step 10 in line with that core's image.
+- Recovery succeeds only when a core answers ready. A running container is not enough.
+- A target container may be replaced by the previous version only if all of these hold: it ran for the whole window,
+  never answered ready, its log was read in full, and the log has no `core.accepting` or `core.ready` line. The core
+  writes `core.accepting` before it opens its port. In every other case the journal is kept, the outcome is
+  `rollback_failed` and an owner must look. A log over 1 MB counts as unread, because Docker rotates logs. The previous
+  version is never killed. What is left: a line that Docker loses would make a core that took work look unused.
+- The next deploy finds an open journal before it does anything else. A committed one is closed. Otherwise it does what
+  the guard does, and stops as `recovered` or `rollback_failed`. Only this path reports to ntfy; the guard cannot.
+- A journal is private, holds a hash for each file it covers, and is opened without following links. Its kind, `switch`
+  or `provision`, fixes its fields. One that is incomplete, mismatched or names an unexpected path is refused, and
+  deploys stop until an owner looks.
 - A file that an owner changed after the deploy wrote it keeps the owner's content. Only the two version lines of
   `.env` go back.
 - `--recover`, run by the owner on the host, deploys when the core is stopped. It refuses a core that is running,
@@ -715,8 +758,9 @@ joins that network, and a deploy never touches that project or takes the core's 
 
 ### First Provisioning
 
-With no container and no database, there is nothing to protect. Install the files, start the version and check it. If
-the process dies, the next run adopts a running container whose image is the recorded one, and never kills it.
+With no container and no database, there is nothing to protect. Install the files, check the head of `main`, start the
+version and check it. If the process dies, the next run adopts a running container of the recorded image once it
+answers ready. One that never answers is left, as `rollback_failed`. It is never killed.
 
 ### Deploy Limits
 

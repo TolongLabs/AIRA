@@ -64,6 +64,9 @@ export async function main(): Promise<void> {
       ...(existsSync(siteDir) ? { siteDir } : {})
     })
     const activeApp = app
+    // Written before the port opens. A log without it proves that this core never took a turn
+    // (docs/trd/deployment.md#guard-and-recovery).
+    boot.info('core.accepting', { version: VERSION, port: PORT })
     const address = await activeApp.listen(PORT, '0.0.0.0')
     boot.info('core.ready', { version: VERSION, port: address.port })
     const siteAddress = await activeApp.listenSite(config.site.port, '0.0.0.0')

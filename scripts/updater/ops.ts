@@ -1,5 +1,6 @@
 import { type ChildProcess, type SpawnOptions, spawn } from 'node:child_process'
-import { appendFile, mkdir, readFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { mkdir, open, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -493,7 +494,12 @@ export function createRealOps(options: RealOpsOptions): UpdaterOps {
 
     async record(entry: DeployRecord): Promise<void> {
       await mkdir(dirname(options.recordFile), { recursive: true })
-      await appendFile(options.recordFile, JSON.stringify(entry) + '\n', 'utf8')
+      const file = await openOwn(options.recordFile, constants.O_WRONLY | constants.O_APPEND)
+      try {
+        await file.appendFile(JSON.stringify(entry) + '\n', 'utf8')
+      } finally {
+        await file.close()
+      }
     },
 
     async alert(message: string): Promise<void> {
@@ -550,30 +556,33 @@ export interface DeployLock {
   release(): Promise<void>
 }
 
-/** Linux releases flock on process exit, even if a deployment is interrupted. */
+/** Creates or opens a file of this user. Never through a link. */
+async function openOwn(path: string, flags: number) {
+  const file = await open(path, flags | constants.O_CREAT | constants.O_NOFOLLOW, 0o600)
+  const info = await file.stat()
+  if (info.isFile() && info.uid === process.getuid!()) return file
+  await file.close()
+  throw new SafeError('Not a file of this user')
+}
+
+/**
+ * The lock belongs to the open file, which flock receives as descriptor 3. Linux releases it when this process closes
+ * the file or ends, even if a deployment is interrupted.
+ */
 export async function acquireDeployLock(lockPath: string): Promise<DeployLock | undefined> {
   await mkdir(dirname(lockPath), { recursive: true })
-  const holder = spawn('flock', ['--exclusive', '--nonblock', lockPath, 'sh', '-c', 'printf ready; cat >/dev/null'], {
-    stdio: ['pipe', 'pipe', 'ignore']
+  const file = await openOwn(lockPath, constants.O_RDWR).catch(() => {
+    throw new Error('Deploy lock unavailable')
   })
-  const exited = new Promise<number | null>((resolve, reject) => {
-    holder.once('error', reject)
-    holder.once('close', resolve)
-  })
-  const ready = await Promise.race([
-    new Promise<boolean>((resolve) => holder.stdout.once('data', () => resolve(true))),
-    exited.then((code) => {
-      if (code !== 0 && code !== 1) throw new Error('Deploy lock unavailable')
-      return false
-    })
-  ])
-  if (!ready) return undefined
-  return {
-    async release() {
-      holder.stdin.end()
-      await exited
-    }
-  }
+  const code = await new Promise<number | null>((resolve, reject) => {
+    const child = spawn('flock', ['--exclusive', '--nonblock', '3'], { stdio: ['ignore', 'ignore', 'ignore', file.fd] })
+    child.once('error', reject)
+    child.once('close', resolve)
+  }).catch(() => null)
+  if (code === 0) return { release: () => file.close() }
+  await file.close()
+  if (code === 1) return undefined
+  throw new Error('Deploy lock unavailable')
 }
 
 /** Waits up to timeoutMs for the host deploy lock. Returns undefined when the wait runs out. */

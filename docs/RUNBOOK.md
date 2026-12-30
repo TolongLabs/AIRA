@@ -64,24 +64,40 @@ and revision checks. After changing deployment configuration, use System Health 
 
 A merge to `main` deploys by itself. The deploy tries the new version on a copy of the data, waits for an idle moment
 and then switches in one short step. The [deploy contract](trd/deployment.md#deploy) has the full sequence. A red
-`deploy` job means that the commit is not live: check the running image, not the merge.
+`deploy` job does not say what runs: `deployed_host_files_failed` and `deployed_site_failed` are red with the new core
+live. Read the outcome and check the running image.
 
 Each run adds one line to `deploys.jsonl` in the install folder. The timer path writes `/var/lib/aira/deploys.jsonl`.
 
-| Outcome                                              | What It Means                                         | What to Do                                                                |
-| ---------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------- |
-| `deferred`                                           | Nothing changed. The reason says why.                 | Fix the reason if it stays. The next push tries again.                    |
-| `failed`                                             | The new version was not started, or never got ready.  | Read the reason. `journal_unreadable` and `unsafe_install` need an owner. |
-| `rolled_back`                                        | The previous version runs again.                      | Fix the new version.                                                      |
-| `rollback_failed`                                    | The previous version was not ready in time.           | Check the host now.                                                       |
-| `recovered`                                          | An interrupted deploy was finished. Nothing new runs. | Push again, or let the next push deploy.                                  |
-| `deployed_site_failed`, `deployed_host_files_failed` | The new core is live, but a part beside it is not.    | Repair that part. The core stays.                                         |
+| Outcome                                              | What It Means                                         | What to Do                                                               |
+| ---------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------ |
+| `deferred`                                           | Nothing changed. The reason says why.                 | Fix the reason if it stays. The next push tries again.                   |
+| `failed`                                             | The deploy stopped on a fault. See the reason.        | `journal_unreadable`, `unsafe_install` and `journal_open` need an owner. |
+| `rolled_back`                                        | The previous version runs again.                      | Fix the new version.                                                     |
+| `rollback_failed`                                    | No version is proven ready, or a kill has not landed. | Check the host now. The journal stays.                                   |
+| `recovered`                                          | A core answers ready again. It may be the new one.    | Check the running image, then push again if needed.                      |
+| `deployed_site_failed`, `deployed_host_files_failed` | The new core is live, but a part beside it is not.    | Repair that part. The core stays.                                        |
 
 - **`photo_route_active`:** the legacy photo route is on, and a photo that arrives during the switch can be lost. To
   accept that, set `AIRA_DEPLOY_ACCEPT_PHOTO_LOSS=1` in the install's `.env`.
 - **`install_drift`:** the running container does not match the installed Compose files. Bring them in line by hand.
-- **A stopped core:** run `scripts/deploy-host.ts` on the host with `--recover`. It refuses a core that is not stopped.
+- **`restore_incomplete`:** a host file or user unit still differs from before the failed install. Check them by hand.
+- **A stopped core:** [deploy by hand](#deploy-by-hand) with `--recover`. It refuses a core that is not stopped.
 - **Never rerun an old deploy job.** A run from before this deploy contract executes its own old script.
+
+### Deploy By Hand
+
+Run this on the host, from a checkout of the head of `main`. Add `--recover` only for a stopped core.
+
+```sh
+bun install --frozen-lockfile --production --ignore-scripts
+bun build scripts/dashboard-settings-host.ts --target=node --format=esm \
+  --outfile="$HOME/aira-dashboard-settings.mjs"
+bun scripts/deploy-host.ts --version "sha-$(git rev-parse HEAD | cut -c1-7)" --commit "$(git rev-parse HEAD)" \
+  --digest "$INDEX_DIGEST" --settings-bundle "$HOME/aira-dashboard-settings.mjs" --install "$HOME/aira"
+```
+
+`INDEX_DIGEST` is the digest from the `image-index` job of that commit.
 
 ## Health Check
 

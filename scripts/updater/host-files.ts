@@ -1,14 +1,17 @@
 // The units, the launcher and the bridge (docs/trd/deployment.md#deploy, step 13). They are installed after the
 // commit, so they are not in the journal: a failure restores them here and the new core stays.
 import { chmod, lstat, readFile, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { createSpawnRun, DOCKER_TIMEOUT_MS, execChecked, type RunFn } from './ops.js'
 import { checkOwn, checkParents, errorMessage, quietRun, SafeError, writeAtomic } from './safe.js'
+
+/** A failed install whose restore did not give back what was there. An owner must look. */
+export class RestoreIncomplete extends SafeError {}
 
 export interface HostFiles {
   /** Every path the install writes. */
   targets(): string[]
-  /** Installs them all. On a failure it puts the previous files and units back, then throws. */
+  /** Installs them all. On a failure it puts the previous files and units back, verifies that, then throws. */
   install(): Promise<void>
 }
 
@@ -120,13 +123,37 @@ export function createHostFiles(options: HostFilesOptions): HostFiles {
         await chmod(path, before.mode)
       })
     await attempt(() => systemctl('daemon-reload'))
+    // A refused enable or start is judged by the read-back. A refused restart is not: the unit stays active with
+    // the new files loaded.
     for (const unit of units) {
-      if (unit.enabled === 'enabled') await attempt(() => systemctl('enable', unit.name))
-      if (unit.enabled === 'enabled-runtime') await attempt(() => systemctl('enable', '--runtime', unit.name))
-      if (unit.active)
-        await attempt(() => systemctl(RUNNING_UNITS.includes(unit.name) ? 'restart' : 'start', unit.name))
+      if (unit.enabled === 'enabled') await systemctl('enable', unit.name).catch(() => {})
+      if (unit.enabled === 'enabled-runtime') await systemctl('enable', '--runtime', unit.name).catch(() => {})
+      if (!unit.active) continue
+      if (RUNNING_UNITS.includes(unit.name)) await attempt(() => systemctl('restart', unit.name))
+      else await systemctl('start', unit.name).catch(() => {})
     }
-    if (errors.length) throw new SafeError(`Host files not fully restored: ${errors.join('; ')}`)
+    // The read-back is the test: a refused stop of a unit that never existed is no fault.
+    const differs = await verify({ files, units }).catch(() => ['the state cannot be read'])
+    if (errors.length || differs.length)
+      throw new RestoreIncomplete(`Host files not fully restored: ${[...errors, ...differs].join('; ')}`)
+  }
+
+  /** The files and units that are not as they were. A unit its socket started again is not one. */
+  async function verify(before: Awaited<ReturnType<typeof capture>>): Promise<string[]> {
+    const after = await capture()
+    const differs: string[] = []
+    before.files.forEach(({ path, before: was }, at) => {
+      const now = after.files[at]!.before
+      if (was ? !now || !was.data.equals(now.data) || was.mode !== now.mode : now) differs.push(basename(path))
+    })
+    before.units.forEach((was, at) => {
+      const now = after.units[at]!
+      const enabled = (word: string) => word.startsWith('enabled')
+      const stillOn = ENABLED_UNITS.includes(was.name) && !was.active && now.active
+      const stopped = was.name !== DIRECTORY_SERVICE && was.active && !now.active
+      if (enabled(was.enabled) !== enabled(now.enabled) || stillOn || stopped) differs.push(was.name)
+    })
+    return differs
   }
 
   async function apply(): Promise<void> {

@@ -154,8 +154,15 @@ describe('docker lifecycle', () => {
   it('says a command and its exit code, never what it printed', async () => {
     const CANARY = 'canary-secret-value'
     const { ops } = await hostOps(() => new Error(CANARY))
-    for (const failure of [ops.pause('a'), ops.openWork('/d'), ops.backup('/d', 100), ops.up(), ops.installed()]) {
-      const message = await failure.then(
+    const steps = [
+      () => ops.pause('a'),
+      () => ops.openWork('/d'),
+      () => ops.backup('/d', 100),
+      () => ops.up(),
+      () => ops.installed()
+    ]
+    for (const step of steps) {
+      const message = await step().then(
         () => 'none',
         (err: Error) => err.message
       )
@@ -229,10 +236,11 @@ const message = (mid: string, state: string, age: number, turnId?: string) =>
 function job(table: JobTable, id: string, state: string) {
   const [columns, values] = table === 'research_job' ? ['requester_id, topic, ', "'r', 't', "] : ['', '']
   const leased = state === 'running' || state === 'leased'
+  const until = at(-5)
   return `INSERT INTO ${table} (job_id, chat_id, ${columns}state, payload, run_after,
       lease_owner, lease_expires_at, created_at, updated_at)
     VALUES ('${id}', 'c-${id}', ${values}'${state}', '{}', '${at()}',
-      ${leased ? `'w', '${at()}'` : 'NULL, NULL'}, '${at()}', '${at()}');`
+      ${leased ? `'w', '${until}'` : 'NULL, NULL'}, '${at()}', '${at()}');`
 }
 
 const delivery = (id: string, state: string, age: number) =>
@@ -274,8 +282,8 @@ describe('open work of a frozen core', () => {
     const sql = [
       turn('t', 'delivered'),
       message('m1', 'answered', 0, 't'),
-      // Left by an interrupted turn, and left by nobody: neither is ever answered.
-      message('m2', 'received', 0, 't'),
+      // Left by a turn and left by nobody, both too old to be sent again.
+      message('m2', 'received', 11, 't'),
       message('m3', 'received', 11),
       delivery('d1', 'confirmed', 0),
       delivery('d2', 'claimed', 11),
@@ -327,7 +335,11 @@ describe('the rehearsal', () => {
     expect(isolated).not.toHaveProperty('networks')
     expect(service).not.toHaveProperty('container_name')
     expect(service['image']).toBe(IMAGE_ID)
-    expect(service['environment']).toEqual({ LLM_API_KEY: 'x', AIRA_STANDBY: '1' })
+    expect(service['environment']).toEqual({
+      LLM_API_KEY: 'x',
+      AIRA_STANDBY: '1',
+      AIRA_OWNER_API_SOCKET: '/tmp/owner-stub.sock'
+    })
     expect(service['ports']).toEqual([
       { target: 9881, host_ip: '127.0.0.1', protocol: 'tcp' },
       { target: 9890, host_ip: '127.0.0.1', protocol: 'tcp' }

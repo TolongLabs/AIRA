@@ -1,6 +1,8 @@
 // Copies the files the compiler does not emit into dist/, so the built service finds them beside its code.
+// Another output folder may be named: the upgrade rehearsal builds outside the checkout.
 import { cpSync } from 'node:fs'
 
-cpSync('src/storage/migrations', 'dist/src/storage/migrations', { recursive: true })
-cpSync('site/public/dashboard/fonts', 'dist/site/public/dashboard/fonts', { recursive: true })
-cpSync('scripts/updater/offline-snapshot.py', 'dist/scripts/updater/offline-snapshot.py')
+const out = process.argv[2] ?? 'dist'
+cpSync('src/storage/migrations', `${out}/src/storage/migrations`, { recursive: true })
+cpSync('site/public/dashboard/fonts', `${out}/site/public/dashboard/fonts`, { recursive: true })
+cpSync('scripts/updater/offline-snapshot.py', `${out}/scripts/updater/offline-snapshot.py`)

@@ -1,5 +1,5 @@
 // Every effect of a CI deploy on the host. The timer updater keeps its own, smaller interface (update.ts).
-import { stat, statfs } from 'node:fs/promises'
+import { readdir, rm, stat, statfs } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type Guard, spawnGuard } from './guard.js'
@@ -66,6 +66,8 @@ export interface HostOps extends SharedOps {
   openWork(dataRoot: string): Promise<number>
   /** A verified backup into the data folder. */
   backup(dataRoot: string, timeoutMs: number): Promise<void>
+  /** Everything the container wrote to its standard output. Throws when that cannot be known to be all of it. */
+  logs(id: string): Promise<string>
   /** SIGKILL. The caller watches the container and does not wait for this answer. */
   kill(id: string): Promise<void>
   remove(id: string): Promise<void>
@@ -90,6 +92,10 @@ export interface HostOpsOptions extends Pick<RealOpsOptions, 'image' | 'reposito
 const LS_REMOTE_TIMEOUT_MS = 30_000
 const INSPECT_TIMEOUT_MS = 10_000
 const LIFECYCLE_TIMEOUT_MS = 30_000
+/** Docker rotates the log at 10 MB (deploy/compose.yml). Under this, nothing can have rotated away. */
+const WHOLE_LOG_BYTES = 1024 * 1024
+/** The unfinished files of offline-snapshot.py. No other file is ever removed. */
+const PARTIAL = /^deploy-backup-.*\.partial/
 const script = (name: string) => fileURLToPath(new URL(name, import.meta.url))
 
 interface Inspected {
@@ -283,7 +289,21 @@ export async function createHostOps(options: HostOpsOptions): Promise<HostOps> {
     },
 
     async backup(dataRoot, timeoutMs) {
-      await python('./offline-snapshot.py', [dataRoot], timeoutMs)
+      try {
+        await python('./offline-snapshot.py', [dataRoot], timeoutMs)
+      } catch (err) {
+        // A killed process cannot remove its own partial file.
+        const folder = join(dataRoot, 'deploy-recovery')
+        const names = await readdir(folder).catch(() => [])
+        for (const name of names.filter((item) => PARTIAL.test(item))) await rm(join(folder, name), { force: true })
+        throw err
+      }
+    },
+
+    async logs(id) {
+      const out = await docker(['logs', id], INSPECT_TIMEOUT_MS)
+      if (Buffer.byteLength(out) >= WHOLE_LOG_BYTES) throw new SafeError('The container log may not be whole')
+      return out
     },
 
     async kill(id) {
