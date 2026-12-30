@@ -4,6 +4,7 @@
 set -euo pipefail
 
 graph=graphify-out/graph.json
+requirement=scripts/ci/graphify-requirement.txt
 limit=$((24 * 60 * 60))
 source_commit=''
 holds_head=false
@@ -20,20 +21,31 @@ built_commit() {
   printf '%s' "$built"
 }
 
+# A history that cannot be read must never look like a graph that is up to date.
+unreadable() {
+  echo '::error::Cannot read the history of main, so the age of the graph is unknown.'
+  exit 1
+}
+
 report() {
-  local commit time oldest='' age=0 line
+  local commit time history status oldest='' age=0 line
   if [[ "$holds_head" == true ]]; then
     line="The graph holds main at $(git rev-parse HEAD). Oldest unprocessed change: none."
   elif [[ -z "$source_commit" ]]; then
     line='Graph source commit: unknown. Oldest unprocessed change: unknown age.'
     echo "::warning::$line"
   else
+    history=$(git log --first-parent --reverse --format='%H %ct' "$source_commit..HEAD") || unreadable
     while read -r commit time; do
-      if ! unchanged "$commit^1" "$commit"; then
+      [[ -n "$commit" ]] || continue
+      status=0
+      unchanged "$commit^1" "$commit" || status=$?
+      ((status <= 1)) || unreadable
+      if ((status == 1)); then
         oldest=$time
         break
       fi
-    done < <(git log --first-parent --reverse --format='%H %ct' "$source_commit..HEAD")
+    done <<< "$history"
     if [[ -z "$oldest" ]]; then
       line="Graph source commit: $source_commit. Oldest unprocessed change: none."
     else
@@ -80,7 +92,7 @@ rebuild() {
 }
 
 main() {
-  local attempt base latest
+  local attempt base latest generate
   trap report EXIT
   for attempt in 1 2; do
     base=$(git rev-parse HEAD)
@@ -89,27 +101,33 @@ main() {
     changed=false
     if [[ -n "$source_commit" ]] && unchanged "$source_commit" HEAD; then
       echo 'Only the graph changed since it was built. Nothing to generate.'
-      return
+      generate=false
+    else
+      generate=true
+      # Not inside a condition: that would switch off `set -e` for the whole rebuild.
+      rebuild
     fi
 
-    # Not inside a condition: that would switch off `set -e` for the whole rebuild.
-    rebuild
-
+    # Every successful way out passes this check.
     latest=$(git ls-remote --exit-code --refs origin refs/heads/main | cut -f1)
     if [[ "$latest" == "$base" ]]; then
       if [[ "$changed" == true ]]; then
         echo 'changed=true' >> "$GITHUB_OUTPUT"
-      else
+      elif [[ "$generate" == true ]]; then
         holds_head=true
       fi
       return
     fi
     if ((attempt == 2)); then
-      echo '::error::main moved during the rebuild twice. Run the workflow again.'
+      echo '::error::main moved twice during the run. Run the workflow again.'
       return 1
     fi
-    echo 'main moved during the rebuild. Starting again from the new head.'
+    echo 'main moved. Starting again from the new head.'
     git fetch --no-tags origin refs/heads/main
+    if ! git diff --quiet "$base" "$latest" -- "$requirement"; then
+      echo "::error::$requirement changed on main, and the old Graphify is installed. Run the workflow again."
+      return 1
+    fi
     git checkout --force --detach "$latest"
     git clean -fdxq -- graphify-out
   done

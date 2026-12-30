@@ -19,6 +19,7 @@ FAKE_PIPX = """#!/bin/sh
 printf '%s\\n' "$*" >> "$CALLS"
 [ -z "$SLEEP" ] || sleep "$SLEEP"
 [ -z "$FAIL" ] || exit 1
+[ -z "$MOVE" ] || git --git-dir="$ORIGIN" update-ref refs/heads/main "$MOVE"
 cp "$REBUILT" graphify-out/graph.json
 """
 
@@ -55,12 +56,20 @@ class PrScopeTest(unittest.TestCase):
         for path in ("README.md", "prompts/agents.md", "AGENTS.md", "docs/trd/system.md"):
             self.write(path, "base\n")
         self.base = self.commit()
-        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.origin = self.root / "origin.git"
+        self.git("init", "-q", "--bare", "-b", "main", str(self.origin))
+        self.git("remote", "add", "origin", str(self.origin))
+        self.publish(self.base)
         (self.root / "rebuilt.json").write_text(graph(self.base))
 
     def git(self, *args):
         result = subprocess.run(["git", *args], cwd=self.work, env=self.env, capture_output=True, text=True, check=True)
         return result.stdout.strip()
+
+    def publish(self, commit):
+        """Make it the base branch, both on the remote and as the checkout knows it."""
+        self.git("push", "-q", "--force", "origin", f"{commit}:refs/heads/main")
+        self.git("update-ref", "refs/remotes/origin/main", commit)
 
     def write(self, path, text):
         target = self.work / path
@@ -73,7 +82,7 @@ class PrScopeTest(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def refresh(self, content=None):
-        self.write(GRAPH, graph("new") if content is None else content)
+        self.write(GRAPH, graph(self.base) if content is None else content)
         return self.commit()
 
     def scope(self, head, timeout=30, **overrides):
@@ -98,6 +107,8 @@ class PrScopeTest(unittest.TestCase):
             "SLEEP": "",
             "GITHUB_WORKSPACE": str(self.work),
             "FAIL": "",
+            "MOVE": "",
+            "ORIGIN": str(self.origin),
             **overrides,
         }
         result = subprocess.run(
@@ -112,24 +123,29 @@ class PrScopeTest(unittest.TestCase):
         allowed = bool(decision["maySkip"])
         if calls.read_text():
             self.assertEqual(self.git("status", "--porcelain", "--ignored"), "")
-        self.assertEqual(output.read_text(), f"graph_only={str(allowed).lower()}\n")
+        written = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        refused = written.pop("graph_refused", None)
+        self.assertEqual(written, {"graph_only": str(allowed).lower()})
+        self.assertIn(refused, ("true", "false"))
+        self.assertFalse(allowed and refused == "true")
         self.assertEqual((decision["ruleVersion"], decision["head"]), (1, head))
-        return result.returncode, allowed, decision, calls.read_text()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return refused == "true", allowed, decision, calls.read_text()
 
     def assert_full_qa(self, head, **overrides):
-        """Not a lone graph change: full QA, no failure and no rebuild."""
-        status, allowed, decision, calls = self.scope(head, **overrides)
-        self.assertEqual((status, allowed, calls), (0, False, ""), decision)
+        """Not a lone graph change: full QA, no refusal and no rebuild."""
+        refused, allowed, decision, calls = self.scope(head, **overrides)
+        self.assertEqual((refused, allowed, calls), (False, False, ""), decision)
 
     def assert_refused(self, head, reason, **overrides):
-        status, allowed, decision, _ = self.scope(head, **overrides)
-        self.assertEqual((status, allowed), (1, False), decision)
+        refused, allowed, decision, _ = self.scope(head, **overrides)
+        self.assertEqual((refused, allowed), (True, False), decision)
         self.assertIn(reason, decision["reason"])
 
     def test_verified_graph_change_is_allowed(self):
         head = self.refresh()
-        status, allowed, decision, calls = self.scope(head)
-        self.assertEqual((status, allowed), (0, True), decision)
+        refused, allowed, decision, calls = self.scope(head)
+        self.assertEqual((refused, allowed), (False, True), decision)
         self.assertEqual(decision["maySkip"], ["qa-install", "qa-attachments", "qa-rollback"])
         self.assertEqual(calls, "run --spec graphifyy[sql]==9.9.9 graphify update .\n")
 
@@ -155,20 +171,26 @@ class PrScopeTest(unittest.TestCase):
 
     def test_stale_base(self):
         head = self.refresh()
-        self.git("update-ref", "refs/remotes/origin/main", head)
+        self.publish(head)
         self.assert_refused(head, "no longer the head")
+
+    def test_base_that_moves_during_the_rebuild(self):
+        head = self.refresh()
+        moved = self.git("commit-tree", "-p", self.base, "-m", "moved", f"{self.base}^{{tree}}")
+        self.git("push", "-q", "origin", f"{moved}:refs/heads/side")
+        self.assert_refused(head, "no longer the head", MOVE=moved)
 
     def test_stale_parent(self):
         head = self.refresh()
         self.git("checkout", "-q", "--detach", self.base)
         self.write("README.md", "moved\n")
         self.base = self.commit()
-        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.publish(self.base)
         # The trees now differ in more than the graph, so this is full QA.
         self.assert_full_qa(head)
         same_tree = self.git("commit-tree", "-p", f"{head}^", "-m", "old parent", f"{head}^{{tree}}")
         self.base = self.git("commit-tree", "-p", f"{head}^", "-m", "new base", f"{head}^^{{tree}}")
-        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.publish(self.base)
         self.assert_refused(same_tree, "one commit on the current base")
 
     def test_two_commits(self):
@@ -181,12 +203,31 @@ class PrScopeTest(unittest.TestCase):
         self.assert_refused(head, "failed", FAIL="1")
         self.assert_refused(head, "timed out", SLEEP="30", timeout=0.5)
 
+    def test_only_the_same_bytes_are_the_same_graph(self):
+        def weighted(weight, stamp=None):
+            return '{"nodes": [], "links": [{"weight": %s}], "built_at_commit": %s}' % (
+                weight,
+                stamp or f'"{self.base}"',
+            )
+
+        for rebuilt, proposed in (
+            ("1.0", weighted("1.0000000000000001")),
+            ("1", weighted("1.0")),
+            ("1", weighted("true")),
+            ("1.0", weighted("true")),
+            ("1.0", weighted("1.0", stamp="NaN")),
+            ("1.0", weighted("1.0", stamp='"other"')),
+        ):
+            with self.subTest(rebuilt=rebuilt, proposed=proposed):
+                (self.root / "rebuilt.json").write_text(weighted(rebuilt))
+                self.git("checkout", "-q", "--detach", self.base)
+                self.assert_refused(self.refresh(proposed), "same graph")
+
     def test_binary_or_ambiguous_content(self):
         for content in (b"\0\1\2\xff", '{"nodes": [], "nodes": [{"id": "a"}, {"id": "curated"}], "links": []}'):
             with self.subTest(content=content):
                 self.git("checkout", "-q", "--detach", self.base)
-                status, allowed, decision, _ = self.scope(self.refresh(content))
-                self.assertEqual((status, allowed), (1, False), decision)
+                self.assert_refused(self.refresh(content), "same graph")
 
     def test_other_files_are_full_qa(self):
         for path in ("README.md", "prompts/agents.md", "AGENTS.md", "docs/trd/system.md"):
@@ -225,9 +266,10 @@ class PrScopeTest(unittest.TestCase):
 
     def test_missing_objects_and_values(self):
         head = self.refresh()
-        self.assert_full_qa("f" * 40)
-        self.assert_full_qa(head, BASE_SHA="e" * 40)
-        self.assert_full_qa("--help")
+        # Unread, so it could be a lone graph: full QA runs and the gate still fails.
+        self.assert_refused("f" * 40, "git failed")
+        self.assert_refused(head, "git failed", BASE_SHA="e" * 40)
+        self.assert_refused("--help", "not a commit id")
         self.assert_refused(head, "git failed", BASE_REF="gone")
         blob = self.git("rev-parse", f"{head}:{GRAPH}")
         (self.work / ".git/objects" / blob[:2] / blob[2:]).unlink()

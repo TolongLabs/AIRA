@@ -44,9 +44,13 @@ one night.
   nothing. An unknown commit counts as changed.
 - It rebuilds, validates the schema, and compares everything except the build stamp. An unchanged graph opens no pull
   request.
-- When `main` moved during the rebuild, it starts again from the new head once. A second move fails the job.
+- Before every successful end, one that generates nothing included, it checks that `main` did not move. After a move it
+  starts again from the new head once. A second move fails the job. A changed Graphify pin on the new head also fails
+  it, because the old version is already installed.
 - It reports the graph's source commit and the age of the oldest change that the graph does not hold yet. An age over
-  24 hours is a warning on the run.
+  24 hours is a warning on the run. A history that cannot be read fails the job.
+- GitHub starts schedules on a best-effort basis, and a graph pull request waits for a verdict. The 24 hours are a
+  target with a warning, not a promise.
 
 ### Reproduced Graph Refresh
 
@@ -58,16 +62,23 @@ request. All of this must hold:
    regular file with mode 100644 on both sides.
 2. The release App opened the pull request from `automation/graph` in this repository.
 3. The pull request's one commit has the current base as its parent.
-4. A rebuild from the base commit, with the pinned Graphify version, gives the same graph. Only `built_at_commit` may
-   differ.
+4. A rebuild from the base commit, with the pinned Graphify version, gives the same file byte for byte,
+   `built_at_commit` included.
+5. After the rebuild, the remote still names the base as the head of its branch.
 
 - **The rebuild runs in the base checkout, at the path `refresh` builds at.** Graphify puts the checkout path into some
   node ids. A checkout at another path, or one that is not clean, grants nothing.
 - **Anything else runs full QA.** A missing answer, a failed command or an unexpected value is never an exception.
-- **A lone graph change that does not reproduce fails `image-scope`,** and so `image` and `images-ok`. A graph nobody can
-  rebuild must not merge.
+- **A refused lone graph change runs full QA and then fails.** When a change that meets point 1 fails any other point,
+  `image-scope` still passes and reports `graph_refused`. `image` fails on it, and so does `images-ok`. A graph nobody
+  can rebuild must not merge. A change that CI cannot read counts as refused, whatever it holds; run the job again.
+- **`image` accepts only known answers.** A failed `image-scope`, or a missing or unknown value of either output, fails
+  it. No such value lets a shard skip.
 - The job writes its decision to the run summary: rule version, base, head, reason and the jobs that may skip. `image`
   fails when a shard was skipped or cancelled without that decision.
+- **This does not stop a pull request that edits `ci.yml`.** It runs its own version of the workflow, so it can change
+  its own gate. `main` has always had this limit. Only a platform control outside the repository could prevent it. The
+  independent review of the [Merge Hold](#merge-hold) is what catches it.
 
 ### Merge Hold
 

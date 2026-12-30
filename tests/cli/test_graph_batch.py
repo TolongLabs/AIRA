@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -29,13 +30,31 @@ Path("graphify-out/graph.json").write_text(json.dumps({
     "nodes": [{"id": name} for name in files], "links": [],
     "built_at_commit": git("rev-parse", "HEAD").strip(),
 }))
-if len(Path(os.environ["CALLS"]).read_text().split()) <= int(os.environ.get("MOVES", "0")):
+count = len(Path(os.environ["CALLS"]).read_text().split())
+if count <= int(os.environ.get("MOVES", "0")):
     other = os.environ["OTHER"]
-    Path(other, "moved-%d" % len(Path(os.environ["CALLS"]).read_text().split())).write_text("x")
+    path = os.environ.get("MOVE_PATH") or "moved-%d" % count
+    content = "x"
+    if path == "graphify-out/graph.json":
+        content = json.dumps({"built_at_commit": git("rev-parse", "HEAD").strip()})
+    Path(other, path).parent.mkdir(parents=True, exist_ok=True)
+    Path(other, path).write_text(content)
     git("pull", "-q", cwd=other)
     git("add", "-A", cwd=other)
     git("commit", "-qm", "moved", cwd=other)
     git("push", "-q", "origin", "main", cwd=other)
+"""
+
+# Real git, but `log` can fail and main can move right after a fetch.
+FAKE_GIT = r"""#!/bin/bash
+if [[ -n "$FAIL_LOG" && "$1" == log ]]; then exit 128; fi
+"$REAL_GIT" "$@" || exit
+if [[ -n "$MOVE_ON_FETCH" && "$1" == fetch ]]; then
+  echo x > "$OTHER/later"
+  "$REAL_GIT" -C "$OTHER" add -A
+  "$REAL_GIT" -C "$OTHER" commit -qm later
+  "$REAL_GIT" -C "$OTHER" push -q origin main
+fi
 """
 
 
@@ -48,7 +67,13 @@ class GraphBatchTest(unittest.TestCase):
         fake = self.root / "bin/graphify"
         fake.write_text(FAKE_GRAPHIFY)
         fake.chmod(0o700)
+        real_git = shutil.which("git")
+        (self.root / "bin/git").write_text(FAKE_GIT)
+        (self.root / "bin/git").chmod(0o700)
         self.env = {
+            "REAL_GIT": real_git,
+            "FAIL_LOG": "",
+            "MOVE_ON_FETCH": "",
             "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}",
             "HOME": str(self.root),
             "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -90,15 +115,31 @@ class GraphBatchTest(unittest.TestCase):
             value["built_at_commit"] = built
         return self.commit(GRAPH, json.dumps(value), when)
 
-    def batch(self, moves=0):
+    def other(self):
+        """A second clone, through which main moves."""
         self.git("push", "-q", "origin", "main")
-        self.git("clone", "-q", str(self.root / "origin.git"), str(self.root / "other"), cwd=self.root)
+        if not (self.root / "other").exists():
+            self.git("clone", "-q", str(self.root / "origin.git"), str(self.root / "other"), cwd=self.root)
+        return self.root / "other"
+
+    def move_main(self, path, text="x"):
+        other = self.other()
+        (other / path).parent.mkdir(parents=True, exist_ok=True)
+        (other / path).write_text(text)
+        self.git("add", "-A", cwd=other)
+        self.git("commit", "-qm", path, cwd=other)
+        self.git("push", "-q", "origin", "main", cwd=other)
+        return self.git("rev-parse", "HEAD", cwd=other)
+
+    def batch(self, moves=0, push=True, **env):
+        if push:
+            self.other()
         for name in ("calls", "output", "summary"):
             (self.root / name).write_text("")
         result = subprocess.run(
             ["bash", str(SCRIPT)],
             cwd=self.work,
-            env={**self.env, "MOVES": str(moves), "GRAPH_NOW": str(NOW)},
+            env={**self.env, "MOVES": str(moves), "GRAPH_NOW": str(NOW), **env},
             capture_output=True,
             text=True,
             timeout=60,
@@ -144,7 +185,7 @@ class GraphBatchTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(len(calls), 1)
                 self.assertTrue(summary)
-                subprocess.run(["rm", "-rf", str(self.root / "other")], check=True)
+                shutil.rmtree(self.root / "other")
 
     def test_main_moving_once_restarts_from_the_new_head(self):
         self.graph(self.built)
@@ -163,8 +204,47 @@ class GraphBatchTest(unittest.TestCase):
         result, calls, output, summary = self.batch(moves=2)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((len(calls), output), (2, ""))
-        self.assertIn("moved during the rebuild twice", result.stdout)
+        self.assertIn("main moved twice", result.stdout)
         self.assertIn("25 h 0 min old.", summary)
+
+    def test_nothing_to_generate_still_sees_a_moved_main(self):
+        self.graph(self.built)
+        latest = self.move_main("b.txt")
+        result, calls, output, _ = self.batch(push=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((calls, output), ([latest], "changed=true\n"))
+        self.assertEqual(self.git("rev-parse", "HEAD^"), latest)
+
+    def test_second_move_while_a_graph_merge_is_fetched(self):
+        self.graph(self.built)
+        self.commit("b.txt", "2", NOW - HOUR)
+        result, calls, output, _ = self.batch(moves=1, MOVE_PATH=GRAPH, MOVE_ON_FETCH="1")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual((len(calls), output), (1, ""))
+        self.assertIn("main moved twice", result.stdout)
+
+    def test_new_graphify_pin_after_a_move_stops_the_job(self):
+        self.graph(self.built)
+        self.commit("b.txt", "2", NOW - HOUR)
+        result, calls, output, _ = self.batch(moves=1, MOVE_PATH="scripts/ci/graphify-requirement.txt")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual((len(calls), output), (1, ""))
+        self.assertIn("graphify-requirement.txt changed", result.stdout)
+
+    def test_failed_history_read_is_not_reported_as_up_to_date(self):
+        self.graph(self.built)
+        result, _, _, summary = self.batch(FAIL_LOG="1")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("none", summary)
+        self.assertIn("::error::", result.stdout)
+
+    def test_commits_exactly_the_rebuilt_bytes(self):
+        self.graph(self.built)
+        self.commit("b.txt", "2", NOW - HOUR)
+        result, _, _, _ = self.batch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        committed = self.git("rev-parse", f"HEAD:{GRAPH}")
+        self.assertEqual(committed, self.git("hash-object", "--no-filters", GRAPH))
 
     def test_warns_only_over_24_hours(self):
         self.graph(self.built)
