@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from deploy.cli.result import CommandError, prereq_error
 from deploy.cli import compose, install, launcher, main, update, whatsapp
 
 REPO = Path(__file__).resolve().parents[2]
@@ -95,6 +96,7 @@ class WhatsAppTests(unittest.TestCase):
         (self.home / "data" / "standalone").mkdir(parents=True, mode=0o700)
         self.private("data/standalone/whatsapp-link.token", "t" * 32)
         self.private("data/standalone/owner.token", "ab" * 32)
+        self.private("data/standalone/gateway.token", "cd" * 32)
         self.private("compose.yml", "core\n")
         self.private(".env", "AIRA_PORT=9881\n")
         self.private("config.yml", "gateway: {}\n")
@@ -241,7 +243,8 @@ class WhatsAppTests(unittest.TestCase):
         self.assertEqual(code, 0, result)
         root = self.home / "whatsapp"
         self.assertEqual(self.receipt(), {"schemaVersion": 1, "installId": "d" * 32, "bundleId": self.bundle_id,
-                                          "imageId": IMAGE, "stage": "installed"})
+                                          "imageId": IMAGE, "stage": "installed",
+                                          "treeId": whatsapp.tree_id(root / "runtime" / self.bundle_id)})
         self.assertEqual((root / "runtime.json").stat().st_mode & 0o777, 0o600)
         self.assertEqual((root / "session").stat().st_mode & 0o777, 0o700)
         self.assertEqual(sorted(p.name for p in root.iterdir()), ["compose.yml", "runtime", "runtime.json", "session"])
@@ -259,7 +262,8 @@ class WhatsAppTests(unittest.TestCase):
         text = (root / "compose.yml").read_text()
         for forbidden in ("ports:", "env_file", "docker.sock", f'"{self.home / "data"}"', "AIRA_BUILD_SHA", "@"):
             self.assertNotIn(forbidden, text)
-        for required in (f'image: "{IMAGE}"', "read_only: true", "      - /data\n", "- ALL", "no-new-privileges", "mem_limit: 512m",
+        for required in (f'image: "{IMAGE}"', "read_only: true", "      - /data\n", "disable: true", "- ALL",
+                         "no-new-privileges", "mem_limit: 512m",
                          "restart: unless-stopped", 'name: "aira-fixture_default"', self.bundle_id):
             self.assertIn(required, text)
 
@@ -329,10 +333,72 @@ class WhatsAppTests(unittest.TestCase):
         (root / "compose.yml").unlink()
         (root / "session").rmdir()
         self.docker.project = None
-        (root / ".stage-partial").mkdir(mode=0o700)
-        (root / ".stage-partial" / "bridge.js").write_text("half")
+        self.stage = f".stage-{self.manifest.installId}-partial"
+        (root / self.stage).mkdir(mode=0o700)
+        (root / self.stage / "bridge.js").write_text("half")
         self.assertEqual(self.prepare()[0], 0)
-        self.assertFalse((root / ".stage-partial").exists())
+        self.assertFalse((root / self.stage).exists())
+
+    def test_a_changed_or_missing_package_stops_reuse(self):
+        self.prepare()
+        bundle = self.home / "whatsapp/runtime" / self.bundle_id
+        tool = bundle / "node_modules" / "tool.js"
+        for change in (lambda: tool.write_text("changed"), tool.unlink, lambda: shutil.rmtree(bundle / "node_modules")):
+            change()
+            self.assert_error(self.prepare(), "artifact_invalid", 1)
+
+    def test_tree_id_follows_the_contract(self):
+        root = self.root / "tree"
+        (root / "b").mkdir(parents=True)
+        (root / "b" / "x").write_text("1")
+        (root / "b.js").write_text("2")
+        (root / "a").symlink_to("b/x")
+        lines = (f"l b/x a\nf {hashlib.sha256(b'2').hexdigest()} b.js\n"
+                 f"f {hashlib.sha256(b'1').hexdigest()} b/x\n")
+        self.assertEqual(whatsapp.tree_id(root), hashlib.sha256(lines.encode()).hexdigest())
+        os.mkfifo(root / "pipe")
+        with self.assertRaises(CommandError):
+            whatsapp.tree_id(root)
+
+    def test_foreign_stage_names_and_mounts_are_never_deleted(self):
+        root = self.home / "whatsapp"
+        root.mkdir(mode=0o700)
+        for name in (".stage-notes", f".stage-{'e' * 32}-other"):
+            (root / name).mkdir(mode=0o700)
+            (root / name / "mine").write_text("keep")
+            for action in ("prepare", "remove"):
+                self.assert_error(self.cli(action, "--apply", "--yes"), "whatsapp_state_conflict", 4)
+            self.assertEqual((root / name / "mine").read_text(), "keep")
+            shutil.rmtree(root / name)
+        stage = root / f".stage-{self.manifest.installId}-x"
+        stage.mkdir(mode=0o700)
+        real = Path.read_text
+        mounted = f"36 35 98:0 / {os.path.realpath(stage)} rw - ext4 /dev/x rw\n"
+        with patch.object(Path, "read_text", lambda path, *a, **k: mounted if str(path) == "/proc/self/mountinfo"
+                          else real(path, *a, **k)):
+            self.assert_error(self.prepare(), "whatsapp_state_conflict", 4)
+        self.assertTrue(stage.exists())
+
+    def test_refuses_a_link_credential_that_is_not_separate(self):
+        for other in ("owner.token", "gateway.token"):
+            self.private("data/standalone/whatsapp-link.token", (self.home / "data/standalone" / other).read_text())
+            self.refused("standalone_required", 4)
+
+    def test_remove_checks_the_docker_daemon_first(self):
+        self.prepare()
+        before = tree(self.home)
+        with patch.object(install, "check_native_platform", side_effect=prereq_error("unsupported_platform", "x", "y")):
+            self.assert_error(self.cli("remove", "--apply", "--yes"), "unsupported_platform", 3)
+        self.assertEqual(tree(self.home), before)
+
+    def test_status_reports_the_image_that_really_runs(self):
+        self.prepare()
+        self.docker.image = NEXT_IMAGE
+        detail = self.cli("status")[1]["whatsapp"]
+        self.assertEqual((detail["imageId"], detail["imageCurrent"]), (NEXT_IMAGE, False))
+        self.docker.image = ""
+        detail = self.cli("status")[1]["whatsapp"]
+        self.assertEqual((detail["imageId"], detail["imageCurrent"]), (None, None))
 
     def test_tampered_bundle_stops_preparation(self):
         self.prepare()

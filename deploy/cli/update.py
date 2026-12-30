@@ -371,7 +371,7 @@ def _move_whatsapp_runtime(args, home: Path, manifest, warnings: list) -> None:
 
     try:
         whatsapp.apply(home, manifest, whatsapp.plan(args, home, manifest))
-    except (CommandError, OSError, ValueError, RuntimeError, compose.RunError, KeyboardInterrupt) as exc:
+    except (Exception, KeyboardInterrupt) as exc:  # The update is committed, so nothing here may fail it.
         code = exc.code if isinstance(exc, CommandError) else "whatsapp_move_failed"
         warnings.append(f"{code}: the WhatsApp runtime was not moved; run aira whatsapp prepare --apply.")
 
