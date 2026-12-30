@@ -583,9 +583,9 @@ The strip and the progress list follow these rules:
   than the 91 days of the calendar.
 - Standalone has no send form: `/chats/<id>/send` and its `settings#send` form show the capability notice.
 
-The example pack is the only character of a new installation. Studio shows it read-only, and the character pickers of
-Chat Settings and Chat Defaults leave it out until it is assigned. So Service Health sends the owner to the Chats
-directory for this step: select the chat, Assign Persona, Example, then select it again, Review, Activate.
+The example pack is the only character of a new installation, and [every picker offers it](#starter-selection). Service
+Health sends the owner to the Chats directory for this step: open the chat, choose its character, check the preview,
+then **Turn replies on**.
 
 The model step links to the
 [shared model editor](dashboard-state.md#shared-model-editor), where the typed

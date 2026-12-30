@@ -469,26 +469,19 @@ it('keeps the shared Overview and one setup strip from first run until the owner
       '/app/preview/chats'
     )
     // The owner follows the words of the page, on an installation that has only the example pack.
-    const words = progress.locator('p').filter({ hasText: 'To give a chat its character' })
+    const words = progress.locator('p').filter({ hasText: 'To let AIRA answer in a chat' })
     expect(await words.textContent()).toBe(
-      'To give a chat its character, select it in Chats and choose Assign Persona, ' +
-        'then a character (Example on a new installation). ' +
-        'To let AIRA answer there, select it again and choose Review, then Activate.'
+      'To let AIRA answer in a chat, open the chat in Chats. ' +
+        'Choose its character (Example on a new installation), check the preview and press Turn replies on.'
     )
     await words.getByRole('link', { name: 'Chats', exact: true }).click()
-    const press = (name: string) => page.getByRole('button', { name, exact: true }).click()
-    const chat = page.locator('tbody').getByRole('checkbox')
-    await chat.check()
-    await press('Assign Persona')
-    await page.getByRole('combobox', { name: 'Persona to assign' }).click()
-    await page.getByRole('option', { name: 'Example', exact: true }).click()
-    await press('Confirm Assign Persona')
-    await page.getByText(/Assign Persona: 1 succeeded/).waitFor()
-    await chat.check()
-    await press('Review')
-    await press('Activate')
-    await press('Confirm Activate')
-    await page.getByText(/^Activate: 1 succeeded/).waitFor()
+    await page.locator('tbody').getByRole('link').first().click()
+    const block = page.getByRole('region', { name: 'Activate with a Character' })
+    await block.getByRole('button', { name: /^Character, / }).click()
+    await page.getByRole('option').filter({ hasText: 'Example · starter' }).click()
+    await block.getByRole('button', { name: 'Turn replies on', exact: true }).click()
+    // The block leaves once a read confirms that the chat is active.
+    await block.waitFor({ state: 'detached' })
     await page.goto(origin + '/app/preview/overview')
     await step(3, 'Send a Message in the Enabled Chat')
 
