@@ -12,14 +12,15 @@ Contents:
 
 1. [Access Rules](#access-rules)
 2. [Bridge Gate](#bridge-gate)
-3. [Request Record](#request-record)
-4. [Owner Decisions](#owner-decisions)
-5. [Requests Page](#requests-page)
-6. [Activation](#activation)
-7. [Turns and Delivery](#turns-and-delivery)
-8. [Revocation](#revocation)
-9. [Group Requests](#group-requests)
-10. [Limits](#limits)
+3. [Runtime Connection](#runtime-connection)
+4. [Request Record](#request-record)
+5. [Owner Decisions](#owner-decisions)
+6. [Requests Page](#requests-page)
+7. [Activation](#activation)
+8. [Turns and Delivery](#turns-and-delivery)
+9. [Revocation](#revocation)
+10. [Group Requests](#group-requests)
+11. [Limits](#limits)
 
 ## Access Rules
 
@@ -30,14 +31,16 @@ Contents:
   reach a turn.
 - A direct-message grant covers one conversation. A group grant covers mentions in one group. Neither implies the
   other, and neither gives owner, administration or coding-agent rights.
-- The managed scope requires link protocol 3 with the capability `admission`. A protocol 1 or 2 turn, an unknown
-  capability or a partial binding is refused.
+- The managed scope requires link protocol 3 with the capability `admission`. A protocol 1 or 2 turn for a managed chat,
+  an unknown capability or a partial binding is refused.
 
 ## Bridge Gate
 
 The runtime loads one AIRA module, `aira-gate.mjs`, into the bridge's process before `bridge.js` starts. One reviewed
-line in the inbound loop of `bridge.js` calls it as an observer. The registry holds the SHA-256 of the original file, of
-the changed file and of the module. Any other bytes keep the bridge stopped.
+line in the inbound loop of `bridge.js` calls it as an observer. The files on the host stay the original ones. The
+module is part of the image. While Node loads `bridge.js`, the module checks the SHA-256 of the original source, inserts
+the line at its one place in memory and checks the SHA-256 of the result. The registry holds both. Any other bytes, no
+place or more than one, or a missing module end the process before the bridge runs. A pairing bridge loads no gate.
 
 The pinned bridge itself stays [closed](whatsapp-runtime.md#closed-by-default), also for an approved chat: its own code
 drops every inbound message. The gate alone hands an approved message to the runtime, over a private process channel. So
@@ -80,6 +83,38 @@ A list with a `seq` that is not higher than the last one changes nothing. A mess
 until the next valid list. A closed channel closes it for the life of the process. The gate reports a chat at most once
 every ten seconds and remembers at most 1 000 chats for that. It loads only with `bridge.js` as the process's entry.
 
+## Runtime Connection
+
+The runtime and the core exchange access data over the [link protocol](whatsapp-runtime.md#link-protocol), with the
+link credential. The link stays the only authority: nothing here is exchanged unless the core answers `run`, and every
+route below needs the current runtime id and a synchronization that is less than ten seconds old and was judged whole.
+
+A synchronization names `capabilities`, exactly `["admission"]` for this version. The core answers `run` to no other
+list. With `run`, and only then, its answer holds `access`:
+
+| Field        | Holds                                                                                      |
+| ------------ | ------------------------------------------------------------------------------------------ |
+| `generation` | The generation of the binding, which later pairing attempts do not change                  |
+| `grants`     | Every open grant as the gate needs it: `kind`, `address`, `lid`, `epoch`, `cutoff`         |
+| `commands`   | The `load` and `open` steps that wait for an answer, each with its `requestId` and `epoch` |
+
+A grant is in `grants` only while its scope is `active`. The runtime passes the list to the gate after each
+answer; an answer without `access` passes an empty one. The core repeats a command until it is answered or its
+activation ends, and the runtime carries out each command once.
+
+| Route                    | Body after `schemaVersion`, `runtimeId` and `generation`                       |
+| ------------------------ | ------------------------------------------------------------------------------ |
+| `/v3/aira/access/report` | `reports`: 1 to 50 reports of the gate, without their `type`                   |
+| `/v3/aira/access/answer` | `answer`: one `loaded` or `opened` message of the gate                         |
+| `/v3/aira/access/turn`   | One message of the gate; see [Turns and Delivery](#turns-and-delivery)         |
+| `/v3/aira/access/claim`  | `epoch`, `mid` and `deliveryId`                                                |
+| `/v3/aira/access/ack`    | `epoch`, `mid`, `deliveryId` and `outcome`: `confirmed`, `failed` or `unknown` |
+
+All are `POST` with a strict body. A body that breaks its shape gets 400 `invalid_body`. A runtime that is not the
+current one gets 409 `runtime_conflict`, and a closed link or another generation gets 409 `stale_binding`. No refusal
+says whether a chat is known. The runtime keeps at most 50 reports and drops the oldest; a lost report returns with the
+sender's next message. It writes no address, name, message id or text to its log or to a file.
+
 ## Request Record
 
 These tables hold this state. Their columns are defined in the migration, and none has room for message text.
@@ -93,7 +128,7 @@ These tables hold this state. Their columns are defined in the migration, and no
 | `access_chat`   | Marks a chat as managed and holds its `history_floor`                                                 |
 | `access_meta`   | A check value that detects a replaced key                                                             |
 
-The binding key is a keyed hash of the installation id, the linked account, the link generation, the kind (`dm` or
+The binding key is a keyed hash of the installation id, the linked account, the generation of the binding, the kind (`dm` or
 `group`) and the canonical address. The canonical address of a person is the phone address. A LID joins it only when
 WhatsApp supplied both forms in one event. A LID without a phone, or a pair that contradicts an earlier pair, marks the
 scope `ambiguous`. An ambiguous scope can be declined or blocked, never approved. Contradicting evidence on an open
@@ -215,9 +250,17 @@ A repeat of an accepted id returns the stored result of the first turn under the
 before activation is refused for the life of its mark, also after a restart. Marks live for fourteen days, at most
 2 000 per scope. When a scope is full, new traffic is refused until marks expire; an old mark is never dropped early.
 
-The core checks the grant again when model or tool work starts, when a delivery is issued and when it is claimed. The
-claim returns the epoch. The runtime compares it with its open grant immediately before the send, and does not send on a
-difference. Reminders and other scheduled work of a managed chat take the same checks.
+A managed chat has no Hermes route and no attached profile. Its turns use the same pipeline and the same private
+delivery ledger as the typed route, under a route id that the core derives from the binding, so an unlink or another
+account ends every claim. The capabilities of the route are exactly `['text']`: no document, photo, sticker, reaction or
+scheduled reminder is offered or promised in a managed chat, and the reply says so where a tool needs one.
+
+The turn's answer holds `disposition` and `deliveries`, a list of at most one `text` descriptor. The core checks the
+grant again when model or tool work starts, when a delivery is issued and when it is claimed. The claim returns `epoch`,
+`chat` and `text`. The runtime compares the epoch with its newest list immediately before the send, does not send on a
+difference, and sends only through the bridge's own `/send` on loopback with that bridge's private token. It never
+repeats a send: no answer from the bridge is `unknown`. One chat has one turn at a time, in the order of arrival, with
+at most 20 waiting messages; at most four chats run at once. What waits when the bridge stops is dropped.
 
 ## Revocation
 
@@ -226,7 +269,7 @@ every pending delivery and reminder of that chat. It then cancels a running turn
 next synchronization, within ten seconds at the latest, and no claim succeeds in the meantime. A send that already left
 the runtime cannot be recalled; the page says so.
 
-Unlinking, a different account and a new link generation revoke every grant.
+Unlinking and a different account end the binding, which revokes every grant. Linking the same account again keeps it.
 
 ## Group Requests
 
