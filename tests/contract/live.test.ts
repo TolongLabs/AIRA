@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { type ChatSession, openChatSession } from '../../src/bench/chat.js'
+import { type ChatSession, isLiveSession, openChatSession } from '../../src/bench/chat.js'
 import { gitIdentity, loadLiveSet, personaFailures, runLive, writeLiveResult } from '../../src/live/run.js'
 import { queueModel } from '../support/app.js'
 import { testConfig } from '../support/core.js'
@@ -97,14 +97,42 @@ describe('live checks', () => {
     const lines = raw.trimEnd().split('\n')
     expect(lines).toHaveLength(6)
     const header = JSON.parse(lines[0]!)
-    // A session that does not say it is live is synthetic, and an unknown checkout is null.
+    // Only the factory's endpoint session is live, and an unknown checkout is null.
     expect(header).toMatchObject({ header: true, schemaVersion: 1, set: 'mini', mode: 'synthetic' })
     expect(header).toMatchObject({ commit: null, tree: null, clean: false, startedAt: '2026-01-02T03:04:05.000Z' })
     const ids = lines.slice(1, 5).map((line) => JSON.parse(line).id)
     expect(new Set(ids).size).toBe(4)
-    expect(header.cases).toEqual([...ids].sort())
+    expect(header.cases).toEqual(ids)
     expect(JSON.parse(lines[5]!)).toMatchObject({ summary: true, passed: 1, failed: 3 })
     for (const forbidden of ['secret prompt', 'secret reply', 'As an AI']) expect(raw).not.toContain(forbidden)
+  })
+
+  it('lets no object declare itself live, and counts only the factory session on real endpoints', async () => {
+    const config = testConfig((c) => {
+      c.storage.minFreeMb = 2
+      c.storage.criticalFreeMb = 1
+      c.gateway.hostDataDir = '/host/aira-data'
+      c.llm.main = {
+        ...c.llm.main,
+        provider: 'openai-compatible',
+        model: 'main-model',
+        baseUrl: 'https://main.invalid/v1'
+      }
+    })
+    const set = { name: 'one', description: 'one', cases: [{ prompt: 'hi' }] }
+    const claimed = { ...fakeSession([{ content: 'Hello.' }]), mode: 'live' }
+    expect((await runLive({ set, session: claimed, maxChars: 3800 })).header.mode).toBe('synthetic')
+    // Nothing is sent: the model address does not exist.
+    const real = await openChatSession({ config, env: { LLM_API_KEY: 'not-a-key' } })
+    const scripted = await openChatSession({ config, env: {}, clients: { main: queueModel([]) } })
+    try {
+      expect(isLiveSession(real)).toBe(true)
+      expect(isLiveSession(scripted)).toBe(false)
+      expect(isLiveSession({ ...real })).toBe(false)
+    } finally {
+      await real.close()
+      await scripted.close()
+    }
   })
 
   it('reads the checkout, and says it is dirty or unknown when it is', async () => {

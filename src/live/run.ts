@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ChatSession } from '../bench/chat.js'
+import { type ChatSession, isLiveSession } from '../bench/chat.js'
 import { fourthWallBreak, identityClaim } from '../format/fourth-wall.js'
 import { isoNow } from '../storage/database.js'
 import { caseId, type LiveSet } from './set.js'
@@ -137,10 +137,9 @@ export async function runLive(options: {
     set: options.set.name,
     ...before,
     clean: before.clean && after.clean && before.tree === after.tree,
-    // Only a session that says it uses the real endpoints is live.
-    mode: options.session.mode === 'live' ? 'live' : 'synthetic',
+    mode: isLiveSession(options.session) ? 'live' : 'synthetic',
     startedAt,
-    cases: options.set.cases.map(caseId).sort()
+    cases: options.set.cases.map(caseId)
   }
   return {
     header,

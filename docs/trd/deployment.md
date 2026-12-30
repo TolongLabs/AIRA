@@ -167,25 +167,32 @@ A cut is one reviewed release candidate. Preparing it and publishing it are sepa
 `bun scripts/release/cut.ts check --pr <n> --decision <file> --record <review record>` answers `ship` only when all of this
 holds, and otherwise lists what is missing:
 
-1. It is the only open release pull request, opened by the release App, and it changes only `package.json`,
-   `.release-please-manifest.json` and `CHANGELOG.md`.
+1. It is the only open release pull request, opened by the release App. It is ready, not a draft, targets `main`, and
+   changes only `package.json`, `.release-please-manifest.json` and `CHANGELOG.md`.
 2. The version follows from the commits since the last published release, and all three files name it. A `Release-As`
-   version is greater than that release. The changelog entry is dated. Each commit reference in it (the generated link or
-   `(hash)` form) is a prefix of exactly one commit in the range, and every releasable commit has one.
-3. The release notes exist on the base, are complete, and carry `Manual:` when the range has a breaking change, a
-   database migration, or a changed host unit, timer updater or gateway patch.
+   version is greater than that release. The changelog entry is dated. Every commit reference in it (a commit link or
+   `(hash)`) is a prefix of exactly one commit in the range, and a link's text matches its address. Every releasable
+   commit is the generated link that ends one of its bullets; a `(hash)` alone covers nothing.
+3. The release notes exist on the base, are complete and headed `# AIRA <version>`, carry a real date, and carry
+   `Manual:` when the range has a breaking change, a database migration, or a changed host unit, timer updater or
+   gateway patch.
 4. The [review record](../references/git-workflow.md#review-record) for this exact head and base says `proceed`.
 5. The [live checks](harness.md#live-checks) of [ADR-0176](../decisions/0176-run-live-checks-before-a-release.md) passed on
-   this candidate tree. The decision names the result file and its hash. For both sets the file says mode `live`, a clean
-   working tree and this tree, holds every case of the set in the candidate tree exactly once and passed, has no other
-   line, and each summary equals the recomputed counts.
+   this candidate. The decision names the result file, its hash, and the head, base and tree it was run for. For both
+   sets the file says mode `live`, a clean working tree and this tree, and each run started after the head and base
+   commits. It holds the cases of the set in the candidate tree, in that order and at those indexes, all passed, with
+   no other line, and each summary equals the recomputed counts. The runner knows only its own checkout, so the head and
+   base are the owner's statement; the start time rejects a run older than either.
 6. The owner's decision says ship and names this head, base, tree and version. It is later than the head commit, the base
    commit and each live run's start, and at most 5 minutes ahead of the checker's clock.
 7. The last release is proven. After `v1.8.0`, its `release-record.json` names the tag's version and commit and equals the
    signed ready record that [promotion](#exact-promotion) verifies. `v1.8.0` must be at
    `4a13492b6d17f331742b63df83305e3b9f4af41f`, pinned in the checker. Any other release without a record holds.
-8. The release pull requests, `main`, the latest release, its tag and its record read the same again just before the
-   answer. A difference holds as `moved`.
+8. Just before the answer, all of this reads the same again: the release pull requests with their draft state and base,
+   `main`, the review result, the latest release, its tag and record, and the decision, review record and result files.
+   A difference holds as `moved`.
+
+No JSON file that the checker reads may name one key twice in an object.
 
 The candidate tree is what a rebase merge would give. On a current base it differs from `main` only in the three version
 files. To run the live checks on it, start from a clean clone:
@@ -299,6 +306,8 @@ everything written so far:
   an unreadable destination. The job names it and repairs nothing. Before publication, abandon the candidate and
   prepare a new cut. After publication, never reuse the version: fix forward with a new patch.
 - An older release without provenance cannot be promoted by this job.
+- The notes file is part of the release body from the first promotion. That rule lands before `promote` publishes any
+  version, so no other body format exists.
 
 ## Host Layout
 

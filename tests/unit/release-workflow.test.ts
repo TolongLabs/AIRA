@@ -273,6 +273,14 @@ describe('release preparation workflow', () => {
 
   it('opens the pull request only with the App token and fails visibly without the App', () => {
     expect(please.with?.['token']).toBe(expression('steps.app-token.outputs.token'))
+    const scopes = Object.entries(job.steps.find((step) => step.id === 'app-token')!.with!).filter(([key]) =>
+      key.startsWith('permission-')
+    )
+    expect(Object.fromEntries(scopes)).toEqual({
+      'permission-contents': 'write',
+      'permission-issues': 'write',
+      'permission-pull-requests': 'write'
+    })
     const guard = named('Require the release App')
     expect(job.steps.indexOf(guard)).toBeLessThan(job.steps.indexOf(please))
     expect(guard.if).toBe("vars.RELEASE_APP_ID == '' || env.HAS_APP_KEY != 'true'")

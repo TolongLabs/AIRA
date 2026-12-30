@@ -6,7 +6,7 @@ One hand-written file per release, `docs/releases/<version>.md`, tells an operat
 ## Writing The Notes
 
 1. Copy the [template](#template) to `docs/releases/<version>.md`, such as `docs/releases/0.0.0.md`.
-2. Date it, and fill every section. Write `None.` where there is nothing to say.
+2. Name the version in the heading, date it, and fill every section. Write `None.` where there is nothing to say.
 3. Merge it to `main` before the cut. A patch needs a file too.
 
 Under Operator Action, write `None.` when the operator has nothing to do. Otherwise start a line with `Manual:` and the
@@ -42,7 +42,13 @@ Keep it outside the repository. `live.file` is read relative to the decision fil
   "decidedAt": "2000-01-04T10:00:00Z",
   "reason": "<why>",
   "nextDecisionAt": "2000-01-11",
-  "live": { "file": "live.jsonl", "sha256": "<64 hex>", "tree": "<40 hex>" }
+  "live": {
+    "file": "live.jsonl",
+    "sha256": "<64 hex>",
+    "head": "<40 hex>",
+    "base": "<40 hex>",
+    "tree": "<40 hex>"
+  }
 }
 ```
 

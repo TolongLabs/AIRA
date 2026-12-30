@@ -134,12 +134,16 @@ export interface ChatSession {
   }>
   /** The registry's tool names, for the live checks' fourth-wall check. A fake session may leave them out. */
   toolNames?: readonly string[]
-  /** `live` only when the configured endpoints answer; absent counts as synthetic. */
-  mode?: 'live' | 'synthetic'
   close(): Promise<void>
 }
 
 type TurnRow = Record<string, unknown>
+
+// Only `openChatSession` adds to it, so no other object can pass for a live session.
+const liveSessions = new WeakSet<ChatSession>()
+
+/** Whether the session answers from the configured model endpoints. */
+export const isLiveSession = (session: ChatSession) => liveSessions.has(session)
 
 function readMessageTurn(
   app: App,
@@ -213,9 +217,8 @@ export async function openChatSession(options: {
     // A message id is stored once per chat. A run id keeps two sessions on one data folder from repeating one.
     const run = Date.now().toString(36)
 
-    return {
+    const session: ChatSession = {
       toolNames: app.registry.toolNames(),
-      mode: options.clients ? 'synthetic' : 'live',
       async send(text: string) {
         seq += 1
         const mid = `bench-${run}-${seq}`
@@ -251,6 +254,8 @@ export async function openChatSession(options: {
         }
       }
     }
+    if (!options.clients) liveSessions.add(session)
+    return session
   } catch (error) {
     try {
       await app.close()

@@ -513,7 +513,7 @@ const CHANGED: [keyof Facts, string][] = [
 ]
 
 /** `json` must already parse. A parser keeps the last of two equal keys, so a reader could see the other one. */
-function hasDuplicateKey(json: string): boolean {
+export function hasDuplicateKey(json: string): boolean {
   const open: Set<string>[] = []
   // Strings are matched whole, so braces inside them are skipped. A string before a colon is a key.
   for (const [token, key, colon] of json.matchAll(/("[^"\\]*(?:\\.[^"\\]*)*")(\s*:)?|[{}]/g)) {
