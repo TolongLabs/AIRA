@@ -747,6 +747,155 @@ class WhatsAppTests(unittest.TestCase):
         self.docker.other_mounts = {"9" * 64: ["/var/lib/docker/volumes/x/_data", "/gone/away"]}
         self.assertEqual(self.cli("remove", "--apply", "--yes")[0], 0)
 
+    def test_a_confirmation_covers_the_files_of_a_stopped_session(self):
+        self.prepare()
+        session, real = self.home / "whatsapp/session", install.DeployLock
+        (session / "creds.json").write_text("{}")
+        self.docker.project = None  # The container is gone, so nothing rewrites the session any more.
+
+        def replaced():
+            (session / "other").write_text('{"restored":1}')
+            (session / "other").rename(session / "creds.json")
+        changes = {"added": lambda: (session / "recovered.json").write_text("{}"), "replaced": replaced,
+                   "rewritten": lambda: (session / "creds.json").write_text('{"restored":2}')}
+        for name, change in changes.items():
+            def lock(home, change=change):
+                change()
+                return real(home)
+            with patch.object(install, "DeployLock", lock):
+                self.assertEqual(self.attended("remove", "--apply"), (4, 1), name)
+            self.assertTrue((session / "creds.json").exists(), name)
+        self.assertEqual(self.attended("remove", "--apply"), (0, 1))
+
+    def test_a_receipt_that_was_replaced_but_not_synced_is_put_back(self):
+        real, armed = install.fsync_dir, []
+
+        def failing(directory):
+            if armed and Path(directory).name == "whatsapp" and armed.pop():
+                raise OSError(5, "Input/output error")
+            return real(directory)
+        write = install.atomic_write_text
+
+        def stored(path, text, *rest):
+            if path.name == "runtime.json" and not done:
+                done.append(1)
+                armed.append(1)
+            return write(path, text, *rest)
+        for first in (True, False):
+            before = tree(self.home / "whatsapp") if not first else None
+            done = []
+            with patch.object(install, "fsync_dir", failing), patch.object(install, "atomic_write_text", stored):
+                self.assertNotEqual(self.prepare()[0], 0)
+            self.assertEqual(done, [1])
+            if first:
+                self.assertEqual(sorted(tree(self.home / "whatsapp")), ["runtime"])
+                self.assertEqual(self.prepare()[0], 0)
+                self.next_bundle()
+            else:
+                self.assertEqual(tree(self.home / "whatsapp"), before)
+
+    def test_a_known_bundle_keeps_the_earlier_receipt_when_storing_fails(self):
+        self.prepare()
+        first = self.docker.registry
+        self.docker.up_error = True
+        self.next_bundle()
+        self.assertEqual(self.prepare()[0], 1)
+        self.docker.up_error, self.docker.registry = False, first
+        before, real = tree(self.home / "whatsapp"), install.fsync_dir
+        armed = [1]
+
+        def failing(directory):
+            if Path(directory).name == "whatsapp" and armed:
+                armed.pop()
+                raise OSError(5, "Input/output error")
+            return real(directory)
+        with patch.object(install, "fsync_dir", failing):
+            self.assertNotEqual(self.prepare()[0], 0)
+        self.assertEqual((armed, tree(self.home / "whatsapp")), ([], before))
+        self.assertEqual(self.prepare()[0], 0)
+
+    def test_a_foreign_mount_stops_the_first_preparation(self):
+        for source in (self.home, self.home / "whatsapp", self.home / "whatsapp/session"):
+            self.docker.other_mounts = {"9" * 64: [str(source)]}
+            self.refused("whatsapp_state_conflict", 4)
+            self.assertFalse((self.home / "whatsapp").exists())
+            # Without a runtime there is nothing to protect yet, so a look at it is no conflict.
+            self.assertEqual(self.cli("status")[0], 0)
+        self.docker.other_mounts = {"9" * 64: ["/"], "8" * 64: [str(self.home / "data")]}
+        self.assertEqual(self.prepare()[0], 0)
+
+    def test_a_credential_that_changes_during_preparation_is_never_mounted(self):
+        private, real = self.home / "data/standalone", whatsapp._install_packages
+        link = (private / "whatsapp-link.token").read_text()
+        for name, text, mode in (("whatsapp-link.token", (private / "owner.token").read_text(), 0o600),
+                                 ("whatsapp-link.token", "12" * 32 + "\n", 0o600),
+                                 ("whatsapp-link.token", link, 0o644)):
+            def packages(*args, name=name, text=text, mode=mode):
+                real(*args)
+                (private / name).write_text(text)
+                (private / name).chmod(mode)
+            with patch.object(whatsapp, "_install_packages", packages):
+                self.assertNotEqual(self.prepare()[0], 0)
+            self.assertFalse(self.docker.ran("up"))
+            self.private("data/standalone/whatsapp-link.token", link)
+            self.assertEqual(self.cli("remove", "--apply", "--yes")[0], 0)
+        self.assertEqual(self.prepare()[0], 0)
+
+    def test_a_session_of_ours_that_cannot_be_looked_up_hides_no_mount(self):
+        self.prepare()
+        session, real = self.home / "whatsapp/session", os.stat
+        (session / "creds.json").write_text("{}")
+        self.docker.other_mounts = {"9" * 64: ["/srv/wa"]}
+        for broken in (session, session / "creds.json", self.home / "whatsapp", self.home):
+            def failing(path, *rest, broken=str(broken), **options):
+                text = os.fspath(path) if not isinstance(path, int) else ""
+                if text == broken:
+                    raise OSError(5, "Input/output error")
+                return real(str(session) if text == "/srv/wa" else path, *rest, **options)
+            with patch.object(os, "stat", failing), self.assertRaises(CommandError) as caught:
+                whatsapp._reaches_session(self.home, "/srv/other")
+            self.assertEqual(caught.exception.code, "whatsapp_state_conflict", broken)
+        self.assertTrue((session / "creds.json").exists())
+
+    def test_a_listing_with_a_repeated_container_is_unverified(self):
+        self.prepare()
+        self.docker.total = 2
+        self.docker.ps_out = (self.docker.container + "\n") * 2
+        self.assert_error(self.cli("remove", "--apply", "--yes"), "docker_unreachable", 1)
+        self.assertTrue((self.home / "whatsapp/runtime.json").exists())
+        self.assertFalse(self.docker.ran("down"))
+
+    def test_a_republished_bundle_recreates_the_container(self):
+        self.prepare()
+        compose_file = self.home / "whatsapp/compose.yml"
+        before = compose_file.read_text()
+        # The running container keeps the deleted directory, which therefore keeps its inode.
+        with open(self.home / "whatsapp/runtime" / self.bundle_id / "bridge.js", "rb"):
+            held = os.open(self.home / "whatsapp/runtime" / self.bundle_id, os.O_RDONLY)
+            self.addCleanup(os.close, held)
+            shutil.rmtree(self.home / "whatsapp/runtime" / self.bundle_id)
+            self.assertEqual(self.prepare()[0], 0)
+        self.assertNotEqual(compose_file.read_text(), before)
+        self.assertEqual(self.cli("prepare", "--dry-run")[1]["whatsapp"]["changes"], False)
+
+    def test_an_attachment_record_that_cannot_be_read_is_a_conflict(self):
+        self.private("data/standalone/hermes.json", '{"schemaVersion":1,"state":"disconnected"}')
+        real_open, real_lstat = os.open, os.lstat
+
+        def unreadable(path, *rest, **options):
+            if str(path).endswith("standalone/hermes.json"):
+                raise OSError(5, "Input/output error")
+            return real_open(path, *rest, **options)
+
+        def unknown(path, *rest, **options):
+            if str(path).endswith("standalone/attach-host.json"):
+                raise OSError(5, "Input/output error")
+            return real_lstat(path, *rest, **options)
+        with patch.object(os, "open", unreadable):
+            self.refused("whatsapp_state_conflict", 4)
+        with patch.object(os, "lstat", unknown):
+            self.refused("whatsapp_state_conflict", 4)
+
     def test_a_listing_that_misses_a_container_is_unverified(self):
         self.prepare()
         self.docker.total = 2

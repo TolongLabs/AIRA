@@ -397,8 +397,10 @@ def _inventory(code, out, fields):
     return entries
 
 
-def containers(home, manifest, receipt):
-    """Entries of the runtime's project, after proving the daemon and the project are ours."""
+def containers(home, manifest, receipt, preparing=False):
+    """Entries of the runtime's project, after proving the daemon and the project are ours.
+
+    `preparing` also refuses a container that would reach a session that does not exist yet."""
     project = project_name(manifest)
     if receipt and daemon_id() != receipt["daemonId"]:
         raise _conflict("The WhatsApp runtime was prepared on another Docker daemon.")
@@ -431,7 +433,7 @@ def containers(home, manifest, receipt):
     ours = {e["ID"] for e in entries}
     if ours - set(mounts):
         raise _unverified()
-    if _present(home / "whatsapp") and any(
+    if (preparing or _present(home / "whatsapp")) and any(
             _reaches_session(home, source) for cid in set(mounts) - ours for source in mounts[cid]):
         raise _conflict("Another container mounts the WhatsApp session directory.")
     return entries
@@ -442,7 +444,7 @@ def _mounts():
     for _ in range(5):
         code, out, _ = _docker(["docker", "ps", "--all", "--no-trunc", "--format", "{{.ID}}"], 30)
         ids = out.split()
-        if code != 0 or not all(HEX64.fullmatch(cid) for cid in ids):
+        if code != 0 or not all(HEX64.fullmatch(cid) for cid in ids) or len(set(ids)) != len(ids):
             raise _unverified()
         # A listing counts only when the daemon itself knows as many containers. One may have come or gone meanwhile.
         code, out, _ = _docker(["docker", "info", "--format", "{{.Containers}}"], 20)
@@ -456,7 +458,7 @@ def _mounts():
         if code == 0:
             entries = _inventory(code, out, ("id",))
             found = {e["id"]: e.get("mounts") for e in entries}
-            if set(found) != set(ids) or not all(
+            if len(entries) != len(ids) or set(found) != set(ids) or not all(
                     isinstance(m, list) and all(isinstance(x, dict) and isinstance(x.get("Source"), str) for x in m)
                     for m in found.values()):
                 raise _unverified()
@@ -469,7 +471,8 @@ def _reaches_session(home, source):
     monitor has of `/`, does not show a use of this session.
 
     A bind mount shows the session under a path of its own, so entries are compared by device and inode as well. A
-    source that this account cannot look up, as the volumes of other users, is judged by its path."""
+    source that this account cannot look up, as the volumes of other users, is judged by its path. A path of our own
+    that cannot be looked up is a conflict: it could hide such a mount."""
     if not source.startswith("/"):
         return False
     path, session = Path(os.path.realpath(source)), Path(os.path.realpath(home / "whatsapp" / "session"))
@@ -479,22 +482,28 @@ def _reaches_session(home, source):
     # The session's own files count too: each of them can be mounted alone.
     with _reading():
         files = tuple(session.iterdir()) if _present(session) else ()
-    itself = _file_identity(session)
-    return _file_identity(path) in {_file_identity(p) for p in (*above, *files)} - {None} or (
-        itself is not None and any(_file_identity(p) == itself for p in (path, *path.parents)))
+        itself, *others = (_file_identity(p, FileNotFoundError) for p in (session, *above, *files))
+    return _file_identity(path, OSError) in set(others) - {None} or (
+        itself is not None and any(_file_identity(p, OSError) == itself for p in (path, *path.parents)))
 
 
-def _file_identity(path):
+def _file_identity(path, absent):
+    """Device and inode, or None for the lookup failures in `absent`."""
     try:
         info = os.stat(path)
-    except OSError:
+    except absent:
         return None
     return info.st_dev, info.st_ino
 
 
-def _identity(root, receipt, entries):
+def _live(entries):
+    """Whether a container may still write to the session."""
+    return any(e["State"] not in ("created", "exited", "dead") for e in entries)
+
+
+def _identity(root, receipt, entries, live):
     """What a confirmation covers: the receipt, the containers, every entry of the runtime directory by inode, and the
-    pairing in the session. A running bridge rewrites its other session files all the time."""
+    pairing in the session. Only a `live` bridge rewrites its other session files, so without one they count as well."""
     found = []
 
     def walk(path):
@@ -506,6 +515,9 @@ def _identity(root, receipt, entries):
             attempt = path / ATTEMPT_FILE
             found.append(("pairing", _present(path / "creds.json"),
                           hashlib.sha256(attempt.read_bytes()).hexdigest() if _present(attempt) else None))
+            if not live:
+                files = ((entry.name, entry.lstat()) for entry in path.iterdir())
+                found.extend(("session", name, i.st_dev, i.st_ino, i.st_size, i.st_mtime_ns) for name, i in files)
             return
         for entry in path.iterdir():
             walk(entry)
@@ -565,6 +577,7 @@ def render_compose(repo_root, home, manifest, bundle_id, tree, image_id):
         "TOKEN_ID": _file_id(home / "data" / "standalone" / CREDENTIALS[0]),
         # A container keeps the directory it was started with, also after another one takes its path.
         "SESSION_ID": str((home / "whatsapp" / "session").lstat().st_ino),
+        "BUNDLE_DIR_ID": str((home / "whatsapp" / "runtime" / bundle_id).lstat().st_ino),
         "NETWORK": manifest.project + "_default",
     }
     # JSON strings are YAML strings; `$$` keeps Compose from interpolating a path.
@@ -572,17 +585,46 @@ def render_compose(repo_root, home, manifest, bundle_id, tree, image_id):
 
 
 def _hermes_route(home, report):
-    """Fail closed: only an absent or exactly disconnected receipt proves there is no attachment."""
+    """Fail closed: only an absent or exactly disconnected receipt proves there is no attachment. A record that cannot
+    be looked up or read proves nothing, so it is a conflict and not an attachment."""
     if report["state"].get("hermes") == "connected" or report.get("hermesRoute"):
         return True
     private = home / "data" / "standalone"
+    record, host = _present(private / "hermes.json"), _present(private / "attach-host.json")
+    if not record:
+        return host
     try:
         value = json.loads(install.read_owned_text(private / "hermes.json", 4096))
-    except FileNotFoundError:
-        return _present(private / "attach-host.json")
-    except (CommandError, OSError, ValueError):
+    except (CommandError, ValueError):
         return True
+    except OSError as exc:
+        raise _conflict("The Hermes attachment record could not be read.",
+                        "Check the file system, then repeat the command.") from exc
     return value != {"schemaVersion": 1, "state": "disconnected"}
+
+
+def _credentials(home):
+    """Prove that the core's credentials are private, whole and separate. Returns what identifies these files."""
+    paths = [home / "data" / "standalone" / name for name in CREDENTIALS]
+    try:
+        for path in paths:
+            _owned(path, "file", 0o600)
+        usable = True
+    except (CommandError, OSError):
+        usable = False
+    if not usable:
+        # A missing bind source would otherwise be created by Docker as a root-owned directory.
+        raise conflict_error("standalone_required", "The core's private credentials are missing or not private.",
+                             recovery="Run aira doctor and check the installed release.")
+    try:
+        tokens, identity = [path.read_bytes() for path in paths], [_file_id(path) for path in paths]
+    except OSError as exc:
+        raise conflict_error("standalone_required", "The core's private credentials could not be compared.",
+                             recovery="Run aira doctor.") from exc
+    if not all(TOKEN.fullmatch(t) for t in tokens) or len(set(tokens)) != len(tokens):
+        raise conflict_error("standalone_required", "The core's private credentials are damaged or not separate.",
+                             recovery="Restore the private state from a backup.")
+    return identity
 
 
 def plan(args, home, manifest):
@@ -613,30 +655,12 @@ def plan(args, home, manifest):
     if _hermes_route(home, report):
         raise conflict_error("hermes_route_active", "An attached Hermes route exists.",
                              recovery="Disconnect the Hermes profile first. One installation uses one of the two.")
-    token = home / "data" / "standalone" / "whatsapp-link.token"
-    try:
-        for name in CREDENTIALS:
-            _owned(token.parent / name, "file", 0o600)
-        usable = True
-    except (CommandError, OSError):
-        usable = False
-    if not usable:
-        # A missing bind source would otherwise be created by Docker as a root-owned directory.
-        raise conflict_error("standalone_required", "The core's private credentials are missing or not private.",
-                             recovery="Run aira doctor and check the installed release.")
-    try:
-        tokens = [(token.parent / name).read_bytes() for name in CREDENTIALS]
-    except OSError as exc:
-        raise conflict_error("standalone_required", "The core's private credentials could not be compared.",
-                             recovery="Run aira doctor.") from exc
-    if not all(TOKEN.fullmatch(t) for t in tokens) or len({t for t in tokens}) != len(tokens):
-        raise conflict_error("standalone_required", "The core's private credentials are damaged or not separate.",
-                             recovery="Restore the private state from a backup.")
+    credentials = _credentials(home)
     if any(c in str(home) for c in ',"\r\n'):
         raise conflict_error("path_unwritable", "The install path cannot be mounted safely.")
     bundle = load_bundle(manifest.imageId)
     receipt = scan(home, manifest)
-    entries = containers(home, manifest, receipt)
+    entries = containers(home, manifest, receipt, preparing=True)
     root = home / "whatsapp"
     published = root / "runtime" / bundle["id"]
     # A directory exists only under a receipt that names it; scan() has refused any other.
@@ -657,10 +681,10 @@ def plan(args, home, manifest):
         == render_compose(args.repo_root, home, manifest, bundle["id"], tree, manifest.imageId)
         and _container_current(entries, manifest.imageId))
     return {"report": report, "bundle": bundle, "treeId": tree, "bundles": bundles, "daemonId": daemon,
-            "mounted": _mounted_bundles(home, entries, receipt),
+            "mounted": _mounted_bundles(home, entries, receipt), "credentials": credentials,
             # Compose was stopped while it replaced the container: the old and the new one both exist.
             "halfReplaced": len(entries) > 1,
-            "identity": _identity(root, receipt, entries),
+            "identity": _identity(root, receipt, entries, _live(entries)),
             "repoRoot": args.repo_root, "unchanged": unchanged}
 
 
@@ -754,11 +778,12 @@ def _publish(manifest, bundle, root, announce, retract):
         _check_tree(staging, links_below=staging / "node_modules")
         tree = tree_id(staging)
         _fsync_tree(staging)
-        announce(tree)
         try:
+            announce(tree)
             staging.rename(runtime / bundle["id"])
         except OSError:
-            # Nothing was published, so the earlier receipt is the true one again.
+            # Nothing was published, so the earlier receipt is the true one again. The new one can be in place even
+            # when storing it failed: the directory is written through only after the replacement.
             retract()
             raise
         install.fsync_dir(runtime)
@@ -797,7 +822,7 @@ def apply(home, manifest, planned):
 
     def retract():
         if earlier is None:
-            stored.unlink()
+            stored.unlink(missing_ok=True)
         else:
             install.atomic_write_text(stored, earlier)
 
@@ -814,7 +839,11 @@ def apply(home, manifest, planned):
     # The receipt comes before anything it names, so any interruption from here reads as `prepared` and ours.
     tree = planned["treeId"]
     if tree:
-        announce(tree)
+        try:
+            announce(tree)
+        except OSError:
+            retract()
+            raise
     else:
         tree = _publish(manifest, bundle, root, announce, retract)
     # The new bundle is in place under its receipt. Only now anything of the earlier runtime goes.
@@ -828,6 +857,10 @@ def apply(home, manifest, planned):
     install.ensure_private_dir(root / "session")
     rendered = render_compose(planned["repoRoot"], home, manifest, bundle["id"], tree, manifest.imageId)
     install.atomic_write_text(root / "compose.yml", rendered)
+    # Download and installation take minutes, and a restore may have replaced a credential meanwhile.
+    if _credentials(home) != planned["credentials"]:
+        raise _conflict("A private credential of the core changed during the preparation. Nothing was started.",
+                        "Run aira doctor, then repeat aira whatsapp prepare --apply.")
     progress("Starting the WhatsApp runtime.")
     code, _, _ = _compose(home, project_name(manifest), ["up", "-d", "--pull", "never"])
     if code != 0 or not _container_current(containers(home, manifest, read_receipt(home, manifest)), manifest.imageId):
@@ -851,7 +884,7 @@ def remove(home, manifest, entries, approved=None):
         _take_down(home, manifest)
         # The bridge could still write until it had stopped.
         receipt = scan(home, manifest)
-        if approved and _identity(root, receipt, [])[2] != approved[2]:
+        if approved and _identity(root, receipt, [], _live(entries))[2] != approved[2]:
             raise _conflict("The WhatsApp session changed while the runtime stopped. Nothing was deleted.",
                             "Run aira whatsapp prepare --apply to start it again, or repeat the removal.")
     if not _present(root):
@@ -955,7 +988,7 @@ def _run(args, home, manifest):
         # The same names can stand for a newer runtime. Approval covers exactly these containers and directories.
         with _reading():
             paths = sorted(str(p) for p in root.iterdir()) if _present(root) else []
-        return entries, _identity(root, receipt, entries), {
+        return entries, _identity(root, receipt, entries, _live(entries)), {
             "applied": False, "directory": str(root), "project": project_name(manifest) if entries else None,
             "paths": paths,
         }

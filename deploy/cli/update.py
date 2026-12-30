@@ -364,7 +364,11 @@ def _recover_and_report(op: str, err: CommandError, home: Path, manifest, journa
 
 
 def _move_whatsapp_runtime(args, home: Path, manifest, warnings: list) -> None:
-    """Follow a committed update (docs/trd/whatsapp-runtime.md#host-commands). Never fails the update."""
+    """Follow a committed update (docs/trd/whatsapp-runtime.md#host-commands). Never fails the update.
+
+    One command can try twice, so a new attempt takes back the warning of the earlier one."""
+    not_moved = ": the WhatsApp runtime was not moved; run aira whatsapp prepare --apply."
+    warnings[:] = [w for w in warnings if not w.endswith(not_moved)]
     try:
         from . import whatsapp  # whatsapp imports this module
 
@@ -373,7 +377,7 @@ def _move_whatsapp_runtime(args, home: Path, manifest, warnings: list) -> None:
         whatsapp.apply(home, manifest, whatsapp.plan(args, home, manifest))
     except (Exception, KeyboardInterrupt) as exc:  # The update is committed, so nothing here may fail it.
         code = exc.code if isinstance(exc, CommandError) else "whatsapp_move_failed"
-        warnings.append(f"{code}: the WhatsApp runtime was not moved; run aira whatsapp prepare --apply.")
+        warnings.append(code + not_moved)
 
 
 def update_command(args, home, manifest, op) -> dict:

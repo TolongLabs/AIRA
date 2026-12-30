@@ -403,6 +403,16 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(result["outcome"], "ok")
         self.assertTrue(any("whatsapp_move_failed" in w for w in result["warnings"]), result)
 
+    def test_a_retry_that_moves_the_runtime_takes_back_the_warning(self):
+        self.runtime_receipt()
+        warnings = ["another warning"]
+        with patch.object(whatsapp, "plan", side_effect=[OSError("fixture"), "planned"]), \
+                patch.object(whatsapp, "apply", lambda home, manifest, planned: None):
+            update._move_whatsapp_runtime(SimpleNamespace(), self.home, self.manifest, warnings)
+            self.assertEqual(len(warnings), 2)
+            update._move_whatsapp_runtime(SimpleNamespace(), self.home, self.manifest, warnings)
+        self.assertEqual(warnings, ["another warning"])
+
     def test_an_interrupt_at_the_first_look_is_a_warning(self):
         self.runtime_receipt()
         with patch.object(whatsapp, "receipt_present", side_effect=KeyboardInterrupt):
