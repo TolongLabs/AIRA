@@ -1,9 +1,10 @@
 import { type ChildProcess, spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { loadBundleRegistry } from '../../src/whatsapp/protocol.js'
 import { bridgeEnv } from '../../src/whatsapp-runtime/bridge.js'
+import { treeId } from '../../src/whatsapp-runtime/files.js'
 import { startCore } from '../fixtures/whatsapp-runtime/core.js'
 import { tmpDir } from '../support/tmp.js'
 
@@ -31,9 +32,14 @@ function prepare() {
   mkdirSync(baileys)
   cpSync('tests/fixtures/whatsapp-runtime/fake-baileys.mjs', join(baileys, 'index.js'))
   writeFileSync(join(baileys, 'package.json'), '{"name":"@whiskeysockets/baileys","type":"module","main":"index.js"}\n')
-  const read = (name: string) => (existsSync(join(baileys, name)) ? readFileSync(join(baileys, name), 'utf8') : '')
+  const home = tmpDir('aira-wa-home-')
+  const session = join(home, 'session')
+  const control = join(home, 'control')
+  mkdirSync(session, { mode: 0o700 })
+  mkdirSync(control)
+  const read = (name: string) => (existsSync(join(control, name)) ? readFileSync(join(control, name), 'utf8') : '')
   const started = () => JSON.parse(read('started.json')) as { args: string[]; env: Record<string, string> }
-  return { dir, baileys, read, started }
+  return { dir, home, session, control, read, started }
 }
 
 async function queue(started: { args: string[]; env: Record<string, string> }) {
@@ -47,14 +53,15 @@ describe.skipIf(!fixture)('pinned bridge behind the runtime (set AIRA_BRIDGE_FIX
   it('pairs, then rejects unknown, group, status and self messages without a download or a send', async () => {
     const core = await startCore()
     const bundle = prepare()
-    const session = join(tmpDir('aira-wa-session-'), 'session')
     let output = ''
     const child = spawn(process.execPath, ['--import', 'tsx', 'src/whatsapp-runtime/main.ts'], {
       env: {
         AIRA_LINK_URL: core.gatewayUrl,
         AIRA_LINK_TOKEN_FILE: core.linkTokenPath,
         AIRA_BRIDGE_DIR: bundle.dir,
-        AIRA_SESSION_DIR: session,
+        AIRA_SESSION_DIR: bundle.session,
+        AIRA_TREE_ID: treeId(bundle.dir),
+        TMPDIR: bundle.home,
         AIRA_BUNDLE_ID: loadBundleRegistry().id,
         AIRA_BUILD_SHA: 'unknown',
         WHATSAPP_ALLOWED_USERS: '*',
@@ -77,32 +84,41 @@ describe.skipIf(!fixture)('pinned bridge behind the runtime (set AIRA_BRIDGE_FIX
     const size = code['size'] as number
     expect((size - 17) % 4).toBe(0)
     expect(code['modules']).toMatch(new RegExp(`^[01]{${size * size}}$`))
-    writeFileSync(join(bundle.baileys, 'scan'), '')
+    writeFileSync(join(bundle.control, 'scan'), '')
     await until(async () => expect((await core.view()).state).toBe('linked_unapproved'))
+    // The same messages were offered while pairing.
+    expect(existsSync(join(bundle.control, 'offered-pair'))).toBe(true)
+    expect(bundle.read('calls.log')).toBe('')
+    expect(readdirSync(bundle.session).sort()).toEqual(['aira-attempt.json', 'creds.json'])
     await core.owner('/confirm', { attemptId: attempt.attemptId })
     await until(async () => expect(await core.view()).toMatchObject({ state: 'ready', online: true }))
-    await until(() => expect(existsSync(join(bundle.baileys, 'offered'))).toBe(true))
+    await until(() => expect(existsSync(join(bundle.control, 'offered-run'))).toBe(true))
 
     expect(await queue(bundle.started())).toMatchObject({ health: { queueLength: 0 }, messages: [] })
     expect(bundle.read('calls.log')).toBe('')
+    expect(readdirSync(bundle.session).sort()).toEqual(['aira-attempt.json', 'creds.json'])
+    // The bridge's media caches live under its home: nothing was stored there.
+    expect(existsSync(join(bundle.home, '.hermes'))).toBe(false)
     for (const secret of ['sentinel', '12345678', core.linkToken, 'placeholder', code['modules'] as string])
       expect(output + core.logs.join('\n')).not.toContain(secret)
     expect(output).toContain('bridge.linked')
   }, 60_000)
 
-  it('is a real check: the same messages reach an open bridge', async () => {
-    const bundle = prepare()
-    const session = tmpDir('aira-wa-open-')
-    const child = spawn(
-      process.execPath,
-      [join(bundle.dir, 'bridge.js'), '--session', session, '--mode', 'bot', '--port', '0'],
-      {
+  it.each(['pair', 'run'])(
+    'is a real check: the same messages reach an open bridge in the %s phase',
+    async (phase) => {
+      const bundle = prepare()
+      if (phase === 'pair') writeFileSync(join(bundle.control, 'scan'), '')
+      const mode = phase === 'pair' ? ['--pair-only', '--pair-json'] : ['--port', '0']
+      const args = [join(bundle.dir, 'bridge.js'), '--session', bundle.session, '--mode', 'bot', ...mode]
+      const child = spawn(process.execPath, args, {
         cwd: bundle.dir,
         stdio: 'ignore',
-        env: { ...bridgeEnv(), WHATSAPP_ALLOWED_USERS: '*', WHATSAPP_DM_POLICY: 'open' }
-      }
-    )
-    children.push(child)
-    await until(() => expect(bundle.read('calls.log')).toContain('download'))
-  }, 60_000)
+        env: { ...bridgeEnv(), HOME: bundle.home, WHATSAPP_ALLOWED_USERS: '*', WHATSAPP_DM_POLICY: 'open' }
+      })
+      children.push(child)
+      await until(() => expect(bundle.read('calls.log')).toContain('download'))
+    },
+    60_000
+  )
 })

@@ -33,6 +33,8 @@ export async function startCore() {
   })
   apps.push(app)
   app.completeStartup()
+  // Past the core's start-up wait.
+  offset += 10_000
   const gateway = await app.listen(0, '127.0.0.1')
   const site = await app.listenSite(0, '127.0.0.1')
   const token = (file: string) => readFileSync(join(root, 'standalone', file), 'utf8').trim()

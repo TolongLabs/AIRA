@@ -22,24 +22,34 @@ Contents:
 - The runtime is one container on the installation's own image. Its process starts the pinned public Hermes WhatsApp
   bridge and nothing else from Hermes. There is no Hermes gateway, model, command handler or pairing-code reply in it.
 - The [explicit attachment](deployment.md#hermes-attachment-transaction) of an independent Hermes profile stays
-  available and unchanged. One installation uses one of the two, never both.
-- The core never starts a host process. The host command prepares the runtime. The runtime then asks the core what to do.
+  available and unchanged. One installation uses one of the two, never both. The core enforces this: while a Hermes
+  route is connected, it answers the runtime with `idle` and refuses a new pairing with 409 `hermes_route_active`.
+  While a runtime is in contact or a pairing is open, it refuses every Hermes attachment with 409
+  `whatsapp_runtime_active`.
+- The core never starts a host process. The host command prepares the runtime. The runtime then asks the core what to
+  do.
 
 ## Ownership and Isolation
 
-| Item              | Location                                | Rule                                                                   |
-| ----------------- | --------------------------------------- | ---------------------------------------------------------------------- |
-| Bridge bundle     | `<home>/whatsapp/runtime/<bundleId>/`   | Read-only mount. Content-addressed. Published atomically               |
-| WhatsApp session  | `<home>/whatsapp/session/`              | 0700. The runtime only. Never in a backup, log or API answer           |
-| Compose file      | `<home>/whatsapp/compose.yml`           | Its own Compose project, `<project>-whatsapp`                          |
-| Host receipt      | `<home>/whatsapp/runtime.json`          | 0600. `schemaVersion`, `installId`, `bundleId`, `imageId` and `stage`  |
-| Link credential   | `<data>/standalone/whatsapp-link.token` | 0600. 32 random bytes, separate from the owner and gateway credentials |
-| Binding and state | `<data>/standalone/whatsapp.json`       | 0600. Written by the core only                                         |
+| Item              | Location                                | Rule                                                                            |
+| ----------------- | --------------------------------------- | ------------------------------------------------------------------------------- |
+| Bridge bundle     | `<home>/whatsapp/runtime/<bundleId>/`   | Read-only mount. Content-addressed. Published atomically                        |
+| WhatsApp session  | `<home>/whatsapp/session/`              | 0700. The runtime only. Never in a backup, log or API answer                    |
+| Compose file      | `<home>/whatsapp/compose.yml`           | Its own Compose project, `<project>-whatsapp`                                   |
+| Host receipt      | `<home>/whatsapp/runtime.json`          | 0600. `schemaVersion`, `installId`, `bundleId`, `imageId`, `treeId` and `stage` |
+| Link credential   | `<data>/standalone/whatsapp-link.token` | 0600. 32 random bytes, separate from the owner and gateway credentials          |
+| Binding and state | `<data>/standalone/whatsapp.json`       | 0600. Written by the core only                                                  |
 
 The bundle holds the bridge files of Hermes revision `8fc0374447313e276f6b9a2764bfc750190c966a`, each checked against
 a SHA-256 in the reviewed registry, and the packages of the pinned `package-lock.json`. The host downloads the files by
 exact revision. `npm ci --ignore-scripts --omit=dev` runs in a disposable container of the installation's image, so
 every package is checked against the integrity value in the lock. AIRA's image does not contain these packages.
+
+`treeId` is the SHA-256 of the whole published directory, taken right after that install. It hashes one line per entry,
+sorted by the bytes of the relative path: `f <sha256> <path>` for a file and `l <target> <path>` for a symbolic link,
+each ended by a newline. Any other entry type is refused. The host checks it before each reuse, and the runtime checks
+it before each bridge start. A published directory without a receipt has no such evidence, so it is built again.
+
 The registry is the file `dist/src/whatsapp-runtime/bundle.json` of the installed image, and `bundleId` is its SHA-256.
 Its `files` list holds one `path` and `sha256` per file, with no repeated path.
 The host reads it from that image, so the host and the core cannot disagree after an update. The source repository is
@@ -54,13 +64,18 @@ Preparation never reads, adopts, patches, updates or stops another Hermes instal
 
 ## Host Commands
 
-- `aira whatsapp prepare --dry-run` prints the plan and writes nothing: image, bundle, files, download size, disk,
-  Compose project and network.
+- `aira whatsapp prepare --dry-run` prints the plan and changes nothing in the installation: image, bundle, files,
+  download size, disk, Compose project and network. Like every command, it records one redacted operation event.
 - `aira whatsapp prepare --apply` carries out the plan after a TTY confirmation, or with `--yes` when unattended. It
   holds the installation's `deploy.lock`.
-- `aira whatsapp status` reads the host receipt, the container and the core state. It never prints a code or account.
+- `aira whatsapp status` reads the host receipt, the container with the image it really runs, and the core state. It
+  never prints a code or account.
 - `aira whatsapp remove --apply` stops and removes the runtime and deletes its session after the same confirmation.
-  `--dry-run` lists what it would remove.
+  `--dry-run` lists what it would remove. It needs the same local Docker daemon as preparation, checked again under the
+  lock.
+
+Staging directories carry the installation id in their name. The command deletes nothing below a mount point and
+nothing that it cannot prove to be its own.
 
 Results follow [CLI Results and Commands](deployment.md#cli-results-and-commands). The plan refuses, before any write:
 
@@ -103,6 +118,10 @@ Each attempt has a random id and a `generation` that only grows. An attempt live
 attempt, a cancel or an expiry invalidates every code of the earlier one. An event for another attempt or an earlier
 generation is refused and changes nothing.
 
+Each state has required fields: an open attempt has an id and an expiry; `linked_unapproved` and `ready` have an attempt
+id, a bundle id and an account. A stored record that breaks this is [damaged](#recovery-and-removal). So is a link
+credential that equals the owner or the gateway credential, and the host then refuses to mount it.
+
 The core keeps a code in memory only. It drops the code on replacement, expiry, scan, cancel and shutdown. A restart
 during `awaiting_scan` becomes `failed` with `interrupted`. The reason codes are `interrupted`, `timeout`,
 `owner_cancelled`, `wrong_account`, `logged_out`, `passkey_required`, `runtime_lost`, `bundle_mismatch`,
@@ -110,7 +129,8 @@ during `awaiting_scan` becomes `failed` with `interrupted`. The reason codes are
 
 The binding holds the installation id, the bundle id, the generation and the linked account. When a new link names a
 different account, the core invalidates every grant of the earlier binding before the bridge can start. When the
-running bridge reports an account other than the bound one, the core stops it with `wrong_account`. The dashboard owner
+running bridge reports an account other than the bound one, the core stops it with `wrong_account`. The bridge stays
+stopped even when the core cannot store that result. The dashboard owner
 is never derived from the linked account or from a sender.
 
 ## Owner Routes
@@ -143,20 +163,32 @@ The runtime calls the core's gateway listener with `Authorization: Bearer <link 
 other credential with 401, and the link credential opens no other route.
 
 `POST /v3/aira/link/sync` runs once a second. The body is strict: `schemaVersion: 3`, `runtimeId`, `bundleId`,
-`buildSha`, `phase` (`idle`, `pairing`, `paired`, `running` or `stopping`), `hasSession`, `attemptId` and `generation`.
-The last two are null when they do not apply. The answer is `desired` (`idle`, `pair`, `run` or `unlink`), `attemptId`
-and `generation`. The runtime stops the bridge when it has had no valid answer for ten seconds, and does not start it
-until one arrives.
+`buildSha`, `phase` (`idle`, `pairing`, `paired`, `running` or `stopping`), `session`, `account`, `attemptId` and
+`generation`. The last four are null when they do not apply. The answer is `desired` (`idle`, `pair`, `run` or
+`unlink`), `attemptId` and `generation`.
+
+- `session` is the attempt id that created the stored WhatsApp session. The runtime writes it beside the session when a
+  pairing starts, and reports null without usable credentials. The core answers `run` only when it equals the attempt
+  of the binding.
+- `account` is the account of a bridge that is connected in `run`, repeated on every sync. The core sets `online` from
+  it and answers `run` only while it is null or equals the bound account. A restart of either side needs no replay.
+- **One bridge:** the runtime starts to stop the bridge after five seconds without a valid answer and ends it by force
+  three seconds later. The core admits another runtime only after ten seconds without contact. In the first ten seconds
+  after its own start, the core answers `idle` to a runtime that has no running bridge.
+- **New bundle:** after an update, a compatible runtime with a reviewed newer bundle keeps the binding, and the core
+  stores the new bundle id.
 
 `POST /v3/aira/link/event` carries one strict event with `schemaVersion: 3`, `runtimeId`, `attemptId` and `generation`:
 
-| `type`      | Extra fields                            | Effect                                         |
-| ----------- | --------------------------------------- | ---------------------------------------------- |
-| `code`      | `size`, `modules`, `ttlMs` (max 60 000) | Replaces the code in memory                    |
-| `linked`    | `account`                               | `awaiting_scan` becomes `linked_unapproved`    |
-| `connected` | `account`                               | Checks the binding; sets `online`              |
-| `failed`    | `reason`                                | Ends the attempt or the run with a reason code |
-| `unlinked`  |                                         | Confirms that the session is deleted           |
+| `type`     | Extra fields                   | Effect                                         |
+| ---------- | ------------------------------ | ---------------------------------------------- |
+| `code`     | `size`, `modules`, `expiresAt` | Replaces the code in memory                    |
+| `linked`   | `account`                      | `awaiting_scan` becomes `linked_unapproved`    |
+| `failed`   | `reason`                       | Ends the attempt or the run with a reason code |
+| `unlinked` |                                | Confirms that the session is deleted           |
+
+`expiresAt` is set once, when the bridge shows the code, and is at most 60 seconds ahead. A repeated event never extends
+it, and the core forgets an expired code.
 
 A second runtime id within ten seconds of the first is refused with 409 `runtime_conflict`. One installation never runs
 two bridges for one account.
@@ -164,9 +196,11 @@ two bridges for one account.
 ## Closed by Default
 
 Before each bridge start, the runtime checks every bundle file against the registry, and builds the bridge's
-environment from an empty one. It sets bot mode, an allowlist policy for direct messages with an empty allowlist, a
-disabled group policy, and no owner forwarding, read receipts or debug output. It passes on no inherited variable. The
-session directory must be private and hold only session files. Any difference keeps the bridge stopped.
+environment from an empty one. It also checks `treeId`. It sets bot mode, an allowlist policy for direct messages with
+an empty allowlist, a disabled group policy, and no owner forwarding, read receipts or debug output. It passes on no
+inherited variable. The session directory must be private and hold only session files. A pairing deletes only the
+session files of an earlier attempt, and refuses to start when anything else is present. Any difference keeps the bridge
+stopped.
 
 With these values the pinned bridge rejects every direct message, group message and status before it extracts text,
 downloads media or queues an event. The runtime reads the bridge's output to detect its state. It writes none of that
@@ -178,7 +212,7 @@ capability with their own contract.
 ## Recovery and Removal
 
 - **Restart:** the bridge starts only after the core confirms `ready`, the same generation and the same bundle.
-- **Core stopped:** the bridge stops within ten seconds.
+- **Core stopped:** the bridge ends within ten seconds.
 - **Unlink:** the core invalidates grants and leaves `ready` first. The runtime then stops the bridge, deletes the
   session and reports `unlinked`. The pinned bridge cannot log a device out, so the phone keeps listing it. The page
   always tells the owner to remove the device on the phone.
@@ -187,5 +221,5 @@ capability with their own contract.
   bridge stays stopped.
 - **Remove:** touches only the paths and the Compose project in the host receipt. It leaves chats and settings intact.
 - **Restore:** a backup holds the binding and the link credential, never the session. When a runtime reports
-  `hasSession: false` for a linked binding, the core moves it to `unlinked` with `session_missing` and invalidates its
-  grants.
+  another `session`, or none, for a linked binding, the core moves it to `unlinked` with `session_missing` and
+  invalidates its grants.

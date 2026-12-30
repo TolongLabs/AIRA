@@ -6,6 +6,7 @@ import { ensurePrivateToken, verifyStandaloneOwnerToken } from '../config/standa
 import {
   accountSchema,
   bundleIdSchema,
+  CODE_MAX_TTL_MS,
   eventSchema,
   LINK_LOSS_MS,
   LINK_TOKEN_FILE,
@@ -19,6 +20,8 @@ import {
 // The core's side of the managed WhatsApp runtime (docs/trd/whatsapp-runtime.md#pairing-states).
 
 const ATTEMPT_MS = 180_000
+/** After its own start the core starts no bridge, so that one still running can report first. */
+const START_WAIT_MS = 10_000
 
 const recordSchema = z.strictObject({
   schemaVersion: z.literal(1),
@@ -42,6 +45,12 @@ const recordSchema = z.strictObject({
   account: accountSchema.nullable(),
   /** The session still has to be deleted by the runtime. */
   cleanup: z.boolean()
+})
+const isLinked = (state: string): boolean => state === 'linked_unapproved' || state === 'ready'
+/** Each state has required fields. A record that breaks this is damaged and is never replaced. */
+const storedSchema = recordSchema.refine((value) => {
+  if (value.state === 'awaiting_scan') return value.attemptId !== null && value.expiresAt !== null
+  return !isLinked(value.state) || (value.attemptId !== null && value.bundleId !== null && value.account !== null)
 })
 type LinkRecord = z.infer<typeof recordSchema>
 export type LinkState = LinkRecord['state']
@@ -71,6 +80,8 @@ export interface LinkOptions {
   bundleId: string
   buildSha: string
   now?: () => Date
+  /** True while a Hermes route is connected. One installation uses one of the two. */
+  hermesActive?: () => boolean
   /** Every grant of this binding ends. It runs before the new binding is stored. */
   onBindingInvalidated?: (binding: { installationId: string; account: string }) => void
 }
@@ -80,7 +91,7 @@ interface Runtime {
   lastSeen: number
   compatible: boolean
   phase: RuntimePhase
-  connected: boolean
+  account: string | null
 }
 
 function parse<T>(schema: z.ZodType<T>, input: unknown): T {
@@ -97,8 +108,16 @@ export function createWhatsAppLink(options: LinkOptions) {
   const token = ensurePrivateToken(options.dataRoot, LINK_TOKEN_FILE)
   const path = join(options.dataRoot, 'standalone', 'whatsapp.json')
   let runtime: Runtime | undefined
-  let code: { size: number; modules: string; expiresAt: number } | undefined
+  let code: { size: number; modules: string; expiresAt: number } | 'expired' | undefined
+  /** The generation whose bridge reported another account. It holds even when the result cannot be stored. */
+  let refused: number | undefined
+  const startedAt = now().getTime()
 
+  // The link credential must open nothing else.
+  for (const other of ['owner.token', 'gateway.token']) {
+    if (readPrivateText(join(options.dataRoot, 'standalone', other), 65)?.trim() === token)
+      throw new Error('the link credential is not separate')
+  }
   const stored = readPrivateText(path, 4096)
   let record: LinkRecord =
     stored === undefined
@@ -114,10 +133,10 @@ export function createWhatsAppLink(options: LinkOptions) {
           account: null,
           cleanup: false
         }
-      : recordSchema.parse(JSON.parse(stored))
+      : storedSchema.parse(JSON.parse(stored))
 
   function commit(change: Partial<LinkRecord>): void {
-    const next = recordSchema.parse({ ...record, ...change })
+    const next = storedSchema.parse({ ...record, ...change })
     const body = JSON.stringify(next) + '\n'
     if (body === JSON.stringify(record) + '\n') return
     writePrivateText(path, body, true)
@@ -140,6 +159,7 @@ export function createWhatsAppLink(options: LinkOptions) {
   const alive = (): boolean => runtime !== undefined && now().getTime() - runtime.lastSeen < LINK_LOSS_MS
 
   function settle(): void {
+    if (code && code !== 'expired' && now().getTime() >= code.expiresAt) code = 'expired'
     if (record.state !== 'awaiting_scan') return
     if (now().getTime() >= Date.parse(record.expiresAt!)) endAttempt('expired', 'timeout')
     else if (!alive()) endAttempt('failed', 'runtime_lost')
@@ -155,8 +175,8 @@ export function createWhatsAppLink(options: LinkOptions) {
       generation,
       attemptId,
       expiresAt,
-      online: state === 'ready' && alive() && runtime!.connected,
-      account: state === 'linked_unapproved' || state === 'ready' ? account : null
+      online: state === 'ready' && refused !== generation && alive() && runtime!.account === account,
+      account: isLinked(state) ? account : null
     }
   }
 
@@ -168,8 +188,8 @@ export function createWhatsAppLink(options: LinkOptions) {
   function pair(input: unknown): LinkView {
     settle()
     requireGeneration(input)
-    if (record.state === 'awaiting_scan' || record.state === 'linked_unapproved' || record.state === 'ready')
-      throw new LinkError(409, 'pairing_in_progress')
+    if (record.state === 'awaiting_scan' || isLinked(record.state)) throw new LinkError(409, 'pairing_in_progress')
+    if (options.hermesActive?.()) throw new LinkError(409, 'hermes_route_active')
     if (!alive() || !runtime!.compatible) throw new LinkError(409, 'runtime_absent')
     commit({
       state: 'awaiting_scan',
@@ -188,7 +208,7 @@ export function createWhatsAppLink(options: LinkOptions) {
     const { attemptId } = parse(attemptBody, input)
     if (record.state !== 'awaiting_scan' || record.attemptId !== attemptId) throw new LinkError(410, 'code_expired')
     if (!code) throw new LinkError(409, 'code_pending')
-    if (now().getTime() >= code.expiresAt) throw new LinkError(410, 'code_expired')
+    if (code === 'expired') throw new LinkError(410, 'code_expired')
     return { size: code.size, modules: code.modules, expiresAt: new Date(code.expiresAt).toISOString() }
   }
 
@@ -229,7 +249,7 @@ export function createWhatsAppLink(options: LinkOptions) {
   function claim(runtimeId: string): Runtime {
     if (runtime && runtime.id !== runtimeId && alive()) throw new LinkError(409, 'runtime_conflict')
     if (runtime?.id !== runtimeId)
-      runtime = { id: runtimeId, lastSeen: now().getTime(), compatible: false, phase: 'idle', connected: false }
+      runtime = { id: runtimeId, lastSeen: now().getTime(), compatible: false, phase: 'idle', account: null }
     return runtime
   }
 
@@ -241,10 +261,10 @@ export function createWhatsAppLink(options: LinkOptions) {
     current.lastSeen = now().getTime()
     current.compatible = data.bundleId === options.bundleId && data.buildSha === options.buildSha
     current.phase = data.phase
-    if (data.phase !== 'running') current.connected = false
+    current.account = data.account
     if (current.compatible && record.state === 'absent') commit({ state: 'prepared' })
-    // A restored backup holds the binding but never the session.
-    if (!data.hasSession && (record.state === 'linked_unapproved' || record.state === 'ready')) {
+    // A restored backup holds the binding but never the session, and may be older than the session on disk.
+    if (isLinked(record.state) && data.session !== record.attemptId) {
       invalidate()
       commit({
         state: 'unlinked',
@@ -254,17 +274,27 @@ export function createWhatsAppLink(options: LinkOptions) {
         account: null
       })
     }
+    if (record.state === 'ready' && data.account !== null && data.account !== record.account)
+      refused = record.generation
+    if (record.state === 'ready' && refused === record.generation) {
+      try {
+        commit({ state: 'failed', reason: 'wrong_account' })
+      } catch {
+        // The answer below stops the bridge whether or not the result is stored.
+      }
+    }
+    if (current.compatible && isLinked(record.state)) commit({ bundleId: options.bundleId })
     if (!current.compatible && record.state === 'awaiting_scan') endAttempt('failed', 'bundle_mismatch')
-    const desired = !current.compatible
-      ? 'idle'
-      : record.cleanup
-        ? 'unlink'
-        : record.state === 'awaiting_scan'
-          ? 'pair'
-          : record.state === 'ready'
-            ? 'run'
-            : 'idle'
-    return { desired, attemptId: record.attemptId, generation: record.generation }
+    return { desired: desired(current), attemptId: record.attemptId, generation: record.generation }
+  }
+
+  function desired(current: Runtime): LinkAnswer['desired'] {
+    if (!current.compatible || options.hermesActive?.()) return 'idle'
+    const hasBridge = current.phase === 'pairing' || current.phase === 'running'
+    if (!hasBridge && now().getTime() - startedAt < START_WAIT_MS) return 'idle'
+    if (record.cleanup) return 'unlink'
+    if (record.state === 'awaiting_scan') return 'pair'
+    return record.state === 'ready' && refused !== record.generation ? 'run' : 'idle'
   }
 
   function event(input: unknown): void {
@@ -277,12 +307,19 @@ export function createWhatsAppLink(options: LinkOptions) {
     switch (data.type) {
       case 'code':
         if (record.state !== 'awaiting_scan') throw stale()
-        code = {
-          size: data.size,
-          modules: data.modules,
-          expiresAt: Math.min(now().getTime() + data.ttlMs, Date.parse(record.expiresAt!))
+        {
+          const expiresAt = Date.parse(data.expiresAt)
+          if (expiresAt > now().getTime() + CODE_MAX_TTL_MS) throw new LinkError(400, 'invalid_body')
+          // A repeat never extends a code, and an expired one stays forgotten.
+          if (expiresAt <= now().getTime()) return
+          if (code && code !== 'expired' && code.modules === data.modules) return
+          code = {
+            size: data.size,
+            modules: data.modules,
+            expiresAt: Math.min(expiresAt, Date.parse(record.expiresAt!))
+          }
+          return
         }
-        return
       case 'linked':
         // A repeat after a lost answer changes nothing.
         if ((record.state === 'linked_unapproved' || record.state === 'ready') && record.account === data.account)
@@ -290,11 +327,6 @@ export function createWhatsAppLink(options: LinkOptions) {
         if (record.state !== 'awaiting_scan') throw stale()
         if (record.account !== data.account) invalidate()
         commit({ state: 'linked_unapproved', account: data.account, expiresAt: null })
-        return
-      case 'connected':
-        if (record.state !== 'ready') throw stale()
-        if (data.account !== record.account) commit({ state: 'failed', reason: 'wrong_account' })
-        else runtime.connected = true
         return
       case 'failed':
         if (record.state === 'awaiting_scan') endAttempt(data.reason === 'timeout' ? 'expired' : 'failed', data.reason)
@@ -312,6 +344,11 @@ export function createWhatsAppLink(options: LinkOptions) {
       return candidate !== undefined && verifyStandaloneOwnerToken(token, candidate)
     },
     view,
+    /** A runtime is in contact or a pairing is open. A binding alone is not active. */
+    active(): boolean {
+      settle()
+      return alive() || record.state === 'awaiting_scan'
+    },
     pair,
     code: readCode,
     cancel,
