@@ -770,70 +770,16 @@ jobs:
           [ "$IMAGE_RESULT" = success ] || { echo "::error::Image build finished as $IMAGE_RESULT"; exit 1; }
           echo "Image build passed"
 
+  # Held (docs/trd/deployment.md#deploy-hold). It reaches no host and no secret, and it fails, so an undeployed commit
+  # is never green and is never promoted.
   deploy:
     needs: [check, site, scan, image, image-index]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, aira-dev2]
-    # A named environment makes each run a GitHub deployment, listed on the repository page.
-    environment:
-      name: production
-    # Worst case is lock wait plus a full pull budget plus the health and snapshot polls.
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    concurrency:
-      group: aira-deploy
-      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # Bun comes from the runner's tool cache; nothing is installed on the host itself.
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-
-      - run: bun install --frozen-lockfile --production --ignore-scripts
-
-      - name: Install the gateway directory mirror
+      - name: Report the deploy hold
         run: |
-          install -Dm644 deploy/host/sync-directory.py "$HOME/.local/lib/aira/sync-directory.py"
-          install -Dm644 deploy/host/aira-directory.service "$HOME/.config/systemd/user/aira-directory.service"
-          install -Dm644 deploy/host/aira-directory.path "$HOME/.config/systemd/user/aira-directory.path"
-          install -Dm755 deploy/host/owner-api-bridge.sh "$HOME/.local/lib/aira/owner-api-bridge.sh"
-          install -Dm644 deploy/host/aira-owner-api.socket "$HOME/.config/systemd/user/aira-owner-api.socket"
-          install -Dm644 deploy/host/aira-owner-api.service "$HOME/.config/systemd/user/aira-owner-api.service"
-          install -Dm644 deploy/host/model-probe.py "$HOME/.local/lib/aira/model-probe.py"
-          install -Dm644 deploy/host/aira-model-probe.socket "$HOME/.config/systemd/user/aira-model-probe.socket"
-          install -Dm644 deploy/host/aira-model-probe@.service "$HOME/.config/systemd/user/aira-model-probe@.service"
-          bun build scripts/dashboard-settings-host.ts --target=node --format=esm --outfile="$RUNNER_TEMP/aira-dashboard-settings.mjs"
-          install -Dm644 "$RUNNER_TEMP/aira-dashboard-settings.mjs" "$HOME/.local/lib/aira/dashboard-settings.mjs"
-          install -Dm644 deploy/host/aira-settings.socket "$HOME/.config/systemd/user/aira-settings.socket"
-          install -Dm644 deploy/host/aira-settings.service "$HOME/.config/systemd/user/aira-settings.service"
-          systemctl --user daemon-reload
-          systemctl --user enable --now aira-directory.path aira-owner-api.socket aira-model-probe.socket aira-settings.socket
-          systemctl --user try-restart aira-settings.service
-          systemctl --user start aira-directory.service
-
-      # The owner's `aira login` on this host matches the deployed commit (docs/trd/deployment.md#deploy).
-      # A failure here never blocks the chatbot deploy; the step shows red and the old CLI stays.
-      - name: Install the host CLI
-        continue-on-error: true
-        run: |
-          python3 - <<'EOF'
-          import sys
-          sys.path.insert(0, "deploy")
-          from cli.launcher import install_runtime
-          _, path, warnings = install_runtime(".")
-          print("aira:", path)
-          # The runner's shell has no ~/.local/bin on PATH; the owner's login shell does.
-          for warning in warnings:
-              if "not on PATH" not in warning:
-                  print("warning:", warning)
-          EOF
-
-      - name: Deploy on host
-        env:
-          SECRET_NTFY_URL: ${{ secrets.AIRA_NTFY_URL }}
-        run: |
-          if [ -n "$SECRET_NTFY_URL" ]; then export AIRA_NTFY_URL="$SECRET_NTFY_URL"; fi
-          bun scripts/deploy-host.ts --version "sha-${GITHUB_SHA::7}" --install "$HOME/aira"
+          echo "::error title=Deploy held::This commit was not deployed. See docs/trd/deployment.md#deploy-hold."
+          exit 1

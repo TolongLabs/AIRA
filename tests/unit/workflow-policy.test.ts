@@ -132,6 +132,24 @@ describe('workflow privilege policy', () => {
     expect(violations(workflows)).toEqual([])
   })
 
+  // The deploy hold (docs/trd/deployment.md#deploy-hold): nothing reaches the maintained host.
+  it('gives no job a self-hosted runner or an environment while deploys are held', () => {
+    for (const [file, workflow] of Object.entries(workflows)) {
+      for (const [name, job] of Object.entries(workflow.jobs)) {
+        for (const label of runners(job)) expect(label, `${file}:${name}`).toMatch(/^ubuntu-[\w.-]+$/)
+        expect(job.environment, `${file}:${name}`).toBeUndefined()
+      }
+    }
+  })
+
+  it('never reports a held deploy as a success', () => {
+    const job = workflows['ci.yml']!.jobs['deploy']!
+    expect(job.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/main'")
+    expect(job.steps).toHaveLength(1)
+    expect(job.steps![0]!.run!.trim().split('\n').at(-1)).toBe('exit 1')
+    expect(usesSecrets(job)).toBe(false)
+  })
+
   it('lets only the PR header job read pull requests', () => {
     const header = workflows['pr-header.yml']!
     expect(header.permissions).toEqual({ contents: 'read' })
