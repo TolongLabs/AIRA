@@ -1,4 +1,4 @@
-<!-- Rebase merge (`gh pr merge <n> --rebase --delete-branch`) after `check` and `scan` pass.
+<!-- Merge only as docs/references/git-workflow.md#the-loop says: an independent verdict on this exact head and base first.
 Images go up with `gh pr create --body-file body.md --attach ./diagram.svg`, never committed. -->
 
 ## Summary

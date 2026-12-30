@@ -686,14 +686,15 @@ When the host should wait longer for turns or health, or check releases more or 
 
 1. Set `AIRA_WAIT_FOR_IDLE_MS` or `AIRA_HEALTH_TIMEOUT_MS` in the environment the deploy runs in.
    The `config.yml` keys `deploy.waitForIdleMs` and `deploy.healthTimeoutMs` are never read.
-2. For the CI deploy, add the value to the env block of the deploy step in `.github/workflows/ci.yml`.
+2. CI deploys are [held](trd/deployment.md#deploy-hold), so no workflow step reads these values. An owner who runs
+   `scripts/deploy-host.ts` by hand sets them in that shell.
 3. For the timer path, add it to the `EnvironmentFile` named in `deploy/host/aira-updater.service`.
 4. Edit `OnUnitActiveSec` in `deploy/host/aira-updater.timer` to change how often the host looks
    for a release; `deploy.checkEveryMin` in `config.yml` has no effect.
 5. Reload the unit on the host after editing.
 
 Files: `scripts/deploy-host.ts`, `scripts/updater/main.ts`,
-`.github/workflows/ci.yml`, `deploy/host/aira-updater.service`, `deploy/host/aira-updater.timer`.
+`deploy/host/aira-updater.service`, `deploy/host/aira-updater.timer`.
 
 Check: `tests/unit/updater.test.ts`.
 
@@ -703,7 +704,7 @@ Contract: [Deployment](trd/deployment.md).
 
 When a deploy leaves the host in doubt.
 
-1. Read the append-only record file: `deploys.jsonl` in the install folder for the CI deploy,
+1. Read the append-only record file: `deploys.jsonl` in the install folder for `scripts/deploy-host.ts`,
    or `/var/lib/aira/deploys.jsonl` for the timer path.
 2. Check the outcome field: `failed_before_start` means nothing was started; `rolled_back` means
    a start, health or synthetic turn check failed and the previous image was restarted.

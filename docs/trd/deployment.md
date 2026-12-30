@@ -30,6 +30,7 @@ one night.
 - A workflow's default token reads repository contents only. A job that needs more declares it on that job.
 - **A pull request never gets a write token.** Every job that can run on `pull_request` has read permissions only. Package
   writes live in `image-cache`, `image-publish`, `image-index` and `promote`, and none of them runs on a pull request.
+  `promote` can also be started by hand.
 - No workflow uses `pull_request_target`, and no privileged job follows a pull request through `workflow_run`.
 - Every action is pinned to a full commit SHA, with its version in a comment.
 - A test reads the workflows and fails when one of these rules is broken. It proves what the files ask for. It does not
