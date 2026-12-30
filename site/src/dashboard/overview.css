@@ -288,7 +288,15 @@
 .insight-chats {
   grid-column: span 3;
 }
-.unit-matrix li:is([data-state='inactive'], [data-state='changes_pending'], [data-state='invalid_configuration']) svg {
+.unit-matrix
+  li:is(
+    [data-state='inactive'],
+    [data-state='changes_pending'],
+    [data-state='invalid_configuration'],
+    [data-state='breaker_open'],
+    [data-state='setup_required']
+  )
+  svg {
   color: var(--song);
 }
 .unit-matrix li[data-state='failed'] svg {
@@ -443,7 +451,14 @@
 .unit-matrix li[data-state='active'] {
   background: rgb(145 236 204 / 0.13);
 }
-.unit-matrix li:is([data-state='inactive'], [data-state='changes_pending'], [data-state='invalid_configuration']) {
+.unit-matrix
+  li:is(
+    [data-state='inactive'],
+    [data-state='changes_pending'],
+    [data-state='invalid_configuration'],
+    [data-state='breaker_open'],
+    [data-state='setup_required']
+  ) {
   background: rgb(255 202 105 / 0.22);
 }
 .unit-matrix li[data-state='failed'] {

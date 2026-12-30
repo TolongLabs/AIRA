@@ -46,12 +46,14 @@ export function hostSummary<T extends { services?: unknown; brain?: unknown }>(v
   return valid ? value : undefined
 }
 
-/** The stored configuration and the model that runs are two facts: files can be repaired, changed or damaged while an
- *  earlier revision answers, or while nothing does. Only both together make the model online. */
-function replyModel({ configuration, roles }: CoreHealth): string {
+/** What is stored and what can answer are separate facts, so the first match of the contract's table decides. */
+function replyModel({ configuration, roles: { main, fallback } }: CoreHealth): string {
+  const canAnswer = (role?: { configured: boolean; breakerOpen: boolean }) => !!role?.configured && !role.breakerOpen
   if (configuration === 'pending_activation') return 'changes_pending'
   if (configuration === 'invalid') return 'invalid_configuration'
-  return configuration === 'configured' && roles.main?.configured ? 'active' : 'inactive'
+  if (!main?.configured) return 'inactive'
+  if (!canAnswer(main) && !canAnswer(fallback)) return 'breaker_open'
+  return configuration === 'configured' ? 'active' : 'setup_required'
 }
 
 /** Standalone Service Health: three units, online only when the authenticated answer proves it. */

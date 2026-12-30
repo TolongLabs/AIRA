@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, get } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
@@ -103,33 +103,39 @@ describe('standalone dashboard readers', () => {
     }
     const model = async () => {
       const health = await core.checkedHealth()
-      return [health.roles.main?.configured, standaloneUnits(health)['Reply Model']]
+      return [health.configuration, health.roles.main?.configured, standaloneUnits(health)['Reply Model']]
     }
     await boot()
-    expect(await model()).toEqual([false, 'inactive'])
+    expect(await model()).toEqual(['setup_required', false, 'inactive'])
     const first = save(null, 'first')
-    expect(await model()).toEqual([false, 'changes_pending'])
+    expect(await model()).toEqual(['pending_activation', false, 'changes_pending'])
     store().requestActivation({ expectedRevision: first })
     await boot()
-    expect(await model()).toEqual([true, 'active'])
+    expect(await model()).toEqual(['configured', true, 'active'])
     // Saved over a running one, and then requested but unreadable at the restart: the first still answers.
     const second = save(first, 'second')
-    expect(await model()).toEqual([true, 'changes_pending'])
+    expect(await model()).toEqual(['pending_activation', true, 'changes_pending'])
     store().requestActivation({ expectedRevision: second })
     chmodSync(file(second), 0o644)
     await boot()
-    expect(await model()).toEqual([true, 'invalid_configuration'])
+    expect(await model()).toEqual(['invalid', true, 'invalid_configuration'])
     // Unreadable at the start and repaired later: the files are fine again, and still nothing runs.
     chmodSync(file(second), 0o600)
     const third = save(second, 'third')
     store().requestActivation({ expectedRevision: third })
     await boot()
-    expect(await model()).toEqual([true, 'active'])
+    expect(await model()).toEqual(['configured', true, 'active'])
+    // The pointer is gone while the core runs: nothing is stored, and the model still answers.
+    const pointer = join(root, 'standalone', 'models.json')
+    renameSync(pointer, pointer + '.moved')
+    expect(await model()).toEqual(['setup_required', true, 'setup_required'])
+    renameSync(pointer + '.moved', pointer)
+    expect(await model()).toEqual(['configured', true, 'active'])
     chmodSync(file(third), 0o644)
     await boot()
-    expect(await model()).toEqual([false, 'invalid_configuration'])
+    expect(await model()).toEqual(['invalid', false, 'invalid_configuration'])
     chmodSync(file(third), 0o600)
-    expect(await model()).toEqual([false, 'inactive'])
+    expect(await model()).toEqual(['configured', false, 'inactive'])
   })
 })
 
