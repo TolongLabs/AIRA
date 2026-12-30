@@ -387,12 +387,15 @@ it('ends access that stopped working when the person is blocked', async () => {
   f.decide('allow')
   const feature = (on: boolean) =>
     f.storage.tx((db) => db.prepare("UPDATE setting SET value=? WHERE key='features.agents'").run(String(on)))
+  f.delivered()
   feature(false)
   await f.send('/dev')
-  f.decide('block')
-  feature(true)
-  expect(f.person()).toMatchObject({ allowed: false, request: { state: 'blocked' } })
   f.delivered()
+  // The owner can turn Agents on again first. The block still tells the person nothing.
+  feature(true)
+  f.decide('block')
+  expect(f.person()).toMatchObject({ allowed: false, request: { state: 'blocked' } })
+  expect(f.delivered()).toEqual([])
   await f.send('/dev')
   expect(f.delivered()).toEqual(['*Not Available To You Yet*\nAsk The Person Who Runs This Bot'])
   f.decide('unblock')
@@ -418,4 +421,39 @@ it('returns /dev to ordinary chat in a muted DM whose access was removed', async
   f.mute()
   expect(await f.send('/dev')).toBe(false)
   expect(f.delivered()).toEqual([])
+})
+
+it('sends one approval even when an earlier one still waits', async () => {
+  const f = fixture()
+  await f.send('/dev')
+  f.decide('allow')
+  const { id } = f.poll().deliveries[0]!
+  f.agents.outbox.ack(id, f.agents.outbox.claim(id, f.runtime.now())!.chat, 'failed', [])
+  f.storage.tx((db) => db.exec("UPDATE setting SET value='false' WHERE key='features.agents'"))
+  f.advance(1000)
+  await f.send('/dev')
+  f.decide('allow')
+  f.advance(10_000)
+  expect(f.delivered()).toEqual(['*You Can Connect Your Agent Now*\nSend `/dev`'])
+})
+
+it('treats a reply to a request answer as ordinary chat', async () => {
+  const f = fixture()
+  await f.send('/dev')
+  const { id } = f.poll().deliveries[0]!
+  const claim = f.agents.outbox.claim(id, f.runtime.now())!
+  const ack = () => f.agents.outbox.ack(id, claim.chat, 'confirmed', ['native'])
+  expect(ack()).toBe(true)
+  // The adapter repeats an acknowledgement whose answer was lost.
+  expect(ack()).toBe(true)
+  expect(f.agents.outbox.quoted('peer@lid', 'native', '')).toBe('other')
+  expect(f.mark()).toBeUndefined()
+})
+
+it('reports a request as changed when its only DM went inactive', async () => {
+  const f = fixture()
+  await f.send('/dev')
+  const { at } = f.person().request!
+  f.storage.tx((db) => db.exec("UPDATE chat SET status='pending' WHERE wa_id='peer@lid'"))
+  expect(() => f.decide('allow', at)).toThrow('This request has changed')
 })

@@ -54,7 +54,7 @@ export function withEndNotices(
 ): EndAccess {
   return (scope, reason, change) => {
     runtime.storage.tx((db) => {
-      const notify = reason !== 'user' && scope !== 'cards' && runtime.config.enabled === 'on'
+      const notify = reason !== 'user' && reason !== 'block' && scope !== 'cards' && runtime.config.enabled === 'on'
       const receivers = notify
         ? targets(db, scope).flatMap((row) => {
             const chat = allowedDm(runtime, db, row.subject_id)

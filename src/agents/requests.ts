@@ -32,6 +32,11 @@ export function accessRequest(db: Db, subject: string, now: Date) {
     .get(subject, before(now, 7), before(now, 1))
 }
 
+/** These two say nothing about a session, so a reply to one is ordinary chat. */
+export function isReceipt(reason: string | null) {
+  return reason === answers.pending || reason === answers.refused
+}
+
 /**
  * Whether an outbox row is the fixed answer to a request, and still true. Null for every other row. Agents is off in
  * that DM, so this is the only text that may leave it. A decision makes an unsent answer false, also for a later request.
@@ -43,9 +48,12 @@ export function requestAnswer(
   subject: string,
   now: Date
 ): boolean | null {
-  // Access can end before its approval is sent.
-  if (row.reason === ACCESS_APPROVED) return !!allowedDm(runtime, db, subject)
-  if (row.reason !== answers.pending && row.reason !== answers.refused) return null
+  // Access can end, or be approved again, before an approval is sent.
+  if (row.reason === ACCESS_APPROVED) {
+    const since = db.prepare<[string], string>('SELECT changed_at FROM agent_person WHERE subject_id=?').pluck()
+    return !!allowedDm(runtime, db, subject) && row.created_at >= since.get(subject)!
+  }
+  if (!isReceipt(row.reason)) return null
   const open = accessRequest(db, subject, now)
   return (
     !!open && row.created_at >= open.requested_at && (open.state === 'pending') === (row.reason === answers.pending)
