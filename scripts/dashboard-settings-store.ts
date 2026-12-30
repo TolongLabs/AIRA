@@ -35,6 +35,8 @@ interface Pending {
   prepare?: { before: string; file: FileName }
   files: FileName[]
   phase: 'pending' | 'applying' | 'restored' | 'failed'
+  /** The earlier files are being put back. Stored first, so a restart goes on with that. */
+  restoring?: true
 }
 
 /** Replace on one filesystem, with private permissions, before acknowledging a save. */
@@ -180,15 +182,21 @@ export class DashboardSettingsStore {
     this.setState(state)
     rmSync(join(this.dir, 'pending.write'), { force: true })
   }
-  /** `preparing` is the revision of an Apply that was accepted and has not reached the store yet. */
-  snapshot(router: RouterStatus, preparing?: string): HostSettingsSnapshot {
+  /** `inHand` is the Apply that this process works on; its revision counts before the store has heard of it. An
+   *  activation in the store that nothing works on needs attention, so it is not reported as under way. */
+  snapshot(router: RouterStatus, inHand?: { revision?: string }): HostSettingsSnapshot {
     const { config, env } = this.files()
     const revision = this.revision(config, env)
     const phase = this.pending()?.phase ?? 'current'
     const entries = new Map(assignments(env).map((e) => [e.key, e.present]))
     return {
       revision,
-      state: phase === 'pending' && preparing === revision ? 'applying' : phase,
+      state:
+        phase === 'pending' && inHand?.revision === revision
+          ? 'applying'
+          : phase === 'applying' && !inHand
+            ? 'failed'
+            : phase,
       router,
       fields: hostConfigFields(parseConfig(config)),
       credentials: Object.entries(credentialPurposes).map(([name, purpose]) => ({
@@ -292,24 +300,42 @@ export class DashboardSettingsStore {
     try {
       await recreate()
     } catch {
-      for (const name of state.files)
-        replace(join(this.root, name), readFileSync(join(this.dir, name + '.previous'), 'utf8'))
-      try {
-        await recreate()
-      } catch {
-        state.phase = 'failed'
-        const restored = this.files()
-        state.revision = this.revision(restored.config, restored.env)
-        this.setState(state)
-        throw new SettingsError(503, 'Recovery needs attention on the host')
-      }
-      state.phase = 'restored'
-      state.files = []
+      state.restoring = true
       this.setState(state)
-      for (const name of ['config.yml', '.env']) rmSync(join(this.dir, name + '.previous'), { force: true })
-      throw new SettingsError(409, 'The core did not become healthy. The previous settings were restored.')
+      return this.restore(state, recreate)
     }
     rmSync(join(this.dir, 'state.json'), { force: true })
     for (const name of state.files) rmSync(join(this.dir, name + '.previous'), { force: true })
+  }
+  /** Puts the earlier files back and starts them. It always throws: the Apply did not succeed. */
+  private async restore(state: Pending, recreate: () => Promise<void>): Promise<never> {
+    for (const name of state.files)
+      replace(join(this.root, name), readFileSync(join(this.dir, name + '.previous'), 'utf8'))
+    delete state.restoring
+    try {
+      await recreate()
+    } catch {
+      state.phase = 'failed'
+      const restored = this.files()
+      state.revision = this.revision(restored.config, restored.env)
+      this.setState(state)
+      throw new SettingsError(503, 'Recovery needs attention on the host')
+    }
+    state.phase = 'restored'
+    state.files = []
+    this.setState(state)
+    for (const name of ['config.yml', '.env']) rmSync(join(this.dir, name + '.previous'), { force: true })
+    throw new SettingsError(409, 'The core did not become healthy. The previous settings were restored.')
+  }
+  /** A restart of this service interrupted an activation or its rollback. */
+  interrupted() {
+    return this.pending()?.phase === 'applying'
+  }
+  /** Goes on with an activation, or its rollback, that a restart of this service interrupted. */
+  async resume(recreate: () => Promise<void>) {
+    const state = this.pending()
+    if (state?.phase !== 'applying') return
+    if (state.restoring) return this.restore(state, recreate)
+    await this.apply(state.revision, recreate)
   }
 }

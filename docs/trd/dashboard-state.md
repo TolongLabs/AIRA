@@ -327,11 +327,15 @@ arrives later ends the Apply. **Changes are active** stands only while the newes
 host read that no longer counts is not shown at all, so no control acts on its revision. The host's fields, those of
 every settings group included, are disabled while its Save is out. Once an Apply has ended in any way, a lost, refused
 or silent one included, the page shows no running model, status or limit from before it: they return with a read of the
-running settings that started after the settings read had settled what the host does. The same holds whenever a settings
-read shows another revision or state than the one before it, because another session can have activated something in
-between. The host reports an accepted Apply as `applying` from its first check on, also while it still prepares the
-container. A manual refresh has no deadline: its answer counts, however late, unless a newer read or write came first.
-The page looks at the host no later than the deadline, and not again after it.
+running settings that started after the settings read had settled what the host does. The running settings are always
+read after the host has answered or has failed to, and they are shown only while the host's state and revision are the
+ones they were read under: another session can have activated something in between, also before this page heard from the
+host. The model status is first read once the running settings are, and a later revision drops it. The host reports an
+accepted Apply as `applying` from its first check on, also while it still prepares the container. It stores a rollback
+before it puts the earlier files back, and after a restart of its service it goes on with the activation or the rollback
+that was interrupted. An activation in its store that nothing works on is reported as `failed`. A manual refresh has no
+deadline: its answer counts, however late, unless a newer read or write came first. The page looks at the host no later
+than the deadline, and not again after it.
 
 On a standalone page the model status shows the last call, and the check and balance that an earlier refresh left in the
 core. The live check of [Model Status](site.md#model-status) runs when the owner presses **Refresh status**, never on

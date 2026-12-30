@@ -17,8 +17,8 @@ export interface Async<T> {
   forget: () => void
 }
 
-/** GET a JSON endpoint, with the failure surfaced instead of swallowed. */
-export function useApi<T>(path: string | null): Async<T> {
+/** GET a JSON endpoint, with the failure surfaced instead of swallowed. With `manual` the caller starts every read. */
+export function useApi<T>(path: string | null, manual = false): Async<T> {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -46,11 +46,11 @@ export function useApi<T>(path: string | null): Async<T> {
   useEffect(() => {
     setData(null)
     setError(null)
-    void reload()
+    if (!manual) void reload()
     return () => {
       generation.current++
     }
-  }, [reload])
+  }, [reload, manual])
   const forget = useCallback(() => {
     generation.current++
     setLoading(false)

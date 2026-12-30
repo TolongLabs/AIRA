@@ -97,7 +97,7 @@ export function ModelCards({
                   <h2>{title}</h2>
                   <span data-configured={false}>Unavailable</span>
                 </div>
-                <p>The stored settings of this model cannot be read.</p>
+                <p>The Stored Settings of This Model Cannot Be Read.</p>
               </section>
             )
           return (
@@ -114,7 +114,7 @@ export function ModelCards({
         })}
       </div>
       <div className="core-model-status-actions">
-        <Button size="sm" disabled={status.loading || !canRefresh} onClick={status.refresh}>
+        <Button size="sm" disabled={status.loading || !canRefresh || unavailable} onClick={status.refresh}>
           <RefreshCw size={15} /> Refresh status
         </Button>
       </div>
