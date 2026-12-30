@@ -87,6 +87,9 @@ export function createAgentsAdmin(
           )
           .get(subjectId)
         if (!person) {
+          // The only DM of someone who asked can go inactive while the owner looks at the request.
+          if (db.prepare('SELECT 1 FROM agent_request WHERE subject_id=?').get(subjectId))
+            throw new AgentError('stale_request', 'This request has changed')
           throw new AgentError('unknown_person', 'Unknown person')
         }
         const now = runtime.now()
@@ -151,9 +154,9 @@ export function createAgentsAdmin(
             writer
               .prepare('UPDATE agent_request SET state=?,decided_at=? WHERE subject_id=?')
               .run(change === 'block' ? 'blocked' : 'declined', at, subjectId)
-          // Someone whose access stopped working can ask again. A block must end that access for good.
+          // Someone whose access stopped working can ask again. A block must end that access for good, silently.
           if (change === 'block' && previous === 'allowed')
-            options.endAccess({ person: subjectId }, 'operator', (writer) => {
+            options.endAccess({ person: subjectId }, 'block', (writer) => {
               decide(writer)
               removeAccess(writer)
               audit(writer, 'removed')

@@ -5,7 +5,7 @@ import type { Db } from '../storage/database.js'
 import { type DeliverySettings, mayDeliver } from '../turn/deliver.js'
 import { allowedDm } from './membership.js'
 import { type CardOptions, cardClock, renderCard, renderList } from './render.js'
-import { requestAnswer } from './requests.js'
+import { isReceipt, requestAnswer } from './requests.js'
 import { agentPath, requireTextSlot, unlinkIfPresent } from './spool.js'
 import {
   AgentError,
@@ -526,10 +526,12 @@ export function createOutbox(
           // entry even if the first acknowledgement response was lost before the retry sweep.
           return row.attempts > 0 && outcome === 'failed'
         } else if (row.state === 'confirmed' && outcome === 'confirmed') {
+          if (isReceipt(row.reason)) return true
           const known = db.prepare(`SELECT 1 FROM agent_native WHERE chat_id=? AND native_mid=?
             AND for_subject_id=? AND about IS ? AND moment=?`)
           return nativeIds.every((mid) => !!known.get(row.chat_id, mid, row.for_subject_id, row.about, row.moment))
         } else if (row.state !== 'unknown') return row.state === outcome
+        if (isReceipt(row.reason)) return true
         // A late acknowledgement can identify a quote but never reopen a lost claim.
         const insert = db.prepare(`INSERT INTO agent_native
           (chat_id,native_mid,session_id,about,moment,for_subject_id,sent_at,kept_until)
@@ -549,7 +551,12 @@ export function createOutbox(
         if (!id) return 'other'
         if (db.prepare('SELECT 1 FROM agent_native WHERE chat_id=? AND native_mid=?').get(id, mid)) return 'agent'
         if (
-          db.prepare("SELECT 1 FROM agent_outbox WHERE chat_id=? AND state='unknown' AND preview_hash=?").get(id, hash)
+          db
+            .prepare<[unknown, string], { reason: string | null }>(
+              "SELECT reason FROM agent_outbox WHERE chat_id=? AND state='unknown' AND preview_hash=?"
+            )
+            .all(id, hash)
+            .some((row) => !isReceipt(row.reason))
         )
           return 'lost'
         if (db.prepare("SELECT 1 FROM agent_outbox WHERE chat_id=? AND state='claimed'").get(id)) return 'unsettled'

@@ -121,6 +121,8 @@ answer. Mark these replies in the outbox with the reason `access_pending` or `ac
 text that can leave a DM where Agents is off, and a decision cancels one that no longer holds. Any waiting
 delivery gives its chat an `off` mark when Agents is off there, because the adapter sends only to marked chats.
 
+Do not keep the native id of these answers. They hold nothing about a session, so a reply to one is ordinary chat.
+
 A receipt is checked before anything else, even while Agents is off, so a retry never gets a second answer. After five seconds without a usable
 answer the adapter cannot know whether the core kept the request. It prefers a possible second reply to a lost message.
 
