@@ -143,6 +143,8 @@ class UpdateTests(unittest.TestCase):
             (update, "_ensure_pin", {"side_effect": pin}),
             (update, "_docker_image_id", {"side_effect": lambda ref: self.OLD if ":prev-" in ref else self.NEW}),
             (update, "_docker_label", {"return_value": "1"}),
+            # The look for a runtime without a receipt: this host's Docker is never asked.
+            (whatsapp, "_docker", {"side_effect": lambda argv, *_a: (0, "[]" if "ls" in argv else "0", "")}),
             (install, "check_native_platform", {"return_value": "linux/amd64"}),
             (install, "normalize_native_arch", {"return_value": "amd64"}),
             (compose, "image_platform", {"return_value": "linux/amd64"}),

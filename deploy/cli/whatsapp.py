@@ -501,8 +501,8 @@ def _file_identity(path, absent):
 
 
 def _live(entries):
-    """Whether a container may still write to the session."""
-    return any(e["State"] not in ("created", "exited", "dead") for e in entries)
+    """Whether a bridge runs, which rewrites its session files all the time. Any other state proves no such writer."""
+    return any(e["State"] == "running" for e in entries)
 
 
 def _identity(root, receipt, entries, live):
@@ -602,10 +602,10 @@ def _guard_record(path):
 
 def _hermes_route(home, report):
     """Fail closed: only an absent or exactly disconnected receipt proves there is no attachment."""
-    if report["state"].get("hermes") == "connected" or report.get("hermesRoute"):
-        return True
     private = home / "data" / "standalone"
     record, host = _guard_record(private / "hermes.json"), _guard_record(private / "attach-host.json")
+    if report["state"].get("hermes") == "connected" or report.get("hermesRoute"):
+        return True
     if record is None:
         return host is not None
     try:
@@ -647,6 +647,8 @@ def plan(args, home, manifest):
         raise required
     install.check_native_platform()
     report = install.observe(home, manifest)
+    if report.get("dockerUnverified"):
+        raise _unverified()
     if report["state"]["service"] != "running" or report["state"]["installation"] != "installed":
         raise required
     if report["imageId"] is None:
@@ -657,11 +659,11 @@ def plan(args, home, manifest):
     if manifest.uid != os.geteuid() or manifest.gid != os.getegid():
         raise conflict_error("path_unwritable", "The install belongs to another user.",
                              recovery="Use the installation owner.")
-    try:
-        label = update._docker_label(manifest.imageId, IMAGE_LABEL)
-    except compose.RunError as exc:
-        raise operational_error("docker_unreachable", "The image could not be inspected.", "plan") from exc
-    if label != "1":
+    code, label, _ = _docker(["docker", "image", "inspect", "--format", '{{index .Config.Labels "%s"}}' % IMAGE_LABEL,
+                              manifest.imageId], 10)
+    if code != 0:
+        raise _unverified()
+    if label.strip() != "1":
         raise prereq_error("image_unsupported", "The installed image has no managed WhatsApp runtime.",
                            "Run aira update to a release that includes it.")
     if shutil.disk_usage(home).free < MIN_FREE_BYTES:
@@ -820,16 +822,20 @@ def _prune(manifest, root, bundles, keep):
     for old in set(bundles) - keep:
         path = root / "runtime" / old
         if _present(path):
+            _refuse_mounts(root)
             # It takes the place of an empty staging directory first, so an interruption never leaves half a bundle.
             aside = Path(tempfile.mkdtemp(prefix=_stage_prefix(manifest), dir=root))
             path.rename(aside)
+            # Gone from the disk before a receipt stops naming it.
+            install.fsync_dir(root / "runtime")
             shutil.rmtree(aside)
     return {k: v for k, v in bundles.items() if k in keep}
 
 
 def _still_alone(home, manifest):
-    """Staging takes minutes. Nothing else may reach the session when the runtime is replaced or started."""
-    containers(home, manifest, read_receipt(home, manifest), preparing=True)
+    """Staging takes minutes. When the runtime is replaced or started, the directory must still be ours, without a
+    mount, and nothing else may reach the session."""
+    containers(home, manifest, scan(home, manifest), preparing=True)
 
 
 def apply(home, manifest, planned):
@@ -866,6 +872,8 @@ def apply(home, manifest, planned):
     # The receipt comes before anything it names, so any interruption from here reads as `prepared` and ours.
     tree = planned["treeId"]
     if tree:
+        # An earlier publication may have failed exactly at writing this directory through.
+        install.fsync_dir(root / "runtime")
         try:
             announce(tree)
         except OSError:
@@ -885,11 +893,11 @@ def apply(home, manifest, planned):
     install.ensure_private_dir(root / "session")
     rendered = render_compose(planned["repoRoot"], home, manifest, bundle["id"], tree, manifest.imageId)
     install.atomic_write_text(root / "compose.yml", rendered)
-    # Download and installation take minutes, and a restore may have replaced a credential meanwhile.
+    _still_alone(home, manifest)
+    # A restore may have replaced a credential meanwhile. This is the last look: only the start follows.
     if _credentials(home) != planned["credentials"]:
         raise _conflict("A private credential of the core changed during the preparation. Nothing was started.",
                         "Run aira doctor, then repeat aira whatsapp prepare --apply.")
-    _still_alone(home, manifest)
     progress("Starting the WhatsApp runtime.")
     code, _, _ = _compose(home, project_name(manifest), ["up", "-d", "--pull", "never"])
     if code != 0 or not _container_current(containers(home, manifest, read_receipt(home, manifest)), manifest.imageId):
@@ -974,10 +982,12 @@ def _status(home, manifest):
         if receipt is None:
             _refuse_leftovers(home / "whatsapp")
     report = install.observe(home, manifest)
+    core_image = report.get("imageId")
     return report, {
         "stage": receipt["stage"] if receipt else "absent", "container": container,
         "bundleId": receipt["bundleId"] if receipt else None, "imageId": image,
-        "imageCurrent": image == manifest.imageId if image else None,
+        # Against the image that the core runs: an interrupted update can leave another one in the manifest.
+        "imageCurrent": image == core_image if image and core_image else None,
         "core": core_state(home, report),
     }
 
@@ -1006,12 +1016,14 @@ def _run(args, home, manifest):
         planned = plan(args, home, manifest)
         detail, shown = _detail(home, manifest, planned, False), planned["identity"]
         if args.apply:
-            if not planned["unchanged"]:
+            asked = not planned["unchanged"]
+            if asked:
                 _confirm(args, "Prepare and start the WhatsApp runtime?", detail)
             with install.DeployLock(home):
                 manifest = install.read_manifest(home)
                 planned = plan(args, home, manifest)
-                if not planned["unchanged"]:
+                # What was shown can also have been finished by another command meanwhile.
+                if asked or not planned["unchanged"]:
                     _still_approved(args, (detail, shown),
                                     (_detail(home, manifest, planned, False), planned["identity"]))
                 detail = _detail(home, manifest, planned, True)

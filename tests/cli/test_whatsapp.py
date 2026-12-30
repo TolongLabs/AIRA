@@ -21,6 +21,7 @@ REPO = Path(__file__).resolve().parents[2]
 IMAGE = "sha256:" + "a" * 64
 NEXT_IMAGE = "sha256:" + "b" * 64
 SECRET = "not-a-real-value"
+OBSERVE = install.observe
 FILES = {name: f"// fixture {name}\n".encode() for name in ("bridge.js", "package.json", "package-lock.json")}
 
 
@@ -39,7 +40,8 @@ class Docker:
         self.daemon, self.listing = "daemon-fixture-1", None
         self.other_mounts, self.ps_code, self.ps_out, self.total = {}, 0, None, None
         self.up_error, self.compose_ps, self.bundle = False, None, None
-        self.totals, self.on_down = [], None
+        self.totals, self.on_down, self.on_list = [], None, None
+        self.running_state = "running"
         self.container, self.second, self.session = "c" * 64, None, None
 
     def read_output(self, argv, limit, timeout_s):
@@ -50,6 +52,8 @@ class Docker:
         self.calls.append(argv)
         out, code = "", 0
         if argv[1:3] == ["image", "inspect"]:
+            if self.label is None:
+                return 1, "", SECRET
             out = self.label
         elif argv[1:3] == ["compose", "ls"]:
             out = json.dumps([self.project] if self.project else []) if self.listing is None else self.listing
@@ -68,6 +72,8 @@ class Docker:
                 known = self.totals.pop(0)
             out = str(known) if "{{.Containers}}" in argv else self.daemon
         elif argv[1] == "ps":
+            if self.on_list and self.on_list():
+                self.on_list = None
             ids = [e["ID"] for e in self.entries()] + list(self.other_mounts)
             return self.ps_code, "".join(i + "\n" for i in ids) if self.ps_out is None else self.ps_out, SECRET
         elif argv[1] == "inspect" and "{{json .Id}}" in argv[3]:
@@ -101,7 +107,7 @@ class Docker:
 
     def entries(self):
         """The runtime's container, and the one a stopped replacement left beside it."""
-        ids = [(self.container, "running")] * bool(self.project) + [("d" * 64, "created")] * bool(self.second)
+        ids = [(self.container, self.running_state)] * bool(self.project) + [("d" * 64, "created")] * bool(self.second)
         return [{"ID": cid, "Service": "whatsapp", "State": state} for cid, state in ids]
 
     def ran(self, word):
@@ -146,7 +152,7 @@ class WhatsAppTests(unittest.TestCase):
         self.docker.registry = self.registry
         self.patch(patch.object(whatsapp, "_read_output", self.docker.read_output))
         self.state = {"installation": "installed", "service": "running", "hermes": "detected"}
-        self.image_known = True
+        self.image_known, self.core_image = True, None
         self.downloads = []
         self.served = dict(FILES)
         self.free = 10 * 1024 ** 3
@@ -154,6 +160,8 @@ class WhatsAppTests(unittest.TestCase):
         self.patch(patch.object(compose.shutil, "which", return_value="/usr/bin/docker"))
         self.patch(patch.object(install, "check_native_platform"))
         self.patch(patch.object(install, "observe", self.observe))
+        # No test reaches the loopback port of an installation that may run on this host.
+        self.patch(patch.object(compose, "http_request", return_value=(0, b"", "unreachable")))
         self.patch(patch.object(whatsapp, "download", self.download))
         self.patch(patch.object(whatsapp.shutil, "disk_usage", lambda _: SimpleNamespace(free=self.free)))
 
@@ -168,7 +176,7 @@ class WhatsAppTests(unittest.TestCase):
 
     def observe(self, home, manifest):
         return {"state": dict(self.state), "checks": [], "warnings": [], "mode": "standalone",
-                "imageId": manifest.imageId if self.image_known else None,
+                "imageId": (self.core_image or manifest.imageId) if self.image_known else None,
                 "dashboard": {"url": "http://127.0.0.1:9890/overview", "sitePort": 9890}}
 
     def download(self, url):
@@ -1028,7 +1036,8 @@ class WhatsAppTests(unittest.TestCase):
 
     def test_an_attachment_record_that_cannot_be_read_is_a_conflict(self):
         self.private("data/standalone/hermes.json", '{"schemaVersion":1,"state":"disconnected"}')
-        real_open, real_lstat = os.open, os.lstat
+        # Path.lstat itself: Python 3.12 answers it through os.stat, and 3.14 through os.lstat.
+        real_open, real_lstat = os.open, Path.lstat
 
         def unreadable(path, *rest, **options):
             if str(path).endswith("standalone/hermes.json"):
@@ -1041,7 +1050,7 @@ class WhatsAppTests(unittest.TestCase):
             return real_lstat(path, *rest, **options)
         with patch.object(os, "open", unreadable):
             self.refused("whatsapp_state_conflict", 4)
-        with patch.object(os, "lstat", unknown):
+        with patch.object(Path, "lstat", unknown):
             self.refused("whatsapp_state_conflict", 4)
 
     def test_a_listing_that_misses_a_container_is_unverified(self):
@@ -1078,14 +1087,151 @@ class WhatsAppTests(unittest.TestCase):
             self.assertEqual(self.published(), set(receipt["bundles"]))
 
     def test_a_guard_that_cannot_be_looked_up_stops_preparation(self):
-        real = os.lstat
+        real = Path.lstat
         for name in ("data/standalone/attach-host.json", "update.json"):
-            def failing(path, *rest, broken=str(self.home / name), **options):
-                if os.fspath(path) == broken:
+            def failing(path, *rest, broken=self.home / name, **options):
+                if path == broken:
                     raise OSError(5, "Input/output error")
                 return real(path, *rest, **options)
-            with patch.object(os, "lstat", failing):
+            with patch.object(Path, "lstat", failing):
                 self.refused("whatsapp_state_conflict", 4)
+
+    def test_a_guard_record_counts_also_under_a_connected_report(self):
+        self.state["hermes"] = "connected"
+        self.private("data/standalone/hermes.json", '{"schemaVersion":1,"state":"connected"}')
+        self.private("data/standalone/attach-host.json", "{}")
+        (self.home / "data/standalone/attach-host.json").chmod(0o644)
+        self.refused("whatsapp_state_conflict", 4)
+        (self.home / "data/standalone/attach-host.json").chmod(0o600)
+        self.refused("hermes_route_active", 4)
+
+    def test_a_host_mount_that_appears_during_preparation_is_never_used(self):
+        self.prepare()
+        old, root, real = self.bundle_id, self.home / "whatsapp", Path.read_text
+        point = []
+
+        def mounts(path, *rest, **options):
+            text = real(path, *rest, **options)
+            return text + "".join(f"9 1 0:9 / {p} rw - tmpfs x rw\n" for p in point) \
+                if str(path) == "/proc/self/mountinfo" else text
+        for name, below in (("_install_packages", f"runtime/{old}"), ("render_compose", "session")):
+            self.next_bundle()
+            staged, ups = getattr(whatsapp, name), len(self.docker.ran("up"))
+
+            def meanwhile(*args, staged=staged, below=below):
+                point.append(str(root / below))
+                return staged(*args)
+            with patch.object(Path, "read_text", mounts), patch.object(whatsapp, name, meanwhile):
+                self.assert_error(self.prepare(), "whatsapp_state_conflict", 4)
+            self.assertEqual(len(self.docker.ran("up")), ups, name)
+            self.assertTrue((root / "runtime" / old / "bridge.js").exists(), name)
+            point.clear()
+        # One that appears while the container starts is not descended into either.
+        self.next_bundle()
+        up = whatsapp._compose
+
+        def started(home, project, args):
+            if "up" in args:
+                point.append(str(root / "runtime" / old))
+            return up(home, project, args)
+        with patch.object(Path, "read_text", mounts), patch.object(whatsapp, "_compose", started):
+            self.assert_error(self.prepare(), "whatsapp_state_conflict", 4)
+        self.assertTrue((root / "runtime" / old / "bridge.js").exists())
+        point.clear()
+        self.assertEqual(self.prepare()[0], 0)
+        self.assertEqual(self.published(), {self.receipt()["bundleId"]})
+
+    def test_a_credential_replaced_during_the_last_listing_is_never_mounted(self):
+        rendered = self.home / "whatsapp/compose.yml"
+
+        def restore():
+            if rendered.exists():
+                self.private("data/standalone/whatsapp-link.token", "ab" * 32 + "\n")
+                return True
+        self.docker.on_list = restore
+        self.assertNotEqual(self.prepare()[0], 0)
+        self.assertIsNone(self.docker.on_list)
+        self.assertFalse(self.docker.ran("up"))
+
+    def test_a_repeat_writes_the_published_directory_through(self):
+        real_sync, real_rename, synced = install.fsync_dir, Path.rename, []
+        broken = [True]
+
+        def sync(directory):
+            if Path(directory).name == "runtime":
+                if broken:
+                    raise OSError(5, "Input/output error")
+                synced.append((self.receipt()["stage"], sorted(self.published())))
+            return real_sync(directory)
+
+        def rename(path, target):
+            if broken and path.parent.name == "runtime":
+                raise OSError(5, "Input/output error")
+            return real_rename(path, target)
+        with patch.object(install, "fsync_dir", sync), patch.object(Path, "rename", rename):
+            self.assertNotEqual(self.prepare()[0], 0)
+            self.assertEqual((self.receipt()["stage"], self.published()), ("prepared", {self.bundle_id}))
+            # Still broken: a repeat never calls it installed.
+            self.assertNotEqual(self.prepare()[0], 0)
+            self.assertEqual(self.receipt()["stage"], "prepared")
+            self.assertFalse(self.docker.ran("up"))
+            broken.clear()
+            self.assertEqual(self.prepare()[0], 0)
+            self.assertEqual(synced[0], ("prepared", [self.bundle_id]))
+            # A bundle that was moved out goes from the disk before the receipt stops naming it.
+            synced.clear()
+            self.next_bundle()
+            self.assertEqual(self.prepare()[0], 0)
+        self.assertEqual(synced[-1], ("prepared", [self.receipt()["bundleId"]]))
+
+    def test_only_a_running_container_exempts_the_session_files(self):
+        self.prepare()
+        session, real = self.home / "whatsapp/session", install.DeployLock
+        for state in ("paused", "restarting", "removing"):
+            self.docker.running_state = state
+            (session / "creds.json").write_text("{}")
+
+            def lock(home):
+                (session / "other").write_text('{"restored":1}')
+                (session / "other").rename(session / "creds.json")
+                return real(home)
+            with patch.object(install, "DeployLock", lock):
+                self.assertEqual(self.attended("remove", "--apply"), (4, 1), state)
+            self.assertTrue((session / "creds.json").exists())
+
+    def test_a_failed_look_at_the_core_is_unverified(self):
+        entry = {"ID": "f" * 64, "State": "running", "Service": "aira"}
+        for entries, image in (([entry], compose.RunError("timeout")), ([entry, entry], None)):
+            with patch.object(install, "observe", OBSERVE), \
+                    patch.object(compose, "detect_project", return_value=self.manifest.project), \
+                    patch.object(compose, "ps_entries", return_value=entries), \
+                    patch.object(compose, "published_bindings", return_value={}), \
+                    patch.object(compose, "container_image_id",
+                                 **({"side_effect": image} if image else {"wraps": compose.container_image_id})):
+                self.refused("docker_unreachable", 1)
+        self.docker.label = None
+        self.refused("docker_unreachable", 1)
+
+    def test_status_compares_with_the_image_the_core_runs(self):
+        self.prepare()
+        self.assertIs(self.cli("status")[1]["whatsapp"]["imageCurrent"], True)
+        # An update stopped after it started the new core and before it stored the manifest.
+        self.core_image = NEXT_IMAGE
+        self.assertIs(self.cli("status")[1]["whatsapp"]["imageCurrent"], False)
+        self.image_known = False
+        self.assertIsNone(self.cli("status")[1]["whatsapp"]["imageCurrent"])
+
+    def test_a_preparation_that_another_command_finished_needs_a_new_look(self):
+        real, waited = install.DeployLock, []
+
+        def lock(home):
+            if not waited:
+                waited.append(True)
+                self.assertEqual(self.prepare()[0], 0)
+            return real(home)
+        with patch.object(install, "DeployLock", lock):
+            self.assertEqual(self.attended("prepare", "--apply"), (4, 1))
+        self.assertEqual(len(self.docker.ran("up")), 1)
 
     def test_a_directory_that_cannot_be_listed_is_not_published(self):
         self.prepare()

@@ -209,6 +209,8 @@ def container_id(home, project, service="aira"):
     entries = ps_entries(home, project, service)
     ids = [e.get("ID") or e.get("Id") for e in entries]
     ids = [i for i in ids if isinstance(i, str) and re.fullmatch(r"[0-9a-f]{12,64}", i)]
+    if len(set(ids)) != len(ids):
+        raise RunError("unreachable")  # One container named twice: the listing proves nothing.
     if len(ids) > 1:
         raise conflict_error("install_ambiguous", "Expected one AIRA container.", stage="discover",
                              recovery="Inspect the selected Compose project.")
