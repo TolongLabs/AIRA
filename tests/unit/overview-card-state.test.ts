@@ -351,23 +351,6 @@ describe('checked Overview answers', () => {
     await expect(core.checkedActivity()).resolves.toMatchObject({ today: '2026-04-01' })
   })
 
-  it('refuses model revisions that Service Health cannot draw', async () => {
-    const config = { configuration: 'configured', savedRevision: null, appliedRevision: health.appliedRevision }
-    answer(JSON.stringify(config))
-    await expect(core.standaloneConfig()).resolves.toEqual(config)
-    for (const patch of [
-      { appliedRevision: 4 },
-      { appliedRevision: 'a1' },
-      { appliedRevision: undefined },
-      { savedRevision: {} },
-      { savedRevision: undefined },
-      { configuration: 'maybe' }
-    ]) {
-      answer(JSON.stringify({ ...config, ...patch }))
-      await expect(core.standaloneConfig()).rejects.toMatchObject({ code: 'invalid_answer' })
-    }
-  })
-
   it('refuses a chat list with a malformed time', async () => {
     const chat = { chatId: 'c_1', waId: '1', label: '', type: 'dm', status: 'active' }
     for (const lastInboundAt of [undefined, null, '2026-01-01T00:00:00.000Z']) {

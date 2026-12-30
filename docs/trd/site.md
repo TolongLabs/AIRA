@@ -117,6 +117,10 @@ one entry per role that has a model set (`main`, then `fallback`). Both roles ar
   On a standalone installation only `?refresh=1` makes the live request. Without it, the core returns the last check of
   this process, or `unsupported` with the detail "Not checked yet", and contacts no provider.
   The standalone answer also names `revision`, the model revision that process runs, or `null`.
+  A standalone configuration answer carries `cachedStatus: true` when the core serves
+  `GET /owner-api/core/model-status/cached`, which answers like a plain read and can never make a live request. The page
+  reads status by itself only there, and not at all without that flag, because an older core checks the provider on a
+  plain read. A legacy core answers that address with 404. A card shows a status only for its own model ID.
 - `lastCall`: the newest `model_call` row of that role (`at`, `ok`, and its `failureKind` when it failed), or `null`.
 - `balance`: OpenRouter only. `remainingUsd` (credits less usage) comes from `GET /api/v1/credits`, which OpenRouter
   may refuse to a key that cannot manage the account; `keyLimitRemainingUsd` and `keyLimitReset` (an interval such as

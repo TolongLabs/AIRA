@@ -3,6 +3,8 @@
  * The server binds to a private loopback or Tailscale address and enforces Host
  * and Origin checks on writes, so calls need no bearer token. */
 
+import { isConfigAnswer } from './model-answers.js'
+
 export type SettingLevel = 'global' | 'type' | 'chat'
 export type SourceLevel = SettingLevel | 'default' | 'unset'
 
@@ -136,6 +138,8 @@ export interface StandaloneConfigState {
   schemaVersion: 1
   optionalRoles?: ['media']
   supportsImageInput?: boolean
+  /** The core serves the status address that never contacts a provider. */
+  cachedStatus?: boolean
   configuration: StandaloneConfiguration
   savedRevision: string | null
   appliedRevision: string | null
@@ -290,17 +294,6 @@ function standaloneHealth(value: unknown): CoreHealth {
   return value as unknown as CoreHealth
 }
 
-/** The revisions Service Health falls back to. */
-function standaloneConfigState(value: unknown): StandaloneConfigState {
-  const valid =
-    isRecord(value) &&
-    oneOf(value.configuration, ['setup_required', 'configured', 'invalid', 'pending_activation']) &&
-    isRevision(value.savedRevision) &&
-    isRevision(value.appliedRevision)
-  if (!valid) throw new CoreError(502, 'invalid_answer')
-  return value as unknown as StandaloneConfigState
-}
-
 /** The days the activity calendar draws. */
 export const ACTIVITY_DAYS = 91
 
@@ -378,16 +371,24 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   return body as T
 }
 
-function put<T>(path: string, body: unknown): Promise<T> {
+/** A read, or a write that `confirms` must recognise as its own. */
+function configAnswer(value: unknown, confirms: (state: StandaloneConfigState) => boolean = () => true) {
+  if (!isConfigAnswer(value) || !confirms(value as StandaloneConfigState)) throw new CoreError(502, 'invalid_answer')
+  return value as StandaloneConfigState
+}
+
+function put<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
   return call<T>(path, {
+    signal,
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body)
   })
 }
 
-function post<T>(path: string, body: unknown): Promise<T> {
+function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
   return call<T>(path, {
+    signal,
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body)
@@ -485,17 +486,33 @@ export const core = {
   setup: () => call<unknown>('/api/setup').then(setupAnswer),
   confirmSetup: () => post<unknown>('/api/setup/confirm', {}).then(setupAnswer),
   /** Standalone model revisions: sanitized saved/applied pairs, revision ids and activation status. */
-  standaloneConfig: () => call<unknown>('/api/standalone-config').then(standaloneConfigState),
+  standaloneConfig: () => call<unknown>('/api/standalone-config').then((value) => configAnswer(value)),
   /** Save a standalone model revision. The reply is the readback, not proof of activation. */
-  saveStandaloneConfig: (body: {
-    expectedRevision: string | null
-    main: StandaloneModelInput | null
-    fallback: StandaloneModelInput | null
-    media?: StandaloneMediaInput | null
-  }) => put<StandaloneConfigState>('/api/standalone-config', body),
+  saveStandaloneConfig: (
+    body: {
+      expectedRevision: string | null
+      main: StandaloneModelInput | null
+      fallback: StandaloneModelInput | null
+      media?: StandaloneMediaInput | null
+    },
+    signal?: AbortSignal
+  ) =>
+    put<unknown>('/api/standalone-config', body, signal).then((value) =>
+      configAnswer(
+        value,
+        (state) =>
+          state.configuration !== 'invalid' &&
+          state.savedRevision !== null &&
+          state.savedRevision !== body.expectedRevision
+      )
+    ),
   /** Request activation of the saved revision. 202 means accepted, not applied: poll the readback. */
-  activateStandaloneConfig: (expectedRevision: string | null) =>
-    post<StandaloneConfigState>('/api/standalone-config/activate', { expectedRevision })
+  activateStandaloneConfig: (expectedRevision: string | null, signal?: AbortSignal) =>
+    post<unknown>('/api/standalone-config/activate', { expectedRevision }, signal).then((value) =>
+      configAnswer(value, (state) => state.configuration !== 'invalid' && state.savedRevision === expectedRevision)
+    ),
+  /** Without `refresh` this address only reads the last check, so no core takes it for a live one. */
+  modelStatus: (refresh: boolean) => call<unknown>(refresh ? '/api/model-status?refresh=1' : '/api/model-status/cached')
 }
 
 /** A reason code in plain words, for a toast. */

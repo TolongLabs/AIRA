@@ -2,7 +2,7 @@ import { ChevronDown } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { DeploymentSettings, HostSettingsSnapshot } from '../../../src/config/dashboard-types'
 import { Button, Input } from '@/components/ui'
-import { post } from '@/lib/api'
+import { get, post } from '@/lib/api'
 import { CredentialEditor, GroupEditor, ModelEditor, type SaveSettings, tregHelp } from './settings-editor'
 import { useApi } from '@/lib/hooks'
 import { Loading } from './loading'
@@ -10,6 +10,8 @@ import { ModelCards } from './model-card'
 import { ModelsHead, SaveState } from './model-save-state'
 import { useModelStatus } from './use-model-status'
 import './deployment-settings.css'
+
+const readStatus = (refresh: boolean) => get('/api/core/model-status' + (refresh ? '?refresh=1' : ''))
 
 export type CoreSettingsTab = 'models' | 'core-config' | 'credentials'
 const titles: Record<string, string> = {
@@ -130,13 +132,13 @@ function ConfigGroups({
 export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
   const result = useApi<DeploymentSettings>('/api/core/deployment-settings')
   const file = useApi<HostSettingsSnapshot>('/api/settings/core_config')
-  const modelStatus = useModelStatus(tab === 'models')
   const host = file.data
   const [saving, setSaving] = useState(false)
   const [applying, setApplying] = useState(false)
   const [notice, setNotice] = useState('')
   const [failure, setFailure] = useState('')
   const data = result.data
+  const modelStatus = useModelStatus({ read: readStatus, active: tab === 'models', applied: data?.appliedAt })
   const busy = saving || applying || host?.state === 'applying'
   useEffect(() => {
     if (!applying && host?.state !== 'applying') return
@@ -219,20 +221,21 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
           void file.reload()
         }}
       />
-      {host && (
+      {(host || file.error) && (
         <SaveState
           state={
-            applying || host.state === 'applying'
-              ? 'Applying'
-              : file.error
-                ? 'Unknown'
-                : host.state === 'pending'
+            file.error
+              ? 'Unknown'
+              : applying || host?.state === 'applying'
+                ? 'Applying'
+                : host?.state === 'pending'
                   ? 'Saved'
-                  : host.state === 'current'
+                  : host?.state === 'current'
                     ? 'Active'
                     : 'Failed'
           }
           action={
+            host &&
             (host.state === 'pending' || (busy && (applying || host.state === 'applying'))) && (
               <Button disabled={busy} onClick={() => void apply()}>
                 Apply saved changes
@@ -241,23 +244,21 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
           }
         >
           <span>
-            {applying || host.state === 'applying'
+            {applying || host?.state === 'applying'
               ? 'Applying changes. Reconnecting to the core…'
-              : host.state === 'pending'
+              : host?.state === 'pending'
                 ? 'Saved changes are waiting. Applying restarts the core.'
                 : file.error
                   ? 'The last settings read failed.'
-                  : host.state === 'current'
+                  : host?.state === 'current'
                     ? 'The core runs the saved settings.'
-                    : host.state === 'restored'
+                    : host?.state === 'restored'
                       ? 'The previous settings still run.'
                       : 'The running settings are not confirmed.'}
           </span>
         </SaveState>
       )}
-      {file.error && !applying && (
-        <p role="alert">The host settings middleware is unavailable. Refresh to reconnect.</p>
-      )}
+      {file.error && <p role="alert">The host settings middleware is unavailable. Refresh to reconnect.</p>}
       {notice && <p role="status">{notice}</p>}
       {failure && <p role="alert">{failure}</p>}
       {host?.state === 'restored' && !failure && (

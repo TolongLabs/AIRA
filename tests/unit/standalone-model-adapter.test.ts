@@ -205,6 +205,17 @@ describe('standalone draft', () => {
     expect(saveProblem(editRole(kept, 'main', { provider: 'anthropic' }), state())).not.toBeNull()
   })
 
+  it('counts a typed key as an edit of an empty role and submits no incomplete target', () => {
+    const read = state({ saved: { main: null, fallback: null, media: null }, applied: null, appliedRevision: null })
+    const draft = seedDraft(read)
+    expect(saveBody(draft, read).main).toBeNull()
+    expect(saveBody(draft, read, { main: 'fixture-key' }).main).not.toBeNull()
+    expect(saveProblem(draft, read, { typed: { main: true } })).toMatch(/model ID and an endpoint for the primary/)
+    expect(saveProblem(seedDraft(empty), empty)).toMatch(/model ID and an endpoint for the primary/)
+    const off = editRole(seedDraft(state()), 'fallback', { enabled: true })
+    expect(saveProblem(off, state())).toMatch(/model ID and an endpoint for the fallback/)
+  })
+
   it('clears the untouched recommended endpoint when the owner leaves Anthropic', () => {
     const draft = editRole(seedDraft(empty), 'main', { provider: 'openai-compatible' })
     expect(formRole(draft, 'main').baseUrl).toBe('')
@@ -220,6 +231,9 @@ describe('standalone draft', () => {
 
 describe('standalone save state', () => {
   const idle = { applying: false, timedOut: false }
+  it('puts an expired deadline above a cached success', () => {
+    expect(saveState(state(), { ...idle, timedOut: true })?.word).toBe('Unknown')
+  })
   it('shows Unknown for a timed-out retry and for a state no readback confirms', () => {
     const failed = state({ savedRevision: 'revision-two', lastFailure: 'activation_failed' })
     expect(saveState(failed, { ...idle, timedOut: true })?.word).toBe('Unknown')
