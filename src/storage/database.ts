@@ -27,6 +27,8 @@ export interface Storage {
   tx<T>(fn: (db: Db) => T): T
   /** Runs fn on the shared query_only connection. */
   read<T>(fn: (db: Db) => T): T
+  /** Whether the last write failed with an I/O error and none has changed a row since. */
+  writeFailing(): boolean
   /** Opens a new query_only connection. The caller closes it. */
   openReader(): Db
   /** Copies the live database to dest with SQLite's online backup. */
@@ -79,6 +81,16 @@ export function openDatabase(file: string, options: OpenOptions = {}): Storage {
   }
 
   let sharedReader: Db | undefined
+  /** The rows changed on this connection when a write last failed with an I/O error. */
+  let failedAt: number | undefined
+  const changes = (): number => {
+    try {
+      return writer.prepare('SELECT total_changes()').pluck().get() as number
+    } catch {
+      // A count that cannot be read must hide neither the first fault nor a finished write.
+      return 0
+    }
+  }
 
   const wrap = (cause: unknown): unknown => {
     if (cause instanceof StorageError) return cause
@@ -90,6 +102,8 @@ export function openDatabase(file: string, options: OpenOptions = {}): Storage {
     } catch {
       // The hook reports the fault; it must never hide it.
     }
+    // Counted after the hook: a small alert row that still fits is no recovery.
+    failedAt = changes()
     return error
   }
 
@@ -102,7 +116,10 @@ export function openDatabase(file: string, options: OpenOptions = {}): Storage {
       return result
     })
     try {
-      return run.immediate()
+      const result = run.immediate()
+      // A transaction that changed nothing proves nothing about the disk.
+      if (failedAt !== undefined && changes() > failedAt) failedAt = undefined
+      return result
     } catch (cause) {
       throw wrap(cause)
     }
@@ -129,6 +146,7 @@ export function openDatabase(file: string, options: OpenOptions = {}): Storage {
     file,
     tx,
     read,
+    writeFailing: () => failedAt !== undefined,
     openReader: () => openReaderAt(file),
     backup: async (dest) => {
       await writer.backup(dest)

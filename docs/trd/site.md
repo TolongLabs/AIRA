@@ -272,7 +272,7 @@ The browser keeps the existing storage key and sends the credential only on prot
 
 Authenticated `GET /owner-api/core/health` retains its legacy envelope. In standalone it also includes
 `schemaVersion: 1`, `installationMode: standalone`, `configuration`, `chatbot`, `chatbotReason`,
-`repliesAllowed` (false once the [monthly spend cap](models.md#spend) stops replies) and
+`repliesBlocked` and
 `capabilities`. Until the corresponding integration is implemented and verified, the boolean capability
 fields `hostOwnerService`, `subscriptionRunner`, `fileBrowser`, and `gatewayConnection`
 are false; the dashboard must not call absent services or treat those capabilities as an error.
@@ -313,25 +313,35 @@ Each card shows exactly one state:
 | `unsupported` | This installation has no such source. The card names the reason      | Library; Routines without a host scheduler |
 
 Standalone Service Health counts three units and no others: AIRA Core, Reply Model and WhatsApp Route. A unit is
-online only when the authenticated health answer proves it: `status: ready` for the core, `hermes.state: connected` for
-the route, and the table below for the Reply Model. What is stored and what can answer are separate facts, so the first
-row that matches decides:
+online only when the authenticated health answer proves it: `status: ready` and no storage or character block for the
+core, `hermes.state: connected` for the route, and the table below for the Reply Model. What is stored and what can
+answer are separate facts, so the first row that matches decides:
 
 | Reply Model               | When                                                                                      |
 | ------------------------- | ----------------------------------------------------------------------------------------- |
 | **Inactive**              | No main model is loaded, and the stored configuration is `configured` or `setup_required` |
 | **Changes Pending**       | `pending_activation`: an earlier revision can still run                                   |
 | **Invalid Configuration** | `invalid`: an earlier revision can still run                                              |
-| **Budget Reached**        | `repliesAllowed: false`: the monthly spend cap stops every reply                          |
+| **Budget Reached**        | `repliesBlocked: budget_reached`                                                          |
 | **Breaker Open**          | The main breaker is open, and no fallback is configured with a closed breaker             |
 | **Setup Required**        | `setup_required` while a main model is loaded: the stored files are gone                  |
 | **Active**                | Everything else: a stored and loaded main model that can answer, itself or by fallback    |
 
-Only **Active** counts as online, and only a model that is not loaded is called inactive. These rows cover everything
-that stops the replies of a whole installation; a setting of one chat is not a fact about the model. Chatbot readiness
-follows from the units and is not a fourth one. An unsupported integration is never counted as offline. The destination
-of an unsupported card, reached from the card, the navigation or a direct URL, shows the capability notice and makes no
-host request.
+Only **Active** counts as online, and only a model that is not loaded is called inactive. The standalone health field
+`repliesBlocked` names a fault inside the core that stops every ordinary reply while the service itself answers, or is
+null. The first match decides:
+
+| `repliesBlocked`  | When                                                                                      | Unit        |
+| ----------------- | ----------------------------------------------------------------------------------------- | ----------- |
+| `storage_failing` | The last database write failed with an I/O error, until one that changes a row succeeds   | AIRA Core   |
+| `no_characters`   | No character pack loads, or the character directories cannot be read                      | AIRA Core   |
+| `budget_reached`  | The [monthly spend cap](models.md#spend) is reached, until the next month or a higher cap | Reply Model |
+
+System, Service Health shows the same names: its chatbot reads **Not Replying** with the unit's state while one of these
+or an open breaker stops replies. Settings that decline senders, mute or pause chats are choices and not faults, so no
+unit reports them. Chatbot readiness follows from the units and is not a fourth one. An unsupported integration is never
+counted as offline. The destination of an unsupported card, reached from the card, the navigation or a direct URL, shows
+the capability notice and makes no host request.
 
 ### Setup Progress
 

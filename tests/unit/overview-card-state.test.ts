@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createAnswerGuard } from '../../site/src/dashboard/answer-guard.js'
-import { cardState, hostSummary, standaloneUnits } from '../../site/src/dashboard/card-state.js'
+import { cardState, hostSummary, replyStop, standaloneUnits, unitLabel } from '../../site/src/dashboard/card-state.js'
 import { credentialFeed, signedTransport } from '../../site/src/dashboard/credential.js'
 import { setupAction, setupSteps } from '../../site/src/dashboard/setup-progress.js'
 import {
@@ -59,21 +59,23 @@ describe('standalone service units', () => {
 
   const main = (configured: boolean) => ({
     roles: { main: { configured, breakerOpen: false } },
-    repliesAllowed: true
+    repliesBlocked: null
   })
 
   it('names the reply model truly for every fact the core can report', () => {
     const flags = [true, false]
     const seen: Record<string, number> = {}
     for (const configuration of ['setup_required', 'configured', 'invalid', 'pending_activation'] as const)
-      for (const [loaded, mainOpen, spare, spareOpen, repliesAllowed] of flags.flatMap((a) =>
+      for (const [loaded, mainOpen, spare, spareOpen, capped] of flags.flatMap((a) =>
         flags.flatMap((b) => flags.flatMap((c) => flags.flatMap((d) => flags.map((e) => [a, b, c, d, e] as const))))
       )) {
         const roles = {
           main: { configured: loaded, breakerOpen: mainOpen },
           fallback: { configured: spare, breakerOpen: spareOpen }
         }
-        const unit = standaloneUnits(health({ configuration, roles, repliesAllowed }))['Reply Model']!
+        const unit = standaloneUnits(
+          health({ configuration, roles, repliesBlocked: capped ? 'budget_reached' : null })
+        )['Reply Model']!
         // Stated apart from the code: each name with the one set of facts it may stand for.
         const stored = configuration === 'configured'
         const known = stored || configuration === 'setup_required'
@@ -82,10 +84,10 @@ describe('standalone service units', () => {
           changes_pending: configuration === 'pending_activation',
           invalid_configuration: configuration === 'invalid',
           inactive: known && !loaded,
-          budget_reached: known && loaded && !repliesAllowed,
-          breaker_open: known && loaded && repliesAllowed && !reachable,
-          setup_required: configuration === 'setup_required' && loaded && repliesAllowed && reachable,
-          active: stored && loaded && repliesAllowed && reachable
+          budget_reached: known && loaded && capped,
+          breaker_open: known && loaded && !capped && !reachable,
+          setup_required: configuration === 'setup_required' && loaded && !capped && reachable,
+          active: stored && loaded && !capped && reachable
         }
         const names = Object.entries(truth).filter(([, holds]) => holds)
         expect(names.map(([name]) => name)).toEqual([unit])
@@ -100,6 +102,23 @@ describe('standalone service units', () => {
       changes_pending: 32,
       invalid_configuration: 32
     })
+  })
+
+  it('blames the core for a block inside it, and names what stops an attached chatbot', () => {
+    const running = { configuration: 'configured' as const, ...main(true), hermes: hermes('connected') }
+    for (const [patch, unit, stop] of [
+      [{}, 'active', undefined],
+      [{ repliesBlocked: 'storage_failing' }, 'storage_failing', 'storage_failing'],
+      [{ repliesBlocked: 'no_characters' }, 'no_characters', 'no_characters'],
+      [{ repliesBlocked: 'budget_reached' }, 'active', 'budget_reached'],
+      [{ roles: { main: { configured: true, breakerOpen: true } } }, 'active', 'breaker_open'],
+      [{ configuration: 'pending_activation' }, 'active', undefined],
+      [{ status: 'starting', repliesBlocked: 'storage_failing' }, 'inactive', undefined]
+    ] as const) {
+      const answer = health({ ...running, ...patch })
+      expect([standaloneUnits(answer)['AIRA Core'], replyStop(answer)], JSON.stringify(patch)).toEqual([unit, stop])
+    }
+    expect(['active', 'no_characters'].map(unitLabel)).toEqual(['Online', 'No Characters'])
   })
 
   it('counts three units, each online only when health proves it', () => {
@@ -202,7 +221,7 @@ describe('checked Overview answers', () => {
     configuration: 'configured',
     appliedRevision: '11111111-1111-4111-8111-111111111111',
     chatbot: 'ready',
-    repliesAllowed: true,
+    repliesBlocked: null,
     hermes: {
       state: 'connected',
       adapterVersion: 'hermes-v0.23.4',
@@ -251,7 +270,8 @@ describe('checked Overview answers', () => {
       bad({ ...health, activeTurns: -1 }),
       bad({ ...health, activeTurns: 1.5 }),
       bad({ ...health, chatbotReason: {} }),
-      bad({ ...health, repliesAllowed: undefined }),
+      bad({ ...health, repliesBlocked: undefined }),
+      bad({ ...health, repliesBlocked: 'another' }),
       bad({ ...health, hermes: { ...health.hermes, profile: {} } }),
       bad({ ...health, hermes: { ...health.hermes, adapterVersion: 1 } }),
       bad({ ...health, hermes: { ...health.hermes, verifiedAt: 'yesterday' } }),

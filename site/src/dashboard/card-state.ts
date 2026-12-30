@@ -47,21 +47,36 @@ export function hostSummary<T extends { services?: unknown; brain?: unknown }>(v
 }
 
 /** What is stored and what can answer are separate facts, so the first match of the contract's table decides. */
-function replyModel({ configuration, repliesAllowed, roles: { main, fallback } }: CoreHealth): string {
+function replyModel({ configuration, repliesBlocked, roles: { main, fallback } }: CoreHealth): string {
   const canAnswer = (role?: { configured: boolean; breakerOpen: boolean }) => !!role?.configured && !role.breakerOpen
   if (configuration === 'pending_activation') return 'changes_pending'
   if (configuration === 'invalid') return 'invalid_configuration'
   if (!main?.configured) return 'inactive'
-  if (!repliesAllowed) return 'budget_reached'
+  if (repliesBlocked === 'budget_reached') return repliesBlocked
   if (!canAnswer(main) && !canAnswer(fallback)) return 'breaker_open'
   return configuration === 'configured' ? 'active' : 'setup_required'
+}
+
+function core({ status, repliesBlocked }: CoreHealth): string {
+  if (status !== 'ready') return 'inactive'
+  return repliesBlocked === 'storage_failing' || repliesBlocked === 'no_characters' ? repliesBlocked : 'active'
+}
+
+/** The words for a unit's state, the same on every page. */
+export const unitLabel = (state: string): string =>
+  state === 'active' ? 'Online' : state.replace(/[-_]/g, ' ').replace(/\b\w/g, (first) => first.toUpperCase())
+
+/** The state of the unit that stops every reply of an attached chatbot, if one does. */
+export function replyStop(health: CoreHealth): string | undefined {
+  const stops = ['storage_failing', 'no_characters', 'budget_reached', 'breaker_open']
+  return Object.values(standaloneUnits(health)).find((state) => stops.includes(state))
 }
 
 /** Standalone Service Health: three units, online only when the authenticated answer proves it. */
 export function standaloneUnits(health: CoreHealth): Record<string, string> {
   const unit = (online: boolean) => (online ? 'active' : 'inactive')
   return {
-    'AIRA Core': unit(health.status === 'ready'),
+    'AIRA Core': core(health),
     'Reply Model': replyModel(health),
     'WhatsApp Route': unit(health.hermes?.state === 'connected')
   }

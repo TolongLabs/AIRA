@@ -15,7 +15,7 @@ import {
 } from '@/lib/core'
 import { Loading } from './loading'
 import { dashboardHref } from './navigation'
-import { isAddressRefused, refusalText } from './card-state'
+import { isAddressRefused, refusalText, replyStop, unitLabel } from './card-state'
 import { useCoreRead, useRecheck } from './core-read'
 import { setupAction, setupSteps } from './setup-progress'
 import { ConfirmFailure, SetupControl, SetupUnavailable, useSetup } from './setup-strip'
@@ -81,8 +81,10 @@ function hermesLabel(health: CoreHealth | null): string {
 function chatbotLabel(health: CoreHealth | null): string {
   if (!health?.chatbot) return 'Checking…'
   switch (health.chatbot) {
-    case 'ready':
-      return 'Ready'
+    case 'ready': {
+      const stop = replyStop(health)
+      return stop ? `Not Replying · ${unitLabel(stop)}` : 'Ready'
+    }
     case 'degraded':
       return 'Degraded'
     default:

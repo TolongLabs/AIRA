@@ -137,7 +137,12 @@ export function createStandaloneSetup(deps: StandaloneSetupDeps) {
 
   const read = (): SetupProgress => {
     const { state, completedBy } = load()
-    const done = milestones()
+    let done: SetupMilestones
+    try {
+      done = milestones()
+    } catch {
+      throw unavailable()
+    }
     const next =
       state === 'complete'
         ? null

@@ -1,11 +1,11 @@
-import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, get } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { standaloneUnits } from '../../site/src/dashboard/card-state.js'
 import { core, useCoreTransport } from '../../site/src/lib/core.js'
-import { type App, createApp } from '../../src/app.js'
+import { type App, type AppOptions, createApp } from '../../src/app.js'
 import { createStandaloneModelStore } from '../../src/config/standalone-models.js'
 import { addSpend } from '../../src/models/spend.js'
 import { createLogger } from '../../src/records/logger.js'
@@ -33,13 +33,8 @@ function options(root: string, env: NodeJS.ProcessEnv = { AIRA_INSTALL_MODE: 'st
   }
 }
 
-async function start(root: string, env?: NodeJS.ProcessEnv, siteDir?: string, now?: () => Date) {
-  const app = await createApp({
-    ...options(root, env),
-    siteDir,
-    clients: { main: queueModel([]) },
-    ...(now ? { now } : {})
-  })
+async function start(root: string, env?: NodeJS.ProcessEnv, siteDir?: string, more: Partial<AppOptions> = {}) {
+  const app = await createApp({ ...options(root, env), siteDir, clients: { main: queueModel([]) }, ...more })
   apps.push(app)
   const address = await app.listenSite(0, '127.0.0.1')
   return { app, url: `http://127.0.0.1:${address.port}` }
@@ -144,6 +139,36 @@ describe('standalone dashboard readers', () => {
     expect(await model()).toEqual(['configured', false, 'inactive'])
   })
 
+  it('blame the core while its database cannot be written or no character loads', async () => {
+    const root = tmpDir('aira-owner-')
+    const characters = tmpDir('aira-characters-')
+    cpSync('characters/example', join(characters, 'example'), { recursive: true })
+    const { app, url } = await start(root, undefined, undefined, { repositoryCharactersDir: characters })
+    app.completeStartup()
+    useCoreTransport((path, init) =>
+      fetch(url + path.replace(/^\/api\//, '/owner-api/core/'), { ...init, headers: auth(localToken(root)) })
+    )
+    const state = async () => {
+      const health = await core.checkedHealth()
+      return [health.status, health.repliesBlocked, standaloneUnits(health)['AIRA Core']]
+    }
+    expect(await state()).toEqual(['ready', null, 'active'])
+
+    app.storage.tx((db) => db.exec('CREATE TABLE filler (data BLOB)'))
+    app.storage.tx((db) => db.pragma('max_page_count = 1'))
+    const fill = () => app.storage.tx((db) => db.prepare('INSERT INTO filler VALUES (zeroblob(1000000))').run())
+    expect(fill).toThrow('storage write failed')
+    expect(await state()).toEqual(['ready', 'storage_failing', 'storage_failing'])
+    app.storage.tx((db) => db.pragma('max_page_count = 1000000'))
+    fill()
+    expect(await state()).toEqual(['ready', null, 'active'])
+
+    renameSync(join(characters, 'example'), join(root, 'aside'))
+    expect(await state()).toEqual(['ready', 'no_characters', 'no_characters'])
+    renameSync(join(root, 'aside'), join(characters, 'example'))
+    expect(await state()).toEqual(['ready', null, 'active'])
+  })
+
   it('stop calling the reply model online at the monthly cap, until the next month', async () => {
     const root = tmpDir('aira-owner-')
     let month = '2026-12'
@@ -165,7 +190,7 @@ describe('standalone dashboard readers', () => {
     })
     store.requestActivation({ expectedRevision: savedRevision! })
     const now = () => new Date(`${month}-15T00:00:00Z`)
-    const { app, url } = await start(root, undefined, undefined, now)
+    const { app, url } = await start(root, undefined, undefined, { now })
     app.completeStartup()
     useCoreTransport((path, init) =>
       fetch(url + path.replace(/^\/api\//, '/owner-api/core/'), { ...init, headers: auth(localToken(root)) })

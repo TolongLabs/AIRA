@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { openDatabase, StorageError } from '../../src/storage/database.js'
+import { type Db, openDatabase, StorageError } from '../../src/storage/database.js'
 import { tmpDir, tmpStorage } from '../support/tmp.js'
 
 const TURN = `INSERT INTO turn (turn_id, chat_id, sender_id, kind, state, stage, received_at)
@@ -122,6 +122,23 @@ describe('storage connection rules', () => {
     } finally {
       storage.close()
     }
+  })
+
+  it('reports failing writes until one changes a row', () => {
+    const storage = tmpStorage()
+    const pages = (db: Db, count: number) => db.pragma(`max_page_count = ${count}`)
+    storage.tx((db) => db.exec('CREATE TABLE filler (data BLOB)'))
+    expect(storage.writeFailing()).toBe(false)
+    storage.tx((db) => pages(db, 1))
+    const fill = () => storage.tx((db) => db.prepare('INSERT INTO filler VALUES (zeroblob(?))').run(1_000_000))
+    expect(fill).toThrow(StorageError)
+    expect(storage.writeFailing()).toBe(true)
+    // Reads go on, and a transaction that writes nothing proves nothing.
+    storage.tx((db) => db.prepare('SELECT count(*) FROM filler').get())
+    expect(storage.writeFailing()).toBe(true)
+    storage.tx((db) => pages(db, 1_000_000))
+    fill()
+    expect(storage.writeFailing()).toBe(false)
   })
 
   it('fails with a StorageError when the file cannot be opened', () => {

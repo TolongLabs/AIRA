@@ -1022,7 +1022,7 @@ step('withdraws what a refused credential had read before the sign-in prompt wai
   await core.refocus()
   await page.getByPlaceholder('owner token').waitFor()
   await core.board.getByText('The Core Refused the Owner Token', { exact: true }).first().waitFor({ timeout: 5_000 })
-  expect(await core.board.getByText('The Core Refused the Owner Token', { exact: true }).count()).toBe(3)
+  await expect.poll(() => core.board.getByText('The Core Refused the Owner Token', { exact: true }).count()).toBe(3)
   expect(await core.board.getByText('1 Active', { exact: true }).count()).toBe(0)
   await signIn()
   await core.board.getByText('3 of 3 Online', { exact: true }).waitFor()
@@ -1163,7 +1163,7 @@ step('asks nothing and withdraws nothing for a late refusal of a replaced creden
   await page.waitForTimeout(500)
   expect(await prompt(page).count()).toBe(0)
   expect(await core.board.getByText('The Core Refused the Owner Token', { exact: true }).count()).toBe(0)
-  expect(await core.board.getByText('3 of 3 Online', { exact: true }).count()).toBe(1)
+  await expect.poll(() => core.board.getByText('3 of 3 Online', { exact: true }).count()).toBe(1)
 })
 
 step('refreshes every mounted setup view when a confirmation settles after its view was left', async (core) => {
@@ -1188,13 +1188,41 @@ step('shows malformed health and activity answers as unavailable, never as zero'
     await page.route(routes, (r) => r.fulfill({ contentType: 'application/json', body }))
     await page.reload()
     await core.board.getByText('Traffic Unavailable', { exact: true }).waitFor({ timeout: 5_000 })
-    expect(await core.board.locator('.insight-health').textContent()).toContain('Unavailable')
+    await expect.poll(() => core.board.locator('.insight-health').textContent()).toContain('Unavailable')
     expect(await core.board.getByText(/0\/3|0 of 3/).count()).toBe(0)
-    expect(await core.board.getByRole('button', { name: 'Retry' }).count()).toBe(2)
+    await expect.poll(() => core.board.getByRole('button', { name: 'Retry' }).count()).toBe(2)
     await page.unroute(routes)
     await core.board.getByRole('button', { name: 'Retry' }).first().click()
     await core.board.getByText('3 of 3 Online', { exact: true }).waitFor()
   }
+})
+
+step('names what stops every reply on Overview and on Service Health', async (core) => {
+  const { page } = core
+  const route = /\/owner-api\/core\/health$/
+  for (const [patch, unit] of [
+    [{ repliesBlocked: 'budget_reached' }, 'Budget Reached'],
+    [{ repliesBlocked: 'storage_failing' }, 'Storage Failing'],
+    [{ repliesBlocked: 'no_characters' }, 'No Characters'],
+    [{ roles: { main: { configured: true, breakerOpen: true } } }, 'Breaker Open']
+  ] as const) {
+    await page.route(route, async (r) => {
+      const response = await r.fetch()
+      const health = await response.json()
+      const roles = { ...health.roles, ...('roles' in patch ? patch.roles : {}) }
+      await r.fulfill({ response, json: { ...health, ...patch, roles } })
+    })
+    await core.nav('Overview')
+    await page.reload()
+    await core.board.getByText('2 of 3 Online', { exact: true }).waitFor()
+    await core.board.getByText(unit, { exact: true }).waitFor()
+    await core.nav('System')
+    await page.getByText(`Not Replying · ${unit}`, { exact: true }).waitFor()
+    await page.unroute(route)
+  }
+  await page.reload()
+  await page.locator('.system-facts').getByText('Ready', { exact: true }).first().waitFor()
+  expect(await page.getByText(/^Not Replying/).count()).toBe(0)
 })
 
 step('shows the capability notice for both spellings of the send form', async (core) => {
