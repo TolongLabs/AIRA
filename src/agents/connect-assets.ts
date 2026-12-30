@@ -256,11 +256,16 @@ async function submit(event) {
       headers: { Accept: 'application/json' },
       body: new URLSearchParams(new FormData(target))
     })
+    // The page may have said that nothing was connected. An unused grant ends by itself.
+    if (target === form) clock()
+    if (state === 'ended') return
     // A refusal is final. A server or network fault can be tried again.
     if (response.status >= 400 && response.status < 500 && response.status !== 429)
       return fail('Cannot connect. Start a new login in your agent.')
     if (!response.ok) throw new Error()
     const result = await response.json()
+    if (target === form) clock()
+    if (state === 'ended') return
     if (target === form) {
       clearInterval(ticking)
       location.assign(result.location)
@@ -269,8 +274,10 @@ async function submit(event) {
     code = result.code
     wait(sent)
   } catch {
+    if (state === 'ended') return
     button.disabled = false
-    fail('AIRA did not answer. Try again.')
+    // AIRA may have accepted it before the answer was lost. Then only a new login works.
+    fail('No answer. Try again, or start a new login in your agent.')
   }
 }
 async function poll() {
