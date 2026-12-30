@@ -1,5 +1,7 @@
 import type { CoreCharacter, CoreChat } from '../lib/core.js'
 
+export { isRefusal } from '../lib/core.js'
+
 /* One chat's standalone activation as a state machine (docs/trd/site.md#starter-selection). Every answer and every
    read is an event, and what the page shows and allows derives from the state alone. No React, so a test can run
    the events in every order. */
@@ -67,10 +69,6 @@ export type ActivationEvent =
   | { type: 'acknowledge' }
   | { type: 'answered'; answer: Answer }
   | { type: 'reload' }
-
-/** Only a 400 to 499 answer with the server's own error code says that nothing was written. */
-export const isRefusal = ({ status, coded }: { status?: number; coded: boolean }) =>
-  coded && status !== undefined && status >= 400 && status < 500
 
 const idle: Source = { started: 0, read: 0, settled: 0, out: false }
 
@@ -160,7 +158,9 @@ export function notice(state: Activation): Notice | undefined {
   }
   if (overtaken(state)) {
     const id = state.chat.character
-    const name = state.packs.find((pack) => pack.id === id)?.displayName ?? id ?? 'no character'
+    const named = state.packs.find((pack) => pack.id === id)?.displayName
+    // Two packs can share a display name, so the id says which one it is.
+    const name = id === undefined ? 'no character' : named === undefined ? id : `${named} (${id})`
     return {
       text: `This chat turned replies on since your preview. It answers as ${name} now.` + failed,
       action: 'Dismiss'
@@ -178,8 +178,10 @@ function settle(state: Activation, source: SourceName, n: number): Activation {
   if (phase.name === 'unread') {
     if (source !== 'chats' || n <= phase.after) return state
     const next: Phase = { name: phase.confirmed && active ? 'done' : 'choosing' }
-    // An accepted activation is finished, whatever happened to the chat since.
-    return { ...state, phase: next, preview: phase.confirmed || active ? null : state.preview }
+    // An accepted activation is finished, whatever happened to the chat since. An unconfirmed one is finished only by
+    // the previewed character: another one leaves the preview for the takeover notice.
+    const finished = phase.confirmed || (active && chat.character === state.preview?.pack.id)
+    return { ...state, phase: next, preview: finished ? null : state.preview }
   }
   if (phase.name === 'refused')
     return reconciled(state) && active ? { ...state, phase: { name: 'choosing' }, preview: null } : state

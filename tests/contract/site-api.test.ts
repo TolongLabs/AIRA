@@ -1679,6 +1679,65 @@ describe('activation with a character', () => {
     expect(stored(app)).toEqual(before)
   })
 
+  it('applies a character setting only to the pack revision the owner reviewed', async () => {
+    const { app, siteUrl, dataDir } = await setup()
+    const chat = ensureChat(app.storage, { waId: 'test-chat-act8', type: 'dm' })
+    const reviewed = (await revisionOfPack(siteUrl, 'sample'))!
+    const write = async (patch: Record<string, unknown> = {}) =>
+      ownerFetch(siteUrl, 'settings', {
+        level: 'chat',
+        scope: chat.chatId,
+        key: 'character',
+        value: 'sample',
+        expectedRevision: (await chatRow(siteUrl, chat.chatId)).settingsRevision,
+        characterRevision: reviewed,
+        ...patch
+      })
+    const card = join(dataDir, 'characters', 'sample', 'card.yml')
+    writeFileSync(card, readFileSync(card, 'utf8') + '# edited in another tab\n')
+    const before = stored(app)
+    const refused = await write()
+    expect([refused.status, await refused.json()]).toEqual([409, { error: 'stale_character' }])
+    for (const patch of [{ value: null }, { key: 'language', value: 'ms' }]) {
+      const res = await write(patch)
+      expect([res.status, await res.json()], JSON.stringify(patch)).toEqual([400, { error: 'invalid_body' }])
+    }
+    expect(stored(app)).toEqual(before)
+    const applied = await write({ characterRevision: await revisionOfPack(siteUrl, 'sample') })
+    expect([applied.status, await applied.json()]).toMatchObject([200, { value: 'sample', changed: true }])
+  })
+
+  it('refuses a pack revision on a host-managed settings write as its strict body always did', async () => {
+    const { app, siteUrl } = await startWithSite()
+    const chat = ensureChat(app.storage, { waId: 'test-chat-legacy', type: 'dm' })
+    const before = stored(app)
+    const res = await writeSetting(siteUrl, {
+      level: 'chat',
+      scope: chat.chatId,
+      key: 'character',
+      value: 'example',
+      characterRevision: 'a'.repeat(64)
+    })
+    expect([res.status, await res.json()]).toEqual([400, { error: 'invalid_body' }])
+    expect(stored(app)).toEqual(before)
+  })
+
+  it('reads the newest status change of every listed chat in one query', async () => {
+    const { app, siteUrl } = await setup()
+    const chats = ['a', 'b', 'c'].map((id) => ensureChat(app.storage, { waId: 'test-chat-list-' + id, type: 'dm' }))
+    setChatStatus(app.storage, { chatId: chats[0]!.chatId, status: 'active', actor: 'test' })
+    setChatStatus(app.storage, { chatId: chats[0]!.chatId, status: 'pending', actor: 'test' })
+    const db = app.storage.read((db) => db)
+    const prepare = vi.spyOn(db, 'prepare')
+    await chatRow(siteUrl, chats[0]!.chatId)
+    const queries = prepare.mock.calls.filter(([sql]) => sql.includes('setting_change')).length
+    prepare.mockRestore()
+    expect(queries).toBe(1)
+    // The listed value is still the one an activation compares, with and without a status history.
+    expect((await activate(siteUrl, chats[0]!.chatId, await choice(siteUrl, chats[0]!.chatId))).status).toBe(200)
+    expect((await activate(siteUrl, chats[1]!.chatId, await choice(siteUrl, chats[1]!.chatId))).status).toBe(200)
+  })
+
   it('keeps the effective character after a restart', async () => {
     const { app, siteUrl, dataDir } = await setup()
     const chat = ensureChat(app.storage, { waId: 'test-chat-act7', type: 'dm' })

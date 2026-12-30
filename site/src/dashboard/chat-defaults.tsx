@@ -15,6 +15,7 @@ import {
   answerFailure,
   CoreError,
   core,
+  defaultsSnapshot,
   reasonText,
   type CoreCharacter,
   type CoreChat,
@@ -79,7 +80,8 @@ interface DefaultsSnapshot {
   effective: Record<string, Resolved>
 }
 
-async function loadDefaults(level: string, scope: string): Promise<DefaultsSnapshot> {
+/** `checked`: a standalone page takes a malformed answer for a failed read. */
+async function loadDefaults(level: string, scope: string, checked: boolean): Promise<DefaultsSnapshot> {
   const query = new URLSearchParams({ level, scope })
   const go = () =>
     fetch(`/owner-api/core/settings?${query}`, { headers: { ...authHeaders({ accept: 'application/json' }) } })
@@ -90,7 +92,7 @@ async function loadDefaults(level: string, scope: string): Promise<DefaultsSnaps
   }
   const body = (await res.json().catch(() => ({}))) as { error?: string }
   if (!res.ok) throw answerFailure(res, body)
-  return body as DefaultsSnapshot
+  return (checked ? defaultsSnapshot(body) : body) as DefaultsSnapshot
 }
 
 function useLoad<T>(fetcher: () => Promise<T>): {
@@ -522,7 +524,7 @@ function DefaultsForm({
   const setHere = (key: string): boolean => Object.hasOwn(snapshot.values, key)
 
   async function refresh(): Promise<DefaultsSnapshot> {
-    const next = await loadDefaults(desc.level, desc.scope)
+    const next = await loadDefaults(desc.level, desc.scope, standalone)
     onSnapshot(next)
     return next
   }
@@ -603,7 +605,11 @@ function DefaultsForm({
           </p>
           {conflict.revision === snapshot.revision ? (
             <div className="chat-defaults-conflict-actions">
-              <Button size="sm" disabled={busy} onClick={() => void refresh()}>
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() => void refresh().catch((error) => standalone && toast(reasonText(error), false))}
+              >
                 Reload to compare
               </Button>
             </div>
@@ -970,6 +976,7 @@ function DefaultsForm({
 /* ── page ─────────────────────────────────────────────────────────────── */
 
 export default function ChatDefaults({ initialScope = 'global' }: ChatDefaultsProps = {}) {
+  const standalone = useContext(InstallationContext) === 'standalone'
   const [scope, setScope] = useState<DefaultsScope>(initialScope)
   const scopeVersion = useRef(0)
   const currentVersion = scopeVersion.current
@@ -986,7 +993,7 @@ export default function ChatDefaults({ initialScope = 'global' }: ChatDefaultsPr
     let live = true
     setLoading(true)
     setError(null)
-    loadDefaults(desc.level, desc.scope).then(
+    loadDefaults(desc.level, desc.scope, standalone).then(
       (data) => {
         if (!live || scopeVersion.current !== currentVersion) return
         setSnapshot(data)
@@ -994,7 +1001,8 @@ export default function ChatDefaults({ initialScope = 'global' }: ChatDefaultsPr
       },
       (e: unknown) => {
         if (!live || scopeVersion.current !== currentVersion) return
-        setSnapshot(null)
+        // A standalone page keeps the last good snapshot; a change of level has already dropped it.
+        if (!standalone) setSnapshot(null)
         setError(reasonText(e))
         setLoading(false)
       }
@@ -1002,7 +1010,7 @@ export default function ChatDefaults({ initialScope = 'global' }: ChatDefaultsPr
     return () => {
       live = false
     }
-  }, [desc, reloadTick, currentVersion])
+  }, [desc, reloadTick, currentVersion, standalone])
 
   const all = chats.data?.chats ?? []
   const dms = all.filter((c) => c.type === 'dm').length

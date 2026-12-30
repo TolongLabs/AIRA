@@ -118,6 +118,23 @@ describe('page reads and activation', () => {
   }, 60_000)
 })
 
+describe('a clear whose status read fails', () => {
+  const surface: CharacterPage = {
+    gated: () => false,
+    begin: () => 1,
+    overtaken: () => false,
+    reread: () => Promise.reject(new Error('down')),
+    seen: () => undefined,
+    write: () => Promise.reject(new Error('written')),
+    choose: () => false
+  }
+
+  it('is reported as never sent, so that the page keeps it', async () => {
+    await expect(characterAction(surface, null)).resolves.toMatchObject({ name: 'failed', unsent: true })
+    await expect(characterAction(surface, 'a')).resolves.not.toHaveProperty('unsent', true)
+  })
+})
+
 /* Two character actions that overlap each other, a language save and a Reload. The chat was turned off elsewhere
    while the page still showed it active: the first status reread may predate that, every later read sees it. */
 

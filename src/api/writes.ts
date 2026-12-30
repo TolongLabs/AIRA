@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { activationRevision } from '../character/revision.js'
 import { writeUnavailableLine } from '../character/unavailable.js'
 import { setChatLabel, setChatStatus } from '../settings/chats.js'
 import { definitionFor } from '../settings/keys.js'
@@ -37,6 +38,13 @@ const settingBody = z.strictObject({
   expectedRevision: revision.optional(),
   value: z.unknown()
 })
+// Only a standalone installation takes the reviewed pack revision, and only with the character it is the revision of.
+const standaloneSettingBody = settingBody
+  .extend({ characterRevision: z.string().min(1).max(128).optional() })
+  .refine(
+    ({ key, value, characterRevision }) =>
+      characterRevision === undefined || (key === 'character' && typeof value === 'string')
+  )
 
 /** The actor named in `setting_change` for a change made through the site. */
 export const SITE_ACTOR = 'site'
@@ -67,9 +75,11 @@ function chatExists(deps: SiteApiDeps, chatId: string): boolean {
 class MissingAgentLines extends Error {}
 
 function writeSetting(deps: SiteApiDeps, body: unknown): RouteResult {
-  const parsed = settingBody.safeParse(body)
+  const schema: z.ZodType<z.infer<typeof standaloneSettingBody>> =
+    deps.installationMode === 'standalone' ? standaloneSettingBody : settingBody
+  const parsed = schema.safeParse(body)
   if (!parsed.success || !('value' in (body as object))) return { status: 400, body: { error: 'invalid_body' } }
-  const { level, scope, key, value } = parsed.data
+  const { level, scope, key, value, characterRevision } = parsed.data
   if (!definitionFor(key)) return { status: 400, body: { error: 'invalid_setting' } }
   if (level === 'chat' && !chatExists(deps, scope)) return { status: 404, body: { error: 'not_found' } }
   if (key === 'character' && value !== null && !(typeof value === 'string' && deps.packs().packs.has(value))) {
@@ -82,7 +92,13 @@ function writeSetting(deps: SiteApiDeps, body: unknown): RouteResult {
   try {
     const result = deps.storage.tx((db) => {
       if (parsed.data.expectedRevision && scopeSnapshot(db, level, scope).revision !== parsed.data.expectedRevision)
-        return 'conflict' as const
+        return 'stale_revision' as const
+      if (characterRevision !== undefined) {
+        const pack = deps.packs().packs.get(value as string)
+        const current = pack && activationRevision(pack)
+        if (current === undefined) return 'unverifiable_character' as const
+        if (current !== characterRevision) return 'stale_character' as const
+      }
       const checkLines = () => {
         if (
           (key === 'character' || key === 'features.agents') &&
@@ -104,7 +120,7 @@ function writeSetting(deps: SiteApiDeps, body: unknown): RouteResult {
       checkLines()
       return true
     })
-    if (result === 'conflict') return { status: 409, body: { error: 'stale_revision' } }
+    if (typeof result === 'string') return { status: 409, body: { error: result } }
     changed = result
   } catch (error) {
     if (error instanceof MissingAgentLines) return { status: 400, body: { error: 'pack_lines_missing' } }

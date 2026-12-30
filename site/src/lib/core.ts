@@ -302,6 +302,18 @@ function settingsAnswered(settings: Record<string, unknown>): boolean {
   )
 }
 
+/** A Chat Defaults answer that the standalone form can draw. */
+export function defaultsSnapshot<T>(value: T): T {
+  const valid =
+    isRecord(value) &&
+    isText(value.revision) &&
+    isRecord(value.values) &&
+    isRecord(value.effective) &&
+    Object.values(value.effective).every((entry) => isRecord(entry) && isText(entry.level))
+  if (!valid) throw new CoreError(502, 'invalid_answer')
+  return value
+}
+
 type CharacterList = {
   characters: CoreCharacter[]
   faults: { id: string; reason: string }[]
@@ -489,6 +501,10 @@ export function useCoreTransport(next: CoreTransport) {
   transport = next
 }
 
+/** Only a 400 to 499 answer with the server's own error code says that nothing was written. */
+export const isRefusal = ({ status, coded }: { status?: number; coded: boolean }) =>
+  coded && status !== undefined && status >= 400 && status < 500
+
 /** The failure of an answer that is not a success. Its code is the server's own only when it sent a nonblank one. */
 export function answerFailure(res: Response, body: { error?: unknown; completed?: boolean } | null): CoreError {
   const code = typeof body?.error === 'string' && body.error.trim() !== '' ? body.error : undefined
@@ -617,17 +633,25 @@ export const core = {
   /** `value: null` clears the row at that level, so the level above applies again. */
   setSetting: (level: SettingLevel, scope: string, key: string, value: unknown, expectedRevision?: string) =>
     put<{ changed: boolean }>('/api/settings', { level, scope, key, value, expectedRevision }),
-  /** As `setSetting`, for a standalone page: an answer that is no receipt for this write leaves it unconfirmed. */
+  /** As `setSetting`, for a standalone page: only a coded refusal refuses the write, and only a receipt that holds it
+   *  confirms it. Anything else leaves it unconfirmed. `characterRevision` is the reviewed pack of a character. */
   confirmSetting: async (
     level: SettingLevel,
     scope: string,
     key: string,
     value: unknown,
-    expectedRevision?: string
+    expectedRevision?: string,
+    characterRevision?: string
   ) => {
-    const answer = await put<unknown>('/api/settings', { level, scope, key, value, expectedRevision })
+    const body = { level, scope, key, value, expectedRevision, characterRevision }
+    const answer = await put<unknown>('/api/settings', body).catch((error: unknown) => {
+      if (error instanceof CoreError && isRefusal(error)) throw error
+      throw new CoreError(502, 'unconfirmed_write')
+    })
     const receipt = isRecord(answer) && answer.level === level && answer.scope === scope && answer.key === key
-    if (!receipt || typeof answer.changed !== 'boolean') throw new CoreError(502, 'unconfirmed_write')
+    // The server echoes the parsed value, so the same JSON is the same value.
+    if (!receipt || typeof answer.changed !== 'boolean' || JSON.stringify(answer.value) !== JSON.stringify(value))
+      throw new CoreError(502, 'unconfirmed_write')
     return { changed: answer.changed }
   },
   /** `null` removes an icon or label key so the code default applies again. */
@@ -718,8 +742,8 @@ export function reasonText(error: unknown): string {
     invalid_setting: 'That value is not allowed for this setting.',
     unknown_character: 'That character is not loaded.',
     chat_not_pending: 'Replies are already on for this chat.',
-    stale_character: 'That character changed since you previewed it. Reload and choose it again.',
-    unverifiable_character: 'That character’s files could not be read in full, so it was not activated.',
+    stale_character: 'That character changed since you chose it. Reload and choose it again.',
+    unverifiable_character: 'That character’s files could not be read in full, so nothing was changed.',
     missing_character: 'An active chat requires a loaded character.',
     invalid_character_id: 'That character id is not valid.',
     invalid_chat_id: 'That chat id is not valid.',
