@@ -213,6 +213,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const oneOf = (value: unknown, allowed: readonly string[]) => typeof value === 'string' && allowed.includes(value)
 const isTextOrNone = (value: unknown): value is string | null | undefined =>
   value === undefined || value === null || typeof value === 'string'
+const isUuid = (value: unknown) =>
+  typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)
+const isRevision = (value: unknown) => value === null || isUuid(value)
 const isTimeOrNone = (value: unknown) =>
   isTextOrNone(value) && (!value || (isDay(value.slice(0, 10)) && !Number.isNaN(Date.parse(value))))
 const isCount = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0
@@ -241,8 +244,8 @@ function standaloneHealth(value: unknown): CoreHealth {
     value.schemaVersion === 1 &&
     value.installationMode === 'standalone' &&
     oneOf(value.configuration, ['setup_required', 'configured', 'invalid', 'pending_activation']) &&
-    isTextOrNone(value.appliedRevision) &&
-    (value.chatbot === undefined || oneOf(value.chatbot, ['inactive', 'ready', 'degraded'])) &&
+    isRevision(value.appliedRevision) &&
+    oneOf(value.chatbot, ['inactive', 'ready', 'degraded']) &&
     isTextOrNone(value.chatbotReason) &&
     (value.hermes === undefined ||
       (isRecord(value.hermes) &&
@@ -250,7 +253,10 @@ function standaloneHealth(value: unknown): CoreHealth {
         isTextOrNone(value.hermes.profile) &&
         isTextOrNone(value.hermes.adapterVersion) &&
         isTimeOrNone(value.hermes.verifiedAt) &&
-        (value.hermes.protocolVersion === undefined || value.hermes.protocolVersion === 2) &&
+        (value.hermes.protocolVersion === undefined ||
+          (value.hermes.protocolVersion === 2 &&
+            isUuid(value.hermes.routeId) &&
+            isRecord(value.hermes.capabilities))) &&
         (value.hermes.state !== 'connected' ||
           Boolean(value.hermes.profile && value.hermes.adapterVersion && value.hermes.verifiedAt))))
   if (!valid) throw new CoreError(502, 'invalid_answer')
@@ -262,8 +268,8 @@ function standaloneConfigState(value: unknown): StandaloneConfigState {
   const valid =
     isRecord(value) &&
     oneOf(value.configuration, ['setup_required', 'configured', 'invalid', 'pending_activation']) &&
-    isTextOrNone(value.savedRevision) &&
-    isTextOrNone(value.appliedRevision)
+    isRevision(value.savedRevision) &&
+    isRevision(value.appliedRevision)
   if (!valid) throw new CoreError(502, 'invalid_answer')
   return value as unknown as StandaloneConfigState
 }

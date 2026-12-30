@@ -36,11 +36,11 @@ export function useCoreRead<T>(read: () => Promise<T>, tick = 0) {
    *  The settling call tells whether the answer still counts. */
   const write = useCallback(() => {
     const written = guard.write()
-    const refusals = credentialFeed.refusals()
+    const epoch = credentialFeed.epoch()
     return (data?: T) => {
       written()
-      // An answer that outlived a refusal restores nothing.
-      const counts = refusals === credentialFeed.refusals()
+      // An answer that outlived its credential restores nothing.
+      const counts = epoch === credentialFeed.epoch()
       if (data !== undefined && counts) setResult({ data })
       credentialFeed.written(read)
       return counts

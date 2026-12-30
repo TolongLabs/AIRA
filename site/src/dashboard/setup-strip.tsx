@@ -23,7 +23,7 @@ export function useSetup() {
       if (written(answer) && answer.state === 'complete') completionSeen = true
     } catch (failure) {
       // The refusal of a write that a newer sign-in replaced says nothing about now.
-      if (written()) toast(reasonText(failure), false)
+      if (written()) toast(isAddressRefused(failure) ? refusalText(true) : reasonText(failure), false)
     } finally {
       setBusy(false)
     }

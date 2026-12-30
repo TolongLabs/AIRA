@@ -9,14 +9,16 @@ interface Listener {
 
 const listeners = new Set<Listener>()
 let refusals = 0
+let held = (): string | null => null
 
 export const credentialFeed = {
   subscribe(listener: Listener): () => void {
     listeners.add(listener)
     return () => void listeners.delete(listener)
   },
-  /** How many refusals there have been: an answer that outlived one belongs to the old credential. */
-  refusals: () => refusals,
+  /** Changes when the credential is refused, or replaced here or by another tab: an answer that outlived that belongs
+   *  to the old one. */
+  epoch: () => `${refusals}:${held() ?? ''}`,
   refused() {
     refusals++
     for (const listener of listeners) listener.refused()
@@ -35,6 +37,7 @@ export const credentialFeed = {
  * read, then asks once: requests refused together share that prompt.
  */
 export function signedTransport(token: () => string | null, signIn: () => Promise<void>) {
+  held = token
   let signIns = 0
   const current = () => `${signIns}:${token() ?? ''}`
   return async (load: () => Promise<Response>): Promise<Response> => {
