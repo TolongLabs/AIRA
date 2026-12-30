@@ -404,7 +404,8 @@ The strip and the progress list follow these rules:
   after a confirmation. It never blames the owner token.
 - A failed confirmation is shown beside the setup steps, worded about the past: the core did not accept it, or it may
   not have been recorded. That stays true whatever is read later and under whichever credential, so the words go only
-  with completion or a new confirmation, and also show while the progress itself is unavailable.
+  with completion or a new confirmation. They also show while the progress itself is loading or unavailable, and only the
+  last confirmation can set them.
 - A sign-in in another tab answers the prompt that is open here, and the waiting requests go on with it. Every
   credential change there also retires the milestones of the reads and confirmations that are out here and reads again. A confirmation
   that hangs holds its button only under the credential it was sent with.

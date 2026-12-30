@@ -33,6 +33,11 @@ const settle = async () => {
 const incomplete = new CoreError(409, 'setup_incomplete')
 const damaged = new CoreError(503, 'setup_unavailable', undefined, true)
 
+/** `expect` with a message only where it fails, because the walk below compares half a million times. */
+const same = (actual: unknown, expected: unknown, label: () => string) => {
+  if (!Object.is(actual, expected)) expect(actual, label()).toBe(expected)
+}
+
 describe('the setup store', () => {
   it('shows a stored confirmation at once, with the milestones of the newer read', async () => {
     const { store, reads, confirms } = fixture()
@@ -105,6 +110,27 @@ describe('the setup store', () => {
     expect(store.get().failed).toBeUndefined()
   })
 
+  it('shows the failure of the last confirmation, not of an earlier one that answers later', async () => {
+    const { store, confirms } = fixture()
+    void store.confirm()
+    credentialFeed.replaced()
+    void store.confirm()
+    const lost = new Error('network failure')
+    confirms[1]!.reject(lost)
+    await settle()
+    confirms[0]!.reject(incomplete)
+    await settle()
+    expect(store.get().failed).toBe(lost)
+    // The earlier one can still prove completion.
+    void store.confirm()
+    credentialFeed.replaced()
+    void store.confirm()
+    confirms[3]!.reject(lost)
+    confirms[2]!.resolve(complete)
+    await settle()
+    expect(store.get()).toMatchObject({ completedBy: 'owner', failed: undefined })
+  })
+
   it('withdraws what a refused or replaced credential asked for', async () => {
     const { store, reads } = fixture()
     void store.read()
@@ -152,7 +178,19 @@ describe('the setup store', () => {
      and not taken from the store: the page shows the answer that was asked for last of all that were delivered. With a
      damaged record a completion arrives as a failure that names it. */
   it('never misses, takes back or contradicts a completion, and shows the newest answer, in any order', async () => {
-    const steps = ['send1', 'serve1', 'answer1', 'send2', 'serve2', 'answer2', 'press', 'store', 'reply', 'other']
+    const steps = [
+      'send1',
+      'serve1',
+      'answer1',
+      'send2',
+      'serve2',
+      'answer2',
+      'press',
+      'store',
+      'reply',
+      'auto',
+      'other'
+    ]
     const after: Record<string, string> = {
       serve1: 'send1',
       answer1: 'serve1',
@@ -160,7 +198,8 @@ describe('the setup store', () => {
       serve2: 'send2',
       answer2: 'serve2',
       store: 'press',
-      reply: 'store'
+      reply: 'store',
+      auto: 'reply'
     }
     let orders = 0
     async function run(order: string[], refused: boolean, broken: boolean) {
@@ -185,13 +224,13 @@ describe('the setup store', () => {
       let evidence = false
       let failure = false
       const check = () => {
-        const label = `${order.join(' ')}${refused ? ' refused' : ''}${broken ? ' damaged' : ''}`
+        const label = () => `${order.join(' ')}${refused ? ' refused' : ''}${broken ? ' damaged' : ''}`
         const state = store.get()
-        expect(state.completedBy !== undefined, label).toBe(evidence)
-        expect(state.failed !== undefined, label).toBe(failure && !evidence)
-        expect(state.error ?? state.progress, label).toBe(newest?.answer)
+        same(state.completedBy !== undefined, evidence, label)
+        same(state.failed !== undefined, failure && !evidence, label)
+        same(state.error ?? state.progress, newest?.answer, label)
         const shown = setupProgress(state)
-        if (shown) expect(shown.state, label).toBe(evidence ? 'complete' : 'open')
+        if (shown) same(shown.state, evidence ? 'complete' : 'open', label)
       }
       for (const name of order) {
         const n = name.slice(-1)
@@ -208,7 +247,10 @@ describe('the setup store', () => {
           asked.set(confirms[0]!, asked.size)
         } else if (name === 'store') stored = refused ? stored : complete
         else if (name === 'other') stored = complete
-        else {
+        else if (name === 'auto') {
+          evidence ||= stored === complete
+          await deliver(calls.automatic!, stored)
+        } else {
           evidence ||= !refused
           failure = refused
           if (refused) confirms[0]!.reject(incomplete)
@@ -221,9 +263,7 @@ describe('the setup store', () => {
         }
         check()
       }
-      evidence ||= stored === complete
-      await deliver(calls.automatic!, stored)
-      check()
+      store.close()
       orders++
     }
     async function walk(order: string[]) {
