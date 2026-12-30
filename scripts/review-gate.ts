@@ -4,7 +4,7 @@
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -25,6 +25,10 @@ const POLICY_FILES = ['docs/references/git-workflow.md', 'scripts/review-gate.ts
 const WORKFLOWS = '.github/workflows'
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 const MAX_PAGES = 30
+const MAX_RECORD_BYTES = 1024 * 1024
+// GitHub documents these branch activity types. Only the first three say who put a commit on a branch.
+const PUSHES = ['push', 'force_push', 'branch_creation'] as const
+const ACTIVITY_TYPES = [...PUSHES, 'branch_deletion', 'pr_merge', 'merge_queue_merge'] as const
 const CHANGED_DURING = 'changed_during_check'
 
 const sha = z.string().regex(/^[0-9a-f]{40}$/)
@@ -51,7 +55,7 @@ const reviewerSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('machine'), role: text, sessionId: text, jobId: text })
 ])
 
-const recordSchema = z.strictObject({
+export const recordSchema = z.strictObject({
   schemaVersion: z.literal(1),
   facts: factsSchema,
   review: z.strictObject({
@@ -86,7 +90,7 @@ const pullSchema = z.strictObject({
         reviewThreads: z.strictObject({
           totalCount: count,
           pageInfo: z.strictObject({ hasNextPage: z.boolean(), endCursor: z.string().nullable() }),
-          nodes: z.array(z.strictObject({ isResolved: z.boolean() }))
+          nodes: z.array(z.strictObject({ id: text, isResolved: z.boolean() }))
         })
       })
     })
@@ -94,7 +98,9 @@ const pullSchema = z.strictObject({
 })
 type Pull = z.infer<typeof pullSchema>['data']['repository']['pullRequest']
 
-const activitySchema = z.array(z.strictObject({ id: count, after: sha, activity_type: text, actor: text.nullable() }))
+const activitySchema = z.array(
+  z.strictObject({ id: count, after: sha, activity_type: z.enum(ACTIVITY_TYPES), actor: text.nullable() })
+)
 const checkRunSchema = z.strictObject({
   id: count,
   name: z.string(),
@@ -133,7 +139,7 @@ const PULL_QUERY = `query($owner: String!, $name: String!, $number: Int!, $curso
     pullRequest(number: $number) {
       number state isDraft mergeable authorAssociation author { __typename login }
       headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRef { target { ... on Commit { oid } } }
-      reviewThreads(first: 100, after: $cursor) { totalCount pageInfo { hasNextPage endCursor } nodes { isResolved } }
+      reviewThreads(first: 100, after: $cursor) { totalCount pageInfo { hasNextPage endCursor } nodes { id isResolved } }
     }
   }
 }`
@@ -171,16 +177,25 @@ function gh<T>(run: Run, schema: z.ZodType<T>, args: string[]): T {
   }
 }
 
+/** The one commit or tree id a Git answer consists of, followed by exactly `suffix`. */
+function oneSha(stdout: string, suffix = ''): string {
+  const id = stdout.slice(0, 40)
+  if (!sha.safeParse(id).success || stdout !== `${id}${suffix}\n`) throw new Unavailable()
+  return id
+}
+
 function fetchCommits(run: Run, commits: string[]): void {
   output(run, 'git', ['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', 'origin', ...commits])
 }
 
 /** Returns null on a conflict. Attributes are read from the empty tree: GitHub runs no local merge driver. */
 function mergeTree(run: Run, args: string[]): string | null {
-  const result = run('git', [`--attr-source=${EMPTY_TREE}`, 'merge-tree', '--write-tree', ...args])
+  // Without messages a clean merge answers with the tree alone.
+  const merge = ['merge-tree', '--write-tree', '--no-messages', ...args]
+  const result = run('git', [`--attr-source=${EMPTY_TREE}`, ...merge])
   if (result.code === 1) return null
   if (result.code !== 0) throw new Unavailable()
-  return sha.parse(result.stdout.split('\n')[0])
+  return oneSha(result.stdout)
 }
 
 // A rebase merge replays each commit of `base..head` onto the base in order: a three-way merge of the tree so far
@@ -197,7 +212,7 @@ function candidateTree(run: Run, base: string, head: string): { tree: string } |
   if (range.some((commit) => commit.length !== 2)) return { reason: 'merge_commit_in_range' }
   const merged = mergeTree(run, [base, head])
   if (merged === null) return { reason: 'merge_conflict' }
-  let replayed = output(run, 'git', ['rev-parse', `${base}^{tree}`]).trim()
+  let replayed = oneSha(output(run, 'git', ['rev-parse', `${base}^{tree}`]))
   for (const [commit, parent] of range) {
     const next = mergeTree(run, [`--merge-base=${parent}`, replayed, commit!])
     if (next === null) return { reason: 'merge_conflict' }
@@ -212,11 +227,12 @@ function policyDigest(run: Run, base: string): string | null {
     .filter(Boolean)
     .map((entry) => {
       const [meta = '', path = ''] = entry.split('\t')
-      return { path, blob: meta.split(' ')[2] ?? '' }
+      const [mode = '', type, blob = ''] = meta.split(' ')
+      return { path, blob, regular: type === 'blob' && (mode === '100644' || mode === '100755') }
     })
-  const paths = new Set(entries.map((entry) => entry.path))
-  if (!POLICY_FILES.every((path) => paths.has(path))) return null
-  if (!entries.some((entry) => entry.path.startsWith(`${WORKFLOWS}/`))) return null
+  const regular = new Set(entries.filter((entry) => entry.regular).map((entry) => entry.path))
+  const required = [...POLICY_FILES, ...REQUIRED_CHECKS.map((check) => check.workflow)]
+  if (!required.every((path) => regular.has(path))) return null
   const lines = entries.sort((a, b) => (a.path < b.path ? -1 : 1)).map((e) => `${e.path}\0${e.blob}\n`)
   return createHash('sha256').update(lines.join('')).digest('hex')
 }
@@ -226,12 +242,19 @@ function identity({ reviewThreads, ...pull }: Pull): string {
   return JSON.stringify([pull, reviewThreads.totalCount])
 }
 
-/** Reads the pull request and every page of its review threads. Every page must describe the same pull request. */
-function readPull(run: Run, repository: string, pr: number): { pull: Pull; reasons: string[] } {
+type Threads = [id: string, resolved: boolean][]
+
+/**
+ * Reads the pull request and every page of its review threads. Every page must describe the same pull request, list
+ * threads no earlier page listed, and move to a new cursor.
+ */
+function readPull(run: Run, repository: string, pr: number): { pull: Pull; threads: Threads; reasons: string[] } {
   const [owner, name] = repository.split('/')
   let cursor: string | null = null
   let pull: Pull | undefined
-  let seen = 0
+  const threads = new Map<string, boolean>()
+  const cursors = new Set<string>()
+  let repeated = false
   let open = false
   let changed = false
   let complete = false
@@ -244,14 +267,23 @@ function readPull(run: Run, repository: string, pr: number): { pull: Pull; reaso
     pull ??= next
     changed ||= identity(next) !== identity(pull)
     const { nodes, pageInfo, totalCount } = next.reviewThreads
-    seen += nodes.length
-    open ||= nodes.some((thread) => !thread.isResolved)
+    for (const { id, isResolved } of nodes) {
+      repeated ||= threads.has(id)
+      open ||= !isResolved
+      threads.set(id, isResolved)
+    }
     cursor = pageInfo.endCursor
-    if (!pageInfo.hasNextPage) complete = seen === totalCount
+    if (cursor !== null && cursors.has(cursor)) break
+    if (!pageInfo.hasNextPage) complete = !repeated && threads.size === totalCount
     if (!pageInfo.hasNextPage || cursor === null) break
+    cursors.add(cursor)
   }
   const reasons = !complete ? ['threads_incomplete'] : open ? ['thread_open'] : []
-  return { pull: pull!, reasons: changed ? [...reasons, CHANGED_DURING] : reasons }
+  return {
+    pull: pull!,
+    threads: [...threads].sort(([a], [b]) => (a < b ? -1 : 1)),
+    reasons: changed ? [...reasons, CHANGED_DURING] : reasons
+  }
 }
 
 function latestPusher(run: Run, pull: Pull): string | null {
@@ -263,8 +295,10 @@ function latestPusher(run: Run, pull: Pull): string | null {
     '--jq',
     '[.[] | {id, after, activity_type, actor: .actor.login}]'
   ])
-  // The newest push must be the one that made this head.
-  return entries[0]?.after === pull.headRefOid ? entries[0].actor : null
+  // The newest activity must be the push that made this head.
+  const [newest] = entries
+  const pushed = newest && (PUSHES as readonly string[]).includes(newest.activity_type)
+  return pushed && newest.after === pull.headRefOid ? newest.actor : null
 }
 
 /** Reads every page of a counted list. Null when the pages do not add up to one complete list. */
@@ -292,11 +326,16 @@ function readList<T extends { id: number }>(
   return complete ? items : null
 }
 
+/** The reasons the checks give, and everything they were read from, so that two reads can be compared. */
+type Checks = { reasons: string[]; seen: string }
+
+const byId = <T extends { id: number }>(items: T[]) => [...items].sort((a, b) => a.id - b.id)
+
 /**
  * A required check is a job of its own workflow: the newest `pull_request` run for the reviewed head, in that run's
  * current attempt. The check run of the same id must agree with the job, and no other source may use the name.
  */
-function checkReasons(run: Run, repository: string, pr: number, pull: Pull): string[] {
+function readChecks(run: Run, repository: string, pr: number, pull: Pull): Checks {
   const head = pull.headRefOid
   const api = `repos/${repository}`
   const checks = readList(
@@ -314,9 +353,11 @@ function checkReasons(run: Run, repository: string, pr: number, pull: Pull): str
     '{id, path, event, head_sha, head_branch, head_repository: .head_repository.full_name, run_number, ' +
       'run_attempt, check_suite_id, prs: [.pull_requests[].number]}'
   )
-  if (!checks || !runs || [...checks, ...runs].some((entry) => entry.head_sha !== head)) return ['checks_incomplete']
+  const incomplete = { reasons: ['checks_incomplete'], seen: '' }
+  if (!checks || !runs || [...checks, ...runs].some((entry) => entry.head_sha !== head)) return incomplete
 
   const reasons: string[] = []
+  const selected: unknown[] = []
   for (const { workflow, names } of REQUIRED_CHECKS) {
     const own = runs.filter(
       (r: WorkflowRun) =>
@@ -337,10 +378,11 @@ function checkReasons(run: Run, repository: string, pr: number, pull: Pull): str
         `${api}/actions/runs/${newest.id}/attempts/${newest.run_attempt}/jobs`,
         '{id, run_id, run_attempt, head_sha, name, status, conclusion}'
       )
-    if (jobs === null) return ['checks_incomplete']
+    if (jobs === null) return incomplete
     if (jobs?.some((j) => j.run_id !== newest!.id || j.run_attempt !== newest!.run_attempt || j.head_sha !== head)) {
-      return ['checks_incomplete']
+      return incomplete
     }
+    selected.push([newest?.id, newest?.run_attempt, byId(jobs ?? []).map((j) => [j.id, j.status, j.conclusion])])
 
     for (const name of names) {
       const code = name.toLowerCase().replace(/ /g, '-')
@@ -365,7 +407,9 @@ function checkReasons(run: Run, repository: string, pr: number, pull: Pull): str
       if (job.status !== 'completed' || job.conclusion !== 'success') reasons.push(`check_not_successful:${code}`)
     }
   }
-  return reasons
+  const required = REQUIRED_CHECKS.flatMap((entry) => entry.names)
+  const named = byId(checks.filter((c) => required.includes(c.name)))
+  return { reasons, seen: JSON.stringify([reasons, selected, named]) }
 }
 
 type Live = {
@@ -373,8 +417,8 @@ type Live = {
   outsider: boolean
   reasons: string[]
   pull: Pull
-  /** Reads the live state again. Call it immediately before the answer. */
-  confirm: () => string[]
+  /** Reads the live state again, the pull request last. Call it immediately before the answer. */
+  confirm: (checks?: Checks) => string[]
 }
 
 function collect(run: Run, pr: number): Live {
@@ -410,11 +454,14 @@ function collect(run: Run, pr: number): Live {
     facts.policy = policyDigest(run, base) ?? undefined
     if (!facts.policy) reasons.push('policy_file_missing')
   }
-  const confirm = () => {
+  const confirm = (checks?: Checks) => {
+    const again = checks && readChecks(run, repository, pr, pull)
+    const pushedBy = latestPusher(run, pull) ?? undefined
+    // Nothing may be read after the pull request: the answer is as fresh as this call.
     const last = readPull(run, repository, pr)
-    const same = identity(last.pull) === identity(pull) && (latestPusher(run, last.pull) ?? undefined) === pusher
-    const threadsSame = last.reasons.join() === first.reasons.join()
-    return same && threadsSame ? last.reasons : [...last.reasons, CHANGED_DURING]
+    const state = ({ pull, threads, reasons }: typeof first) => JSON.stringify([identity(pull), threads, reasons])
+    const same = again?.seen === checks?.seen && pushedBy === pusher && state(last) === state(first)
+    return [...(again?.reasons ?? []), ...last.reasons, ...(same ? [] : [CHANGED_DURING])]
   }
   return { facts, outsider, reasons, pull, confirm }
 }
@@ -453,17 +500,40 @@ const CHANGED: [keyof Facts, string][] = [
   ['policy', 'policy_changed']
 ]
 
+/** `json` must already parse. A parser keeps the last of two equal keys, so a reader could see the other one. */
+function hasDuplicateKey(json: string): boolean {
+  const open: Set<string>[] = []
+  // Strings are matched whole, so braces inside them are skipped. A string before a colon is a key.
+  for (const [token, key, colon] of json.matchAll(/("[^"\\]*(?:\\.[^"\\]*)*")(\s*:)?|[{}]/g)) {
+    if (token === '{') open.push(new Set())
+    else if (token === '}') open.pop()
+    else if (colon) {
+      const name = JSON.parse(key!) as string
+      if (open.at(-1)!.has(name)) return true
+      open.at(-1)!.add(name)
+    }
+  }
+  return false
+}
+
 function readRecord(path: string): ReviewRecord | string {
-  let raw: string
+  let file: number
   try {
-    raw = readFileSync(path, 'utf8')
+    // Without O_NONBLOCK, opening a pipe waits for a writer.
+    file = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
   } catch {
     return 'record_missing'
   }
   try {
-    return recordSchema.parse(JSON.parse(raw))
+    const stat = fstatSync(file)
+    if (!stat.isFile() || stat.size > MAX_RECORD_BYTES) return 'record_invalid'
+    const raw = readFileSync(file, 'utf8')
+    const record = recordSchema.parse(JSON.parse(raw))
+    return hasDuplicateKey(raw) ? 'record_invalid' : record
   } catch {
     return 'record_invalid'
+  } finally {
+    closeSync(file)
   }
 }
 
@@ -509,8 +579,8 @@ export function check(run: Run, pr: number, recordPath: string): Result {
   if (record.review.verdict !== 'pass') reasons.push('verdict_reject')
   if (record.review.openFindings.length > 0) reasons.push('open_findings')
   reasons.push(...independenceReasons(run, record, live))
-  reasons.push(...checkReasons(run, live.facts.repository!, pr, live.pull))
-  reasons.push(...live.confirm())
+  const checks = readChecks(run, live.facts.repository!, pr, live.pull)
+  reasons.push(...checks.reasons, ...live.confirm(checks))
   return result(unique(reasons), live.facts)
 }
 
@@ -523,12 +593,11 @@ export function landed(run: Run, recordPath: string, commit: string): Landed {
   if (review.openFindings.length > 0) refused.push('open_findings')
   if (refused.length > 0) return answer('hold', refused, facts)
   if (!sha.safeParse(commit).success) return answer('hold', ['commit_not_full_sha'], facts)
-  const main = sha.safeParse(output(run, 'git', ['ls-remote', 'origin', 'refs/heads/main']).split('\t')[0])
-  if (!main.success) throw new Unavailable()
-  fetchCommits(run, [main.data])
-  const ancestor = run('git', ['merge-base', '--is-ancestor', commit, main.data])
+  const main = oneSha(output(run, 'git', ['ls-remote', 'origin', 'refs/heads/main']), '\trefs/heads/main')
+  fetchCommits(run, [main])
+  const ancestor = run('git', ['merge-base', '--is-ancestor', commit, main])
   if (ancestor.code !== 0) return answer('hold', ['commit_not_on_main'], facts)
-  const tree = output(run, 'git', ['rev-parse', `${commit}^{tree}`]).trim()
+  const tree = oneSha(output(run, 'git', ['rev-parse', `${commit}^{tree}`]))
   const compared =
     tree === facts.tree ? answer('same_tree', [], facts) : answer('different_tree', ['landed_tree_differs'], facts)
   return { ...compared, landed: tree }
@@ -537,9 +606,10 @@ export function landed(run: Run, recordPath: string, commit: string): Landed {
 export function main(argv: string[], run: Run, print: (line: string) => void): number {
   let pr: number | undefined
   try {
-    const { values, positionals } = parseArgs({
+    const { values, positionals, tokens } = parseArgs({
       args: argv,
       allowPositionals: true,
+      tokens: true,
       options: {
         pr: { type: 'string' },
         out: { type: 'string' },
@@ -547,8 +617,11 @@ export function main(argv: string[], run: Run, print: (line: string) => void): n
         commit: { type: 'string' }
       }
     })
-    const [command, ...extra] = positionals
-    if (/^[1-9]\d*$/.test(values.pr ?? '')) pr = Number(values.pr)
+    // `parseArgs` keeps the last of two values, so a repeated option names no command.
+    const options = tokens.flatMap((token) => (token.kind === 'option' ? [token.name] : []))
+    const repeated = new Set(options).size !== options.length
+    const [command, ...extra] = repeated ? [] : positionals
+    if (!repeated && /^[1-9]\d*$/.test(values.pr ?? '')) pr = Number(values.pr)
     let reply: Result | Landed | undefined
     if (extra.length === 0 && command === 'facts' && pr && values.out) {
       const live = collect(run, pr)

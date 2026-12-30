@@ -16,8 +16,9 @@ AIRA targets Node 24 at runtime and uses Bun as its package manager and script r
 
 Branch from `main`. Every change lands through a pull request.
 
-Write commit messages and pull request titles using Conventional Commits (`<type>(<scope>): <description>`), enforced by
-commitlint and husky. Keep each commit message to one imperative sentence with no trailing period.
+Write commit messages and pull request titles using Conventional Commits (`<type>(<scope>): <description>`). The husky
+`commit-msg` hook runs commitlint on commits; nothing lints pull request titles. Keep each commit message to one
+imperative sentence with no trailing period.
 
 ## Checks
 

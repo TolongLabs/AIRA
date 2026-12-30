@@ -157,7 +157,10 @@ describe('workflow privilege policy', () => {
     expect(job.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/main'")
     expect(job.steps).toHaveLength(1)
     expect(Object.keys(job.steps![0]!).sort()).toEqual(['name', 'run'])
-    expect(spawnSync('bash', ['-e', '-c', job.steps![0]!.run!]).status).toBe(1)
+    // Compared, never run: a changed step could do anything before it exits 1.
+    expect(job.steps![0]!.run).toBe(
+      'echo "::error title=Deploy held::This commit was not deployed. See docs/trd/deployment.md#deploy-hold."\nexit 1\n'
+    )
     expect(job.permissions).toEqual({})
     expect(usesSecrets(job)).toBe(false)
     expect(JSON.stringify(job)).not.toContain('continue-on-error')

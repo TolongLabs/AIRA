@@ -1,9 +1,17 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { type Facts, type Landed, main, makeRun, type ReviewRecord, type Run } from '../../scripts/review-gate.js'
+import {
+  type Facts,
+  type Landed,
+  main,
+  makeRun,
+  type ReviewRecord,
+  type Run,
+  recordSchema
+} from '../../scripts/review-gate.js'
 
 // Trimmed and anonymized responses for one real pull request head; `HEAD` stands for the commit.
 const FIXTURE = readFileSync(new URL('../fixtures/review-gate-checks.json', import.meta.url), 'utf8')
@@ -106,7 +114,12 @@ type State = {
   mergeable: string
   /** Runs after each GitHub answer, to move the live state while the gate reads it. */
   after: (call: string) => void
-  threads: { resolved: boolean[]; total?: number }[]
+  threads: { resolved: boolean[]; total?: number; ids?: string[]; cursor?: string | null; more?: boolean }[]
+  /** Replaces the branch activity answer. */
+  activity: { after: string; activity_type: string }[] | null
+  /** Rewrites a Git answer. */
+  git: (args: string[], stdout: string) => string
+  calls: string[]
   userType: string
   extra: Record<string, unknown>
   down: string | null
@@ -115,7 +128,11 @@ type State = {
 let state: State
 
 const run: Run = (command, args) => {
-  if (command === 'git') return makeRun(work)(command, args)
+  if (command === 'git') {
+    const real = makeRun(work)(command, args)
+    return { ...real, stdout: state.git(args, real.stdout) }
+  }
+  state.calls.push(args.join(' '))
   const answer = fakeGh(args)
   state.after(args.join(' '))
   return answer
@@ -130,7 +147,8 @@ const fakeGh = (args: string[]) => {
     const cursor = args.find((a) => a.startsWith('cursor='))
     const index = cursor ? Number(cursor.slice('cursor='.length)) : 0
     const page = state.threads[index]!
-    const more = index + 1 < state.threads.length
+    const more = page.more ?? index + 1 < state.threads.length
+    const endCursor = page.cursor !== undefined ? page.cursor : more ? String(index + 1) : null
     return reply({
       data: {
         repository: {
@@ -148,8 +166,8 @@ const fakeGh = (args: string[]) => {
             baseRef: { target: { oid: base } },
             reviewThreads: {
               totalCount: page.total ?? state.threads.reduce((n, p) => n + p.resolved.length, 0),
-              pageInfo: { hasNextPage: more, endCursor: more ? String(index + 1) : null },
-              nodes: page.resolved.map((isResolved) => ({ isResolved }))
+              pageInfo: { hasNextPage: more, endCursor },
+              nodes: page.resolved.map((isResolved, i) => ({ id: page.ids?.[i] ?? `t${index}-${i}`, isResolved }))
             },
             ...state.extra
           }
@@ -158,7 +176,8 @@ const fakeGh = (args: string[]) => {
     })
   }
   if (joined.includes('/activity?')) {
-    return reply(state.pusher ? [{ id: 1, after: head, activity_type: 'push', actor: state.pusher }] : [])
+    const entries = state.activity ?? [{ after: head, activity_type: 'push' }]
+    return reply(state.pusher ? entries.map((entry, id) => ({ id, ...entry, actor: state.pusher })) : [])
   }
   const data = state.github ?? github()
   const list = <T>(key: string, items: T[]) => reply({ total_count: items.length + state.totals, [key]: items })
@@ -213,6 +232,13 @@ function check(value: unknown, pr = '7') {
   return gate('check', '--pr', pr, '--record', path)
 }
 
+/** Check a record given as text, so that it can hold what an object cannot. */
+function checkText(value: string) {
+  const path = join(root, 'record.json')
+  writeFileSync(path, value)
+  return gate('check', '--pr', '7', '--record', path)
+}
+
 function expectHold(value: unknown, ...reasons: string[]) {
   const answer = check(value)
   expect(answer.code).toBe(1)
@@ -234,6 +260,7 @@ beforeEach(() => {
     'scripts/review-gate.ts': 'gate\n',
     'scripts/pr-header.ts': 'header\n',
     '.github/workflows/ci.yml': 'ci\n',
+    '.github/workflows/pr-header.yml': 'header\n',
     'a.txt': '1\n2\n3\n4\n5\n6\n7\n8\n9\n'
   })
   git('switch', '-qc', 'topic')
@@ -249,6 +276,9 @@ beforeEach(() => {
     mergeable: 'MERGEABLE',
     after: () => {},
     threads: [{ resolved: [true] }],
+    activity: null,
+    git: (_args, stdout) => stdout,
+    calls: [],
     userType: 'User',
     extra: {},
     down: null
@@ -493,15 +523,52 @@ describe('one snapshot', () => {
     base = commit({ 'c.txt': 'later\n' })
     push()
   }
-  /** Run `change` once, straight after the first GitHub answer that matches. */
-  const during = (call: string, change: () => void) => {
-    let done = false
+  /** Run `change` once, straight after the `nth` GitHub answer that matches. */
+  const during = (call: string, change: () => void, nth = 1) => {
+    let seen = 0
     state.after = (args) => {
-      if (done || !args.includes(call)) return
-      done = true
-      change()
+      if (args.includes(call) && ++seen === nth) change()
     }
   }
+
+  /** A second attempt of the CI run in which `image` fails. */
+  const rerun = () => {
+    state.github ??= github()
+    const run = ciRun(state.github)
+    run.run_attempt = 2
+    const job = { id: 9e13, name: 'image', head_sha: head, status: 'completed', conclusion: 'failure' }
+    state.github.jobs.push({ ...job, run_id: run.id, run_attempt: 2 })
+    state.github.checks.push({ ...job, app_id: 15368, suite_id: run.check_suite_id })
+  }
+
+  it.each([
+    ['a rerun fails after the run listing', '/actions/runs?', rerun],
+    ['a newer PR header run appears', '/actions/runs?', () => addRun(prHeader(), 'PR header', 'failure')],
+    ['a job result changes', '/jobs?', () => alter('image', { conclusion: 'failure' })],
+    ['a thread is replaced by another', '/check-runs?', () => (state.threads = [{ resolved: [true], ids: ['new'] }])]
+  ])('holds when %s while it reads', (_name, call, change) => {
+    const value = record()
+    during(call, change)
+    expectHold(value, 'changed_during_check')
+  })
+
+  const prHeader = () => ({ path: '.github/workflows/pr-header.yml' })
+
+  it('holds when main advances before the second activity answer', () => {
+    const value = record()
+    during('/activity?', moveBase, 2)
+    expectHold(value, 'changed_during_check')
+  })
+
+  it('reads checks and pusher twice and the pull request last', () => {
+    const value = record(person('reviewer-one'))
+    state.calls = []
+    expect(check(value).code).toBe(0)
+    for (const call of ['/check-runs?', '/actions/runs?', '/activity?', 'graphql']) {
+      expect(state.calls.filter((c) => c.includes(call))).toHaveLength(2)
+    }
+    expect(state.calls.at(-1)).toContain('graphql')
+  })
 
   it('holds when main advances between two thread pages', () => {
     const value = record()
@@ -630,6 +697,174 @@ describe('landed refuses a record that did not pass', () => {
     const answer = gate('landed', '--record', path, '--commit', git('rev-parse', 'HEAD'))
     expect(answer.code).toBe(1)
     expect(answer.out).toMatchObject({ decision: 'hold', reasons: [reason] })
+  })
+})
+
+describe('strict input', () => {
+  const twice = (text: string, from: string, extra: string) => {
+    expect(text).toContain(from)
+    return text.replace(from, `${extra},${from}`)
+  }
+
+  it.each([
+    ['verdict', '"verdict":"pass"', '"verdict":"reject"'],
+    ['an escaped alias', '"verdict":"pass"', '"\\u0076erdict":"reject"'],
+    ['authoringSessions', '"authoringSessions":', '"authoringSessions":["session-review"]'],
+    ['a fact', '"head":', `"head":"${'a'.repeat(40)}"`],
+    ['a reviewer field', '"jobId":', '"jobId" : "session-author"']
+  ])('refuses a record that repeats %s', (_name, from, extra) => {
+    const answer = checkText(twice(JSON.stringify(record()), from, extra))
+    expect(answer.out.reasons).toEqual(['record_invalid'])
+  })
+
+  it('accepts braces, quotes and key text inside strings', () => {
+    const counterexample = '{"verdict": "reject", } \\ "verdict":'
+    expect(check(record({ counterexample, tests: ['verdict', 'verdict'] })).code).toBe(0)
+  })
+
+  it('refuses a record above 1 MiB and accepts one at the limit', () => {
+    const value = JSON.stringify(record())
+    const padded = (size: number) => value + ' '.repeat(size - Buffer.byteLength(value))
+    expect(checkText(padded(1024 * 1024)).code).toBe(0)
+    expect(checkText(padded(1024 * 1024 + 1)).out.reasons).toEqual(['record_invalid'])
+  })
+
+  it('refuses a record that is not a regular file, without waiting on a pipe', () => {
+    const pipe = join(root, 'pipe')
+    execFileSync('mkfifo', [pipe])
+    for (const path of [pipe, root]) {
+      expect(gate('check', '--pr', '7', '--record', path).out.reasons).toEqual(['record_invalid'])
+    }
+  })
+
+  it.each([['--pr', '8'], ['--record', 'other.json'], ['--pr=7']])('holds for a repeated option: %s', (...again) => {
+    const path = join(root, 'record.json')
+    writeFileSync(path, JSON.stringify(record()))
+    const answer = gate('check', ...again, '--pr', '7', '--record', path)
+    expect(answer.code).toBe(1)
+    expect(answer.out).toMatchObject({ decision: 'hold', reasons: ['usage'], pr: null })
+  })
+
+  it('has a valid record example in the workflow document', () => {
+    const document = readFileSync('docs/references/git-workflow.md', 'utf8')
+    const section = document.split('## Review Record')[1]!.split('\n## ')[0]!
+    const example = /```json\n([\s\S]*?)```/.exec(section)?.[1]
+    expect(recordSchema.parse(JSON.parse(example!)).review.verdict).toBe('pass')
+  })
+})
+
+describe('thread pages', () => {
+  const page = { resolved: [true] }
+
+  it.each([
+    [
+      'a repeated page',
+      [
+        { ...page, ids: ['a'] },
+        { ...page, ids: ['a'] }
+      ]
+    ],
+    ['a repeated cursor', [page, { ...page, cursor: '1' }]],
+    ['a next page without a cursor', [{ ...page, more: true, cursor: null }]],
+    ['more than 30 pages', Array.from({ length: 31 }, () => page)]
+  ])('holds for %s', (_name, threads) => {
+    const value = record()
+    state.threads = threads
+    expectHold(value, 'threads_incomplete')
+  })
+
+  it('accepts 30 pages', () => {
+    const value = record()
+    state.threads = Array.from({ length: 30 }, () => page)
+    expect(check(value).code).toBe(0)
+  })
+})
+
+describe('policy and pusher', () => {
+  const onBase = (change: () => void) => {
+    git('switch', '-q', 'main')
+    change()
+    git('add', '-A')
+    git('commit', '-qm', 'c', '--no-verify')
+    base = git('rev-parse', 'HEAD')
+    push()
+  }
+
+  it.each(['.github/workflows/ci.yml', '.github/workflows/pr-header.yml'])('holds when the base lacks %s', (path) => {
+    const value = record()
+    onBase(() => git('rm', '-q', path))
+    expectHold(value, 'policy_file_missing')
+  })
+
+  it('holds when a policy path is a symbolic link', () => {
+    const value = record()
+    onBase(() => {
+      rmSync(join(work, 'scripts/pr-header.ts'))
+      symlinkSync('review-gate.ts', join(work, 'scripts/pr-header.ts'))
+    })
+    expectHold(value, 'policy_file_missing')
+  })
+
+  it.each(['force_push', 'branch_creation'])('accepts a head made by %s', (activity_type) => {
+    state.activity = [{ after: head, activity_type }]
+    expect(check(record()).code).toBe(0)
+  })
+
+  it.each(['branch_deletion', 'pr_merge', 'merge_queue_merge'])('does not name a pusher from %s', (activity_type) => {
+    const value = record()
+    state.activity = [
+      { after: head, activity_type },
+      { after: head, activity_type: 'push' }
+    ]
+    expectHold(value, 'pusher_unknown')
+  })
+
+  it('holds on an undocumented activity type', () => {
+    const value = record()
+    state.activity = [
+      { after: head, activity_type: 'mystery' },
+      { after: head, activity_type: 'push' }
+    ]
+    expect(check(value).out.reasons).toEqual(['dependency_unavailable'])
+  })
+})
+
+describe('git answers', () => {
+  const extra = (stdout: string) => `${stdout}${'a'.repeat(40)}\n`
+
+  it.each([
+    ['merge-tree', extra],
+    ['merge-tree', () => 'secret-token\n'],
+    ['rev-parse', extra]
+  ])('exits 2 on a malformed %s answer', (command, change) => {
+    const value = record()
+    state.git = (args, stdout) => (args.includes(command) ? change(stdout) : stdout)
+    const answer = check(value)
+    expect(answer.code).toBe(2)
+    expect(answer.out.reasons).toEqual(['dependency_unavailable'])
+    expect(answer.raw).not.toContain('secret-token')
+  })
+
+  it.each([
+    ['ls-remote', extra],
+    ['ls-remote', (stdout: string) => stdout + stdout],
+    ['ls-remote', (stdout: string) => stdout.replace('refs/heads/main', 'refs/x/refs/heads/main')],
+    ['rev-parse', () => 'secret-token\n']
+  ])('lands nothing on a malformed %s answer', (command, change) => {
+    const path = join(root, 'record.json')
+    writeFileSync(path, JSON.stringify(record()))
+    state.git = (args, stdout) => (args.includes(command) ? change(stdout) : stdout)
+    const answer = gate('landed', '--record', path, '--commit', base)
+    expect(answer.code).toBe(2)
+    expect(answer.raw).not.toContain('secret-token')
+  })
+
+  it('accepts a clean merge that merges inside one file', () => {
+    head = commit({ 'a.txt': '1\n2\n3\n4\n5\n6\n7\n8\nnine\n' })
+    git('switch', '-q', 'main')
+    base = commit({ 'a.txt': 'one\n2\n3\n4\n5\n6\n7\n8\n9\n' })
+    push()
+    expect(check(record()).code).toBe(0)
   })
 })
 
