@@ -49,6 +49,7 @@ function fakeRuntime(core: Installation) {
       phase: state.phase,
       session: state.answer.attemptId,
       account: state.account,
+      connected: state.account !== null,
       attemptId: state.answer.attemptId,
       generation: state.answer.generation
     })
@@ -74,10 +75,7 @@ function fakeRuntime(core: Installation) {
     sync,
     run,
     silence,
-    code: (modules: string, ttlMs = 60_000) => {
-      const expiresAt = new Date(Date.now() + core.clock.offset + ttlMs).toISOString()
-      return event({ type: 'code', size: 21, modules, expiresAt })
-    },
+    code: (modules: string, ttlMs = 60_000) => event({ type: 'code', size: 21, modules, expiresInMs: ttlMs }),
     linked: (account = ACCOUNT) => event({ type: 'linked', account }),
     connected: async (account = ACCOUNT) => {
       state.phase = 'running'
@@ -116,6 +114,8 @@ async function installation() {
     await app?.close()
     app = undefined
   }
+  // The monotonic clock jumps past the ten seconds after a start, in which the core leases nothing to a runtime.
+  let jump = 0
   async function start() {
     app = await createApp({
       config,
@@ -123,11 +123,13 @@ async function installation() {
       siteDir: resolve('site/dist'),
       clients: { main: queueModel([]) },
       now: () => new Date(Date.now() + clock.offset),
+      monotonic: () => performance.now() + jump,
       logger: createLogger({ level: 'debug', module: 'test', sink: (line) => logs.push(line) })
     })
     ports.gateway = (await app.listen(ports.gateway, '127.0.0.1')).port
     ports.site = (await app.listenSite(ports.site, '127.0.0.1')).port
     app.completeStartup()
+    jump += 11_000
   }
   await start()
   closers.push(stop)
@@ -310,10 +312,12 @@ it('pairs, confirms and unlinks by keyboard, and keeps the code inside its drawi
   expect(await code(page).count()).toBe(0)
   expect(await spoken(page).textContent()).toBe('')
   await capture(page, 'pairing-linked')
-  await press(page, 'Confirm')
+  await press(page, 'Confirm +' + ACCOUNT)
   await title(page, 'Account Linked')
   await focused(page)
   await pane(page).getByText('Offline', { exact: true }).waitFor()
+  // Setup Progress above follows without a focus change.
+  await page.getByRole('listitem').filter({ hasText: 'WhatsApp Route: Done' }).waitFor()
   await pane(page)
     .getByText(/AIRA stays silent until you allow a chat/)
     .waitFor()
@@ -426,7 +430,7 @@ it('words each ending, announces the remaining time and drops the code on a hidd
   await press(page, 'New Code')
   await title(page, 'Scan This Code with the Bot Phone')
   await runtime.linked()
-  await press(page, 'Confirm')
+  await press(page, 'Confirm +' + ACCOUNT)
   await title(page, 'Account Linked')
   await runtime.connected(OTHER)
   await refocus(page)
@@ -473,7 +477,7 @@ it('shows the current state after a stale action, a damaged record and a stopped
   await title(second.page, 'Is This the Bot’s Number?')
   await press(first.page, 'Cancel')
   await title(first.page, 'Linking Was Cancelled')
-  await press(second.page, 'Confirm')
+  await press(second.page, 'Confirm +' + ACCOUNT)
   await changed(second.page)
   await title(second.page, 'Linking Was Cancelled')
   await second.page.close()
@@ -499,10 +503,10 @@ it('shows the current state after a stale action, a damaged record and a stopped
   writeFileSync(record, '{ not json')
   await core.start()
   await refocus(page)
-  await pane(page)
-    .getByRole('alert')
-    .getByText('The private WhatsApp state is damaged. Nothing was changed.', { exact: false })
-    .waitFor()
+  const damaged = pane(page).getByRole('alert')
+  await damaged.getByText('The private WhatsApp state is damaged or was replaced.', { exact: false }).waitFor()
+  await damaged.getByText(/restore standalone\/whatsapp\.json and standalone\/whatsapp-link\.token/).waitFor()
+  expect(await pane(page).getByRole('button').count()).toBe(0)
   expect(readFileSync(record, 'utf8')).toBe('{ not json')
   await capture(page, 'pairing-damaged')
 
@@ -514,6 +518,241 @@ it('shows the current state after a stale action, a damaged record and a stopped
   expect(first.hostRequests).toEqual([])
   expect(second.hostRequests).toEqual([])
 }, 120_000)
+
+/** Holds the answers to one route until they are released, each with what the core said when it was asked. */
+async function hold(page: Page, path: string) {
+  const waiting: (() => Promise<void>)[] = []
+  await page.route('**/owner-api/core/' + path, async (route) => {
+    const response = await route.fetch()
+    waiting.push(() => route.fulfill({ response }))
+  })
+  return {
+    count: () => waiting.length,
+    async release() {
+      await page.unroute('**/owner-api/core/' + path)
+      for (const answer of waiting.splice(0)) await answer()
+    }
+  }
+}
+const number = (page: Page, account: string) => pane(page).getByText('+' + account, { exact: true })
+const buttons = (page: Page) => pane(page).getByRole('button')
+
+it('takes no state from a bad answer and no action after an unknown result until a later read', async () => {
+  const core = await installation()
+  const runtime = fakeRuntime(core)
+  await runtime.run()
+  const { page } = await open(core)
+  await signIn(page, core.token)
+  await title(page, 'Link a Dedicated Account')
+
+  await page.route('**/owner-api/core/whatsapp', (route) => route.fulfill({ json: { state: 'ready' } }))
+  await refocus(page)
+  await pane(page).getByRole('alert').getByText('WhatsApp Status Unavailable', { exact: true }).waitFor()
+  expect(await buttons(page).allTextContents()).toEqual(['Retry'])
+  await page.unroute('**/owner-api/core/whatsapp')
+  await press(page, 'Retry')
+  await title(page, 'Link a Dedicated Account')
+
+  let pairs = 0
+  const unknown = pane(page).getByText(/The result of that action is unknown\./)
+  for (const answer of [
+    { status: 500, json: { error: 'internal' } },
+    { status: 202, body: '{"schemaVersion":1,"state":"awaiting' },
+    null
+  ]) {
+    await page.route('**/owner-api/core/whatsapp/pair', (route) => {
+      pairs++
+      return answer ? route.fulfill(answer) : route.abort()
+    })
+    const reads = await hold(page, 'whatsapp')
+    await press(page, 'Show Code')
+    await unknown.waitFor()
+    await expect.poll(reads.count).toBeGreaterThan(0)
+    const before = pairs
+    const show = buttons(page).filter({ hasText: 'Show Code' })
+    expect(await show.getAttribute('aria-disabled')).toBe('true')
+    await show.press('Enter')
+    await page.waitForTimeout(300)
+    expect(pairs).toBe(before)
+    await reads.release()
+    await expect.poll(() => show.getAttribute('aria-disabled')).not.toBe('true')
+    await unknown.waitFor()
+    await page.unroute('**/owner-api/core/whatsapp/pair')
+  }
+  expect(pairs).toBe(3)
+
+  // A read sent before an action never replaces what the action returned.
+  await press(page, 'Show Code')
+  await title(page, 'Scan This Code with the Bot Phone')
+  await runtime.linked()
+  await title(page, 'Is This the Bot’s Number?')
+  const older = await hold(page, 'whatsapp')
+  await refocus(page)
+  await expect.poll(older.count).toBeGreaterThan(0)
+  await page.unroute('**/owner-api/core/whatsapp')
+  await press(page, 'Confirm +' + ACCOUNT)
+  await title(page, 'Account Linked')
+  await older.release()
+  await page.waitForTimeout(500)
+  await title(page, 'Account Linked')
+}, 90_000)
+
+it('withdraws the number and the code from a refused credential, and no pending answer restores them', async () => {
+  const core = await installation()
+  const runtime = fakeRuntime(core)
+  await runtime.run()
+  const { page } = await open(core)
+  await signIn(page, core.token)
+  const refuse = () =>
+    page.route('**/owner-api/core/whatsapp', (route) => route.fulfill({ status: 401, json: { error: 'refused' } }))
+  const signAgain = async () => {
+    await page.unroute('**/owner-api/core/whatsapp')
+    await page.getByPlaceholder('owner token').fill(core.token)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+  }
+
+  await press(page, 'Show Code')
+  await title(page, 'Scan This Code with the Bot Phone')
+  await runtime.code(FIRST)
+  await code(page).waitFor()
+  await refuse()
+  await page.getByPlaceholder('owner token').waitFor()
+  await code(page).waitFor({ state: 'detached' })
+  expect(await pane(page).getByRole('heading', { level: 3 }).count()).toBe(0)
+  await signAgain()
+  await code(page).waitFor()
+
+  await runtime.linked()
+  await number(page, ACCOUNT).waitFor()
+  const older = await hold(page, 'whatsapp')
+  await refocus(page)
+  await expect.poll(older.count).toBeGreaterThan(0)
+  await page.unroute('**/owner-api/core/whatsapp')
+  await refuse()
+  await refocus(page)
+  await page.getByPlaceholder('owner token').waitFor()
+  await number(page, ACCOUNT).waitFor({ state: 'detached' })
+  await older.release()
+  await page.waitForTimeout(500)
+  expect(await number(page, ACCOUNT).count()).toBe(0)
+  await signAgain()
+  await number(page, ACCOUNT).waitFor()
+}, 90_000)
+
+it('never confirms or cancels an attempt other than the one shown', async () => {
+  const core = await installation()
+  const runtime = fakeRuntime(core)
+  await runtime.run()
+  const first = await open(core)
+  await signIn(first.page, core.token)
+  await press(first.page, 'Show Code')
+  await title(first.page, 'Scan This Code with the Bot Phone')
+  await runtime.linked()
+  await title(first.page, 'Is This the Bot’s Number?')
+  const second = await open(core, await first.page.context().newPage())
+  await number(second.page, ACCOUNT).waitFor()
+
+  /** The first tab drops the shown attempt and links another account. */
+  async function replace(account: string) {
+    await refocus(first.page)
+    await press(first.page, 'Cancel')
+    await press(first.page, 'New Code')
+    await title(first.page, 'Scan This Code with the Bot Phone')
+    await runtime.linked(account)
+    await number(first.page, account).waitFor()
+  }
+  const changed = () =>
+    pane(second.page).getByText('This changed elsewhere. The current state is shown.', { exact: true }).waitFor()
+
+  await replace(OTHER)
+  await press(second.page, 'Confirm +' + ACCOUNT)
+  await changed()
+  await number(second.page, OTHER).waitFor()
+  expect((await core.view()).state).toBe('linked_unapproved')
+
+  // The same question about another attempt takes the focused control away, so Enter confirms nothing.
+  const confirm = buttons(second.page).filter({ hasText: 'Confirm' })
+  await confirm.focus()
+  await replace(ACCOUNT)
+  await refocus(second.page)
+  await number(second.page, ACCOUNT).waitFor()
+  await focused(second.page)
+  await second.page.keyboard.press('Enter')
+  await second.page.waitForTimeout(300)
+  expect((await core.view()).state).toBe('linked_unapproved')
+
+  await replace(OTHER)
+  await press(second.page, 'Cancel')
+  await changed()
+  await number(second.page, OTHER).waitFor()
+  expect((await core.view()).state).toBe('linked_unapproved')
+}, 90_000)
+
+it('treats an action that is never answered as unknown, and refuses an unlink that another tab overtook', async () => {
+  const core = await installation()
+  const runtime = fakeRuntime(core)
+  await runtime.run()
+  const first = await open(core)
+  await signIn(first.page, core.token)
+  await title(first.page, 'Link a Dedicated Account')
+
+  // Without a bound, the pane would hold back every read for as long as the request hangs.
+  await first.page.route('**/owner-api/core/whatsapp/pair', () => undefined)
+  await press(first.page, 'Show Code')
+  await pane(first.page)
+    .getByText(/The result of that action is unknown\./)
+    .waitFor({ timeout: 25_000 })
+  await first.page.unroute('**/owner-api/core/whatsapp/pair')
+
+  await press(first.page, 'Show Code')
+  await title(first.page, 'Scan This Code with the Bot Phone')
+  await runtime.linked()
+  await press(first.page, 'Confirm +' + ACCOUNT)
+  await title(first.page, 'Account Linked')
+  const second = await open(core, await first.page.context().newPage())
+  await title(second.page, 'Account Linked')
+
+  const unlink = async (page: Page) => {
+    await press(page, 'Unlink')
+    await press(page, 'Unlink', page.getByRole('dialog', { name: 'Unlink This WhatsApp Account?' }))
+  }
+  await unlink(first.page)
+  await title(first.page, 'Account Unlinked')
+  const generation = (await core.view()).generation
+  await unlink(second.page)
+  await title(second.page, 'Account Unlinked')
+  await pane(second.page).getByText('This changed elsewhere. The current state is shown.', { exact: true }).waitFor()
+  expect((await core.view()).generation).toBe(generation)
+}, 90_000)
+
+it('keeps a valid code and drops an expired one whatever the browser clock says', async () => {
+  const core = await installation()
+  const runtime = fakeRuntime(core)
+  await runtime.run()
+  for (const skew of [3_600_000, -3_600_000]) {
+    const context = await browser.newContext({ viewport: desktop, reducedMotion: 'reduce' })
+    closers.push(() => context.close())
+    await context.addInitScript(`{ const real = Date.now.bind(Date); Date.now = () => real() + ${skew} }`)
+    const { page } = await open(core, await context.newPage())
+    await signIn(page, core.token)
+    await press(page, skew > 0 ? 'Show Code' : 'New Code')
+    await title(page, 'Scan This Code with the Bot Phone')
+    await runtime.code(skew > 0 ? FIRST : SECOND, 6000)
+    await code(page).waitFor({ timeout: 4000 })
+    await expect
+      .poll(() =>
+        pane(page)
+          .getByText(/^Time left: /)
+          .textContent()
+      )
+      .toMatch(/: (3|2) minutes/)
+    // No newer code arrives, so the drawing has to go on time.
+    await code(page).waitFor({ state: 'detached', timeout: 9000 })
+    await press(page, 'Cancel')
+    await title(page, 'Linking Was Cancelled')
+    await page.close()
+  }
+}, 90_000)
 
 it('shows no pane and requests no runtime route on a legacy installation', async () => {
   const host = createServer((_request, response) => {

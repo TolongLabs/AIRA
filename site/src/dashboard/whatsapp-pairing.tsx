@@ -3,6 +3,8 @@ import { Button, ConfirmAction } from '@/components/ui'
 import { core, CoreError, reasonText, type WhatsAppCode, type WhatsAppView } from '@/lib/core'
 import { toast } from '@/lib/hooks'
 import { isDenied } from './card-state'
+import { useCoreRead, useRecheck } from './core-read'
+import { credentialFeed } from './credential'
 import { Loading } from './loading'
 import { dashboardHref } from './navigation'
 import {
@@ -10,7 +12,6 @@ import {
   codePath,
   remainingText,
   secondsLeft,
-  type Shown,
   stateLine,
   stateViews,
   supersedes,
@@ -22,183 +23,217 @@ import {
 // this component's memory and in its drawing, nowhere else.
 
 const commands = ['aira whatsapp prepare --dry-run', 'aira whatsapp prepare --apply']
-const refusals = ['stale_generation', 'pairing_in_progress', 'not_linked']
+const overtaken = ['stale_generation', 'pairing_in_progress', 'not_linked']
+const changedElsewhere = 'This changed elsewhere. The current state is shown.'
 const labels = { check: 'Check Again', show: 'Show Code', cancel: 'Cancel', confirm: 'Confirm', new: 'New Code' }
 
+interface Outcome {
+  text: string
+  /** Reads started up to here were sent before the action settled. */
+  since: number
+  /** An unknown result holds every action until a later read succeeds. */
+  unknown?: boolean
+  /** The state and attempt the notice was first shown with. */
+  key?: string
+}
+
 function usePairing(onChange: () => void) {
-  const [view, setView] = useState<WhatsAppView>()
-  const [failure, setFailure] = useState<unknown>()
-  const [notice, setNotice] = useState<{ text: string; state: WhatsAppView['state'] }>()
-  const [code, setCode] = useState<WhatsAppCode>()
+  const starts = useRef(0)
+  const read = useCallback(async () => {
+    const startedAt = ++starts.current
+    return { view: await core.whatsapp(), startedAt }
+  }, [])
+  const [tick, reload] = useRecheck()
+  const { data, error, write } = useCoreRead(read, tick)
+  // The read guard orders requests. A generation older than the one shown is dropped here.
+  const latest = useRef<typeof data>(undefined)
+  const held = latest.current
+  if (error) latest.current = undefined
+  else if (
+    data &&
+    supersedes(held && { seq: held.startedAt, generation: held.view.generation }, {
+      seq: data.startedAt,
+      generation: data.view.generation
+    })
+  )
+    latest.current = data
+  const answer = latest.current
+  const view = answer?.view
+
   const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden')
-  const [now, setNow] = useState(() => Date.now())
+  const [beat, setBeat] = useState(0)
+  const [outcome, setOutcome] = useState<Outcome>()
+  const [drawing, setDrawing] = useState<WhatsAppCode & { attemptId: string }>()
   const pane = useRef<HTMLElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const keepFocus = useRef(false)
-  const issued = useRef(0)
-  const shown = useRef<Shown>(undefined)
-  const current = useRef<WhatsAppView>(undefined)
-  const epoch = useRef(0)
-  const asking = useRef(false)
   const acting = useRef(false)
-  const changed = useRef(onChange)
-  changed.current = onChange
+  const asking = useRef(false)
+  const epoch = useRef(0)
+
+  const fresh = Boolean(outcome && answer && answer.startedAt > outcome.since)
+  const blocked = Boolean(outcome?.unknown && !fresh)
+  // Controls belong to one state of one attempt: a change replaces them, also under the owner's focus.
+  const key = error ? 'failed' : view ? `${view.state}:${view.attemptId}` : 'loading'
+  const lastKey = useRef(key)
+  if (lastKey.current !== key) {
+    lastKey.current = key
+    keepFocus.current ||= Boolean(pane.current?.contains(document.activeElement))
+  }
+
+  // Each estimate of the attempt's end is at most as early as the truth allows, so the earliest one stands.
+  const end = useRef<{ attemptId: string; at: number }>(undefined)
+  if (view?.state === 'awaiting_scan') {
+    const { attemptId, deadline } = view
+    end.current = {
+      attemptId: attemptId!,
+      at: end.current?.attemptId === attemptId ? Math.min(end.current!.at, deadline!) : deadline!
+    }
+  }
+  const seconds = view?.state === 'awaiting_scan' ? secondsLeft(end.current!.at, performance.now()) : undefined
+  const attempt = view?.state === 'awaiting_scan' && visible ? view.attemptId : null
+  const code =
+    drawing && drawing.attemptId === attempt && seconds && !codeExpired(drawing.deadline, performance.now())
+      ? drawing
+      : undefined
 
   /** Drops the code, and any answer for it that is still on the way. */
   const forget = useCallback(() => {
     epoch.current++
-    setCode(undefined)
+    setDrawing(undefined)
   }, [])
-
-  const hadFocus = () => Boolean(pane.current?.contains(document.activeElement))
-
-  const apply = useCallback(
-    (next: WhatsAppView, seq: number) => {
-      if (!supersedes(shown.current, { seq, generation: next.generation })) return
-      shown.current = { seq, generation: next.generation }
-      const before = current.current
-      current.current = next
-      if (next.state !== 'awaiting_scan' || next.attemptId !== before?.attemptId) forget()
-      if (before && before.state !== next.state) {
-        keepFocus.current ||= hadFocus()
-        changed.current()
-      }
-      setNow(Date.now())
-      setView(next)
-      setFailure(undefined)
-    },
+  // The attempt ended, the state moved, the page was hidden or the pane closed.
+  useEffect(() => forget, [attempt, forget])
+  useEffect(
+    () =>
+      credentialFeed.subscribe({
+        refused() {
+          forget()
+          setOutcome(undefined)
+        },
+        renewed() {},
+        written() {}
+      }),
     [forget]
   )
-
-  const fail = useCallback(
-    (error: unknown, seq: number) => {
-      if (shown.current && seq < shown.current.seq) return
-      // An error shows no generation, so the next answer is not held to the old one.
-      shown.current = { seq, generation: 0 }
-      keepFocus.current ||= hadFocus()
-      forget()
-      setFailure(() => error)
-    },
-    [forget]
-  )
-
-  const read = useCallback(async () => {
-    const seq = ++issued.current
-    try {
-      apply(await core.whatsapp(), seq)
-    } catch (error) {
-      fail(error, seq)
-    }
-  }, [apply, fail])
-
-  /** One owner action. A refusal shows the current state and is never repeated. */
-  async function act(run: (seen: WhatsAppView) => Promise<WhatsAppView>) {
-    const seen = current.current
-    if (!seen || acting.current) return
-    acting.current = true
-    setNotice(undefined)
-    keepFocus.current = true
-    const seq = ++issued.current
-    try {
-      const next = await run(seen)
-      if (next.state === seen.state) keepFocus.current = false
-      apply(next, seq)
-    } catch (error) {
-      if (!(error instanceof CoreError) || error.code === 'whatsapp_unavailable') fail(error, seq)
-      else {
-        await read()
-        const text = refusals.includes(error.code)
-          ? 'This changed elsewhere. The current state is shown.'
-          : reasonText(error)
-        if (current.current) setNotice({ text, state: current.current.state })
-      }
-    } finally {
-      acting.current = false
-    }
-  }
 
   useEffect(() => {
     const onVisibility = () => {
       const seen = document.visibilityState !== 'hidden'
       setVisible(seen)
-      if (seen) void read()
-      else forget()
+      if (seen) reload()
     }
-    const onFocus = () => void read()
-    void read()
-    window.addEventListener('focus', onFocus)
     document.addEventListener('visibilitychange', onVisibility)
-    return () => {
-      window.removeEventListener('focus', onFocus)
-      document.removeEventListener('visibilitychange', onVisibility)
-      epoch.current++
-    }
-  }, [read, forget])
-
-  const scanning = view?.state === 'awaiting_scan' && visible && !failure
+    return () => document.removeEventListener('visibilitychange', onVisibility)
+  }, [reload])
 
   useEffect(() => {
-    if (!scanning) return
-    let live = true
-    let timer = window.setTimeout(poll, 1000)
-    async function poll() {
-      await read()
-      if (live) timer = window.setTimeout(poll, 1000)
-    }
-    const clock = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => {
-      live = false
-      window.clearTimeout(timer)
-      window.clearInterval(clock)
-    }
-  }, [scanning, read])
+    if (!attempt) return
+    const timer = window.setInterval(() => {
+      setBeat((n) => n + 1)
+      reload()
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [attempt, reload])
 
   // Asked for the open attempt, and again after its own expiry. Each read gives a pending code another chance.
   useEffect(() => {
-    if (!scanning || !view.attemptId || asking.current) return
-    if (code && !codeExpired(code.expiresAt, Date.now())) return
+    if (!attempt || asking.current) return
+    if (drawing?.attemptId === attempt && !codeExpired(drawing.deadline, performance.now())) return
     asking.current = true
     const at = epoch.current
+    const refusals = credentialFeed.refusals()
+    const current = () => at === epoch.current && refusals === credentialFeed.refusals()
     core
-      .whatsAppCode(view.attemptId)
+      .whatsAppCode(attempt)
       .then(
-        (answer) => {
-          if (at === epoch.current) setCode(answer)
+        (next) => {
+          if (current()) setDrawing({ ...next, attemptId: attempt })
         },
         () => {
-          // Pending, expired or ended. The error is never worded; the next read settles the state.
-          if (at === epoch.current) setCode(undefined)
+          // Pending, expired, ended or unreadable. The error is never worded; the next read settles the state.
+          if (current()) setDrawing(undefined)
         }
       )
       .finally(() => {
         asking.current = false
       })
-  }, [scanning, view, code])
+    // The drawing is left out: a code that arrives already spent must not be asked for again at once.
+  }, [attempt, answer, beat])
+
+  // A notice stays with the state it was shown with.
+  useEffect(() => {
+    if (!outcome || !fresh) return
+    if (outcome.key === undefined) setOutcome({ ...outcome, key })
+    else if (outcome.key !== key) setOutcome(undefined)
+  }, [outcome, fresh, key])
+
+  const state = view?.state
+  const known = useRef(state)
+  useEffect(() => {
+    if (!state) return
+    if (known.current && known.current !== state) onChange()
+    known.current = state
+  }, [state, onChange])
 
   useLayoutEffect(() => {
     if (!keepFocus.current) return
     keepFocus.current = false
     const active = document.activeElement
     if (!active || active === document.body || active.closest('.dashboard-modal')) heading.current?.focus()
-  }, [view?.state, failure])
+  }, [key])
 
-  const seconds = view?.state === 'awaiting_scan' ? secondsLeft(view.expiresAt, now) : undefined
   const before = useRef<number>(undefined)
   const [cue, setCue] = useState('')
   useEffect(() => {
     const last = before.current
     before.current = seconds
     if (seconds === undefined) {
-      if (view?.state !== 'expired') setCue('')
+      if (state !== 'expired') setCue('')
       else if (last !== undefined) setCue('The time to scan has ended.')
       return
     }
     const next = timeCue(last, seconds)
     if (next) setCue(next)
-  }, [seconds, view?.state])
+  }, [seconds, state])
 
-  const retry = () => void read()
-  return { view, failure, notice, code, seconds, cue, pane, heading, act, retry }
+  /** One owner action on the state that was shown. Nothing is repeated after it. */
+  async function act(seen: WhatsAppView, run: () => Promise<WhatsAppView>, settles?: WhatsAppView['state']) {
+    if (acting.current || blocked) return
+    acting.current = true
+    setOutcome(undefined)
+    keepFocus.current = true
+    const written = write()
+    const refusals = credentialFeed.refusals()
+    try {
+      const next = await run()
+      const since = starts.current
+      if (next.state === seen.state && next.attemptId === seen.attemptId) keepFocus.current = false
+      // A refused credential in between withdraws whatever this answer says.
+      written({ view: next, startedAt: ++starts.current })
+      // A cancel that another attempt overtook is answered, not refused.
+      if (settles && (next.state !== settles || next.attemptId !== seen.attemptId))
+        setOutcome({ text: changedElsewhere, since })
+    } catch (failure) {
+      const since = starts.current
+      written()
+      if (refusals !== credentialFeed.refusals()) return
+      if (failure instanceof CoreError && failure.status < 500)
+        setOutcome({ text: overtaken.includes(failure.code) ? changedElsewhere : reasonText(failure), since })
+      // The read that follows says so itself when the private state is damaged.
+      else if (!(failure instanceof CoreError && failure.code === 'whatsapp_unavailable'))
+        setOutcome({ text: 'The result of that action is unknown.', since, unknown: true })
+    } finally {
+      acting.current = false
+    }
+  }
+
+  let notice = ''
+  if (outcome?.unknown)
+    notice = `${outcome.text} ${blocked ? 'Actions wait until the state is read.' : 'This is the state now.'}`
+  else if (outcome && !error && fresh) notice = outcome.text
+
+  return { view, failure: error, notice, blocked, code, seconds, cue, pane, heading, act, retry: reload }
 }
 
 async function copyCommand(text: string) {
@@ -262,9 +297,39 @@ function PairingCode({ size, modules }: WhatsAppCode) {
   )
 }
 
+/** A read that failed. Damaged private state offers no action: it is repaired on the host. */
+function Unavailable({ failure, retry }: { failure: unknown; retry: () => void }) {
+  const damaged = failure instanceof CoreError && failure.code === 'whatsapp_unavailable'
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <div role="alert">
+        <strong>
+          {isDenied(failure)
+            ? 'The Core Refused the Owner Token'
+            : failure instanceof CoreError
+              ? 'WhatsApp Status Unavailable'
+              : 'The Core Did Not Answer'}
+        </strong>
+        {failure instanceof CoreError && !isDenied(failure) && <p className="m-0">{reasonText(failure)}</p>}
+        {damaged && (
+          <p className="m-0">
+            In the data folder, restore standalone/whatsapp.json and standalone/whatsapp-link.token from one backup, or
+            move both aside to link again. Then restart AIRA and run aira whatsapp prepare --apply.
+          </p>
+        )}
+      </div>
+      {!damaged && (
+        <Button size="sm" variant="outline" onClick={retry}>
+          Retry
+        </Button>
+      )}
+    </div>
+  )
+}
+
 /** `onChange` runs when the state moves, so that the setup progress above follows it. */
 export function WhatsAppPairing({ onChange }: { onChange: () => void }) {
-  const { view, failure, notice, code, seconds, cue, pane, heading, act, retry } = usePairing(onChange)
+  const { view, failure, notice, blocked, code, seconds, cue, pane, heading, act, retry } = usePairing(onChange)
   const title = useId()
 
   function control(action: PairingAction, seen: WhatsAppView) {
@@ -276,20 +341,29 @@ export function WhatsAppPairing({ onChange }: { onChange: () => void }) {
           label="Unlink"
           question="Unlink This WhatsApp Account?"
           warning="AIRA stops using this account at once. Remove the device under Linked devices on the phone."
-          onConfirm={() => act(() => core.unlinkWhatsApp(seen.generation))}
+          disabled={blocked}
+          onConfirm={() => act(seen, () => core.unlinkWhatsApp(seen.generation))}
         />
       )
+    const pair = () => void act(seen, () => core.pairWhatsApp(seen.generation))
     const run = {
       check: retry,
-      show: () => void act((now) => core.pairWhatsApp(now.generation)),
-      new: () => void act((now) => core.pairWhatsApp(now.generation)),
-      cancel: () => void act((now) => core.cancelWhatsApp(now.attemptId!)),
-      confirm: () => void act((now) => core.confirmWhatsApp(now.attemptId!))
+      show: pair,
+      new: pair,
+      cancel: () => void act(seen, () => core.cancelWhatsApp(seen.attemptId!), 'cancelled'),
+      confirm: () => void act(seen, () => core.confirmWhatsApp(seen.attemptId!))
     }[action]
     const primary = action === 'show' || action === 'new' || action === 'confirm'
     return (
-      <Button key={action} size="sm" variant={primary ? 'primary' : 'outline'} onClick={run}>
-        {labels[action]}
+      <Button
+        key={action}
+        size="sm"
+        variant={primary ? 'primary' : 'outline'}
+        className="aria-disabled:opacity-50"
+        aria-disabled={(blocked && action !== 'check') || undefined}
+        onClick={run}
+      >
+        {action === 'confirm' ? `${labels.confirm} +${seen.account}` : labels[action]}
       </Button>
     )
   }
@@ -344,26 +418,12 @@ export function WhatsAppPairing({ onChange }: { onChange: () => void }) {
         WhatsApp Connection
       </h2>
       {failure ? (
-        <div className="flex flex-col items-start gap-2">
-          <div role="alert">
-            <strong>
-              {isDenied(failure)
-                ? 'The Core Refused the Owner Token'
-                : failure instanceof CoreError
-                  ? 'WhatsApp Status Unavailable'
-                  : 'The Core Did Not Answer'}
-            </strong>
-            {failure instanceof CoreError && !isDenied(failure) && <p className="m-0">{reasonText(failure)}</p>}
-          </div>
-          <Button size="sm" variant="outline" onClick={retry}>
-            Retry
-          </Button>
-        </div>
+        <Unavailable failure={failure} retry={retry} />
       ) : !view ? (
         <Loading>Loading WhatsApp status…</Loading>
       ) : (
-        // Keyed by state, so a control is never reused for a different action under the owner's focus.
-        <div key={view.state} className="flex flex-col gap-3">
+        // Keyed by attempt and state, so a control is never reused for another one under the owner's focus.
+        <div key={`${view.state}:${view.attemptId}`} className="flex flex-col gap-3">
           <h3 className="m-0 text-[0.95rem] font-semibold">{stateViews[view.state].heading}</h3>
           {body(view)}
           <div className="flex flex-wrap items-center gap-2">
@@ -372,7 +432,7 @@ export function WhatsAppPairing({ onChange }: { onChange: () => void }) {
         </div>
       )}
       <p role="status" className="m-0 mt-2 empty:mt-0">
-        {!failure && notice && notice.state === view?.state ? notice.text : ''}
+        {notice}
       </p>
       <p role="status" className="sr-only">
         {cue}

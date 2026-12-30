@@ -49,12 +49,15 @@ export function supersedes(shown: Shown | undefined, answer: Shown): boolean {
   return !shown || (answer.seq > shown.seq && answer.generation >= shown.generation)
 }
 
-export function codeExpired(expiresAt: string, now: number): boolean {
-  return now >= Date.parse(expiresAt)
+/** A time is an ISO string or a number on the clock that `now` comes from. */
+const at = (time: string | number) => (typeof time === 'string' ? Date.parse(time) : time)
+
+export function codeExpired(expiresAt: string | number, now: number): boolean {
+  return now >= at(expiresAt)
 }
 
-export function secondsLeft(expiresAt: string | null, now: number): number {
-  return expiresAt ? Math.max(0, Math.ceil((Date.parse(expiresAt) - now) / 1000)) : 0
+export function secondsLeft(expiresAt: string | number | null, now: number): number {
+  return expiresAt === null ? 0 : Math.max(0, Math.ceil((at(expiresAt) - now) / 1000))
 }
 
 export function remainingText(seconds: number): string {

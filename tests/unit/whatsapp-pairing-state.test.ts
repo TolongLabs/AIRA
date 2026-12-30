@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   codeExpired,
   codePath,
@@ -9,7 +9,7 @@ import {
   supersedes,
   timeCue
 } from '../../site/src/dashboard/whatsapp-pairing-state.js'
-import { CoreError, reasonText, type WhatsAppView } from '../../site/src/lib/core.js'
+import { CoreError, core, reasonText, useCoreTransport, type WhatsAppView } from '../../site/src/lib/core.js'
 
 const states: WhatsAppView['state'][] = [
   'absent',
@@ -119,5 +119,100 @@ describe('WhatsApp pairing view', () => {
   it('draws each dark module of an invented matrix, row by row', () => {
     expect(codePath(3, '101010001')).toBe('M0 0h1v1h-1zM2 0h1v1h-1zM1 1h1v1h-1zM2 2h1v1h-1z')
     expect(codePath(3, '10101000')).toBe('')
+  })
+})
+
+describe('WhatsApp pairing answers', () => {
+  afterEach(() => vi.useRealTimers())
+  const answers = (body: unknown, headers: Record<string, string> = {}) =>
+    useCoreTransport(async () => new Response(JSON.stringify(body), { headers }))
+  const view = (patch: Record<string, unknown> = {}) => ({
+    schemaVersion: 1,
+    state: 'prepared',
+    reason: null,
+    generation: 1,
+    attemptId: null,
+    expiresAt: null,
+    online: false,
+    account: null,
+    ...patch
+  })
+  const open = { state: 'awaiting_scan', attemptId: 'fixture-attempt', expiresAt: '2030-01-01T00:03:00.000Z' }
+  const linked = { state: 'linked_unapproved', attemptId: 'fixture-attempt', account: '1234567890' }
+  const failed = { code: 'invalid_answer', status: 502 }
+
+  it('accepts each consistent state', async () => {
+    for (const body of [
+      view(),
+      view({ state: 'absent', generation: 0 }),
+      view(open),
+      view(linked),
+      view({ ...linked, state: 'ready', online: true }),
+      view({ state: 'failed', reason: 'wrong_account', attemptId: 'fixture-attempt' }),
+      view({ state: 'unlinked', reason: 'owner_cancelled' })
+    ]) {
+      answers(body)
+      await expect(core.whatsapp()).resolves.toMatchObject({ state: body.state })
+    }
+  })
+
+  it('treats a malformed, truncated or inconsistent state as a failed read', async () => {
+    for (const body of [
+      {},
+      null,
+      [],
+      { state: 'ready' },
+      view({ schemaVersion: 2 }),
+      view({ state: 'linking' }),
+      view({ generation: -1 }),
+      view({ online: 'yes' }),
+      view({ online: true }),
+      view({ ...open, attemptId: null }),
+      view({ ...open, expiresAt: null }),
+      view({ ...open, expiresAt: 'soon' }),
+      view({ ...open, account: '1234567890' }),
+      view({ account: '1234567890' }),
+      view({ ...linked, account: null }),
+      view({ ...linked, account: 'fixture' }),
+      view({ ...linked, attemptId: null }),
+      view({ ...linked, reason: 'timeout' }),
+      view({ state: 'failed', attemptId: 'fixture-attempt' }),
+      view({ state: 'failed', reason: 'tired', attemptId: 'fixture-attempt' })
+    ]) {
+      answers(body)
+      await expect(core.whatsapp(), JSON.stringify(body)).rejects.toMatchObject(failed)
+      await expect(core.confirmWhatsApp('fixture-attempt'), JSON.stringify(body)).rejects.toMatchObject(failed)
+    }
+  })
+
+  it('accepts a code only with size times size modules', async () => {
+    const code = { size: 21, modules: '10'.repeat(220) + '1', expiresAt: '2030-01-01T00:01:00.000Z' }
+    answers(code)
+    await expect(core.whatsAppCode('fixture-attempt')).resolves.toMatchObject({ size: 21 })
+    for (const patch of [
+      { modules: code.modules.slice(1) },
+      { modules: code.modules.replace('1', '2') },
+      { size: 22, modules: '1'.repeat(484) },
+      { size: 17, modules: '1'.repeat(289) },
+      { expiresAt: undefined }
+    ]) {
+      answers({ ...code, ...patch })
+      await expect(core.whatsAppCode('fixture-attempt')).rejects.toMatchObject(failed)
+    }
+  })
+
+  it('counts the time from the answer on a steady clock, whatever the browser clock says', async () => {
+    const served = { date: 'Tue, 01 Jan 2030 00:00:00 GMT' }
+    for (const browser of ['2029-12-31T23:00:00.000Z', '2030-01-01T01:00:00.000Z']) {
+      vi.useFakeTimers({ toFake: ['Date', 'performance'], now: Date.parse(browser) })
+      answers(view(open), served)
+      const { deadline } = await core.whatsapp()
+      // The header has whole seconds, so one is held back.
+      expect(deadline).toBe(performance.now() + 179_000)
+      expect(secondsLeft(deadline, performance.now())).toBe(179)
+      answers({ size: 21, modules: '1'.repeat(441), expiresAt: '2029-12-31T23:59:00.000Z' }, served)
+      expect((await core.whatsAppCode('fixture-attempt')).deadline).toBeLessThanOrEqual(performance.now())
+      vi.useRealTimers()
+    }
   })
 })

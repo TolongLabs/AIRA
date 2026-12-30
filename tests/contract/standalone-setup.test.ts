@@ -65,13 +65,17 @@ async function boot(
   env: NodeJS.ProcessEnv = { AIRA_INSTALL_MODE: 'standalone' },
   answer = 'fixture reply alpha'
 ) {
+  // Jumped once the link exists, so the runtime is heard without the ten seconds after a start.
+  let jump = 0
   const app = await createApp({
     config: setupConfig(root),
     env,
+    monotonic: () => performance.now() + jump,
     clients: { main: queueModel([{ text: answer }]) },
     logger: createLogger({ level: 'error', module: 'test', sink: () => undefined })
   })
   apps.push(app)
+  jump = 11_000
   const gateway = await app.listen(0, '127.0.0.1')
   const site = await app.listenSite(0, '127.0.0.1')
   app.completeStartup()
@@ -158,6 +162,7 @@ async function confirmAccount(core: Core, root: string) {
     phase: 'idle',
     session: null,
     account: null,
+    connected: false,
     attemptId: null,
     generation: null
   })
@@ -268,6 +273,24 @@ describe('standalone setup progress', () => {
     await core.send('/v1/aira/attach-check', attach())
     expect((await core.setup()).body).toMatchObject({ milestones: { whatsapp: true }, next: 'chat' })
   })
+
+  it.each(['whatsapp.json', 'whatsapp-link.token'])(
+    'counts %s damaged while running as not connected and nothing else',
+    async (file) => {
+      const root = tmpDir('aira-setup-')
+      applyModel(root)
+      const core = await boot(root)
+      await confirmAccount(core, root)
+      const path = join(root, 'standalone', file)
+      writeFileSync(path, 'damaged\n')
+      expect(await core.call('whatsapp')).toEqual({ status: 503, body: { error: 'whatsapp_unavailable' } })
+      expect(await core.setup()).toMatchObject({
+        status: 200,
+        body: { state: 'open', milestones: { model: true, whatsapp: false }, next: 'whatsapp' }
+      })
+      expect(readFileSync(path, 'utf8')).toBe('damaged\n')
+    }
+  )
 
   it('seeds an installation that already replies as complete', async () => {
     const root = tmpDir('aira-setup-')

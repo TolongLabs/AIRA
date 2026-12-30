@@ -459,36 +459,42 @@ function inboundActivity(value: unknown): InboundActivity {
   return value as unknown as InboundActivity
 }
 
+const linkStates = [
+  'absent',
+  'prepared',
+  'awaiting_scan',
+  'linked_unapproved',
+  'ready',
+  'expired',
+  'failed',
+  'cancelled',
+  'unlinked'
+] as const
+const linkReasons = [
+  'interrupted',
+  'timeout',
+  'owner_cancelled',
+  'wrong_account',
+  'logged_out',
+  'passkey_required',
+  'runtime_lost',
+  'bundle_mismatch',
+  'session_missing',
+  'bridge_exited'
+] as const
+
 /** The managed WhatsApp runtime's state (docs/trd/whatsapp-runtime.md#owner-routes). */
 export interface WhatsAppView {
   schemaVersion: 1
-  state:
-    | 'absent'
-    | 'prepared'
-    | 'awaiting_scan'
-    | 'linked_unapproved'
-    | 'ready'
-    | 'expired'
-    | 'failed'
-    | 'cancelled'
-    | 'unlinked'
-  reason:
-    | 'interrupted'
-    | 'timeout'
-    | 'owner_cancelled'
-    | 'wrong_account'
-    | 'logged_out'
-    | 'passkey_required'
-    | 'runtime_lost'
-    | 'bundle_mismatch'
-    | 'session_missing'
-    | 'bridge_exited'
-    | null
+  state: (typeof linkStates)[number]
+  reason: (typeof linkReasons)[number] | null
   generation: number
   attemptId: string | null
   expiresAt: string | null
   online: boolean
   account: string | null
+  /** `expiresAt` on this page's steady clock. The page adds it; the core does not send it. */
+  deadline: number | null
 }
 
 /** The drawn pairing code. It stays in memory only: never stored, logged or worded into an error. */
@@ -496,6 +502,57 @@ export interface WhatsAppCode {
   size: number
   modules: string
   expiresAt: string
+  deadline: number
+}
+
+const isTime = (value: unknown): value is string => typeof value === 'string' && !Number.isNaN(Date.parse(value))
+
+/** What is left of a server time, measured from the answer's own `Date` header and counted on the steady clock. */
+function deadlineOf(expiresAt: string, date: string | null): number {
+  const served = Date.parse(date ?? '')
+  // The header has whole seconds, so one is held back. Without it only the browser's clock is left.
+  return performance.now() + Date.parse(expiresAt) - (Number.isNaN(served) ? Date.now() : served + 1000)
+}
+
+/** A malformed, truncated or inconsistent answer is a failed read, never a state. */
+function whatsAppView(value: unknown, date: string | null): WhatsAppView {
+  const invalid = () => new CoreError(502, 'invalid_answer')
+  if (!isRecord(value)) throw invalid()
+  const { state, reason, generation, attemptId, expiresAt, online, account } = value
+  const linked = state === 'linked_unapproved' || state === 'ready'
+  const ended = oneOf(state, ['expired', 'failed', 'cancelled', 'unlinked'])
+  const valid =
+    value.schemaVersion === 1 &&
+    oneOf(state, linkStates) &&
+    (reason === null ? !ended : ended && oneOf(reason, linkReasons)) &&
+    Number.isInteger(generation) &&
+    (generation as number) >= 0 &&
+    (attemptId === null || (typeof attemptId === 'string' && attemptId !== '')) &&
+    (state === 'awaiting_scan' ? isTime(expiresAt) : expiresAt === null) &&
+    (linked ? typeof account === 'string' && /^[0-9]{5,20}$/.test(account) : account === null) &&
+    (attemptId !== null || !(linked || state === 'awaiting_scan' || (ended && state !== 'unlinked'))) &&
+    typeof online === 'boolean' &&
+    (!online || state === 'ready')
+  if (!valid) throw invalid()
+  const deadline = isTime(expiresAt) ? deadlineOf(expiresAt, date) : null
+  return { ...(value as unknown as WhatsAppView), deadline }
+}
+
+function whatsAppCode(value: unknown, date: string | null): WhatsAppCode {
+  const size = isRecord(value) ? (value.size as number) : 0
+  const valid =
+    isRecord(value) &&
+    Number.isInteger(size) &&
+    size >= 21 &&
+    size <= 177 &&
+    (size - 17) % 4 === 0 &&
+    typeof value.modules === 'string' &&
+    value.modules.length === size * size &&
+    /^[01]+$/.test(value.modules) &&
+    isTime(value.expiresAt)
+  if (!valid) throw new CoreError(502, 'invalid_answer')
+  const code = value as unknown as WhatsAppCode
+  return { ...code, deadline: deadlineOf(code.expiresAt, date) }
 }
 
 export interface CoreConfigStatus {
@@ -556,12 +613,13 @@ export function answerFailure(res: Response, body: { error?: unknown; completed?
   )
 }
 
-async function call<T>(path: string, init: CoreInit = {}): Promise<T> {
+async function call<T>(path: string, init: CoreInit = {}, seen?: (headers: Headers) => void): Promise<T> {
   const headers = new Headers(init.headers)
   headers.set('accept', 'application/json')
   const res = await transport(path, { ...init, headers })
   const body = (await res.json().catch(() => ({}))) as { error?: string; completed?: boolean } | null
   if (!res.ok) throw answerFailure(res, body)
+  seen?.(res.headers)
   return body as T
 }
 
@@ -586,13 +644,21 @@ function put<T>(path: string, body: unknown, init?: CoreInit): Promise<T> {
   })
 }
 
-function post<T>(path: string, body: unknown, init?: CoreInit): Promise<T> {
-  return call<T>(path, {
-    ...init,
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body)
-  })
+function post<T>(path: string, body: unknown, init?: CoreInit, seen?: (headers: Headers) => void): Promise<T> {
+  const headers = { 'content-type': 'application/json' }
+  return call<T>(path, { ...init, method: 'POST', headers, body: JSON.stringify(body) }, seen)
+}
+
+/** A request that is never answered is a lost answer: it must not hold back the reads for ever. */
+const ANSWER_MS = 15_000
+
+/** A readback checked together with the `Date` header that came with it. A body makes it a POST. */
+async function dated<T>(check: (value: unknown, date: string | null) => T, path: string, body?: unknown): Promise<T> {
+  let date: string | null = null
+  const seen = (headers: Headers) => (date = headers.get('date'))
+  const answer =
+    body === undefined ? call<unknown>(path, {}, seen) : post<unknown>(path, body, { signal: AbortSignal.timeout(ANSWER_MS) }, seen)
+  return check(await answer, date)
 }
 
 export type AgentChange = 'allow' | 'remove' | 'disconnect' | 'clear_conflict' | 'decline' | 'block' | 'unblock'
@@ -725,13 +791,13 @@ export const core = {
   setup: () => call<unknown>('/api/setup').then(setupAnswer),
   confirmSetup: () => post<unknown>('/api/setup/confirm', {}).then(setupAnswer),
   /** Managed WhatsApp runtime. Each action names the generation or attempt the owner saw. */
-  whatsapp: () => call<WhatsAppView>('/api/whatsapp'),
-  pairWhatsApp: (expectedGeneration: number) => post<WhatsAppView>('/api/whatsapp/pair', { expectedGeneration }),
+  whatsapp: () => dated(whatsAppView, '/api/whatsapp'),
+  pairWhatsApp: (expectedGeneration: number) => dated(whatsAppView, '/api/whatsapp/pair', { expectedGeneration }),
   /** A POST, so that no cache, prefetch or history entry holds the code. */
-  whatsAppCode: (attemptId: string) => post<WhatsAppCode>('/api/whatsapp/code', { attemptId }),
-  cancelWhatsApp: (attemptId: string) => post<WhatsAppView>('/api/whatsapp/cancel', { attemptId }),
-  confirmWhatsApp: (attemptId: string) => post<WhatsAppView>('/api/whatsapp/confirm', { attemptId }),
-  unlinkWhatsApp: (expectedGeneration: number) => post<WhatsAppView>('/api/whatsapp/unlink', { expectedGeneration }),
+  whatsAppCode: (attemptId: string) => dated(whatsAppCode, '/api/whatsapp/code', { attemptId }),
+  cancelWhatsApp: (attemptId: string) => dated(whatsAppView, '/api/whatsapp/cancel', { attemptId }),
+  confirmWhatsApp: (attemptId: string) => dated(whatsAppView, '/api/whatsapp/confirm', { attemptId }),
+  unlinkWhatsApp: (expectedGeneration: number) => dated(whatsAppView, '/api/whatsapp/unlink', { expectedGeneration }),
   /** Standalone model revisions: sanitized saved/applied pairs, revision ids and activation status. */
   standaloneConfig: () => call<unknown>('/api/standalone-config').then((value) => configAnswer(value)),
   /** Save a standalone model revision. The reply is the readback, not proof of activation. */
@@ -828,7 +894,7 @@ export function reasonText(error: unknown): string {
     code_expired: 'That code has expired.',
     not_linked: 'No account is waiting for confirmation.',
     hermes_route_active: 'A Hermes profile is attached. Disconnect it first.',
-    whatsapp_unavailable: 'The private WhatsApp state is damaged. Nothing was changed.'
+    whatsapp_unavailable: 'The private WhatsApp state is damaged or was replaced. AIRA changed no file.'
   }
   const message = words[error.code] ?? `The core refused it (${error.code}).`
   return error.requestId ? message + ' Reference ' + error.requestId : message
