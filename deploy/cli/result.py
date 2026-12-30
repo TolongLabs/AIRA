@@ -199,8 +199,12 @@ def _render_start(envelope: dict) -> None:
         err = envelope.get("error", {})
         write(sys.stderr, f"error [{err.get('code', 'unknown')}]: {err.get('message', '')}")
         if err.get("recovery"):
-            write(sys.stderr, f"recovery: {err['recovery']}")
-        write(sys.stderr, f"log: {err.get('log')}")
+            # A second line is a command to copy, which stays in one piece.
+            text, _, command = err["recovery"].partition("\n")
+            write(sys.stderr, f"Recovery: {text}")
+            if command:
+                sys.stderr.write(f"  {command}\n")
+        write(sys.stderr, f"Log: {err.get('log')}")
     view = envelope.get("start")
     dashboard = (envelope.get("dashboard") or {}).get("url")
     if view and envelope.get("outcome") == "ok":
@@ -218,7 +222,7 @@ def _render_start(envelope: dict) -> None:
         if dashboard:
             write(sys.stdout, f"Dashboard: {dashboard}")
     for warning in envelope.get("warnings", []):
-        write(sys.stdout, f"warning: {warning}")
+        write(sys.stdout, f"Warning: {warning}")
 
 
 def render_human(envelope: dict) -> None:

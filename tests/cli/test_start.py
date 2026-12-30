@@ -44,7 +44,7 @@ CHANGING = ("up", "start", "stop", "down", "run", "pull", "restart", "apply")
 
 def _child(root, argv):
     root = Path(root)
-    if os.isatty(0):
+    if os.isatty(0) and not os.environ.get("AIRA_TEST_NO_CTTY"):
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
     def fake():
@@ -78,17 +78,23 @@ def _child(root, argv):
         elif args[1:3] == ["image", "inspect"]:
             out = "linux/" + compose.normalize_arch(platform.machine())
         elif args[1:3] == ["compose", "ls"]:
-            out = json.dumps([{"Name": state["project"], "ConfigFiles": str(root / "aira" / "compose.yml")}]
+            out = json.dumps([{"Name": state["project"],
+                               "ConfigFiles": state["files"] or str(root / "aira" / "compose.yml")}]
                              if state["exists"] else [])
         elif args[1] == "compose" and "ps" in args:
             out = json.dumps([{"ID": "c" * 64, "State": "running" if state["running"] else "exited"}]
                              if state["exists"] else [])
         elif args[1] == "compose" and "port" in args:
-            out = f"127.0.0.1:{state['ports'][0 if args[-1] == '9890' else 1]}"
+            out = ":0" if state["unpublished"] else f"127.0.0.1:{state['ports'][0 if args[-1] == '9890' else 1]}"
         elif args[1] == "compose" and ("up" in args or "start" in args):
             if state["upFails"]:
                 return 1, PRIVATE[0], PRIVATE[0]
-            change(exists=True, running=True, project=args[args.index("--project-name") + 1])
+            if state["portTaken"]:
+                # Docker 29: a start of the same container after this one runs it without its published ports.
+                change(portTaken=state["portTaken"] - 1, poisoned="start" in args)
+                return 1, "", "port is already allocated"
+            change(exists=True, running=True, project=args[args.index("--project-name") + 1],
+                   files=args[args.index("-f") + 1], unpublished="start" in args and state["poisoned"])
             # The real core writes its owner token at its first start.
             token = root / "aira" / "data" / "standalone" / "owner.token"
             if not token.exists():
@@ -99,7 +105,12 @@ def _child(root, argv):
             change(running=False)
         elif args[1] == "inspect":
             fmt = args[args.index("--format") + 1]
-            if "PortBindings" in fmt:
+            if "State.Status" in fmt:
+                ports = {} if state["unpublished"] else {
+                    f"{inner}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]
+                    for inner, port in zip((9890, 9881), state["ports"])}
+                out = json.dumps({"state": "running" if state["running"] else "exited", "ports": ports})
+            elif "PortBindings" in fmt:
                 out = json.dumps({f"{inner}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]
                                   for inner, port in zip((9890, 9881), state["ports"])})
             else:
@@ -115,7 +126,10 @@ def _child(root, argv):
             raise prereq_error("image_unsupported", "The installed image has no managed WhatsApp runtime.",
                                "Run aira update.")
         return {"report": None, "bundle": {"id": "b" * 64, "revision": "1" * 40, "files": {"bridge.js": ""}},
-                "treeId": None, "unchanged": state["prepared"], "identity": ["fixture"]}
+                "treeId": None, "identity": ["fixture"],
+                "unchanged": (state["prepared"] or state["linked"])
+                and state["runtime"].get("container", "running") == "running"
+                and state["runtime"].get("imageCurrent", True)}
 
     def apply(home, manifest, planned):
         record(["apply"])
@@ -128,8 +142,16 @@ def _child(root, argv):
         change(prepared=True)
 
     def status(home, manifest):
-        done = fake()["prepared"]
-        return None, {"stage": "installed" if done else "absent", "container": "running" if done else None}
+        state = fake()
+        if state["statusFails"]:
+            raise operational_error("docker_unreachable", "Docker state could not be verified.", "plan",
+                                    "Run aira doctor.", retryable=True)
+        done = state["prepared"] or state["linked"]
+        detail = {"stage": "installed" if done else "absent", "container": "running" if done else "absent",
+                  "imageCurrent": True if done else None,
+                  "core": {"state": "ready" if state["linked"] else "awaiting_scan" if done else "unavailable",
+                           "reason": None, "online": True if state["linked"] else None}}
+        return None, {**detail, **state["runtime"]}
 
     speed = float(os.environ.get("AIRA_TEST_SPEED", "1"))
     now = [0.0]
@@ -140,15 +162,28 @@ def _child(root, argv):
             now[0] += seconds * speed
         return key
 
+    def clock():
+        return now[0] + fake()["ahead"]
+
     real = start.run_start
-    ports = fake()["ports"]
+    real_free = install.port_free
+
+    def port_free(port):
+        taken = fake()["taken"]
+        return real_free(port) if taken is None else port not in taken
+
+    def scan(exclude, preferred, attempted=()):
+        # The fixture's two ports, or its spare pair once a port was tried.
+        state, index = fake(), int(preferred != 9890)
+        return state["spare"][index] if state["ports"][index] in attempted else state["ports"][index]
+
     with patch.object(compose, "run", run), \
          patch.object(install, "detect_hermes", return_value=("not_detected", "Hermes is not detected.")), \
-         patch.object(install, "_scan", lambda exclude, preferred, attempted=(): ports[preferred != 9890]), \
+         patch.object(install, "_scan", scan), patch.object(install, "port_free", port_free), \
          patch.object(install.shutil, "disk_usage", return_value=SimpleNamespace(free=10 * 1024 ** 3)), \
          patch.object(whatsapp, "plan", plan), patch.object(whatsapp, "apply", apply), \
          patch.object(whatsapp, "_status", status), \
-         patch.object(start, "run_start", lambda *a: real(*a, clock=lambda: now[0], wait=wait)):
+         patch.object(start, "run_start", lambda *a: real(*a, clock=clock, wait=wait)):
         return main.main(argv, repo_root=str(REPO))
 
 
@@ -162,7 +197,8 @@ def progress(model=False, whatsapp=False, chat=False, reply="none", state="open"
 
 
 class Core:
-    def __init__(self):
+    def __init__(self, changed=lambda value: None):
+        self.changed, self.authenticated = changed, []
         self.progress, self.raw, self.status, self.posts = progress(), None, 200, []
         core = self
 
@@ -178,6 +214,8 @@ class Core:
                 self.wfile.write(data)
 
             def do_GET(self):
+                if self.headers.get("X-TolongAI-Token"):
+                    core.authenticated.append(("GET", self.path))
                 health = {"status": "ready", "installationMode": "standalone", "schemaVersion": 1,
                           "configuration": "configured", "account": PRIVATE[1], "name": PRIVATE[2]}
                 if self.path == "/overview":
@@ -190,6 +228,7 @@ class Core:
 
             def do_POST(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                core.authenticated.append(("POST", self.path))
                 core.posts.append((self.path, body))
                 if core.progress["next"] != "confirm":
                     return self.answer(409, {"error": "setup_incomplete"})
@@ -200,6 +239,15 @@ class Core:
         for server in self.servers:
             threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         self.ports = [s.server_address[1] for s in self.servers]
+
+    @property
+    def progress(self):
+        return self._progress
+
+    @progress.setter
+    def progress(self, value):
+        self._progress = value
+        self.changed(value)
 
     def close(self):
         for server in self.servers:
@@ -280,13 +328,15 @@ class Base(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.home = self.root / "aira"
-        self.core = Core()
+        self.core = Core(lambda value: self.fake(linked=value["milestones"]["whatsapp"]))
         self.addCleanup(self.core.close)
         self.env = {"HOME": str(self.root), "PATH": os.environ.get("PATH", ""), "TERM": "xterm",
                     "TMPDIR": tempfile.gettempdir(), "PYTHONDONTWRITEBYTECODE": "1",
                     "XDG_CONFIG_HOME": str(self.root / "config"), "XDG_STATE_HOME": str(self.root / "state")}
         self.fake(docker="ok", exists=False, running=False, project="", ports=self.core.ports, upFails=False,
-                  prepared=False, planRefuses=False, applyFails=False)
+                  prepared=False, planRefuses=False, applyFails=False, linked=False, runtime={}, statusFails=False,
+                  files="", ahead=0, taken=None, spare=self.core.ports, portTaken=0, poisoned=False,
+                  unpublished=False)
 
     def fake(self, **values):
         path = self.root / "fake.json"
@@ -374,7 +424,8 @@ class StepTests(unittest.TestCase):
         for computer, installation, service, done, runtime in itertools.product(
                 (False, True), ("not_installed", "installing", "installed", "repair_required"),
                 ("starting", "running", "stopped", "unhealthy"), progresses,
-                (None, "absent", "prepared", "installed", "hermes_attached")):
+                (None, "absent", "prepared", "stopped", "outdated", "installed", "linked_unapproved", "expired",
+                 "ended", "offline", "ready", "hermes_attached")):
             snapshot = {"computer": computer, "installation": installation, "service": service, "progress": done,
                         "runtime": runtime}
             seen += 1
@@ -396,16 +447,22 @@ class StepTests(unittest.TestCase):
             truth = {"computer": computer or up, "install": up}
             for name in ("model", "whatsapp", "chat"):
                 truth[name] = up and done["milestones"][name]
+            # Before any reply, a managed runtime that cannot receive leaves Link WhatsApp unfinished.
+            if up and done["milestones"]["reply"] == "none" and runtime not in (None, "ready", "hermes_attached"):
+                truth["whatsapp"] = False
             truth["reply"] = False
             self.assertEqual(step, next(n for n in STEPS if not truth[n]), snapshot)
             self.assertEqual(completed, [n for n in STEPS if truth[n]], snapshot)
             self.assertNotIn(step, completed)
             self.assertTrue(view["next"])
             if step == "whatsapp":
-                expected = {"hermes_attached": "aira attach-hermes",
-                            "installed": "System > Service Health"}.get(runtime, "aira whatsapp prepare --apply")
+                expected = {"hermes_attached": "aira attach-hermes", "offline": "aira doctor",
+                            **dict.fromkeys(("installed", "linked_unapproved", "expired", "ended", "ready"),
+                                            "System > Service Health")}.get(runtime, "aira whatsapp prepare --apply")
                 self.assertEqual(view["next"], expected, snapshot)
-        self.assertEqual(seen, 2 * 4 * 4 * 49 * 5)
+            if step == "chat" and runtime == "hermes_attached":
+                self.assertEqual(view["next"], "Chats > Access", snapshot)
+        self.assertEqual(seen, 2 * 4 * 4 * 49 * 12)
 
     def test_progress_is_validated_strictly(self):
         good = progress(True, False, True, "generated")
@@ -807,6 +864,320 @@ class BoundaryTests(Base):
             target, _, _ = launcher.install_runtime(REPO)
         for name in ("start.py", "prompt.py"):
             self.assertTrue((target / "cli" / name).is_file())
+
+class ReviewTests(Base):
+    """The review findings of issue 611."""
+
+    def plan_shown(self, run):
+        run.ask("Show the installation plan?", ENTER)
+        run.expect("Install AIRA now?")
+
+    def install_now(self, run):
+        run.expect("Enter chooses")
+        run.send(DOWN, ENTER)
+
+    def manifest(self, home=None):
+        path = (home or self.home) / "install.json"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def spare(self):
+        other = Core()
+        self.addCleanup(other.close)
+        return other
+
+    def test_a_port_that_changed_after_the_plan_asks_again(self):
+        other = self.spare()
+        run = self.start()
+        self.plan_shown(run)
+        self.fake(ports=other.ports)
+        self.install_now(run)
+        run.expect("The plan changed")
+        run.ask("Show the installation plan?", ENTER)
+        run.expect(f"dashboard {other.ports[0]}")
+        self.assertEqual((self.manifest(), self.changes()), (None, []))
+        run.ask("Install AIRA now?", ESC)
+        run.ask("Show the installation plan?", ESC)
+        self.assertEqual(run.finish(), 0)
+
+    def test_a_port_retry_is_shown_and_approved_before_it_starts(self):
+        other = self.spare()
+        self.fake(portTaken=1, spare=other.ports, taken=[])
+        run = self.start()
+        self.plan_shown(run)
+        self.install_now(run)
+        run.expect("The plan changed")
+        self.assertEqual(sum("up" in c for c in self.calls()), 1)
+        self.fake(taken=self.core.ports, ports=other.ports)
+        run.ask("Show the installation plan?", ENTER)
+        run.expect(f"dashboard {other.ports[0]}")
+        run.ask("Install AIRA now?", DOWN, ENTER)
+        run.expect("AIRA is installed and running.")
+        run.ask("Open the model page?", ESC)
+        self.assertEqual(run.finish(), 0, run.text)
+        self.assertEqual(self.manifest()["sitePort"], other.ports[0])
+
+    def test_the_reviewed_directory_is_the_one_installed(self):
+        other = self.root / "other"
+        run = Terminal(self, ["start"], {**self.env, "AIRA_TEST_SPEED": "1",
+                                         "XDG_DATA_HOME": str(self.root / "data")})
+        self.plan_shown(run)
+        shown = re.search(r"Directory:\n +(\S+)", run.text)[1]
+        self.private(other / "compose.yml", "services: {}\n")
+        self.private(other / "config.yml", "gateway: {}\n")
+        self.private(other / ".env", "AIRA_INSTALL_MODE=standalone\n")
+        self.private(self.root / "config" / "aira" / "cli.json", json.dumps({"version": 1, "home": str(other)}))
+        self.install_now(run)
+        run.expect("AIRA is installed and running.")
+        run.ask("Open the model page?", ESC)
+        self.assertEqual(run.finish(), 0)
+        self.assertEqual(self.manifest(Path(shown))["stage"], "installed")
+        self.assertIsNone(self.manifest(other))
+
+    def test_an_installation_that_appeared_after_the_plan_asks_again(self):
+        run = self.start()
+        self.plan_shown(run)
+        self.installed(running=False)
+        before = self.tree()
+        self.install_now(run)
+        run.expect("The plan changed")
+        # Only the deployment lock was taken to compare.
+        self.assertEqual((self.tree(), self.changes()), ({**before, "aira/deploy.lock": b""}, []))
+        run.ask("Show the installation plan?", ESC)
+        self.assertEqual(run.finish(), 0)
+
+    def test_a_copy_never_reaches_the_original_with_a_credential(self):
+        self.installed(model=True, whatsapp=True, chat=True, reply="sent")
+        # The running project is that of another directory: this one is a copy of it.
+        self.fake(files=str(self.root / "original" / "compose.yml"))
+        code, result = self.json_report()
+        self.assertEqual((code, result["error"]["code"]), (4, "standalone_required"), result)
+        run = self.start()
+        self.assertEqual(run.finish(), 4, run.text)
+        self.assertEqual((self.core.authenticated, self.changes()), ([], []))
+
+    def test_an_original_that_appeared_after_the_plan_is_never_set_up(self):
+        self.installed(running=False)
+        self.fake(exists=False)
+        run = self.start()
+        self.plan_shown(run)
+        self.fake(exists=True, running=True, files=str(self.root / "original" / "compose.yml"))
+        self.install_now(run)
+        run.expect("The plan changed")
+        self.assertEqual(run.finish(), 4, run.text)
+        self.assertIn("standalone_required", run.text)
+        self.assertEqual((self.core.authenticated, self.changes()), ([], []))
+
+    def test_ownership_is_proved_again_before_the_confirmation(self):
+        self.installed(model=True, whatsapp=True, chat=True, reply="sent")
+        run = self.start()
+        run.ask("Did the reply arrive")
+        self.fake(files=str(self.root / "original" / "compose.yml"))
+        del self.core.authenticated[:]
+        run.send(DOWN, ENTER)
+        self.assertEqual(run.finish(), 4, run.text)
+        self.assertEqual((self.core.authenticated, self.core.posts), ([], []))
+
+    def runtime(self, **values):
+        core = {"state": "ready", "reason": None, "online": True}
+        core.update({name: values.pop(name) for name in tuple(values) if name in core})
+        self.fake(runtime={"stage": "installed", "container": "running", "imageCurrent": True, "core": core,
+                           **values})
+
+    def test_each_runtime_state_has_its_own_instruction_and_never_sends_to_whatsapp(self):
+        self.installed(model=True, whatsapp=True)
+        for values, said, upcoming in (
+                ({"container": "stopped"}, "runtime is stopped", "aira whatsapp prepare --apply"),
+                ({"imageCurrent": False}, "older AIRA image", "aira whatsapp prepare --apply"),
+                ({"state": "awaiting_scan"}, "scan the code", "System > Service Health"),
+                ({"state": "linked_unapproved"}, "press Confirm", "System > Service Health"),
+                ({"state": "expired"}, "code expired", "System > Service Health"),
+                ({"state": "failed"}, "press New Code", "System > Service Health"),
+                ({"online": False}, "not connected", "aira doctor")):
+            with self.subTest(values):
+                self.runtime(**values)
+                code, result = self.json_report()
+                self.assertEqual((code, result["start"]["step"], result["start"]["next"]),
+                                 (0, "whatsapp", upcoming), result)
+                run = self.start()
+                if upcoming.startswith("aira whatsapp"):
+                    run.ask("Show the WhatsApp runtime plan?", ESC)
+                else:
+                    run.waiting()
+                    run.send(ESC)
+                self.assertEqual(run.finish(), 0, run.text)
+                self.assertIn(said, " ".join(run.text.split()))
+                self.assertNotIn("Send a ", run.text)
+
+    def test_a_runtime_that_stops_during_a_wait_is_named(self):
+        self.installed(model=True, whatsapp=True)
+        run = self.start()
+        run.expect("stays silent")
+        run.waiting()
+        self.runtime(container="stopped")
+        run.expect("runtime is stopped")
+        run.ask("Show the WhatsApp runtime plan?", ESC)
+        self.assertEqual(run.finish(), 0, run.text)
+
+    def test_an_unreadable_runtime_is_not_an_unprepared_one(self):
+        self.installed(model=True)
+        self.fake(statusFails=True)
+        code, result = self.json_report()
+        self.assertEqual((code, result.get("error", {}).get("code")), (1, "docker_unreachable"), result)
+        run = self.start()
+        self.assertEqual(run.finish(), 1, run.text)
+        self.assertNotIn("Enter chooses", run.text)
+
+    def test_an_attached_profile_is_sent_to_the_chats_access_tab(self):
+        self.installed(model=True, whatsapp=True)
+        self.private(self.home / "data" / "standalone" / "hermes.json", '{"schemaVersion": 1, "state": "connected"}')
+        _, result = self.json_report()
+        self.assertEqual(result["start"]["next"], "Chats > Access")
+        run = self.start()
+        run.waiting()
+        run.send(ESC)
+        self.assertEqual(run.finish(), 0)
+        said = " ".join(run.text.split())
+        self.assertIn("Access tab", said)
+        self.assertIn("Turn replies on", said)
+        self.assertNotIn("Requests", said)
+
+    def test_the_new_message_instruction_covers_the_cutoff_of_an_approval(self):
+        self.installed(model=True, whatsapp=True, chat=True)
+        run = self.start()
+        run.waiting()
+        run.send(ESC)
+        self.assertEqual(run.finish(), 0)
+        self.assertIn("If no reply comes within a minute, send one more.", " ".join(run.text.split()))
+
+    def test_the_reply_help_needs_a_successful_fresh_reading(self):
+        self.installed(model=True, whatsapp=True, chat=True, reply="generated")
+        run = self.start(speed=0.001)
+        run.waiting()
+        self.fake(ahead=100)
+        time.sleep(0.3)
+        self.core.status = 500
+        time.sleep(0.3)
+        self.fake(ahead=125)
+        time.sleep(0.6)
+        while run.read(0.05):
+            pass
+        self.assertNotIn("still has not confirmed", run.text)
+        self.core.status = 200
+        run.expect("still has not confirmed")
+        run.ask("Did the reply arrive", ESC)
+        self.assertEqual(run.finish(), 0)
+
+    def test_the_two_minutes_start_again_after_another_state(self):
+        self.installed(model=True, whatsapp=True, chat=True, reply="generated")
+        run = self.start(speed=0.001)
+        run.waiting()
+        self.core.progress = progress(True, True, False)
+        run.expect("stays silent")
+        run.waiting()
+        self.fake(ahead=200)
+        self.core.progress = progress(True, True, True, "generated")
+        run.expect("has not confirmed it yet")
+        run.waiting()
+        run.send(ESC)
+        self.assertEqual(run.finish(), 0)
+        self.assertNotIn("still has not confirmed", run.text)
+
+    def test_a_refused_image_reference_is_never_printed(self):
+        self.installed(running=False, stage="prepared")
+        self.private(self.home / ".env", "AIRA_INSTALL_MODE=standalone\n"
+                     "AIRA_IMAGE=user:SENTINEL-CHILD-OUTPUT@registry.invalid/aira\n")
+        before = self.tree()
+        run = self.start()
+        run.ask("Show the installation plan?", ENTER)
+        self.assertEqual(run.finish(), 4, run.text)
+        self.assertIn("config_invalid", run.text)
+        self.assertEqual((self.tree(), self.changes()), (before, []))
+
+    def hang_up(self, ready, **env):
+        """Close the terminal under a run. Returns its exit code and what it wrote to stderr, a pipe."""
+        master, slave = os.openpty()
+        process = subprocess.Popen(
+            [sys.executable, __file__, "--child", str(self.root), "--home", str(self.home), "start"],
+            env={**self.env, **env}, stdin=slave, stdout=slave, stderr=subprocess.PIPE, cwd=str(REPO),
+            start_new_session=True)
+        os.close(slave)
+        try:
+            seen = b""
+            while ready not in seen:
+                self.assertTrue(select.select([master], [], [], 15)[0], seen)
+                seen += os.read(master, 4096)
+            os.close(master)
+            _, err = process.communicate(timeout=15)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        return process.returncode, err.decode()
+
+    def test_a_closed_terminal_pauses_without_a_traceback(self):
+        self.installed()
+        for ready in (b"Enter chooses", b"Press Esc to pause."):
+            if ready.startswith(b"Press"):
+                self.core.progress = progress(True, True)
+            # With the terminal as the controlling one a SIGHUP arrives, without it only the failing reads and writes.
+            for env in ({}, {"AIRA_TEST_NO_CTTY": "1"}):
+                with self.subTest(ready=ready, env=env):
+                    self.assertEqual(self.hang_up(ready, **env), (0, ""))
+
+    def test_an_invalid_offline_record_completes_nothing(self):
+        self.installed(running=False)
+        good = {"schemaVersion": 1, "state": "complete", "completedBy": "owner", "at": "2026-12-30T00:00:00.000Z"}
+        for bad in ({"schemaVersion": True}, {"at": "yesterday"}, {"at": 5}, {"at": "2026-13-30T00:00:00Z"},
+                    {"at": "2026-12-30"}):
+            with self.subTest(bad):
+                self.private(self.home / "data" / "standalone" / "setup.json", json.dumps({**good, **bad}))
+                _, result = self.json_report()
+                self.assertEqual(result["start"]["step"], "install", result)
+
+    def test_a_refused_directory_is_a_computer_check(self):
+        (self.root / "x").mkdir()
+        self.home = self.root / "x" / ".." / "aira"
+        code, result = self.json_report()
+        self.assertEqual((code, result["error"]["code"], result.get("start", {}).get("step")),
+                         (3, "path_unwritable", "computer"), result)
+
+    def test_the_quit_key_cannot_leave_single_key_mode(self):
+        self.installed()
+        run = self.start()
+        run.ask("Open the model page?")
+        self.assertNotEqual(run.before[6][termios.VQUIT], b"\x00")
+        self.assertEqual(termios.tcgetattr(run.slave)[6][termios.VQUIT], b"\x00")
+        run.send(b"\x1c", ESC)
+        run.expect("Resume with: aira start")
+        self.assertEqual(run.finish(), 0)
+
+    def test_the_runtime_plan_names_what_was_reviewed(self):
+        self.installed(model=True)
+        run = self.start()
+        run.ask("Show the WhatsApp runtime plan?", ENTER)
+        run.ask("Prepare and start the WhatsApp runtime?", ESC)
+        for words in ("Image: sha256:aaaaaaaaaaaa", "Bundle: bbbbbbbbbbbb", "Revision: " + "1" * 40, "bridge.js"):
+            self.assertIn(words, run.text)
+        run.ask("Show the WhatsApp runtime plan?", ESC)
+        self.assertEqual(run.finish(), 0)
+
+    def test_a_container_without_its_ports_is_not_repeated_but_explained(self):
+        self.installed(running=False)
+        # The saved ports are taken for the first start only.
+        self.fake(portTaken=1)
+        remedy = "up -d --force-recreate --pull never aira"
+        for attempt, (code, error) in enumerate(((4, "port_conflict"), (1, "health_timeout"),
+                                                 (4, "repair_required"))):
+            run = self.start()
+            if attempt < 2:
+                self.plan_shown(run)
+                self.install_now(run)
+            self.assertEqual(run.finish(), code, run.text)
+            self.assertIn(error, run.text)
+            if attempt:
+                self.assertIn(remedy, run.text)
+        self.assertNotIn("Enter chooses", run.text)
+        self.assertEqual(sum("start" in c for c in self.calls() if c[1:2] == ["compose"]), 2)
 
 
 if __name__ == "__main__":

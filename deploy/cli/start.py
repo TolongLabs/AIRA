@@ -6,10 +6,14 @@ runs through the code of the command that owns it.
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import json
+import re
+import shlex
 import sys
 import time
+from datetime import datetime
 
 from . import EXIT_PREREQ, compose, configure, install, login, prompt, whatsapp
 from .result import (
@@ -31,6 +35,49 @@ NEXT = {
     "computer": "aira start", "install": "aira setup", "model": "System > Host Settings",
     "chat": "Chats > Requests", "reply": "aira start",
 }
+# The states of a way to WhatsApp that can receive. None: not read.
+RECEIVES = (None, "ready", "hermes_attached")
+HEALTH_PAGE = "System > Service Health"
+# Any other state is repaired by preparing the runtime.
+RUNTIME_NEXT = {
+    "hermes_attached": "aira attach-hermes", "offline": "aira doctor",
+    **dict.fromkeys(("installed", "linked_unapproved", "expired", "ended", "ready"), HEALTH_PAGE),
+}
+NEW_CODE = "In System, Service Health: press New Code, then scan it with the phone that AIRA will use."
+RUNTIME_SAYS = {
+    "installed": "In System, Service Health: scan the code with the phone that AIRA will use.",
+    "linked_unapproved": "The phone is linked, and AIRA receives nothing yet. In System, Service Health: check the "
+                         "number and press Confirm, or Cancel a wrong one.",
+    "expired": "The pairing code expired. " + NEW_CODE,
+    "ended": "The last linking attempt ended. " + NEW_CODE,
+    "offline": "The phone is linked, but WhatsApp is not connected, so AIRA cannot receive now. Check that the bot "
+               "phone is online. If this stays, run aira doctor.",
+}
+BEFORE_PLAN = {
+    "stopped": "The WhatsApp runtime is stopped, so AIRA cannot receive.",
+    "outdated": "The WhatsApp runtime runs an older AIRA image than the core, so AIRA cannot receive.",
+}
+AT = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?Z")
+
+
+def runtime_state(detail: dict) -> str | None:
+    """One word for what `aira whatsapp status` reports, or None when that says nothing about receiving."""
+    if detail["stage"] == "absent":
+        return "absent"
+    if detail["stage"] != "installed":
+        return "prepared"
+    if detail["container"] != "running":
+        return "stopped"
+    core = detail["core"]["state"]
+    if detail["imageCurrent"] is None or core == "unavailable":
+        return None
+    if not detail["imageCurrent"]:
+        return "outdated"
+    if core == "ready":
+        return "ready" if detail["core"]["online"] else "offline"
+    if core in ("linked_unapproved", "expired"):
+        return core
+    return "ended" if core in ("failed", "cancelled", "unlinked") else "installed"
 
 
 def _unreadable():
@@ -50,13 +97,17 @@ def compute(snapshot: dict) -> dict:
         if progress is None:
             raise _unreadable()
         done.update({name: progress["milestones"][name] for name in MILESTONES})
+        # Until a reply exists, the owner has to reach AIRA.
+        if progress["milestones"]["reply"] == "none" and snapshot["runtime"] not in RECEIVES:
+            done["whatsapp"] = False
     elif snapshot["computer"] and installation == "installed" and service != "stopped":
         raise _unreadable()
     step = next((name for name in STEPS if not done.get(name)), "reply")
     upcoming = NEXT.get(step)
     if step == "whatsapp":
-        upcoming = {"hermes_attached": "aira attach-hermes", "installed": "System > Service Health"}.get(
-            snapshot["runtime"], "aira whatsapp prepare --apply")
+        upcoming = RUNTIME_NEXT.get(snapshot["runtime"], "aira whatsapp prepare --apply")
+    elif step == "chat" and snapshot["runtime"] == "hermes_attached":
+        upcoming = "Chats > Access"
     return {"step": step, "completed": [name for name in STEPS if done.get(name)], "next": upcoming}
 
 
@@ -85,19 +136,15 @@ def _recorded_completion(home) -> dict | None:
     except (CommandError, OSError, ValueError):
         return None
     if (not isinstance(record, dict) or set(record) != {"schemaVersion", "state", "completedBy", "at"}
-            or record["schemaVersion"] != 1 or record["state"] != "complete"
-            or record["completedBy"] not in ("owner", "existing")):
+            or type(record["schemaVersion"]) is not int or record["schemaVersion"] != 1 or record["state"] != "complete"
+            or record["completedBy"] not in ("owner", "existing")
+            or not isinstance(record["at"], str) or not AT.fullmatch(record["at"])):
+        return None
+    try:
+        datetime.fromisoformat(record["at"][:16])
+    except ValueError:
         return None
     return {"state": "complete"}
-
-
-def _owner_request(home, method, path, body=None):
-    try:
-        selection = configure.selected_api(str(home), need_running=True)
-        status, answer, kind = configure.api_request(selection, method, path, body)
-    except (CommandError, compose.RunError, OSError, ValueError) as exc:
-        raise _unreadable() from exc
-    return status, answer, kind
 
 
 class _Pause(Exception):
@@ -111,57 +158,112 @@ class Guide:
         self.args, self.op, self.open_dashboard = args, op, open_dashboard
         self.clock = clock
         self.wait = wait
-        self.home = self.report = self.blocked = self.view = self.progress = None
+        self.home = self.report = self.blocked = self.view = self.progress = self.runtime = None
         self.changing = self.linked = False
         self.generated_since = None
         self.warnings = []
 
     # What is observed
 
-    def observe(self, with_runtime=True) -> dict:
+    def observe(self) -> dict:
         if self.home is None:
-            self.home, _ = install.resolve_home(self.args.home)
+            try:
+                self.home, _ = install.resolve_home(self.args.home)
+            except CommandError as err:
+                if err.code != "path_unwritable":
+                    raise
+                self.view = {"step": "computer", "completed": []}
+                raise dataclasses.replace(err, stage="preflight", exit_code=EXIT_PREREQ) from err
         manifest = install.read_manifest(self.home)
-        report = self.report = install.observe(self.home, manifest)
-        installation, service = report["state"]["installation"], report["state"]["service"]
-        if (manifest and manifest.mode != "standalone") or (
-                installation != "not_installed" and report.get("mode") != "standalone"):
+        # Refused before anything is asked: another kind of installation has other credentials.
+        if install.looks_like_install(self.home) and install._mode(self.home, manifest) != "standalone":
             raise conflict_error("standalone_required", "This is not a standalone installation.", stage=COMMAND,
                                  recovery="aira start guides standalone installations only.")
+        if manifest and self._foreign(self.home, manifest):
+            raise whatsapp._foreign_core()
+        # Strict: the owner credential goes only to a core that lists exactly this installation's file.
+        report = self.report = install.observe(self.home, manifest, strict=True)
+        installation, service = report["state"]["installation"], report["state"]["service"]
         up = installation == "installed" and service == "running"
         progress = None
         if up:
-            status, body, kind = _owner_request(self.home, "GET", SETUP_PATH)
+            status, body, kind = self._owner_request("GET", SETUP_PATH)
             progress = parse_progress(body) if kind == "ok" and status == 200 else None
         elif installation != "not_installed":
             progress = _recorded_completion(self.home)
-        self.progress, self.blocked = progress, None
+        if progress and progress.get("milestones", {}).get("reply", "generated") != "generated":
+            self.generated_since = None
+        self.progress, self.blocked, self.runtime = progress, None, None
         if not up and not (progress and installation != "not_installed"):
             try:
                 install.refuse_foreign_target(self.home)
                 install.preflight(self.home)
             except CommandError as err:
                 self.blocked = dataclasses.replace(err, stage="preflight", exit_code=EXIT_PREREQ)
+            if not self.blocked and (error := self._unpublished()):
+                raise error
         snapshot = {"computer": self.blocked is None, "installation": installation, "service": service,
                     "progress": progress, "runtime": None}
         view = compute(snapshot)
-        if with_runtime and view["step"] == "whatsapp":
-            snapshot["runtime"] = self._runtime(manifest)
+        step = view["step"]
+        if step in ("whatsapp", "chat") or step == "reply" and progress["milestones"]["reply"] == "none":
+            self.runtime = snapshot["runtime"] = self._runtime(manifest)
             view = compute(snapshot)
         self.view = view
         return view
 
-    def _runtime(self, manifest):
-        if whatsapp._hermes_route(self.home, self.report):
-            return "hermes_attached"
+    @staticmethod
+    def _foreign(home, manifest):
+        """Whether the project of this installation runs another directory's file. Unknown is not foreign: the strict
+        observation then sends nothing."""
         try:
-            _, detail = whatsapp._status(self.home, manifest)
-        except (CommandError, compose.RunError, OSError):
-            # The plan of the preparation names the fault.
+            return whatsapp._own_core(home, manifest) is False
+        except CommandError:
+            return False
+
+    def _unpublished(self):
+        """The error for a container that runs without a published port, which only a new container repairs."""
+        project = self.report.get("project")
+        if not project or self.report["state"]["service"] == "running":
             return None
-        if detail["stage"] == "installed" and detail["container"] == "running":
-            return "installed"
-        return "absent" if detail["stage"] == "absent" else "prepared"
+        try:
+            if not compose.service_running(compose.ps_entries(self.home, project)):
+                return None
+            if set(compose.published_bindings(self.home, project)) == {9881, 9890}:
+                return None
+        except compose.RunError:
+            return None
+        command = shlex.join(compose.compose_base(self.home, project)
+                             + ["up", "-d", "--force-recreate", "--pull", "never", "aira"])
+        return conflict_error("repair_required", "AIRA's container runs without its published ports.", stage=COMMAND,
+                              recovery="Free the ports of AIRA, recreate its container with this command, then run "
+                                       "aira start. Your data stays.\n" + command)
+
+    def _runtime(self, manifest):
+        try:
+            if whatsapp._hermes_route(self.home, self.report):
+                return "hermes_attached"
+            _, detail = whatsapp._status(self.home, manifest)
+        except (compose.RunError, OSError) as exc:
+            raise _unreadable() from exc
+        state = runtime_state(detail)
+        if state is None:
+            raise _unreadable()
+        return state
+
+    def _owner_request(self, method, path, body=None):
+        """One authenticated request, only while the core that was observed is still the one behind its port."""
+        report = self.report
+        try:
+            manifest = install.read_manifest(self.home)
+            if manifest != report["manifest"] or not install.same_core(
+                    self.home, manifest, report["project"], report["containerId"], report["bindings"]):
+                raise _unreadable()
+            selection = {"base": install.url_for(report["bindings"][9890]),
+                         "token": install.read_owner_token(self.home / "data" / "standalone" / "owner.token")}
+            return configure.api_request(selection, method, path, body)
+        except (CommandError, compose.RunError, OSError, ValueError) as exc:
+            raise _unreadable() from exc
 
     # The run
 
@@ -181,6 +283,7 @@ class Guide:
             # A change in progress follows the rules of its own command.
             if self.changing or not interactive:
                 raise
+            prompt.release_lost_terminal()
             prompt.say()
             return self._result(True, "aira start")
         except CommandError as err:
@@ -188,6 +291,10 @@ class Guide:
             if self.view and err.code != "service_unavailable":
                 result["start"] = self._start(False, "aira start")
             return result
+        finally:
+            if interactive:
+                # The report that follows must not fail on a terminal that closed meanwhile.
+                prompt.release_lost_terminal()
 
     def _observed(self):
         report = self.report or {}
@@ -229,7 +336,8 @@ class Guide:
                 return shown
 
     def _wait(self, until=None) -> bool:
-        """Read every two seconds until something changes (True) or until the clock reaches `until` (False)."""
+        """Read every two seconds until something changes (True), or until a successful reading at or after `until` of
+        the clock finds no change (False)."""
         seen = self._signature()
         fd = sys.stdin.fileno()
         with prompt.keys_mode(fd):
@@ -239,10 +347,10 @@ class Guide:
                 if self.wait(POLL_S) == "esc":
                     raise _Pause()
                 try:
-                    step = self.observe(with_runtime=False)["step"]
+                    step = self.observe()["step"]
                     down = step in ("computer", "install")
                 except CommandError as err:
-                    if err.code != "service_unavailable":
+                    if not err.retryable:
                         raise
                     down, error = True, err
                 else:
@@ -257,7 +365,7 @@ class Guide:
                         if error:
                             raise error
                         return True
-                if until is not None and self.clock() >= until:
+                if until is not None and not down and self.clock() >= until:
                     return False
                 if self.clock() - last >= IDLE_PAUSE_S:
                     prompt.say("No change for ten minutes.")
@@ -265,7 +373,7 @@ class Guide:
 
     def _signature(self):
         progress = self.progress or {}
-        return progress.get("state"), tuple(sorted(progress.get("milestones", {}).items()))
+        return progress.get("state"), tuple(sorted(progress.get("milestones", {}).items())), self.runtime
 
     def _link(self):
         """The sign-in link of `aira login`, once per run. The browser gets the dashboard's address without a token."""
@@ -277,7 +385,7 @@ class Guide:
         for line in lines:
             # An address or a command is copied as a whole; prose wraps.
             if "://" in line or line.lstrip().startswith("ssh "):
-                sys.stdout.write(line + "\n")
+                prompt.write(line + "\n")
             else:
                 prompt.say(line.lstrip(), line[:len(line) - len(line.lstrip())])
         opened = {"state": self.report["state"], "dashboard": self.report["dashboard"], "warnings": []}
@@ -290,35 +398,41 @@ class Guide:
     # The steps
 
     def _install_plan(self):
+        """Show the plan and return it: what was shown is what the setup applies."""
         manifest = install.read_manifest(self.home)
-        known = compose.parse_env_file(self.home / ".env")
-        bindings = self.report.get("bindings") or {}
-        if manifest and manifest.stage == "installed":
-            image, site, core = manifest.imageId[:19], manifest.sitePort, manifest.corePort
-        else:
-            image = install.planned_image(known)
-            if 9890 in bindings and 9881 in bindings and self.report["state"]["service"] != "stopped":
-                site, core = bindings[9890][1], bindings[9881][1]
-            else:
-                site, core = install.pick_ports(*install.staged_ports(known))
+        live = self.report["state"]["service"] != "stopped" and self.report.get("bindings")
+        image, site, core = install.plan_values(self.home, manifest, self.args.image, live,
+                                                self.args.site_port, self.args.core_port)
         prompt.say()
         prompt.say("Plan")
         prompt.say("Directory:", "  ")
         prompt.say(str(self.home), "    ")
-        prompt.say(f"Image: {image}", "  ")
+        prompt.say(f"Image: {image[:19] if manifest and manifest.stage == 'installed' else image}", "  ")
         prompt.say(f"Ports: dashboard {site}, gateway {core}, on this computer only", "  ")
         prompt.say(f"Disk: at least {install.MIN_DISK_BYTES // 1024 ** 3} GiB free", "  ")
         prompt.say("AIRA does not update itself. Run aira update when you want a new release.")
+        return install.Reviewed(self.home, manifest.installId if manifest else None, image, site, core, self._foreign)
 
     def _install(self):
         missing = self.report["state"]["installation"] == "not_installed"
         prompt.say("AIRA is not installed yet." if missing else "AIRA is not running. Its installation can resume.")
-        self._consent("Show the installation plan?", self._install_plan, "Install AIRA now?", "Install")
+        reviewed = self._consent("Show the installation plan?", self._install_plan, "Install AIRA now?", "Install")
         with prompt.default_signals():
             self.changing = True
-            result, _ = install.run_setup(self.args)
+            try:
+                result, _ = install.run_setup(
+                    argparse.Namespace(**{**vars(self.args), "home": str(reviewed.home)}), reviewed)
+            except install.PlanChanged:
+                result = None
             self.changing = False
+        if result is None:
+            prompt.say("The plan changed while you decided, so AIRA did not start. Review the new plan.")
+            return
         if result["outcome"] != "ok":
+            manifest = install.read_manifest(self.home)
+            self.report = install.observe(self.home, manifest, strict=True)
+            if error := self._unpublished():
+                result["error"]["recovery"] = error.recovery
             result["command"] = COMMAND
             result["start"] = self._start(False, "aira start")
             return result
@@ -351,6 +465,10 @@ class Guide:
                 prompt.say("Plan")
                 prompt.say("Directory:", "  ")
                 prompt.say(detail["directory"], "    ")
+                prompt.say(f"Image: {detail['imageId'][:19]}", "  ")
+                prompt.say(f"Bundle: {detail['bundleId'][:12]}", "  ")
+                prompt.say(f"Revision: {detail['revision']}", "  ")
+                prompt.say(f"Files: {', '.join(detail['files'])}", "  ")
                 prompt.say(f"Download: {detail['download']}", "  ")
                 prompt.say(f"Disk: at least {detail['diskRequiredBytes'] // 1024 ** 3} GiB free", "  ")
                 prompt.say(f"Project: {detail['project']}", "  ")
@@ -358,21 +476,28 @@ class Guide:
                 prompt.say("AIRA does not update itself.")
                 return detail, planned["identity"]
 
-            prompt.say("AIRA needs its WhatsApp runtime before you can link a phone.")
+            prompt.say(BEFORE_PLAN.get(self.runtime, "AIRA needs its WhatsApp runtime before you can link a phone."))
             detail, identity = self._consent("Show the WhatsApp runtime plan?", plan,
                                              "Prepare and start the WhatsApp runtime?", "Prepare")
             with prompt.default_signals():
                 self.changing = True
                 whatsapp.apply_reviewed(self.args, self.home, detail, identity)
                 self.changing = False
+            if self.observe()["step"] != "whatsapp":
+                return
         self._link()
-        prompt.say("In System, Service Health: scan the code with the phone that AIRA will use.")
+        if said := RUNTIME_SAYS.get(self.runtime):
+            prompt.say(said)
         self._wait()
 
     def _chat(self):
         self._link()
         prompt.say("Send a private message to AIRA from another phone. AIRA stays silent on this first message.")
-        prompt.say("Then approve the request under Chats, Requests. Approving sends nothing.")
+        if self.runtime == "hermes_attached":
+            prompt.say("Then open the new chat under Chats and go to its Access tab. Choose its character and press "
+                       "Turn replies on.")
+        else:
+            prompt.say("Then approve the request under Chats, Requests. Approving sends nothing.")
         self._wait()
 
     def _no_reply_help(self):
@@ -384,6 +509,9 @@ class Guide:
         reply = self.progress["milestones"]["reply"]
         if reply == "none":
             prompt.say("Send a new message to AIRA from the other phone.")
+            # An approval ignores what arrives within its first seconds (docs/trd/access-requests.md#activation).
+            prompt.say("A message sent right after the approval is ignored. If no reply comes within a minute, send "
+                       "one more.")
             self._wait()
             return
         if reply == "generated":
@@ -403,7 +531,9 @@ class Guide:
         if answer == 0:
             self._no_reply_help()
             raise _Pause("aira doctor")
-        status, body, kind = _owner_request(self.home, "POST", CONFIRM_PATH, {})
+        # The answer can have taken long: observe again before the credential goes.
+        self.observe()
+        status, body, kind = self._owner_request("POST", CONFIRM_PATH, {})
         # 409: a milestone is no longer done. The next read shows which.
         if status != 409 and (kind != "ok" or status != 200 or (parse_progress(body) or {}).get("state") != "complete"):
             raise _unreadable()

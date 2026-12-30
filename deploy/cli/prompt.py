@@ -27,9 +27,32 @@ def wrap(text: str, indent: str = "") -> list[str]:
                          break_long_words=False, break_on_hyphens=False) or [""]
 
 
+def release_lost_terminal() -> None:
+    """A terminal that has closed takes no more output: what would go to it goes nowhere, so nothing fails on it."""
+    for stream in (sys.stdout, sys.stderr):
+        poll = select.poll()
+        poll.register(stream.fileno(), select.POLLOUT)
+        if any(events & (select.POLLHUP | select.POLLERR) for _, events in poll.poll(0)):
+            null = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(null, stream.fileno())
+            os.close(null)
+
+
+def _lost(error):
+    release_lost_terminal()
+    raise Stopped() from error
+
+
+def write(text: str) -> None:
+    try:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    except OSError as error:
+        _lost(error)
+
+
 def say(text: str = "", indent: str = "") -> None:
-    sys.stdout.write("\n".join(wrap(text, indent)) + "\n")
-    sys.stdout.flush()
+    write("\n".join(wrap(text, indent)) + "\n")
 
 
 def _stop(number, frame):
@@ -68,13 +91,20 @@ def default_signals():
 @contextlib.contextmanager
 def keys_mode(fd: int):
     """Single keys without echo. Ctrl+C stays a signal. Keys typed earlier are discarded and answer nothing."""
-    saved = termios.tcgetattr(fd)
     try:
-        tty.setcbreak(fd, termios.TCSAFLUSH)
-        # A suspended process would come back without this mode, so Ctrl+Z is a key like any other here.
-        mode = termios.tcgetattr(fd)
-        mode[6][termios.VSUSP] = b"\x00"
-        termios.tcsetattr(fd, termios.TCSADRAIN, mode)
+        saved = termios.tcgetattr(fd)
+    except termios.error as error:
+        _lost(error)
+    try:
+        try:
+            tty.setcbreak(fd, termios.TCSAFLUSH)
+            # A suspended process would come back without this mode, and SIGQUIT would end it without restoring it, so
+            # Ctrl+Z and Ctrl+\\ are keys like any other here.
+            mode = termios.tcgetattr(fd)
+            mode[6][termios.VSUSP] = mode[6][termios.VQUIT] = b"\x00"
+            termios.tcsetattr(fd, termios.TCSADRAIN, mode)
+        except termios.error as error:
+            _lost(error)
         yield
     finally:
         # A terminal that has hung up has no mode left to restore.
@@ -85,7 +115,10 @@ def keys_mode(fd: int):
 def _byte(fd: int, timeout: float | None) -> bytes | None:
     if not select.select([fd], [], [], timeout)[0]:
         return None
-    value = os.read(fd, 1)
+    try:
+        value = os.read(fd, 1)
+    except OSError as error:
+        _lost(error)
     if not value:
         raise Stopped()
     return value
@@ -121,7 +154,7 @@ def _draw(choices, selected: int) -> None:
         line = ("> " if index == selected else "  ") + label
         if color and index == selected:
             line = color + line + "\x1b[0m"
-        sys.stdout.write("\r\x1b[2K" + line + "\n")
+        write("\r\x1b[2K" + line + "\n")
 
 
 def choose(question: str, choices: list[str], *, back: bool = False) -> int | None:
@@ -143,7 +176,6 @@ def choose(question: str, choices: list[str], *, back: bool = False) -> int | No
             if moved != selected:
                 selected = moved
                 # Over the choices and the hint, which stays.
-                sys.stdout.write(f"\x1b[{len(choices) + 1}A")
+                write(f"\x1b[{len(choices) + 1}A")
                 _draw(choices, selected)
-                sys.stdout.write("\x1b[1B\r")
-                sys.stdout.flush()
+                write("\x1b[1B\r")
