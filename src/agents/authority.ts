@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { Db } from '../storage/database.js'
 import { allowedDm, resolvePerson } from './membership.js'
+import { answersRequest } from './requests.js'
 import { type Actor, AgentError, type AgentRuntime, type Authority, type Membership } from './types.js'
 
 type Speaker = Exclude<Actor, { door: 'mcp' }>
@@ -140,8 +141,19 @@ export function createAuthority(runtime: AgentRuntime, membership: Membership): 
       }
       if (actor.door === 'turn') requireAccess(action.do === 'list' || action.do === 'draft')
       else requireAccess(actor.door === 'whatsapp' && actor.provenance === 'authored')
+      if (action.do === 'deliver') {
+        // Agents is still off here. The delivery checks below still bind the row, chat and person.
+        const row = db
+          .prepare<[string], { moment: string }>(
+            `SELECT moment FROM agent_outbox JOIN chat USING(chat_id)
+          WHERE delivery_id=? AND type='dm' AND status='active'`
+          )
+          .get(action.delivery)
+        if (!row || !answersRequest(db, actor.chatId, actor.subjectId, row.moment))
+          active(db, actor.chatId, actor.chatType)
+        return delivery(db, actor, action.delivery, dm)
+      }
       active(db, actor.chatId, actor.chatType)
-      if (action.do === 'deliver') return delivery(db, actor, action.delivery, dm)
       requireAccess(dm && (actor.chatType === 'group' || actor.chatId === dm))
       switch (action.do) {
         case 'list':

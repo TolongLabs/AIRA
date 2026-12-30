@@ -102,6 +102,23 @@ Before the first connection, DM `/dev` shows the setup guide. Give each supporte
 login commands together, because they run in order. Then explain the browser approval, the code and Finish. The
 `agents_lookup` setup topic returns the same commands.
 
+### Access Requests
+
+Three permissions stay separate: who may DM the bot, which groups it answers and who may connect a coding agent. A
+request asks only for the last one and grants nothing.
+
+While Agents is on, an active, unmuted DM without agent access carries a `request` mark. The adapter then forwards
+only a leading `/dev`. Sign-in codes, questions and every other message stay ordinary chat. An older adapter ignores
+the mark. Quotes, forwards and groups never create a request.
+
+Keep one `agent_request` row per person with the DM, state and times, never the text. A waiting request lapses after
+seven days. A declined person can ask again after a day. A block lasts until the owner clears it. Repeating `/dev`
+keeps the first request time. Reply with fixed text and no model call. A decline and a block give the same later
+answer. These replies are the only agent text that can leave a DM where Agents is off.
+
+Approval enables Agents in the DM that asked and sends one DM that says to use `/dev`. Declining, blocking and
+unblocking send nothing. A restore removes waiting and declined requests and keeps blocks.
+
 DM `/dev help` uses the grouped bullets of `/help`. Bold commands and put kebab-case argument labels in inline code.
 Explain each command beside it. Show how to undo sharing and status-only mode. Use no sample or personal
 values in this guide or the deletion hint in `/dev data`. Point to the DM `/dev` list for current values.
@@ -244,7 +261,10 @@ already mentioned in chat remain in its history. The bridge can retain its last 
 The Agents tab lives under Automations. Require owner sign-in for GET `/owner-api/core/agents` and PUT
 `/owner-api/core/agents/people/:subjectId`. The classic prefix returns 404. Show listener and adapter readiness,
 missing lines, people and counts only. Return `{status,people}` for both routes. Accept a single `change` field
-with `allow`, `remove`, `disconnect` or `clear_conflict`. Audit each change. Allow enables the DM.
+with `allow`, `remove`, `disconnect`, `clear_conflict`, `decline`, `block` or `unblock`. Audit each change. Allow
+enables the DM. An optional `requestedAt` names the request the owner saw. Return 409 with `stale_request` when it is
+no longer the live one. List the oldest waiting request first and show the number waiting on the tab. The dashboard
+lists only people who asked, have access, are blocked or have an identity conflict.
 Return 400 with `pack_lines_missing` for an incomplete pack, and 404 for an unknown subject. An inherited
 setting must pass the same pack check when an override is cleared or a chat becomes active.
 `features.agents` defaults to false. Reject enabling or binding a pack without complete lines. Alert on a silent

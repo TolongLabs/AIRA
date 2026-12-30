@@ -225,7 +225,7 @@ export interface AgentsService {
   poll(capabilities: BridgeCapabilities): {
     deliveries: { id: string; group?: string }[]
     members: string[]
-    chats: { id: string; on: boolean; outage: string; approval?: true }[]
+    chats: { id: string; on: boolean; outage: string; approval?: true; request?: true }[]
   }
   // Turn door
   factsLine(a: Actor, enabledHere: boolean): string
@@ -240,6 +240,8 @@ export interface AgentsService {
 }
 
 export type Explain = (i: { packId: string; request: string; text: string }) => Promise<string | null>
+
+export type PersonChange = 'allow' | 'remove' | 'disconnect' | 'clear_conflict' | 'decline' | 'block' | 'unblock'
 
 export interface AgentsAdmin {
   status(): {
@@ -258,8 +260,10 @@ export interface AgentsAdmin {
     apps: number
     lastUsedAt: string | null
     conflicted: boolean
+    request: { state: 'pending' | 'blocked'; at: string } | null
   }[]
-  setPerson(subjectId: string, change: 'allow' | 'remove' | 'disconnect' | 'clear_conflict', actor: string): void
+  /** `requestedAt` names the request the owner saw. A decision on any other one is refused. */
+  setPerson(subjectId: string, change: PersonChange, actor: string, requestedAt?: string): void
 }
 
 export interface CardInput {

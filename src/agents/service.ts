@@ -69,10 +69,13 @@ function bridge(runtime: AgentRuntime, options: Options, outbox: Outbox) {
             marked: number
             checked_at: string | null
             approval: number
+            allowed: number
           }
         >(
           `SELECT chat_id,wa_id,type,status,g.checked_at,
        c.chat_id IN (SELECT chat_id FROM agent_draft WHERE state='open' AND expires_at>?) approval,
+       EXISTS(SELECT 1 FROM identity i JOIN agent_person p USING(subject_id)
+         WHERE i.wa_id=c.wa_id AND p.state='allowed') allowed,
        (EXISTS(SELECT 1 FROM agent_native n WHERE n.chat_id=c.chat_id)
        OR EXISTS(SELECT 1 FROM agent_outbox o WHERE o.chat_id=c.chat_id AND o.state IN ('unknown','claimed'))) marked
        FROM chat c LEFT JOIN agent_group g USING(chat_id)
@@ -82,9 +85,23 @@ function bridge(runtime: AgentRuntime, options: Options, outbox: Outbox) {
     )
     for (const row of rows) {
       const enabled = on && row.status === 'active' && runtime.enabledHere(row.chat_id)
-      if (!enabled && !row.marked) continue
+      // Agents is off here, but this person may still ask for access with /dev.
+      const request =
+        on &&
+        !enabled &&
+        row.type === 'dm' &&
+        row.status === 'active' &&
+        !row.allowed &&
+        !options.settings(row.chat_id).muted
+      if (!enabled && !row.marked && !request) continue
       const approval = enabled && row.type === 'dm' && row.approval ? true : undefined
-      chats.push({ id: row.wa_id, on: enabled, outage: options.outage(row.chat_id), approval })
+      chats.push({
+        id: row.wa_id,
+        on: enabled,
+        outage: options.outage(row.chat_id),
+        approval,
+        request: request || undefined
+      })
       if (!enabled || row.type !== 'group') continue
       if (row.checked_at && +now - Date.parse(row.checked_at) < 300000) continue
       const last = requested.get(row.chat_id)
@@ -203,6 +220,7 @@ export function createAgents(runtime: AgentRuntime, options: Options) {
   const admin = createAgentsAdmin(runtime, {
     endAccess,
     checkPack: options.checkPack,
+    outbox,
     status: () => ({
       ...adapter.status(),
       listener: !!listener?.listening,

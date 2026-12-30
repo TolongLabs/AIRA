@@ -5,6 +5,7 @@ import type { Db } from '../storage/database.js'
 import { type DeliverySettings, mayDeliver } from '../turn/deliver.js'
 import { allowedDm } from './membership.js'
 import { type CardOptions, cardClock, renderCard, renderList } from './render.js'
+import { answersRequest } from './requests.js'
 import { agentPath, requireTextSlot, unlinkIfPresent } from './spool.js'
 import {
   AgentError,
@@ -404,7 +405,8 @@ export function createOutbox(
   }
 
   function ready(db: Db, row: Row, now: Date, removed: Row[]) {
-    if (!runtime.enabledHere(row.chat_id) || row.text_expires_at <= now.toISOString()) {
+    const open = runtime.enabledHere(row.chat_id) || answersRequest(db, row.chat_id, row.for_subject_id, row.moment)
+    if (!open || row.text_expires_at <= now.toISOString()) {
       cancel(db, row, now, removed, true)
       return false
     }

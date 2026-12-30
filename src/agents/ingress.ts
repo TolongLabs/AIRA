@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Db } from '../storage/database.js'
 import { allowedDm } from './membership.js'
 import { renderSlash } from './render.js'
+import { requestAccess } from './requests.js'
 import {
   type Actor,
   AgentError,
@@ -96,7 +97,9 @@ export function createIngress(runtime: AgentRuntime, options: Options): AgentsSe
         .prepare<[string, string], string>("SELECT chat_id FROM chat WHERE wa_id=? AND type=? AND status='active'")
         .pluck()
         .get(event.chat, event.kind)
-      if (!chat || !runtime.enabledHere(chat)) return false
+      if (!chat) return false
+      if (requestAccess(runtime, options.outbox, db, chat, event)) return true
+      if (!runtime.enabledHere(chat)) return false
       const subject = options.authority.person(db, event.sender)
       if (
         event.kind === 'dm' &&

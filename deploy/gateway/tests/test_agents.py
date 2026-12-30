@@ -124,6 +124,13 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(agents.maybe_agent(dict(m, quotedParticipant=BOT)))
         self.assertFalse(agents.maybe_agent(message("link 7K4P"), {DM: {"on": False}}))
         self.assertTrue(agents.maybe_agent(m, {DM: {"on": False}}))
+        asks = {DM: {"on": False, "request": True}}
+        for text in ("/dev", " /DEV help", "/dev!"):
+            self.assertTrue(agents.maybe_agent(message(text), asks), text)
+            self.assertFalse(agents.maybe_agent(message(text), {DM: {"on": False}}), text)
+        for text in ("link 7K4P", "`yes ab2d`", "send K7", "what is /dev", "/device", "hello"):
+            self.assertFalse(agents.maybe_agent(message(text), asks), text)
+        self.assertFalse(agents.maybe_agent(message("/dev", chat=GROUP), {GROUP: {"on": False, "request": True}}))
         self.marks.unlink()
         self.assertFalse(agents.maybe_agent(m))
         self.marks.write_text("{")
