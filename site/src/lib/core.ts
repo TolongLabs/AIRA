@@ -269,6 +269,7 @@ function standaloneHealth(value: unknown): CoreHealth {
     oneOf(value.status, ['ready', 'starting']) &&
     isCount(value.activeTurns) &&
     isRecord(value.roles) &&
+    ['main', 'fallback', 'judge', 'media'].every((name) => isRecord((value.roles as object)[name as never])) &&
     Object.values(value.roles).every(
       (role) => isRecord(role) && typeof role.configured === 'boolean' && typeof role.breakerOpen === 'boolean'
     ) &&
@@ -278,10 +279,9 @@ function standaloneHealth(value: unknown): CoreHealth {
     isRevision(value.appliedRevision) &&
     oneOf(value.chatbot, ['inactive', 'ready', 'degraded']) &&
     isTextOrNone(value.chatbotReason) &&
-    (value.hermes === undefined ||
-      (isRecord(value.hermes) &&
-        oneOf(value.hermes.state, ['connected', 'disconnected', 'invalid', 'unsupported']) &&
-        (value.hermes.state === 'connected' ? isReceipt(value.hermes) : isNoReceipt(value.hermes))))
+    isRecord(value.hermes) &&
+    oneOf(value.hermes.state, ['connected', 'disconnected', 'invalid', 'unsupported']) &&
+    (value.hermes.state === 'connected' ? isReceipt(value.hermes) : isNoReceipt(value.hermes))
   if (!valid) throw new CoreError(502, 'invalid_answer')
   return value as unknown as CoreHealth
 }

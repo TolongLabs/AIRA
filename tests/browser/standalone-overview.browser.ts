@@ -65,10 +65,10 @@ async function signIn(page: Page, origin: string, token: string) {
   await page.getByText('1 Active', { exact: true }).waitFor()
 }
 
-/** Reloads until the setup answer has arrived and is drawn, so that an absent strip is an answer and not a wait. */
-async function reloadWithSetup(page: Page) {
+/** Waits until the setup answer that `open` asks for is drawn, so that an absent strip is an answer and not a wait. */
+async function withSetup(page: Page, open: () => Promise<unknown>) {
   const setup = page.waitForResponse('**/owner-api/core/setup')
-  await page.reload()
+  await open()
   await (await setup).finished()
   await page.evaluate('new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))')
 }
@@ -143,7 +143,7 @@ it('matches the host Overview and navigation, and keeps unsupported views off th
       const measured = []
       for (const [index, view] of [hostPage, page].entries()) {
         await view.setViewportSize(viewport)
-        await (index ? reloadWithSetup(view) : view.reload())
+        await (index ? withSetup(view, () => view.reload()) : view.reload())
         await view.getByText('1 of 3 Online', { exact: true }).waitFor()
         expect(await view.locator('.operations-board h2').allTextContents()).toEqual(headings)
         expect(await view.locator('aside nav a').allTextContents()).toEqual(destinations)
@@ -580,7 +580,7 @@ step('shows a failed setup read after completion on Service Health only', async 
   await core.progress.getByText('Setup Progress Unavailable', { exact: true }).waitFor({ timeout: 5_000 })
   await core.progress.getByRole('button', { name: 'Retry' }).waitFor()
   expect(await core.listed('Reply Model: Done').count()).toBe(0)
-  await core.nav('Overview')
+  await withSetup(page, () => core.nav('Overview'))
   await core.board.getByText('3 of 3 Online', { exact: true }).waitFor()
   expect(await strip.count()).toBe(0)
   await core.nav('System')
@@ -713,6 +713,41 @@ step('does not contradict a completion with the late refusal of its own confirma
     /earlier setup steps|may not have been recorded/
   )
   await core.listed('Reply Received: Done').waitFor()
+})
+
+step('says nothing exact about a refused confirmation once another view has read the setup', async (core) => {
+  const { page, strip } = core
+  await core.reply()
+  const sent = held()
+  await page.route(setupRoute + '/confirm', async (r) => {
+    await sent.gate
+    await r.fulfill({ status: 409, json: { error: 'setup_incomplete' } })
+  })
+  await strip.getByRole('button', { name: 'I received the reply' }).click()
+  await core.nav('System')
+  await core.listed('Reply Received: Not Done').waitFor()
+  const toasts = page.locator('[role="status"], [role="alert"]')
+  sent.release()
+  await toasts.filter({ hasText: 'may not have been recorded' }).first().waitFor({ timeout: 5_000 })
+  expect((await toasts.allInnerTexts()).join(' ')).not.toMatch(/earlier setup steps/)
+})
+
+step('shows a stored confirmation although a newer read was still open and the next one hangs', async (core) => {
+  const { page } = core
+  await core.reply()
+  await core.nav('System')
+  await core.listed('Reply Received: Not Done').waitFor()
+  const sent = held()
+  await page.route(setupRoute + '/confirm', async (r) => {
+    await sent.gate
+    await r.continue()
+  })
+  await page.getByRole('button', { name: 'I received the reply' }).click()
+  await withSetup(page, () => core.refocus())
+  await page.route(setupRoute, () => undefined)
+  sent.release()
+  await core.listed('Reply Received: Done').waitFor({ timeout: 5_000 })
+  expect(await page.getByRole('button', { name: 'I received the reply' }).count()).toBe(0)
 })
 
 step('keeps the sign-in open after an empty submission', async (core) => {
@@ -891,7 +926,7 @@ step(
     /** The board's columns as laid out. */
     async function layout(state: 'open' | 'complete') {
       core.record(state)
-      await reloadWithSetup(page)
+      await withSetup(page, () => page.reload())
       await core.board.getByText('3 of 3 Online', { exact: true }).waitFor()
       if (state === 'open') await strip.waitFor()
       else await expect.poll(() => strip.count()).toBe(0)
@@ -939,10 +974,9 @@ step('keeps a verified completion for a new tab while the record is damaged', as
   await strip.waitFor({ state: 'hidden' })
   core.damageRecord()
   const tab = await page.context().newPage()
-  await tab.goto(page.url())
+  await withSetup(tab, () => tab.goto(page.url()))
   await tab.getByText('3 of 3 Online', { exact: true }).waitFor()
   const failed = tab.getByText('Setup Progress Unavailable', { exact: true })
-  await tab.waitForTimeout(500)
   expect(await failed.count()).toBe(0)
   await tab.locator('aside nav').getByRole('link', { name: 'System', exact: true }).click()
   await failed.waitFor({ timeout: 5_000 })
@@ -1126,7 +1160,7 @@ step('keeps one prompt and current data through refusals that overlap navigation
   await signIn(token)
   await core.listed('Reply Received: Done').waitFor()
   expect(await prompt(page).count()).toBe(0)
-  await core.nav('Overview')
+  await withSetup(page, () => core.nav('Overview'))
   await core.board.getByText('3 of 3 Online', { exact: true }).waitFor()
   expect(await core.strip.count()).toBe(0)
 })

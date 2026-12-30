@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createAnswerGuard } from '../../site/src/dashboard/answer-guard.js'
 import { cardState, hostSummary, standaloneUnits } from '../../site/src/dashboard/card-state.js'
 import { credentialFeed, signedTransport } from '../../site/src/dashboard/credential.js'
-import { confirmFailure, setupAction, setupSteps } from '../../site/src/dashboard/setup-progress.js'
+import { setupAction, setupSteps } from '../../site/src/dashboard/setup-progress.js'
 import {
   ADAPTER_VERSIONS,
   CoreError,
@@ -178,7 +178,9 @@ describe('checked Overview answers', () => {
     status: 'ready',
     version: '0.0.0',
     activeTurns: 0,
-    roles: { main: { configured: true, breakerOpen: false } },
+    roles: Object.fromEntries(
+      ['main', 'fallback', 'judge', 'media'].map((name) => [name, { configured: true, breakerOpen: false }])
+    ),
     schemaVersion: 1,
     installationMode: 'standalone',
     configuration: 'configured',
@@ -224,6 +226,9 @@ describe('checked Overview answers', () => {
       bad({ ...health, status: 'fine' }),
       bad({ ...health, configuration: undefined }),
       bad({ ...health, roles: null }),
+      bad({ ...health, roles: {} }),
+      bad({ ...health, roles: { main: health.roles.main } }),
+      bad({ ...health, hermes: undefined }),
       bad({ ...health, hermes: { state: 'maybe' } }),
       bad({ ...health, appliedRevision: 5 }),
       bad({ ...health, activeTurns: -1 }),
@@ -603,20 +608,5 @@ describe('credential transport', () => {
     expect((await request.result).status).toBe(401)
     expect(t.events).toEqual(['refused', 'renewed', 'refused'])
     expect(t.prompts()).toBe(1)
-  })
-})
-
-describe('a failed confirmation', () => {
-  const reason = 'Finish the earlier setup steps first.'
-  it('gives its reason only while nothing newer was read', () => {
-    expect(confirmFailure({ counts: true, latest: true }, false, reason)).toBe(reason)
-    expect(confirmFailure({ counts: true, latest: false }, false, reason)).toBe(
-      'That confirmation may not have been recorded. Check the setup steps.'
-    )
-  })
-  it('says nothing once completion was seen or its credential is gone', () => {
-    expect(confirmFailure({ counts: true, latest: true }, true, reason)).toBeUndefined()
-    expect(confirmFailure({ counts: true, latest: false }, true, reason)).toBeUndefined()
-    expect(confirmFailure({ counts: false, latest: false }, false, reason)).toBeUndefined()
   })
 })

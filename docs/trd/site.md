@@ -385,9 +385,11 @@ The strip and the progress list follow these rules:
   already in use.
 - The dashboard checks the shape of each setup answer, including that `next` is the first unfinished item. A
   malformed one is a failed read with Retry.
+- Every view draws from one copy of the setup answers. A view shows only what was read since it opened.
 - Readbacks and confirmations are ordered. An answer that is older than one already applied is dropped, and a
   confirmation is followed by a fresh read. A confirmation that hangs hides no read that started after it.
-- Completion alone is permanent: the strip stays hidden afterwards. A later failed or malformed read still shows on
+- Completion alone is permanent: the strip stays hidden afterwards. It counts as soon as the core reports it, also in
+  the answer of an overtaken or failed confirmation, and then no view offers the confirmation again. A later failed or malformed read still shows on
   Service Health with Retry, without the milestones of the earlier answer.
 - The Service Health refresh control reads progress and diagnostics together. A failed health refresh withdraws the
   model roles and the Hermes receipt of the earlier answer.
