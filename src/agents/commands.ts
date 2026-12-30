@@ -116,17 +116,23 @@ export function readCommand(text: string) {
   return { command, send, login: auth && /[0-9]/.test(auth[2]!) ? auth : null }
 }
 
+/** Where an address may stand. The gateway helper reads with the same four (`_ADDRESSES`). */
+const addresses = [/(?!)/g, /@\d+[,:;.-]*/g, /@[^\s,:;]+[,:;.]*/g, /@\S+/g]
+
 /**
  * Whether the text is a command or a code in any reading: never chat, a draft or an agent message. Wider than what
  * runs: an address can stand anywhere, and a helper's parser also takes U+001C to U+001F and U+0085 as white space.
+ * Style marks are dropped for codes only: `~/dev` is a path.
  */
 export function isPrivateText(text: string): boolean {
   // biome-ignore lint/suspicious/noControlCharactersInRegex: these are the characters in question.
-  const plain = text.replace(/[\x1c-\x1f\x85]/g, ' ').replace(/[`*_~]/g, '')
+  const spaced = text.replace(/[\x1c-\x1f\x85]/g, ' ')
+  const unstyled = spaced.replace(/[`*_~]/g, '')
   // A numbered or punctuated address keeps what is typed against it. Any other one goes with its whole word.
-  return [/(?!)/g, /@\d+[,:;.-]*/g, /@[^\s,:;]+[,:;.]*/g, /@\S+/g].some((address) => {
-    const { command, send, login } = readCommand(plain.replace(address, ' ').trim())
-    return !!(command || send || login)
+  return addresses.some((address) => {
+    if (readCommand(spaced.replace(address, ' ').trim()).command) return true
+    const { send, login } = readCommand(unstyled.replace(address, ' ').trim())
+    return !!(send || login)
   })
 }
 

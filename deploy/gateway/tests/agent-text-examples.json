@@ -152,5 +152,32 @@
       "\ud83d\ude42",
       "please do the dishes"
     ]
-  }
+  },
+  "private": [
+    { "text": "@peer,link 7K4P", "private": true },
+    { "text": "@fixture-bot\u0085link 7K4P", "private": true },
+    { "text": "@123 yes ab2d", "private": true },
+    { "text": "yes 7K4P @peer", "private": true },
+    { "text": "*send K7*", "private": true },
+    { "text": "_no 1234_", "private": true },
+    { "text": "cancel\u001cA2", "private": true },
+    { "text": "send\u00a0K7", "private": true },
+    { "text": "/dev", "private": true },
+    { "text": "\ufeff/dev data", "private": true },
+    { "text": "@peer /dev help", "private": true },
+    { "text": "@123,/dev", "private": true },
+    { "text": "~/dev", "private": false },
+    { "text": "~/dev?", "private": false },
+    { "text": "_/dev_example", "private": false },
+    { "text": "*/dev*", "private": false },
+    { "text": "./dev", "private": false },
+    { "text": "/dev/null", "private": false },
+    { "text": "/device", "private": false },
+    { "text": "@peer ~/dev", "private": false },
+    { "text": "yes ab2d please", "private": false },
+    { "text": "@peer see you", "private": false },
+    { "text": "link abcd", "private": false },
+    { "text": "2 pm works", "private": false },
+    { "text": "mail a@b.example", "private": false }
+  ]
 }
