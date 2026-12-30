@@ -1,3 +1,4 @@
+import { aboveFloor } from '../access/floor.js'
 import { modelRecordContext } from '../judge/systemone.js'
 import { spendState } from '../models/spend.js'
 import { type ModelClient, ModelError } from '../models/types.js'
@@ -94,7 +95,7 @@ export function createMemoryWorker(options: MemoryWorkerOptions): MemoryWorker {
       const rows = db
         .prepare(
           `SELECT id, role, sender_id, content, memory_skip FROM session_message
-           WHERE chat_id = ? AND id >= ? AND id <= ? ORDER BY id`
+           WHERE chat_id = ? AND id >= ? AND id <= ? AND ${aboveFloor('session_message')} ORDER BY id`
         )
         .all(job.chatId, payload.fromId, payload.throughId) as {
         id: number

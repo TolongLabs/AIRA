@@ -1,0 +1,231 @@
+# Access Requests
+
+How a chat on the [managed WhatsApp runtime](whatsapp-runtime.md) gets permission to talk to AIRA. An unknown chat
+stays silent and becomes one private request. Only the owner's explicit decision opens it.
+
+This module applies to the managed runtime only. Host-managed installations and
+[attached Hermes profiles](deployment.md#hermes-attachment-transaction) keep their own admission rules.
+
+Status: candidate. All evidence is synthetic.
+
+Contents:
+
+1. [Access Rules](#access-rules)
+2. [Bridge Gate](#bridge-gate)
+3. [Request Record](#request-record)
+4. [Owner Decisions](#owner-decisions)
+5. [Activation](#activation)
+6. [Turns and Delivery](#turns-and-delivery)
+7. [Revocation](#revocation)
+8. [Group Requests](#group-requests)
+9. [Limits](#limits)
+
+## Access Rules
+
+- The core is the authority. The bridge gate enforces the same decision earlier, before any content is read.
+- Before activation, only a request record and replay marks exist. There is no chat row, identity row, message, file,
+  receipt, typing sign, model call, tool call or reply. A sender never receives a code or a refusal.
+- Approval sends nothing and replays nothing. Only a message that WhatsApp accepted after the activation cutoff can
+  reach a turn.
+- A direct-message grant covers one conversation. A group grant covers mentions in one group. Neither implies the
+  other, and neither gives owner, administration or coding-agent rights.
+- The managed scope requires link protocol 3 with the capability `admission`. A protocol 1 or 2 turn, an unknown
+  capability or a partial binding is refused.
+
+## Bridge Gate
+
+The runtime loads one AIRA module, `aira-gate.mjs`, into the bridge's process before `bridge.js` starts. One reviewed
+line in the inbound loop of `bridge.js` calls it as an observer. The registry holds the SHA-256 of the original file, of
+the changed file and of the module. Any other bytes keep the bridge stopped.
+
+The pinned bridge itself stays [closed](whatsapp-runtime.md#closed-by-default), also for an approved chat: its own code
+drops every inbound message. The gate alone hands an approved message to the runtime, over a private process channel. So
+a fault, an exception or a missing gate can lose a message but can never open the bridge, download a file or reach a
+Hermes command. The gate never throws into the bridge.
+
+For each inbound event, the gate reads the message key, the server timestamp, the event type, the message kind and the
+push name. It checks in this order:
+
+1. Drop an event that is not `notify`. History sync, offline backlog and retries arrive as another type.
+2. Drop an event from the account itself, and any status, broadcast, channel or unknown address kind.
+3. Drop an event with no message id, or with a server timestamp that is missing or not a whole second.
+4. If the scope has an open grant for the current epoch and the timestamp is later than its cutoff, hand over the chat,
+   the sender, the message id, the timestamp and the plain text. Any other message kind is dropped. A quoted message, a
+   link preview and every other field stay behind.
+5. Otherwise, if the scope has no open grant, report the metadata to the runtime for the core.
+
+The report holds the address kind, the conversation address, its phone or LID twin when WhatsApp supplied one, the
+message id, the server timestamp, and a push name cut to 80 characters. It holds no text,
+caption, media, quote or mention. A gate without a current grant list, or with one older than ten seconds, drops
+everything and reports nothing.
+
+The runtime and the gate talk over Node's process channel. Each message has exactly these fields. The runtime sends
+the full list every second. `address` in a grant or a load is the phone address, `lid` is the LID or null, and `kind`
+is `dm` until groups are offered. `sentAt`, `cutoff` and `serverTime` are whole seconds; `clock` and `localAt` are
+milliseconds of the runtime's clock. `text` is at most 32 768 characters, the gateway's limit for one turn.
+
+| Direction | `type`    | Fields                                                                  |
+| --------- | --------- | ----------------------------------------------------------------------- |
+| To gate   | `grants`  | `seq`, `grants` of `kind`, `address`, `lid`, `epoch`, `cutoff`          |
+| To gate   | `load`    | `requestId`, `epoch`, `kind`, `address`, `lid`                          |
+| To gate   | `open`    | `requestId`, `epoch`, `cutoff`                                          |
+| From gate | `report`  | `kind`, `address`, optional `twin`, `mid`, `sentAt`, optional `name`    |
+| From gate | `message` | `kind`, `chat`, `sender`, `mid`, `sentAt`, `epoch`, `text`              |
+| From gate | `seen`    | `serverTime`, `localAt`, at most one a second                           |
+| From gate | `loaded`  | `requestId`, `epoch`, `clock`, `seen` (`serverTime`, `localAt`) or null |
+| From gate | `opened`  | `requestId`, `epoch`                                                    |
+
+A list with a `seq` that is not higher than the last one changes nothing. A message of any other shape closes the gate
+until the next valid list. A closed channel closes it for the life of the process. The gate reports a chat at most once
+every ten seconds and remembers at most 1 000 chats for that. It loads only with `bridge.js` as the process's entry.
+
+## Request Record
+
+These tables hold this state. Their columns are defined in the migration, and none has room for message text.
+
+| Table           | Holds                                                                                                 |
+| --------------- | ----------------------------------------------------------------------------------------------------- |
+| `access_scope`  | One row per binding key: state, epoch, policy revision, first and last seen, character, cutoff, nonce |
+| `access_seen`   | A keyed hash of each message id seen for a scope, with its server time                                |
+| `access_change` | The decision history: scope, action, actor, epoch and time. No address or name                        |
+| `access_block`  | A blocked person or group: the block key and the time                                                 |
+| `access_chat`   | Marks a chat as managed and holds its `history_floor`                                                 |
+| `access_meta`   | A check value that detects a replaced key                                                             |
+
+The binding key is a keyed hash of the installation id, the linked account, the link generation, the kind (`dm` or
+`group`) and the canonical address. The canonical address of a person is the phone address. A LID joins it only when
+WhatsApp supplied both forms in one event. A LID without a phone, or a pair that contradicts an earlier pair, marks the
+scope `ambiguous`. An ambiguous scope can be declined or blocked, never approved. Contradicting evidence on an open
+grant revokes it.
+
+A block outlives the link: its key is a keyed hash of the installation id, the kind and the canonical address alone. A
+new link, a new account or a new generation does not lift it. Every known form of the address is blocked together.
+
+The key of these hashes is 32 random bytes in the private file `<data>/standalone/access.key`. The core creates it only
+while the access tables are empty. A missing, damaged or different key closes every managed scope and gives 503
+`access_unavailable`, whatever status its chat shows; the core still starts and replaces nothing.
+
+States:
+
+```text
+requested -> activating -> active -> revoked
+    |             |
+    |             +-> requested   (a failed activation)
+    +-> declined -> requested     (a new message after the cooldown)
+    +-> blocked  -> unblocked
+    +-> expired
+```
+
+- A second message from the same scope updates `last_seen` and nothing else. It never extends the expiry.
+- `requested` expires after seven days. `declined` ignores the scope for 24 hours. `blocked` stays until the owner
+  unblocks it. `unblocked`, `expired` and `revoked` hold no permission; a new message makes a new request.
+- The address and the push name are stored for the owner's screen only. They are deleted when a scope expires, and the
+  keyed hash remains for a block.
+
+## Owner Decisions
+
+All routes follow the rules of [Owner Routes](whatsapp-runtime.md#owner-routes). They name a scope by an opaque
+`requestId`. No answer, URL, log or error holds an address, except the `identity` field of the list.
+
+| Route                                     | Body                                                        |
+| ----------------------------------------- | ----------------------------------------------------------- |
+| `GET /owner-api/core/access`              |                                                             |
+| `POST /owner-api/core/access/:id/approve` | `nonce`, `policyRevision`, `character`, `characterRevision` |
+| `POST /owner-api/core/access/:id/decline` | `nonce`, `policyRevision`                                   |
+| `POST /owner-api/core/access/:id/block`   | `nonce`, `policyRevision`                                   |
+| `POST /owner-api/core/access/:id/unblock` | `nonce`, `policyRevision`                                   |
+| `POST /owner-api/core/access/:id/revoke`  | `nonce`, `policyRevision`                                   |
+
+The list returns, for each scope, `requestId`, `kind`, `identity` (`name`, `address`, `verified`), `firstSeen`,
+`lastSeen`, `expiresAt`, `state`, `nonce` and `chatId` when active, with one shared `policyRevision`: a hash of the
+limits, the kinds that can be approved and the current binding. Each nonce works once and lives for ten minutes. A used,
+expired or foreign nonce gives 409 `stale_decision`. A changed policy gives 409 `stale_policy`. A missing or changed
+character gives the refusals of [Activation With a Character](site.md#activation-with-a-character).
+
+A name is untrusted text. The page shows it as plain text next to the verified number, never alone.
+
+Every other write that could open a managed chat follows this module. `PUT /api/chats/:id/status`, the Replies switch,
+bulk Activate and imports refuse `active` for a managed scope without an open grant, with 409 `approval_required`.
+Setting a managed chat to `pending` revokes its grant.
+
+## Activation
+
+Approval opens one scope in two phases. Both the core and the bridge stay closed until the last step.
+
+1. **Prepare.** In one transaction the core uses the nonce, checks the policy, the binding, the character and the
+   ambiguity mark, raises the epoch and stores `activating`. No chat exists yet.
+2. **Load.** The runtime receives the prepared grant, loads it closed, and answers with the epoch, its clock and the
+   newest server time that it saw on this connection, with the local time of that event.
+3. **Cut off.** The core takes the latest of its own clock, the runtime's clock and the estimated server time, and adds
+   an allowance of the measured clock difference plus two seconds. It refuses with `clock_unverified` when the core and
+   the runtime differ by more than five seconds, when the server time differs by more than thirty seconds, or when the
+   connection has seen no server time.
+4. **Commit.** One transaction re-reads the epoch, the policy, the link generation and the character, creates the chat
+   with its character as `active`, and stores the cutoff and `history_floor`. A chat row that already exists for this
+   address keeps its history, and the floor hides it: no window, quote chain, pending claim or memory extraction of the
+   managed scope reads a row from before the floor. Memory from an earlier approved period stays: nothing
+   from a time without a grant was ever stored.
+5. **Open.** The runtime opens the gate for that epoch and confirms it. Only then does the owner see **Active**.
+
+If any step fails or takes longer than thirty seconds, both sides stay closed and the scope returns to `requested` with
+a reason. After a restart, an `activating` scope returns to `requested`. An `active` scope stays closed at the bridge
+until the runtime has confirmed the current epoch again.
+
+The page then asks the owner to have the contact send a new message. A message from before the cutoff is never answered.
+
+## Turns and Delivery
+
+`POST /v3/aira/access/turn` carries the link credential and a strict body: `schemaVersion: 3`, `runtimeId`,
+`generation`, `epoch`, `kind`, `chat`, `sender`, `mid`, `sentAt` and `text`. Before `ensureChat`, any
+identity write and any other work, the core requires all of the following in one transaction:
+
+- the current runtime, generation and epoch, and an `active` scope whose binding key matches `chat` and `kind`;
+- `sentAt` later than the cutoff, not in the future beyond the allowance, and not more than ten minutes old;
+- a message id with no mark in `access_seen`. The same transaction writes the mark.
+
+A repeat of an accepted id returns the stored result of the first turn under the replay rules of
+[Standalone Typed Delivery](system.md#standalone-typed-delivery). It never starts a second turn. An id first seen
+before activation is refused for the life of its mark, also after a restart. Marks live for fourteen days, at most
+2 000 per scope. When a scope is full, new traffic is refused until marks expire; an old mark is never dropped early.
+
+The core checks the grant again when model or tool work starts, when a delivery is issued and when it is claimed. The
+claim returns the epoch. The runtime compares it with its open grant immediately before the send, and does not send on a
+difference. Reminders and other scheduled work of a managed chat take the same checks.
+
+## Revocation
+
+The core closes the scope first: one transaction raises the epoch, sets `revoked`, sets the chat to `pending`, and ends
+every pending delivery and reminder of that chat. It then cancels a running turn. The runtime closes its gate at the
+next synchronization, within ten seconds at the latest, and no claim succeeds in the meantime. A send that already left
+the runtime cannot be recalled; the page says so.
+
+Unlinking, a different account and a new link generation revoke every grant.
+
+## Group Requests
+
+A group is a separate scope kind. It is offered only while the runtime reports the capability `groups`.
+
+- **Join:** a request needs a live `add` or `create` event that names the linked account, or a verified mention after a
+  missed event. The runtime then confirms membership with the group's own metadata. An invitation, a reconnect
+  snapshot, a rename and another person joining make no request.
+- **Membership generation:** each verified join raises it. Removal, leaving or a failed membership check closes the
+  grant. A new join needs a new approval.
+- **Mention:** the gate accepts a message only when WhatsApp's mention list names the linked account and the sender is a
+  current member. Text that looks like a mention does not count. Every other group message is dropped before it is
+  read, and is never stored as group context.
+- **Sender:** the grant names the group, not its members. Every current and future member can ask by mention. The
+  approval page says so, and says that everyone in the group can read the replies. A member gets no direct-message
+  grant. An existing `allowedSenders` restriction is kept.
+- **Decline** keeps AIRA silent and does not leave the group.
+
+## Limits
+
+| Limit                          | Value                             |
+| ------------------------------ | --------------------------------- |
+| Open requests per installation | 100. More are counted, not stored |
+| New requests per hour          | 30                                |
+| Reports per scope              | 1 every 10 seconds                |
+| Push name                      | 80 characters                     |
+| Grants per installation        | 500                               |
+
+A limit drops the report. It never opens a scope and never answers the sender.

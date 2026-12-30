@@ -1,3 +1,4 @@
+import { aboveFloor } from '../access/floor.js'
 import { PORTABLE_HISTORY_VISIBLE, PORTABLE_REMINDER_PREFIX, portableHistoryArgs } from '../gateway/reminder-scope.js'
 import { FORGOTTEN_MESSAGE } from '../memory/types.js'
 import { type Db, isoNow, type Storage } from '../storage/database.js'
@@ -64,6 +65,7 @@ export function claimPending(
     .prepare(
       `UPDATE session_message SET turn_id = ?
        WHERE chat_id = ? AND role = 'user' AND id <= ?
+         AND ${aboveFloor('session_message')}
          AND (? = 0 OR mid IS NULL OR substr(mid,1,?) <> ?)
          AND (mid IS NULL OR mid NOT LIKE 'notice-%')
          AND NOT EXISTS (SELECT 1 FROM web_photo_ingress photo
@@ -153,6 +155,7 @@ export function readWindow(
            FROM session_message AS message
            WHERE chat_id = ? AND created_at >= ? AND (created_at >= ? OR message.turn_id = ?)
              AND ${PORTABLE_HISTORY_VISIBLE}
+             AND ${aboveFloor('message')}
              AND NOT (message.role = 'user' AND message.mid LIKE 'notice-%' AND NOT EXISTS (
                SELECT 1 FROM turn t WHERE t.turn_id = message.turn_id AND t.state IN ('running', 'delivered')))
              AND (? IS NULL OR position <= (SELECT id FROM session_message WHERE chat_id=message.chat_id AND mid=? AND role='user'))
@@ -210,7 +213,7 @@ export function unansweredTexts(db: Db, chatId: string, excludePortable = false)
   return db
     .prepare(
       `SELECT content FROM session_message AS message
-       WHERE chat_id = ? AND role = 'user'
+       WHERE chat_id = ? AND role = 'user' AND ${aboveFloor('message')}
          AND (?=0 OR mid IS NULL OR substr(mid,1,?)<>?)
          AND (turn_id IS NULL OR NOT EXISTS (
            SELECT 1 FROM session_message AS reply WHERE reply.turn_id = message.turn_id AND reply.role = 'assistant'))
@@ -236,6 +239,7 @@ function storedQuoteTexts(db: Db, chatId: string, quoteId: string, excludePortab
       .prepare(
         `SELECT content, quote_mid FROM session_message AS message
          WHERE chat_id = ? AND role = 'user' AND mid = ? AND ${PORTABLE_HISTORY_VISIBLE}
+           AND ${aboveFloor('message')}
          ORDER BY id DESC LIMIT 1`
       )
       .get(chatId, mid, ...portableHistoryArgs(excludePortable)) as
@@ -258,7 +262,7 @@ export function quoteChainTexts(db: Db, chatId: string, turnId: string, excludeP
   const rows = db
     .prepare(
       `SELECT quote, quote_mid FROM session_message
-       WHERE chat_id = ? AND turn_id = ? AND role = 'user' ORDER BY id DESC`
+       WHERE chat_id = ? AND turn_id = ? AND role = 'user' AND ${aboveFloor('session_message')} ORDER BY id DESC`
     )
     .all(chatId, turnId) as { quote: string | null; quote_mid: string | null }[]
   return rows.flatMap((row) => {
