@@ -78,15 +78,19 @@ A client hook can say that its session ended with `POST {publicUrl}/sessions/lea
 command hook reads on standard input is `$CLAUDE_CODE_SESSION_ID`, also after `/clear` and resume.
 
 The route needs no login. Every POST that passes the listener checks gets the same empty 204: a known or unknown id, a
-malformed or oversized body, or a call over the limit. It reads at most 1 KiB. A call over 1 KiB or over a rate limit
-changes nothing. Without `agents.clientIpHeader`, all clients share one address bucket. AIRA compares the string as
-given, with no trimming or case folding, and logs neither the id nor the body. The Host and Origin checks and a lapsed
-or revoked standalone route refuse this route like every other. The TLS proxy must allow the path.
+malformed or oversized body, or a call over the limit. A declared length over 1 KiB, or a call over a rate limit, is
+answered at once with `Connection: close`, and nothing is read. A body in chunks stops at the first byte over 1 KiB. A
+body that does not finish within 2 seconds gets the same answer and the connection closes. None of these changes
+anything, and all of them count toward the rate limits. Without `agents.clientIpHeader`, all clients share one address
+bucket. AIRA compares the string as given, with no trimming or case folding, and logs neither the id nor the body. It
+writes the answer before it looks the id up. A caller on the same connection may still measure a difference. The Host
+and Origin checks and a lapsed or revoked standalone route refuse this route like every other. The TLS proxy must
+allow the path.
 
-Leaving only moves the last-seen time of each session that checked in with that id back to 30 minutes ago, never
-forward. The list then puts it under “Not Active” as “Seen 30m”. It deletes nothing, cancels nothing and sends no
-message: open questions, waiting messages, shares and numbers stay. The session's next tool call makes it active
-again.
+Leaving only moves the last-seen time of each session that checked in with that id back to 30 minutes ago, so by at
+most 30 minutes and never forward. It leaves a time that is ahead of the clock as it is. The list then puts it under
+“Not Active” as “Seen 30m”. It deletes nothing, cancels nothing and sends no message: open questions, waiting
+messages, shares and numbers stay. The session's next tool call makes it active again.
 
 A person with a leaked id can show that session as not active until its next call, which also replaces its “Needs You”
 or “Stopped” label, and nothing else. They cannot read it or learn whether the id exists. The seven-day expiry and the
@@ -127,7 +131,8 @@ Groups get the speaker's shared names and states or the same empty answer for ev
 AIRA hears from a session only when the agent calls a tool, so the list never claims that one is open. In a DM, show
 each signed-in app that has no session, and move sessions without a call for 30 minutes under “Not Active”. They keep
 their numbers. When a list would pass 3,900 characters, leave out the signed-in apps first, then the “Not Active” part.
-Each row keeps how long ago it was seen. The limit never costs a session or a missed update for either one.
+Each row keeps how long ago it was seen, and in that last layout a time drops the word “Seen” where it would be longer
+than “Working”. The limit never costs a session or a missed update for either one.
 Direct slash replies use [Title Case labels](tools.md#direct-command-answers). Other answers use the bound pack.
 
 Before the first connection, DM `/dev` shows the setup guide. Give each supported app one bullet with its add and

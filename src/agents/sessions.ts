@@ -97,9 +97,13 @@ export function createSessions(runtime: AgentRuntime, options: Options) {
   /** The caller proves nothing, so this only ages the row, and the next tool call undoes it. */
   const leave: AgentsService['leave'] = (clientSessionId) => {
     const key = createHash('sha256').update(clientSessionId).digest('hex')
-    const quiet = new Date(+runtime.now() - quietAfter * 60_000).toISOString()
+    const now = runtime.now()
+    const quiet = new Date(+now - quietAfter * 60_000).toISOString()
+    // A time ahead of the clock is left alone: moving it here could take more than 30 minutes from it.
     storage.tx((db) =>
-      db.prepare('UPDATE agent_session SET last_seen_at=? WHERE client_key=? AND last_seen_at>?').run(quiet, key, quiet)
+      db
+        .prepare('UPDATE agent_session SET last_seen_at=? WHERE client_key=? AND last_seen_at>? AND last_seen_at<=?')
+        .run(quiet, key, quiet, now.toISOString())
     )
   }
 

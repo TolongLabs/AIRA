@@ -3,6 +3,30 @@ import { AgentLimits } from './limits.js'
 import { handleMcp } from './mcp.js'
 import { AgentError, type AgentRuntime, type AgentsService, type Login } from './types.js'
 
+const leaveLimit = 1024
+
+/** The whole body, or null when it passes the limit, takes over 2 seconds or stops. Nothing stays attached. */
+function smallBody(req: IncomingMessage): Promise<Buffer | null> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    function done(body: Buffer | null) {
+      clearTimeout(timer)
+      req.off('data', data).off('end', end).off('error', stop).off('close', stop).pause()
+      resolve(body)
+    }
+    function data(chunk: Buffer) {
+      size += chunk.length
+      if (size > leaveLimit) done(null)
+      else chunks.push(chunk)
+    }
+    const end = () => done(Buffer.concat(chunks))
+    const stop = () => done(null)
+    const timer = setTimeout(stop, 2000)
+    req.on('data', data).on('end', end).on('error', stop).on('close', stop)
+  })
+}
+
 export function createAgentServer(runtime: AgentRuntime, login: Login, service: AgentsService): Server {
   const { publicUrl, maxFileBytes } = runtime.config
   const url = new URL(publicUrl)
@@ -16,22 +40,18 @@ export function createAgentServer(runtime: AgentRuntime, login: Login, service: 
     const { clientIpHeader } = runtime.config
     const header = req.headers[clientIpHeader.toLowerCase()]
     const address = clientIpHeader && typeof header === 'string' ? header : ''
-    const chunks: Buffer[] = []
-    let size = limits.admitLeave(address, runtime.now().getTime()) ? 0 : Number.POSITIVE_INFINITY
-    if (size === 0)
-      for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-        size += chunk.length
-        if (size > 1024) break
-        chunks.push(chunk)
-      }
+    const admitted = limits.admitLeave(address, runtime.now().getTime())
+    // A call over the rate limit, or one that declares too much, is answered without reading it.
+    const read = admitted && !(Number(req.headers['content-length']) > leaveLimit)
+    const body = read ? await smallBody(req) : null
     if (runtime.held?.() === false || runtime.route?.() !== admittedOn)
       return res.writeHead(503, { Connection: 'close' }).end()
-    // Answered before the lookup, so the time taken says nothing about the id. An unread body is never drained.
-    res.writeHead(204, req.complete ? {} : { Connection: 'close' }).end()
-    if (size > 1024) return
+    // The answer is written before the lookup. A caller on the same connection may still measure a difference.
+    res.writeHead(204, body ? {} : { Connection: 'close' }).end()
+    if (!body) return
     let id: unknown
     try {
-      id = JSON.parse(Buffer.concat(chunks).toString())?.client_session_id
+      id = JSON.parse(body.toString())?.client_session_id
     } catch {
       return
     }

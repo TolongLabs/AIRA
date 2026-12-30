@@ -235,7 +235,7 @@ describe('session lists', () => {
     expect(body.length).toBeLessThanOrEqual(3900)
     expect(count(body)).toBe(20)
     expect(body).not.toMatch(/Not Active|Signed In/)
-    expect(body).toContain('Seen 45m')
+    expect(body).toContain('` · 45m')
   })
 
   it('keeps missed outcomes visible after the last session ends', () => {

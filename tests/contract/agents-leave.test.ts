@@ -1,5 +1,5 @@
 import { once } from 'node:events'
-import { request } from 'node:http'
+import { type IncomingMessage, request, type Server } from 'node:http'
 import { type AddressInfo, connect } from 'node:net'
 import { afterEach, expect, it, vi } from 'vitest'
 import { renderList } from '../../src/agents/render.js'
@@ -62,7 +62,7 @@ async function start(clientIpHeader = 'x-test') {
   const ago = (minutes: number) => new Date(+f.runtime.now() - minutes * minute).toISOString()
   const list = () =>
     f.storage.read((db) => renderList({ sessions: f.store.sessions(db, { subjectId: 'owner' }), now: f.runtime.now() }))
-  return { ...f, service, server, port, call, leave, empty, checkIn, seen, ago, list }
+  return { ...f, service, server: server as Server, port, call, leave, empty, checkIn, seen, ago, list }
 }
 
 it('moves only the named session to Not Active, until its next call', async () => {
@@ -259,4 +259,95 @@ it('moves every session that checked in with the same id, such as after a new si
   })
   await f.leave(f.caller.clientSessionId)
   expect(f.value('SELECT count(*) FROM agent_session WHERE last_seen_at=?', f.ago(30))).toBe(2)
+})
+
+/** Sends the parts and never ends the body. Resolves once the server has answered and closed. */
+async function unfinished(port: number, headers: string, ...parts: string[]) {
+  const socket = connect({ port, host: '127.0.0.1', allowHalfOpen: true })
+  await once(socket, 'connect')
+  const started = performance.now()
+  socket.write('POST /sessions/leave HTTP/1.1\r\nHost: fixture.invalid\r\n' + headers + '\r\n\r\n')
+  for (const part of parts) socket.write(part)
+  let answer = ''
+  for await (const chunk of socket.iterator({ destroyOnReturn: false })) answer += chunk
+  const took = performance.now() - started
+  socket.destroy()
+  return { answer, took }
+}
+const closed = /^HTTP\/1\.1 204 [\s\S]*Connection: close/
+
+/** What the server still holds for each request it received. */
+function watch(server: Server) {
+  const requests: IncomingMessage[] = []
+  server.on('request', (req) => requests.push(req))
+  const connections = () => new Promise<number>((done) => server.getConnections((_, count) => done(count)))
+  return { requests, connections }
+}
+
+it('answers a declared oversized body at once and reads none of it', async () => {
+  const f = await start('')
+  const { requests, connections } = watch(f.server)
+  const before = f.seen()
+  for (let i = 0; i < 10; i++) {
+    const { answer, took } = await unfinished(f.port, 'Content-Length: 1025', '{')
+    expect(answer).toMatch(closed)
+    expect(took).toBeLessThan(1000)
+  }
+  expect(requests.map((req) => req.listenerCount('data'))).toEqual(Array(10).fill(0))
+  await vi.waitFor(async () => expect(await connections()).toBe(0))
+  // They counted against the limit.
+  await f.call(JSON.stringify({ client_session_id: f.caller.clientSessionId }))
+  expect(f.seen()).toBe(before)
+})
+
+it('stops a chunked body at the first byte over the limit', async () => {
+  const f = await start()
+  const { connections } = watch(f.server)
+  const { answer, took } = await unfinished(
+    f.port,
+    'Transfer-Encoding: chunked',
+    '400\r\n' + 'x'.repeat(1024) + '\r\n',
+    '1\r\nx\r\n'
+  )
+  expect(answer).toMatch(closed)
+  expect(took).toBeLessThan(1000)
+  await vi.waitFor(async () => expect(await connections()).toBe(0))
+})
+
+it('gives a body 2 seconds, and leaves no timer or listener behind', async () => {
+  const f = await start()
+  const { requests, connections } = watch(f.server)
+  const set = vi.spyOn(globalThis, 'setTimeout')
+  const cleared = vi.spyOn(globalThis, 'clearTimeout')
+  const before = f.seen()
+  const body = JSON.stringify({ client_session_id: f.caller.clientSessionId })
+  // A call that is never read shows what Node itself attaches.
+  await unfinished(f.port, 'Content-Length: 1025', '{')
+  const slow = await unfinished(f.port, 'Content-Length: ' + body.length, body.slice(0, -1))
+  expect(slow.answer).toMatch(closed)
+  expect(slow.took).toBeGreaterThan(1900)
+  expect(slow.took).toBeLessThan(4000)
+  expect(f.seen()).toBe(before)
+  await f.leave(f.caller.clientSessionId)
+  const timers = set.mock.calls.flatMap((call, i) => (call[1] === 2000 ? [set.mock.results[i]!.value] : []))
+  expect(timers).toHaveLength(2)
+  for (const timer of timers) expect(cleared).toHaveBeenCalledWith(timer)
+  const attached = requests.map((req) => ['data', 'end', 'error', 'close'].map((event) => req.listenerCount(event)))
+  expect(attached).toHaveLength(3)
+  for (const counts of attached)
+    for (const [i, count] of counts.entries()) expect(count).toBeLessThanOrEqual(attached[0]![i]!)
+  await vi.waitFor(async () => expect(await connections()).toBe(0))
+  vi.restoreAllMocks()
+})
+
+it.each([10, 120])('moves a time back at most 30 minutes with the clock %i minutes behind', async (behind) => {
+  const f = await start()
+  f.advance(60 * minute)
+  f.service.inspect(f.actor, f.caller)
+  const stored = Date.parse(f.seen() as string)
+  f.advance(-behind * minute)
+  for (let i = 0; i < 3; i++) await f.leave(f.caller.clientSessionId)
+  const moved = stored - Date.parse(f.seen() as string)
+  expect(moved).toBeGreaterThanOrEqual(0)
+  expect(moved).toBeLessThanOrEqual(30 * minute)
 })
