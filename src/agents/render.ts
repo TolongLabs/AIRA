@@ -322,6 +322,8 @@ const replies = {
 export interface AppSetup {
   app: ClientApp
   commands: [string, string]
+  /** Optional extra after the connection works (docs/trd/agents.md#claude-code-plugin). */
+  plugin?: [string, string]
 }
 
 export type SlashInput =
@@ -357,6 +359,16 @@ export function renderSlash(input: SlashInput): string {
         '*3. Finish*',
         'Go back to the browser and choose *Finish*.',
         '',
+        ...input.apps.flatMap(({ app, plugin }) =>
+          plugin
+            ? [
+                `*Optional: ${apps[app]} Plugin*`,
+                'Asks your agent to check in on its first turn and marks the session not active when you exit. For macOS, Linux, or Windows with Git for Windows.',
+                ...plugin.map(code),
+                ''
+              ]
+            : []
+        ),
         'Need help? Send `/dev help`'
       ].join('\n')
     case 'missing': {

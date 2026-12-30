@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { expect, it } from 'vitest'
 import { createFacts, setupCommands } from '../../src/agents/facts.js'
-import { renderHelp } from '../../src/agents/render.js'
+import { renderHelp, renderSlash } from '../../src/agents/render.js'
 import { createStore } from '../../src/agents/store.js'
 import type { AgentRuntime } from '../../src/agents/types.js'
 import { tmpDir, tmpStorage } from '../support/tmp.js'
@@ -133,4 +133,15 @@ it('keeps synthetic failures in the DM and excludes quota events', () => {
   expect(lookup(dm, 'setup')).toMatchObject({ apps: setupCommands(publicUrl) })
   expect(setupCommands(publicUrl).map((setup) => setup.app)).toEqual(['claude-code', 'codex', 'opencode'])
   for (const { commands } of setupCommands(publicUrl)) expect(commands[0]).toContain('https://fixture.invalid/mcp')
+  expect(setupCommands(publicUrl).map((setup) => setup.plugin)).toEqual([
+    [
+      'claude plugin marketplace add TolongLabs/AIRA',
+      'claude plugin install aira@aira --config public_url=https://fixture.invalid'
+    ],
+    undefined,
+    undefined
+  ])
+  const guide = renderSlash({ kind: 'setup', apps: setupCommands('https://' + 'a'.repeat(240) + '.invalid') })
+  expect(guide.length).toBeLessThanOrEqual(3900)
+  expect(guide.indexOf('claude mcp login aira')).toBeLessThan(guide.indexOf('claude plugin install'))
 })

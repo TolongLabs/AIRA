@@ -98,6 +98,33 @@ replacement of a session idle for a day can come at most 30 minutes sooner, and 
 session was last seen 30 minutes ago. A stranger who fills the total limit can stop real exit signals. Those sessions
 then move after 30 quiet minutes.
 
+### Claude Code Plugin
+
+The repository is also a plugin marketplace (`.claude-plugin/marketplace.json`) with one optional plugin,
+`plugins/aira`. The connection works without it. After [Finish](#connection), a person can add it:
+
+```sh
+claude plugin marketplace add TolongLabs/AIRA
+claude plugin install aira@aira --config public_url=https://aira.example.invalid
+```
+
+`public_url` is that installation's `agents.publicUrl`, without `/mcp`. The `/dev` setup guide fills it in. The same
+install command changes it later. Claude Code reads the saved option from user or managed settings, never from project
+settings. A new session picks up the change.
+
+The plugin has two command hooks:
+
+- `SessionStart` adds one line that asks the agent to call `check_in` on its first turn, if the AIRA tools are
+  available. It makes no network call, so a session appears after its first message, not at launch.
+- `SessionEnd` sends the hook's `session_id` to [the leave route](#leaving). It sends nothing unless the address is a
+  bare HTTPS origin and the id has the form `check_in` accepts. It follows no redirect, skips `.curlrc`, keeps the id
+  out of the command line, gives up after one second, prints nothing and always succeeds.
+
+The end hook needs `sh`, `sed`, `tr` and `curl`, which macOS and most Linux systems have. On Windows it needs
+[Git for Windows](https://git-scm.com/downloads/win), which provides all four. Native Windows without it is not
+supported: do not install the plugin there. A session that ends without its hook moves under “Not Active” after
+30 quiet minutes.
+
 ## Authority
 
 The authenticated door supplies the actor. Only a current allowed person can use their own connection. Each
@@ -137,7 +164,8 @@ Direct slash replies use [Title Case labels](tools.md#direct-command-answers). O
 
 Before the first connection, DM `/dev` shows the setup guide. Give each supported app one bullet with its add and
 login commands together, because they run in order. Then explain the browser approval, the code and Finish. The
-`agents_lookup` setup topic returns the same commands.
+`agents_lookup` setup topic returns the same commands. Both then offer the optional
+[Claude Code plugin](#claude-code-plugin).
 
 ### Access Requests
 

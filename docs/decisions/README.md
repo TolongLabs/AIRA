@@ -258,6 +258,7 @@ social readers. 174 records, in ID order.
 | ADR-0250 | 2026-12-30 | [Let People Request Agent Access From Their DM][ADR-0250]                               | Accepted                                                      |
 | ADR-0256 | 2026-12-30 | [Run Only the Pinned Bridge for WhatsApp Pairing][ADR-0256]                             | Accepted                                                      |
 | ADR-0261 | 2026-12-30 | [Let an Ended Session Leave Without a Login][ADR-0261]                                  | Accepted                                                      |
+| ADR-0264 | 2026-12-30 | [Offer an Optional Claude Code Plugin With Shell Hooks][ADR-0264]                       | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -308,6 +309,7 @@ social readers. 174 records, in ID order.
 [ADR-0238]: 0238-verify-web-photos-at-the-recipient.md
 [ADR-0250]: 0250-let-people-request-agent-access-from-their-dm.md
 [ADR-0261]: 0261-let-an-ended-session-leave-without-a-login.md
+[ADR-0264]: 0264-offer-an-optional-claude-code-plugin-with-shell-hooks.md
 [ADR-0181]: 0181-recover-malformed-api-replies.md
 [ADR-0180]: 0180-fetch-only-verified-youtube-shorts.md
 [ADR-0001]: 0001-build-the-core-as-a-typescript-service-on-node-24.md
