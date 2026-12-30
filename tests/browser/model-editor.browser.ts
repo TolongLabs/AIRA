@@ -1544,3 +1544,77 @@ it('drops Active after a successful host save and gives up its read at the deadl
     host.server.close()
   }
 })
+
+/** A page of a host-managed installation with a clock the test moves. */
+async function onHost(settings: 'current' | 'pending', test: (page: Page) => Promise<void>) {
+  const host = await hostFixture(settings)
+  const browser = await chromium.launch()
+  try {
+    const page = await open(browser, host.origin, host.token)
+    page.setDefaultTimeout(8_000)
+    await page.clock.install()
+    await page.reload()
+    await test(page)
+  } finally {
+    await browser.close()
+    host.server.closeAllConnections()
+    host.server.close()
+  }
+}
+
+it('accepts no host read after the deadline when the tab was suspended', () =>
+  onHost('current', async (page) => {
+    await state(page, 'Active').waitFor()
+    let release = () => {}
+    let saved = false
+    let held = false
+    await page.route('**/owner-api/settings/core_save', (route) => {
+      saved = true
+      return route.fulfill({ json: { ok: true } })
+    })
+    await page.route('**/owner-api/settings/core_config', async (route) => {
+      if (!saved || held) return route.continue()
+      const response = await route.fetch()
+      held = true
+      await new Promise<void>((done) => (release = done))
+      await route.fulfill({ response })
+    })
+    await page.getByRole('button', { name: 'Edit reply routes' }).click()
+    await field(page, 'main effort').fill('low')
+    await page.getByRole('button', { name: 'Save routes' }).click()
+    await expect.poll(() => held).toBe(true)
+    // The time has passed and no timer has run.
+    await page.clock.setSystemTime(Date.now() + 90_000)
+    release()
+    await expect.poll(() => page.getByRole('button', { name: 'Refresh', ...exact }).isDisabled()).toBe(false)
+    await page.waitForTimeout(300)
+    expect(await state(page, 'Unknown').count()).toBe(1)
+    expect(await state(page, 'Active').count()).toBe(0)
+  }))
+
+it('ends a host Apply that a newer save replaced or that the host never starts', () =>
+  onHost('pending', async (page) => {
+    let revision: string | undefined
+    await page.route('**/owner-api/settings/core_config', async (route) => {
+      const response = await route.fetch()
+      const body = await response.json()
+      await route.fulfill({ response, json: { ...body, ...(revision ? { revision } : {}) } })
+    })
+    const button = page.getByRole('button', { name: 'Apply saved changes' })
+    await button.click()
+    await state(page, 'Applying').waitFor()
+    revision = 'newer-revision'
+    await page.clock.fastForward(4_000)
+    await state(page, 'Saved').waitFor()
+    expect(await page.getByText(/Changes are active|did not report/).count()).toBe(0)
+
+    // The host accepts this one and never reports that it applies.
+    await button.click()
+    await state(page, 'Applying').waitFor()
+    await page.clock.runFor(70_000)
+    await state(page, 'Unknown').waitFor()
+    await page.getByText('The host did not report the result in 60 seconds. Refresh to read it again.').waitFor()
+    await page.getByRole('button', { name: 'Refresh', ...exact }).click()
+    await state(page, 'Saved').waitFor()
+    expect(await button.isDisabled()).toBe(false)
+  }))

@@ -10,7 +10,7 @@ import {
   reduce,
   submittable
 } from '../../site/src/dashboard/model-editor-state.js'
-import { saveBody } from '../../site/src/dashboard/standalone-model-adapter.js'
+import { conflicts, isComplete, saveBody } from '../../site/src/dashboard/standalone-model-adapter.js'
 import type { StandaloneConfigState, StandaloneModelPair } from '../../site/src/lib/core.js'
 import { isConfigAnswer } from '../../site/src/lib/model-answers.js'
 
@@ -74,6 +74,8 @@ interface World {
   dom: string
   /** The saved revision that the page last rendered on its button. */
   button: string | null
+  /** An operation timed out, and nothing has shown since that no activation is on its way. */
+  expired: boolean
 }
 
 const commit = (server: Server, kind: 'save' | 'apply'): Server => {
@@ -91,7 +93,11 @@ function send(world: World, event: EditorEvent, shownFrom?: number): World {
   if (before.operation && now >= before.operation.deadline && state.operation?.id !== before.operation.id)
     // Before the event itself: a read that this very step starts is already a later one.
     next.doubtAt = world.step - 0.5
-  if (state.snapshot && state.snapshot !== before.snapshot && shownFrom !== undefined) next.shownFrom = shownFrom
+  if (state.doubt === 'timeout') next.expired = true
+  if (state.snapshot && state.snapshot !== before.snapshot && shownFrom !== undefined) {
+    next.shownFrom = shownFrom
+    if (shownFrom > next.doubtAt && state.snapshot.activation === 'idle') next.expired = false
+  }
   return next
 }
 
@@ -121,8 +127,16 @@ const start =
   (world) => {
     if (world.write) return null
     const request = { id: world.ids + 1, step: world.step, kind, replaced: false }
-    const next = send({ ...world, ids: request.id }, { type: kind, id: request.id, now: world.now })
+    // A press names the revision that its button was drawn with, which may no longer be the newest one.
+    const revision = world.button ?? world.state.snapshot?.savedRevision ?? null
+    const next = send({ ...world, ids: request.id }, { type: kind, id: request.id, now: world.now, revision })
     if (next.state.operation?.id !== request.id) return next
+    if (kind === 'apply') {
+      const { draft, snapshot, typed } = world.state
+      expect(next.state.operation.revision).toBe(revision)
+      if (draft && isComplete(snapshot!) && draft.revision !== snapshot!.savedRevision)
+        expect(conflicts(draft, snapshot!, { main: Boolean(typed.main) })).toEqual([])
+    }
     if (kind === 'save') {
       const { draft, snapshot } = next.state
       const body = saveBody(draft!, snapshot!, boundKeys(next.state, { main: next.dom }))
@@ -143,7 +157,9 @@ const answer: Step = (world) => {
     { type: 'answered', id: request.id, answer: answerOf(server), replaced: request.replaced, now: world.now },
     request.step
   )
-  return live && request.replaced ? { ...next, doubtAt: world.step } : next
+  if (!live) return next
+  // The core accepts a write only while no activation is pending, so its answer settles an earlier timeout.
+  return request.replaced ? { ...next, doubtAt: world.step } : { ...next, expired: false }
 }
 const fail =
   (error: 'lost' | 'unsent', committed: boolean): Step =>
@@ -236,6 +252,7 @@ function invariants(world: World, path: string[]): void {
   const trail = path.join(' ')
   // Unknown until a read that started after the doubt is shown.
   if (world.shownFrom <= world.doubtAt && view && view.word !== 'Unknown') expect.fail(`${view.word} after: ${trail}`)
+  if (world.expired && view && view.word !== 'Unknown') expect.fail(`${view.word} over a timeout: ${trail}`)
   if (view?.word === 'Active') {
     const shown = state.snapshot!
     if (shown.activation !== 'idle' || shown.savedRevision !== shown.appliedRevision)
@@ -286,7 +303,8 @@ function loaded(): World {
     doubtAt: 0,
     shownFrom: 1,
     dom: '',
-    button: null
+    button: null,
+    expired: false
   }
   const first = send(world, { type: 'read', id: 1, now: 1_000 })
   return send(first, { type: 'answered', id: 1, answer: answerOf(server), now: 1_000 }, 1)
@@ -334,6 +352,7 @@ describe('editor operation state', () => {
     ['apply', 'answer'],
     ['typeKey', 'otherMoves', 'read'],
     ['save', 'lateTimer', 'tick'],
+    ['apply', 'lateTimer', 'answer'],
     ['save', 'otherApplies'],
     ['apply', 'answer', 'activated'],
     ['editImage', 'otherSaves', 'read', 'deliverOldest', 'render']
@@ -367,6 +386,29 @@ describe('what an operation may claim', () => {
     expect(found.state.operation?.deadline).toBe(saving.state.operation?.deadline)
     const late = send(found, { type: 'tick', now: found.state.operation!.deadline })
     expect(editorView(late.state)?.word).toBe('Unknown')
+  })
+
+  it('applies only the revision its button showed, and none that conflicts with the draft', () => {
+    const drawn = worldAfter('editImage', 'render', 'otherMoves', 'read', 'deliverOldest')
+    expect(drawn.button).not.toBe(drawn.state.snapshot?.savedRevision)
+    expect(steps.apply!(drawn)!.state.operation).toBeNull()
+    // Drawn again, the newest revision still conflicts with the draft.
+    expect(steps.apply!(steps.render!(drawn)!)!.state.operation).toBeNull()
+    expect(steps.apply!(worldAfter('render'))!.state.operation?.kind).toBe('apply')
+  })
+
+  it.each([
+    ['a refused save', ['save', 'loseUncommitted']],
+    ['a refused credential', ['refused', 'renewed']],
+    ['a replaced credential', ['replaced']]
+  ])('keeps the doubt of a timeout through %s until nothing is pending', (_, between) => {
+    const go = (world: World, names: string[]) =>
+      names.reduce((from, name) => steps[name]!({ ...from, step: from.step + 1 })!, world)
+    const doubted = go(worldAfter('apply', 'lateTimer', 'answer'), [...between, 'read', 'deliverOldest'])
+    expect(editorView(doubted.state)?.word).toBe('Unknown')
+    expect(editorView(doubted.state)?.running).not.toMatch(/still runs/)
+    const settled = go(doubted, ['activated', 'read', 'deliverOldest'])
+    expect(editorView(settled.state)?.word).toBe('Active')
   })
 
   it('moves a draft only from the revision the button showed and only without a conflict', () => {
