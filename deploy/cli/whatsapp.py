@@ -20,7 +20,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import compose, install, operations, update
+from . import compose, install, update
 from .result import (
     CommandError, args_error, conflict_error, error_envelope, ok_envelope, operational_error, prereq_error, progress,
 )
@@ -46,7 +46,9 @@ CORE_REASONS = ("interrupted", "timeout", "owner_cancelled", "wrong_account", "l
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 FILE_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 TEMP_NAME = re.compile(r"^\.(?:compose\.yml|runtime\.json)\.[a-z0-9_]{8}$")
-TOKEN = re.compile(rb"^[0-9a-f]{64}\n?$")
+TOKEN = re.compile(rb"[0-9a-f]{64}\n")
+# The runtime's own marker, killed between its write and its rename.
+MARKER_TEMP = re.compile(r"^\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$")
 DAEMON = re.compile(r"^[A-Za-z0-9:_-]{8,128}$")
 CREDENTIALS = ("whatsapp-link.token", "owner.token", "gateway.token")
 
@@ -150,11 +152,11 @@ def _conflict(message="The WhatsApp runtime directory or project has foreign con
 
 
 def _owned(path, kind, mode=None):
-    """lstat an expected entry; refuse symlinks, foreign owners, other types and wider modes."""
+    """lstat an expected entry; refuse symlinks, hard links, foreign owners, other types and wider modes."""
     info = path.lstat()
     expected = stat.S_ISDIR if kind == "dir" else stat.S_ISREG
     if not expected(info.st_mode) or info.st_uid != os.geteuid() or (
-            mode is not None and stat.S_IMODE(info.st_mode) != mode):
+            mode is not None and stat.S_IMODE(info.st_mode) != mode) or (kind == "file" and info.st_nlink != 1):
         raise _conflict()
     return info
 
@@ -215,14 +217,17 @@ def _check_tree(root, links_below=None):
 
 
 def _check_session(root):
-    """Only the bridge's own files: single regular *.json entries. A running bridge may replace one meanwhile."""
+    """Only the bridge's own files: single regular *.json entries, and the marker's staging file.
+
+    A running bridge may replace one meanwhile.
+    """
     for entry in os.scandir(root):
         try:
             info = entry.stat(follow_symlinks=False)
         except FileNotFoundError:
             continue
-        if not entry.name.endswith(".json") or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 \
-                or info.st_uid != os.geteuid():
+        ours = entry.name.endswith(".json") or MARKER_TEMP.fullmatch(entry.name)
+        if not ours or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
             raise _conflict("The WhatsApp session directory has foreign content.")
 
 
@@ -327,21 +332,26 @@ def daemon_id():
     return out.strip()
 
 
-def _inventory(code, out):
+def _unverified():
+    return operational_error("docker_unreachable", "Docker state could not be verified.", "plan",
+                             "Run aira doctor, then retry.", retryable=True)
+
+
+def _inventory(code, out, fields):
     """A Docker listing, as one JSON list or one object a line. An unreadable one is an error, never empty."""
     try:
-        if code != 0:
+        if code != 0 or not out.strip():
             raise ValueError
         try:
-            value = json.loads(out or "[]")
+            value = json.loads(out)
             entries = value if isinstance(value, list) else [value]
         except ValueError:
             entries = [json.loads(line) for line in out.splitlines() if line.strip()]
-        if not all(isinstance(entry, dict) for entry in entries):
+        if not all(isinstance(entry, dict) and all(isinstance(entry.get(f), str) for f in fields)
+                   for entry in entries):
             raise ValueError
     except ValueError as exc:
-        raise operational_error("docker_unreachable", "Docker state could not be verified.", "plan",
-                                "Run aira doctor, then retry.", retryable=True) from exc
+        raise _unverified() from exc
     return entries
 
 
@@ -351,25 +361,41 @@ def containers(home, manifest, receipt):
     if receipt and daemon_id() != receipt["daemonId"]:
         raise _conflict("The WhatsApp runtime was prepared on another Docker daemon.")
     code, out, _ = _docker(["docker", "compose", "ls", "--all", "--format", "json"], 30)
-    found = [p for p in _inventory(code, out) if p.get("Name") == project]
-    if not found:
-        return []
+    projects = _inventory(code, out, ("Name", "ConfigFiles"))
     expected = str(home / "whatsapp" / "compose.yml")
-    if receipt is None or any(str(p.get("ConfigFiles", "")) != expected for p in found):
+    # Our file under another project name is a runtime that `down` would miss.
+    if any((p["Name"] == project) != (expected in p["ConfigFiles"].split(",")) for p in projects):
         raise _conflict()
-    code, out, _ = _compose(home, project, ["ps", "--all", "--format", "json"])
-    entries = _inventory(code, out)
-    if any(e.get("Service") != "whatsapp" for e in entries):
-        raise _conflict()
+    entries = []
+    if any(p["Name"] == project for p in projects):
+        if receipt is None:
+            raise _conflict()
+        code, out, _ = _compose(home, project, ["ps", "--all", "--no-trunc", "--format", "json"])
+        # Compose prints nothing at all for a project whose containers have just gone.
+        entries = _inventory(code, out if out.strip() else "[]", ("ID", "Service", "State"))
+        if any(e["Service"] != "whatsapp" for e in entries):
+            raise _conflict()
+    if _mounting(home) - {e["ID"] for e in entries}:
+        raise _conflict("Another container mounts the WhatsApp session directory.")
     return entries
+
+
+def _mounting(home):
+    """Full ids of all containers, running or not, that mount the session directory."""
+    code, out, _ = _docker(["docker", "ps", "--all", "--no-trunc", "--format", "{{.ID}}",
+                            "--filter", f"volume={home / 'whatsapp' / 'session'}"], 30)
+    ids = out.split()
+    if code != 0 or not all(HEX64.fullmatch(cid) for cid in ids):
+        raise _unverified()
+    return set(ids)
 
 
 def _container_image(entries):
     """The image the one runtime container was created from, or None when that is not provable."""
     if len(entries) != 1:
         return None
-    cid = entries[0].get("ID")
-    if not isinstance(cid, str) or not re.fullmatch(r"[0-9a-f]{12,64}", cid):
+    cid = entries[0]["ID"]
+    if not HEX64.fullmatch(cid):
         return None
     code, out, _ = _docker(["docker", "inspect", "--format", "{{.Image}}", cid], 20)
     return out.strip() if code == 0 and install.DIGEST_RE.fullmatch(out.strip()) else None
@@ -391,6 +417,8 @@ def render_compose(repo_root, home, manifest, bundle_id, tree, image_id):
         "TOKEN": str(home / "data" / "standalone" / CREDENTIALS[0]),
         # A replaced credential changes the file, so Compose recreates the container that still holds the old one.
         "TOKEN_ID": hashlib.sha256((home / "data" / "standalone" / CREDENTIALS[0]).read_bytes()).hexdigest(),
+        # A container keeps the directory it was started with, also after another one takes its path.
+        "SESSION_ID": str((home / "whatsapp" / "session").lstat().st_ino),
         "NETWORK": manifest.project + "_default",
     }
     # JSON strings are YAML strings; `$$` keeps Compose from interpolating a path.
@@ -454,7 +482,7 @@ def plan(args, home, manifest):
     except OSError as exc:
         raise conflict_error("standalone_required", "The core's private credentials could not be compared.",
                              recovery="Run aira doctor.") from exc
-    if not all(TOKEN.fullmatch(t) for t in tokens) or len({t.strip() for t in tokens}) != len(tokens):
+    if not all(TOKEN.fullmatch(t) for t in tokens) or len({t for t in tokens}) != len(tokens):
         raise conflict_error("standalone_required", "The core's private credentials are damaged or not separate.",
                              recovery="Restore the private state from a backup.")
     if any(c in str(home) for c in ',"\r\n'):
@@ -479,6 +507,7 @@ def plan(args, home, manifest):
         == render_compose(args.repo_root, home, manifest, bundle["id"], tree, manifest.imageId)
         and _container_current(entries, manifest.imageId))
     return {"report": report, "bundle": bundle, "treeId": tree, "bundles": bundles, "daemonId": daemon,
+            "inUse": receipt["bundleId"] if receipt else None,
             "repoRoot": args.repo_root, "unchanged": unchanged}
 
 
@@ -578,6 +607,18 @@ def _publish(manifest, bundle, root, announce):
             shutil.rmtree(staging)
 
 
+def _prune(manifest, root, bundles, keep):
+    """Delete published bundles that are no longer needed. Returns those the receipt still names."""
+    for old in set(bundles) - keep:
+        path = root / "runtime" / old
+        if os.path.lexists(path):
+            # Renamed first, so an interruption leaves a staging directory and never half a bundle.
+            aside = Path(tempfile.mkdtemp(prefix=_stage_prefix(manifest), dir=root))
+            path.rename(aside / "old")
+            shutil.rmtree(aside)
+    return {k: v for k, v in bundles.items() if k in keep}
+
+
 def apply(home, manifest, planned):
     """Carry out a plan made under the deployment lock."""
     if planned["unchanged"]:
@@ -588,8 +629,11 @@ def apply(home, manifest, planned):
             if entry.name.startswith(_stage_prefix(manifest)):
                 shutil.rmtree(entry)
 
+    # Earlier failed preparations leave no pile: only the bundle last started and the new one stay.
+    bundles = _prune(manifest, root, planned["bundles"], {planned["inUse"], bundle["id"]})
+
     def write_receipt(tree, stage):
-        value = _receipt(manifest, bundle, planned["daemonId"], {**planned["bundles"], bundle["id"]: tree}, stage)
+        value = _receipt(manifest, bundle, planned["daemonId"], {**bundles, bundle["id"]: tree}, stage)
         install.atomic_write_text(root / "runtime.json", json.dumps(value, sort_keys=True) + "\n")
 
     # The receipt comes before anything it names, so any interruption from here reads as `prepared` and ours.
@@ -598,14 +642,15 @@ def apply(home, manifest, planned):
         write_receipt(tree, "prepared")
     else:
         tree = _publish(manifest, bundle, root, lambda value: write_receipt(value, "prepared"))
+    install.ensure_private_dir(root / "session")
     rendered = render_compose(planned["repoRoot"], home, manifest, bundle["id"], tree, manifest.imageId)
     install.atomic_write_text(root / "compose.yml", rendered)
-    install.ensure_private_dir(root / "session")
     progress("Starting the WhatsApp runtime.")
     code, _, _ = _compose(home, project_name(manifest), ["up", "-d", "--pull", "never"])
     if code != 0 or not _container_current(containers(home, manifest, read_receipt(home, manifest)), manifest.imageId):
         raise operational_error("service_start_failed", "The WhatsApp runtime did not start.", "start",
                                 "Run aira doctor, then repeat aira whatsapp prepare --apply.", retryable=True)
+    bundles = _prune(manifest, root, bundles, {bundle["id"]})
     write_receipt(tree, "installed")
 
 
@@ -715,7 +760,6 @@ def _run(args, home, manifest):
 
 
 def run_whatsapp(args, op):
-    timer = operations.Timer()
     try:
         if getattr(args, "apply", False) and not args.yes and (
                 args.non_interactive or args.json or not sys.stdin.isatty() or not sys.stdout.isatty()):
@@ -731,5 +775,4 @@ def run_whatsapp(args, op):
     result["whatsapp"] = detail
     if not args.json:
         sys.stdout.write("whatsapp: " + json.dumps(detail, indent=2, sort_keys=True) + "\n")
-    operations.log_event("cli", op, args.whatsapp_command, "ok", "ok", duration_ms=timer.elapsed_ms())
     return result

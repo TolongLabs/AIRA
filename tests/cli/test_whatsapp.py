@@ -36,6 +36,7 @@ class Docker:
         self.npm_code, self.npm_error, self.interrupt, self.up_code = 0, "", None, 0
         self.registry, self.registry_code = b"", 0
         self.daemon, self.listing = "daemon-fixture-1", None
+        self.other_mounts, self.ps_code = [], 0
 
     def read_output(self, argv, limit, timeout_s):
         self.calls.append(argv)
@@ -59,6 +60,9 @@ class Docker:
             return self.npm_code, SECRET, self.npm_error + SECRET
         elif argv[1] == "info":
             out = self.daemon
+        elif argv[1] == "ps":
+            ids = (["c" * 64] if self.project else []) + self.other_mounts
+            return self.ps_code, "".join(i + "\n" for i in ids), SECRET
         elif argv[1] == "inspect":
             out = self.image
         elif argv[1] == "compose" and "up" in argv:
@@ -69,7 +73,7 @@ class Docker:
             self.image = next(x for x in (IMAGE, NEXT_IMAGE) if x in Path(path).read_text())
             code = self.up_code
         elif argv[1] == "compose" and "ps" in argv:
-            out = json.dumps([{"ID": "c" * 12, "Service": "whatsapp", "State": "running"}])
+            out = json.dumps([{"ID": "c" * 64, "Service": "whatsapp", "State": "running"}])
         elif argv[1] == "compose" and "down" in argv:
             self.project = None
         return code, out + ("" if out else SECRET), SECRET
@@ -97,9 +101,9 @@ class WhatsAppTests(unittest.TestCase):
         self.home = self.root / "install"
         self.home.mkdir(mode=0o700)
         (self.home / "data" / "standalone").mkdir(parents=True, mode=0o700)
-        self.private("data/standalone/whatsapp-link.token", "ef" * 32)
-        self.private("data/standalone/owner.token", "ab" * 32)
-        self.private("data/standalone/gateway.token", "cd" * 32)
+        self.private("data/standalone/whatsapp-link.token", "ef" * 32 + "\n")
+        self.private("data/standalone/owner.token", "ab" * 32 + "\n")
+        self.private("data/standalone/gateway.token", "cd" * 32 + "\n")
         self.private("compose.yml", "core\n")
         self.private(".env", "AIRA_PORT=9881\n")
         self.private("config.yml", "gateway: {}\n")
@@ -392,15 +396,75 @@ class WhatsAppTests(unittest.TestCase):
         self.docker.daemon = "daemon-fixture-2"
         self.assert_error(self.cli("remove", "--apply", "--yes"), "whatsapp_state_conflict", 4)
         self.docker.daemon = "daemon-fixture-1"
-        for listing in ("not json", "[1]", '"text"'):
+        for listing in ("not json", "[1]", '"text"', "", "\n", "[{}]", '[{"Name": "aira-fixture-whatsapp"}]'):
             self.docker.listing = listing
             self.assert_error(self.cli("remove", "--apply", "--yes"), "docker_unreachable", 1)
         self.assertEqual(tree(self.home), before)
 
+    def test_a_runtime_outside_the_project_stops_removal(self):
+        self.prepare()
+        before = tree(self.home)
+        compose_file = str(self.home / "whatsapp/compose.yml")
+        self.docker.listing = json.dumps([{"Name": "whatsapp", "ConfigFiles": "/x.yml," + compose_file}])
+        self.assert_error(self.cli("remove", "--apply", "--yes"), "whatsapp_state_conflict", 4)
+        self.docker.listing = None
+        for others, code, error, status in (([], 1, "docker_unreachable", 1), (["short"], 0, "docker_unreachable", 1),
+                                            (["e" * 64], 0, "whatsapp_state_conflict", 4)):
+            self.docker.other_mounts, self.docker.ps_code = others, code
+            self.assert_error(self.cli("remove", "--apply", "--yes"), error, status)
+        self.assertEqual(tree(self.home), before)
+
+    def test_a_replaced_session_directory_recreates_the_container(self):
+        self.prepare()
+        ups, session = len(self.docker.ran("up")), self.home / "whatsapp/session"
+        session.rename(self.root / "moved")
+        session.mkdir(mode=0o700)
+        self.assertEqual(self.prepare()[0], 0)
+        self.assertEqual(len(self.docker.ran("up")), ups + 1)
+        self.assertIn(str(session.stat().st_ino), (self.home / "whatsapp/compose.yml").read_text())
+
+    def test_hard_linked_top_level_files_are_refused(self):
+        self.prepare()
+        for name in ("runtime.json", "compose.yml", ".compose.yml.abcd1234"):
+            path = self.home / "whatsapp" / name
+            if not path.exists():
+                path.write_text("x")
+            os.link(path, self.root / "outside")
+            self.refuses_everything(self.home / "whatsapp")
+            (self.root / "outside").unlink()
+
+    def test_a_link_credential_without_its_newline_is_refused(self):
+        for text in ("ef" * 32, "ef" * 32 + "\n\n", "EF" * 32 + "\n"):
+            self.private("data/standalone/whatsapp-link.token", text)
+            self.refused("standalone_required", 4)
+
+    def test_a_killed_marker_write_does_not_block_removal(self):
+        self.prepare()
+        (self.home / "whatsapp/session/.12345678-1234-4234-8234-123456789abc.tmp").write_text("{}")
+        self.assertEqual(self.cli("remove", "--apply", "--yes")[0], 0)
+
+    def test_the_receipt_never_outgrows_its_reader(self):
+        self.prepare()
+        for up_code, rounds, most in ((1, 40, 2), (0, 2, 1)):
+            self.docker.up_code = up_code
+            for step in range(rounds):
+                self.docker.registry += b"\n"
+                self.assertEqual(self.prepare()[0], up_code)
+                self.assertLessEqual(len(self.receipt()["bundles"]), most)
+                self.assertEqual({p.name for p in (self.home / "whatsapp/runtime").iterdir()},
+                                 set(self.receipt()["bundles"]))
+
+    def test_one_command_records_one_event(self):
+        for argv in (("prepare", "--dry-run"), ("prepare", "--apply", "--yes"), ("status",)):
+            log = self.root / "state/aira/operations.jsonl"
+            before = len(log.read_text().splitlines()) if log.exists() else 0
+            self.cli(*argv)
+            self.assertEqual(len(log.read_text().splitlines()), before + 1, argv)
+
     def test_a_replaced_link_credential_recreates_the_container(self):
         self.prepare()
         ups = len(self.docker.ran("up"))
-        self.private("data/standalone/whatsapp-link.token", "12" * 32)
+        self.private("data/standalone/whatsapp-link.token", "12" * 32 + "\n")
         self.assertEqual(self.prepare()[0], 0)
         self.assertEqual(len(self.docker.ran("up")), ups + 1)
         self.assertNotIn("12" * 32, (self.home / "whatsapp/compose.yml").read_text())
@@ -446,9 +510,9 @@ class WhatsAppTests(unittest.TestCase):
         self.assertTrue(stage.exists())
 
     def test_refuses_malformed_or_shared_credentials(self):
-        self.private("data/standalone/owner.token", "cd" * 32)
+        self.private("data/standalone/owner.token", "cd" * 32 + "\n")
         self.refused("standalone_required", 4)
-        self.private("data/standalone/owner.token", "ab" * 32)
+        self.private("data/standalone/owner.token", "ab" * 32 + "\n")
         self.private("data/standalone/whatsapp-link.token", "t" * 32)
         self.refused("standalone_required", 4)
 
