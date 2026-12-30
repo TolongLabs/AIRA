@@ -1,4 +1,4 @@
-import { CoreError, type CoreHealth } from '../lib/core.js'
+import { CoreError, type CoreHealth, type WhatsAppView } from '../lib/core.js'
 
 /** The one state an Overview card shows (docs/trd/site.md#standalone-first-run). */
 export type CardState<T> =
@@ -78,11 +78,18 @@ export function replyStop({ status, repliesBlocked, roles }: CoreHealth): string
 }
 
 /** Standalone Service Health: three units, online only when the authenticated answer proves it. */
-export function standaloneUnits(health: CoreHealth): Record<string, string> {
+export function standaloneUnits(
+  health: CoreHealth,
+  runtime: { data?: Pick<WhatsAppView, 'state' | 'online'>; error?: unknown } = {}
+): Record<string, string> {
   const unit = (online: boolean) => (online ? 'active' : 'inactive')
+  const hermes = health.hermes?.state === 'connected'
   return {
     'AIRA Core': core(health),
     'Reply Model': replyModel(health),
-    'WhatsApp Route': unit(health.hermes?.state === 'connected')
+    'WhatsApp Route':
+      !hermes && runtime.error
+        ? 'unavailable'
+        : unit(hermes || (runtime.data?.state === 'ready' && runtime.data.online))
   }
 }

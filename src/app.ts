@@ -1261,6 +1261,7 @@ export async function createApp(options: AppOptions): Promise<App> {
           packs,
           modelRuns: () => Boolean(modelBoot?.configured) && activationCommitted,
           routeConnected: () => standaloneGateway.status().state === 'connected',
+          runtimeReady: () => whatsapp?.view().state === 'ready',
           logger: logger.child({ module: 'setup' }),
           now
         })

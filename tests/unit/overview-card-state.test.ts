@@ -145,6 +145,16 @@ describe('standalone service units', () => {
     ).toEqual({ 'AIRA Core': 'inactive', 'Reply Model': 'changes_pending', 'WhatsApp Route': 'inactive' })
     expect(Object.values(standaloneUnits(health({})))).toEqual(['active', 'inactive', 'inactive'])
   })
+
+  it('counts the WhatsApp unit online for a managed runtime that is ready and online', () => {
+    const route = (runtime: Parameters<typeof standaloneUnits>[1], state: 'connected' | 'disconnected') =>
+      standaloneUnits(health({ hermes: hermes(state) }), runtime)['WhatsApp Route']
+    expect(route({ data: { state: 'ready', online: true } }, 'disconnected')).toBe('active')
+    expect(route({ data: { state: 'ready', online: false } }, 'disconnected')).toBe('inactive')
+    expect(route({ data: { state: 'linked_unapproved', online: false } }, 'disconnected')).toBe('inactive')
+    expect(route({ error: new CoreError(503, 'whatsapp_unavailable') }, 'disconnected')).toBe('unavailable')
+    expect(route({ error: new CoreError(503, 'whatsapp_unavailable') }, 'connected')).toBe('active')
+  })
 })
 
 const answer: SetupProgress = {

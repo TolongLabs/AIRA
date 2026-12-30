@@ -1,0 +1,547 @@
+import { randomUUID } from 'node:crypto'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { join, resolve } from 'node:path'
+import { AxeBuilder } from '@axe-core/playwright'
+import { type Browser, chromium, type Locator, type Page } from 'playwright'
+import { afterAll, afterEach, beforeAll, expect, it } from 'vitest'
+import { codePath } from '../../site/src/dashboard/whatsapp-pairing-state.js'
+import { type App, createApp } from '../../src/app.js'
+import { createLogger } from '../../src/records/logger.js'
+import { answerSchema, loadBundleRegistry } from '../../src/whatsapp/protocol.js'
+import { queueModel, startApp } from '../support/app.js'
+import { testConfig } from '../support/core.js'
+import { tmpDir } from '../support/tmp.js'
+
+// Invented values only: the matrices are patterns no scanner reads, and the accounts are not real.
+const ACCOUNT = '1234567890'
+const OTHER = '123456789'
+const matrix = (step: number) => Array.from({ length: 441 }, (_, at) => (at % step ? '0' : '1')).join('')
+const FIRST = matrix(3)
+const SECOND = matrix(5)
+const desktop = { width: 1440, height: 810 }
+
+/** The managed runtime, played through the real link routes with the link credential. Every link call is here. */
+function fakeRuntime(core: Installation) {
+  const token = readFileSync(join(core.root, 'standalone', 'whatsapp-link.token'), 'utf8').trim()
+  const runtimeId = randomUUID()
+  const state = {
+    phase: 'idle',
+    account: null as string | null,
+    answer: answerSchema.parse({ desired: 'idle', attemptId: null, generation: 0 })
+  }
+  let timer: NodeJS.Timeout | undefined
+  async function post(path: 'sync' | 'event', body: Record<string, unknown>) {
+    const response = await fetch(`http://127.0.0.1:${core.ports.gateway}/v3/aira/link/${path}`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      body: JSON.stringify({ schemaVersion: 3, runtimeId, ...body })
+    })
+    expect(response.ok, `link ${path} ${response.status}`).toBe(true)
+    return response
+  }
+  async function sync() {
+    const response = await post('sync', {
+      bundleId: loadBundleRegistry().id,
+      buildSha: 'unknown',
+      phase: state.phase,
+      session: state.answer.attemptId,
+      account: state.account,
+      attemptId: state.answer.attemptId,
+      generation: state.answer.generation
+    })
+    state.answer = answerSchema.parse(await response.json())
+  }
+  async function event(body: Record<string, unknown>) {
+    await sync()
+    const { attemptId, generation } = state.answer
+    await post('event', { attemptId, generation, ...body })
+  }
+  function silence() {
+    clearInterval(timer)
+    timer = undefined
+  }
+  async function run() {
+    silence()
+    await sync()
+    timer = setInterval(() => void sync().catch(() => undefined), 1000)
+  }
+  closers.push(silence)
+  return {
+    state,
+    sync,
+    run,
+    silence,
+    code: (modules: string, ttlMs = 60_000) => {
+      const expiresAt = new Date(Date.now() + core.clock.offset + ttlMs).toISOString()
+      return event({ type: 'code', size: 21, modules, expiresAt })
+    },
+    linked: (account = ACCOUNT) => event({ type: 'linked', account }),
+    connected: async (account = ACCOUNT) => {
+      state.phase = 'running'
+      state.account = account
+      await sync()
+    }
+  }
+}
+
+let browser: Browser
+const closers: (() => unknown)[] = []
+beforeAll(async () => {
+  browser = await chromium.launch()
+})
+afterEach(async () => {
+  for (const close of closers.splice(0).reverse()) await close()
+})
+afterAll(async () => {
+  await browser.close()
+})
+
+/** A standalone installation whose clock can be moved, and everything it logs. */
+async function installation() {
+  const root = tmpDir('aira-browser-pairing-')
+  const logs: string[] = []
+  const clock = { offset: 0 }
+  const config = testConfig((value) => {
+    value.storage.path = root
+    value.storage.minFreeMb = 2
+    value.storage.criticalFreeMb = 1
+    value.gateway.hostDataDir = root
+  })
+  const ports = { site: 0, gateway: 0 }
+  let app: App | undefined
+  async function stop() {
+    await app?.close()
+    app = undefined
+  }
+  async function start() {
+    app = await createApp({
+      config,
+      env: { AIRA_INSTALL_MODE: 'standalone' },
+      siteDir: resolve('site/dist'),
+      clients: { main: queueModel([]) },
+      now: () => new Date(Date.now() + clock.offset),
+      logger: createLogger({ level: 'debug', module: 'test', sink: (line) => logs.push(line) })
+    })
+    ports.gateway = (await app.listen(ports.gateway, '127.0.0.1')).port
+    ports.site = (await app.listenSite(ports.site, '127.0.0.1')).port
+    app.completeStartup()
+  }
+  await start()
+  closers.push(stop)
+  const origin = `http://127.0.0.1:${ports.site}`
+  const token = readFileSync(join(root, 'standalone', 'owner.token'), 'utf8').trim()
+  async function view() {
+    const response = await fetch(origin + '/owner-api/core/whatsapp', { headers: { 'x-tolongai-token': token } })
+    return (await response.json()) as { state: string; attemptId: string | null; generation: number }
+  }
+  return { root, logs, clock, ports, origin, token, view, start, stop }
+}
+type Installation = Awaited<ReturnType<typeof installation>>
+
+/** The computed style, read in the page. */
+const style = (target: Locator, property: 'fill' | 'outlineStyle') =>
+  target.evaluate((element, name) => {
+    const view = globalThis as unknown as { getComputedStyle(of: unknown): Record<string, string> }
+    return view.getComputedStyle(element)[name]
+  }, property)
+const pane = (page: Page) => page.getByRole('region', { name: 'WhatsApp Connection', exact: true })
+const title = (page: Page, name: string) => pane(page).getByRole('heading', { level: 3, name, exact: true }).waitFor()
+const code = (page: Page) => pane(page).getByRole('img', { name: 'WhatsApp Pairing Code', exact: true })
+const drawn = (page: Page) => code(page).locator('path').getAttribute('d')
+const spoken = (page: Page) => pane(page).locator('p.sr-only[role="status"]')
+const paneHeading = (page: Page) => pane(page).getByRole('heading', { level: 2, name: 'WhatsApp Connection' })
+const refocus = (page: Page) => page.evaluate("window.dispatchEvent(new Event('focus'))")
+const focused = (page: Page) =>
+  expect.poll(() => paneHeading(page).evaluate((element) => element === element.ownerDocument.activeElement)).toBe(true)
+
+/** Opens Service Health, recording every request a standalone page must not make. */
+async function open(core: Installation, page?: Page) {
+  if (!page) {
+    const context = await browser.newContext({ viewport: desktop, reducedMotion: 'reduce' })
+    closers.push(() => context.close())
+    page = await context.newPage()
+  }
+  const hostRequests: string[] = []
+  const console: string[] = []
+  page.on('console', (message) => console.push(message.text()))
+  await page.route('**/*', (route) => {
+    const url = new URL(route.request().url())
+    if (url.origin !== core.origin) return route.abort()
+    const host = url.pathname.startsWith('/owner-api/') && !url.pathname.startsWith('/owner-api/core/')
+    if (host || url.pathname.startsWith('/api/')) {
+      hostRequests.push(url.pathname)
+      return route.abort()
+    }
+    return route.continue()
+  })
+  await page.goto(core.origin + '/app/preview/system/health')
+  return { page, hostRequests, console }
+}
+
+async function signIn(page: Page, token: string) {
+  await page.getByPlaceholder('owner token').fill(token)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await paneHeading(page).waitFor()
+}
+
+/** Reaches a control with Tab alone and activates it with Enter. */
+async function press(page: Page, name: string, scope = pane(page)) {
+  const button = scope.getByRole('button', { name, exact: true })
+  await button.waitFor()
+  const active = () => button.evaluate((element) => element === element.ownerDocument.activeElement)
+  for (let tab = 0; tab < 80 && !(await active()); tab++) await page.keyboard.press('Tab')
+  expect(await active(), `${name} is reachable by keyboard`).toBe(true)
+  expect(await style(button, 'outlineStyle')).toMatch(/^(solid|auto)$/)
+  await page.keyboard.press('Enter')
+}
+
+/** Screenshots are taken only of states that show no code. */
+async function capture(page: Page, name: string) {
+  const folder = process.env.AIRA_DASHBOARD_EVIDENCE_DIR
+  if (!folder) return
+  expect(await code(page).count()).toBe(0)
+  await mkdir(folder, { recursive: true })
+  await page.screenshot({ path: resolve(folder, name + '.png'), animations: 'disabled', fullPage: true })
+}
+
+async function fits(page: Page, width: number) {
+  expect(await page.locator('html').evaluate((element) => element.scrollWidth)).toBeLessThanOrEqual(width)
+  const box = (await pane(page).boundingBox())!
+  expect(box.x + box.width).toBeLessThanOrEqual(width)
+}
+
+it('pairs, confirms and unlinks by keyboard, and keeps the code inside its drawing', async () => {
+  const core = await installation()
+  const { page, hostRequests, console } = await open(core)
+  await signIn(page, core.token)
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: core.origin })
+
+  await title(page, 'Prepare the WhatsApp Runtime')
+  for (const command of ['aira whatsapp prepare --dry-run', 'aira whatsapp prepare --apply'])
+    await pane(page).getByText(command, { exact: true }).waitFor()
+  await press(page, 'Copy', pane(page).locator('code', { hasText: '--dry-run' }).locator('xpath=..'))
+  await expect.poll(() => page.evaluate('navigator.clipboard.readText()')).toBe('aira whatsapp prepare --dry-run')
+  await capture(page, 'pairing-absent')
+
+  const runtime = fakeRuntime(core)
+  await runtime.run()
+  await press(page, 'Check Again')
+  await title(page, 'Link a Dedicated Account')
+  await focused(page)
+  await pane(page).getByText('WhatsApp can restrict automated accounts.', { exact: false }).waitFor()
+  expect(await pane(page).getByRole('listitem').count()).toBe(4)
+  await capture(page, 'pairing-prepared')
+
+  await press(page, 'Show Code')
+  await title(page, 'Scan This Code with the Bot Phone')
+  await focused(page)
+  await expect.poll(() => spoken(page).textContent()).toMatch(/^(3 minutes|2 minutes \d+ seconds) left to scan\.$/)
+  await pane(page)
+    .getByText(/^Time left: /)
+    .waitFor()
+  await runtime.code(FIRST, 5000)
+  await code(page).waitFor()
+  expect(await drawn(page)).toBe(codePath(21, FIRST))
+  expect(await code(page).getAttribute('viewBox')).toBe('-4 -4 29 29')
+
+  // A replacement is drawn once the shown code has expired.
+  await runtime.code(SECOND)
+  await expect.poll(() => drawn(page), { timeout: 15_000 }).toBe(codePath(21, SECOND))
+
+  // A reload resumes the same attempt.
+  const attempt = await core.view()
+  await page.reload()
+  await title(page, 'Scan This Code with the Bot Phone')
+  await code(page).waitFor()
+  expect(await core.view()).toMatchObject({ attemptId: attempt.attemptId, generation: attempt.generation })
+
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate((value) => localStorage.setItem('tolongai-theme', value), theme)
+    for (const [width, height] of [
+      [1440, 810],
+      [396, 704],
+      [320, 704]
+    ] as const) {
+      await page.setViewportSize({ width, height })
+      await page.reload()
+      await code(page).waitFor()
+      for (const forcedColors of ['none', 'active'] as const) {
+        await page.emulateMedia({ forcedColors })
+        const box = (await code(page).boundingBox())!
+        expect(box.width, `${theme} ${width} ${forcedColors}`).toBeGreaterThanOrEqual(240)
+        expect(Math.abs(box.width - box.height)).toBeLessThanOrEqual(1)
+        const fill = (selector: string) => style(code(page).locator(selector), 'fill')
+        expect(await fill('rect')).toBe('rgb(255, 255, 255)')
+        expect(await fill('path')).toBe('rgb(0, 0, 0)')
+        await fits(page, width)
+      }
+      await page.emulateMedia({ forcedColors: 'none' })
+    }
+    const audit = await new AxeBuilder({ page })
+      .include('section[aria-labelledby]')
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze()
+    expect(audit.violations.map((row) => row.id)).toEqual([])
+  }
+  await page.setViewportSize(desktop)
+
+  const exposed = async () =>
+    JSON.stringify([
+      page.url(),
+      await page.title(),
+      await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }])),
+      await page.locator('body').ariaSnapshot(),
+      await page.evaluate('navigator.clipboard.readText()'),
+      console,
+      core.logs
+    ])
+  for (const sentinel of [FIRST, SECOND, codePath(21, SECOND)]) expect(await exposed()).not.toContain(sentinel)
+  // The path is the drawing itself; the module string never reaches the document.
+  for (const sentinel of [FIRST, SECOND]) expect(await page.content()).not.toContain(sentinel)
+
+  await runtime.linked()
+  await title(page, 'Is This the Bot’s Number?')
+  await pane(page)
+    .getByText('+' + ACCOUNT, { exact: true })
+    .waitFor()
+  expect(await code(page).count()).toBe(0)
+  expect(await spoken(page).textContent()).toBe('')
+  await capture(page, 'pairing-linked')
+  await press(page, 'Confirm')
+  await title(page, 'Account Linked')
+  await focused(page)
+  await pane(page).getByText('Offline', { exact: true }).waitFor()
+  await pane(page)
+    .getByText(/AIRA stays silent until you allow a chat/)
+    .waitFor()
+
+  await runtime.connected()
+  await refocus(page)
+  await pane(page).getByText('Online', { exact: true }).waitFor()
+  await capture(page, 'pairing-ready')
+  for (const width of [396, 320]) {
+    await page.setViewportSize({ width, height: 704 })
+    await fits(page, width)
+  }
+  await capture(page, 'pairing-ready-320')
+  await page.setViewportSize(desktop)
+
+  await page.goto(core.origin + '/app/preview/overview')
+  const board = page.locator('.operations-board')
+  const route = board.locator('.unit-matrix li', { hasText: 'WhatsApp Route' })
+  await expect.poll(() => route.getAttribute('data-state')).toBe('active')
+
+  runtime.silence()
+  await page.goto(core.origin + '/app/preview/system/health')
+  await pane(page).getByText('Online', { exact: true }).waitFor()
+  await expect
+    .poll(
+      async () => {
+        await refocus(page)
+        return pane(page).getByText('Offline', { exact: true }).count()
+      },
+      { timeout: 20_000, interval: 1000 }
+    )
+    .toBe(1)
+
+  await press(page, 'Unlink')
+  const dialog = page.getByRole('dialog', { name: 'Unlink This WhatsApp Account?' })
+  await dialog.getByText(/Remove the device under Linked devices/).waitFor()
+  await page.keyboard.press('Enter')
+  await dialog.waitFor({ state: 'hidden' })
+  expect((await core.view()).state).toBe('ready')
+  await press(page, 'Unlink')
+  await press(page, 'Unlink', dialog)
+  await title(page, 'Account Unlinked')
+  await dialog.waitFor({ state: 'hidden' })
+  await focused(page)
+  await pane(page)
+    .getByText('You unlinked the account. Remove the device under Linked devices on the phone.', { exact: true })
+    .waitFor()
+  await capture(page, 'pairing-unlinked')
+  for (const sentinel of [FIRST, SECOND]) expect(await exposed()).not.toContain(sentinel)
+  expect(hostRequests).toEqual([])
+}, 120_000)
+
+it('words each ending, announces the remaining time and drops the code on a hidden page', async () => {
+  const core = await installation()
+  const runtime = fakeRuntime(core)
+  await runtime.run()
+  const { page, hostRequests } = await open(core)
+  await signIn(page, core.token)
+
+  await press(page, 'Show Code')
+  await title(page, 'Scan This Code with the Bot Phone')
+  await runtime.code(FIRST)
+  await code(page).waitFor()
+  await press(page, 'Cancel')
+  await title(page, 'Linking Was Cancelled')
+  await focused(page)
+  await pane(page).getByText('You cancelled linking. No account was kept.', { exact: true }).waitFor()
+  expect(await code(page).count()).toBe(0)
+
+  await press(page, 'New Code')
+  await title(page, 'Scan This Code with the Bot Phone')
+  await runtime.code(FIRST)
+  await code(page).waitFor()
+  let requests = 0
+  page.on('request', (request) => {
+    if (request.url().includes('/whatsapp')) requests++
+  })
+  await page.evaluate(`
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+  `)
+  await code(page).waitFor({ state: 'detached' })
+  const before = requests
+  await page.waitForTimeout(2500)
+  expect(requests).toBe(before)
+  await page.evaluate(`
+    delete document.visibilityState
+    document.dispatchEvent(new Event('visibilitychange'))
+  `)
+  await code(page).waitFor()
+  await press(page, 'Cancel')
+  await title(page, 'Linking Was Cancelled')
+
+  // An attempt with 32 seconds left, then past its end.
+  core.clock.offset = -148_000
+  await runtime.sync()
+  await press(page, 'New Code')
+  await title(page, 'Scan This Code with the Bot Phone')
+  await expect.poll(() => spoken(page).textContent()).toMatch(/^3[12] seconds left to scan\.$/)
+  await expect.poll(() => spoken(page).textContent(), { timeout: 10_000 }).toBe('30 seconds left to scan.')
+  core.clock.offset = 60_000
+  await title(page, 'The Code Expired')
+  await focused(page)
+  expect(await spoken(page).textContent()).toBe('The time to scan has ended.')
+  await pane(page).getByText('The code was not scanned in time. Ask for a new code.', { exact: true }).waitFor()
+  await capture(page, 'pairing-expired')
+  core.clock.offset = 0
+  await runtime.sync()
+
+  await press(page, 'New Code')
+  await title(page, 'Scan This Code with the Bot Phone')
+  await runtime.linked()
+  await press(page, 'Confirm')
+  await title(page, 'Account Linked')
+  await runtime.connected(OTHER)
+  await refocus(page)
+  await title(page, 'Linking Failed')
+  await pane(page).getByText('WhatsApp reported a different account. The runtime stopped.', { exact: true }).waitFor()
+  expect(hostRequests).toEqual([])
+}, 120_000)
+
+it('shows the current state after a stale action, a damaged record and a stopped core', async () => {
+  const core = await installation()
+  const runtime = fakeRuntime(core)
+  await runtime.run()
+  const first = await open(core)
+  await signIn(first.page, core.token)
+  await title(first.page, 'Link a Dedicated Account')
+  const second = await open(core, await first.page.context().newPage())
+  await title(second.page, 'Link a Dedicated Account')
+  const changed = (page: Page) =>
+    pane(page).getByText('This changed elsewhere. The current state is shown.', { exact: true }).waitFor()
+  let pairs = 0
+  second.page.on('request', (request) => {
+    if (request.url().endsWith('/whatsapp/pair')) pairs++
+  })
+
+  // A refusal the owner routes may add is worded like the others, and nothing is repeated.
+  await first.page.route('**/owner-api/core/whatsapp/pair', (route) =>
+    route.fulfill({ status: 409, json: { error: 'hermes_route_active' } })
+  )
+  await press(first.page, 'Show Code')
+  await pane(first.page).getByText('A Hermes profile is attached. Disconnect it first.', { exact: false }).waitFor()
+  await title(first.page, 'Link a Dedicated Account')
+  await first.page.unroute('**/owner-api/core/whatsapp/pair')
+
+  await press(first.page, 'Show Code')
+  await title(first.page, 'Scan This Code with the Bot Phone')
+  await press(second.page, 'Show Code')
+  await changed(second.page)
+  await title(second.page, 'Scan This Code with the Bot Phone')
+  expect(pairs).toBe(1)
+  expect((await core.view()).generation).toBe(1)
+
+  await runtime.linked()
+  await title(first.page, 'Is This the Bot’s Number?')
+  await title(second.page, 'Is This the Bot’s Number?')
+  await press(first.page, 'Cancel')
+  await title(first.page, 'Linking Was Cancelled')
+  await press(second.page, 'Confirm')
+  await changed(second.page)
+  await title(second.page, 'Linking Was Cancelled')
+  await second.page.close()
+
+  // A stopped core: the code goes, and Retry reads the restarted core.
+  const page = first.page
+  await press(page, 'New Code')
+  await title(page, 'Scan This Code with the Bot Phone')
+  await runtime.code(FIRST)
+  await code(page).waitFor()
+  runtime.silence()
+  await core.stop()
+  await pane(page).getByRole('alert').getByText('The Core Did Not Answer', { exact: true }).waitFor()
+  expect(await code(page).count()).toBe(0)
+  await capture(page, 'pairing-core-stopped')
+  await core.start()
+  await press(page, 'Retry')
+  await title(page, 'Linking Failed')
+  await pane(page).getByText('The core restarted during linking. Ask for a new code.', { exact: true }).waitFor()
+
+  await core.stop()
+  const record = join(core.root, 'standalone', 'whatsapp.json')
+  writeFileSync(record, '{ not json')
+  await core.start()
+  await refocus(page)
+  await pane(page)
+    .getByRole('alert')
+    .getByText('The private WhatsApp state is damaged. Nothing was changed.', { exact: false })
+    .waitFor()
+  expect(readFileSync(record, 'utf8')).toBe('{ not json')
+  await capture(page, 'pairing-damaged')
+
+  // The Overview keeps its card and says so on that one unit.
+  await page.goto(core.origin + '/app/preview/overview')
+  const units = page.locator('.operations-board .unit-matrix li')
+  await units.filter({ hasText: 'WhatsApp Route' }).getByText('Unavailable', { exact: true }).waitFor()
+  expect(await units.count()).toBe(3)
+  expect(first.hostRequests).toEqual([])
+  expect(second.hostRequests).toEqual([])
+}, 120_000)
+
+it('shows no pane and requests no runtime route on a legacy installation', async () => {
+  const host = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' }).end('{}')
+  })
+  await new Promise<void>((done) => host.listen(0, '127.0.0.1', done))
+  closers.push(() => host.close())
+  const { app } = await startApp(queueModel([]), {
+    env: { AIRA_OWNER_API_ORIGIN: `http://127.0.0.1:${(host.address() as AddressInfo).port}` },
+    siteDir: resolve('site/dist')
+  })
+  const origin = `http://127.0.0.1:${(await app.listenSite(0, '127.0.0.1')).port}`
+  const context = await browser.newContext({ viewport: desktop, reducedMotion: 'reduce' })
+  closers.push(() => context.close())
+  const page = await context.newPage()
+  const requests: string[] = []
+  page.on('request', (request) => requests.push(request.url()))
+  await page.goto(origin + '/app/preview/system/health')
+  await page.getByPlaceholder('owner token').fill('fixture-owner')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await page.getByRole('link', { name: 'Host Settings', exact: true }).waitFor()
+  await page.getByRole('heading', { name: 'Service Health' }).first().waitFor()
+  await page.waitForTimeout(1500)
+  expect(await paneHeading(page).count()).toBe(0)
+  expect(await page.getByRole('heading', { name: 'Hermes Route' }).count()).toBe(0)
+  await refocus(page)
+  await page.goto(origin + '/app/preview/overview')
+  await page.locator('.operations-board').waitFor()
+  await page.waitForTimeout(1500)
+  expect(requests.filter((url) => url.includes('whatsapp'))).toEqual([])
+}, 60_000)
