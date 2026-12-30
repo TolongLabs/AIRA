@@ -188,8 +188,9 @@ export function Picker({
       listRef.current?.querySelector<HTMLElement>('[data-active="true"]')?.focus({ preventScroll: true })
   }, [shownKey])
 
-  // The highlighted option is in view after opening and after an update. Only the list scrolls.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: shownKey is the change to react to
+  // The highlighted option is in view after opening, an update and filtering, never because the pointer moved.
+  // Only the list scrolls.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: these are the changes to react to
   useLayoutEffect(() => {
     const list = listRef.current
     const option = list?.querySelector<HTMLElement>('[data-active="true"]')
@@ -200,7 +201,7 @@ export function Picker({
     const bottom = foot && !foot.contains(option) ? foot.getBoundingClientRect().top : box.bottom
     if (target.top < box.top) list.scrollTop -= box.top - target.top
     else if (target.bottom > bottom) list.scrollTop += target.bottom - bottom
-  }, [open, shownKey])
+  }, [open, shownKey, q])
 
   function close() {
     setOpen(false)

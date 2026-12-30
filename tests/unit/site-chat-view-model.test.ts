@@ -279,7 +279,7 @@ describe('starter selection', () => {
 describe('activation refusals', () => {
   it('words every code the server refuses an activation with, and takes each as a refusal', () => {
     for (const [code, status] of Object.entries(ACTIVATION_REFUSALS)) {
-      expect(isRefusal(new CoreError(status, code)), code).toBe(true)
+      expect(isRefusal(new CoreError(status, code, undefined, undefined, true)), code).toBe(true)
       expect(reasonText(new CoreError(status, code))).not.toContain(`(${code})`)
     }
   })

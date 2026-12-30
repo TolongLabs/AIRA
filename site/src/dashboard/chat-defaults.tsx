@@ -81,7 +81,8 @@ async function loadDefaults(level: string, scope: string): Promise<DefaultsSnaps
     res = await go()
   }
   const body = (await res.json().catch(() => ({}))) as { error?: string }
-  if (!res.ok) throw new CoreError(res.status, body.error ?? `http_${res.status}`)
+  if (!res.ok)
+    throw new CoreError(res.status, body.error ?? `http_${res.status}`, undefined, undefined, Boolean(body.error))
   return body as DefaultsSnapshot
 }
 
@@ -585,7 +586,7 @@ function DefaultsForm({
     <div>
       {conflict && (
         <Card role="alert" className="chat-defaults-conflict">
-          <b>Settings changed in another session</b>
+          <b>Settings Changed in Another Session</b>
           <p>
             Your draft for <span className="font-mono">{conflict.key}</span>:{' '}
             {conflict.value === null ? 'Use Defaults' : JSON.stringify(conflict.value)}

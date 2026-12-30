@@ -115,7 +115,7 @@ for (const engine of [chromium, firefox, webkit]) {
 
         await pageB.getByLabel('Context size').fill('43')
         await pageB.getByLabel('Context size').press('Enter')
-        await pageB.getByRole('heading', { name: 'Settings changed in another session' }).waitFor()
+        await pageB.getByRole('heading', { name: 'Settings Changed in Another Session' }).waitFor()
         expect(await pageB.getByLabel('Context size').inputValue()).toBe('43')
 
         // Reload shows the winner, then clearing restores visible inheritance.

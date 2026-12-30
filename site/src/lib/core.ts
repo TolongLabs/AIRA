@@ -474,7 +474,7 @@ export class CoreError extends Error {
     /** The core had verified completion before it failed to read its setup record. */
     readonly completed?: boolean,
     /** False when `code` is this page's own stand-in for an answer that named none. */
-    readonly coded = true
+    readonly coded = false
   ) {
     super(code)
   }
