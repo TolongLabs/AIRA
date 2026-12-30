@@ -43,6 +43,15 @@ class Docker:
         self.totals, self.on_down, self.on_list = [], None, None
         self.running_state = "running"
         self.container, self.second, self.session = "c" * 64, None, None
+        # The core's own Compose project, and the answers that an observation of it needs.
+        self.core, self.core_ps, self.port_code, self.image_code = None, [], 0, 0
+
+    def core_call(self, argv):
+        if "ps" in argv:
+            entry = {"ID": "f" * 64, "State": "running", "Service": "aira"}
+            return 0, self.core_ps.pop(0) if self.core_ps else json.dumps([entry]), ""
+        port = argv[-1]
+        return self.port_code, f"127.0.0.1:{port}\n", ""
 
     def read_output(self, argv, limit, timeout_s):
         self.calls.append(argv)
@@ -51,12 +60,22 @@ class Docker:
     def __call__(self, argv, timeout_s=90, env=None):
         self.calls.append(argv)
         out, code = "", 0
+        if "--env-file" in argv:
+            return self.core_call(argv)
+        if argv[1] == "inspect" and argv[-1] == "f" * 64 and "{{.Image}}" in argv:
+            return 0, IMAGE, ""
+        if argv[1] == "rm" and argv[-1] in [e["ID"] for e in self.entries()]:
+            self.project = self.second = None
+            return 0, "", ""
+        if argv[1] == "ps" and "--filter" in argv:
+            return 0, "".join(json.dumps(e) + "\n" for e in self.entries()), ""
         if argv[1:3] == ["image", "inspect"]:
             if self.label is None:
                 return 1, "", SECRET
             out = self.label
         elif argv[1:3] == ["compose", "ls"]:
-            out = json.dumps([self.project] if self.project else []) if self.listing is None else self.listing
+            listed = [p for p in (self.core, self.project) if p]
+            out = json.dumps(listed) if self.listing is None else self.listing
         elif argv[1] == "run":
             mount = argv[argv.index("--mount") + 1]
             staging = Path(mount.split("source=")[1].split(",")[0])
@@ -82,6 +101,7 @@ class Docker:
                                                              {**own, **self.other_mounts}[cid]]}) + "\n"
                           for cid in argv[4:])
         elif argv[1] == "inspect":
+            code = self.image_code if "{{.Image}}" in argv else 0
             out = self.image if "{{.Image}}" in argv else json.dumps(
                 [{"Type": "bind", "Destination": "/bridge",
                   "Source": self.second if argv[-1] == "d" * 64 else self.bundle}])
@@ -149,6 +169,7 @@ class WhatsAppTests(unittest.TestCase):
 
         self.docker = Docker()
         self.docker.session = str(self.home / "whatsapp/session")
+        self.docker.core = {"Name": "aira-fixture", "ConfigFiles": str(self.home / "compose.yml")}
         self.docker.registry = self.registry
         self.patch(patch.object(whatsapp, "_read_output", self.docker.read_output))
         self.state = {"installation": "installed", "service": "running", "hermes": "detected"}
@@ -174,7 +195,7 @@ class WhatsAppTests(unittest.TestCase):
         path.write_text(text)
         path.chmod(0o600)
 
-    def observe(self, home, manifest):
+    def observe(self, home, manifest, **options):
         return {"state": dict(self.state), "checks": [], "warnings": [], "mode": "standalone",
                 "imageId": (self.core_image or manifest.imageId) if self.image_known else None,
                 "dashboard": {"url": "http://127.0.0.1:9890/overview", "sitePort": 9890}}
@@ -1499,8 +1520,7 @@ class WhatsAppTests(unittest.TestCase):
         detail = self.cli("status")[1]["whatsapp"]
         self.assertEqual((detail["imageId"], detail["imageCurrent"]), (NEXT_IMAGE, False))
         self.docker.image = ""
-        detail = self.cli("status")[1]["whatsapp"]
-        self.assertEqual((detail["imageId"], detail["imageCurrent"]), (None, None))
+        self.assert_error(self.cli("status"), "docker_unreachable", 1)
 
     def test_tampered_bundle_stops_preparation(self):
         self.prepare()
@@ -1610,6 +1630,193 @@ class WhatsAppTests(unittest.TestCase):
                          (REPO / "deploy/whatsapp.compose.yml").read_bytes())
         self.assertTrue((target / "cli" / "whatsapp.py").is_file())
         self.assertIn("LABEL io.tolonglabs.aira.whatsapp-runtime=1", (REPO / "deploy/Dockerfile").read_text())
+
+    def mounted(self, *points):
+        """/proc/self/mountinfo with these paths as further mount points, once they are in the list."""
+        real, found = Path.read_text, list(points)
+
+        def mounts(path, *rest, **options):
+            text = real(path, *rest, **options)
+            if str(path) != "/proc/self/mountinfo":
+                return text
+            return text + "".join(f"9 1 0:9 / {p} rw - tmpfs x rw\n" for p in found)
+        self.patch(patch.object(Path, "read_text", mounts))
+        return found
+
+    def test_removal_without_a_container_proves_the_mounts_again(self):
+        self.prepare()
+        session = self.home / "whatsapp/session"
+        (session / "creds.json").write_text("{}")
+        self.docker.project = None
+        points, real = self.mounted(), whatsapp._still_approved
+
+        def approved(*args):
+            real(*args)
+            points.append(str(session))
+        with patch.object(whatsapp, "_still_approved", approved):
+            self.assert_error(self.cli("remove", "--apply", "--yes"), "whatsapp_state_conflict", 4)
+        self.assertTrue((session / "creds.json").exists())
+        self.assertTrue((self.home / "whatsapp/runtime.json").exists())
+
+    def test_clean_up_below_a_mount_deletes_nothing_and_keeps_the_first_error(self):
+        points, real = self.mounted(), whatsapp._install_packages
+
+        def packages(manifest, staging):
+            points.append(str(staging / "node_modules"))
+            real(manifest, staging)
+        self.docker.npm_code = 1
+        with patch.object(whatsapp, "_install_packages", packages):
+            self.assert_error(self.prepare(), "package_install_failed", 1)
+        self.assertEqual(len(list(self.home.glob("whatsapp/.stage-*/node_modules/tool.js"))), 1)
+
+    def test_a_leftover_stage_is_proven_again_before_it_goes(self):
+        stage = self.home / "whatsapp" / f".stage-{self.manifest.installId}-x"
+        stage.mkdir(parents=True)
+        (self.home / "whatsapp").chmod(0o700)
+        stage.chmod(0o700)
+        (stage / "bridge.js").write_text("half")
+        points, real, planned = self.mounted(), whatsapp.plan, []
+
+        def plan(*args):
+            result = real(*args)
+            planned.append(1)
+            if len(planned) == 2:  # Under the lock: the clean-up is next.
+                points.append(str(stage))
+            return result
+        with patch.object(whatsapp, "plan", plan):
+            self.assert_error(self.prepare(), "whatsapp_state_conflict", 4)
+        self.assertTrue((stage / "bridge.js").exists())
+
+    def test_a_copied_installation_never_uses_the_original_core(self):
+        original = self.home
+        self.home = self.root / "copy"
+        shutil.copytree(original, self.home)
+        self.refused("standalone_required", 4)
+        for files in (f"{self.home / 'compose.yml'},/override.yml", f"{self.home / 'compose.yml'},"):
+            self.docker.core = {"Name": "aira-fixture", "ConfigFiles": files}
+            self.refused("standalone_required", 4)
+        self.docker.core = None
+        self.refused("standalone_required", 4)
+
+    def real_observe(self):
+        health = {"status": "ready", "installationMode": "standalone", "schemaVersion": 1}
+        self.patch(patch.object(install, "observe", OBSERVE))
+        self.patch(patch.object(compose, "http_get_json", return_value=(200, health, "ok")))
+
+    def unverified(self, *actions):
+        for action in actions or (("prepare", "--dry-run"), ("status",)):
+            self.assert_error(self.cli(*action), "docker_unreachable", 1)
+
+    def test_a_registry_container_that_docker_could_not_run_is_unverified(self):
+        for code in (125, 126, 127, 137):
+            with self.subTest(code=code):
+                self.docker.registry_code = code
+                self.refused("docker_unreachable", 1)
+
+    def test_a_failed_answer_about_the_core_is_unverified(self):
+        self.real_observe()
+        self.assertEqual(self.prepare()[0], 0)
+        entry = {"ID": "f" * 64, "State": "running", "Service": "aira"}
+        answers = {"malformed": "not json", "not an object": "[1]", "no state": '[{"ID": "%s"}]' % ("f" * 64),
+                   "no id": '[{"ID": "x", "State": "running"}]', "repeated": json.dumps([entry, entry]),
+                   "deep": "[" * 200000}
+        for name, answer in answers.items():
+            for action in (("prepare", "--dry-run"), ("status",)):
+                with self.subTest(name=name, action=action):
+                    self.docker.core_ps = [answer]  # Only the first listing fails.
+                    self.unverified(action)
+        for setting in ("port_code", "image_code"):
+            with self.subTest(setting=setting):
+                setattr(self.docker, setting, 1)
+                self.unverified()
+                setattr(self.docker, setting, 0)
+        for name, listing in (("malformed", "not json"), ("blank", ""),
+                              ("repeated", json.dumps([self.docker.core] * 2))):
+            with self.subTest(listing=name):
+                self.docker.listing = listing
+                self.unverified()
+        self.docker.listing = None
+        self.assertEqual(self.cli("status")[0], 0)
+
+    def test_a_runtime_image_that_cannot_be_inspected_is_unverified(self):
+        self.prepare()
+        self.docker.image_code = 1
+        self.unverified(("prepare", "--dry-run"), ("prepare", "--apply", "--yes"), ("status",))
+
+    def test_a_bad_answer_about_the_mounted_bundle_is_unverified(self):
+        self.prepare()
+        bridge = {"Destination": "/bridge", "Source": self.docker.bundle}
+        real = self.docker.__call__
+        for name, mounts in (("no source", [{"Destination": "/bridge"}]), ("repeated", [bridge, bridge])):
+            def answer(argv, *rest, mounts=mounts, **options):
+                if argv[1] == "inspect" and "{{json .Mounts}}" in argv:
+                    return 0, json.dumps(mounts), ""
+                return real(argv, *rest, **options)
+            with self.subTest(name=name), patch.object(compose, "run", answer):
+                self.unverified(("prepare", "--dry-run"))
+
+    def test_a_package_container_that_docker_could_not_run_is_unverified(self):
+        for code in (125, 126, 127):
+            self.docker.npm_code = code
+            self.failed_before_publication("docker_unreachable")
+
+    def test_compose_always_gets_the_runtime_file(self):
+        compose_file = self.home / "whatsapp/compose.yml"
+        for action in (("status",), ("prepare", "--apply", "--yes"), ("remove", "--apply", "--yes")):
+            with self.subTest(action=action):
+                self.assertEqual(self.prepare()[0], 0)
+                compose_file.unlink()
+                self.docker.calls.clear()
+                self.assertEqual(self.cli(*action)[0], 0)
+                for call in self.docker.calls:
+                    if call[1] == "compose" and call[2] != "ls":
+                        self.assertEqual(call[call.index("-f") + 1], str(compose_file), call)
+        self.assertIsNone(self.docker.project)
+        self.assertFalse((self.home / "whatsapp").exists())
+
+    def test_a_confirmation_covers_the_content_of_a_stopped_session(self):
+        self.prepare()
+        creds, real = self.home / "whatsapp/session/creds.json", install.DeployLock
+        creds.write_text('{"restored":1}')
+        self.docker.project = None
+        before = creds.stat()
+
+        def lock(home):
+            creds.write_text('{"restored":2}')
+            os.utime(creds, ns=(before.st_atime_ns, before.st_mtime_ns))
+            return real(home)
+        with patch.object(install, "DeployLock", lock):
+            self.assertEqual(self.attended("remove", "--apply"), (4, 1))
+        after = creds.stat()
+        self.assertEqual((after.st_ino, after.st_size, after.st_mtime_ns),
+                         (before.st_ino, before.st_size, before.st_mtime_ns))
+
+    def test_a_deeply_nested_or_oversized_record_is_a_conflict(self):
+        nested = lambda depth: "[" * depth + "]" * depth
+        record = self.home / "data/standalone/hermes.json"
+        for name, text in (("nested", nested(2000)), ("deeper", nested(32000)), ("deepest", nested(200000)),
+                           ("oversized", " " * (1024 * 1024 + 1))):
+            with self.subTest(record="hermes", name=name):
+                self.private("data/standalone/hermes.json", text)
+                self.refused("whatsapp_state_conflict", 4)
+        record.unlink()
+        self.assertEqual(self.prepare()[0], 0)
+        for name, text in (("nested", nested(2000)), ("oversized", " " * 4097)):
+            with self.subTest(record="receipt", name=name):
+                self.private("whatsapp/runtime.json", text)
+                for action in (("status",), ("prepare", "--dry-run"), ("remove", "--apply", "--yes")):
+                    self.assert_error(self.cli(*action), "whatsapp_state_conflict", 4)
+
+    def test_a_line_break_character_in_our_path_hides_no_mount(self):
+        # The kernel escapes only space, tab, newline and backslash. A path with \r or \n is refused before this.
+        for odd in ("\x0c", "\x1c", "\x85", "\u2028"):
+            root = self.root / f"a{odd}b"
+            root.mkdir()
+            points = self.mounted(f"{root}/session")
+            with self.subTest(odd=odd), self.assertRaises(CommandError) as caught:
+                whatsapp._refuse_mounts(root)
+            self.assertEqual(caught.exception.code, "whatsapp_state_conflict")
+            points.clear()
 
 
 class RegistryReadTests(unittest.TestCase):

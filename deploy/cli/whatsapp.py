@@ -56,6 +56,11 @@ DAEMON = re.compile(r"^[A-Za-z0-9:_-]{8,128}$")
 # Normally one, and up to three while a replacement runs. Each kill between a receipt and its cleanup can add one.
 MAX_BUNDLES = 8
 CREDENTIALS = ("whatsapp-link.token", "owner.token", "gateway.token")
+# Our records hold a few brackets. A count, unlike the parser's own limit, is the same on every Python version.
+MAX_RECORD_BRACKETS = 64
+# Docker's own exit codes for a container that it could not run.
+NOT_RUN = (125, 126, 127)
+PS_FORMAT = '{"ID":{{json .ID}},"State":{{json .State}},"Service":{{json (.Label "com.docker.compose.service")}}}'
 
 
 class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
@@ -119,6 +124,9 @@ def load_bundle(image_id):
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--entrypoint", "cat", image_id, REGISTRY_PATH]
     try:
         code, raw = _read_output(argv, MAX_REGISTRY_BYTES, REGISTRY_TIMEOUT_S)
+        # `cat` ends with 0 or 1, and is killed past the limit. Any other end is not an answer about the image.
+        if code not in (0, 1) and len(raw) <= MAX_REGISTRY_BYTES:
+            raise compose.RunError("unreachable")
     except compose.RunError as exc:
         _discard_container(name)
         raise operational_error("docker_unreachable", "The image could not be read.", "plan",
@@ -181,6 +189,13 @@ def _reading():
                         "Check the file system, then repeat the command.") from exc
 
 
+def _record(text):
+    if text.count("[") + text.count("{") > MAX_RECORD_BRACKETS:
+        raise _conflict("A private record is nested too deeply to be one of ours.",
+                        "Restore the record from a backup, then repeat the command.")
+    return json.loads(text)
+
+
 def _owned(path, kind, mode=None):
     """lstat an expected entry; refuse symlinks, hard links, foreign owners, other types and wider modes."""
     info = path.lstat()
@@ -199,10 +214,11 @@ def _refuse_mounts(root):
     """A mount below our directory can expose files that are not ours to delete."""
     base = os.path.realpath(root)
     try:
-        lines = Path("/proc/self/mountinfo").read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+        lines = Path("/proc/self/mountinfo").read_text(encoding="utf-8", errors="surrogateescape")
     except OSError as exc:
         raise _conflict("The mounts of the WhatsApp runtime directory could not be verified.") from exc
-    for line in lines:
+    # Only a newline ends a record: the kernel leaves other line-break characters in a path as they are.
+    for line in filter(None, lines.split("\n")):
         point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), line.split(" ")[4])
         if point == base or point.startswith(base + "/"):
             raise _conflict("The WhatsApp runtime directory holds a mount.")
@@ -273,7 +289,7 @@ def read_receipt(home, manifest):
         return None
     _owned(path, "file", 0o600)
     try:
-        value = json.loads(install.read_owned_text(path, 4096))
+        value = _record(install.read_owned_text(path, 4096))
         valid = (
             set(value) == {"schemaVersion", "installId", "daemonId", "bundleId", "imageId", "bundles", "stage"}
             and value["schemaVersion"] == 1 and value["installId"] == manifest.installId
@@ -283,6 +299,10 @@ def read_receipt(home, manifest):
             and install.DIGEST_RE.fullmatch(value["imageId"])
             and value["stage"] in ("prepared", "installed")
         )
+    except CommandError as exc:
+        if exc.code == "whatsapp_state_conflict":
+            raise
+        valid = False  # Larger than a receipt can be.
     except (ValueError, KeyError, TypeError, AttributeError):
         valid = False
     if not valid:
@@ -328,6 +348,13 @@ def _scan(home, manifest):
     return receipt
 
 
+def _delete(home, manifest, directory):
+    """The one recursive delete below <home>/whatsapp. Right before it, proves again that all of it is ours."""
+    scan(home, manifest)
+    _refuse_mounts(home / "whatsapp")
+    shutil.rmtree(directory)
+
+
 def _verified(directory, bundle):
     """The exact registry files, plus node_modules."""
     try:
@@ -360,10 +387,9 @@ def _docker(argv, timeout_s=90):
 
 def _compose(home, project, args):
     root = home / "whatsapp"
-    argv = ["docker", "compose", "--project-directory", str(root)]
-    if (root / "compose.yml").is_file():
-        argv += ["-f", str(root / "compose.yml")]
-    return _docker(argv + ["--project-name", project] + args)
+    # Always this exact file: without -f, Compose takes one from a parent directory, which is the core's.
+    return _docker(["docker", "compose", "--project-directory", str(root), "-f", str(root / "compose.yml"),
+                    "--project-name", project] + args)
 
 
 def daemon_id():
@@ -379,22 +405,19 @@ def _unverified():
                              "Run aira doctor, then retry.", retryable=True)
 
 
-def _inventory(code, out, fields):
-    """A Docker listing, as one JSON list or one object a line. An unreadable one is an error, never empty."""
+def _inventory(code, out, fields, key=None):
+    """A Docker listing. An unreadable one is an error, never empty."""
+    if code != 0 or not out.strip():
+        raise _unverified()
     try:
-        if code != 0 or not out.strip():
-            raise ValueError
-        try:
-            value = json.loads(out)
-            entries = value if isinstance(value, list) else [value]
-        except ValueError:
-            entries = [json.loads(line) for line in out.splitlines() if line.strip()]
-        if not all(isinstance(entry, dict) and all(isinstance(entry.get(f), str) for f in fields)
-                   for entry in entries):
-            raise ValueError
-    except ValueError as exc:
+        return compose.listing(out, fields, key)
+    except compose.RunError as exc:
         raise _unverified() from exc
-    return entries
+
+
+def _projects():
+    code, out, _ = _docker(["docker", "compose", "ls", "--all", "--format", "json"], 30)
+    return _inventory(code, out, ("Name", "ConfigFiles"), "Name")
 
 
 def containers(home, manifest, receipt, preparing=False):
@@ -405,11 +428,7 @@ def containers(home, manifest, receipt, preparing=False):
     if receipt and daemon_id() != receipt["daemonId"]:
         raise _conflict("The WhatsApp runtime was prepared on another Docker daemon.")
 
-    def listed():
-        code, out, _ = _docker(["docker", "compose", "ls", "--all", "--format", "json"], 30)
-        return _inventory(code, out, ("Name", "ConfigFiles"))
-
-    projects = listed()
+    projects = _projects()
     expected = str(home / "whatsapp" / "compose.yml")
     for listing in projects:
         files = listing["ConfigFiles"].split(",")
@@ -421,16 +440,20 @@ def containers(home, manifest, receipt, preparing=False):
     if any(p["Name"] == project for p in projects):
         if receipt is None:
             raise _conflict()
-        code, out, _ = _compose(home, project, ["ps", "--all", "--no-trunc", "--format", "json"])
+        if _present(home / "whatsapp" / "compose.yml"):
+            code, out, _ = _compose(home, project, ["ps", "--all", "--no-trunc", "--format", "json"])
+        else:
+            code, out, _ = _docker(["docker", "ps", "--all", "--no-trunc", "--filter",
+                                    f"label=com.docker.compose.project={project}", "--format", PS_FORMAT], 30)
         # Compose names no container of a project that has just gone. Then it is no longer listed either.
-        gone = code == 0 and out.strip() in ("", "[]") and all(p["Name"] != project for p in listed())
+        gone = code == 0 and out.strip() in ("", "[]") and all(p["Name"] != project for p in _projects())
         entries = [] if gone else _inventory(code, out, ("ID", "Service", "State"))
         if not entries and not gone:
             raise _unverified()
         if any(e["Service"] != "whatsapp" for e in entries):
             raise _conflict()
     ours = {e["ID"] for e in entries}
-    if len(ours) != len(entries):
+    if len(ours) != len(entries) or not all(HEX64.fullmatch(cid) for cid in ours):
         raise _unverified()
     if not entries and not preparing and not _present(home / "whatsapp"):
         return entries  # Nothing here that a mount could reach.
@@ -520,8 +543,11 @@ def _identity(root, receipt, entries, live):
             found.append(("pairing", _present(path / "creds.json"),
                           hashlib.sha256(attempt.read_bytes()).hexdigest() if _present(attempt) else None))
             if not live:
-                files = ((entry.name, entry.lstat()) for entry in path.iterdir())
-                found.extend(("session", name, i.st_dev, i.st_ino, i.st_size, i.st_mtime_ns) for name, i in files)
+                # A restore can rewrite a file in place and keep its size and time, so the content counts.
+                for entry in path.iterdir():
+                    i = entry.lstat()
+                    found.append(("session", entry.name, i.st_dev, i.st_ino, i.st_size, i.st_mtime_ns,
+                                  hashlib.sha256(entry.read_bytes()).hexdigest()))
             return
         for entry in path.iterdir():
             walk(entry)
@@ -534,14 +560,13 @@ def _identity(root, receipt, entries, live):
 
 
 def _container_image(entries):
-    """The image the one runtime container was created from, or None when that is not provable."""
+    """The image the one runtime container was created from, or None without exactly one container."""
     if len(entries) != 1:
         return None
-    cid = entries[0]["ID"]
-    if not HEX64.fullmatch(cid):
-        return None
-    code, out, _ = _docker(["docker", "inspect", "--format", "{{.Image}}", cid], 20)
-    return out.strip() if code == 0 and install.DIGEST_RE.fullmatch(out.strip()) else None
+    code, out, _ = _docker(["docker", "inspect", "--format", "{{.Image}}", entries[0]["ID"]], 20)
+    if code != 0 or not install.DIGEST_RE.fullmatch(out.strip()):
+        raise _unverified()
+    return out.strip()
 
 
 def _mounted_bundles(home, entries, receipt):
@@ -549,8 +574,8 @@ def _mounted_bundles(home, entries, receipt):
     mounted = set()
     for entry in entries:
         code, out, _ = _docker(["docker", "inspect", "--format", "{{json .Mounts}}", entry["ID"]], 20)
-        sources = [m["Source"] for m in _inventory(code, out, ("Destination",))
-                   if m["Destination"] == "/bridge" and isinstance(m.get("Source"), str)]
+        sources = [m["Source"] for m in _inventory(code, out, ("Destination", "Source"), "Destination")
+                   if m["Destination"] == "/bridge"]
         names = [name for name in receipt["bundles"] if sources == [str(home / "whatsapp" / "runtime" / name)]]
         if not names:
             raise _conflict("The WhatsApp runtime container uses an unknown bridge bundle.")
@@ -609,7 +634,7 @@ def _hermes_route(home, report):
     if record is None:
         return host is not None
     try:
-        value = json.loads(record)
+        value = _record(record)
     except ValueError:
         return True
     return value != {"schemaVersion": 1, "state": "disconnected"}
@@ -646,11 +671,16 @@ def plan(args, home, manifest):
     if not manifest or manifest.mode != "standalone" or manifest.stage != "installed":
         raise required
     install.check_native_platform()
-    report = install.observe(home, manifest)
+    report = install.observe(home, manifest, strict=True)
     if report.get("dockerUnverified"):
         raise _unverified()
     if report["state"]["service"] != "running" or report["state"]["installation"] != "installed":
         raise required
+    # A copied installation reaches the original core with its own name and credentials. Only the file proves it ours.
+    cores = {p["Name"]: p["ConfigFiles"] for p in _projects()}
+    if cores.get(manifest.project) != str(home / "compose.yml"):
+        raise conflict_error("standalone_required", "The running core does not belong to this installation.",
+                             recovery="Select the installation that runs it with --home.")
     if report["imageId"] is None:
         # The runtime must use the image that the core runs, which is not known here.
         raise _unverified()
@@ -756,6 +786,9 @@ def _install_packages(manifest, staging):
     finally:
         if not finished:
             _discard_container(name)
+    if code in NOT_RUN:
+        raise operational_error("docker_unreachable", "Docker could not run the package container.", "packages",
+                                "Run aira doctor, then retry.", retryable=True)
     if code != 0:
         if "EINTEGRITY" in out + stderr:
             raise operational_error("artifact_invalid", "A package fails its integrity value.", "packages")
@@ -812,9 +845,12 @@ def _publish(manifest, bundle, root, announce, retract):
             retract()
             raise
         return tree
-    finally:
+    except BaseException:
+        # A clean-up that cannot be proven leaves the files, and the first failure is the one to report.
         if os.path.lexists(staging):
-            shutil.rmtree(staging)
+            with contextlib.suppress(Exception):
+                _delete(root.parent, manifest, staging)
+        raise
 
 
 def _prune(manifest, root, bundles, keep):
@@ -828,7 +864,7 @@ def _prune(manifest, root, bundles, keep):
             path.rename(aside)
             # Gone from the disk before a receipt stops naming it.
             install.fsync_dir(root / "runtime")
-            shutil.rmtree(aside)
+            _delete(root.parent, manifest, aside)
     return {k: v for k, v in bundles.items() if k in keep}
 
 
@@ -846,7 +882,7 @@ def apply(home, manifest, planned):
     if _present(root):
         for entry in root.iterdir():
             if entry.name.startswith(_stage_prefix(manifest)):
-                shutil.rmtree(entry)
+                _delete(home, manifest, entry)
 
     bundles = planned["bundles"]
     stored = root / "runtime.json"
@@ -908,7 +944,12 @@ def apply(home, manifest, planned):
 
 
 def _take_down(home, manifest):
-    code, _, _ = _compose(home, project_name(manifest), ["down"])
+    if _present(home / "whatsapp" / "compose.yml"):
+        code, _, _ = _compose(home, project_name(manifest), ["down"])
+    else:
+        # The project has no network or volume of its own, so its containers are all of it.
+        ids = [e["ID"] for e in containers(home, manifest, read_receipt(home, manifest))]
+        code = _docker(["docker", "rm", "--force", *ids])[0] if ids else 0
     if code != 0 or containers(home, manifest, read_receipt(home, manifest)):
         raise operational_error("service_stop_failed", "The WhatsApp runtime could not be removed.", "remove",
                                 "Run aira doctor, then repeat.", retryable=True)
@@ -929,7 +970,7 @@ def remove(home, manifest, entries, approved=None):
     # The receipt goes last, so an interrupted removal stays provably ours.
     for entry in sorted(root.iterdir(), key=lambda p: p.name == "runtime.json"):
         if entry.is_dir() and not entry.is_symlink():
-            shutil.rmtree(entry)
+            _delete(home, manifest, entry)
         else:
             entry.unlink()
     root.rmdir()
@@ -981,7 +1022,10 @@ def _status(home, manifest):
             image = _container_image(entries)
         if receipt is None:
             _refuse_leftovers(home / "whatsapp")
-    report = install.observe(home, manifest)
+    standalone = bool(manifest and manifest.mode == "standalone")
+    report = install.observe(home, manifest, strict=standalone)
+    if standalone and report.get("dockerUnverified"):
+        raise _unverified()
     core_image = report.get("imageId")
     return report, {
         "stage": receipt["stage"] if receipt else "absent", "container": container,
