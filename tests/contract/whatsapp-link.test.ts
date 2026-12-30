@@ -90,6 +90,7 @@ function syncBody(runtimeId: string, over: Record<string, unknown> = {}) {
     connected: false,
     attemptId: null,
     generation: null,
+    capabilities: ['admission'],
     ...over,
     ...(account === undefined ? {} : { account })
   }
@@ -2155,12 +2156,18 @@ describe('the built bundle registry', () => {
       'site/public/dashboard/fonts',
       'src/storage/migrations',
       'scripts/updater/offline-snapshot.py',
-      'src/whatsapp-runtime/bundle.json'
+      'src/whatsapp-runtime/bundle.json',
+      'src/whatsapp-runtime/gate'
     ])
       cpSync(path, join(root, path), { recursive: true })
     execFileSync(process.execPath, [resolve('scripts/copy-assets.mjs')], { cwd: root })
     const built = readFileSync(join(root, 'dist/src/whatsapp-runtime/bundle.json'))
     expect(built.equals(readFileSync('src/whatsapp-runtime/bundle.json'))).toBe(true)
     expect(createHash('sha256').update(built).digest('hex')).toBe(bundleId)
+    // The runtime loads its gate and the gate's registry from beside the built code.
+    for (const file of ['aira-gate.mjs', 'registry.json']) {
+      const source = readFileSync(join('src/whatsapp-runtime/gate', file))
+      expect(readFileSync(join(root, 'dist/src/whatsapp-runtime/gate', file)).equals(source)).toBe(true)
+    }
   })
 })

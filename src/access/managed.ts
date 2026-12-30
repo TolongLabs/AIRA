@@ -1,4 +1,5 @@
 import type { Db } from '../storage/database.js'
+import { parseAddress } from './keys.js'
 
 // What any writer needs to know about a managed chat, without the private key
 // (docs/trd/access-requests.md#owner-decisions and #revocation).
@@ -39,6 +40,20 @@ export function recordChange(
 // A scope belongs to a chat by its stored id, or by the address while that is still kept.
 const OF_CHAT = `FROM access_scope s JOIN chat c ON c.chat_id = ?
   WHERE (s.chat_id = c.chat_id OR c.wa_id = s.address OR c.wa_id = s.lid)`
+
+/** True for a direct chat that this module governs: a request or a grant names it, or it holds a history floor. */
+export function isManagedAddress(db: Db, address: string): boolean {
+  const bare = parseAddress(address)?.value ?? address
+  return Boolean(
+    db
+      .prepare(
+        `SELECT 1 FROM access_scope WHERE address = @bare OR lid = @bare
+         UNION ALL SELECT 1 FROM chat c JOIN access_chat a ON a.chat_id = c.chat_id
+         WHERE c.wa_id IN (@address, @bare)`
+      )
+      .get({ address, bare })
+  )
+}
 
 /** Refuses `active` for a managed chat that has no open grant. Other chats are not affected. */
 export function assertMayActivate(db: Db, chatId: string): void {

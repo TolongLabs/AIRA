@@ -62,6 +62,16 @@ export type ClaimedDelivery =
   | { id: string; kind: 'text'; text: string }
   | ({ id: string; kind: 'document'; base64: string } & ReportDocumentMetadata)
 
+/** What a typed turn answers: the deliveries that the ledger issued for this reply, or none. */
+export function typedAnswer(
+  ledger: { issue(input: Issue): DeliveryDescriptor[] },
+  binding: (Binding & { turnId: string }) | null,
+  replayed: boolean
+): { disposition: 'reply' | 'no_reply'; deliveries: DeliveryDescriptor[] } {
+  const deliveries = binding ? ledger.issue({ ...binding, replayed }) : []
+  return { disposition: deliveries.length ? 'reply' : 'no_reply', deliveries }
+}
+
 /** The existing standalone text boundary: never return legacy attachment directives. */
 export function standaloneReplyText(content: string): string | null {
   const text = content

@@ -1053,6 +1053,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     },
 
     async call(name, args, context, call): Promise<ToolResult> {
+      if (context.mayAct?.() === false) return { ok: false, kind: 'refused', reason: 'this chat is no longer approved' }
       const def = tools.get(name)
       const startedPhoto = context.photo
       const startedPhase = startedPhoto?.phase

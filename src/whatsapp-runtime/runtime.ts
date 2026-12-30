@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { ADMISSION } from '../access/wire.js'
 import {
   type BundleRegistry,
   type LinkAnswer,
@@ -7,9 +8,18 @@ import {
   type RuntimePhase,
   STOP_AFTER_MS
 } from '../whatsapp/protocol.js'
-import { type Bridge, type BridgeMode, type DrawnCode, drawCode, startBridge } from './bridge.js'
+import { type AccessRelay, createAccessRelay } from './access.js'
+import { type Bridge, type BridgeMode, type DrawnCode, drawCode, GATE_PATH, startBridge } from './bridge.js'
 import type { LinkClient } from './client.js'
-import { bundleMatches, checkSession, deleteSession, markSession, sessionAttempt, treeMatches } from './files.js'
+import {
+  bundleMatches,
+  checkSession,
+  deleteSession,
+  gateMatches,
+  markSession,
+  sessionAttempt,
+  treeMatches
+} from './files.js'
 
 // The runtime does what the core asks and nothing on its own (docs/trd/whatsapp-runtime.md#link-protocol).
 
@@ -30,6 +40,8 @@ export interface RuntimeOptions {
   registry: BundleRegistry
   /** The expected `treeId` of the whole bridge directory. */
   treeId: string
+  /** The gate of a `run` bridge. Tests give one that reviews their stand-in bridge. */
+  gate?: string
   /** Runs between the bundle check and the freshness check. Tests make the check slow with it. */
   afterBundleCheck?: () => void
   /** Fixed event names and reason codes only. */
@@ -56,6 +68,8 @@ interface Running extends Attempt {
   key: string
   mode: BridgeMode
   bridge?: Bridge
+  /** A `run` bridge only. */
+  access?: AccessRelay
   account?: string
   connected: boolean
   codes: number
@@ -152,6 +166,7 @@ export function createRuntime(options: RuntimeOptions) {
 
   function stopBridge(): Promise<void> {
     const bridge = running?.bridge
+    running?.access?.close()
     running = undefined
     dropCodes()
     if (bridge) {
@@ -226,6 +241,7 @@ export function createRuntime(options: RuntimeOptions) {
   }
 
   function onExit(current: Running, code: number | null): void {
+    current.access?.close()
     if (running !== current) return
     running = undefined
     dropCodes()
@@ -244,7 +260,8 @@ export function createRuntime(options: RuntimeOptions) {
     try {
       same =
         bundleMatches(options.bridgeDir, options.bundleId, options.registry) &&
-        treeMatches(options.bridgeDir, options.treeId)
+        treeMatches(options.bridgeDir, options.treeId) &&
+        (mode === 'pair' || gateMatches(options.gate ?? GATE_PATH, options.registry))
     } catch {
       // Nothing is proven: the bridge stays stopped, and the next fresh answer reads again.
       options.log('bundle.unreadable')
@@ -293,10 +310,22 @@ export function createRuntime(options: RuntimeOptions) {
     }
     const current: Running = { ...attempt, run: ++runs, mode, connected: false, codes: 0, reported: false }
     running = current
+    if (mode === 'run')
+      current.access = createAccessRelay({
+        runtimeId,
+        request: async (action, body, timeoutMs) => options.client.access?.(action, body, timeoutMs),
+        post: (message) => current.bridge?.post?.(message),
+        send: async (chat, text) => (await current.bridge?.send?.(chat, text)) ?? 'failed',
+        fresh: () => running === current && fresh()
+      })
     try {
       current.bridge = await spawnBridge(
         { ...options, mode, killMs, mayStart },
-        { event: (event) => onEvent(current, event), exit: (code) => onExit(current, code) }
+        {
+          event: (event) => onEvent(current, event),
+          message: (value) => current.access?.receive(value),
+          exit: (code) => onExit(current, code)
+        }
       )
       if (!current.bridge) {
         if (running === current) running = undefined
@@ -410,7 +439,8 @@ export function createRuntime(options: RuntimeOptions) {
       account: sending && { id: sending.id, attemptId: sending.attemptId, generation: sending.generation },
       connected,
       attemptId: about?.attemptId ?? null,
-      generation: about?.generation ?? null
+      generation: about?.generation ?? null,
+      capabilities: ADMISSION
     })
     if (stopped || !answer) return
     lastContact = sentAt
@@ -419,6 +449,7 @@ export function createRuntime(options: RuntimeOptions) {
     // Events about an earlier generation would only be refused.
     for (let i = outbox.length - 1; i >= 0; i--) if (outbox[i]!.generation !== answer.generation) outbox.splice(i, 1)
     await apply(answer)
+    if (answer.desired === 'run' && running?.key === keyOf(answer)) running.access?.apply(answer.access)
     await flush()
   }
 

@@ -203,6 +203,24 @@ export const hasSchedulerCapability = (route: HermesRouteStatus | undefined): bo
   route.protocolVersion === 2 &&
   route.capabilities.some((capability) => capability === 'scheduler')
 
+/** A structured turn of any standalone route as the pipeline takes it. */
+export const asTurn = ({
+  platform,
+  kind,
+  chat,
+  sender,
+  mid,
+  text
+}: StructuredTurn): Extract<GatewayRequest, { type: 'turn' }> => ({
+  type: 'turn',
+  marker: { platform, kind, chat, sender, mid },
+  text,
+  earlier: '',
+  attachments: [],
+  stream: false,
+  includeUsage: false
+})
+
 export class StandaloneGatewayError extends Error {
   constructor(
     readonly status: number,
@@ -802,23 +820,6 @@ export function createStandaloneGateway(
       capabilities
     })
   }
-
-  const asTurn = ({
-    platform,
-    kind,
-    chat,
-    sender,
-    mid,
-    text
-  }: StructuredTurn): Extract<GatewayRequest, { type: 'turn' }> => ({
-    type: 'turn',
-    marker: { platform, kind, chat, sender, mid },
-    text,
-    earlier: '',
-    attachments: [],
-    stream: false,
-    includeUsage: false
-  })
 
   const parseTurn = (input: unknown): Extract<GatewayRequest, { type: 'turn' }> => {
     const parsed = turnSchema.safeParse(input)

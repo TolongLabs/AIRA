@@ -3,10 +3,10 @@ import type { Storage } from '../../src/storage/database.js'
 import { tmpDir, tmpStorage } from './tmp.js'
 
 // Invented addresses only.
-export const PHONE = '10000000001@s.whatsapp.net'
-export const LID = '20000000001@lid'
-export const OTHER_PHONE = '10000000002@s.whatsapp.net'
-export const OTHER_LID = '20000000002@lid'
+export const PHONE = '1234567@s.whatsapp.net'
+export const LID = '12345678@lid'
+export const OTHER_PHONE = '123456@s.whatsapp.net'
+export const OTHER_LID = '123456789@lid'
 export const START = Date.parse('2026-03-01T12:00:00.000Z')
 
 export function harness(overrides: Partial<AccessOptions> = {}, dir = tmpDir()) {
@@ -14,7 +14,7 @@ export function harness(overrides: Partial<AccessOptions> = {}, dir = tmpDir()) 
   let time = START
   let binding: ReturnType<AccessOptions['binding']> = {
     installationId: 'a'.repeat(32),
-    account: '10000000999',
+    account: '12345678901',
     generation: 1,
     ready: true
   }

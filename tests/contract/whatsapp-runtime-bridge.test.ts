@@ -1,11 +1,23 @@
 import { type ChildProcess, spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { activationRevision } from '../../src/character/revision.js'
 import { loadBundleRegistry } from '../../src/whatsapp/protocol.js'
 import { bridgeEnv } from '../../src/whatsapp-runtime/bridge.js'
 import { markSession, sessionAttempt, treeId } from '../../src/whatsapp-runtime/files.js'
 import { startCore } from '../fixtures/whatsapp-runtime/core.js'
+import { queueModel } from '../support/app.js'
 import { tmpDir } from '../support/tmp.js'
 
 // The real pinned bridge.js over a fake Baileys, started by the real entry point. It needs a prepared bundle
@@ -24,13 +36,13 @@ afterEach(async () => {
 
 const until = (check: () => unknown) => vi.waitFor(check, { timeout: 30_000, interval: 50 })
 
-function prepare() {
+function prepare(fake = 'fake-baileys.mjs') {
   const dir = tmpDir('aira-wa-real-')
   cpSync(fixture!, dir, { recursive: true })
   const baileys = join(dir, 'node_modules', '@whiskeysockets', 'baileys')
   rmSync(baileys, { recursive: true, force: true })
   mkdirSync(baileys)
-  cpSync('tests/fixtures/whatsapp-runtime/fake-baileys.mjs', join(baileys, 'index.js'))
+  cpSync(join('tests/fixtures/whatsapp-runtime', fake), join(baileys, 'index.js'))
   cpSync('tests/fixtures/whatsapp-runtime/creds.mjs', join(baileys, 'creds.mjs'))
   writeFileSync(join(baileys, 'package.json'), '{"name":"@whiskeysockets/baileys","type":"module","main":"index.js"}\n')
   const home = tmpDir('aira-wa-home-')
@@ -50,7 +62,108 @@ async function queue(started: { args: string[]; env: Record<string, string> }) {
   return { health: await get('/health'), messages: await get('/messages') }
 }
 
+/** The real entry point, as the container starts it. */
+function startEntry(core: Awaited<ReturnType<typeof startCore>>, bundle: ReturnType<typeof prepare>) {
+  const child = spawn(process.execPath, ['--import', 'tsx', 'src/whatsapp-runtime/main.ts'], {
+    env: {
+      AIRA_LINK_URL: core.gatewayUrl,
+      AIRA_LINK_TOKEN_FILE: core.linkTokenPath,
+      AIRA_BRIDGE_DIR: bundle.dir,
+      AIRA_SESSION_DIR: bundle.session,
+      AIRA_TREE_ID: treeId(bundle.dir),
+      TMPDIR: bundle.home,
+      AIRA_BUNDLE_ID: loadBundleRegistry().id,
+      AIRA_BUILD_SHA: 'unknown'
+    }
+  })
+  children.push(child)
+  let output = ''
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => (output += chunk))
+  return () => output
+}
+
 describe.skipIf(!fixture)('pinned bridge behind the runtime (set AIRA_BRIDGE_FIXTURE to run)', () => {
+  it('asks, waits for approval, replies once to a new message and is silent after a revoke', async () => {
+    const model = queueModel([{ text: 'fixture reply' }])
+    const core = await startCore({ model })
+    const bundle = prepare('access-baileys.mjs')
+    const output = startEntry(core, bundle)
+    const chat = '1234567@s.whatsapp.net'
+    const marker = 'marker-9a1f22c4'
+    const seconds = () => Math.floor(Date.now() / 1000)
+    const message = (text: string, id: string, at = seconds()) => ({
+      key: { remoteJid: chat, fromMe: false, id },
+      message: { conversation: text },
+      messageTimestamp: at,
+      pushName: 'Fixture'
+    })
+    const emit = async (...messages: unknown[]) => {
+      const path = join(bundle.control, 'inbox.json')
+      writeFileSync(path + '.tmp', JSON.stringify({ type: 'notify', messages }))
+      renameSync(path + '.tmp', path)
+      await until(() => expect(existsSync(path)).toBe(false))
+    }
+    const sent = () => bundle.read('sent.log').split('\n').filter(Boolean)
+    const pause = () => new Promise((done) => setTimeout(done, 1000))
+
+    await until(async () => expect((await core.view()).state).toBe('prepared'))
+    const attempt = (await core.owner('/pair', { expectedGeneration: 0 })).body
+    await until(async () => expect((await core.view()).state).toBe('linked_unapproved'))
+    await core.owner('/confirm', { attemptId: attempt.attemptId })
+    await until(async () => expect(await core.view()).toMatchObject({ state: 'ready', online: true }))
+
+    const early = message(marker, 'fixture-early')
+    await emit(early)
+    await until(async () => expect((await core.access()).body.requests).toHaveLength(1))
+    expect(core.app.storage.read((db) => db.prepare('SELECT * FROM chat').all())).toEqual([])
+    const listed = (await core.access()).body
+    const request = listed.requests[0]!
+    const pack = [...core.app.packs().packs.values()][0]!
+    const approved = await core.access(`/${request.requestId}/approve`, {
+      nonce: request.nonce,
+      policyRevision: listed.policyRevision,
+      character: pack.id,
+      characterRevision: activationRevision(pack)
+    })
+    expect(approved).toMatchObject({ status: 200, body: { state: 'active' } })
+    const cutoff = core.app.storage.read((db) => db.prepare('SELECT cutoff FROM access_scope').pluck().get()) as number
+    await until(() => expect(seconds()).toBeGreaterThan(cutoff))
+
+    await emit(early)
+    await pause()
+    expect(model.requests).toEqual([])
+    expect(sent()).toEqual([])
+
+    await emit(message('a new question', 'fixture-new'))
+    await until(() => expect(sent()).toHaveLength(1))
+    expect(JSON.parse(sent()[0]!)).toEqual({ chatId: chat, message: 'Fixture reply' })
+    await emit(message('a new question', 'fixture-new'))
+    await pause()
+    expect(sent()).toHaveLength(1)
+    expect(model.requests).toHaveLength(1)
+
+    const now = (await core.access()).body
+    const revoke = await core.access(`/${request.requestId}/revoke`, {
+      nonce: now.requests[0]!.nonce,
+      policyRevision: now.policyRevision
+    })
+    expect(revoke.status).toBe(200)
+    await emit(message(marker, 'fixture-after'))
+    await pause()
+    expect(sent()).toHaveLength(1)
+    expect(model.requests).toHaveLength(1)
+
+    // The pinned bridge stayed closed: no download, receipt, read mark or typing sign.
+    expect(bundle.read('calls.log')).toBe('')
+    for (const secret of [marker, chat, 'fixture-new', 'a new question', 'Fixture reply'])
+      expect(output() + core.logs.join('\n')).not.toContain(secret)
+    for (const dir of [core.root, bundle.home, bundle.session, bundle.dir])
+      for (const name of readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
+        const path = join(dir, name)
+        if (statSync(path).isFile()) expect(readFileSync(path).includes(marker), path).toBe(false)
+      }
+  }, 90_000)
+
   it('pairs, then rejects unknown, group, status and self messages without a download or a send', async () => {
     const core = await startCore()
     const bundle = prepare()

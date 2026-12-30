@@ -7,3 +7,4 @@ cpSync('src/storage/migrations', `${out}/src/storage/migrations`, { recursive: t
 cpSync('site/public/dashboard/fonts', `${out}/site/public/dashboard/fonts`, { recursive: true })
 cpSync('scripts/updater/offline-snapshot.py', `${out}/scripts/updater/offline-snapshot.py`)
 cpSync('src/whatsapp-runtime/bundle.json', `${out}/src/whatsapp-runtime/bundle.json`)
+cpSync('src/whatsapp-runtime/gate', `${out}/src/whatsapp-runtime/gate`, { recursive: true })

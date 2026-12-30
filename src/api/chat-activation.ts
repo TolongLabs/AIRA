@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import type { Pack } from '../character/loader.js'
 import { activationRevision } from '../character/revision.js'
 import { getChat, setChatStatus } from '../settings/chats.js'
 import { scopeSnapshot, setSetting } from '../settings/settings.js'
@@ -25,6 +26,17 @@ export const ACTIVATION_REFUSALS = {
 } as const
 
 type Refusal = keyof typeof ACTIVATION_REFUSALS
+
+/** Why the previewed character can no longer be used, or undefined. */
+export function characterRefusal(
+  pack: Pack | undefined,
+  revision: string
+): 'unknown_character' | 'unverifiable_character' | 'stale_character' | undefined {
+  if (!pack) return 'unknown_character'
+  const current = activationRevision(pack)
+  if (current === undefined) return 'unverifiable_character'
+  return current === revision ? undefined : 'stale_character'
+}
 
 /** The opaque value an activation preview is made against: the chat's settings and its newest status change. */
 export function chatActivationRevision(db: Db, chatId: string, settingsRevision: string): string {
@@ -56,10 +68,8 @@ export function activateWithCharacter(deps: SiteApiDeps, choice: CharacterChoice
   const { chatId, character } = choice
   const refused = deps.storage.tx((db): Refusal | undefined => {
     const pack = deps.packs().packs.get(character)
-    if (!pack) return 'unknown_character'
-    const current = activationRevision(pack)
-    if (current === undefined) return 'unverifiable_character'
-    if (current !== choice.characterRevision) return 'stale_character'
+    const unusable = characterRefusal(pack, choice.characterRevision)
+    if (unusable || !pack) return unusable ?? 'unknown_character'
     if (getChat(deps.storage, chatId)?.status !== 'pending') return 'chat_not_pending'
     const snapshot = scopeSnapshot(db, 'chat', chatId)
     if (chatActivationRevision(db, chatId, snapshot.revision) !== choice.expectedRevision) return 'stale_revision'

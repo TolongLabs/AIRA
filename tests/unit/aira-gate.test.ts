@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { cpSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
@@ -7,11 +8,11 @@ import { fromGateSchema, type ToGate, toGateSchema } from '../../src/access/gate
 import { tmpDir } from '../support/tmp.js'
 
 const GATE = resolve('src/whatsapp-runtime/gate/aira-gate.mjs')
-const PHONE = '10000000001@s.whatsapp.net'
-const LID = '20000000001@lid'
-const OTHER = '10000000002@s.whatsapp.net'
-const OTHER_LID = '20000000002@lid'
-const ACCOUNT = { id: '10000000999:3@s.whatsapp.net', lid: '20000000999:3@lid' }
+const PHONE = '1234567@s.whatsapp.net'
+const LID = '12345678@lid'
+const OTHER = '123456@s.whatsapp.net'
+const OTHER_LID = '123456789@lid'
+const ACCOUNT = { id: '12345678901:3@s.whatsapp.net', lid: '123456789012:3@lid' }
 
 interface Gate {
   inbound(type: string, msg: unknown, account: unknown): void
@@ -63,8 +64,8 @@ describe('decision order', () => {
     ['an append', {}, {}, 'append'],
     ['a history event', {}, {}, 'history'],
     ['an own message', {}, { fromMe: true }],
-    ['the own phone', {}, { remoteJid: '10000000999@s.whatsapp.net' }],
-    ['the own LID', {}, { remoteJid: '20000000999@lid' }],
+    ['the own phone', {}, { remoteJid: '12345678901@s.whatsapp.net' }],
+    ['the own LID', {}, { remoteJid: '123456789012@lid' }],
     ['a group', {}, { remoteJid: '123456789012@g.us', participant: PHONE }],
     ['a status', {}, { remoteJid: 'status@broadcast', participant: PHONE }],
     ['a broadcast list', { broadcast: true }, {}],
@@ -92,7 +93,7 @@ describe('decision order', () => {
     h.list()
     h.emit(
       { pushName: 'n'.repeat(100), message: { conversation: 'secret' } },
-      { remoteJid: '10000000001:7@s.whatsapp.net', remoteJidAlt: LID, id: 'abc' }
+      { remoteJid: '1234567:7@s.whatsapp.net', remoteJidAlt: LID, id: 'abc' }
     )
     expect(h.of('report')).toEqual([
       { type: 'report', kind: 'dm', address: PHONE, twin: LID, mid: 'abc', sentAt: NOW, name: 'n'.repeat(80) }
@@ -339,9 +340,18 @@ describe('two-phase activation', () => {
 
 describe('as a preload', () => {
   it('does not keep a bridge that has nothing left to do alive', async () => {
-    const script = join(tmpDir(), 'bridge.js')
-    writeFileSync(script, 'process.stdout.write(typeof globalThis.airaGate)\n')
-    const child = spawn(process.execPath, ['--import', pathToFileURL(GATE).href, script], {
+    // A copy of the gate whose registry reviews this stand-in entry.
+    const dir = tmpDir()
+    const script = join(dir, 'bridge.js')
+    const anchor = '      if (!msg.message) continue;\n'
+    const source = `for (const msg of []) {\n${anchor}}\nprocess.stdout.write(typeof globalThis.airaGate)\n`
+    const sha = (value: string) => createHash('sha256').update(value).digest('hex')
+    const patched = source.replace(anchor, '      globalThis.airaGate(type, msg, sock.user);\n' + anchor)
+    writeFileSync(script, source)
+    writeFileSync(join(dir, 'package.json'), '{"type":"module"}\n')
+    writeFileSync(join(dir, 'registry.json'), JSON.stringify({ source: sha(source), result: sha(patched) }))
+    cpSync(GATE, join(dir, 'aira-gate.mjs'))
+    const child = spawn(process.execPath, ['--import', pathToFileURL(join(dir, 'aira-gate.mjs')).href, script], {
       stdio: ['ignore', 'pipe', 'pipe', 'ipc']
     })
     let output = ''

@@ -104,6 +104,7 @@ describe('two runtimes and a restarted core', () => {
         buildSha: 'unknown',
         registry: bundle.registry,
         treeId: bundle.tree,
+        gate: bundle.gate,
         log: (event) => events.push(event),
         syncMs: 20,
         lossMs,
@@ -212,6 +213,7 @@ describe('two runtimes and a restarted core', () => {
         buildSha: 'unknown',
         registry: bundle.registry,
         treeId: bundle.tree,
+        gate: bundle.gate,
         log: (event) => events.push(event),
         syncMs: 20
       })

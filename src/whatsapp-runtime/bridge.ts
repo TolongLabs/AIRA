@@ -4,12 +4,21 @@ import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import type { ToGate } from '../access/gate-protocol.js'
 
 // The pinned bridge as a child process. Its output names chats, so no part of it is ever written anywhere.
 
 const MAX_LINE = 64 * 1024
+/** The bridge gives up on one send after 60 seconds and splits a long reply into several. */
+const SEND_TIMEOUT_MS = 180_000
+
+/** The gate that a `run` bridge is loaded with. A pairing bridge has none. */
+export const GATE_PATH = fileURLToPath(new URL('./gate/aira-gate.mjs', import.meta.url))
 
 export type BridgeMode = 'pair' | 'run'
+/** `unknown`: the message may have left. It is never sent again. */
+export type SendOutcome = 'confirmed' | 'failed' | 'unknown'
 
 /** Built from nothing: no inherited variable reaches the bridge. */
 export function bridgeEnv(): Record<string, string> {
@@ -61,23 +70,36 @@ export function lineReader(onLine: (line: string) => void, limit = MAX_LINE): (c
 
 export interface BridgeHandlers {
   event(event: Record<string, unknown>): void
+  /** A message from the gate, unchecked. */
+  message?(value: unknown): void
   /** The process ended on its own. `code` is null after a signal. */
   exit(code: number | null): void
 }
 
 export async function startBridge(
-  options: { bridgeDir: string; sessionDir: string; mode: BridgeMode; killMs: number; mayStart: () => boolean },
+  options: {
+    bridgeDir: string
+    sessionDir: string
+    mode: BridgeMode
+    killMs: number
+    mayStart: () => boolean
+    gate?: string
+  },
   handlers: BridgeHandlers
 ) {
   const args = [join(options.bridgeDir, 'bridge.js'), '--session', options.sessionDir, '--mode', 'bot', '--pair-json']
-  if (options.mode === 'pair') args.push('--pair-only')
-  else args.push('--port', String(await freePort()))
+  const port = options.mode === 'pair' ? undefined : await freePort()
+  if (port === undefined) args.push('--pair-only')
+  else args.push('--port', String(port))
+  // The gate comes first: without it the process ends before the bridge runs.
+  if (port !== undefined) args.unshift('--import', pathToFileURL(options.gate ?? GATE_PATH).href)
   // Asked at the last moment before the child exists.
   if (!options.mayStart()) return undefined
+  const env = bridgeEnv()
   const child = spawn(process.execPath, args, {
     cwd: options.bridgeDir,
-    env: bridgeEnv(),
-    stdio: ['ignore', 'pipe', 'ignore']
+    env,
+    stdio: port === undefined ? ['ignore', 'pipe', 'ignore'] : ['ignore', 'pipe', 'ignore', 'ipc']
   })
   // No process was created, as with EAGAIN or ENOMEM. That is no exit: it is thrown, like any failure before it.
   if (child.pid === undefined) {
@@ -95,7 +117,10 @@ export async function startBridge(
     }
     if (value && typeof value === 'object') handlers.event(value as Record<string, unknown>)
   })
-  child.stdout.setEncoding('utf8').on('data', read)
+  child.stdout!.setEncoding('utf8').on('data', read)
+  child.on('message', (value) => {
+    if (!stopping) handlers.message?.(value)
+  })
   const closed = new Promise<void>((resolve) => {
     child.once('close', (code) => {
       resolve()
@@ -105,6 +130,32 @@ export async function startBridge(
     child.on('error', () => {})
   })
   return {
+    post(message: ToGate): void {
+      // The callback keeps a closed channel from becoming an 'error' event.
+      if (child.connected) child.send(message, () => {})
+    },
+    /** One attempt on the bridge's own `/send`, with this start's private token. */
+    async send(chat: string, text: string): Promise<SendOutcome> {
+      if (stopping || port === undefined) return 'failed'
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/send`, {
+          method: 'POST',
+          redirect: 'error',
+          headers: {
+            authorization: 'Bearer ' + env['HERMES_WHATSAPP_BRIDGE_TOKEN'],
+            'content-type': 'application/json'
+          },
+          body: JSON.stringify({ chatId: chat, message: text }),
+          signal: AbortSignal.timeout(SEND_TIMEOUT_MS)
+        })
+        const answer = (await response.json()) as { success?: unknown }
+        if (response.ok && answer.success === true) return 'confirmed'
+        // Refused before anything was handed to WhatsApp. Any other answer proves nothing either way.
+        return [400, 401, 503].includes(response.status) ? 'failed' : 'unknown'
+      } catch {
+        return 'unknown'
+      }
+    },
     /** Asks the child to end, and forces it after `forceAfterMs`, or at once when nothing is left of that. */
     async stop(forceAfterMs = options.killMs): Promise<void> {
       stopping = true
@@ -116,7 +167,9 @@ export async function startBridge(
   }
 }
 
-export type Bridge = NonNullable<Awaited<ReturnType<typeof startBridge>>>
+type Started = NonNullable<Awaited<ReturnType<typeof startBridge>>>
+/** A simulated bridge may stand in without the gate's channel and the send route. */
+export type Bridge = Pick<Started, 'stop'> & Partial<Pick<Started, 'post' | 'send'>>
 
 export interface DrawnCode {
   size: number

@@ -13,6 +13,9 @@ export interface AccessBinding {
   ready: boolean
 }
 
+/** What grants belong to, without the state of the link. */
+export type BindingId = Omit<AccessBinding, 'ready'>
+
 export interface AccessLimits {
   /** Open requests per installation. */
   open: number
@@ -120,8 +123,7 @@ export function createContext(options: AccessOptions) {
     return found
   }
 
-  const linkKey = (secret: Buffer, b: AccessBinding) =>
-    keyedHash(secret, 'link', b.installationId, b.account, b.generation)
+  const linkKey = (secret: Buffer, b: BindingId) => keyedHash(secret, 'link', b.installationId, b.account, b.generation)
 
   function current(secret: Buffer): Current | undefined {
     const binding = options.binding()
@@ -138,13 +140,19 @@ export function createContext(options: AccessOptions) {
    * one. Returns the chats it closed.
    */
   function closeOtherBindings(db: Db, link: string | null): string[] {
+    return close(db, '? IS NULL OR link_key <> ?', link, link)
+  }
+
+  /** The same for exactly this binding. */
+  function closeBinding(db: Db, link: string): string[] {
+    return close(db, 'link_key = ?', link)
+  }
+
+  function close(db: Db, where: string, ...values: (string | null)[]): string[] {
     const at = now()
     const stale = db
-      .prepare(
-        `SELECT * FROM access_scope
-         WHERE state IN ('requested', 'activating', 'active') AND (? IS NULL OR link_key <> ?)`
-      )
-      .all(link, link) as ScopeRow[]
+      .prepare(`SELECT * FROM access_scope WHERE state IN ('requested', 'activating', 'active') AND (${where})`)
+      .all(...values) as ScopeRow[]
     const chats: string[] = []
     for (const scope of stale) {
       if (scope.state === 'requested') {
@@ -182,9 +190,11 @@ export function createContext(options: AccessOptions) {
     key,
     requireKey,
     current,
+    linkKey,
     policyRevision,
     scopeById,
     closeOtherBindings,
+    closeBinding,
     revokeScope,
     cancel
   }

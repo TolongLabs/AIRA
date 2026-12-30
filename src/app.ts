@@ -3,7 +3,12 @@ import { existsSync } from 'node:fs'
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
+import { createCommandChannel } from './access/commands.js'
+import { isManagedAddress } from './access/managed.js'
+import { isManagedRoute } from './access/route-id.js'
+import { type Access, createAccess } from './access/service.js'
 import { integrateAgents } from './agents/integration.js'
+import { ACTIVATION_REFUSALS, characterRefusal } from './api/chat-activation.js'
 import { createSiteApiServer } from './api/server.js'
 import { pendingStudioPacks, recoverStudioPacks } from './api/studio-packs.js'
 import { loadPacks, type PackSet } from './character/loader.js'
@@ -30,6 +35,7 @@ import { createReplyCleaner } from './format/clean.js'
 import { createFooterLinks } from './format/short-links.js'
 import { writeChatFlags } from './gateway/chat-flags.js'
 import { createLegacyPhotoAuthority } from './gateway/legacy-photo-authority.js'
+import { createManagedGateway, type ManagedGateway } from './gateway/managed.js'
 import { discardInterruptedReminders } from './gateway/reminder-scope.js'
 import { writeScheduleFile } from './gateway/schedule.js'
 import { createGatewayServer } from './gateway/server.js'
@@ -996,6 +1002,13 @@ export async function createApp(options: AppOptions): Promise<App> {
             : undefined
       },
       ...(footerLinks ? { footerLinks } : {}),
+      ...(standalone
+        ? {
+            // Asked only during turns, long after the managed gateway below exists.
+            mayRunRoute: (routeId: string, chatId: string) =>
+              !isManagedRoute(routeId) || managed?.mayRun(chatId, routeId) === true
+          }
+        : {}),
       alerter,
       tools: registry,
       commands: createCommandRouter(registry, { timeZone: config.format.timeZone }),
@@ -1282,7 +1295,29 @@ export async function createApp(options: AppOptions): Promise<App> {
     }
     let whatsapp: WhatsAppLink | undefined
     let whatsappUnloadedStart: (() => boolean) | undefined
+    let access: Access | undefined
+    let managed: ManagedGateway | undefined
+    const commands = createCommandChannel()
     if (standalone) {
+      // Before the link: a binding that it ends while it starts must find the grants to revoke.
+      try {
+        access = createAccess({
+          storage,
+          dataRoot: paths.root,
+          now,
+          binding: () => whatsapp?.binding(),
+          runtime: commands.runtime,
+          checkCharacter: (character, revision) => {
+            const code = characterRefusal(packs().packs.get(character), revision)
+            return code && { status: ACTIVATION_REFUSALS[code], code }
+          },
+          cancelTurn: (chatId) => turns.cancel(chatId),
+          logger: logger.child({ module: 'access' })
+        })
+      } catch {
+        // Damaged access state closes managed chats only. The error can quote a row, so it is not logged.
+        logger.error('access.state_unavailable')
+      }
       try {
         whatsapp = createWhatsAppLink({
           dataRoot: paths.root,
@@ -1290,7 +1325,22 @@ export async function createApp(options: AppOptions): Promise<App> {
           buildSha: options.env.AIRA_BUILD_SHA ?? 'unknown',
           now,
           monotonic: options.monotonic,
-          hermesActive: () => standaloneGateway!.status().state !== 'disconnected'
+          hermesActive: () => standaloneGateway!.status().state !== 'disconnected',
+          onBindingInvalidated: (binding) => {
+            // Without the store the grants cannot end, so the link stays closed.
+            if (!access) throw new Error('access state unavailable')
+            access.revokeBinding(binding)
+          },
+          access: () => ({
+            grants: (access?.grants() ?? []).map(({ address, lid, epoch, cutoff }) => ({
+              kind: 'dm' as const,
+              address,
+              lid,
+              epoch,
+              cutoff
+            })),
+            commands: commands.pending()
+          })
         })
       } catch (error) {
         if (error instanceof CredentialsNotSeparate) throw new ConfigError(CREDENTIALS_EQUAL)
@@ -1303,6 +1353,17 @@ export async function createApp(options: AppOptions): Promise<App> {
       if (new Set(loaded).size !== loaded.length) throw new ConfigError(CREDENTIALS_EQUAL)
     }
     closers.push(() => whatsapp?.close())
+    if (whatsapp && access)
+      managed = createManagedGateway({
+        storage,
+        link: whatsapp,
+        access,
+        commands,
+        turns: () => turns,
+        modelReady: () => serviceReady && activationCommitted && Boolean(modelBoot?.configured),
+        logger: logger.child({ module: 'access' }),
+        now
+      })
     const chatbotReadyNow = (): boolean =>
       serviceReady &&
       (!standalone ||
@@ -1348,6 +1409,7 @@ export async function createApp(options: AppOptions): Promise<App> {
         standaloneGateway?.authorizedPhotoRoute(authorization, routeId, profile) ??
         false,
       passInactive: (request) => {
+        if (storage.read((db) => isManagedAddress(db, request.chat))) return false
         const parent = standaloneGateway?.status()
         if (
           parent?.state !== 'connected' ||
@@ -1375,6 +1437,7 @@ export async function createApp(options: AppOptions): Promise<App> {
         return result.kind === 'pass'
       },
       admit: (request) => {
+        if (storage.read((db) => isManagedAddress(db, request.chat))) return Promise.resolve('conflict')
         const legacy = legacyPhoto?.status()
         const cutoff =
           legacy?.routeId === request.routeId ? legacy.notBeforeMs : standaloneGateway?.photoCutoff(request.routeId)
@@ -1409,6 +1472,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       ...(standaloneGateway ? { standaloneGateway } : {}),
       ...(whatsapp ? { whatsapp } : {}),
       ...(whatsappUnloadedStart ? { whatsappUnloadedStart } : {}),
+      ...(managed ? { managed } : {}),
       now,
       autofetch,
       ...(standalone
@@ -1486,6 +1550,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       ...(standaloneSetup ? { standaloneSetup } : {}),
       ...(standaloneOwnerToken !== undefined ? { standaloneOwnerToken } : {}),
       ...(whatsapp ? { whatsapp } : {}),
+      ...(access ? { access } : {}),
       ...(env.AIRA_OWNER_API_SOCKET ? { ownerApiSocket: env.AIRA_OWNER_API_SOCKET } : {}),
       ...(env.AIRA_OWNER_API_ORIGIN ? { ownerApiOrigin: env.AIRA_OWNER_API_ORIGIN } : {}),
       ...(options.channelDirectoryPath !== undefined ? { channelDirectoryPath: options.channelDirectoryPath } : {}),

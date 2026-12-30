@@ -767,6 +767,7 @@ async function simulate(seed: number): Promise<void> {
       buildSha: 'sim',
       registry: bundle.registry,
       treeId: bundle.tree,
+      gate: bundle.gate,
       monotonic: () => frozen[index] ?? Date.now(),
       startBridge: spawn(index),
       encode: draw,
