@@ -64,7 +64,7 @@ it('offers the bundled starter in every standalone picker and activates one chat
     await page.goto(origin + '/app/preview/overview')
     await page.getByPlaceholder('owner token').fill(token)
     await page.getByRole('button', { name: 'Sign in' }).click()
-    await page.getByRole('link', { name: 'System Settings', exact: true }).waitFor()
+    await page.getByRole('link', { name: 'Host Settings', exact: true }).waitFor()
 
     const block = page.getByRole('region', { name: 'Activate with a Character' })
     const pick = async (target: Page, hint: string) => {
@@ -382,7 +382,7 @@ async function standalone() {
   await page.goto(origin + '/app/preview/overview')
   await page.getByPlaceholder('owner token').fill(readFileSync(join(root, 'standalone', 'owner.token'), 'utf8').trim())
   await page.getByRole('button', { name: 'Sign in' }).click()
-  await page.getByRole('link', { name: 'System Settings', exact: true }).waitFor()
+  await page.getByRole('link', { name: 'Host Settings', exact: true }).waitFor()
   const block = page.getByRole('region', { name: 'Activate with a Character' })
   return {
     app,
