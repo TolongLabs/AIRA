@@ -2,10 +2,10 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalSto
 import { Button, ConfirmAction } from '@/components/ui'
 import { CoreError, reasonText, type WhatsAppCode, type WhatsAppView } from '@/lib/core'
 import { toast } from '@/lib/hooks'
-import { isAddressRefused, isDenied, refusalText } from './card-state'
+import { isAddressRefused, refusalText } from './card-state'
 import { Loading } from './loading'
 import { dashboardHref } from './navigation'
-import { isLocked, noticeLines } from './whatsapp-pairing-reducer'
+import { isDamage, isLocked, noticeLines } from './whatsapp-pairing-reducer'
 import {
   codePath,
   remainingText,
@@ -65,6 +65,14 @@ function usePairing() {
     return () => window.clearInterval(timer)
   }, [polling])
 
+  // Confirmed and not yet online: look again until it is, without waiting for the window.
+  const waiting = state.mounted && !state.hidden && view?.state === 'ready' && !view.online
+  useEffect(() => {
+    if (!waiting) return
+    const timer = window.setInterval(() => pairingStore.read(), 5000)
+    return () => window.clearInterval(timer)
+  }, [waiting])
+
   // The code leaves the state at the earlier of its own end and the attempt's.
   const expiry = state.end && Math.min(state.end.at, state.code?.deadline ?? state.end.at)
   useEffect(() => {
@@ -74,7 +82,13 @@ function usePairing() {
   }, [expiry])
 
   // Controls belong to one state of one attempt: a change replaces them, also under the owner's focus.
-  const key = failure ? 'failed' : view ? `${view.state}:${view.attemptId}` : 'loading'
+  const key = failure
+    ? isDamage(failure)
+      ? 'damaged'
+      : 'failed'
+    : view
+      ? `${view.state}:${view.attemptId}`
+      : 'loading'
   const lastKey = useRef(key)
   if (lastKey.current !== key) {
     lastKey.current = key
@@ -87,7 +101,7 @@ function usePairing() {
     keepFocus.current = false
     const active = document.activeElement
     if (!active || active === document.body || active.closest('.dashboard-modal')) heading.current?.focus()
-  }, [key, held])
+  }, [key, held, state.codeError])
 
   const seconds = scanning && state.end ? secondsLeft(state.end.at, performance.now()) : undefined
   const scanned = scanning ? view.attemptId : null
@@ -98,7 +112,8 @@ function usePairing() {
     before.current = { attemptId: scanned, seconds }
     if (seconds === undefined) {
       if (view?.state !== 'expired') setCue({ attemptId: null, text: '' })
-      else if (last.seconds !== undefined) setCue({ attemptId: null, text: 'The time to scan has ended.' })
+      // The countdown may have said it already, on reaching zero.
+      else if (last.seconds) setCue({ attemptId: null, text: 'The time to scan has ended.' })
       return
     }
     // Another attempt is announced from its own start.
@@ -111,9 +126,15 @@ function usePairing() {
     return pairingStore.act(kind, seen)
   }
 
+  function retryCode() {
+    keepFocus.current = true
+    pairingStore.retryCode()
+  }
+
   const notice = noticeLines(state)
-  const code = state.code
-  return { view, failure, notice, busy, held, code, seconds, cue, pane, heading, act, retry: pairingStore.read }
+  const { code, codeError } = state
+  const retry = pairingStore.read
+  return { view, failure, notice, busy, held, code, codeError, retryCode, seconds, cue, pane, heading, act, retry }
 }
 
 async function copyCommand(text: string) {
@@ -177,23 +198,37 @@ function PairingCode({ size, modules }: WhatsAppCode) {
   )
 }
 
+/** The open attempt has no code to draw, and the reason is one the owner has to act on. */
+function CodeUnavailable({ error, retry }: { error: unknown; retry: () => void }) {
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <div role="alert">
+        <strong>Code Unavailable</strong>
+        <p className="m-0">{reasonText(error)}</p>
+      </div>
+      <Button size="sm" variant="outline" onClick={retry}>
+        Retry
+      </Button>
+    </div>
+  )
+}
+
 /** A read that failed. Damaged private state offers no action: it is repaired on the host. */
 function Unavailable({ failure, retry }: { failure: unknown; retry: () => void }) {
-  const damaged = failure instanceof CoreError && failure.code === 'whatsapp_unavailable'
+  const damaged = isDamage(failure)
+  const refused = failure instanceof CoreError && failure.status === 401
   const address = isAddressRefused(failure)
   return (
     <div className="flex flex-col items-start gap-2">
       <div role="alert">
         <strong>
-          {isDenied(failure)
+          {address || refused
             ? refusalText(address)
             : failure instanceof CoreError
               ? 'WhatsApp Status Unavailable'
               : 'The Core Did Not Answer'}
         </strong>
-        {failure instanceof CoreError && (address || !isDenied(failure)) && (
-          <p className="m-0">{reasonText(failure)}</p>
-        )}
+        {failure instanceof CoreError && !refused && <p className="m-0">{reasonText(failure)}</p>}
         {damaged && (
           <p className="m-0">
             In the data folder, restore standalone/whatsapp.json and standalone/whatsapp-link.token from one backup, or
@@ -211,7 +246,8 @@ function Unavailable({ failure, retry }: { failure: unknown; retry: () => void }
 }
 
 export function WhatsAppPairing() {
-  const { view, failure, notice, busy, held, code, seconds, cue, pane, heading, act, retry } = usePairing()
+  const { view, failure, notice, busy, held, code, codeError, retryCode, seconds, cue, pane, heading, act, retry } =
+    usePairing()
   const title = useId()
 
   function control(action: PairingAction, seen: WhatsAppView) {
@@ -266,7 +302,13 @@ export function WhatsAppPairing() {
       case 'awaiting_scan':
         return (
           <>
-            {code ? <PairingCode {...code} /> : <p className="m-0">Waiting for the code…</p>}
+            {codeError ? (
+              <CodeUnavailable error={codeError.error} retry={retryCode} />
+            ) : code ? (
+              <PairingCode {...code} />
+            ) : (
+              <p className="m-0">Waiting for the code…</p>
+            )}
             <p className="m-0">Time left: {remainingText(seconds ?? 0)}</p>
             <PhoneSteps />
           </>

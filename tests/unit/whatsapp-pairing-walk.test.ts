@@ -28,8 +28,12 @@ interface Node {
   codes: Request[]
   /** The request number at which damage was last learned, until a later read is answered. */
   damageAt?: number
+  /** The number of the latest-started request whose answer was taken: a view, a failure or damage. */
+  newest: number
   /** A refusal or an unknown result that no later read has settled. */
   open?: { since: number; refused: boolean }
+  /** The last step applied an answer over the answer to a later request. */
+  overtaken?: boolean
 }
 
 type Event = Omit<PairingEvent, 'now'> & Record<string, unknown>
@@ -64,7 +68,7 @@ function apply(node: Node, event: Event, now: number): Node {
   const owed = (list: Request[]) => list.filter((request) => request.id !== (event.seq ?? event.id))
   if (type === 'readStarted') next.reads = [...node.reads, { id: state.issued, credential: state.credential }]
   if (type === 'readAnswered' || type === 'readFailed') next.reads = owed(node.reads)
-  if (type === 'actionAnswered' || type === 'actionFailed') next.actions = owed(node.actions)
+  if (type === 'actionAnswered' || type === 'actionFailed' || type === 'actionUnsent') next.actions = owed(node.actions)
   if (type === 'codeAnswered' || type === 'codeFailed') next.codes = owed(node.codes)
   if (type === 'actionStarted' && state.action !== node.state.action)
     next.actions = [...node.actions, { id: state.action!.id, credential: state.credential }]
@@ -79,6 +83,13 @@ function apply(node: Node, event: Event, now: number): Node {
   if (type === 'credential') next.open = undefined
   if (current && type === 'actionFailed' && node.state.action?.id === event.id && !damaging)
     next.open = { since: node.state.issued, refused: event.error === refusal }
+  // An action counts from when it was asked for; damage is as new as everything started before it was learned.
+  const asked = (type === 'readAnswered' || type === 'readFailed' ? event.seq : event.id) as number
+  const given = state.view !== node.state.view && state.view !== undefined && state.view === event.view
+  const failed = type === 'readFailed' && !damaging && state.failure === event.error && state !== node.state
+  next.overtaken = (given || (failed && state.floor !== node.state.floor)) && asked < node.newest
+  if (given || failed) next.newest = Math.max(node.newest, asked)
+  if (damaging) next.newest = state.issued
   const applied = type === 'readAnswered' && state.view === event.view
   if (applied && node.open && (event.seq as number) > node.open.since) next.open = undefined
   return next
@@ -106,6 +117,8 @@ function events(node: Node, now: number): [string, Event, number?][] {
     answered('awaiting_scan', 'a', 1)
     answered('linked_unapproved', 'a', 1)
     answered('linked_unapproved', 'b', 2)
+    // After a restored or replaced record the generation can be lower than the one shown before.
+    answered('prepared', 'a', 0)
     list.push([`read ${seq} lost`, { type: 'readFailed', seq, credential, error: lost }])
     list.push([`read ${seq} damaged`, { type: 'readFailed', seq, credential, error: damage }])
   }
@@ -128,12 +141,15 @@ function events(node: Node, now: number): [string, Event, number?][] {
       ['damaged', damage]
     ] as const)
       list.push([`action ${id} ${name}`, { type: 'actionFailed', id, credential, error }])
+    list.push([`action ${id} not sent`, { type: 'actionUnsent', id }])
   }
   for (const { id, credential } of ends(node.codes)) {
     const code = { size: 21, modules: '1'.repeat(441), expiresAt: '2030-01-01T00:00:00.000Z', deadline: now + 50 }
     list.push([`code ${id} answered`, { type: 'codeAnswered', id, credential, code }])
     list.push([`code ${id} damaged`, { type: 'codeFailed', id, credential, error: damage }])
+    list.push([`code ${id} lost`, { type: 'codeFailed', id, credential, error: lost }])
   }
+  if (state.codeError) list.push(['code retried', { type: 'codeRetry' }])
   if (state.code) list.push(['code expires', { type: 'tick' }, state.code.deadline])
   if (state.end) list.push(['attempt expires', { type: 'tick' }, state.end.at])
   return list
@@ -143,6 +159,7 @@ function events(node: Node, now: number): [string, Event, number?][] {
 function check(before: Node, after: Node, event: Event, fail: (rule: string) => never) {
   const { state } = after
   const notice = noticeLines(state)
+  if (after.overtaken) fail('an answer is never applied over the answer to a later request')
   if (after.damageAt !== undefined && (!state.damage || state.view || state.code || state.asking))
     fail('known damage withdraws number, code and controls until a later read')
 
@@ -170,7 +187,13 @@ function check(before: Node, after: Node, event: Event, fail: (rule: string) => 
     fail('a code is asked for only while the attempt is open')
   if (wantsCode(state) && !open) fail('no code request after the attempt ended')
 
-  if (event.type === 'credential' && (shown || code || asking || state.outcome || state.action || notice.length))
+  const failedAsk = event.type === 'codeFailed' && before.state.asking?.id === event.id && event.error === lost
+  if (failedAsk && event.credential === before.state.credential && !state.codeError)
+    fail('a code request that failed for another reason is shown')
+  if (state.codeError && (asking || wantsCode(state))) fail('nothing is asked again until the owner retries')
+
+  const told = notice.length && !state.unsent
+  if (event.type === 'credential' && (shown || code || asking || state.outcome || state.action || told))
     fail('a refused or replaced credential clears number, code, outcome and lock')
 
   // No lock is for ever: the action settles, the owner looks, and a read is answered.
@@ -183,8 +206,10 @@ function check(before: Node, after: Node, event: Event, fail: (rule: string) => 
   if (!fair.mounted) then({ type: 'mount', hidden: false })
   then({ type: 'visibility', hidden: false })
   then({ type: 'readStarted' })
-  then({ type: 'readAnswered', seq: fair.issued, credential, view: view('prepared', 'z', 9, fair.now) })
-  if (isLocked(fair) || fair.damage || !fair.view) fail('a later read unlocks the pane and lifts damage')
+  const latest = view('prepared', 'z', 0, fair.now)
+  then({ type: 'readAnswered', seq: fair.issued, credential, view: latest })
+  if (isLocked(fair) || fair.damage) fail('a later read unlocks the pane and lifts damage')
+  if (fair.view !== latest) fail('a read that started after everything is shown, whatever its generation')
 }
 
 function walk(start: Node, length: number): number {
@@ -210,7 +235,7 @@ const after = (node: Node, ...steps: ((node: Node) => Event)[]) =>
   steps.reduce((at, step) => apply(at, step(at), at.state.now + 1), node)
 
 const fresh = after(
-  { state: initialPairing, reads: [], actions: [], codes: [] },
+  { state: initialPairing, reads: [], actions: [], codes: [], newest: 0 },
   () => ({ type: 'mount', hidden: false }),
   () => ({ type: 'readStarted' })
 )

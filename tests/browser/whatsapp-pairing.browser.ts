@@ -1178,6 +1178,157 @@ it('announces another attempt even when the words are the same', async () => {
   expect(await spoken(page).textContent()).toBe('1 minute 40 seconds left to scan.')
 }, 60_000)
 
+/** Answers every state read with an open attempt that ends so many seconds after it was served. */
+const scanningFor = (page: Page, seconds: number) =>
+  page.route('**/owner-api/core/whatsapp', (route) =>
+    route.fulfill({
+      headers: { date: 'Tue, 01 Jan 2030 00:00:00 GMT' },
+      json: {
+        schemaVersion: 1,
+        state: 'awaiting_scan',
+        reason: null,
+        generation: 1,
+        attemptId: 'fixture-attempt',
+        expiresAt: new Date(Date.parse('2030-01-01T00:00:01.000Z') + seconds * 1000).toISOString(),
+        online: false,
+        account: null
+      }
+    })
+  )
+
+it('shows why the code cannot be read, and asks again only on Retry', async () => {
+  const core = await installation()
+  const runtime = fakeRuntime(core)
+  await runtime.run()
+  const { page } = await open(core)
+  await signIn(page, core.token)
+  let requests = 0
+  await page.route('**/owner-api/core/whatsapp/code', (route) => {
+    requests++
+    return route.fulfill({ status: 403, json: { error: 'origin_refused' } })
+  })
+  await press(page, 'Show Code')
+  await pane(page)
+    .getByRole('alert')
+    .getByText('This page is not on the core’s own address.', { exact: false })
+    .waitFor({ timeout: 8000 })
+  await page.waitForTimeout(2500)
+  expect(requests).toBe(1)
+  await pane(page).getByRole('button', { name: 'Cancel', exact: true }).waitFor()
+  await page.unroute('**/owner-api/core/whatsapp/code')
+  await runtime.code(FIRST)
+  await press(page, 'Retry')
+  await code(page).waitFor()
+}, 60_000)
+
+it('takes a cut-off 403 for a refused address and moves focus on to damaged state', async () => {
+  const core = await installation()
+  const { page } = await open(core)
+  await signIn(page, core.token)
+  await title(page, 'Prepare the WhatsApp Runtime')
+  const answer = async (status: number, body: string) => {
+    await page.unroute('**/owner-api/core/whatsapp')
+    await page.route('**/owner-api/core/whatsapp', (route) =>
+      route.fulfill({ status, contentType: 'application/json', body })
+    )
+  }
+  const alert = pane(page).getByRole('alert')
+  await answer(403, '{"err')
+  await refocus(page)
+  await alert.getByText('The Core Refused This Address', { exact: true }).waitFor({ timeout: 5000 })
+  expect(await alert.getByText(/Owner Token/).count()).toBe(0)
+  const retry = pane(page).getByRole('button', { name: 'Retry', exact: true })
+  await retry.focus()
+  await answer(503, '{"error":"whatsapp_unavailable"}')
+  await page.keyboard.press('Enter')
+  await alert.getByText(/damaged or was replaced/).waitFor()
+  await focused(page)
+}, 60_000)
+
+it('announces the end of the countdown once', async () => {
+  const core = await installation()
+  const { page } = await open(core)
+  await signIn(page, core.token)
+  await title(page, 'Prepare the WhatsApp Runtime')
+  await page.route('**/owner-api/core/whatsapp/code', (route) =>
+    route.fulfill({ status: 409, json: { error: 'code_pending' } })
+  )
+  await scanningFor(page, 4)
+  await refocus(page)
+  await expect.poll(() => spoken(page).textContent(), { timeout: 10_000 }).toBe('The time to scan has ended.')
+  await spoken(page).evaluate((element) => {
+    const view = globalThis as unknown as {
+      MutationObserver: new (seen: () => void) => { observe(of: unknown, what: object): void }
+      spokenChanges: number
+    }
+    view.spokenChanges = 0
+    new view.MutationObserver(() => view.spokenChanges++).observe(element, {
+      childList: true,
+      characterData: true,
+      subtree: true
+    })
+  })
+  await page.unroute('**/owner-api/core/whatsapp')
+  await page.route('**/owner-api/core/whatsapp', (route) =>
+    route.fulfill({
+      json: {
+        schemaVersion: 1,
+        state: 'expired',
+        reason: 'timeout',
+        generation: 1,
+        attemptId: 'fixture-attempt',
+        expiresAt: null,
+        online: false,
+        account: null
+      }
+    })
+  )
+  await refocus(page)
+  await title(page, 'The Code Expired')
+  await page.waitForTimeout(500)
+  expect(await page.evaluate('globalThis.spokenChanges')).toBe(0)
+  expect(await spoken(page).textContent()).toBe('The time to scan has ended.')
+}, 60_000)
+
+it('reads on until a confirmed runtime is online, and no longer', async () => {
+  const { runtime, page } = await scanning()
+  await runtime.linked()
+  await press(page, 'Confirm +' + ACCOUNT)
+  await pane(page).getByText('Offline', { exact: true }).waitFor()
+  await runtime.connected()
+  // No focus change and no action.
+  await pane(page).getByText('Online', { exact: true }).waitFor({ timeout: 8000 })
+  let reads = 0
+  page.on('request', (request) => {
+    if (request.url().endsWith('/core/whatsapp')) reads++
+  })
+  await page.waitForTimeout(6000)
+  expect(reads).toBe(0)
+}, 60_000)
+
+it('never sends a refused action again after sign-in, and says that it was not sent', async () => {
+  const { core, runtime, page } = await scanning()
+  await runtime.linked()
+  await title(page, 'Is This the Bot’s Number?')
+  let confirms = 0
+  await page.route('**/owner-api/core/whatsapp/confirm', (route) => {
+    confirms++
+    return confirms === 1 ? route.fulfill({ status: 401, json: { error: 'owner_token_required' } }) : route.continue()
+  })
+  await press(page, 'Confirm +' + ACCOUNT)
+  await page.getByPlaceholder('owner token').fill(core.token)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await pane(page)
+    .getByText('The action was not sent. Sign in and try again.', { exact: true })
+    .waitFor({ timeout: 8000 })
+  await title(page, 'Is This the Bot’s Number?')
+  await page.waitForTimeout(1000)
+  expect(confirms).toBe(1)
+  expect((await core.view()).state).toBe('linked_unapproved')
+  await press(page, 'Confirm +' + ACCOUNT)
+  await title(page, 'Account Linked')
+}, 60_000)
+
 it('keeps a valid code and drops an expired one whatever the browser clock says', async () => {
   const core = await installation()
   const runtime = fakeRuntime(core)

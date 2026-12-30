@@ -93,6 +93,58 @@ describe('the pairing answers the dashboard accepts', () => {
     await expect(core.whatsapp()).resolves.toMatchObject({ ...view })
   })
 
+  const next = (f: Fixture) => ({ expectedGeneration: f.link.view().generation })
+  const actions: [string, (f: Fixture) => [unknown, () => Promise<unknown>]][] = [
+    [
+      'Show Code',
+      (f) => {
+        f.sync()
+        const asked = next(f)
+        return [f.link.pair(asked), () => core.pairWhatsApp(asked.expectedGeneration)]
+      }
+    ],
+    ['Confirm', (f) => asked(f.linked(), (attemptId) => [f.link.confirm({ attemptId }), core.confirmWhatsApp])],
+    ['Cancel', (f) => asked(f.pair(), (attemptId) => [f.link.cancel({ attemptId }), core.cancelWhatsApp])],
+    [
+      'a Cancel of a confirmed account',
+      (f) => asked(ready(f).attemptId!, (attemptId) => [f.link.cancel({ attemptId }), core.cancelWhatsApp])
+    ],
+    [
+      'a Cancel that another attempt overtook',
+      (f) => {
+        const first = f.pair()
+        f.link.cancel({ attemptId: first })
+        f.pair()
+        return asked(first, (attemptId) => [f.link.cancel({ attemptId }), core.cancelWhatsApp])
+      }
+    ],
+    [
+      'Unlink',
+      (f) => {
+        ready(f)
+        return unlinking(f)
+      }
+    ],
+    ['an Unlink before any runtime', unlinking]
+  ]
+  function asked(
+    attemptId: string,
+    run: (attemptId: string) => [unknown, (attemptId: string) => Promise<unknown>]
+  ): [unknown, () => Promise<unknown>] {
+    const [answer, ask] = run(attemptId)
+    return [answer, () => ask(attemptId)]
+  }
+  function unlinking(f: Fixture): [unknown, () => Promise<unknown>] {
+    const body = next(f)
+    return [f.link.unlink(body), () => core.unlinkWhatsApp(body.expectedGeneration)]
+  }
+
+  it.each(actions)('takes the real answer to %s', async (_name, run) => {
+    const [answer, ask] = run(fixture())
+    answers(answer)
+    await expect(ask()).resolves.toMatchObject(answer as object)
+  })
+
   it('takes the real code answer', async () => {
     const f = fixture()
     const attemptId = f.pair()
