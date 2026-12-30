@@ -1,7 +1,7 @@
 # ADR-0239: Hold Merges and Host Deploys
 
 - **Date:** 2026-12-30
-- **Status:** Accepted
+- **Status:** Accepted. The deploy hold ended with [ADR-0250](0250-rehearse-on-a-copy-then-switch-the-host.md)
 - **Group:** [Deployment](README.md#deployment)
 - **Supersedes:** the auto-merge rule of [ADR-0210](0210-test-native-images-in-parallel-shards-and-auto-merge.md)
 

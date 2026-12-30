@@ -652,10 +652,11 @@ Nothing here changes production. Any failure removes what the deploy made and le
    by tag.
 4. **Room.** Free disk must cover two database copies plus twice the core's own stop threshold, else defer as
    `low_disk`.
-5. **Rehearsal.** Take a verified online backup of the database into a private folder, with the character packs, and
-   the new `config.yml`. Start the new version there in [standby](#standby), on a private port and its own network,
-   with none of production's folders writable. Require health, the built page, the chat list, the owner dashboard and
-   the synthetic turn. Measure the time from its start to its first ready answer. Then remove it and the folder.
+5. **Rehearsal.** Take a verified online backup of the database into a private folder, with the character packs, the
+   agents gateway token and the new `config.yml`. Start the new version there in [standby](#standby), on a private port
+   and its own network, with none of production's folders writable. Require health, the built page, the chat list, the
+   owner dashboard and the synthetic turn. Measure the time from its start to its first ready answer. Then remove it and
+   the folder.
 6. **Speed.** A new version that took more than 5 seconds to be ready defers as `slow_start`, because it could not
    switch inside the limit.
 
@@ -665,13 +666,14 @@ Nothing here changes production. Any failure removes what the deploy made and le
 8. **Arm the guard.** Write the journal, then start the [guard](#guard-and-recovery), before the first command that
    affects the running core.
 9. **Freeze and look.** Pause the exact container. Read its database for open work: a running or batched turn, a leased
-   job, a claimed agent or photo delivery, an agent file upload, a reserved agent message. Any of them, or a failed
-   read, thaws the core and returns to step 7. Otherwise take a verified backup of the frozen database, at most 5
-   seconds, else thaw and defer. The port still accepts connections while the core is frozen; the clock below starts at
-   the kill.
+   job, a claimed agent or photo delivery, an agent file upload, a reserved agent message. A message that waited longer
+   than 10 minutes counts as abandoned. Any open work, or a failed read, thaws the core and returns to step 7. Otherwise
+   take a verified backup of the frozen database, at most 5 seconds, else thaw and defer. The port still accepts
+   connections while the core is frozen; the clock below starts at the kill.
 10. **Files.** Install the new `compose.yml` and `config.yml`, and select the version in `.env`, each with its original
     in the journal. The other host files wait until step 13.
-11. **Replace.** Kill the frozen container and start the new version on the public port. Watch the port itself, not the
+11. **Replace.** Kill the frozen container, then create and start the new version on the public port.
+    Compose keeps one container for the service, so the new one cannot exist before. Watch the port itself, not the
     kill command's answer. The new core must be ready within 7 seconds of the kill.
 12. **Commit.** The first ready answer makes the new core live, and the journal says so. From here on it is an ordinary
     running core, and nothing kills it without steps 7 to 9.
@@ -700,7 +702,8 @@ joins that network, and a deploy never touches that project or takes the core's 
 - The guard is a small process that outlives the deploy. It holds no lock while the deploy lives. When the deploy ends
   without closing the journal, it takes the deploy lock and then keeps looking for two minutes, because a Docker
   command that was already sent can still land. It thaws the recorded container if it is paused. If no core runs, it
-  restores the files of step 10 when the journal is not committed, and starts the version that `.env` then selects.
+  restores the files of step 10 when the journal is not committed, and starts the version that `.env` then selects. If
+  a core runs, it brings the files of step 10 in line with that core's image.
 - The next deploy finds an open journal before it does anything else. A committed one is closed. Otherwise it finishes
   what the guard does, and stops as `recovered`. It never kills a running core.
 - A journal is private, holds a hash for each file it covers, and is opened without following links. One that is

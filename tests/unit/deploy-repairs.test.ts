@@ -1,15 +1,7 @@
-import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { chmod, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import {
-  applyHostConfigKeys,
-  type DeployHostConfig,
-  type DeployHostOps,
-  runDeployHost,
-  sendNtfy,
-  updateEnvContent,
-  writeInstallEnv
-} from '../../scripts/deploy-host.js'
+import { applyHostConfigKeys, sendNtfy, updateEnvContent, writeInstallEnv } from '../../scripts/deploy-host.js'
 import { probeTurn, syntheticTurnBody, verifyRunnerReachability } from '../../scripts/deploy-turn-probe.js'
 import {
   acquireDeployLock,
@@ -19,7 +11,7 @@ import {
   resolveSiteUrl,
   waitForDeployLock
 } from '../../scripts/updater/ops.js'
-import { type DeployRecord, runUpdate, type UpdaterOps } from '../../scripts/updater/update.js'
+import { runUpdate, type UpdaterOps } from '../../scripts/updater/update.js'
 import * as configLoader from '../../src/config/loader.js'
 import { parseGatewayRequest } from '../../src/gateway/request.js'
 import { tmpDir } from '../support/tmp.js'
@@ -34,101 +26,6 @@ function baseOptions(overrides: Partial<Parameters<typeof createRealOps>[0]> = {
     recordFile: join(tmpDir(), 'deploys.jsonl'),
     run: async () => ({ code: 0, stdout: '', stderr: '' }),
     fetch: (async () => new Response('{}', { status: 200 })) as typeof fetch,
-    ...overrides
-  }
-}
-
-interface DeployFakeControls {
-  running?: string
-  noRunning?: boolean
-  failRunning?: boolean
-  snapshotOk?: boolean
-  healthyScript?: boolean[]
-  syntheticOk?: boolean
-  failStart?: boolean
-  failRollbackStart?: boolean
-  failWriteEnv?: boolean
-}
-
-function createDeployFake(controls: DeployFakeControls = {}) {
-  let clockMs = Date.parse('2026-01-01T00:00:00.000Z')
-  const calls: string[] = []
-  const records: DeployRecord[] = []
-  const alerts: string[] = []
-  const healthyScript = [...(controls.healthyScript ?? [true])]
-  let startCount = 0
-  const ops: DeployHostOps = {
-    async newestRelease() {
-      return undefined
-    },
-    async runningVersion() {
-      calls.push('runningVersion')
-      if (controls.failRunning) throw new Error('docker down')
-      if (controls.noRunning) return undefined
-      return controls.running ?? '1.1.0'
-    },
-    async activeTurns() {
-      calls.push('activeTurns')
-      return 0
-    },
-    async snapshot() {
-      calls.push('snapshot')
-      return controls.snapshotOk ?? true
-    },
-    async pull(version: string) {
-      calls.push(`pull:${version}`)
-    },
-    async start(version: string) {
-      calls.push(`start:${version}`)
-      startCount += 1
-      if (startCount === 1 && controls.failStart) throw new Error('start error')
-      if (startCount > 1 && controls.failRollbackStart) throw new Error('rollback start error')
-    },
-    async healthy() {
-      calls.push('healthy')
-      if (healthyScript.length === 0) return false
-      return healthyScript.shift() ?? false
-    },
-    async syntheticTurn() {
-      calls.push('syntheticTurn')
-      return controls.syntheticOk ?? true
-    },
-    async pruneImages(current: string, previous: string | undefined) {
-      calls.push(`pruneImages:${current}:${previous ?? 'none'}`)
-    },
-    async record(entry: DeployRecord) {
-      calls.push(`record:${entry.outcome}`)
-      records.push(entry)
-    },
-    async alert(message: string) {
-      calls.push('alert')
-      alerts.push(message)
-    },
-    async writeEnv(version: string) {
-      calls.push(`writeEnv:${version}`)
-      if (controls.failWriteEnv) throw new Error('env error')
-    },
-    async sleep(ms: number) {
-      calls.push(`sleep:${ms}`)
-      clockMs += ms
-    },
-    now() {
-      return new Date(clockMs)
-    }
-  }
-  return { ops, calls, records, alerts }
-}
-
-function deployConfig(installDir: string, repoDir: string, overrides: Partial<DeployHostConfig> = {}) {
-  return {
-    version: 'sha-abc1234',
-    installDir,
-    repoDir,
-    waitForIdleMs: 6000,
-    healthTimeoutMs: 6000,
-    pollMs: 2000,
-    lockWaitMs: 5000,
-    syncFiles: false,
     ...overrides
   }
 }
@@ -212,45 +109,6 @@ describe('site health (D2)', () => {
     const starting = createRealOps(baseOptions({ siteUrl: 'http://127.0.0.1:9890', fetch: healthFetch('starting') }))
     expect(await starting.healthy()).toBe(false)
   })
-
-  it('rolls back when the site refuses while the core answers', async () => {
-    const dir = tmpDir()
-    // Four falses fail the health window, then the old image answers again.
-    const { ops, records } = createDeployFake({ healthyScript: [false, false, false, false, true] })
-    const result = await runDeployHost(ops, deployConfig(dir, dir))
-    expect(result).toEqual({ action: 'rolled_back', from: '1.1.0', to: 'sha-abc1234', reason: 'unhealthy' })
-    expect(records[0]).toMatchObject({ outcome: 'rolled_back', reason: 'unhealthy' })
-  })
-})
-
-describe('rollback accounting (D3)', () => {
-  it('records rollback_failed when both starts fail', async () => {
-    const dir = tmpDir()
-    const { ops, records, alerts } = createDeployFake({ failStart: true, failRollbackStart: true })
-    const result = await runDeployHost(ops, deployConfig(dir, dir))
-    expect(result).toEqual({ action: 'rollback_failed', from: '1.1.0', to: 'sha-abc1234', reason: 'start_failed' })
-    expect(records[0]).toMatchObject({ outcome: 'rollback_failed', reason: 'start_failed' })
-    expect(alerts.some((msg) => msg.toLowerCase().includes('service is down'))).toBe(true)
-  })
-
-  it('records rollback_failed with no target on a fresh install that fails to start', async () => {
-    const dir = tmpDir()
-    const { ops, records } = createDeployFake({ noRunning: true, failStart: true })
-    const result = await runDeployHost(ops, deployConfig(dir, dir))
-    expect(result).toEqual({ action: 'rollback_failed', from: undefined, to: 'sha-abc1234', reason: 'start_failed' })
-    expect(records[0]).toMatchObject({ outcome: 'rollback_failed', from: undefined })
-  })
-})
-
-describe('unknown running version (D4)', () => {
-  it('aborts before pull when the running version lookup fails', async () => {
-    const dir = tmpDir()
-    const { ops, calls, records } = createDeployFake({ failRunning: true })
-    const result = await runDeployHost(ops, deployConfig(dir, dir))
-    expect(result).toEqual({ action: 'failed', from: undefined, to: 'sha-abc1234', reason: 'version_failed' })
-    expect(calls).not.toContain('pull:sha-abc1234')
-    expect(records[0]).toMatchObject({ outcome: 'failed_before_start', reason: 'version_failed' })
-  })
 })
 
 describe('snapshot baseline (D5)', () => {
@@ -290,27 +148,6 @@ describe('.env writes (D6)', () => {
     expect(text).toContain('OTHER=keep')
     expect(text).toContain('AIRA_VERSION=sha-new')
     expect((await stat(envFile)).mode & 0o777).toBe(0o600)
-  })
-})
-
-describe('down core snapshot (D7)', () => {
-  it('uses a fresh offline snapshot when the core is down', async () => {
-    const dir = tmpDir()
-    const { ops, calls, alerts } = createDeployFake({ snapshotOk: false, healthyScript: [] })
-    ops.offlineSnapshot = async () => true
-    const result = await runDeployHost(ops, deployConfig(dir, dir))
-    expect(calls).toContain('pull:sha-abc1234')
-    expect(result).toEqual({ action: 'rollback_failed', from: '1.1.0', to: 'sha-abc1234', reason: 'unhealthy' })
-    expect(alerts.some((msg) => msg.includes('fresh offline snapshot'))).toBe(true)
-  })
-
-  it('still aborts when a healthy core fails to snapshot', async () => {
-    const dir = tmpDir()
-    const { ops, calls, records } = createDeployFake({ snapshotOk: false, healthyScript: [true] })
-    const result = await runDeployHost(ops, deployConfig(dir, dir))
-    expect(result).toEqual({ action: 'failed', from: '1.1.0', to: 'sha-abc1234', reason: 'snapshot_failed' })
-    expect(calls).not.toContain('pull:sha-abc1234')
-    expect(records[0]).toMatchObject({ outcome: 'failed_before_start', reason: 'snapshot_failed' })
   })
 })
 
@@ -439,32 +276,6 @@ describe('config sync (D7)', () => {
     const merged = applyHostConfigKeys(repoConfig, "llm:\n  transport: 'api'\n")
     expect(merged).toContain("hostDataDir: ''")
     expect(merged).toContain('selfIds: []')
-  })
-
-  it('syncs compose and config files end to end on deploy', async () => {
-    const installDir = tmpDir()
-    const repoDir = tmpDir()
-    await mkdir(join(repoDir, 'deploy'), { recursive: true })
-    await writeFile(join(repoDir, 'deploy', 'compose.yml'), 'services:\n  aira:\n    image: new\n', 'utf8')
-    await writeFile(join(repoDir, 'config.yml'), repoConfig, 'utf8')
-    await writeFile(join(installDir, 'compose.yml'), 'services:\n  aira:\n    image: old\n', 'utf8')
-    await writeFile(
-      join(installDir, 'config.yml'),
-      repoConfig.replace("hostDataDir: ''", "hostDataDir: '/home/user/aira/data'"),
-      'utf8'
-    )
-    await writeFile(join(installDir, '.env'), 'AIRA_IMAGE=ghcr.io/tolonglabs/aira\nAIRA_VERSION=v1.1.0\n', 'utf8')
-
-    const { ops } = createDeployFake({ running: 'v1.1.0' })
-    ops.writeEnv = (version) => writeInstallEnv(join(installDir, '.env'), 'ghcr.io/tolonglabs/aira', version)
-    const result = await runDeployHost(ops, deployConfig(installDir, repoDir, { syncFiles: true }))
-    expect(result).toEqual({ action: 'deployed', from: 'v1.1.0', to: 'sha-abc1234' })
-    expect(await readFile(join(installDir, 'compose.yml'), 'utf8')).toBe('services:\n  aira:\n    image: new\n')
-    const config = await readFile(join(installDir, 'config.yml'), 'utf8')
-    expect(config).toContain("hostDataDir: '/home/user/aira/data'")
-    const env = await readFile(join(installDir, '.env'), 'utf8')
-    expect(env).toContain('AIRA_VERSION=sha-abc1234')
-    expect((await stat(join(installDir, '.env'))).mode & 0o777).toBe(0o600)
   })
 })
 

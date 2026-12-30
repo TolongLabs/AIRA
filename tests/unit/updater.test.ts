@@ -618,7 +618,7 @@ describe('createRealOps', () => {
     const stubborn = makeFakeSpawn(true)
     const stubbornRun = createSpawnRun(stubborn.spawnFn)
     const stubbornPromise = execChecked(stubbornRun, 'docker', ['compose', 'up', '-d', 'aira'])
-    const stubbornRejection = expect(stubbornPromise).rejects.toThrow(/docker compose timed out after 90s/)
+    const stubbornRejection = expect(stubbornPromise).rejects.toThrow(/docker compose up timed out after 90s/)
 
     await vi.advanceTimersByTimeAsync(DOCKER_TIMEOUT_MS)
     expect(stubborn.killed).toEqual(['SIGTERM'])

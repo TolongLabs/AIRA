@@ -547,14 +547,14 @@ Images, deploys, repository process, records of failures and retention checks. 2
 | ID       | Date       | Decision                                                               | Status                   |
 | -------- | ---------- | ---------------------------------------------------------------------- | ------------------------ |
 | ADR-0163 | 2026-11-15 | [Build One Container Image per Tagged Release][ADR-0163]               | Superseded by [ADR-0164] |
-| ADR-0164 | 2026-11-17 | [Deploy Every Merge to `main` Through a Self-Hosted Runner][ADR-0164]  | Held by [ADR-0239]       |
+| ADR-0164 | 2026-11-17 | [Deploy Every Merge to `main` Through a Self-Hosted Runner][ADR-0164]  | Amended by [ADR-0250]    |
 | ADR-0165 | 2026-11-16 | [Install as One Folder][ADR-0165]                                      | Accepted                 |
 | ADR-0166 | 2026-11-17 | [Assign Every Issue][ADR-0166]                                         | Accepted                 |
 | ADR-0167 | 2026-11-17 | [Require the Pull Request Template Header][ADR-0167]                   | Accepted                 |
 | ADR-0168 | 2026-11-17 | [Record Failed Model Attempts and Arrival-to-Return Latency][ADR-0168] | Accepted                 |
 | ADR-0169 | 2026-11-17 | [Append Operator Alerts to `alerts.jsonl`][ADR-0169]                   | Accepted                 |
 | ADR-0170 | 2026-11-15 | [Build One Container Image per Tagged Release][ADR-0170]               | Superseded by [ADR-0171] |
-| ADR-0171 | 2026-11-17 | [Deploy Every Merge to `main` Through a Self-Hosted Runner][ADR-0171]  | Held by [ADR-0239]       |
+| ADR-0171 | 2026-11-17 | [Deploy Every Merge to `main` Through a Self-Hosted Runner][ADR-0171]  | Amended by [ADR-0250]    |
 | ADR-0172 | 2026-11-16 | [Install as One Folder][ADR-0172]                                      | Accepted                 |
 | ADR-0173 | 2026-11-17 | [Assign Every Issue][ADR-0173]                                         | Accepted                 |
 | ADR-0174 | 2026-11-17 | [Require the Pull Request Template Header][ADR-0174]                   | Accepted                 |

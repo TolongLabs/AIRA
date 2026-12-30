@@ -7,9 +7,8 @@ For a new standalone installation, use the [installation and troubleshooting gui
 private dashboard, host CLI, compatible Hermes attachment and explicit stable-image updates. Standalone uses its
 own owner credential; do not copy the legacy owner-service configuration into it.
 
-The procedures below describe the existing legacy host. Its automatic deploys are
-[held](trd/deployment.md#deploy-hold): a push to `main` no longer changes it. See
-[`docs/trd/deployment.md`](trd/deployment.md).
+The procedures below describe the existing legacy host. A push to `main`
+deploys to it automatically. See [`docs/trd/deployment.md`](trd/deployment.md#deploy).
 
 ## Host Layout
 
@@ -63,21 +62,26 @@ and revision checks. After changing deployment configuration, use System Health 
 
 ## Deploy
 
-**Deploys are held.** A merge to `main` builds an image and then reports that nothing was deployed. See [Deploy
-Hold](trd/deployment.md#deploy-hold). Do not take a merged fix for a deployed one: check the running image instead.
-Never rerun a CI run from before the hold, because it still deploys.
+A merge to `main` deploys by itself. The deploy tries the new version on a copy of the data, waits for an idle moment
+and then switches in one short step. The [deploy contract](trd/deployment.md#deploy) has the full sequence. A red
+`deploy` job means that the commit is not live: check the running image, not the merge.
 
-An owner can start `scripts/deploy-host.ts` by hand. It waits for an idle turn, snapshots, pulls, rewrites `.env` in
-place, recreates the container, polls health and sends one synthetic turn. On failure it restarts the
-previous image; it never restores data. The full sequence is in
-[`docs/trd/deployment.md`](trd/deployment.md#deploy).
+Each run adds one line to `deploys.jsonl` in the install folder. The timer path writes `/var/lib/aira/deploys.jsonl`.
 
-![How a merge became a running container before the hold](diagrams/release-deploy.svg)
+| Outcome                                              | What It Means                                         | What to Do                                                                |
+| ---------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------- |
+| `deferred`                                           | Nothing changed. The reason says why.                 | Fix the reason if it stays. The next push tries again.                    |
+| `failed`                                             | The new version was not started, or never got ready.  | Read the reason. `journal_unreadable` and `unsafe_install` need an owner. |
+| `rolled_back`                                        | The previous version runs again.                      | Fix the new version.                                                      |
+| `rollback_failed`                                    | The previous version was not ready in time.           | Check the host now.                                                       |
+| `recovered`                                          | An interrupted deploy was finished. Nothing new runs. | Push again, or let the next push deploy.                                  |
+| `deployed_site_failed`, `deployed_host_files_failed` | The new core is live, but a part beside it is not.    | Repair that part. The core stays.                                         |
 
-To recover from a failed or half-finished deploy, read the append-only record: `deploys.jsonl` in the install
-folder for this script, or `/var/lib/aira/deploys.jsonl` for the timer path. `failed_before_start` means nothing
-was started; `rolled_back` means a start, health or turn check failed and the previous image was restarted. When
-the rollback itself failed, start the previous image by hand with its `AIRA_VERSION`.
+- **`photo_route_active`:** the legacy photo route is on, and a photo that arrives during the switch can be lost. To
+  accept that, set `AIRA_DEPLOY_ACCEPT_PHOTO_LOSS=1` in the install's `.env`.
+- **`install_drift`:** the running container does not match the installed Compose files. Bring them in line by hand.
+- **A stopped core:** run `scripts/deploy-host.ts` on the host with `--recover`. It refuses a core that is not stopped.
+- **Never rerun an old deploy job.** A run from before this deploy contract executes its own old script.
 
 ## Health Check
 

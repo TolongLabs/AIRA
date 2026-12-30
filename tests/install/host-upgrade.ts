@@ -1,0 +1,981 @@
+// Rehearses the host deploy end to end on disposable installs (docs/trd/deployment.md#deploy).
+//
+//   bun tests/install/host-upgrade.ts --image <running image> [--only <case,...>] [--report <file>]
+//
+// It runs the real scripts/deploy-host.ts against real containers and a real database. Only the edges are fake: the
+// model, the owner service, systemctl, and `git ls-remote`. A synthetic gateway sends messages all the time and
+// retries as the real one does (docs/trd/system.md#when-the-core-is-slow-or-down). The cases run in parallel groups,
+// each with its own folders, ports, image name and Compose project, which it removes. It never contacts a registry,
+// a model provider or WhatsApp.
+import { execFileSync, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import http from 'node:http'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { parseArgs } from 'node:util'
+
+const { values: options } = parseArgs({
+  options: {
+    image: { type: 'string' },
+    only: { type: 'string' },
+    report: { type: 'string' },
+    /** Set for a group's own process: the compiled code it builds candidates from. */
+    dist: { type: 'string' }
+  }
+})
+if (!options.image) {
+  process.stderr.write('--image is required: the image the host runs now\n')
+  process.exit(2)
+}
+
+const REPO = resolve(import.meta.dirname, '../..')
+/** Cases of one group run one after another on one install. */
+const GROUPS = [
+  ['busy', 'stale', 'stopped', 'install-drift', 'low-disk', 'bad-candidate', 'slow-start'],
+  ['open-work', 'late-commit', 'failed-unit', 'site-down'],
+  ['killed-rehearsal', 'killed-paused', 'killed-pause-in-flight'],
+  ['killed-switch', 'fails-after-switch', 'upgrade'],
+  ['agents-on']
+]
+
+interface Row {
+  case: string
+  result: 'pass' | 'fail'
+  observed: string
+}
+
+async function orchestrate(): Promise<void> {
+  const started = Date.now()
+  const root = mkdtempSync(join(tmpdir(), 'aira-rh-dist-'))
+  const chosen = options.only?.split(',')
+  const rows: Row[] = []
+  try {
+    const dist = join(root, 'dist')
+    execFileSync('bunx', ['tsc', '-p', 'tsconfig.build.json', '--outDir', dist], { cwd: REPO })
+    cpSync(join(REPO, 'src/storage/migrations'), join(dist, 'src/storage/migrations'), { recursive: true })
+    const groups = GROUPS.map((names) => names.filter((name) => !chosen || chosen.includes(name))).filter(
+      (names) => names.length
+    )
+    await Promise.all(
+      groups.map(async (names, index) => {
+        // Apart, so that the groups' ports and names differ and their first starts do not all coincide.
+        await sleep(index * 2000)
+        const args = ['tests/install/host-upgrade.ts', '--image', options.image!, '--dist', dist]
+        const child = spawn('bun', [...args, '--only', names.join()], {
+          cwd: REPO,
+          stdio: ['ignore', 'pipe', 'inherit']
+        })
+        let text = ''
+        child.stdout.on('data', (chunk: Buffer) => {
+          text += chunk
+          const lines = text.split('\n')
+          text = lines.pop()!
+          for (const line of lines.filter((item) => item.startsWith('{"case"'))) {
+            const row = JSON.parse(line) as Row
+            rows.push(row)
+            process.stdout.write(`${row.result} ${row.case}: ${row.observed}\n`)
+          }
+        })
+        await new Promise((done) => child.on('close', done))
+        for (const name of names)
+          if (!rows.some((row) => row.case === name)) rows.push({ case: name, result: 'fail', observed: 'not run' })
+      })
+    )
+    if (options.report) {
+      const from = execFileSync('docker', ['image', 'inspect', '--format', '{{.Id}}', options.image!], {
+        encoding: 'utf8'
+      }).trim()
+      writeFileSync(options.report, `${JSON.stringify({ schemaVersion: 1, from, rows }, null, 2)}\n`)
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+  const failed = rows.filter((row) => row.result === 'fail').map((row) => row.case)
+  process.stdout.write(
+    `${rows.length - failed.length}/${rows.length} passed in ${Math.round((Date.now() - started) / 1000)} s` +
+      `${failed.length ? `; failed: ${failed.join(', ')}` : ''}\n`
+  )
+  process.exit(rows.length > 0 && failed.length === 0 ? 0 : 1)
+}
+
+async function group(names: string[], dist: string): Promise<void> {
+  const HEAD = 'a'.repeat(40)
+  const root = mkdtempSync(join(tmpdir(), 'aira-rh-'))
+  const install = join(root, 'aira')
+  const home = join(root, 'home')
+  const bin = join(root, 'bin')
+  const project = `airarh${process.pid}`
+  // A private name, because a deploy prunes every other tag of its image.
+  const IMAGE = `localhost/${project}`
+  // Versions carry the process id, so two rehearsals on one machine never share an image tag.
+  const id = process.pid.toString(16).padStart(6, '0')
+  const [OLD, NEW] = [`sha-0${id}`, `sha-1${id}`]
+  const port = 20_000 + (process.pid % 2_500) * 4
+  const [core, site, agents, model] = [port, port + 1, port + 2, port + 3]
+  const realDocker = execFileSync('sh', ['-c', 'command -v docker'], { encoding: 'utf8' }).trim()
+  const rehearsalProject = `aira-rehearsal-${createHash('sha256').update(install).digest('hex').slice(0, 10)}`
+
+  const docker = (...args: string[]) =>
+    execFileSync(realDocker, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  const compose = (...args: string[]) => docker('compose', '-p', project, '-f', join(install, 'compose.yml'), ...args)
+  const containerId = () => compose('ps', '-a', '-q', '--no-trunc', 'aira')
+  const inspect = (format: string) => docker('inspect', '--format', format, containerId())
+  const python = (code: string, ...args: string[]) =>
+    execFileSync('python3', ['-I', '-c', code, ...args], { encoding: 'utf8' })
+  const database = join(install, 'data', 'aira.db')
+  const query = (sql: string): unknown[][] =>
+    JSON.parse(
+      python(
+        'import json,sqlite3,sys\nd=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True,timeout=10)\nprint(json.dumps(d.execute(sys.argv[2]).fetchall()))',
+        database,
+        sql
+      )
+    )
+  const execute = (sql: string) =>
+    python(
+      'import sqlite3,sys\nd=sqlite3.connect(sys.argv[1],timeout=10)\nd.executescript(sys.argv[2])\nd.close()',
+      database,
+      sql
+    )
+
+  function script(name: string, text: string) {
+    writeFileSync(join(bin, name), `#!/bin/bash\n${text}`)
+    chmodSync(join(bin, name), 0o755)
+  }
+
+  /** Answers 503 on one route, in every core but a rehearsal's, which has AIRA_STANDBY in its environment. */
+  const refuse = (route: string) => `
+const http = require('node:http')
+if (process.env.AIRA_STANDBY !== '1') {
+  const emit = http.Server.prototype.emit
+  http.Server.prototype.emit = function (name, request, response) {
+    if (name !== 'request' || request.url !== '${route}') return emit.apply(this, arguments)
+    response.writeHead(503).end('{}')
+    return true
+  }
+}
+`
+  /** A public core that hangs before it listens: never ready, and it never answers anyone. */
+  const HANG = `if (process.env.AIRA_STANDBY !== '1' && process.argv[1]?.endsWith('index.js'))
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)`
+  const SLOW = `if (process.argv[1]?.endsWith('index.js'))
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 7000)`
+
+  const candidates = new Map<string, { version: string; image: string }>()
+
+  /** A candidate made from the running image, with this checkout's code. */
+  function candidate(tag: string, probe?: string, preload?: string): { version: string; image: string } {
+    const known = candidates.get(tag)
+    if (known) return known
+    const name = `${project}-${tag}`
+    docker('create', '--name', name, '--label', `rehearsal=${project}`, options.image!)
+    docker('cp', `${dist}/.`, `${name}:/app/dist`)
+    if (probe !== undefined) {
+      writeFileSync(join(root, 'probe.js'), probe)
+      docker('cp', join(root, 'probe.js'), `${name}:/app/dist/scripts/deploy-turn-probe.js`)
+    }
+    const changes = ['--change', `ENV AIRA_BUILD_SHA=${HEAD}`]
+    if (preload !== undefined) {
+      writeFileSync(join(root, 'preload.cjs'), preload)
+      docker('cp', join(root, 'preload.cjs'), `${name}:/app/preload.cjs`)
+      changes.push('--change', 'ENV NODE_OPTIONS=--require=/app/preload.cjs')
+    }
+    // Every case but the plain ones gets a version of its own, so that each has something to switch to.
+    const version = tag === 'good' ? NEW : `sha-${candidates.size + 2}${id}`
+    docker('commit', ...changes, name, `${IMAGE}:${project}-${tag}`)
+    docker('rm', name)
+    const made = { version, image: docker('image', 'inspect', '--format', '{{.Id}}', `${IMAGE}:${project}-${tag}`) }
+    candidates.set(tag, made)
+    return made
+  }
+
+  function prepare() {
+    for (const dir of [install, join(install, 'data'), join(install, 'dir'), join(install, 'unset'), home, bin])
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+    mkdirSync(join(home, '.hermes', 'brain'), { recursive: true })
+    writeFileSync(join(home, '.hermes', 'brain', '.site-token'), 'synthetic-token')
+    let config = readFileSync(join(REPO, 'config.yml'), 'utf8')
+    const swap = (from: RegExp, to: string) => {
+      if (!from.test(config)) throw new Error(`config.yml changed: ${from}`)
+      config = config.replace(from, to)
+    }
+    swap(/provider: 'anthropic'/, "provider: 'openai-compatible'")
+    swap(/model: 'claude-[\w-]+'/, "model: 'fixture'")
+    swap(/baseUrl: 'https:\/\/api\.anthropic\.com'/, "baseUrl: 'http://fixture-model:18555/v1'")
+    swap(/baseUrl: 'https:\/\/api-inference[^']+'/, "baseUrl: 'http://fixture-model:18555/v1'")
+    swap(/model: 'jev-latest'/, "model: ''")
+    swap(/provider: 'exa'/, "provider: 'off'")
+    swap(/hostDataDir: ''/, `hostDataDir: '${install}/data'`)
+    swap(/batchMs: 1500/, 'batchMs: 50')
+    writeFileSync(join(install, 'config.yml'), config)
+    writeFileSync(join(install, 'compose.yml'), readFileSync(join(REPO, 'deploy', 'compose.yml')))
+    docker('image', 'tag', options.image!, `${IMAGE}:${OLD}`)
+    const env = {
+      COMPOSE_PROJECT_NAME: project,
+      LLM_API_KEY: 'synthetic',
+      LLM_FALLBACK_API_KEY: 'synthetic',
+      AIRA_PORT: core,
+      AIRA_SITE_PORT: site,
+      AIRA_AGENTS_PORT: agents,
+      AIRA_DATA_DIR: `${install}/data`,
+      AIRA_DIRECTORY_DIR: `${install}/dir`,
+      AIRA_IMAGE: IMAGE,
+      AIRA_VERSION: OLD
+    }
+    const text = Object.entries(env).map(([key, value]) => `${key}=${value}\n`)
+    writeFileSync(join(install, '.env'), text.join(''), { mode: 0o600 })
+
+    // The candidates exist only on this machine, so a digest reference resolves to the local image. A pause can be
+    // made to wait, so that the deploy can die, or work can arrive, while it is outstanding.
+    script(
+      'docker',
+      `args=()
+for a in "$@"; do case "$a" in ${IMAGE}@sha256:*) args+=("\${a#*@}") ;; *) args+=("$a") ;; esac; done
+if [ "\${args[0]}" = pull ]; then exec ${realDocker} image inspect --format pulled "\${args[1]}"; fi
+if [ "\${args[0]}" = pause ] && [ -e ${root}/slow-pause ]; then
+  delay=$(cat ${root}/slow-pause); rm ${root}/slow-pause; touch ${root}/pausing; sleep "$delay"
+  ${realDocker} "\${args[@]}" >/dev/null && touch ${root}/paused; exit 0
+fi
+exec ${realDocker} "\${args[@]}"
+`
+    )
+    script('git', `printf '%s\\trefs/heads/main\\n' "$(cat ${root}/head)"\n`)
+    script(
+      'systemctl',
+      `s=${root}/units; mkdir -p $s; shift; verb=$1; shift
+[ "$1" = --now ] && { now=1; shift; }
+case "$verb" in
+  is-enabled) [ -e $s/$1.enabled ] && echo enabled || { echo disabled; exit 1; } ;;
+  is-active) [ -e $s/$1.active ] && echo active || { echo inactive; exit 3; } ;;
+  enable) for u in "$@"; do [ -e ${root}/fail-units ] && exit 1; touch $s/$u.enabled; [ -n "$now" ] && touch $s/$u.active; done ;;
+  disable) rm -f $s/$1.enabled ;; stop) rm -f $s/$1.active ;; start | restart) touch $s/$1.active ;;
+esac
+exit 0
+`
+    )
+    writeFileSync(join(root, 'head'), HEAD)
+    writeFileSync(join(root, 'bundle.mjs'), 'export {}\n')
+  }
+
+  const MODEL = `
+import http from 'node:http'; import { rmSync } from 'node:fs'
+const calls = {}; let delay = 30
+const text = 'Synthetic reply.'
+http.createServer((q, r) => { let b = ''; q.on('data', (d) => (b += d)); q.on('end', () => {
+  r.setHeader('content-type', 'application/json')
+  if (q.url.startsWith('/set/')) { delay = Number(q.url.slice(5)); return r.end('{}') }
+  if (q.url === '/calls') return r.end(JSON.stringify(calls))
+  const mid = (b.match(/token (m[0-9]+)/g) ?? ['?']).at(-1).slice(6); calls[mid] = (calls[mid] ?? 0) + 1
+  const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
+  const base = { id: 'x', model: 'fixture' }
+  setTimeout(() => {
+    if (!JSON.parse(b).stream) return r.end(JSON.stringify({ ...base, object: 'chat.completion', usage,
+      choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: text } }] }))
+    r.setHeader('content-type', 'text/event-stream')
+    const part = (delta, finish_reason, more = {}) => r.write('data: ' + JSON.stringify({ ...base,
+      object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason }], ...more }) + '\\n\\n')
+    part({ role: 'assistant', content: text }, null); part({}, 'stop', { usage }); r.end('data: [DONE]\\n\\n')
+  }, delay) }) }).listen(18555, '0.0.0.0')
+rmSync('/owner/owner-api.sock', { force: true })
+http.createServer((q, r) => { r.setHeader('content-type', 'application/json')
+  r.end(JSON.stringify({ services: {}, recent: [] })) }).listen('/owner/owner-api.sock')
+`
+
+  /** Stands in for the agents proxy: it asks for the health route all the time, and keeps one client waiting. */
+  const PROXY = `
+import http from 'node:http'; import net from 'node:net'; import dns from 'node:dns/promises'
+const log = (kind, value) => console.log(JSON.stringify({ ms: Date.now(), kind, value: String(value) }))
+setInterval(async () => {
+  const found = await dns.lookup('aira', { all: true }).catch(() => [])
+  log('names', found.length)
+  const request = http.get({ host: 'aira', port: 9884, path: '/healthz', agent: false, timeout: 1000,
+    headers: { host: 'agents.invalid', 'x-aira-client-ip': '192.0.2.1' } },
+    (response) => { response.resume(); log('probe', response.statusCode) })
+  request.on('timeout', () => request.destroy()); request.on('error', (error) => log('probe', error.code))
+}, 100)
+const wait = () => {
+  const socket = net.connect(9884, 'aira', () => { log('wait', 'open')
+    socket.write('GET /mcp HTTP/1.1\\r\\nHost: agents.invalid\\r\\n') })
+  socket.resume() // or a close behind unread data is never seen
+  socket.on('error', () => {}); socket.on('close', () => { log('wait', 'closed'); setTimeout(wait, 500) })
+}
+wait()
+`
+
+  const SEED = `
+import { createApp } from '/app/dist/src/app.js'
+import { loadConfig } from '/app/dist/src/config/loader.js'
+import { ensureChat, setChatStatus } from '/app/dist/src/settings/chats.js'
+import { setSetting } from '/app/dist/src/settings/settings.js'
+const app = await createApp({ config: loadConfig('config.yml'), env: { LLM_API_KEY: 'x', LLM_FALLBACK_API_KEY: 'x' } })
+for (let i = 0; i < 8; i++) {
+  const chat = ensureChat(app.storage, { waId: 'fixture-' + i, type: 'dm' })
+  setSetting(app.storage, { level: 'chat', scope: chat.chatId, key: 'character', value: 'example', actor: 'fixture' })
+  setChatStatus(app.storage, { chatId: chat.chatId, status: 'active', actor: 'fixture' })
+}
+await app.close()
+`
+
+  const modelCall = async (path: string) => (await fetch(`http://127.0.0.1:${model}${path}`)).json()
+  const coreReady = () => until('core ready', async () => (await fetch(`http://127.0.0.1:${core}/health`)).ok, 30_000)
+
+  async function until(what: string, test: () => Promise<boolean> | boolean, ms = 30_000) {
+    const deadline = Date.now() + ms
+    while (Date.now() < deadline) {
+      try {
+        if (await test()) return
+      } catch {}
+      await sleep(100)
+    }
+    throw new Error(`timed out: ${what}`)
+  }
+
+  async function startInstall() {
+    writeFileSync(join(root, 'seed.mjs'), SEED)
+    writeFileSync(join(root, 'model.mjs'), MODEL)
+    const mounts = ['-v', `${install}/data:/data`, '-v', `${install}/config.yml:/app/config.yml:ro`]
+    const seed = ['-v', `${root}/seed.mjs:/app/seed.mjs:ro`, '--entrypoint', 'node', options.image!, 'seed.mjs']
+    docker('run', '--rm', '--network', 'none', '--label', `rehearsal=${project}`, ...mounts, ...seed)
+    compose('up', '-d', 'aira')
+    docker(
+      ...['run', '-d', '--name', `${project}-model`, '--network', `${project}_default`],
+      ...['--network-alias', 'fixture-model', '-p', `127.0.0.1:${model}:18555`, '-v', `${root}/model.mjs:/m.mjs:ro`],
+      ...['-v', `${install}/dir:/owner`, '--no-healthcheck', '--entrypoint', 'node', options.image!, '/m.mjs']
+    )
+    await coreReady()
+    await until('model ready', async () => Boolean(await modelCall('/calls')))
+  }
+
+  /** The text of an answer. A stream that ends without its last line was cut off, which is a failure. */
+  function answerText(body: string, stream: boolean): string {
+    if (!stream) return JSON.parse(body).choices[0].message.content
+    const events = body.split('\n').filter((line) => line.startsWith('data: '))
+    if (events.at(-1) !== 'data: [DONE]') throw new Error(`cut off: ${body.slice(-200)}`)
+    return events
+      .slice(0, -1)
+      .map((line) => JSON.parse(line.slice(6)).choices[0]?.delta?.content ?? '')
+      .join('')
+  }
+
+  /** The gateway's key, once a case enforces it. */
+  let token = ''
+
+  function post(mid: string, chat: number, stream: boolean): Promise<{ status: number; body: string }> {
+    const scope = `[HERMES-SCOPE v1 platform=whatsapp kind=dm chat=fixture-${chat} sender=fixture-${chat} mid=${mid}]`
+    const body = JSON.stringify({
+      messages: [{ role: 'user', content: `${scope}\nPlease explain token ${mid} in one line.` }],
+      tools: [{ type: 'function', function: { name: 'x', description: 'x' } }],
+      stream
+    })
+    return new Promise((ok, no) => {
+      const headers = {
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(body),
+        ...(token ? { authorization: `Bearer ${token}` } : {})
+      }
+      const target = { host: '127.0.0.1', port: core, path: '/v1/chat/completions', method: 'POST', headers }
+      const request = http.request({ ...target, agent: false }, (response) => {
+        let text = ''
+        response.on('data', (chunk) => {
+          text += chunk
+        })
+        response.on('end', () => ok({ status: response.statusCode ?? 0, body: text }))
+        response.on('error', no)
+      })
+      request.on('error', no)
+      request.end(body)
+    })
+  }
+
+  interface Sent {
+    mid: string
+    attempts: number
+    refused503: number
+    replied: boolean
+    /** The core answered NO_REPLY: another message of the same batch carries the answer. */
+    merged: boolean
+    trail: string[]
+  }
+  let nextMid = 0
+
+  /** One message, with the retries of the real gateway: at 0, 1, 3, 8, 10 and 14 s, or 3 on an error status. */
+  async function send(chat: number): Promise<Sent> {
+    const mid = `m${++nextMid}`
+    // The gateway streams a chat and does not stream its scheduled requests.
+    const stream = nextMid % 2 === 1
+    const started = Date.now()
+    const sent: Sent = { mid, attempts: 0, refused503: 0, replied: false, merged: false, trail: [] }
+    const waits = [1000, 2000, 5000, 2000, 4000]
+    while (sent.attempts < 6 && sent.refused503 < 3) {
+      sent.attempts++
+      try {
+        const answer = await post(mid, chat, stream)
+        sent.trail.push(`${Date.now() - started}ms ${answer.status} ${answer.body.slice(0, 100)}`)
+        if (answer.status === 200) {
+          const text = answerText(answer.body, stream)
+          sent.replied = text.includes('Synthetic reply')
+          sent.merged = text === 'NO_REPLY'
+          break
+        }
+        sent.refused503++
+      } catch (error) {
+        sent.trail.push(`${Date.now() - started}ms ${(error as { code?: string }).code ?? (error as Error).message}`)
+      }
+      await sleep(waits[sent.attempts - 1] ?? 0)
+    }
+    return sent
+  }
+
+  /** Watches the public port: the longest time without an answer, and how much of it refused the connection. */
+  function watch() {
+    let on = true
+    let downSince = 0
+    let refused = 0
+    const longest = { silent: 0, refused: 0 }
+    const ask = () =>
+      new Promise<'ok' | 'refused' | 'silent'>((done) => {
+        const request = http.get(
+          { host: '127.0.0.1', port: core, path: '/health', agent: false, timeout: 100 },
+          (r) => {
+            r.resume()
+            done(r.statusCode === 200 ? 'ok' : 'silent')
+          }
+        )
+        request.on('timeout', () => {
+          done('silent')
+          request.destroy()
+        })
+        request.on('error', () => done('refused'))
+      })
+    const loop = (async () => {
+      let before = Date.now()
+      while (on) {
+        const at = Date.now()
+        const answer = await ask()
+        if (answer === 'ok') {
+          if (downSince) {
+            longest.silent = Math.max(longest.silent, at - downSince)
+            longest.refused = Math.max(longest.refused, refused)
+          }
+          downSince = 0
+          refused = 0
+        } else {
+          downSince ||= at
+          if (answer === 'refused') refused += Date.now() - before
+        }
+        before = Date.now()
+        await sleep(25)
+      }
+    })()
+    return async () => {
+      on = false
+      await loop
+      return longest
+    }
+  }
+
+  /** Sends one message about every 400 ms, each to the next chat, and watches the port, until stopped. */
+  function traffic() {
+    const all: Promise<Sent>[] = []
+    let on = true
+    const stopWatching = watch()
+    const loop = (async () => {
+      while (on) {
+        all.push(send(all.length % 8))
+        await sleep(400 * (0.5 + Math.random()))
+      }
+    })()
+    /** Sends for a while longer, then asserts that nothing was lost, repeated or answered twice. */
+    return async (more = 1000) => {
+      await sleep(more)
+      on = false
+      await loop
+      const sent = await Promise.all(all)
+      const closed = await stopWatching()
+      const summary = `${await lossless(sent)}; port unanswered ${closed.silent} ms, of it refused ${closed.refused} ms`
+      return { summary, ...closed }
+    }
+  }
+
+  interface Outcome {
+    code: number | null
+    action: string
+    reason?: string
+    out: string
+    seconds: number
+  }
+
+  /** Runs the real deploy command. `on` is called once for each text when it is first printed. */
+  function deploy(
+    version: string,
+    image: string,
+    settings: { idleMs?: number; on?: Record<string, () => void>; killAt?: string; killWhen?: () => boolean } = {}
+  ) {
+    const env = {
+      HOME: home,
+      PATH: `${bin}:${process.env['PATH']}`,
+      TMPDIR: root,
+      AIRA_WAIT_FOR_IDLE_MS: String(settings.idleMs ?? 30_000),
+      AIRA_HEALTH_TIMEOUT_MS: '20000',
+      // Two minutes on a host.
+      AIRA_GUARD_WINDOW_MS: '8000',
+      AIRA_IMAGE: IMAGE
+    }
+    const args = ['scripts/deploy-host.ts', '--version', version, '--commit', HEAD, '--digest', image]
+    args.push('--settings-bundle', join(root, 'bundle.mjs'), '--install', install)
+    return new Promise<Outcome>((ok) => {
+      const started = Date.now()
+      const child = spawn('bun', args, { cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'] })
+      let out = ''
+      const pending = new Map(Object.entries(settings.on ?? {}))
+      const poll = settings.killWhen && setInterval(() => settings.killWhen!() && child.kill('SIGKILL'), 50)
+      const read = (chunk: Buffer) => {
+        out += chunk
+        for (const [text, act] of pending)
+          if (out.includes(text)) {
+            pending.delete(text)
+            act()
+          }
+        if (settings.killAt && out.includes(settings.killAt)) child.kill('SIGKILL')
+      }
+      child.stdout.on('data', read)
+      child.stderr.on('data', read)
+      child.on('exit', (code) => {
+        clearInterval(poll)
+        const last = out
+          .trim()
+          .split('\n')
+          .findLast((line) => line.startsWith('{"action"'))
+        const result = last ? (JSON.parse(last) as { action: string; reason?: string }) : { action: 'killed' }
+        ok({ code, out, seconds: (Date.now() - started) / 1000, ...result })
+      })
+    })
+  }
+
+  const running = () => inspect('{{.Config.Image}} {{.State.Status}}')
+  const life = () => `${containerId()} ${inspect('{{.State.StartedAt}}')}`
+  const digestOf = (path: string) =>
+    existsSync(path) ? createHash('sha256').update(readFileSync(path)).digest('hex') : 'absent'
+  const HOST_FILES = [
+    '.local/lib/aira/sync-directory.py',
+    '.local/bin/aira',
+    '.config/systemd/user/aira-settings.service'
+  ]
+  const installState = () => ['.env', 'config.yml', 'compose.yml'].map((name) => digestOf(join(install, name))).join()
+  const state = () => [life(), installState(), ...HOST_FILES.map((path) => digestOf(join(home, path)))].join()
+  const leftovers = () => docker('ps', '-a', '-q', '--filter', `label=com.docker.compose.project=${rehearsalProject}`)
+  const journal = () => existsSync(join(install, 'deploy-journal.json'))
+
+  function expect(condition: unknown, message: string) {
+    if (!condition) throw new Error(message)
+  }
+  const outcome = (result: Outcome, action: string, reason?: string) =>
+    expect(
+      result.action === action && result.reason === reason && result.code === (action === 'deployed' ? 0 : 1),
+      `expected ${action} ${reason ?? ''}, got ${result.code} ${result.out.slice(-2500)}`
+    )
+
+  /** Every message reached one delivered turn, that turn's reply arrived once, and nothing is left open. */
+  async function lossless(sent: Sent[]): Promise<string> {
+    const turns = new Map(query('SELECT mid, turn_id FROM inbound_message') as [string, string][])
+    const answered = new Map<string, number>()
+    for (const entry of sent.filter((item) => item.replied)) {
+      const turn = turns.get(entry.mid)!
+      answered.set(turn, (answered.get(turn) ?? 0) + 1)
+    }
+    const repeated = [...answered.values()].filter((count) => count > 1).length
+    expect(repeated === 0, `${repeated} turns answered twice`)
+    // Messages of one chat that waited together form one turn, and only one of them gets the text.
+    const lost = sent.filter((entry) => !entry.replied && !(entry.merged && answered.get(turns.get(entry.mid)!) === 1))
+    expect(
+      lost.length === 0,
+      `not answered: ${lost.map((entry) => `${entry.mid} [${entry.trail.join(' | ')}]`).join(' ')}`
+    )
+    const ids = sent.map((entry) => `'${entry.mid}'`).join()
+    const states = new Map(
+      query(`SELECT state, count(*) FROM inbound_message WHERE mid IN (${ids}) GROUP BY state`) as [string, number][]
+    )
+    const merged = sent.filter((entry) => entry.merged).length
+    // The core closes the older messages of a merged batch as dropped, linked to the same turn.
+    expect(
+      states.get('answered') === sent.length - merged &&
+        (states.get('dropped') ?? 0) === merged &&
+        !states.has('received'),
+      `rows ${JSON.stringify([...states])}, merged ${merged}`
+    )
+    const delivered = query(
+      `SELECT count(*) FROM inbound_message i JOIN turn t ON t.turn_id = i.turn_id
+       WHERE i.mid IN (${ids}) AND t.state = 'delivered'`
+    )
+    expect(delivered[0]![0] === sent.length, `delivered ${JSON.stringify(delivered)}`)
+    const calls = (await modelCall('/calls')) as Record<string, number>
+    const twice = sent.filter((entry) => (calls[entry.mid] ?? 0) > 1)
+    expect(twice.length === 0, `model asked twice: ${twice.map((entry) => entry.mid).join(' ')}`)
+    const retried = sent.filter((entry) => entry.attempts > 1).length
+    return `${sent.length} messages (${retried} retried), none lost, repeated or answered twice`
+  }
+
+  let current = OLD
+  const runsCurrent = () => running() === `${IMAGE}:${current} running`
+
+  /** A deploy that must change nothing, under traffic. */
+  async function refused(tag: string, action: string, reason: string, probe?: string, preload?: string) {
+    const made = candidate(tag, probe, preload)
+    const before = state()
+    const stop = traffic()
+    const result = await deploy(made.version, made.image)
+    const sent = await stop()
+    outcome(result, action, reason)
+    expect(state() === before, 'something changed')
+    expect(!journal() && leftovers() === '', 'a journal or a rehearsal container is left')
+    expect(sent.silent < 500, `the port was unanswered for ${sent.silent} ms`)
+    return `${action} ${reason}; production untouched; ${sent.summary}`
+  }
+
+  /** The next deploy after a killed one: it only recovers, and leaves the previous version and its files. */
+  async function recovers(before: string) {
+    const good = candidate('good')
+    const next = await deploy(good.version, good.image)
+    outcome(next, 'recovered')
+    expect(runsCurrent() && installState() === before && !journal(), `after recovery: ${running()}`)
+  }
+
+  const cases: Record<string, () => Promise<string>> = {
+    async busy() {
+      const good = candidate('good')
+      await modelCall('/set/12000')
+      const slow = send(0)
+      await sleep(1000)
+      const before = state()
+      const result = await deploy(good.version, good.image, { idleMs: 2000 })
+      outcome(result, 'deferred', 'busy')
+      expect(state() === before && !journal(), 'something changed')
+      await modelCall('/set/30')
+      return `deferred busy; untouched; ${await lossless([await slow])}`
+    },
+    async stale() {
+      const good = candidate('good')
+      const before = state()
+      writeFileSync(join(root, 'head'), 'b'.repeat(40))
+      const result = await deploy(good.version, good.image)
+      writeFileSync(join(root, 'head'), HEAD)
+      outcome(result, 'deferred', 'superseded')
+      expect(state() === before, 'something changed')
+      return 'deferred superseded; untouched'
+    },
+    async stopped() {
+      const good = candidate('good')
+      compose('stop', 'aira')
+      const result = await deploy(good.version, good.image)
+      const left = running()
+      compose('start', 'aira')
+      await coreReady()
+      outcome(result, 'deferred', 'service_not_running')
+      expect(left.endsWith('exited'), left)
+      return 'deferred service_not_running; the stopped core stayed stopped'
+    },
+    async 'install-drift'() {
+      const file = join(install, '.env')
+      const text = readFileSync(file, 'utf8')
+      writeFileSync(file, text.replace(`AIRA_SITE_PORT=${site}`, `AIRA_SITE_PORT=${model + 2000}`))
+      try {
+        return await refused('good', 'deferred', 'install_drift')
+      } finally {
+        writeFileSync(file, text)
+      }
+    },
+    async 'low-disk'() {
+      const file = join(install, 'config.yml')
+      const text = readFileSync(file, 'utf8')
+      // The running core has read its own already. The deploy reads the installed one.
+      writeFileSync(
+        file,
+        text
+          .replace(/criticalFreeMb: \d+/, 'criticalFreeMb: 100000000')
+          .replace(/minFreeMb: \d+/, 'minFreeMb: 200000000')
+      )
+      try {
+        return await refused('good', 'deferred', 'low_disk')
+      } finally {
+        writeFileSync(file, text)
+      }
+    },
+    'bad-candidate': () => refused('bad', 'failed', 'rehearsal_failed', 'process.exit(1)\n'),
+    'slow-start': () => refused('slow', 'deferred', 'slow_start', undefined, SLOW),
+    async 'open-work'() {
+      const good = candidate('good')
+      writeFileSync(join(root, 'slow-pause'), '1.5')
+      const stop = traffic()
+      let slow: Promise<Sent> | undefined
+      const arrive = setInterval(() => {
+        if (slow || !existsSync(join(root, 'pausing'))) return
+        // Between the idle reading and the pause.
+        slow = modelCall('/set/4000').then(async () => {
+          const sent = send(7)
+          await sleep(500)
+          await modelCall('/set/30')
+          return sent
+        })
+      }, 50)
+      const result = await deploy(good.version, good.image)
+      clearInterval(arrive)
+      current = good.version
+      const sent = await stop()
+      outcome(result, 'deployed')
+      const pauses = result.out.split('deploy: pause done').length - 1
+      expect(slow && pauses > 1, `the core was paused ${pauses} times`)
+      expect((await slow!).replied, 'the late message got no answer')
+      expect(runsCurrent(), running())
+      return `paused ${pauses} times: thawed for the late turn, then deployed; ${sent.summary}`
+    },
+    async 'late-commit'() {
+      const made = candidate('late')
+      const before = state()
+      let note = ''
+      for (const at of ['deploy: rehearsal done', 'deploy: pause done']) {
+        const stop = traffic()
+        const move = () => writeFileSync(join(root, 'head'), 'b'.repeat(40))
+        const result = await deploy(made.version, made.image, { on: { [at]: move } })
+        writeFileSync(join(root, 'head'), HEAD)
+        const sent = await stop()
+        outcome(result, 'deferred', 'superseded')
+        expect(state() === before && !journal(), 'something changed')
+        note = sent.summary
+      }
+      return `head moved after rehearsal and while frozen: superseded both times, untouched; ${note}`
+    },
+    async 'failed-unit'() {
+      const made = candidate('unit')
+      const before = HOST_FILES.map((path) => digestOf(join(home, path))).join()
+      writeFileSync(join(root, 'fail-units'), '')
+      const stop = traffic()
+      const result = await deploy(made.version, made.image)
+      rmSync(join(root, 'fail-units'))
+      current = made.version
+      const sent = await stop()
+      outcome(result, 'deployed_host_files_failed')
+      expect(runsCurrent(), running())
+      expect(HOST_FILES.map((path) => digestOf(join(home, path))).join() === before, 'host files not restored')
+      return `new core stays, host files restored; ${sent.summary}`
+    },
+    async 'site-down'() {
+      const made = candidate('site', undefined, refuse('/api/health'))
+      const stop = traffic()
+      const result = await deploy(made.version, made.image)
+      current = made.version
+      const sent = await stop()
+      outcome(result, 'deployed_site_failed')
+      expect(runsCurrent() && !journal(), running())
+      return `alert only, no rollback; ${sent.summary}`
+    },
+    async 'killed-rehearsal'() {
+      const good = candidate('good')
+      const before = state()
+      const stop = traffic()
+      const result = await deploy(good.version, good.image, { killWhen: () => leftovers() !== '' })
+      const sent = await stop()
+      expect(result.action === 'killed', result.out)
+      expect(state() === before && !journal(), 'production changed')
+      expect(sent.silent < 500, `the port was unanswered for ${sent.silent} ms`)
+      // The next run removes what the dead one left, then deploys.
+      const next = await deploy(good.version, good.image)
+      outcome(next, 'deployed')
+      current = good.version
+      expect(leftovers() === '' && !existsSync(join(install, 'deploy-rehearsal')), 'the rehearsal is still there')
+      return `production untouched, the next run cleared the leftovers and deployed; ${sent.summary}`
+    },
+    async 'killed-paused'() {
+      const made = candidate('paused')
+      const before = installState()
+      const stop = traffic()
+      const result = await deploy(made.version, made.image, { killAt: 'deploy: pause done' })
+      expect(result.action === 'killed', result.out)
+      await until('the guard thaws the core', runsCurrent, 10_000)
+      const sent = await stop()
+      await recovers(before)
+      return `the guard thawed the core, the next run recovered; ${sent.summary}`
+    },
+    async 'killed-pause-in-flight'() {
+      const made = candidate('inflight')
+      const before = installState()
+      rmSync(join(root, 'paused'), { force: true })
+      writeFileSync(join(root, 'slow-pause'), '2')
+      const stop = traffic()
+      const result = await deploy(made.version, made.image, { killWhen: () => existsSync(join(root, 'pausing')) })
+      rmSync(join(root, 'pausing'), { force: true })
+      expect(result.action === 'killed' && runsCurrent(), result.out)
+      await until('the outstanding pause lands', () => existsSync(join(root, 'paused')), 10_000)
+      await until('the guard thaws the core', runsCurrent, 5000)
+      const sent = await stop()
+      await recovers(before)
+      return `the pause landed after the deploy died, the core ended running; ${sent.summary}`
+    },
+    async 'killed-switch'() {
+      const made = candidate('switch')
+      const before = installState()
+      const stop = traffic()
+      const result = await deploy(made.version, made.image, { killAt: 'deploy: kill sent' })
+      expect(result.action === 'killed', result.out)
+      await until('the guard starts the previous core', runsCurrent, 15_000)
+      const sent = await stop(3000)
+      expect(sent.silent <= 12_000, `the port was unanswered for ${sent.silent} ms`)
+      await recovers(before)
+      return `the guard restored the files and started the previous core; ${sent.summary}`
+    },
+    async 'fails-after-switch'() {
+      const made = candidate('dead', undefined, HANG)
+      const before = installState()
+      const stop = traffic()
+      const result = await deploy(made.version, made.image)
+      const sent = await stop()
+      outcome(result, 'rolled_back', 'unhealthy')
+      expect(runsCurrent() && installState() === before && !journal(), running())
+      expect(sent.silent <= 12_000, `the port was unanswered for ${sent.silent} ms`)
+      return `rehearsal passed, never ready in public, previous image back; ${sent.summary}`
+    },
+    async upgrade() {
+      const good = candidate('good')
+      const stop = traffic()
+      await sleep(1000)
+      const result = await deploy(good.version, good.image)
+      const sent = await stop()
+      outcome(result, 'deployed')
+      current = good.version
+      expect(runsCurrent() && inspect('{{.Image}}') === good.image, running())
+      expect(readFileSync(join(install, '.env'), 'utf8').includes(`AIRA_VERSION=${current}`), '.env not updated')
+      expect(existsSync(join(home, '.local', 'bin', 'aira')), 'the host CLI is missing')
+      expect(!journal() && leftovers() === '', 'a journal or a rehearsal container is left')
+      expect(sent.silent <= 12_000, `the port was unanswered for ${sent.silent} ms`)
+      return `deployed in ${result.seconds} s; ${sent.summary}`
+    },
+    async 'agents-on'() {
+      const good = candidate('good')
+      const block =
+        "agents:\n  enabled: 'on'\n  publicUrl: 'https://agents.invalid'\n  clientIpHeader: 'x-aira-client-ip'\n"
+      const file = join(install, 'config.yml')
+      const config = readFileSync(file, 'utf8')
+      writeFileSync(file, `${config.replace(/^gateway:\n/m, "gateway:\n  requireToken: 'on'\n")}\n${block}`)
+      token = docker('exec', containerId(), 'cat', '/data/agents/gateway.token')
+      expect(/^[0-9a-f]{64}$/.test(token), 'no gateway token')
+      compose('restart', 'aira')
+      await coreReady()
+      // A separate project on the core's network, as the agents tunnel is. The deploy must never touch it.
+      writeFileSync(join(root, 'proxy.mjs'), PROXY)
+      const proxy = `${project}-proxy`
+      docker(
+        ...['run', '-d', '--name', proxy, '--network', `${project}_default`, '--no-healthcheck'],
+        ...['-v', `${root}/proxy.mjs:/p.mjs:ro`, '--entrypoint', 'node', options.image!, '/p.mjs']
+      )
+      const log = () =>
+        docker('logs', proxy)
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as { ms: number; kind: string; value: string })
+      await until('proxy reaches agents', () => log().some((entry) => entry.value === '204'))
+      const before = docker('inspect', '--format', '{{.Id}} {{.State.StartedAt}}', proxy)
+
+      // A claimed card and an upload in progress, as the core's own tables hold them.
+      const now = new Date().toISOString()
+      const later = new Date(Date.now() + 600_000).toISOString()
+      execute(`
+        INSERT INTO agent_person (subject_id, state, changed_by, changed_at)
+          VALUES ('person', 'allowed', 'fixture', '${now}');
+        INSERT INTO agent_client (client_id, source, app, redirect_uris, created_at, last_used_at)
+          VALUES ('client', 'document', 'fixture', '[]', '${now}', '${now}');
+        INSERT INTO agent_connection (connection_id, subject_id, client_id, machine, app, resource, state, created_at,
+          last_used_at)
+          VALUES ('connection', 'person', 'client', 'm', 'a', 'r', 'active', '${now}', '${now}');
+        INSERT INTO agent_session (session_id, connection_id, client_key, name, project, state, state_at, created_at,
+          last_seen_at)
+          VALUES ('session', 'connection', '${'a'.repeat(64)}', 'n', 'p', 'working', '${now}', '${now}', '${now}');
+        INSERT INTO agent_message (message_id, session_id, kind, state, created_at, expires_at, text_expires_at)
+          VALUES ('message', 'session', 'finished', 'noted', '${now}', '${later}', '${later}');
+        INSERT INTO agent_outbox (delivery_id, class, chat_id, moment, for_subject_id, state, created_at, not_before,
+          text_expires_at, claimed_at, attempts)
+          VALUES ('claimed-card', 'reply', 'none', 'slash', 'person', 'claimed', '${now}', '${now}', '${later}', '${now}', 1);
+        INSERT INTO agent_file (file_id, message_id, connection_id, target_chat_id, state, upload_hash,
+          upload_expires_at, expires_at)
+          VALUES ('upload', 'message', 'connection', 'none', 'uploading', '${'f'.repeat(64)}', '${later}', '${later}');`)
+      const untouched = state()
+      const held = await deploy(good.version, good.image, { idleMs: 2000 })
+      outcome(held, 'deferred', 'busy')
+      expect(state() === untouched, 'a busy core was touched')
+      execute("UPDATE agent_outbox SET state = 'confirmed' WHERE delivery_id = 'claimed-card'")
+      outcome(await deploy(good.version, good.image, { idleMs: 2000 }), 'deferred', 'busy')
+      execute("DELETE FROM agent_file WHERE file_id = 'upload'")
+
+      const stop = traffic()
+      await sleep(1000)
+      const names = log().length
+      const switching = Date.now()
+      const result = await deploy(good.version, good.image)
+      const sent = await stop(2500)
+      outcome(result, 'deployed')
+      current = good.version
+      const after = log().slice(names)
+      expect(
+        after.every((entry) => entry.kind !== 'names' || Number(entry.value) <= 1),
+        'the proxy saw a second core under the name'
+      )
+      expect(
+        after.at(-1) &&
+          log()
+            .slice(-20)
+            .some((entry) => entry.value === '204'),
+        'agents did not come back'
+      )
+      const waits = log().filter((entry) => entry.kind === 'wait')
+      expect(
+        waits.some((entry) => entry.value === 'closed' && entry.ms > switching) && waits.at(-1)!.value === 'open',
+        JSON.stringify(waits.slice(-6))
+      )
+      expect(docker('inspect', '--format', '{{.Id}} {{.State.StartedAt}}', proxy) === before, 'the proxy was touched')
+      return `claimed card and upload each defer; then deployed, proxy untouched and reconnected; ${sent.summary}`
+    }
+  }
+
+  let passed = true
+  try {
+    prepare()
+    await startInstall()
+    for (const name of names) {
+      let row: Row
+      try {
+        row = { case: name, result: 'pass', observed: await cases[name]!() }
+      } catch (error) {
+        row = { case: name, result: 'fail', observed: (error as Error).message.slice(-3000) }
+        passed = false
+      }
+      process.stdout.write(`${JSON.stringify(row)}\n`)
+      // A failed case can leave the install anywhere.
+      if (row.result === 'fail') break
+    }
+  } finally {
+    const quiet = (fn: () => unknown) => {
+      try {
+        fn()
+      } catch {}
+    }
+    const ids = (...filter: string[]) =>
+      docker('ps', '-a', '-q', ...filter)
+        .split('\n')
+        .filter(Boolean)
+    // Only what this run made: by its own names, project and label.
+    quiet(() => docker('rm', '-f', '-v', `${project}-model`))
+    quiet(() => docker('rm', '-f', '-v', `${project}-proxy`))
+    quiet(() => docker('rm', '-f', '-v', ...ids('--filter', `label=rehearsal=${project}`)))
+    quiet(() => docker('rm', '-f', '-v', ...ids('--filter', `label=com.docker.compose.project=${rehearsalProject}`)))
+    quiet(() => docker('network', 'rm', `${rehearsalProject}_default`))
+    quiet(() => compose('down', '-v'))
+    // Every tag, because a deploy adds its own rollback tag.
+    quiet(() => docker('rmi', ...docker('images', '--format', '{{.Repository}}:{{.Tag}}', IMAGE).split('\n')))
+    quiet(() => rmSync(root, { recursive: true, force: true }))
+  }
+  // A failed case can leave its synthetic traffic running, which would keep this process alive.
+  process.exit(passed ? 0 : 1)
+}
+
+if (options.dist) await group(options.only!.split(','), options.dist)
+else await orchestrate()
