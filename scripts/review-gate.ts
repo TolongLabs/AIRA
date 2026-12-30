@@ -26,9 +26,8 @@ const WORKFLOWS = '.github/workflows'
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 const MAX_PAGES = 30
 const MAX_RECORD_BYTES = 1024 * 1024
-// GitHub documents these branch activity types. Only the first three say who put a commit on a branch.
-const PUSHES = ['push', 'force_push', 'branch_creation'] as const
-const ACTIVITY_TYPES = [...PUSHES, 'branch_deletion', 'pr_merge', 'merge_queue_merge'] as const
+// The branch activity types that say who put a commit on a branch.
+const PUSHES = ['push', 'force_push', 'branch_creation']
 const CHANGED_DURING = 'changed_during_check'
 
 const sha = z.string().regex(/^[0-9a-f]{40}$/)
@@ -98,9 +97,7 @@ const pullSchema = z.strictObject({
 })
 type Pull = z.infer<typeof pullSchema>['data']['repository']['pullRequest']
 
-const activitySchema = z.array(
-  z.strictObject({ id: count, after: sha, activity_type: z.enum(ACTIVITY_TYPES), actor: text.nullable() })
-)
+const activitySchema = z.array(z.strictObject({ id: count, after: sha, activity_type: text, actor: text.nullable() }))
 const checkRunSchema = z.strictObject({
   id: count,
   name: z.string(),
@@ -177,25 +174,16 @@ function gh<T>(run: Run, schema: z.ZodType<T>, args: string[]): T {
   }
 }
 
-/** The one commit or tree id a Git answer consists of, followed by exactly `suffix`. */
-function oneSha(stdout: string, suffix = ''): string {
-  const id = stdout.slice(0, 40)
-  if (!sha.safeParse(id).success || stdout !== `${id}${suffix}\n`) throw new Unavailable()
-  return id
-}
-
 function fetchCommits(run: Run, commits: string[]): void {
   output(run, 'git', ['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', 'origin', ...commits])
 }
 
 /** Returns null on a conflict. Attributes are read from the empty tree: GitHub runs no local merge driver. */
 function mergeTree(run: Run, args: string[]): string | null {
-  // Without messages a clean merge answers with the tree alone.
-  const merge = ['merge-tree', '--write-tree', '--no-messages', ...args]
-  const result = run('git', [`--attr-source=${EMPTY_TREE}`, ...merge])
+  const result = run('git', [`--attr-source=${EMPTY_TREE}`, 'merge-tree', '--write-tree', ...args])
   if (result.code === 1) return null
   if (result.code !== 0) throw new Unavailable()
-  return oneSha(result.stdout)
+  return sha.parse(result.stdout.split('\n')[0])
 }
 
 // A rebase merge replays each commit of `base..head` onto the base in order: a three-way merge of the tree so far
@@ -212,7 +200,7 @@ function candidateTree(run: Run, base: string, head: string): { tree: string } |
   if (range.some((commit) => commit.length !== 2)) return { reason: 'merge_commit_in_range' }
   const merged = mergeTree(run, [base, head])
   if (merged === null) return { reason: 'merge_conflict' }
-  let replayed = oneSha(output(run, 'git', ['rev-parse', `${base}^{tree}`]))
+  let replayed = output(run, 'git', ['rev-parse', `${base}^{tree}`]).trim()
   for (const [commit, parent] of range) {
     const next = mergeTree(run, [`--merge-base=${parent}`, replayed, commit!])
     if (next === null) return { reason: 'merge_conflict' }
@@ -226,12 +214,14 @@ function policyDigest(run: Run, base: string): string | null {
     .split('\0')
     .filter(Boolean)
     .map((entry) => {
-      const [meta = '', path = ''] = entry.split('\t')
+      const tab = entry.indexOf('\t')
+      const [meta, path] = [entry.slice(0, tab), entry.slice(tab + 1)]
       const [mode = '', type, blob = ''] = meta.split(' ')
       return { path, blob, regular: type === 'blob' && (mode === '100644' || mode === '100755') }
     })
   const regular = new Set(entries.filter((entry) => entry.regular).map((entry) => entry.path))
   const required = [...POLICY_FILES, ...REQUIRED_CHECKS.map((check) => check.workflow)]
+  if (entries.some((entry) => /\p{Cc}/u.test(entry.path))) return null
   if (!required.every((path) => regular.has(path))) return null
   const lines = entries.sort((a, b) => (a.path < b.path ? -1 : 1)).map((e) => `${e.path}\0${e.blob}\n`)
   return createHash('sha256').update(lines.join('')).digest('hex')
@@ -245,15 +235,14 @@ function identity({ reviewThreads, ...pull }: Pull): string {
 type Threads = [id: string, resolved: boolean][]
 
 /**
- * Reads the pull request and every page of its review threads. Every page must describe the same pull request, list
- * threads no earlier page listed, and move to a new cursor.
+ * Reads the pull request and every page of its review threads. Every page must describe the same pull request and list
+ * only threads that no earlier page listed.
  */
 function readPull(run: Run, repository: string, pr: number): { pull: Pull; threads: Threads; reasons: string[] } {
   const [owner, name] = repository.split('/')
   let cursor: string | null = null
   let pull: Pull | undefined
   const threads = new Map<string, boolean>()
-  const cursors = new Set<string>()
   let repeated = false
   let open = false
   let changed = false
@@ -273,10 +262,8 @@ function readPull(run: Run, repository: string, pr: number): { pull: Pull; threa
       threads.set(id, isResolved)
     }
     cursor = pageInfo.endCursor
-    if (cursor !== null && cursors.has(cursor)) break
     if (!pageInfo.hasNextPage) complete = !repeated && threads.size === totalCount
     if (!pageInfo.hasNextPage || cursor === null) break
-    cursors.add(cursor)
   }
   const reasons = !complete ? ['threads_incomplete'] : open ? ['thread_open'] : []
   return {
@@ -286,7 +273,7 @@ function readPull(run: Run, repository: string, pr: number): { pull: Pull; threa
   }
 }
 
-function latestPusher(run: Run, pull: Pull): string | null {
+function latestPush(run: Run, pull: Pull): { id: number; actor: string } | null {
   if (!pull.headRepository) return null
   const ref = encodeURIComponent(`refs/heads/${pull.headRefName}`)
   const entries = gh(run, activitySchema, [
@@ -297,8 +284,9 @@ function latestPusher(run: Run, pull: Pull): string | null {
   ])
   // The newest activity must be the push that made this head.
   const [newest] = entries
-  const pushed = newest && (PUSHES as readonly string[]).includes(newest.activity_type)
-  return pushed && newest.after === pull.headRefOid ? newest.actor : null
+  const pushed = newest && PUSHES.includes(newest.activity_type)
+  if (!pushed || newest.after !== pull.headRefOid || !newest.actor) return null
+  return { id: newest.id, actor: newest.actor }
 }
 
 /** Reads every page of a counted list. Null when the pages do not add up to one complete list. */
@@ -326,8 +314,8 @@ function readList<T extends { id: number }>(
   return complete ? items : null
 }
 
-/** The reasons the checks give, and everything they were read from, so that two reads can be compared. */
-type Checks = { reasons: string[]; seen: string }
+/** The reasons the checks give, the runs they chose, and everything read, so that two reads can be compared. */
+type Checks = { reasons: string[]; runs: WorkflowRun[]; seen: string }
 
 const byId = <T extends { id: number }>(items: T[]) => [...items].sort((a, b) => a.id - b.id)
 
@@ -335,9 +323,14 @@ const byId = <T extends { id: number }>(items: T[]) => [...items].sort((a, b) =>
  * A required check is a job of its own workflow: the newest `pull_request` run for the reviewed head, in that run's
  * current attempt. The check run of the same id must agree with the job, and no other source may use the name.
  */
-function readChecks(run: Run, repository: string, pr: number, pull: Pull): Checks {
+function readChecks(run: Run, repository: string, pr: number, pull: Pull, before?: Checks): Checks {
   const head = pull.headRefOid
   const api = `repos/${repository}`
+  const attempt = (r: WorkflowRun) => `${api}/actions/runs/${r.id}/attempts/${r.run_attempt}/jobs`
+  const readJobs = (r: WorkflowRun) =>
+    readList(run, jobSchema, 'jobs', attempt(r), '{id, run_id, run_attempt, head_sha, name, status, conclusion}')
+  // Jobs before the workflow list: a rerun between the two calls then shows in the list.
+  const early = new Map((before?.runs ?? []).map((r) => [attempt(r), readJobs(r)]))
   const checks = readList(
     run,
     checkRunSchema,
@@ -353,36 +346,32 @@ function readChecks(run: Run, repository: string, pr: number, pull: Pull): Check
     '{id, path, event, head_sha, head_branch, head_repository: .head_repository.full_name, run_number, ' +
       'run_attempt, check_suite_id, prs: [.pull_requests[].number]}'
   )
-  const incomplete = { reasons: ['checks_incomplete'], seen: '' }
+  const incomplete = { reasons: ['checks_incomplete'], runs: [], seen: '' }
   if (!checks || !runs || [...checks, ...runs].some((entry) => entry.head_sha !== head)) return incomplete
 
   const reasons: string[] = []
-  const selected: unknown[] = []
+  const selected: WorkflowRun[] = []
+  const read: unknown[] = []
   for (const { workflow, names } of REQUIRED_CHECKS) {
-    const own = runs.filter(
-      (r: WorkflowRun) =>
-        r.path === workflow &&
-        r.event === 'pull_request' &&
-        r.head_branch === pull.headRefName &&
-        r.head_repository === pull.headRepository?.nameWithOwner
-    )
+    const started = runs.filter((r: WorkflowRun) => r.path === workflow && r.event === 'pull_request')
+    const branch = [pull.headRefName, null]
+    const source = [pull.headRepository?.nameWithOwner, null]
+    const possible = started.filter((r) => branch.includes(r.head_branch) && source.includes(r.head_repository))
+    const own = possible.filter((r) => r.head_branch !== null && r.head_repository !== null)
     const suites = new Set(own.map((r) => r.check_suite_id))
     const [newest, second] = [...own].sort((a, b) => b.run_number - a.run_number)
     const tied = newest !== undefined && second?.run_number === newest.run_number
-    const jobs =
-      newest &&
-      readList(
-        run,
-        jobSchema,
-        'jobs',
-        `${api}/actions/runs/${newest.id}/attempts/${newest.run_attempt}/jobs`,
-        '{id, run_id, run_attempt, head_sha, name, status, conclusion}'
-      )
+    // A run GitHub lists without its branch or repository may be this pull request's newest one.
+    const unplaced = possible.some((r) => !own.includes(r) && r.run_number >= (newest?.run_number ?? 0))
+    if (unplaced) reasons.push('checks_incomplete')
+    const known = newest && early.get(attempt(newest))
+    const jobs = newest && (known === undefined ? readJobs(newest) : known)
     if (jobs === null) return incomplete
     if (jobs?.some((j) => j.run_id !== newest!.id || j.run_attempt !== newest!.run_attempt || j.head_sha !== head)) {
       return incomplete
     }
-    selected.push([newest?.id, newest?.run_attempt, byId(jobs ?? []).map((j) => [j.id, j.status, j.conclusion])])
+    if (newest) selected.push(newest)
+    read.push([newest, byId(jobs ?? [])])
 
     for (const name of names) {
       const code = name.toLowerCase().replace(/ /g, '-')
@@ -409,7 +398,7 @@ function readChecks(run: Run, repository: string, pr: number, pull: Pull): Check
   }
   const required = REQUIRED_CHECKS.flatMap((entry) => entry.names)
   const named = byId(checks.filter((c) => required.includes(c.name)))
-  return { reasons, seen: JSON.stringify([reasons, selected, named]) }
+  return { reasons, runs: selected, seen: JSON.stringify([reasons, read, named]) }
 }
 
 type Live = {
@@ -434,7 +423,8 @@ function collect(run: Run, pr: number): Live {
   const bot = pull.author?.__typename === 'Bot'
   const author = pull.author ? `${pull.author.login}${bot ? '[bot]' : ''}` : undefined
   if (!author) reasons.push('author_unknown')
-  const pusher = latestPusher(run, pull) ?? undefined
+  const push = latestPush(run, pull)
+  const pusher = push?.actor
   if (!pusher) reasons.push('pusher_unknown')
   const outsider = !INSIDERS.has(pull.authorAssociation) && !(bot && author === TRUSTED_APP)
 
@@ -455,12 +445,13 @@ function collect(run: Run, pr: number): Live {
     if (!facts.policy) reasons.push('policy_file_missing')
   }
   const confirm = (checks?: Checks) => {
-    const again = checks && readChecks(run, repository, pr, pull)
-    const pushedBy = latestPusher(run, pull) ?? undefined
+    const again = checks && readChecks(run, repository, pr, pull, checks)
+    const pushNow = latestPush(run, pull)
     // Nothing may be read after the pull request: the answer is as fresh as this call.
     const last = readPull(run, repository, pr)
     const state = ({ pull, threads, reasons }: typeof first) => JSON.stringify([identity(pull), threads, reasons])
-    const same = again?.seen === checks?.seen && pushedBy === pusher && state(last) === state(first)
+    const same =
+      again?.seen === checks?.seen && JSON.stringify(pushNow) === JSON.stringify(push) && state(last) === state(first)
     return [...(again?.reasons ?? []), ...last.reasons, ...(same ? [] : [CHANGED_DURING])]
   }
   return { facts, outsider, reasons, pull, confirm }
@@ -593,11 +584,14 @@ export function landed(run: Run, recordPath: string, commit: string): Landed {
   if (review.openFindings.length > 0) refused.push('open_findings')
   if (refused.length > 0) return answer('hold', refused, facts)
   if (!sha.safeParse(commit).success) return answer('hold', ['commit_not_full_sha'], facts)
-  const main = oneSha(output(run, 'git', ['ls-remote', 'origin', 'refs/heads/main']), '\trefs/heads/main')
+  // The pattern matches the end of a ref name, so another ref can answer too: exactly this one line is accepted.
+  const advertised = output(run, 'git', ['ls-remote', 'origin', 'refs/heads/main'])
+  const main = /^([0-9a-f]{40})\trefs\/heads\/main\n$/.exec(advertised)?.[1]
+  if (!main) throw new Unavailable()
   fetchCommits(run, [main])
   const ancestor = run('git', ['merge-base', '--is-ancestor', commit, main])
   if (ancestor.code !== 0) return answer('hold', ['commit_not_on_main'], facts)
-  const tree = oneSha(output(run, 'git', ['rev-parse', `${commit}^{tree}`]))
+  const tree = sha.parse(output(run, 'git', ['rev-parse', `${commit}^{tree}`]).trim())
   const compared =
     tree === facts.tree ? answer('same_tree', [], facts) : answer('different_tree', ['landed_tree_differs'], facts)
   return { ...compared, landed: tree }
