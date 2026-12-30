@@ -15,10 +15,10 @@ import './deployment-settings.css'
 const readStatus = (refresh: boolean) => get('/api/core/model-status' + (refresh ? '?refresh=1' : ''))
 
 /** A host write that is never answered is a lost one: the controls come back and the state is Unknown. */
-function answered<T>(request: Promise<T>): Promise<T> {
+function answered<T>(request: Promise<T>, until = Date.now() + 60_000): Promise<T> {
   let timer = 0
   const silent = new Promise<never>((_, reject) => {
-    timer = window.setTimeout(() => reject(new Error('The host did not answer in 60 seconds.')), 60_000)
+    timer = window.setTimeout(() => reject(new Error('The host did not answer in 60 seconds.')), until - Date.now())
   })
   return Promise.race([request, silent]).finally(() => window.clearTimeout(timer))
 }
@@ -192,10 +192,15 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
     setFailure('')
     setNotice('')
     const settled = guard.write()
+    // The Save and the read that follows it share one deadline.
+    const until = Date.now() + 60_000
     try {
-      await answered(post('/api/settings/core_save', { revision: host.revision, ...payload }))
+      await answered(post('/api/settings/core_save', { revision: host.revision, ...payload }), until)
       settled()
-      await readHost()
+      // What was read before this Save no longer speaks for the host.
+      setUnconfirmed(true)
+      // A read that is still out at the deadline ends no doubt, whenever it answers.
+      await answered(readHost(), until).catch(() => guard.withdraw())
       setNotice('Saved on the host.')
       return true
     } catch (e) {

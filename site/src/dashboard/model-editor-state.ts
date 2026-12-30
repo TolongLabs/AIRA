@@ -12,6 +12,7 @@ import {
   isComplete,
   lostCapability,
   rebaseDraft,
+  conflicts,
   sameEndpoint,
   saveProblem,
   saveState,
@@ -71,7 +72,9 @@ export type EditorEvent =
   | { type: 'answered'; id: number; answer: StandaloneConfigState; now: number; replaced?: boolean }
   | { type: 'failed'; id: number; error: WriteFailure; now: number; text?: string }
   | { type: 'tick'; now: number }
-  | { type: 'refused' | 'renewed' | 'replaced' | 'discard' | 'rebase' }
+  | { type: 'refused' | 'renewed' | 'replaced' | 'discard' }
+  /** `revision` is the saved revision that the pressed button was shown with. */
+  | { type: 'rebase'; revision: string | null }
   | { type: 'edit'; role: ReplyRole; patch: Partial<RoleValues> }
   | { type: 'media'; patch: Partial<MediaValues> }
   | { type: 'key'; role: KeyRole; entered: boolean }
@@ -129,6 +132,10 @@ export const editable = (state: EditorState): boolean => {
 export const submittable = (state: EditorState): boolean =>
   editable(state) && !state.operation && state.snapshot!.activation === 'idle'
 
+/** Whether the page reads the core again and again for the operation in hand. */
+export const polls = (state: EditorState): boolean =>
+  Boolean(state.operation && (!state.operation.writing || state.operation.replaced))
+
 export function editorView(state: EditorState, runs = false): SaveStateView | null {
   if (!state.snapshot) return null
   return saveState(state.snapshot, {
@@ -167,20 +174,26 @@ function accept(state: EditorState, next: StandaloneConfigState, written: boolea
   }
 }
 
+/** An activation that the shown readback reports, with no doubt over it, is never shown unfollowed. */
+function follow(state: EditorState, id: number, deadline: number): EditorState {
+  const { activation, savedRevision } = state.snapshot!
+  if (activation === 'idle' || state.doubt === 'timeout' || !savedRevision) return { ...state, operation: null }
+  const followed = { id, kind: 'apply' as const, deadline, revision: savedRevision }
+  return { ...state, operation: { ...followed, writing: false, accepted: true, recovering: false, replaced: false } }
+}
+
 /** What a readback means for the operation in hand. */
 function settle(state: EditorState, id: number, now: number): EditorState {
-  const { operation, doubt } = state
+  const { operation } = state
   const next = state.snapshot!
-  if (!operation) {
-    // An activation that another tab or an earlier visit started is followed too.
-    if (next.activation === 'idle' || doubt === 'timeout' || !next.savedRevision) return state
-    const revision = next.savedRevision
-    const followed = { id, kind: 'apply' as const, deadline: now + LIMIT, revision }
-    return { ...state, operation: { ...followed, writing: false, accepted: true, recovering: false, replaced: false } }
-  }
+  // An activation that another tab or an earlier visit started is followed too.
+  if (!operation) return follow(state, id, now + LIMIT)
   if (operation.writing) return state
-  if (operation.kind === 'save') return { ...state, operation: null }
+  // A Save that finds an activation follows it in what is left of its own time.
+  if (operation.kind === 'save') return follow(state, operation.id, operation.deadline)
   if (next.activation !== 'idle') return { ...state, operation: { ...operation, accepted: true } }
+  // A newer save replaced what was being activated: the readback speaks for itself.
+  if (next.savedRevision && next.savedRevision !== operation.revision) return { ...state, operation: null }
   const applied = next.appliedRevision === operation.revision
   if (!applied && !next.lastFailure && !operation.recovering) return state
   const done = { ...state, operation: null }
@@ -307,6 +320,9 @@ function step(state: EditorState, event: EditorEvent): EditorState {
     }
     case 'rebase':
       if (!draft || !snapshot || !isComplete(snapshot) || lostCapability(state.offered, snapshot)) return state
+      // The press counts for what its button showed, and never across a role that both sides changed.
+      if (snapshot.savedRevision !== event.revision || conflicts(draft, snapshot, typedPresence(state)).length)
+        return state
       return { ...state, draft: rebaseDraft(draft, snapshot, typedPresence(state)) }
   }
 }

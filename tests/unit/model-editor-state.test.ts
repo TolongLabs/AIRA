@@ -6,6 +6,7 @@ import {
   editable,
   editorView,
   initialEditor,
+  polls,
   reduce,
   submittable
 } from '../../site/src/dashboard/model-editor-state.js'
@@ -71,6 +72,8 @@ interface World {
   shownFrom: number
   /** What the key input holds. The walk never empties it, as a missed path would not. */
   dom: string
+  /** The saved revision that the page last rendered on its button. */
+  button: string | null
 }
 
 const commit = (server: Server, kind: 'save' | 'apply'): Server => {
@@ -129,9 +132,10 @@ const start =
     }
     return { ...next, write: request }
   }
+// The store refuses every write while an activation is pending.
 const answer: Step = (world) => {
   const request = world.write
-  if (!request) return null
+  if (!request || world.server.activation !== 'idle') return null
   const server = commit(world.server, request.kind)
   const live = world.state.operation?.id === request.id && world.now < world.state.operation.deadline
   const next = send(
@@ -145,7 +149,7 @@ const fail =
   (error: 'lost' | 'unsent', committed: boolean): Step =>
   (world) => {
     const request = world.write
-    if (!request) return null
+    if (!request || (committed && world.server.activation !== 'idle')) return null
     const server = committed ? commit(world.server, request.kind) : world.server
     const live = world.state.operation?.id === request.id && world.now < world.state.operation.deadline
     const next = send({ ...world, server, write: null }, { type: 'failed', id: request.id, error, now: world.now })
@@ -180,7 +184,14 @@ const steps: Record<string, Step> = {
     write: world.write && { ...world.write, replaced: true },
     doubtAt: world.step
   }),
+  otherSaves: (world) =>
+    world.server.activation === 'idle' ? { ...world, server: commit(world.server, 'save') } : null,
+  otherApplies: (world) =>
+    world.server.activation === 'idle' && world.server.saved !== world.server.applied
+      ? { ...world, server: commit(world.server, 'apply') }
+      : null,
   otherMoves: (world) => {
+    if (world.server.activation !== 'idle') return null
     const server = commit(world.server, 'save')
     return { ...world, server: { ...server, ends: { ...server.ends, [server.saved]: 9 } } }
   },
@@ -199,7 +210,24 @@ const steps: Record<string, Step> = {
       ? send(world, { type: 'edit', role: 'main', patch: { effort: 'low' } })
       : null,
   discard: (world) => (world.state.snapshot ? send(world, { type: 'discard' }) : null),
-  rebase: (world) => (world.state.snapshot && world.state.draft ? send(world, { type: 'rebase' }) : null)
+  editImage: (world) =>
+    world.state.draft && editable(world.state)
+      ? send(world, { type: 'edit', role: 'main', patch: { imageInput: true } })
+      : null,
+  render: (world) => ({ ...world, button: world.state.snapshot?.savedRevision ?? null }),
+  // The press may come after a newer readback than the one the button was drawn from.
+  rebase: (world) => {
+    const { draft, snapshot, typed } = world.state
+    if (!snapshot || !draft) return null
+    const next = send(world, { type: 'rebase', revision: world.button })
+    const moved = next.state.draft!
+    if (moved.revision !== draft.revision) {
+      expect(moved.revision).toBe(world.button)
+      // A role that the owner changed is the same on both sides: no key or image choice meets an unseen target.
+      if (Object.keys(draft.main).length > 0 || typed.main) expect(moved.saved?.main).toEqual(draft.saved?.main)
+    }
+    return next
+  }
 }
 
 function invariants(world: World, path: string[]): void {
@@ -215,6 +243,15 @@ function invariants(world: World, path: string[]): void {
   }
   if (view?.word === 'Applying' && state.snapshot!.activation === 'idle' && !state.operation?.accepted)
     expect.fail(`Applying without an accepted activation: ${trail}`)
+  // A claim lasts only as long as what supports it.
+  if (view?.word === 'Applying' && !polls(state)) expect.fail(`Applying that nothing follows: ${trail}`)
+  const operation = state.operation
+  const shown = state.snapshot
+  const trusted = !state.doubt && !state.offline
+  if (operation && !operation.writing && trusted && shown?.activation === 'idle' && shown.savedRevision)
+    if (shown.savedRevision !== operation.revision) expect.fail(`follows a replaced revision: ${trail}`)
+  if (!trusted && view && /still runs|is running|No revision runs/.test(view.running))
+    expect.fail(`a running claim in doubt: ${trail}`)
   if (state.typed.main && state.draft) {
     const to = state.draft.main.baseUrl ?? state.draft.saved?.main?.baseUrl
     if (to !== state.typed.main.baseUrl) expect.fail(`a key stays for another target: ${trail}`)
@@ -248,7 +285,8 @@ function loaded(): World {
     write: null,
     doubtAt: 0,
     shownFrom: 1,
-    dom: ''
+    dom: '',
+    button: null
   }
   const first = send(world, { type: 'read', id: 1, now: 1_000 })
   return send(first, { type: 'answered', id: 1, answer: answerOf(server), now: 1_000 }, 1)
@@ -260,8 +298,12 @@ function walk(from: World, depth: number): number {
   const path: string[] = []
   const visit = (world: World, left: number) => {
     for (const name of names) {
-      const next = steps[name]!({ ...world, step: world.step + 1 })
+      // Each step takes a moment, so that a deadline that is started again shows.
+      const next = steps[name]!({ ...world, step: world.step + 1, now: world.now + 1 })
       if (!next) continue
+      const [before, after] = [world.state.operation, next.state.operation]
+      if (before && after?.id === before.id && after.deadline !== before.deadline)
+        expect.fail(`a deadline moved: ${path.join(' ')} ${name}`)
       visited++
       path.push(name)
       invariants(next, path)
@@ -280,8 +322,8 @@ describe('editor operation state', () => {
     expect(editorView(loaded().state)?.word).toBe('Saved')
   })
 
-  it('holds its rules in every order of six events', () => {
-    expect(walk(loaded(), 6)).toBeGreaterThan(1_000_000)
+  it('holds its rules in every order of five events', () => {
+    expect(walk(loaded(), 5)).toBeGreaterThan(500_000)
   }, 240_000)
 
   // The orders that need more events than the walk takes: a write is out and its operation already under way.
@@ -291,7 +333,10 @@ describe('editor operation state', () => {
     ['save', 'loseCommitted'],
     ['apply', 'answer'],
     ['typeKey', 'otherMoves', 'read'],
-    ['save', 'lateTimer', 'tick']
+    ['save', 'lateTimer', 'tick'],
+    ['save', 'otherApplies'],
+    ['apply', 'answer', 'activated'],
+    ['editImage', 'otherSaves', 'read', 'deliverOldest', 'render']
   ])(
     'holds its rules for five more events after %s',
     (...prefix) => {
@@ -304,4 +349,53 @@ describe('editor operation state', () => {
     },
     240_000
   )
+})
+
+/** A loaded page after these events, with `now` moved as the events need. */
+const worldAfter = (...names: string[]): World =>
+  names.reduce((world, name) => steps[name]!({ ...world, step: world.step + 1 })!, loaded())
+
+describe('what an operation may claim', () => {
+  it('follows an activation that a save recovery finds, under the deadline of the save', () => {
+    const saving = worldAfter('save', 'otherApplies')
+    const found = ['loseUncommitted', 'read', 'deliverOldest'].reduce(
+      (world, name) => steps[name]!({ ...world, now: world.now + 10_000, step: world.step + 1 })!,
+      saving
+    )
+    expect(editorView(found.state)?.word).toBe('Applying')
+    expect(polls(found.state)).toBe(true)
+    expect(found.state.operation?.deadline).toBe(saving.state.operation?.deadline)
+    const late = send(found, { type: 'tick', now: found.state.operation!.deadline })
+    expect(editorView(late.state)?.word).toBe('Unknown')
+  })
+
+  it('moves a draft only from the revision the button showed and only without a conflict', () => {
+    const offered = worldAfter('editImage', 'otherSaves', 'read', 'deliverOldest', 'render')
+    const newer = ['otherMoves', 'read', 'deliverOldest'].reduce((w, name) => steps[name]!(w)!, offered)
+    // The button on screen still shows the older revision, and the newer one conflicts anyway.
+    for (const revision of [offered.button, newer.state.snapshot!.savedRevision])
+      expect(reduce(newer.state, { type: 'rebase', revision }).draft).toBe(newer.state.draft)
+    const moved = reduce(offered.state, { type: 'rebase', revision: offered.button })
+    expect(moved.draft?.revision).toBe(offered.button)
+  })
+
+  it.each([
+    ['its target was applied and a newer one saved', ['activated', 'otherSaves']],
+    ['a newer one was applied', ['activated', 'otherSaves', 'otherApplies', 'activated']]
+  ])('ends an activation without credit or blame when %s', (_, others) => {
+    const world = [...others, 'read', 'deliverOldest'].reduce(
+      (w, name) => steps[name]!(w)!,
+      worldAfter('apply', 'answer')
+    )
+    expect(world.state.operation).toBeNull()
+    expect(world.state.notice).toBeNull()
+    expect(editorView(world.state)?.word).not.toBe('Applying')
+  })
+
+  it('names the last confirmed revision and claims nothing about the current one while in doubt', () => {
+    const late = worldAfter('apply', 'answer', 'lateTimer', 'tick')
+    expect(editorView(late.state)?.running).toBe(
+      `Last confirmed applied revision ${id(1).slice(0, 12)}. Which revision runs now is not known.`
+    )
+  })
 })

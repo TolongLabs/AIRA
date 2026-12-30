@@ -31,6 +31,7 @@ import {
   editable,
   editorView,
   initialEditor,
+  polls,
   reduce,
   submittable,
   typedPresence,
@@ -387,7 +388,7 @@ export function StandaloneModels() {
     if (write.current && write.current.id !== operation?.id) write.current.controller.abort()
   }, [operation])
   // Once a request is answered or lost, its operation reads until a readback ends it.
-  const following = operation && !operation.writing ? operation.id : null
+  const following = polls(state) ? operation!.id : null
   useEffect(() => {
     if (following === null) return
     let live = true
@@ -521,8 +522,8 @@ export function StandaloneModels() {
                 size="sm"
                 disabled={waiting}
                 onClick={() => {
-                  send({ type: 'rebase' })
-                  void submit('save')
+                  const revision = snapshot.savedRevision
+                  if (send({ type: 'rebase', revision }).draft?.revision === revision) void submit('save')
                 }}
               >
                 Save my draft over the new revision

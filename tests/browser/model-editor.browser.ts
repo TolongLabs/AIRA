@@ -470,7 +470,9 @@ it('keeps a stale draft, ignores a late readback and names what still runs after
     await expect.poll(() => fixture.restart.mock.calls.length).toBe(2)
     await page.clock.fastForward(61_000)
     await state(page, 'Unknown').waitFor()
-    await page.getByText(running + ' still runs.').waitFor()
+    const last = running.replace('Revision', 'Last confirmed applied revision')
+    await page.getByText(last + '. Which revision runs now is not known.').waitFor()
+    expect(await page.getByText(running + ' still runs.').count()).toBe(0)
     await page.reload()
     await state(page, 'Applying').waitFor()
     await fixture.boot()
@@ -1497,3 +1499,48 @@ it('adds no refusal notice from a status refresh that a newer one replaced', () 
     await page.waitForTimeout(700)
     expect(await page.getByText(/status check was not sent/).count()).toBe(0)
   }))
+
+it('drops Active after a successful host save and gives up its read at the deadline', async () => {
+  const host = await hostFixture()
+  const browser = await chromium.launch()
+  try {
+    const page = await open(browser, host.origin, host.token)
+    page.setDefaultTimeout(8_000)
+    await page.clock.install()
+    await page.reload()
+    await state(page, 'Active').waitFor()
+    let release = () => {}
+    let saved = false
+    let held = false
+    await page.route('**/owner-api/settings/core_save', (route) => {
+      saved = true
+      return route.fulfill({ json: { ok: true } })
+    })
+    await page.route('**/owner-api/settings/core_config', async (route) => {
+      if (!saved || held) return route.continue()
+      const response = await route.fetch()
+      held = true
+      await new Promise<void>((done) => (release = done))
+      await route.fulfill({ response })
+    })
+    await page.getByRole('button', { name: 'Edit reply routes' }).click()
+    await field(page, 'main effort').fill('low')
+    await page.getByRole('button', { name: 'Save routes' }).click()
+    await expect.poll(() => held).toBe(true)
+    await state(page, 'Unknown').waitFor()
+    expect(await page.getByText('The core runs the saved settings.').count()).toBe(0)
+    await page.clock.fastForward(61_000)
+    const refresh = page.getByRole('button', { name: 'Refresh', ...exact })
+    await expect.poll(() => refresh.isDisabled()).toBe(false)
+    // The read that began before the deadline ends no doubt.
+    release()
+    await page.waitForTimeout(700)
+    expect(await state(page, 'Unknown').count()).toBe(1)
+    await refresh.click()
+    await state(page, 'Active').waitFor()
+  } finally {
+    await browser.close()
+    host.server.closeAllConnections()
+    host.server.close()
+  }
+})

@@ -208,7 +208,7 @@ page shows a Primary Model card and a Fallback Model card, a status refresh, and
 cards, the editor controls and the save states are shared components. Each mode has its own adapter, and an adapter
 offers a control only when its backend supports it.
 
-| Part                                   | Host-managed adapter                            | Standalone adapter                                         |
+| Part                                   | Host-Managed Adapter                            | Standalone Adapter                                         |
 | -------------------------------------- | ----------------------------------------------- | ---------------------------------------------------------- |
 | Source and writer                      | Host settings service and its file revision     | `standalone-config` and its revision ids                   |
 | Routes                                 | Model API, AIRA router, core Claude Code runner | Model API only. Other routes are not listed                |
@@ -231,7 +231,7 @@ The page shows one save state in words: Saved, Applying, Active, Failed or Unkno
 readback: the applied revision equals the saved one, or the host service reports `current`. A state that no readback
 confirms is Unknown, never Failed or Active.
 
-The standalone adapter also names the revision that still runs, stops waiting for an activation after 60 seconds, drops
+The standalone adapter also names the applied revision, stops waiting for an activation after 60 seconds, drops
 an answer that is older than the one shown, and keeps the draft of a stale save with a comparison by role. The host
 adapter keeps its own save and apply behaviour. A failed host settings read shows Unknown, keeps a pending Apply
 control and reports the read error separately.
@@ -257,6 +257,15 @@ afterwards. A new Save does not end that. After a timeout the readback must also
 **Applying** only while an answer or a readback shows the activation accepted. While an accepted activation is pending
 the fields can be edited, and Save and Apply wait.
 
+A claim never outlasts what supports it:
+
+- **Applying** is shown only while the page reads the core again under a deadline. A Save whose recovery read shows an
+  activation follows it until the Save's own deadline, not a new one.
+- A valid idle readback whose saved revision is no longer the one being activated ends the activation. The page shows
+  what that readback says, and reports no success or failure of the replaced activation.
+- While the state is Unknown, the page names the last confirmed applied revision and says that the current one is not
+  known. **No revision runs yet** and **still runs** are said only from a readback that nothing has put in doubt since.
+
 The standalone page keeps all of this in one reducer without React, `site/src/dashboard/model-editor-state.ts`. The page
 feeds it events and renders its state.
 
@@ -278,7 +287,8 @@ where a typed key counts as a change. Then the page offers **Save my draft over 
 the same role, it shows the differing fields, keeps the draft visible to copy from and offers only **Discard draft**,
 without Apply or Reset. A
 key, an image choice and an on or off state are never combined with a target that the owner did not see. An image choice
-belongs to one exact provider, model and endpoint.
+belongs to one exact provider, model and endpoint. Pressing the button names the revision it was shown with. The draft
+moves, and is saved, only when the newest readback still has that revision and no role conflicts.
 
 When the owner changes the provider or endpoint of a role with a saved key and types no new key, the page says next to
 the key field that the saved key would be sent to the new endpoint. It saves only after the owner chooses to keep it,
@@ -300,6 +310,10 @@ only for its own model, and drops it when the applied settings change. The host 
 read fails, on the first load and while applying. A Save or Apply whose answer is lost or refused shows Unknown, without
 an Active or success line, until a settings read that started after the write settled succeeds. The read after a
 successful Save counts. The page stops waiting for such an answer after 60 seconds.
+
+A successful host Save ends the earlier **Active**: the state is Unknown until its read succeeds. That read shares the
+Save's 60 seconds. At the deadline the controls return and the state stays Unknown until a read that started afterwards
+succeeds.
 
 On a standalone page the model status shows the last call only. The live check of
 [Model Status](site.md#model-status) runs when the owner presses **Refresh status**, never on opening the page or
