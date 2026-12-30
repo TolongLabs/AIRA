@@ -1,0 +1,353 @@
+import { spawn } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import { fromGateSchema, type ToGate, toGateSchema } from '../../src/access/gate-protocol.js'
+import { tmpDir } from '../support/tmp.js'
+
+const GATE = resolve('src/whatsapp-runtime/gate/aira-gate.mjs')
+const PHONE = '10000000001@s.whatsapp.net'
+const LID = '20000000001@lid'
+const OTHER = '10000000002@s.whatsapp.net'
+const OTHER_LID = '20000000002@lid'
+const ACCOUNT = { id: '10000000999:3@s.whatsapp.net', lid: '20000000999:3@lid' }
+
+interface Gate {
+  inbound(type: string, msg: unknown, account: unknown): void
+  receive(message: unknown): void
+  close(): void
+}
+const module = (await import(pathToFileURL(GATE).href)) as {
+  createGate(deps: { send(message: unknown): void; monotonic(): number; wall(): number }): Gate
+  plainText(message: unknown): string | null
+  parseRuntimeMessage(message: unknown): unknown
+  serverSeconds(value: unknown): number | null
+}
+
+const NOW = 1_800_000_000
+const grant = { kind: 'dm', address: PHONE, lid: LID, epoch: 3, cutoff: NOW - 100 } as const
+
+function harness(options: { send?: (message: unknown) => void } = {}) {
+  let time = 0
+  let seq = 0
+  const sent: Record<string, unknown>[] = []
+  const gate = module.createGate({
+    send: options.send ?? ((message) => sent.push(message as Record<string, unknown>)),
+    monotonic: () => time,
+    wall: () => NOW * 1000 + time
+  })
+  let mids = 0
+  return {
+    gate,
+    sent,
+    advance: (ms: number) => (time += ms),
+    list: (grants: unknown[] = [], next = ++seq) => gate.receive({ type: 'grants', seq: next, grants }),
+    emit: (change: Record<string, unknown> = {}, key: Record<string, unknown> = {}, type = 'notify') =>
+      gate.inbound(
+        type,
+        {
+          key: { remoteJid: PHONE, fromMe: false, id: `m${++mids}`, ...key },
+          messageTimestamp: NOW,
+          message: { conversation: 'hello' },
+          ...change
+        },
+        ACCOUNT
+      ),
+    of: (type: string) => sent.filter((message) => message['type'] === type)
+  }
+}
+
+describe('decision order', () => {
+  for (const [name, change, key, type] of [
+    ['an append', {}, {}, 'append'],
+    ['a history event', {}, {}, 'history'],
+    ['an own message', {}, { fromMe: true }],
+    ['the own phone', {}, { remoteJid: '10000000999@s.whatsapp.net' }],
+    ['the own LID', {}, { remoteJid: '20000000999@lid' }],
+    ['a group', {}, { remoteJid: '123456789012@g.us', participant: PHONE }],
+    ['a status', {}, { remoteJid: 'status@broadcast', participant: PHONE }],
+    ['a broadcast list', { broadcast: true }, {}],
+    ['a channel', {}, { remoteJid: '123456789012@newsletter' }],
+    ['an unknown address kind', {}, { remoteJid: '123456789012@c.us' }],
+    ['another participant', {}, { participant: OTHER }],
+    ['no message id', {}, { id: '' }],
+    ['no timestamp', { messageTimestamp: undefined }, {}],
+    ['a fractional timestamp', { messageTimestamp: NOW + 0.5 }, {}],
+    ['no message', { message: undefined }, {}]
+  ] as const) {
+    it(`drops ${name} with and without a grant`, () => {
+      for (const grants of [[], [grant]]) {
+        const h = harness()
+        h.list(grants)
+        h.emit(change, key, type)
+        expect(h.of('message')).toEqual([])
+        expect(h.of('report')).toEqual([])
+      }
+    })
+  }
+
+  it('reports an unknown chat with metadata only', () => {
+    const h = harness()
+    h.list()
+    h.emit(
+      { pushName: 'n'.repeat(100), message: { conversation: 'secret' } },
+      { remoteJid: '10000000001:7@s.whatsapp.net', remoteJidAlt: LID, id: 'abc' }
+    )
+    expect(h.of('report')).toEqual([
+      { type: 'report', kind: 'dm', address: PHONE, twin: LID, mid: 'abc', sentAt: NOW, name: 'n'.repeat(80) }
+    ])
+  })
+
+  it('hands over exactly the listed fields, only after the cutoff second', () => {
+    const h = harness()
+    h.list([{ ...grant, cutoff: NOW }])
+    h.emit()
+    expect(h.of('message')).toEqual([])
+    h.emit({ messageTimestamp: { low: NOW + 1, high: 0, unsigned: true }, pushName: 'name' }, { id: 'abc' })
+    expect(h.of('message')).toEqual([
+      { type: 'message', kind: 'dm', chat: PHONE, sender: PHONE, mid: 'abc', sentAt: NOW + 1, epoch: 3, text: 'hello' }
+    ])
+    expect(h.of('report')).toEqual([])
+  })
+
+  it('names a chat by the form the grant knows', () => {
+    const h = harness()
+    h.list([{ ...grant, lid: null }])
+    h.emit({}, { remoteJid: LID, remoteJidAlt: PHONE })
+    expect(h.of('message')[0]).toMatchObject({ chat: PHONE, sender: PHONE })
+    h.emit({}, { remoteJid: OTHER_LID })
+    expect(h.of('report')[0]).toMatchObject({ address: OTHER_LID })
+  })
+
+  it('hands over nothing on contradicting evidence and reports it', () => {
+    for (const key of [
+      { remoteJid: PHONE, remoteJidAlt: OTHER_LID },
+      { remoteJid: OTHER, remoteJidAlt: LID }
+    ]) {
+      const h = harness()
+      h.list([grant])
+      h.emit({}, key)
+      expect(h.of('message')).toEqual([])
+      expect(h.of('report')).toHaveLength(1)
+    }
+  })
+})
+
+describe('plain text', () => {
+  const trap = (object: object, ...names: string[]) => {
+    for (const name of names)
+      Object.defineProperty(object, name, {
+        enumerable: true,
+        get: () => {
+          throw new Error('read ' + name)
+        }
+      })
+    return object
+  }
+
+  it('reads the text of a plain or linked text, also a disappearing one', () => {
+    expect(module.plainText({ conversation: 'a' })).toBe('a')
+    expect(module.plainText({ ephemeralMessage: { message: { conversation: 'b' } } })).toBe('b')
+    const extended = trap({ text: 'c' }, 'contextInfo', 'matchedText', 'title', 'description', 'jpegThumbnail')
+    expect(module.plainText(trap({ extendedTextMessage: extended }, 'messageContextInfo'))).toBe('c')
+  })
+
+  it('drops every other kind without reading it', () => {
+    for (const name of [
+      'imageMessage',
+      'videoMessage',
+      'audioMessage',
+      'documentMessage',
+      'stickerMessage',
+      'viewOnceMessage',
+      'viewOnceMessageV2',
+      'editedMessage',
+      'protocolMessage',
+      'reactionMessage',
+      'pollCreationMessage',
+      'pollUpdateMessage',
+      'contactMessage'
+    ]) {
+      expect(module.plainText(trap({}, name)), name).toBeNull()
+      expect(module.plainText(trap({ conversation: 'x' }, name)), name).toBeNull()
+      expect(module.plainText({ ephemeralMessage: { message: trap({}, name) } }), name).toBeNull()
+    }
+    expect(module.plainText({ extendedTextMessage: { text: 'x', viewOnce: true } })).toBeNull()
+    expect(module.plainText({ conversation: '  ' })).toBeNull()
+  })
+
+  it('takes at most the length the gateway accepts', () => {
+    expect(module.plainText({ conversation: 'x'.repeat(32_768) })).toHaveLength(32_768)
+    expect(module.plainText({ conversation: 'x'.repeat(32_769) })).toBeNull()
+  })
+})
+
+describe('closed by default', () => {
+  it('does nothing before the first list, then only sends the server time it saw', () => {
+    const h = harness()
+    h.emit()
+    expect(h.sent).toEqual([])
+    h.list()
+    expect(h.sent).toEqual([{ type: 'seen', serverTime: NOW, localAt: NOW * 1000 }])
+  })
+
+  it('closes after ten seconds without a list', () => {
+    const h = harness()
+    h.list([grant])
+    h.advance(10_000)
+    h.emit()
+    expect(h.of('message')).toHaveLength(1)
+    h.advance(1)
+    h.emit()
+    h.emit({}, { remoteJid: OTHER })
+    expect(h.of('message')).toHaveLength(1)
+    expect(h.of('report')).toEqual([])
+  })
+
+  for (const [name, message] of [
+    ['an unknown type', { type: 'nonsense' }],
+    ['an extra field', { type: 'grants', seq: 9, grants: [], extra: 1 }],
+    ['a bad grant', { type: 'grants', seq: 9, grants: [{ ...grant, cutoff: 1.5 }] }],
+    ['a LID as the grant address', { type: 'grants', seq: 9, grants: [{ ...grant, address: LID }] }],
+    ['no object', null]
+  ] as const) {
+    it(`closes after ${name}`, () => {
+      const h = harness()
+      h.list([grant])
+      h.gate.receive(message)
+      h.emit()
+      h.emit({}, { remoteJid: OTHER })
+      expect(h.of('message')).toEqual([])
+      expect(h.of('report')).toEqual([])
+      expect(toGateSchema.safeParse(message).success).toBe(false)
+    })
+  }
+
+  it('does not let an older list reopen or refresh', () => {
+    const h = harness()
+    h.list([grant], 5)
+    h.list([], 6)
+    h.list([grant], 5)
+    h.emit()
+    expect(h.of('message')).toEqual([])
+  })
+
+  it('stays closed after the channel closed', () => {
+    const h = harness()
+    h.list([grant])
+    h.gate.close()
+    h.list([grant])
+    h.emit()
+    expect(h.of('message')).toEqual([])
+  })
+
+  it('survives a send that throws', () => {
+    const h = harness({
+      send: () => {
+        throw new Error('gone')
+      }
+    })
+    h.list([grant])
+    expect(() => h.emit()).not.toThrow()
+    expect(() => h.gate.inbound('notify', null, null)).not.toThrow()
+    expect(() => h.gate.inbound('notify', { key: null }, ACCOUNT)).not.toThrow()
+  })
+})
+
+describe('report limits and server time', () => {
+  it('reports one scope once every ten seconds', () => {
+    const h = harness()
+    h.list()
+    h.emit()
+    h.advance(9999)
+    h.list()
+    h.emit()
+    expect(h.of('report')).toHaveLength(1)
+    h.advance(1)
+    h.emit()
+    expect(h.of('report')).toHaveLength(2)
+  })
+
+  it('holds a bounded table of scopes', () => {
+    const h = harness()
+    h.list()
+    for (let i = 0; i < 5000; i++) h.emit({}, { remoteJid: `${30000000000 + i}@s.whatsapp.net` })
+    expect(h.of('report')).toHaveLength(1000)
+    h.advance(10_000)
+    h.list()
+    h.emit({}, { remoteJid: OTHER })
+    expect(h.of('report')).toHaveLength(1001)
+  })
+
+  it('sends the newest server time at most once a second', () => {
+    const h = harness()
+    h.list()
+    h.emit()
+    h.emit({ messageTimestamp: NOW + 5 })
+    h.emit({ messageTimestamp: NOW - 50 })
+    expect(h.of('seen')).toHaveLength(1)
+    h.advance(1000)
+    h.list()
+    expect(h.of('seen')[1]).toEqual({ type: 'seen', serverTime: NOW + 5, localAt: NOW * 1000 })
+  })
+})
+
+describe('two-phase activation', () => {
+  const load: ToGate = { type: 'load', requestId: 'r', epoch: 3, kind: 'dm', address: PHONE, lid: LID }
+  const open: ToGate = { type: 'open', requestId: 'r', epoch: 3, cutoff: NOW - 1 }
+
+  it('loads closed and opens only the loaded epoch', () => {
+    const h = harness()
+    h.list()
+    h.gate.receive(load)
+    expect(h.of('loaded')).toEqual([{ type: 'loaded', requestId: 'r', epoch: 3, clock: NOW * 1000, seen: null }])
+    h.emit()
+    expect(h.of('message')).toEqual([])
+    h.gate.receive({ ...open, epoch: 4 })
+    expect(h.of('opened')).toEqual([])
+    h.gate.receive(open)
+    expect(h.of('opened')).toEqual([{ type: 'opened', requestId: 'r', epoch: 3 }])
+    h.emit()
+    expect(h.of('message')).toHaveLength(1)
+    h.list()
+    h.emit()
+    expect(h.of('message')).toHaveLength(1)
+  })
+
+  it('opens nothing without a load or after silence', () => {
+    const h = harness()
+    h.list()
+    h.gate.receive(open)
+    h.gate.receive(load)
+    h.advance(10_001)
+    h.gate.receive(open)
+    expect(h.of('opened')).toEqual([])
+  })
+
+  it('sends only shapes the runtime accepts', () => {
+    const h = harness()
+    h.list()
+    h.emit({ pushName: 'n' }, { remoteJidAlt: LID })
+    h.gate.receive(load)
+    h.gate.receive(open)
+    h.emit()
+    expect(new Set(h.sent.map((m) => m['type']))).toEqual(new Set(['report', 'seen', 'loaded', 'opened', 'message']))
+    for (const message of h.sent) expect(fromGateSchema.parse(message)).toEqual(message)
+  })
+})
+
+describe('as a preload', () => {
+  it('does not keep a bridge that has nothing left to do alive', async () => {
+    const script = join(tmpDir(), 'bridge.js')
+    writeFileSync(script, 'process.stdout.write(typeof globalThis.airaGate)\n')
+    const child = spawn(process.execPath, ['--import', pathToFileURL(GATE).href, script], {
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc']
+    })
+    let output = ''
+    for (const stream of [child.stdout, child.stderr]) stream?.on('data', (chunk) => (output += chunk))
+    const code = await new Promise((done) => child.once('close', done))
+    expect(code).toBe(0)
+    expect(output).toBe('function')
+  }, 15_000)
+})
