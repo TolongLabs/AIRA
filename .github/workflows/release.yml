@@ -135,6 +135,13 @@ jobs:
           done
           digest="$(docker buildx imagetools inspect "$SRC" --format '{{json .Manifest.Digest}}' | jq -er .)"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          # The tag holds only seven characters of the commit. Both native images must name all of it.
+          if ! docker buildx imagetools inspect "$IMAGE@$digest" --format '{{json .Image}}' | \
+            jq -e --arg want "AIRA_BUILD_SHA=$RELEASE_SHA" '. as $images | ["linux/amd64", "linux/arm64"]
+              | all(.[]; ($images[.].config.Env // []) | any(. == $want))' > /dev/null; then
+            echo "::error::$SRC was not built from $RELEASE_SHA; stable was not promoted."
+            exit 1
+          fi
           latest="$(gh release view --json tagName --jq .tagName)"
           if [[ "$latest" != "$TAG" ]]; then
             echo '::notice::Release superseded; skipping promotion.'
