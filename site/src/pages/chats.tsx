@@ -10,7 +10,7 @@ import Composer from '@/dashboard/composer'
 import { chatHref, dashboardHref } from '@/dashboard/navigation'
 import * as Tooltip from '@radix-ui/react-tooltip'
 import { ChevronRight, X } from 'lucide-react'
-import { Fragment, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { Shell } from '@/components/shell'
 import { Badge, Button, Card, Empty, Field, Input, Picker, Section, Segmented, Spinner, Toggle } from '@/components/ui'
 import {
@@ -34,6 +34,7 @@ import {
   reasonText
 } from '@/lib/core'
 import { toast, Toaster } from '@/lib/hooks'
+import { pageReads, type ReadsState, unreadState } from '@/lib/page-reads'
 import { cn, midTrunc } from '@/lib/utils'
 
 /* Chats, rebuilt on the core's settings hierarchy (docs/trd/site.md, PRD FR-40).
@@ -46,36 +47,19 @@ import { cn, midTrunc } from '@/lib/utils'
 type Load<T> = PageRead<T>
 
 function useCore<T>(fetcher: () => Promise<T>): Load<T> {
-  const [state, setState] = useState<{ data?: T; error?: string; loading: boolean; read: number; settled: number }>({
-    loading: true,
-    read: 0,
-    settled: 0
-  })
+  const [state, setState] = useState<ReadsState<T>>(unreadState)
   const [tick, setTick] = useState(0)
-  const reads = useRef(0)
-  // Answers are applied in the order their reads started: an older one never replaces a newer one.
-  const reread = useCallback(async () => {
-    const n = ++reads.current
-    setState((s) => ({ ...s, loading: true }))
-    try {
-      const data = await fetcher()
-      setState((s) => (n > s.settled ? { data, loading: n < reads.current, read: n, settled: n } : s))
-      return { n, data }
-    } catch (error) {
-      setState((s) => (n > s.settled ? { ...s, error: reasonText(error), loading: n < reads.current, settled: n } : s))
-      throw error
-    }
-  }, [fetcher])
+  const reads = useMemo(() => pageReads(fetcher, setState, reasonText), [fetcher])
   // biome-ignore lint/correctness/useExhaustiveDependencies: tick is the reload signal
   useEffect(() => {
     // The failure is in the state.
-    reread().catch(() => undefined)
-  }, [tick, reread])
+    reads.reread().catch(() => undefined)
+  }, [tick, reads])
   return {
     ...state,
-    started: useCallback(() => reads.current, []),
+    started: reads.started,
     reload: useCallback(() => setTick((n) => n + 1), []),
-    reread
+    reread: reads.reread
   }
 }
 
@@ -785,7 +769,7 @@ function ChatRow({
   const charactersError = charactersRead.error
   const activation = useActivation(standalone, chat, chatsRead, charactersRead)
   // A gated chat is activated only by the preview's one write, so it has no switch.
-  const { gated, unread } = activation
+  const { gated } = activation
 
   useEffect(() => {
     if (focusRequest && focusRequest.chatId === chat.chatId) {
@@ -841,12 +825,13 @@ function ChatRow({
         setBusy(false)
       }
     }
-    setConflict((value) => (value?.key === 'character' ? null : value))
     const known = characters.some((item) => item.id === id)
-    if (known) activation.choose(id as string)
-    else if (id === null)
+    // A conflict draft closes only once the preview has taken it.
+    if (known && !activation.choose(id as string)) return false
+    if (id === null && !known)
       toast('This chat is not answering, so its character was not cleared. Choose one and turn replies on.', false)
-    else toast(reasonText(new CoreError(400, 'unknown_character')), false)
+    else if (!known) toast(reasonText(new CoreError(400, 'unknown_character')), false)
+    setConflict((value) => (value?.key === 'character' ? null : value))
     return known
   }
   const save = (key: string, value: unknown) =>
@@ -896,8 +881,19 @@ function ChatRow({
     </>
   )
 
+  // What the header says. A standalone chat claims on or off only from the activation state.
+  const replying = standalone ? activation.replies : chat.status === 'active' ? 'on' : 'off'
+
   return (
     <div id={`chat-${chat.chatId}`} className="border-b border-line last:border-b-0">
+      {activation.failure && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 px-4 py-3">
+          <p className="m-0 text-[0.92rem] text-down">This page could not refresh. {activation.failure}</p>
+          <Button size="sm" variant="outline" onClick={activation.reload}>
+            Retry
+          </Button>
+        </div>
+      )}
       {conflict && (
         <section role="alert">
           <h3>Settings changed in another session</h3>
@@ -911,7 +907,10 @@ function ChatRow({
           ) : (
             <>
               <p>Current value: {JSON.stringify(chat.settings[conflict.key]?.value ?? null)}</p>
-              <Button disabled={busy} onClick={() => void save(conflict.key, conflict.value)}>
+              <Button
+                disabled={busy || (conflict.key === 'character' && !activation.canChoose)}
+                onClick={() => void save(conflict.key, conflict.value)}
+              >
                 Apply my draft
               </Button>
             </>
@@ -947,7 +946,7 @@ function ChatRow({
               <span className="shrink-0 font-mono text-[0.66rem] tracking-[0.08em] text-faint uppercase">
                 {chat.type === 'dm' ? 'DM' : 'group'}
               </span>
-              {chat.status === 'pending' && !unread && <span className="shrink-0 text-[0.72rem] text-amber">off</span>}
+              {replying === 'off' && <span className="shrink-0 text-[0.72rem] text-amber">off</span>}
             </span>
             {chat.type === 'dm' && (
               <span className="block text-xs text-faint">
@@ -976,7 +975,7 @@ function ChatRow({
             <strong>{name}</strong>
             <small>
               {chat.type === 'dm' ? 'Direct Chat' : 'Group Chat'} · Replies{' '}
-              {unread ? 'Not Refreshed' : chat.status === 'active' ? 'On' : 'Off'}
+              {{ on: 'On', off: 'Off', unconfirmed: 'Not Confirmed' }[replying]}
             </small>
           </div>
           <span>Changes Apply to This Chat</span>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { isRefusal } from '../../site/src/dashboard/activation-state.js'
 import {
-  ACTIVATION_REFUSAL_CODES,
   CHAT_FEATURE_DEFINITIONS,
   ChatSettingsViewModel,
   personaChoices,
@@ -277,9 +277,10 @@ describe('starter selection', () => {
 })
 
 describe('activation refusals', () => {
-  it('knows every code the server refuses an activation with, and words each one', () => {
-    expect([...ACTIVATION_REFUSAL_CODES].sort()).toEqual(Object.keys(ACTIVATION_REFUSALS).sort())
-    for (const [code, status] of Object.entries(ACTIVATION_REFUSALS))
+  it('words every code the server refuses an activation with, and takes each as a refusal', () => {
+    for (const [code, status] of Object.entries(ACTIVATION_REFUSALS)) {
+      expect(isRefusal(status), code).toBe(true)
       expect(reasonText(new CoreError(status, code))).not.toContain(`(${code})`)
+    }
   })
 })

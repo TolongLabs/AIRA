@@ -1,4 +1,3 @@
-import { ACTIVATION_REFUSAL_CODES } from '../lib/chat-view-model.js'
 import type { CoreCharacter, CoreChat } from '../lib/core.js'
 
 /* One chat's standalone activation as a state machine (docs/trd/site.md#starter-selection). Every answer and every
@@ -32,7 +31,7 @@ export type Phase =
   | { name: 'choosing' }
   | { name: 'sending' }
   /** `after`: the reads that had started when the owner asked for Reload. */
-  | { name: 'refused'; text: string; listed: boolean; after?: Marks }
+  | { name: 'refused'; text: string; after?: Marks }
   /** Not read back since the answer. Unconfirmed: the answer does not say whether it was written. */
   | { name: 'unread'; confirmed: boolean; after: number }
   | { name: 'done' }
@@ -46,7 +45,7 @@ export interface Activation {
   phase: Phase
 }
 
-export type Answer = { kind: 'accepted' } | { kind: 'refused'; code: string; text: string } | { kind: 'unknown' }
+export type Answer = { kind: 'accepted' } | { kind: 'refused'; text: string } | { kind: 'unknown' }
 
 export type ActivationEvent =
   | { type: 'started'; source: SourceName; n: number }
@@ -98,7 +97,15 @@ export function outdated({ preview, packs, chat }: Activation) {
   return undefined
 }
 
-export const canChoose = (state: Activation) => open(state.phase) || state.phase.name === 'refused'
+/** A refusal keeps its preview until both reads that Reload asked for have succeeded. */
+export const canChoose = (state: Activation) => open(state.phase) || reconciled(state)
+
+/** What the chat header may claim. */
+export function replies(state: Activation): 'on' | 'off' | 'unconfirmed' {
+  const { name } = state.phase
+  if (name === 'sending' || name === 'unread' || (name === 'refused' && !reconciled(state))) return 'unconfirmed'
+  return state.chat.status === 'active' ? 'on' : 'off'
+}
 
 export const canActivate = (state: Activation) =>
   open(state.phase) &&
@@ -159,12 +166,16 @@ function read(state: Activation, event: ActivationEvent & { type: 'started' | 's
   const source = state[event.source]
   if (event.type === 'started')
     return event.n > source.started ? { ...state, [event.source]: { ...source, started: event.n } } : state
-  // An answer older than one already settled says nothing new.
-  if (event.n <= source.settled) return state
   const started = Math.max(source.started, event.n)
   if (event.type === 'failed')
-    return { ...state, [event.source]: { ...source, started, settled: event.n, error: event.error } }
-  const next: Activation = { ...state, [event.source]: { started, read: event.n, settled: event.n } }
+    return event.n <= source.settled
+      ? state
+      : { ...state, [event.source]: { ...source, started, settled: event.n, error: event.error } }
+  // A success newer than the last one counts, and a failure newer than it stays.
+  if (event.n <= source.read) return state
+  const latest = event.n > source.settled
+  const updated: Source = latest ? { started, read: event.n, settled: event.n } : { ...source, started, read: event.n }
+  const next: Activation = { ...state, [event.source]: updated }
   if (event.source === 'chats') next.chat = event.chat
   else next.packs = event.packs
   return settle(next, event.source, event.n)
@@ -187,22 +198,14 @@ export function reduce(state: Activation, event: ActivationEvent): Activation {
       const chosen = preview(state, state.chat.character)
       return chosen ? { ...state, preview: chosen } : state
     }
-    case 'choose': {
-      if (!canChoose(state)) return state
-      // A listed refusal stays until both reads have succeeded and the owner chooses after that.
-      const kept = phase.name === 'refused' && phase.listed && !reconciled(state)
-      return { ...state, preview: preview(state, event.id), phase: kept ? phase : { name: 'choosing' } }
-    }
+    case 'choose':
+      return canChoose(state) ? { ...state, preview: preview(state, event.id), phase: { name: 'choosing' } } : state
     case 'activate':
       return canActivate(state) ? { ...state, phase: { name: 'sending' } } : state
     case 'answered': {
       if (phase.name !== 'sending') return state
       const { answer } = event
-      if (answer.kind === 'refused')
-        return {
-          ...state,
-          phase: { name: 'refused', text: answer.text, listed: ACTIVATION_REFUSAL_CODES.includes(answer.code) }
-        }
+      if (answer.kind === 'refused') return { ...state, phase: { name: 'refused', text: answer.text } }
       return {
         ...state,
         phase: { name: 'unread', confirmed: answer.kind === 'accepted', after: state.chats.started }
@@ -216,4 +219,32 @@ export function reduce(state: Activation, event: ActivationEvent): Activation {
           }
         : state
   }
+}
+
+/** One page read as a render sees it. */
+export interface Seen {
+  started: () => number
+  read: number
+  settled: number
+  error?: string
+}
+
+/** What the page has read, as the events the state has not seen yet leave it. */
+export function observe(
+  state: Activation,
+  chat: ChatFacts,
+  chats: Seen,
+  characters: Seen & { packs?: CoreCharacter[] }
+): Activation {
+  const events: ActivationEvent[] = [
+    { type: 'started', source: 'chats', n: chats.started() },
+    { type: 'started', source: 'characters', n: characters.started() }
+  ]
+  if (chats.read) events.push({ type: 'succeeded', source: 'chats', n: chats.read, chat })
+  if (chats.error) events.push({ type: 'failed', source: 'chats', n: chats.settled, error: chats.error })
+  if (characters.packs)
+    events.push({ type: 'succeeded', source: 'characters', n: characters.read, packs: characters.packs })
+  if (characters.error)
+    events.push({ type: 'failed', source: 'characters', n: characters.settled, error: characters.error })
+  return events.reduce(reduce, state)
 }

@@ -7,6 +7,7 @@ import { toast } from '@/lib/hooks'
 import {
   type Activation,
   type ActivationEvent,
+  observe,
   type Answer,
   canActivate,
   canChoose,
@@ -17,7 +18,7 @@ import {
   notice,
   readError,
   reduce,
-  unread
+  replies
 } from './activation-state'
 
 /* Standalone activation of one pending chat (docs/trd/site.md#starter-selection). Choosing only previews:
@@ -50,27 +51,16 @@ export function chatFacts(chat: CoreChat): ChatFacts {
   }
 }
 
-/** What the page has read, as the events the state has not seen yet leave it. */
-function observe(state: Activation, chat: CoreChat, chats: ChatsRead, characters: CharactersRead): Activation {
-  const events: ActivationEvent[] = [
-    { type: 'started', source: 'chats', n: chats.started() },
-    { type: 'started', source: 'characters', n: characters.started() }
-  ]
-  if (chats.read) events.push({ type: 'succeeded', source: 'chats', n: chats.read, chat: chatFacts(chat) })
-  if (chats.error) events.push({ type: 'failed', source: 'chats', n: chats.settled, error: chats.error })
-  const packs = characters.data?.characters
-  if (packs) events.push({ type: 'succeeded', source: 'characters', n: characters.read, packs })
-  if (characters.error)
-    events.push({ type: 'failed', source: 'characters', n: characters.settled, error: characters.error })
-  return events.reduce(reduce, state)
-}
-
 /** The activation state of one chat, fed by the page's reads. The caller keys its component by chat id. */
 export function useActivation(standalone: boolean, chat: CoreChat, chats: ChatsRead, characters: CharactersRead) {
   const [, render] = useState(0)
   // Held in a ref, so that a second click in the same frame sees the first one's state.
   const store = useRef<Activation | null>(null)
-  const state = observe(store.current ?? initialActivation(chatFacts(chat)), chat, chats, characters)
+  const facts = chatFacts(chat)
+  const state = observe(store.current ?? initialActivation(facts), facts, chats, {
+    ...characters,
+    packs: characters.data?.characters
+  })
   store.current = state
 
   const dispatch = useCallback((event: ActivationEvent) => {
@@ -95,8 +85,10 @@ export function useActivation(standalone: boolean, chat: CoreChat, chats: ChatsR
   return {
     state,
     gated: standalone && gated(state),
-    unread: unread(state),
     canChoose: canChoose(state),
+    replies: replies(state),
+    /** A failed refresh, for a chat whose block is not there to report it. */
+    failure: standalone && !gated(state) ? readError(state) : undefined,
     preselect: useCallback(() => dispatch({ type: 'preselect' }), [dispatch]),
     choose: (id: string) => dispatch({ type: 'choose', id }),
     /** A read made outside the page's own cycle, so that what it returned cannot be lost. */
@@ -120,8 +112,9 @@ export function useActivation(standalone: boolean, chat: CoreChat, chats: ChatsR
         })
       } catch (cause) {
         answer =
-          cause instanceof CoreError && isRefusal(cause.status)
-            ? { kind: 'refused', code: cause.code, text: reasonText(cause) }
+          // Without the core's own error code, a 4xx may be anything on the way, so the result stays unknown.
+          cause instanceof CoreError && isRefusal(cause.status) && cause.code !== `http_${cause.status}`
+            ? { kind: 'refused', text: reasonText(cause) }
             : { kind: 'unknown' }
       }
       mark()

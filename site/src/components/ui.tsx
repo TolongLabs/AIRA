@@ -145,19 +145,24 @@ export function Picker({
     if (disabled) setOpen(false)
   }, [disabled])
 
-  const needle = q.trim().toLowerCase()
-  const matches = needle
-    ? options.filter(
-        (o) =>
-          o.label.toLowerCase().includes(needle) ||
-          o.value.toLowerCase().includes(needle) ||
-          (o.hint ?? '').toLowerCase().includes(needle)
-      )
-    : options
-  let shown = matches.slice(0, MAX_RENDERED)
-  const kept = needle ? undefined : matches.slice(MAX_RENDERED).find((o) => o.keep)
-  if (kept) shown = [...shown.slice(0, -1), kept]
-  const hidden = matches.length - shown.length
+  /** The options a filter leaves. An unfiltered list cut short still ends with the option it keeps. */
+  function listed(filter: string) {
+    const needle = filter.trim().toLowerCase()
+    const matches = needle
+      ? options.filter(
+          (o) =>
+            o.label.toLowerCase().includes(needle) ||
+            o.value.toLowerCase().includes(needle) ||
+            (o.hint ?? '').toLowerCase().includes(needle)
+        )
+      : options
+    const cut = matches.slice(0, MAX_RENDERED)
+    const kept = needle ? undefined : matches.slice(MAX_RENDERED).find((o) => o.keep)
+    return { shown: kept ? [...cut.slice(0, -1), kept] : cut, hidden: matches.length - cut.length }
+  }
+  const { shown, hidden } = listed(q)
+  // The kept option stays visible at the foot of the unfiltered list while the rest scrolls.
+  const pinned = !q.trim() && shown.at(-1)?.keep ? shown.at(-1) : undefined
   const active = Math.max(
     0,
     shown.findIndex((o) => o.value === activeValue)
@@ -187,7 +192,8 @@ export function Picker({
 
   function toggle() {
     if (open) return setOpen(false)
-    setActiveValue(value ?? undefined)
+    // Recorded now, so that options arriving later cannot move the highlight.
+    setActiveValue((shown.find((o) => o.value === value) ?? shown[0])?.value)
     setOpen(true)
   }
 
@@ -203,8 +209,9 @@ export function Picker({
       const next = Math.max(0, Math.min(shown.length - 1, e.key === 'ArrowDown' ? active + 1 : active - 1))
       setActiveValue(shown[next]?.value)
       const option = listRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[next]
-      if (e.target === searchRef.current) option?.scrollIntoView({ block: 'nearest' })
-      else option?.focus()
+      if (e.target !== searchRef.current) option?.focus()
+      // The list's scroll padding keeps the option clear of the pinned one.
+      option?.scrollIntoView({ block: 'nearest' })
       return
     }
     // A focused option takes its own Enter. Anywhere else it takes the highlighted one and submits no form.
@@ -243,7 +250,7 @@ export function Picker({
               aria-activedescendant={shown[active] ? `${listId}-${active}` : undefined}
               onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
                 setQ(e.target.value)
-                setActiveValue(undefined)
+                setActiveValue(listed(e.target.value).shown[0]?.value)
               }}
               className="mb-1"
             />
@@ -253,38 +260,50 @@ export function Picker({
             id={listId}
             role="listbox"
             aria-label={ariaLabel ?? placeholder}
-            className="max-h-72 overflow-y-auto"
+            className={cn('max-h-72 overflow-y-auto', pinned && 'scroll-pb-16')}
           >
-            {shown.map((o, i) => (
-              <button
-                key={o.value}
-                id={`${listId}-${i}`}
-                data-active={i === active}
-                onFocus={() => setActiveValue(o.value)}
-                type="button"
-                role="option"
-                aria-selected={o.value === value}
-                onMouseMove={(e) => {
-                  setActiveValue(o.value)
-                  // Focus already on an option follows the pointer, so Enter takes the option shown.
-                  if (listRef.current?.contains(document.activeElement)) e.currentTarget.focus({ preventScroll: true })
-                }}
-                onClick={() => commit(o.value)}
-                className={cn(
-                  'block w-full cursor-pointer rounded-[7px] border-0 px-3 py-2 text-left',
-                  'min-h-11 transition-colors',
-                  i === active && 'ring-2 ring-accent ring-inset',
-                  o.value === value
-                    ? 'bg-accent-soft text-accent'
-                    : i === active
-                      ? 'bg-card-2 text-ink'
-                      : 'bg-transparent text-read'
-                )}
-              >
-                <span className="block truncate text-[0.9rem]">{o.label}</span>
-                {o.hint && <span className="block truncate text-[0.78rem] text-faint">{o.hint}</span>}
-              </button>
-            ))}
+            {shown.map((o, i) => {
+              const option = (
+                <button
+                  key={o.value}
+                  id={`${listId}-${i}`}
+                  data-active={i === active}
+                  onFocus={(e) => {
+                    setActiveValue(o.value)
+                    if (e.currentTarget.matches(':focus-visible')) e.currentTarget.scrollIntoView({ block: 'nearest' })
+                  }}
+                  type="button"
+                  role="option"
+                  aria-selected={o.value === value}
+                  onMouseMove={(e) => {
+                    setActiveValue(o.value)
+                    // Focus already on an option follows the pointer, so Enter takes the option shown.
+                    if (listRef.current?.contains(document.activeElement))
+                      e.currentTarget.focus({ preventScroll: true })
+                  }}
+                  onClick={() => commit(o.value)}
+                  className={cn(
+                    'block w-full cursor-pointer rounded-[7px] border-0 px-3 py-2 text-left',
+                    'min-h-11 transition-colors',
+                    i === active && 'ring-2 ring-accent ring-inset',
+                    o.value === value
+                      ? 'bg-accent-soft text-accent'
+                      : i === active
+                        ? 'bg-card-2 text-ink'
+                        : 'bg-transparent text-read'
+                  )}
+                >
+                  <span className="block truncate text-[0.9rem]">{o.label}</span>
+                  {o.hint && <span className="block truncate text-[0.78rem] text-faint">{o.hint}</span>}
+                </button>
+              )
+              if (o !== pinned) return option
+              return (
+                <div key={o.value} role="presentation" className="sticky bottom-0 rounded-[7px] bg-sunk">
+                  {option}
+                </div>
+              )
+            })}
           </div>
           {!shown.length && <p className="m-0 px-3 py-2 text-[0.85rem] text-muted">nothing matches “{q}”</p>}
           {hidden > 0 && (

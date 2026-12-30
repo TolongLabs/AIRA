@@ -224,32 +224,47 @@ type CharacterList = {
   footerKinds: FooterKindInfo[]
 }
 
-/** Chats whose settings the Chat Settings page can draw. */
+/** Chats whose settings the Chat Settings page can draw and write. A pending one carries what activation needs. */
 function chatSettingsList(value: unknown): { chats: CoreChat[] } {
   const answer = chatList(value)
-  if (!answer.chats.every((row) => isRecord(row.settings))) throw new CoreError(502, 'invalid_answer')
+  const valid = answer.chats.every(
+    (row) =>
+      isText(row.storedLabel) &&
+      isText(row.settingsRevision) &&
+      (row.status === 'pending' ? isText(row.activationRevision) : isTextOrNone(row.activationRevision)) &&
+      isRecord(row.settings) &&
+      Object.values(row.settings).every((entry) => isRecord(entry) && isText(entry.level))
+  )
+  if (!valid) throw new CoreError(502, 'invalid_answer')
   return answer
 }
 
 function characterList(value: unknown): CharacterList {
   const answer = value as Partial<CharacterList> | null
+  const texts = (list: unknown) => Array.isArray(list) && list.every(isText)
+  const rows = (list: unknown, check: (row: Record<string, unknown>) => boolean) =>
+    Array.isArray(list) && list.every((row) => isRecord(row) && check(row))
   const valid =
-    Array.isArray(answer?.characters) &&
-    Array.isArray(answer.faults) &&
-    Array.isArray(answer.footerKinds) &&
-    answer.characters.every(
-      (row: Partial<CoreCharacter> | null) =>
-        typeof row?.id === 'string' &&
-        typeof row.displayName === 'string' &&
-        ['repository', 'data'].includes(row.source!) &&
-        Array.isArray(row.languages)
-    )
+    rows(
+      answer?.characters,
+      (row) =>
+        isText(row.id) &&
+        isText(row.displayName) &&
+        oneOf(row.source, ['repository', 'data']) &&
+        texts(row.languages) &&
+        (row.aliases === undefined || texts(row.aliases)) &&
+        (row.revision === undefined || isText(row.revision)) &&
+        (row.toolFooter === undefined || isRecord(row.toolFooter))
+    ) &&
+    rows(answer?.faults, (row) => isText(row.id) && isText(row.reason)) &&
+    rows(answer?.footerKinds, (row) => isText(row.kind) && isText(row.defaultLabel))
   if (!valid) throw new CoreError(502, 'invalid_answer')
   return answer as CharacterList
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
+const isText = (value: unknown): value is string => typeof value === 'string'
 const oneOf = (value: unknown, allowed: readonly string[]) => typeof value === 'string' && allowed.includes(value)
 const isTextOrNone = (value: unknown): value is string | null | undefined =>
   value === undefined || value === null || typeof value === 'string'
@@ -394,13 +409,13 @@ async function call<T>(path: string, init: CoreInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   headers.set('accept', 'application/json')
   const res = await transport(path, { ...init, headers })
-  const body = (await res.json().catch(() => ({}))) as { error?: string; completed?: boolean }
+  const body = (await res.json().catch(() => ({}))) as { error?: string; completed?: boolean } | null
   if (!res.ok)
     throw new CoreError(
       res.status,
-      body.error ?? `http_${res.status}`,
+      typeof body?.error === 'string' && body.error ? body.error : `http_${res.status}`,
       res.headers.get('x-request-id') ?? undefined,
-      body.completed === true
+      body?.completed === true
     )
   return body as T
 }
@@ -504,8 +519,8 @@ export const core = {
     const path = `/api/chats/${encodeURIComponent(chatId)}/status`
     const answer = await put<unknown>(path, { status: 'active', ...choice })
     // Anything but the receipt for this chat leaves the result unknown.
-    if (!isRecord(answer) || answer.chatId !== chatId || answer.status !== 'active')
-      throw new CoreError(502, 'invalid_answer')
+    const receipt = isRecord(answer) && answer.chatId === chatId && answer.status === 'active'
+    if (!receipt || typeof answer.changed !== 'boolean') throw new CoreError(502, 'invalid_answer')
   },
   setLabel: (chatId: string, label: string) =>
     put<{ changed: boolean }>('/api/chats/' + encodeURIComponent(chatId) + '/label', { label }),
@@ -596,6 +611,7 @@ export function reasonText(error: unknown): string {
     unknown_footer_kind: 'That footer kind is not known by this core.',
     invalid_body: 'The request body was not valid.',
     not_found: 'That item no longer exists.',
+    invalid_answer: 'The core sent an answer this page could not read.',
     internal: 'The core hit an internal error while saving. Reload to check the current value.',
     origin_refused: 'This page is not on the core’s own address.',
     host_refused: 'Open the site by its IP address, not a name.',

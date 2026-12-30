@@ -3,6 +3,7 @@ import { request as httpRequest } from 'node:http'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import { core, useCoreTransport } from '../../site/src/lib/core.js'
 import { CharacterFooterWriter } from '../../src/api/footer-writer.js'
 import { dispatchWrite, hostAllowed, originAllowed } from '../../src/api/writes.js'
 import { type App, createApp } from '../../src/app.js'
@@ -1377,6 +1378,34 @@ describe('activation with a character', () => {
       changes: db.prepare('SELECT COUNT(*) FROM setting_change').pluck().get()
     }))
   }
+
+  it('sends nothing that the page’s own checks refuse', async () => {
+    const { app, siteUrl } = await setup()
+    const chat = ensureChat(app.storage, { waId: 'test-chat-real', type: 'group' })
+    useCoreTransport((path, init) => {
+      const headers = new Headers(init.headers)
+      headers.set('x-tolongai-token', owners.get(siteUrl)!)
+      return fetch(siteUrl + path.replace('/api/', '/owner-api/core/'), { ...init, headers })
+    })
+    try {
+      const chats = await core.settingsChats()
+      const { characters } = await core.checkedCharacters()
+      const choice = {
+        character: 'sample',
+        characterRevision: characters.find((item) => item.id === 'sample')!.revision!,
+        expectedRevision: chats.chats[0]!.activationRevision!
+      }
+      await expect(core.activateChat(chat.chatId, choice)).resolves.toBeUndefined()
+      // A real refusal is read as one, with its code.
+      await expect(core.activateChat(chat.chatId, choice)).rejects.toMatchObject({
+        status: 409,
+        code: 'chat_not_pending'
+      })
+      await expect(core.settingsChats()).resolves.toBeDefined()
+    } finally {
+      useCoreTransport((path, init) => fetch(path, init))
+    }
+  })
 
   it('lists an opaque revision per pack in standalone only, with no path', async () => {
     const { siteUrl, dataDir } = await setup()
