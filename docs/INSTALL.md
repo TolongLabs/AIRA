@@ -17,25 +17,62 @@ needed on the installation host. No model key, Hermes or registry login is neede
 ## Install and Open the Dashboard
 
 ```sh
-git clone https://github.com/TolongLabs/AIRA.git
+git clone --branch v1.8.0 https://github.com/TolongLabs/AIRA.git
 cd AIRA
 ./aira setup
 ```
 
 1. Setup pulls `ghcr.io/tolonglabs/aira:stable`, verifies the service and prints the actual dashboard URL. A usable
    local desktop opens it; `--no-open` prints without opening. Opener failure does not stop the installed service.
-2. On the installation host, run `aira login` (or `./aira login` from the checkout) in an interactive owner terminal,
-   including an authorized SSH session with a TTY. On an SSH host it first prints the tunnel command: run it on
-   your laptop and keep it open. Then open the sign-in link it prints. The link holds your owner token in its
-   fragment, which the browser never sends and the dashboard removes at once. Do not share the link. If the tunnel
-   port is busy on your laptop, change the first port number in the tunnel and the port in the link.
-3. To replace the owner token, run `aira login --new`. Every signed-in browser must sign in again. There is no
-   credential output in JSON or non-interactive mode. Never put the token in a query string, command argument or
-   support log.
+2. On an SSH host, run `./aira dashboard`. It prints a forwarding command like this one, where `9890` after the second
+   address is the real site port and can differ:
+
+   ```text
+   ssh -N -L 127.0.0.1:9890:127.0.0.1:9890 <user>@<host>
+   ```
+
+   Copy the printed command and put your own login in place of `<user>@<host>`, brackets included. Run it on your laptop
+   and keep it open. Then open `http://127.0.0.1:9890/overview` on the laptop, not the printed URL: that one names the
+   port on the host. If port 9890 is busy on your laptop, change the first port in the command and use the same port in
+   the URL.
+
+3. On the installation host, run `./aira dashboard --show-token` in an interactive owner terminal. Paste the token into
+   the dashboard sign-in form and select **Save token**. JSON and non-interactive modes never print the token. Never
+   put it in a URL, command argument or support log.
+
+A newer launcher has `aira login`, which replaces steps 2 and 3. It is **not in v1.8.0**, and it needs a core that
+supports `login` too: a newer launcher alone cannot sign in to the v1.8.0 dashboard. Run it in an interactive owner
+terminal, including an authorized SSH session with a TTY. On an SSH host it first prints the tunnel command: run that on
+your laptop and keep it open. Then open the sign-in link. The link holds your owner token in its fragment, which the
+browser never sends and the dashboard removes at once. Do not share it. If the tunnel port is busy on your laptop, change
+the first port number in the tunnel and the port in the link. `aira login --new` replaces the owner token, and every
+signed-in browser must sign in again.
 
 The CLI also installs `~/.local/bin/aira` and a private versioned runtime in `~/.local/share/aira/cli/`. Use that
 launcher, or continue using `./aira` from the checkout. If the launcher is not on `PATH`, setup prints its path.
 The commands below assume `aira` is available; substitute the printed path or `./aira` if necessary.
+
+## Which Version You Have
+
+These commands install the v1.8.0 launcher. The guide inside the v1.8.0 tag still names the default branch, and this
+page is the corrected one. It can also describe commands your release lacks.
+
+**Not in v1.8.0:** `login`, `pack` and `attach-web-photos`.
+
+- **Launcher and guide:** they come from the tag you cloned. Run `git describe --tags` in that checkout.
+  `aira --version` prints the launcher's own version number, not the release tag.
+- **Core:** a fresh setup and `aira update` pull `stable`, which points to the most recently promoted release. It can
+  differ from both your checkout and the latest published release.
+- **Core update:** `aira update` changes the core only. The installed launcher stays as it was.
+- **Launcher update:** clone the newer tag into a new folder and run `./aira setup` there. Replace `vX.Y.Z` with
+  the release tag. Setup keeps the installed image, ports and data, and does not attach, update or restart Hermes.
+  It does start a stopped AIRA service.
+
+```sh
+git clone --branch vX.Y.Z https://github.com/TolongLabs/AIRA.git AIRA-vX.Y.Z
+cd AIRA-vX.Y.Z
+./aira setup
+```
 
 ## Installation and State
 
@@ -114,13 +151,16 @@ or overwrite a working legacy Hermes installation to satisfy this pin.
    ```
 
 3. Run `aira doctor` and check the dashboard. If the chosen independent gateway was stopped, it stays stopped;
-   start it only when ready with `hermes -p default gateway start`. A running selected gateway is restarted and
-   checked as part of apply. Replace `default` in all commands with the same named profile if appropriate.
+   start it only when ready with `hermes -p default gateway start`. Apply checks a running
+   gateway and restarts it only when the attachment changes. Replace `default` in all commands with the same named
+   profile if appropriate.
 
 For an alternate source tree or Hermes home, specify `--hermes-dir PATH` and `--hermes-home PATH` on both dry-run
 and apply. The ordinary defaults use `~/.hermes/hermes-agent` and `~/.hermes`. A deliberate unattended apply needs
-both `--apply` and `--yes`; dry-run does not modify the selected profile. Failed apply restores the touched adapter
-files, profile marker and prior service state. See the [attachment contract](trd/deployment.md#hermes-attachment-transaction).
+both `--apply` and `--yes`; dry-run does not modify the selected profile. Apply can refuse the
+plan before it makes changes. If the attachment itself fails, a verified recovery reports `attach_failed`, and an
+incomplete one reports `rollback_failed`. Keep every backup and follow the printed recovery instructions. See the
+[attachment contract](trd/deployment.md#hermes-attachment-transaction).
 
 The supported standalone messaging baseline remains ordinary admitted WhatsApp text in DMs and groups, retaining
 Hermes admission rules. The existing legacy integration is unchanged. The following candidate work is separate
@@ -216,7 +256,7 @@ The [CLI result contract](trd/deployment.md#cli-results-and-commands) defines th
 
 ```sh
 aira doctor
-aira update
+aira update --json
 ```
 
 Standalone stable installations update explicitly; there is no automatic portable update timer. Update pins the
@@ -226,16 +266,18 @@ It does not send a real message or contact a real model. Legacy and CI-managed i
 deployment channel; `aira update` does not override it.
 
 - `update_rolled_back` (exit 1): the previous image was restored and verified, with current data and the same ports.
-  Inspect `aira logs --component update` and `aira doctor`; retry `aira update` after addressing the cause.
-- `rollback_failed` (exit 5): keep the backup, pinned images and `update.json` journal. Inspect the error and logs;
-  once the reported cause is resolved, `aira update` first recovers the unfinished transaction. Do not delete the
-  journal or restore old data over later writes to force a retry.
+  Inspect `aira logs --component update` and `aira doctor`. After you fix the cause, retry `aira update --json` and save
+  the `backupId` from the successful retry.
+- `rollback_failed` (exit 5): keep any backup, the pinned images and the `update.json` journal. Inspect the error and
+  logs. Once the reported cause is resolved, run `aira update --json`, which first recovers the unfinished transaction.
+  Do not delete the journal or restore old data over later writes to force a retry.
 
-Use the backup ID reported by the operation to verify a separate restored copy. The destination must be new,
-private and outside the live installation:
+Save the `backupId` that a successful `aira update --json` prints; the plain output omits it, and a second run does not
+repeat it. If the image was already current, no backup was made and there is no `backupId`. Use the saved ID to verify a
+separate restored copy. The destination must be new, private and outside the live installation:
 
 ```sh
-aira restore --backup-id BACKUP_ID --destination ./aira-recovery-copy
+aira restore --backup-id BACKUP_ID --destination "$HOME/aira-recovery-copy"
 ```
 
 Replace `BACKUP_ID` with the reported identifier. Restore verifies the snapshot and copies the private token,
