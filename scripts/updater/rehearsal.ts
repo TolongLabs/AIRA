@@ -223,13 +223,20 @@ export async function rehearse(tools: RehearsalTools, input: RehearsalInput): Pr
       siteUrl: await url(9890),
       recordFile: join(dir, 'unused')
     })
-    if (!(await ops.healthy())) throw new SafeError('The new site is not healthy')
+    const site = async () => {
+      if (!(await ops.healthy())) throw new SafeError('The new site is not healthy')
+    }
+    // With the dashboard entry the core asks the owner service about every token, so the stand-in must answer first.
+    // The classic entry must answer without it.
+    const dashboard = installValue(input.files['.env'], 'AIRA_DASHBOARD_ENTRY') === 'dashboard'
+    if (!dashboard) await site()
     await docker(['exec', '-d', id, 'node', '-e', OWNER_STUB])
     const stubbed = Date.now() + STUB_WAIT_MS
     while (!(await ops.ownerConsole!().catch(() => false))) {
       if (Date.now() >= stubbed) throw new SafeError('The new owner console check failed')
       await new Promise((resolve) => setTimeout(resolve, POLL_MS))
     }
+    if (dashboard) await site()
     if (!(await ops.syntheticTurn())) throw new SafeError('The new synthetic turn failed')
     return readyMs
   }
