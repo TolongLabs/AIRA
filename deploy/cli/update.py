@@ -372,7 +372,7 @@ def _move_whatsapp_runtime(args, home: Path, manifest, warnings: list) -> None:
     try:
         from . import whatsapp  # whatsapp imports this module
 
-        if not whatsapp.receipt_present(home):
+        if not whatsapp.to_move(home, manifest):
             return
         whatsapp.apply(home, manifest, whatsapp.plan(args, home, manifest))
     except (Exception, KeyboardInterrupt) as exc:  # The update is committed, so nothing here may fail it.

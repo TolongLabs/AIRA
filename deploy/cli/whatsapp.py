@@ -429,8 +429,12 @@ def containers(home, manifest, receipt, preparing=False):
             raise _unverified()
         if any(e["Service"] != "whatsapp" for e in entries):
             raise _conflict()
-    mounts = _mounts()
     ours = {e["ID"] for e in entries}
+    if len(ours) != len(entries):
+        raise _unverified()
+    if not entries and not preparing and not _present(home / "whatsapp"):
+        return entries  # Nothing here that a mount could reach.
+    mounts = _mounts()
     if ours - set(mounts):
         raise _unverified()
     if (preparing or _present(home / "whatsapp")) and any(
@@ -584,22 +588,30 @@ def render_compose(repo_root, home, manifest, bundle_id, tree, image_id):
     return re.sub(r"'@([A-Z_]+)@'(?=\n)", lambda m: json.dumps(values[m.group(1)]).replace("$", "$$"), text)
 
 
+def _guard_record(path):
+    """The text of a record that can forbid a preparation, or None without one. A record that cannot be looked up or
+    read proves nothing, so it is a conflict and not what a readable one would say."""
+    if not _present(path):
+        return None
+    try:
+        return install.read_owned_text(path)
+    except (CommandError, OSError, UnicodeDecodeError) as exc:
+        raise _conflict("A record of the Hermes attachment or of an update could not be read.",
+                        "Check the file system and the owner-only permissions, then repeat the command.") from exc
+
+
 def _hermes_route(home, report):
-    """Fail closed: only an absent or exactly disconnected receipt proves there is no attachment. A record that cannot
-    be looked up or read proves nothing, so it is a conflict and not an attachment."""
+    """Fail closed: only an absent or exactly disconnected receipt proves there is no attachment."""
     if report["state"].get("hermes") == "connected" or report.get("hermesRoute"):
         return True
     private = home / "data" / "standalone"
-    record, host = _present(private / "hermes.json"), _present(private / "attach-host.json")
-    if not record:
-        return host
+    record, host = _guard_record(private / "hermes.json"), _guard_record(private / "attach-host.json")
+    if record is None:
+        return host is not None
     try:
-        value = json.loads(install.read_owned_text(private / "hermes.json", 4096))
-    except (CommandError, ValueError):
+        value = json.loads(record)
+    except ValueError:
         return True
-    except OSError as exc:
-        raise _conflict("The Hermes attachment record could not be read.",
-                        "Check the file system, then repeat the command.") from exc
     return value != {"schemaVersion": 1, "state": "disconnected"}
 
 
@@ -637,7 +649,10 @@ def plan(args, home, manifest):
     report = install.observe(home, manifest)
     if report["state"]["service"] != "running" or report["state"]["installation"] != "installed":
         raise required
-    if _present(home / "update.json"):
+    if report["imageId"] is None:
+        # The runtime must use the image that the core runs, which is not known here.
+        raise _unverified()
+    if _guard_record(home / "update.json") is not None:
         raise conflict_error("repair_required", "An unfinished update needs recovery.", recovery="Run aira update.")
     if manifest.uid != os.geteuid() or manifest.gid != os.getegid():
         raise conflict_error("path_unwritable", "The install belongs to another user.",
@@ -684,7 +699,8 @@ def plan(args, home, manifest):
             "mounted": _mounted_bundles(home, entries, receipt), "credentials": credentials,
             # Compose was stopped while it replaced the container: the old and the new one both exist.
             "halfReplaced": len(entries) > 1,
-            "identity": _identity(root, receipt, entries, _live(entries)),
+            # Private: a confirmation covers it, and nothing prints it.
+            "identity": (_identity(root, receipt, entries, _live(entries)), credentials),
             "repoRoot": args.repo_root, "unchanged": unchanged}
 
 
@@ -765,6 +781,7 @@ def _fsync_tree(root):
 def _publish(manifest, bundle, root, announce, retract):
     """`announce` stores the receipt that names the bundle, before the bundle appears. `retract` takes it back."""
     runtime = root / "runtime"
+    published = runtime / bundle["id"]
     install.ensure_private_dir(root)
     install.ensure_private_dir(runtime)
     staging = Path(tempfile.mkdtemp(prefix=_stage_prefix(manifest), dir=root))
@@ -780,14 +797,18 @@ def _publish(manifest, bundle, root, announce, retract):
         _fsync_tree(staging)
         try:
             announce(tree)
-            staging.rename(runtime / bundle["id"])
+            staging.rename(published)
+            install.fsync_dir(runtime)
+            install.fsync_dir(root)
         except OSError:
-            # Nothing was published, so the earlier receipt is the true one again. The new one can be in place even
-            # when storing it failed: the directory is written through only after the replacement.
+            # The bundle goes before the receipt that names it. When that fails, this receipt stays: it names every
+            # bundle, so a repeat completes the preparation. Without a bundle the earlier receipt is the true one. The
+            # new one can be in place even when storing it failed: the directory is written through only afterwards.
+            if _present(published):
+                published.rename(staging)
+                install.fsync_dir(runtime)
             retract()
             raise
-        install.fsync_dir(runtime)
-        install.fsync_dir(root)
         return tree
     finally:
         if os.path.lexists(staging):
@@ -804,6 +825,11 @@ def _prune(manifest, root, bundles, keep):
             path.rename(aside)
             shutil.rmtree(aside)
     return {k: v for k, v in bundles.items() if k in keep}
+
+
+def _still_alone(home, manifest):
+    """Staging takes minutes. Nothing else may reach the session when the runtime is replaced or started."""
+    containers(home, manifest, read_receipt(home, manifest), preparing=True)
 
 
 def apply(home, manifest, planned):
@@ -823,6 +849,7 @@ def apply(home, manifest, planned):
     def retract():
         if earlier is None:
             stored.unlink(missing_ok=True)
+            install.fsync_dir(root)
         else:
             install.atomic_write_text(stored, earlier)
 
@@ -846,6 +873,7 @@ def apply(home, manifest, planned):
             raise
     else:
         tree = _publish(manifest, bundle, root, announce, retract)
+    _still_alone(home, manifest)
     # The new bundle is in place under its receipt. Only now anything of the earlier runtime goes.
     mounted = planned["mounted"]
     if planned["halfReplaced"]:
@@ -861,6 +889,7 @@ def apply(home, manifest, planned):
     if _credentials(home) != planned["credentials"]:
         raise _conflict("A private credential of the core changed during the preparation. Nothing was started.",
                         "Run aira doctor, then repeat aira whatsapp prepare --apply.")
+    _still_alone(home, manifest)
     progress("Starting the WhatsApp runtime.")
     code, _, _ = _compose(home, project_name(manifest), ["up", "-d", "--pull", "never"])
     if code != 0 or not _container_current(containers(home, manifest, read_receipt(home, manifest)), manifest.imageId):
@@ -915,6 +944,24 @@ def core_state(home, report):
             "online": online if type(online) is bool else None}
 
 
+def _refuse_leftovers(root):
+    """Files of a runtime without its receipt are never reported as absence."""
+    with _reading():
+        leftovers = _present(root) and any(e.name != "runtime" for e in root.iterdir())
+    if leftovers:
+        raise _conflict("An interrupted preparation of the WhatsApp runtime left files.",
+                        "Repeat aira whatsapp prepare --apply, or run aira whatsapp remove --apply.")
+
+
+def to_move(home, manifest):
+    """Whether an update has a runtime to move. One that lost its receipt is a conflict, as in `status`."""
+    if receipt_present(home):
+        return True
+    containers(home, manifest, scan(home, manifest))
+    _refuse_leftovers(home / "whatsapp")
+    return False
+
+
 def _status(home, manifest):
     receipt, container, image = None, "absent", None
     if manifest and manifest.mode == "standalone":
@@ -924,12 +971,8 @@ def _status(home, manifest):
         if entries:
             container = "running" if compose.service_running(entries) else "stopped"
             image = _container_image(entries)
-        root = home / "whatsapp"
-        with _reading():
-            leftovers = receipt is None and _present(root) and any(e.name != "runtime" for e in root.iterdir())
-        if leftovers:
-            raise _conflict("An interrupted preparation of the WhatsApp runtime left files.",
-                            "Repeat aira whatsapp prepare --apply, or run aira whatsapp remove --apply.")
+        if receipt is None:
+            _refuse_leftovers(home / "whatsapp")
     report = install.observe(home, manifest)
     return report, {
         "stage": receipt["stage"] if receipt else "absent", "container": container,

@@ -146,6 +146,7 @@ class WhatsAppTests(unittest.TestCase):
         self.docker.registry = self.registry
         self.patch(patch.object(whatsapp, "_read_output", self.docker.read_output))
         self.state = {"installation": "installed", "service": "running", "hermes": "detected"}
+        self.image_known = True
         self.downloads = []
         self.served = dict(FILES)
         self.free = 10 * 1024 ** 3
@@ -167,6 +168,7 @@ class WhatsAppTests(unittest.TestCase):
 
     def observe(self, home, manifest):
         return {"state": dict(self.state), "checks": [], "warnings": [], "mode": "standalone",
+                "imageId": manifest.imageId if self.image_known else None,
                 "dashboard": {"url": "http://127.0.0.1:9890/overview", "sitePort": 9890}}
 
     def download(self, url):
@@ -823,6 +825,152 @@ class WhatsAppTests(unittest.TestCase):
             self.assertEqual(self.cli("status")[0], 0)
         self.docker.other_mounts = {"9" * 64: ["/"], "8" * 64: [str(self.home / "data")]}
         self.assertEqual(self.prepare()[0], 0)
+
+    def test_a_foreign_mount_that_appears_during_preparation_starts_nothing(self):
+        backup = {"e" * 64: [str(self.home)]}
+        for owner, name in ((whatsapp, "_install_packages"), (whatsapp, "render_compose")):
+            real = getattr(owner, name)
+
+            def meanwhile(*args, real=real):
+                self.docker.other_mounts = backup
+                return real(*args)
+            with patch.object(owner, name, meanwhile):
+                self.assert_error(self.prepare(), "whatsapp_state_conflict", 4)
+            self.assertFalse(self.docker.ran("up"), name)
+            if name == "_install_packages":
+                self.assertFalse((self.home / "whatsapp/session").exists())
+            self.docker.other_mounts = {}
+        self.assertEqual(self.prepare()[0], 0)
+
+    def test_a_running_container_stays_when_a_foreign_mount_appears(self):
+        self.prepare()
+        self.docker.second = self.docker.bundle  # A stopped replacement: preparation would take both down.
+        real = whatsapp._still_alone
+
+        def meanwhile(*args):
+            self.docker.other_mounts = {"e" * 64: [str(self.home)]}
+            return real(*args)
+        with patch.object(whatsapp, "_still_alone", meanwhile):
+            self.assert_error(self.prepare(), "whatsapp_state_conflict", 4)
+        self.assertFalse(self.docker.ran("down"))
+
+    def test_a_publication_that_is_not_written_through_is_taken_back(self):
+        real = install.fsync_dir
+        for first in (True, False):
+            for directory in ("runtime", "whatsapp"):
+                if not first:
+                    self.assertEqual(self.prepare()[0], 0)
+                    old, new = (b'"1111', b'"2222') if b'"1111' in self.registry else (b'"2222', b'"1111')
+                    self.registry = self.registry.replace(old, new)
+                    self.docker.registry = self.registry
+                before = tree(self.home / "whatsapp") if not first else None
+                published = self.home / "whatsapp/runtime" / hashlib.sha256(self.registry).hexdigest()
+                failed = []
+
+                def failing(path, directory=directory, published=published, failed=failed):
+                    if Path(path).name == directory and published.exists() and not failed:
+                        failed.append(1)
+                        raise OSError(5, "Input/output error")
+                    return real(path)
+                with self.subTest(first=first, directory=directory):
+                    with patch.object(install, "fsync_dir", failing):
+                        self.assertNotEqual(self.prepare()[0], 0)
+                    self.assertEqual(failed, [1])
+                    if first:
+                        self.assertEqual(sorted(tree(self.home / "whatsapp")), ["runtime"])
+                    else:
+                        self.assertEqual(tree(self.home / "whatsapp"), before)
+                    self.assertEqual(self.prepare()[0], 0)
+                    self.assertEqual(self.cli("remove", "--apply", "--yes")[0], 0)
+
+    def test_a_bundle_that_cannot_be_taken_back_keeps_the_receipt_that_names_it(self):
+        real_sync, real_rename = install.fsync_dir, Path.rename
+        published = self.home / "whatsapp/runtime" / self.bundle_id
+
+        def failing(path):
+            if published.exists():
+                raise OSError(5, "Input/output error")
+            return real_sync(path)
+
+        def stuck(path, target):
+            if path == published:
+                raise OSError(5, "Input/output error")
+            return real_rename(path, target)
+        with patch.object(install, "fsync_dir", failing), patch.object(Path, "rename", stuck):
+            self.assertNotEqual(self.prepare()[0], 0)
+        self.assertEqual((self.receipt()["stage"], published.exists()), ("prepared", True))
+        self.assertEqual(self.prepare()[0], 0)
+
+    def test_a_retracted_first_receipt_is_written_through(self):
+        real, synced = install.fsync_dir, []
+
+        def recorded(path):
+            synced.append((Path(path).name, (self.home / "whatsapp/runtime.json").exists()))
+            return real(path)
+
+        def full(path, target):
+            raise OSError(28, "No space left on device")
+        with patch.object(install, "fsync_dir", recorded), patch.object(Path, "rename", full):
+            self.assertNotEqual(self.prepare()[0], 0)
+        self.assertEqual(synced[-1], ("whatsapp", False))
+
+    def test_a_credential_replaced_while_the_command_waits_needs_a_new_confirmation(self):
+        real = install.DeployLock
+        for name in whatsapp.CREDENTIALS:
+            def lock(home, name=name):
+                self.private("data/standalone/" + name, hashlib.sha256(name.encode()).hexdigest() + "\n")
+                return real(home)
+            with patch.object(install, "DeployLock", lock):
+                self.assertEqual(self.attended("prepare", "--apply"), (4, 1), name)
+            self.assertFalse(self.docker.ran("up"), name)
+        self.assertEqual(self.attended("prepare", "--apply"), (0, 1))
+
+    def test_a_compose_listing_that_repeats_a_container_is_unverified(self):
+        self.prepare()
+        self.docker.compose_ps = json.dumps(self.docker.entries() * 2)
+        for action in (("prepare", "--apply", "--yes"), ("remove", "--apply", "--yes"), ("status",)):
+            self.assert_error(self.cli(*action), "docker_unreachable", 1)
+        self.assertFalse(self.docker.ran("down"))
+
+    def test_a_guard_record_that_cannot_be_read_is_a_conflict(self):
+        self.private("data/standalone/hermes.json", '{"schemaVersion":1,"state":"disconnected"}')
+        self.private("data/standalone/attach-host.json", "{}")
+        real = os.open
+        for name in ("data/standalone/hermes.json", "data/standalone/attach-host.json", "update.json"):
+            if name == "update.json":
+                self.private(name, "{}")
+
+            def unreadable(path, *rest, name=name, **options):
+                if str(path).endswith(name):
+                    raise OSError(5, "Input/output error")
+                return real(path, *rest, **options)
+            with self.subTest(name=name):
+                with patch.object(os, "open", unreadable):
+                    self.refused("whatsapp_state_conflict", 4)
+                # A record that others can write is not one of ours either.
+                (self.home / name).chmod(0o644)
+                self.refused("whatsapp_state_conflict", 4)
+                (self.home / name).chmod(0o600)
+        self.refused("repair_required", 4)
+
+    def test_a_core_whose_image_is_unknown_is_unverified(self):
+        self.image_known = False
+        self.refused("docker_unreachable", 1)
+
+    def test_an_absent_runtime_is_told_from_one_that_lost_its_receipt(self):
+        self.assertFalse(whatsapp.to_move(self.home, self.manifest))
+        self.prepare()
+        self.assertTrue(whatsapp.to_move(self.home, self.manifest))
+        (self.home / "whatsapp/runtime.json").unlink()
+        for left in ("everything", "files", "container"):
+            with self.subTest(left=left), self.assertRaises(CommandError) as caught:
+                if left == "files":
+                    project, self.docker.project = self.docker.project, None
+                if left == "container":
+                    self.docker.project = project
+                    shutil.rmtree(self.home / "whatsapp")
+                whatsapp.to_move(self.home, self.manifest)
+            self.assertEqual(caught.exception.code, "whatsapp_state_conflict")
 
     def test_a_credential_that_changes_during_preparation_is_never_mounted(self):
         private, real = self.home / "data/standalone", whatsapp._install_packages

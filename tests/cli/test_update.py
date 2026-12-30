@@ -413,6 +413,13 @@ class UpdateTests(unittest.TestCase):
             update._move_whatsapp_runtime(SimpleNamespace(), self.home, self.manifest, warnings)
         self.assertEqual(warnings, ["another warning"])
 
+    def test_a_runtime_that_lost_its_receipt_is_a_warning(self):
+        (self.home / "whatsapp/session").mkdir(mode=0o700, parents=True)
+        (self.home / "whatsapp").chmod(0o700)
+        result = self.run_update()
+        self.assertEqual((result["outcome"], len(result["warnings"])), ("ok", 1), result)
+        self.assertIn("whatsapp_state_conflict", result["warnings"][0])
+
     def test_an_interrupt_at_the_first_look_is_a_warning(self):
         self.runtime_receipt()
         with patch.object(whatsapp, "receipt_present", side_effect=KeyboardInterrupt):
