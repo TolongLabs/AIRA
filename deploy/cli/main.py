@@ -12,8 +12,8 @@ import sys
 from pathlib import Path
 
 from . import (
-    __version__, backup, compose, configure, diagnostics, hermes, hermes_versions,
-    install, launcher, login, operations, pack, update, whatsapp,
+    backup, compose, configure, diagnostics, hermes, hermes_versions,
+    install, launcher, login, notices, operations, pack, update, whatsapp,
 )
 from .result import CommandError, args_error, conflict_error, emit, error_envelope, ok_envelope, operational_error
 
@@ -38,9 +38,14 @@ def _browser_flags(parser):
     group.add_argument("--no-open", action="store_true", help="Print the URL without opening a browser.")
 
 
+def version_text():
+    release, bundle = launcher.identity(Path(__file__).resolve().parents[1])
+    return f"{release} (bundle {bundle})" if bundle else f"{release} (checkout)"
+
+
 def build_parser():
     parser = Parser(prog="aira", description="Portable AIRA installation and owner console.")
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {version_text()}")
     _globals(parser)
     sub = parser.add_subparsers(dest="command")
     setup = sub.add_parser("setup", help="Install, adopt, or resume the service.")
@@ -130,6 +135,7 @@ def build_parser():
     update_parser = sub.add_parser("update", help="Verify and switch a standalone stable release.")
     _globals(update_parser, True)
     update_parser.add_argument("--image", help="Explicit loaded compatible fixture image.")
+    notices.add_parser(update_parser, _globals)
     restore = sub.add_parser("restore", help="Verify and copy a backup to a new private directory.")
     _globals(restore, True)
     restore.add_argument("--backup-id", required=True)
@@ -321,8 +327,9 @@ def main(argv=None, repo_root=None):
         elif command == "login":
             result = cmd_login(args, op)
         elif command == "status":
-            _, _, report = _report(args)
+            home, _, report = _report(args)
             result = _envelope("status", op, report)
+            notices.on_status(home, result["warnings"])
         elif command == "doctor":
             result = diagnostics.run_doctor(args, op)
         elif command == "logs":
@@ -338,6 +345,8 @@ def main(argv=None, repo_root=None):
             result = standalone_photo.run_attach(args,op)
         elif command == "whatsapp":
             result = whatsapp.run_whatsapp(args, op)
+        elif command == "update" and args.update_command == "notices":
+            result = notices.run(args, op)
         elif command == "update":
             home, _ = install.resolve_home(args.home)
             result = update.update_command(args, home, install.read_manifest(home), op)
