@@ -172,17 +172,36 @@ def _json_entries(out):
             return []
 
 
-def projects():
+def listing(out, fields, key=None):
+    """One JSON list, or one object a line, each with these text fields and, with `key`, named once."""
+    try:
+        try:
+            value = json.loads(out)
+            entries = value if isinstance(value, list) else [value]
+        except ValueError:
+            entries = [json.loads(line) for line in out.splitlines() if line.strip()]
+    except (ValueError, RecursionError) as exc:
+        raise RunError("invalid_output") from exc
+    if not all(isinstance(entry, dict) and all(isinstance(entry.get(field), str) for field in fields)
+               for entry in entries) or (key and len({entry[key] for entry in entries}) != len(entries)):
+        raise RunError("invalid_output")
+    return entries
+
+
+# `strict` is for a caller that decides on the answer: a failed or malformed one is then RunError, never "nothing".
+def projects(strict=False):
     code, out, _ = run(["docker", "compose", "ls", "--all", "--format", "json"], timeout_s=30)
     if code != 0:
         raise RunError("unreachable")
+    if strict:
+        return listing(out, ("Name", "ConfigFiles"), "Name")
     return [entry for entry in _json_entries(out) if isinstance(entry, dict)]
 
 
-def detect_project(home):
+def detect_project(home, strict=False):
     needle = str(home / "compose.yml")
     matches = []
-    for entry in projects():
+    for entry in projects(strict):
         files = str(entry.get("ConfigFiles", "")).split(",")
         if needle in [f.strip() for f in files]:
             name = entry.get("Name")
@@ -194,10 +213,15 @@ def detect_project(home):
     return matches[0] if matches else None
 
 
-def ps_entries(home, project, service="aira"):
+def ps_entries(home, project, service="aira", strict=False):
     code, out, _ = compose_run(home, project, ["ps", "--all", "--format", "json", service], timeout_s=30)
     if code != 0:
         raise RunError("unreachable")
+    if strict:
+        entries = listing(out, ("ID", "State"), "ID") if out.strip() else []
+        if not all(re.fullmatch(r"[0-9a-f]{12,64}", entry["ID"]) for entry in entries):
+            raise RunError("invalid_output")
+        return entries
     return [entry for entry in _json_entries(out) if isinstance(entry, dict)]
 
 
@@ -205,8 +229,8 @@ def service_running(entries):
     return any(str(e.get("State", "")).lower() == "running" for e in entries)
 
 
-def container_id(home, project, service="aira"):
-    entries = ps_entries(home, project, service)
+def container_id(home, project, service="aira", strict=False):
+    entries = ps_entries(home, project, service, strict)
     ids = [e.get("ID") or e.get("Id") for e in entries]
     ids = [i for i in ids if isinstance(i, str) and re.fullmatch(r"[0-9a-f]{12,64}", i)]
     if len(set(ids)) != len(ids):
@@ -230,9 +254,9 @@ def _binding(text):
     return None
 
 
-def published_bindings(home, project):
+def published_bindings(home, project, strict=False):
     """Read actual mappings; stopped container bindings come from Docker inspect."""
-    entries = ps_entries(home, project)
+    entries = ps_entries(home, project, strict=strict)
     result = {}
     if service_running(entries):
         for target in (9881, 9890):
@@ -240,11 +264,15 @@ def published_bindings(home, project):
             binding = _binding(out) if code == 0 else None
             if binding:
                 result[target] = binding
+            elif strict:
+                raise RunError("invalid_output")
         return result
-    cid = container_id(home, project)
+    cid = container_id(home, project, strict=strict)
     if cid:
         code, out, _ = run(["docker", "inspect", "--format", "{{json .HostConfig.PortBindings}}", cid], 20)
         try:
+            if strict and (code != 0 or not isinstance(json.loads(out), (dict, type(None)))):
+                raise RunError("invalid_output")
             bindings = json.loads(out) if code == 0 else {}
             for target in (9881, 9890):
                 candidates = bindings.get(f"{target}/tcp") or []
@@ -253,8 +281,9 @@ def published_bindings(home, project):
                     binding = _binding(f"{entry['HostIp']}:{entry['HostPort']}")
                     if binding:
                         result[target] = binding
-        except (ValueError, TypeError, KeyError, AttributeError):
-            pass
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
+            if strict:
+                raise RunError("invalid_output") from exc
     return result
 
 
@@ -262,13 +291,17 @@ def published_ports(home, project):
     return {target: binding[1] for target, binding in published_bindings(home, project).items()}
 
 
-def container_image_id(home, project, service="aira"):
-    cid = container_id(home, project, service)
+def container_image_id(home, project, service="aira", strict=False):
+    cid = container_id(home, project, service, strict)
     if not cid:
         return None
     code, out, _ = run(["docker", "inspect", "--format", "{{.Image}}", cid], timeout_s=20)
     image = out.strip()
-    return image if code == 0 and re.fullmatch(r"sha256:[0-9a-f]{64}", image) else None
+    if code == 0 and re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        return image
+    if strict:
+        raise RunError("invalid_output")
+    return None
 
 
 def restart_policy(home, project):

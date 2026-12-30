@@ -415,8 +415,8 @@ def _mode(home, manifest):
     return "legacy"
 
 
-def _project(home, manifest):
-    name = compose.detect_project(home)
+def _project(home, manifest, **strict):
+    name = compose.detect_project(home, **strict)
     if manifest and name and name != manifest.project:
         raise conflict_error("install_ambiguous", "The observed Compose project differs from the manifest.",
                              recovery="Inspect the existing project; no automatic rerouting.")
@@ -448,7 +448,8 @@ def _owner_ready(home, mode, bindings, timeout=5):
     return compose.probe_owner_legacy(url_for(bindings[9890]), token)
 
 
-def observe(home, manifest, quick=True):
+def observe(home, manifest, quick=True, strict=False):
+    """With `strict`, any failed or malformed Docker answer is reported as `dockerUnverified`."""
     state = blank_state()
     checks, warnings = [], []
     state["hermes"], hermes_reason = detect_hermes()
@@ -464,12 +465,13 @@ def observe(home, manifest, quick=True):
     route = None
     chatbot_reason = None
     docker_unverified = False
+    asked = {"strict": True} if strict else {}
     try:
-        project = _project(home, manifest)
+        project = _project(home, manifest, **asked)
         if project:
-            entries = compose.ps_entries(home, project)
-            bindings = compose.published_bindings(home, project)
-            image = compose.container_image_id(home, project)
+            entries = compose.ps_entries(home, project, **asked)
+            bindings = compose.published_bindings(home, project, **asked)
+            image = compose.container_image_id(home, project, **asked)
             if compose.service_running(entries):
                 state["service"] = "unhealthy"
                 if mode == "standalone" and any(b[0] != "127.0.0.1" for b in bindings.values()):
