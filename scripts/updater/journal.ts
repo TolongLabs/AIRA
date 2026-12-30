@@ -215,13 +215,16 @@ export async function launch(
 ): Promise<{ id: string; started: boolean }> {
   const left = () => Math.max(MIN_COMMAND_MS, deadline - ops.now().getTime())
   const over = () => ops.now().getTime() >= deadline
-  const wait = () => ops.sleep(Math.max(0, Math.min(MIN_COMMAND_MS / 5, deadline - ops.now().getTime())))
+  const rest = () => deadline - ops.now().getTime()
+  const wait = () => ops.sleep(Math.max(0, Math.min(MIN_COMMAND_MS / 5, rest())))
   let id = await create(ops, installDir, journal, want, left)
   for (let retry = false; ; retry = true) {
-    if (current && !(await current(left()))) {
+    if (retry && over()) return { id, started: false }
+    if (current && !(await current(Math.max(1, rest())))) {
       await ops.remove(id, left())
       throw new Superseded('The head of main moved')
     }
+    // The lookup took time too.
     if (retry && over()) return { id, started: false }
     try {
       await ops.start(id, left())
@@ -278,7 +281,8 @@ async function create(
 
 /**
  * Brings back the live core, which answered once. Its container is started once. A container whose start failed is
- * never started again: Docker would run it without its port. A fresh one of the same image then takes its place.
+ * never started again: Docker would run it without its port. A fresh one of the same image then takes its place, and
+ * becomes the live one only when its start succeeded. Else the next look makes another.
  */
 export async function revive(
   ops: HostOps,
@@ -302,6 +306,7 @@ export async function revive(
   const want = journal.liveImage === journal.targetImageId ? await ops.installed() : previous
   if (!want || want.imageId !== journal.liveImage) throw new SafeError('The files no longer select the live image')
   const made = await launch(ops, installDir, journal, want, ops.now().getTime() + RECOVERY_LAUNCH_MS)
+  if (!made.started) return
   journal.live = made.id
   await writeJournal(installDir, journal)
 }

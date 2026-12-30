@@ -456,3 +456,163 @@ describe('a restart that fails', () => {
     expect(find(fake, TARGET_IMAGE)!.status).toBe('running')
   })
 })
+
+/** A provisioning whose run died at its start, with its container. */
+async function provisioned() {
+  const fake = createFake({ state: 'absent', dbBytes: 0 })
+  await fake.dieAt(`start:${TARGET}`)
+  return fake
+}
+
+/**
+ * Records every start. While `held` the port is taken. As on Docker 29, a second start of a container whose start
+ * failed runs it without its port.
+ */
+function portOf(fake: Fake) {
+  const port = { held: false, starts: [] as string[] }
+  const failed = new Set<string>()
+  const start = fake.ops.start
+  fake.ops.start = async (id, ms) => {
+    port.starts.push(id)
+    if (port.held) {
+      // A slow refusal, so that a whole window holds few attempts.
+      fake.advance(2000)
+      failed.add(id)
+      throw new Error('port is already allocated')
+    }
+    await start(id, ms)
+    if (failed.has(id)) fake.world.cores.find((core) => core.id === id)!.unbound = true
+  }
+  const coreReady = fake.ops.coreReady
+  fake.ops.coreReady = async (ms) => !fake.world.cores.some((core) => core.unbound) && coreReady(ms)
+  return port
+}
+
+const twice = (starts: string[]) => starts.filter((id, at) => starts.indexOf(id) !== at)
+const serves = (fake: Fake) =>
+  expect(fake.world.cores.map((core) => [core.imageId, core.status, core.unbound])).toEqual([
+    [TARGET_IMAGE, 'running', undefined]
+  ])
+
+/** The journal of a core that answered once, and whose container has exited. */
+async function committedThenExited(fake: Fake) {
+  const journal = (await readJournal(fake.installDir))!
+  const id = find(fake, TARGET_IMAGE)!.id
+  await writeJournal(fake.installDir, { ...journal, live: id, liveImage: TARGET_IMAGE })
+  find(fake, TARGET_IMAGE)!.status = 'exited'
+  return id
+}
+
+describe('a port that stays taken through a whole revival', () => {
+  it('leaves no failed container to be started again by the guard or the next run', async () => {
+    const fake = await diedWithCandidate({ newReadyMs: 1000 })
+    await settle(fake.ops, fake.installDir, await journalOf(fake), 5000)
+    const live = find(fake, TARGET_IMAGE)!.id
+    find(fake, TARGET_IMAGE)!.status = 'exited'
+    const port = portOf(fake)
+    port.held = true
+    expect(await settle(fake.ops, fake.installDir, await journalOf(fake), 5000)).toBe(false)
+    expect((await journalOf(fake)).live).toBe(live)
+    port.held = false
+    expect(await settle(fake.ops, fake.installDir, await journalOf(fake), 5000)).toBe(true)
+    expect(twice(port.starts)).toEqual([])
+    serves(fake)
+  })
+
+  it('does the same in the recovery of a first provisioning', async () => {
+    const fake = await provisioned()
+    const live = await committedThenExited(fake)
+    const port = portOf(fake)
+    port.held = true
+    expect(await fake.run()).toMatchObject({ action: 'rollback_failed' })
+    expect((await readJournal(fake.installDir))!.live).toBe(live)
+    port.held = false
+    expect(await fake.run()).toMatchObject({ action: 'recovered' })
+    expect(twice(port.starts)).toEqual([])
+    serves(fake)
+  })
+})
+
+/**
+ * What a death can leave between two journal writes of a revival: the old live id is gone or stopped, and the
+ * replacement is in one of these states.
+ */
+const LEFT: [string, (fake: Fake, replacement: Core) => Core[]][] = [
+  ['nothing', () => []],
+  ['a created container that was never recorded', (_fake, core) => [{ ...core, id: 'unrecorded', status: 'created' }]],
+  ['a recorded container that was never started', (_fake, core) => [{ ...core, status: 'created' }]],
+  ['a recorded container whose start failed', (_fake, core) => [{ ...core, status: 'exited' }]],
+  ['a recorded container that runs', (_fake, core) => [{ ...core, status: 'running' }]]
+]
+
+describe.each(LEFT)('a death that leaves %s', (name, leave) => {
+  async function left(fake: Fake) {
+    const replacement = find(fake, TARGET_IMAGE)!
+    const journal = (await readJournal(fake.installDir))!
+    await writeJournal(fake.installDir, { ...journal, live: 'gone', liveImage: TARGET_IMAGE, restarted: 'gone' })
+    fake.world.cores = leave(fake, replacement)
+    const port = portOf(fake)
+    return { port, running: name.endsWith('runs') ? replacement.id : undefined }
+  }
+  const only = (fake: Fake, port: { starts: string[] }, running: string | undefined) => {
+    serves(fake)
+    // Only a fresh container is started, and one that runs is kept.
+    if (running) expect([port.starts, find(fake, TARGET_IMAGE)!.id]).toEqual([[], running])
+    else expect(port.starts).toEqual([find(fake, TARGET_IMAGE)!.id])
+  }
+
+  it('is recovered by the switch', async () => {
+    const fake = await diedWithCandidate({ newReadyMs: 1000 })
+    await fake.ops.start(find(fake, TARGET_IMAGE)!.id)
+    await settle(fake.ops, fake.installDir, await journalOf(fake), 5000)
+    const { port, running } = await left(fake)
+    expect(await settle(fake.ops, fake.installDir, await journalOf(fake), 5000)).toBe(true)
+    only(fake, port, running)
+  })
+
+  it('is recovered by a first provisioning', async () => {
+    const fake = await provisioned()
+    if (name.endsWith('runs')) await fake.ops.start(find(fake, TARGET_IMAGE)!.id)
+    const { port, running } = await left(fake)
+    expect(await fake.run()).toMatchObject({ action: 'recovered' })
+    only(fake, port, running)
+  })
+})
+
+describe('a restart that was recorded and not begun', () => {
+  it('starts that container never, and a fresh one once', async () => {
+    const fake = await provisioned()
+    const id = await committedThenExited(fake)
+    const journal = (await readJournal(fake.installDir))!
+    await writeJournal(fake.installDir, { ...journal, restarted: id })
+    const port = portOf(fake)
+    expect(await fake.run()).toMatchObject({ action: 'recovered' })
+    expect(port.starts).not.toContain(id)
+    serves(fake)
+  })
+})
+
+describe('the head lookup of a retry', () => {
+  it('is not begun after the deadline and gets no more than the time left', async () => {
+    const fake = createFake()
+    let killedAt = 0
+    fake.hooks.set('kill', () => {
+      killedAt = fake.now()
+    })
+    const lookups: [number, number][] = []
+    const current = fake.ops.targetCurrent
+    fake.ops.targetCurrent = async (commit, ms) => {
+      if (killedAt && find(fake, TARGET_IMAGE)) lookups.push([fake.now() - killedAt, ms!])
+      return current(commit, ms)
+    }
+    const start = fake.ops.start
+    fake.ops.start = async (id, ms) => {
+      if (find(fake, TARGET_IMAGE)?.id !== id) return start(id, ms)
+      throw new Error('port is already allocated')
+    }
+    fake.hooks.set('remove', () => fake.advance(350))
+    await fake.run()
+    expect(lookups.length).toBeGreaterThan(0)
+    for (const [at, ms] of lookups) expect(at + ms).toBeLessThanOrEqual(5500)
+  })
+})
