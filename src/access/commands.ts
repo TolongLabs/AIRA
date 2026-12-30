@@ -23,11 +23,12 @@ export function createCommandChannel(deadlineMs = DEADLINE_MS) {
   function ask<T>(command: Command): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
-        activations.delete(command.requestId)
+        // A newer activation of the same request is left alone.
+        if (activations.get(command.requestId) === waiting) activations.delete(command.requestId)
         reject(new AccessError(409, 'activation_timeout'))
       }, deadlineMs)
       timer.unref()
-      activations.set(command.requestId, {
+      const waiting: Waiting = {
         command,
         settle: (answer) => {
           clearTimeout(timer)
@@ -38,7 +39,8 @@ export function createCommandChannel(deadlineMs = DEADLINE_MS) {
           activations.delete(command.requestId)
           reject(new AccessError(409, code))
         }
-      })
+      }
+      activations.set(command.requestId, waiting)
     })
   }
 
@@ -49,6 +51,12 @@ export function createCommandChannel(deadlineMs = DEADLINE_MS) {
       await ask({ type: 'open', requestId, epoch, cutoff })
       activations.delete(requestId)
       return true
+    },
+    cancel(requestId, epoch) {
+      const waiting = activations.get(requestId)
+      // Between its two steps nothing waits: only the place is given up.
+      if (waiting === null) activations.delete(requestId)
+      else if (waiting?.command.epoch === epoch) waiting.refuse('stale_decision')
     }
   }
 

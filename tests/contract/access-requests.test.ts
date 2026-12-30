@@ -375,15 +375,13 @@ describe('owner decisions', () => {
     expect(h.scope().state).toBe('requested')
   })
 
-  it('refuses every group decision', async () => {
+  it('opens no group without the capability, and still lets the owner close one', async () => {
     const h = harness()
     h.report()
     h.storage.tx((db) => db.prepare("UPDATE access_scope SET kind='group'").run())
-    const id = h.scope().requestId
-    for (const action of ['decline', 'block', 'unblock', 'revoke'] as const)
-      expect(() => h.access[action](id, h.decision())).toThrow(code('group_unavailable'))
     await expect(h.approve()).rejects.toEqual(code('group_unavailable'))
     expect(h.report({ kind: 'group', address: OTHER_PHONE })).toBe('dropped')
+    expect(h.access.decline(h.scope().requestId, h.decision())).toEqual({ state: 'declined' })
   })
 
   it('refuses an unknown request and a decision the state does not allow', () => {

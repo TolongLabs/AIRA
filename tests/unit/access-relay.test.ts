@@ -109,4 +109,18 @@ describe('command channel', () => {
     await expect(channel.runtime.load(grant('a'))).rejects.toMatchObject({ code: 'activation_timeout' })
     expect(channel.pending()).toEqual([])
   })
+
+  it('does not let the deadline of an earlier step drop a newer activation of the same request', async () => {
+    vi.useFakeTimers()
+    try {
+      const channel = createCommandChannel(10)
+      channel.runtime.load(grant('a')).catch(() => {})
+      await vi.advanceTimersByTimeAsync(5)
+      channel.runtime.load({ ...grant('a'), epoch: 3 }).catch(() => {})
+      await vi.advanceTimersByTimeAsync(5)
+      expect(channel.pending()).toMatchObject([{ type: 'load', requestId: 'a', epoch: 3 }])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

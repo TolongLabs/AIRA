@@ -360,19 +360,23 @@ export function createRequestStore(context: AccessContext) {
     const scope = db.prepare('SELECT * FROM access_scope WHERE binding_key = ?').get(groupKey) as ScopeRow | undefined
     const midHash = keyedHash(key, 'mid', input.mid)
     const open = scope !== undefined && isOpen(scope.state)
+    /** Ends what is open; a failed membership check names itself as the reason of an approval that it ended. */
+    const end = (ending: ScopeRow) => {
+      chats.push(...context.revokeScope(db, ending, 'core'))
+      if (input.event === 'unverified' && ending.state !== 'requested')
+        db.prepare("UPDATE access_scope SET reason = 'membership_unverified' WHERE id = ?").run(ending.id)
+    }
     if (scope && db.prepare('SELECT 1 FROM access_seen WHERE scope_id = ? AND mid_hash = ?').get(scope.id, midHash)) {
       // The gate closes on every notice, a redelivered one too. An approval it no longer serves ends here as well.
       if (input.event === 'mention' || !open || scope.state === 'requested') return 'ignored'
-      chats.push(...context.revokeScope(db, scope, 'core'))
+      end(scope)
       return 'stored'
     }
 
     if (input.event === 'removed' || input.event === 'unverified') {
       if (!scope) return 'ignored'
       // A waiting request ends too; a group without a chat has nothing else to close.
-      if (open) chats.push(...context.revokeScope(db, scope, 'core'))
-      if (input.event === 'unverified' && open && scope.state !== 'requested')
-        db.prepare("UPDATE access_scope SET reason = 'membership_unverified' WHERE id = ?").run(scope.id)
+      if (open) end(scope)
       // What ended a grant is always marked, so that its repeat finds the mark.
       if (open) mark(db, scope.id, midHash, input.sentAt)
       else markWithin(db, scope.id, midHash, input.sentAt)
@@ -432,6 +436,8 @@ export function createRequestStore(context: AccessContext) {
     // The revocation comes first and stands, whatever refuses the new request.
     const ended = scope !== undefined && open && scope.state !== 'requested'
     if (ended) chats.push(...context.revokeScope(db, scope, 'core'))
+    // No decision on the older membership follows this event, also when the new request is refused.
+    if (scope) db.prepare('UPDATE access_scope SET nonce = NULL, nonce_expires_at = NULL WHERE id = ?').run(scope.id)
     // `scope` still holds the state from before the revocation, so only a request that waited skips the limits.
     if (!mayRequest(db, link, at, scope, midHash)) {
       if (ended) mark(db, scope.id, midHash, input.sentAt)

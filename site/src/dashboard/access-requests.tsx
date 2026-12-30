@@ -302,8 +302,8 @@ function Panel({ requests, row, card }: { requests: Requests; row: AccessRow; ca
 }
 
 function offered(row: AccessRow, now: number): AccessAction[] {
-  if (row.unavailable || expired(row, now)) return []
-  if (row.state === 'requested') return ['approve', 'decline', 'block']
+  if (expired(row, now)) return []
+  if (row.state === 'requested') return row.unavailable ? ['decline', 'block'] : ['approve', 'decline', 'block']
   if (row.state === 'active') return ['revoke']
   return row.state === 'blocked' ? ['unblock'] : []
 }

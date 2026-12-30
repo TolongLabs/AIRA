@@ -66,7 +66,8 @@ export function createAdmission(context: AccessContext) {
     const chat = group ? parseGroup(turn.chat) : parseAddress(turn.chat)?.value
     const sender = parseAddress(turn.sender)
     const twin = turn.twin === undefined ? undefined : parseAddress(turn.twin)
-    if (!chat || !sender || (turn.twin !== undefined && !twin)) return refuse('not_granted')
+    if (!chat || !sender || (turn.twin !== undefined && (!twin || twin.type === sender.type)))
+      return refuse('not_granted')
     const forms = [sender, ...(twin ? [twin] : [])]
     // The account is never a sender of its own groups.
     if (group && forms.some((form) => form.value === `${binding.account}@s.whatsapp.net`)) return refuse('not_granted')

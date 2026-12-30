@@ -142,9 +142,12 @@ the runtime answers `unverified` with `requestId` and `epoch`, and the activatio
 The group's name from that answer is added to the report, cut to 80 characters. A `removed` event is passed on without
 a check.
 
-A sender who is not listed loses that one message. A participant list that names others but not the linked account,
-while the account's own addresses can be read, means that the account is out: the runtime closes the group and reports
-`unverified`. An empty list, a failed request or unreadable own addresses prove nothing, so they close nothing: the
+One lookup gives one verdict, and no second lookup is made to read it: **present**, **account out** or **unknown**.
+A participant list that names others but not the linked account, while the account's own addresses can be read, means
+that the account is out. For a message or a mention, also a mention for which the gate holds no grant, the runtime then
+closes the group at once and reports `unverified`, however long the lookup took. A `join` in that state is passed on as
+`removed` and a `load` is answered `unverified`, as above. A sender who is not listed loses that one message. An empty
+list, a failed request or unreadable own addresses are unknown: they prove nothing, so they close nothing, because the
 pinned bridge answers with an empty list while it reconnects.
 
 | Route                    | Body after `schemaVersion`, `runtimeId` and `generation`                       |
@@ -255,7 +258,8 @@ The list returns, for each scope, `requestId`, `kind`, `identity` (`name`, `addr
 a failed membership check ended, with one shared `policyRevision`: a hash of the
 limits, the kinds that can be approved and the current binding. Each nonce works once and lives for ten minutes. A used,
 expired or foreign nonce gives 409 `stale_decision`. While the runtime does not report `groups`, the list marks each
-group with `unavailable` and a decision on one gives 409 `group_unavailable`. A changed policy gives 409
+group with `unavailable` and an approval of one gives 409 `group_unavailable`. Decline, block, unblock and revoke never
+wait for the runtime. A changed policy gives 409
 `stale_policy`. A missing or changed character gives the refusals of
 [Activation With a Character](site.md#activation-with-a-character).
 
@@ -286,9 +290,10 @@ request.
   send a new message. While the core reports `activating`, the row says so and offers nothing.
 - **Group Row:** **Group** with the shortened group id (its last six digits) as the heading, the group's name in
   quotation marks with the words "Name on WhatsApp", the first and last time, the expiry and the state.
-  While groups are unsupported the state reads **Unavailable**, and the row offers and asks nothing. A group whose
-  approval a membership check ended says that AIRA could not confirm that it is still there, and that a new mention
-  makes a new request.
+  While groups are unsupported the state reads **Unavailable**. The row then offers no approval, and an approval review
+  that was open in it closes. Decline, Block, Unblock and Revoke stay, so that the owner can always end access. A group
+  whose approval a membership check ended says that AIRA could not confirm that it is still there, and that a new
+  mention makes a new request.
 - **Approve Mentions** opens a review inside the group's row and writes nothing. It offers the characters in the same
   way and says: "The character you choose will answer in this group. Every current and future member can ask by
   mentioning AIRA. Everyone in the group can read the replies. No private chat is approved. Nothing is sent now, and
@@ -325,8 +330,9 @@ Approval opens one scope in two phases. Both the core and the bridge stay closed
 5. **Open.** The runtime opens the gate for that epoch and confirms it. Only then does the owner see **Active**.
 
 If any step fails or takes longer than thirty seconds, both sides stay closed and the scope returns to `requested` with
-a reason. After a restart, an `activating` scope returns to `requested`. An `active` scope stays closed at the bridge
-until the runtime has confirmed the current epoch again.
+a reason. A failed activation, and the revocation of a scope that is `activating`, cancel its waiting command at once,
+so that it holds no other activation back. After a restart, an `activating` scope returns to `requested`. An `active`
+scope stays closed at the bridge until the runtime has confirmed the current epoch again.
 
 A bridge that has just started has seen no server time until a message arrives, so an approval then fails with
 `clock_unverified`. Nothing is approved. The page asks the owner to have the contact send another message and to approve
@@ -338,7 +344,7 @@ The page then asks the owner to have the contact send a new message. A message f
 
 `POST /v3/aira/access/turn` carries the link credential and a strict body: `schemaVersion: 3`, `runtimeId`,
 `generation`, `epoch`, `kind`, `chat`, `sender`, `mid`, `sentAt` and `text`, and for a group the sender's other form as
-an optional `twin`. Before `ensureChat`, any
+an optional `twin`, which is of the other address type than `sender`. Before `ensureChat`, any
 identity write and any other work, the core requires all of the following in one transaction:
 
 - the current runtime, generation and epoch, and an `active` scope whose binding key matches `chat` and `kind`;
@@ -391,6 +397,9 @@ itself:
   replaced. More than 50 go in several reports, and each is kept until the core has answered for it. Evidence about an
   epoch that the core has already replaced closes nothing newer, and is told in the same way. A new generation of the
   binding ends all closures, because the core has then ended every grant.
+- **Before the Binding Is Known.** A bridge can give a notice before an answer of the core has told the runtime which
+  binding that bridge serves. When the same bridge is then told a new generation, that notice stays closed and owed. A
+  notice of any other bridge ends with the old generation.
 - **Groups in Order.** A group has one outstanding report, its newest notice. A notice removes the mentions of that
   group that still wait, and the result of a membership lookup that started before it is discarded. A `join` whose
   lookup has no result, also because its bridge stopped, is sent as `removed`.
@@ -417,7 +426,12 @@ Unlinking and a different account end the binding, which revokes every grant. Li
 ## Group Requests
 
 A group is a separate scope kind. It is offered only while the runtime reports the capability `groups`: without it no
-group is requested, approved or granted.
+group is requested, approved or granted. Groups are **supported** only while that runtime could also be given grants
+now: its synchronization is fresh, judged whole and shows a
+[confirmed bridge](whatsapp-runtime.md#link-protocol). While they are not, every group row is unavailable and no group
+is approved, granted or admitted. The stored approval stays, and serves again when the runtime is back, unless the owner
+has revoked it. The policy revision follows the reported capability alone, so a runtime that is away for a moment voids
+no decision on a private chat.
 
 - **Events:** the gate reads WhatsApp's own group notices. A `join` is an `add` that names the linked account by phone
   or LID, or a `create`. A `removed` is a `remove` or `leave` that names the account. The pinned library delivers live
@@ -441,7 +455,9 @@ group is requested, approved or granted.
   grant is open closes it first. A decision on the older row is stale, and a new membership needs a new approval. A
   notice whose id the scope has seen opens nothing. It still ends an approval, because the gate has closed on it. A
   declined or blocked group stays so. The core ends an approval before it checks a limit or a full mark table for the
-  new request; a request that those refuse is not made and does not count a membership.
+  new request; a request that those refuse is not made and does not count a membership. A join or a mention that is not
+  a repeat voids the row's nonce before those checks, so no decision on the older membership can follow it. A check that
+  ended an approval names that reason, also when it reports a message id that the scope has seen.
 - **Time:** the gate's `seen` server time comes from messages, not from notices. Right after a new link an approval can
   fail with `clock_unverified` until any message has arrived.
 - **Sender:** the grant names the group, not its members. A member gets no direct-message grant, no owner or
