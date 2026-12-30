@@ -60,7 +60,7 @@ type WorkflowRun = {
   path: string
   event: string
   head_sha: string
-  head_branch: string
+  head_branch: string | null
   head_repository: string | null
   run_number: number
   run_attempt: number
@@ -116,7 +116,7 @@ type State = {
   after: (call: string) => void
   threads: { resolved: boolean[]; total?: number; ids?: string[]; cursor?: string | null; more?: boolean }[]
   /** Replaces the branch activity answer. */
-  activity: { after: string; activity_type: string }[] | null
+  activity: { id?: number; after: string; activity_type: string }[] | null
   /** Rewrites a Git answer. */
   git: (args: string[], stdout: string) => string
   calls: string[]
@@ -517,6 +517,35 @@ describe('checks and threads', () => {
   })
 })
 
+describe('runs without a full source', () => {
+  /** A queued PR header run that has no job yet. */
+  const queued = (over: Partial<WorkflowRun>) => {
+    state.github = github()
+    const old = state.github.runs.find((r) => r.path === '.github/workflows/pr-header.yml')!
+    state.github.runs.push({ ...old, id: 9e12, check_suite_id: 9e11, run_number: old.run_number + 1, ...over })
+  }
+
+  it.each([
+    ['repository', { head_repository: null }],
+    ['branch', { head_branch: null }],
+    ['repository or branch', { head_repository: null, head_branch: null }],
+    ['repository and the same number', { head_repository: null, run_number: 953 }]
+  ])('holds for a newer run without a %s', (_name, over) => {
+    const value = record()
+    queued(over)
+    expectHold(value, 'checks_incomplete')
+  })
+
+  it.each([
+    ['is older', { head_repository: null, run_number: 1 }],
+    ['is of another branch', { head_repository: null, head_branch: 'elsewhere' }]
+  ])('ignores such a run that %s', (_name, over) => {
+    const value = record()
+    queued(over)
+    expect(check(value).code).toBe(0)
+  })
+})
+
 describe('one snapshot', () => {
   const moveBase = () => {
     git('switch', '-q', 'main')
@@ -549,6 +578,25 @@ describe('one snapshot', () => {
   ])('holds when %s while it reads', (_name, call, change) => {
     const value = record()
     during(call, change)
+    expectHold(value, 'changed_during_check')
+  })
+
+  it('holds when a rerun starts as the confirmation reads its first jobs', () => {
+    const value = record()
+    during('/jobs?', rerun, 3)
+    expectHold(value, 'changed_during_check')
+  })
+
+  it('holds when a run gains a pull request number while it reads', () => {
+    const value = record()
+    state.github = github()
+    during('/jobs?', () => (ciRun(state.github!).prs = [7]))
+    expectHold(value, 'changed_during_check')
+  })
+
+  it('holds when one person pushes away and back while it reads', () => {
+    const value = record()
+    during('/activity?', () => (state.activity = [{ id: 2, after: head, activity_type: 'force_push' }]))
     expectHold(value, 'changed_during_check')
   })
 
@@ -764,7 +812,6 @@ describe('thread pages', () => {
         { ...page, ids: ['a'] }
       ]
     ],
-    ['a repeated cursor', [page, { ...page, cursor: '1' }]],
     ['a next page without a cursor', [{ ...page, more: true, cursor: null }]],
     ['more than 30 pages', Array.from({ length: 31 }, () => page)]
   ])('holds for %s', (_name, threads) => {
@@ -805,6 +852,18 @@ describe('policy and pusher', () => {
     expectHold(value, 'policy_file_missing')
   })
 
+  it('holds when a required file has a longer name with a tab', () => {
+    const value = record()
+    onBase(() => git('mv', '.github/workflows/pr-header.yml', '.github/workflows/pr-header.yml\told'))
+    expectHold(value, 'policy_file_missing')
+  })
+
+  it.each(['a\tb.yml', 'a\nb.yml', 'a\u007f.yml'])('holds for a policy file named %j', (name) => {
+    const value = record()
+    onBase(() => writeFileSync(join(work, '.github/workflows', name), 'x\n'))
+    expectHold(value, 'policy_file_missing')
+  })
+
   it.each(['force_push', 'branch_creation'])('accepts a head made by %s', (activity_type) => {
     state.activity = [{ after: head, activity_type }]
     expect(check(record()).code).toBe(0)
@@ -819,13 +878,13 @@ describe('policy and pusher', () => {
     expectHold(value, 'pusher_unknown')
   })
 
-  it('holds on an undocumented activity type', () => {
+  it('does not name a pusher from an activity type it does not know', () => {
     const value = record()
     state.activity = [
       { after: head, activity_type: 'mystery' },
       { after: head, activity_type: 'push' }
     ]
-    expect(check(value).out.reasons).toEqual(['dependency_unavailable'])
+    expectHold(value, 'pusher_unknown')
   })
 })
 
@@ -833,23 +892,9 @@ describe('git answers', () => {
   const extra = (stdout: string) => `${stdout}${'a'.repeat(40)}\n`
 
   it.each([
-    ['merge-tree', extra],
-    ['merge-tree', () => 'secret-token\n'],
-    ['rev-parse', extra]
-  ])('exits 2 on a malformed %s answer', (command, change) => {
-    const value = record()
-    state.git = (args, stdout) => (args.includes(command) ? change(stdout) : stdout)
-    const answer = check(value)
-    expect(answer.code).toBe(2)
-    expect(answer.out.reasons).toEqual(['dependency_unavailable'])
-    expect(answer.raw).not.toContain('secret-token')
-  })
-
-  it.each([
     ['ls-remote', extra],
     ['ls-remote', (stdout: string) => stdout + stdout],
-    ['ls-remote', (stdout: string) => stdout.replace('refs/heads/main', 'refs/x/refs/heads/main')],
-    ['rev-parse', () => 'secret-token\n']
+    ['ls-remote', (stdout: string) => stdout.replace('refs/heads/main', 'refs/x/refs/heads/main')]
   ])('lands nothing on a malformed %s answer', (command, change) => {
     const path = join(root, 'record.json')
     writeFileSync(path, JSON.stringify(record()))

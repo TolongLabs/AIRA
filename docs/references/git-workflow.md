@@ -58,24 +58,29 @@ bun scripts/review-gate.ts landed --record record.json --commit <sha on main>
 - **Input is strict.** The record is a regular file of at most 1 MiB with no key repeated in any object. A repeated
   command option is a usage hold.
 - **Policy** is this document, `scripts/review-gate.ts`, `scripts/pr-header.ts` and the workflows. The three files and
-  both workflows named below must be regular files on the base.
+  both workflows named below must be regular files on the base, and no policy file name may hold a control character.
 - **The latest pusher** comes from the newest branch activity, which must be a `push`, `force_push` or
   `branch_creation` that made this head.
-- **Answers are exact.** Thread pages list each conversation once, each with a new cursor, within 30 pages. A Git or
-  GitHub answer of another shape is `dependency_unavailable`.
+- **Conversations** are listed once each, within 30 pages.
 - **`check` reads the live state again and holds by default.** It answers `proceed` only when every fact is unchanged, the
   verdict is `pass` with no open finding, the reviewer is independent, all six required checks passed on that head, no
   conversation is open and GitHub reports the pull request mergeable.
 - **One snapshot.** The check evidence, the latest pusher, and the pull request with its base and conversations are
-  read, and all of them are read again before the answer. The pull request is the last call. Any difference holds with
-  `changed_during_check`.
-- **What stays unseen.** A change after the last call, and a check or push that changes after its own second read, go
-  unnoticed until the merge. A `proceed` is valid only while base and head are unchanged. The merge command must pin the
-  head (`gh pr merge --match-head-commit <sha>`), which does not pin the base or the checks. The tool does not merge.
+  read, and all of them are read again before the answer. The second read takes the jobs before the workflow runs, so a
+  rerun between those two calls is seen. The pull request is the last call. Any difference, a new push by the same person
+  included, holds with `changed_during_check`.
+- **What stays unseen.** The reads are separate calls, so they are not one instant. Each conversation page is as old as
+  its own call: a conversation reopened on an earlier page while a later page is read goes unnoticed. So does any change
+  after the last call, and a check or push that changes after its own second read. A `proceed` is valid only while base
+  and head are unchanged. The merge command must pin the head (`gh pr merge --match-head-commit <sha>`), which does not
+  pin the base, the checks or the conversations. The tool does not merge.
+- **What is trusted.** GitHub and Git are trusted to answer well formed, and the record file is trusted not to change
+  while it is read. The tool does not defend against either.
 - **A check comes from its workflow, not its name.** `check`, `site`, `scan`, `image` and `images-ok` are jobs of
   `.github/workflows/ci.yml`; `PR header` is a job of `.github/workflows/pr-header.yml`. Each is read from the current
   attempt of that workflow's newest `pull_request` run for the reviewed head and branch, for this pull request where
-  GitHub names one. A same-named check from anywhere else, two candidates, or an incomplete or miscounted list holds.
+  GitHub names one. A same-named check from anywhere else, two candidates, a newer run listed without its branch or
+  repository, or an incomplete or miscounted list holds.
 - **Independent** means a person who is neither the author nor the latest pusher, or a machine session other than the ones
   that wrote or integrated the change. An outside contribution needs a person. A machine pass is a machine review. The
   owner still decides to merge.
