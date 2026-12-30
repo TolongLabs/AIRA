@@ -630,10 +630,15 @@ describe('changelog references', () => {
     expectHold(cut(), 'changelog_unknown_commit')
     candidate('1.8.1', withEntry([`* a fault ${link(hash)}`, '', 'Also see (4a13492).']))
     expectHold(cut(), 'changelog_unknown_commit')
+    candidate('1.8.1', withEntry([`* undo (4A13492) ${link(hash)}`]))
+    expectHold(cut(), 'changelog_unknown_commit')
   })
 
   it('holds for a link whose text names another commit', () => {
     candidate('1.8.1', withEntry([`* a fault ([4a13492](https://github.com/TolongLabs/AIRA/commit/${hash}))`]))
+    expectHold(cut(), 'changelog_unknown_commit')
+    const other = `[4a13492](https://github.com/TolongLabs/AIRA/commit/${hash}#diff)`
+    candidate('1.8.1', withEntry([`* a fault, see ${other} ${link(hash)}`]))
     expectHold(cut(), 'changelog_unknown_commit')
   })
 
