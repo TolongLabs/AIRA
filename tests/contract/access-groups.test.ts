@@ -1,6 +1,7 @@
 import { renameSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { createCommandChannel } from '../../src/access/commands.js'
 import { isManagedAddress } from '../../src/access/managed.js'
 import { setSetting } from '../../src/settings/settings.js'
 import { harness, OTHER_PHONE, PHONE } from '../support/access.js'
@@ -315,5 +316,90 @@ describe('a closure the core applies', () => {
       sender: OTHER_PHONE,
       allowedAs: '12345678@lid'
     })
+  })
+})
+
+describe('a superseded or ended group decision', () => {
+  it('voids the nonce of a waiting request on a rejoin that a full mark table drops', async () => {
+    const h = groups({ limits: { marks: 1 } })
+    h.event('join', { mid: 'first' })
+    const older = h.decision()
+    const id = h.scope().requestId
+    expect(h.event('join', { mid: 'second' })).toBe('dropped')
+    await expect(h.access.approve(id, { ...older, character: 'sample', characterRevision: 'r1' })).rejects.toEqual(
+      code('stale_decision')
+    )
+    expect(h.access.grants()).toEqual([])
+  })
+
+  it('names the reason also when the check reports a message that was already answered', async () => {
+    const h = await approved()
+    expect(h.ask({ mid: 'answered' })).toMatchObject({ ok: true })
+    expect(h.event('unverified', { mid: 'answered' })).toBe('stored')
+    expect(h.scope()).toMatchObject({ state: 'revoked', reason: 'membership_unverified' })
+  })
+
+  it('cancels the activation command of a group that is removed while it activates', async () => {
+    for (const step of ['load', 'open']) {
+      const channel = createCommandChannel()
+      const h = groups({ runtime: channel.runtime })
+      h.event('join')
+      h.event('join', { address: OTHER_GROUP })
+      const answer = (type: 'loaded' | 'opened') => {
+        const [{ requestId, epoch } = { requestId: '', epoch: 0 }] = channel.pending()
+        const clock = h.time()
+        const seen = { serverTime: Math.floor(clock / 1000), localAt: clock }
+        return channel.answer({ type, requestId, epoch, clock, seen } as Parameters<typeof channel.answer>[0])
+      }
+      const first = h.approve(0)
+      const refused = expect(first).rejects.toEqual(code('stale_decision'))
+      const second = h.approve(1)
+      if (step === 'open') {
+        answer('loaded')
+        await vi.waitFor(() => expect(channel.pending()).toMatchObject([{ type: 'open' }]))
+      }
+      h.event('removed')
+      await refused
+      expect(channel.pending()).toMatchObject([{ type: 'load', address: OTHER_GROUP }])
+      answer('loaded')
+      await vi.waitFor(() => expect(channel.pending()).toMatchObject([{ type: 'open' }]))
+      answer('opened')
+      await expect(second).resolves.toMatchObject({ state: 'active' })
+    }
+  })
+
+  it('refuses a turn whose twin is of the sender form', async () => {
+    const h = await approved()
+    expect(h.ask({ sender: OTHER_PHONE, twin: PHONE })).toMatchObject({ ok: false, code: 'not_granted' })
+    expect(h.rows('SELECT * FROM access_seen WHERE accepted = 1')).toEqual([])
+  })
+
+  it('shows a group Unavailable without a serving runtime, and keeps its approval and the policy', async () => {
+    const h = await approved()
+    const { policyRevision } = h.access.list()
+    h.bind({ groups: false, supportsGroups: true })
+    expect(h.scope()).toMatchObject({ state: 'active', unavailable: true })
+    expect(h.access.list().policyRevision).toBe(policyRevision)
+    expect(h.access.grants()).toEqual([])
+    h.bind({ groups: true })
+    expect(h.access.grants()).toHaveLength(1)
+  })
+
+  it('lets the owner end access to a group while no runtime serves it', async () => {
+    const active = await approved()
+    active.bind({ groups: false, supportsGroups: true })
+    const id = active.scope().requestId
+    expect(active.access.revoke(id, active.decision())).toEqual({ state: 'revoked' })
+    active.bind({ groups: true })
+    expect(active.access.grants()).toEqual([])
+    for (const [act, state] of [
+      ['decline', 'declined'],
+      ['block', 'blocked']
+    ] as const) {
+      const waiting = groups()
+      waiting.event('join')
+      waiting.bind({ groups: false, supportsGroups: true })
+      expect(waiting.access[act](waiting.scope().requestId, waiting.decision())).toEqual({ state })
+    }
   })
 })

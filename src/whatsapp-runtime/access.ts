@@ -74,6 +74,9 @@ export function createAccessRelay(options: AccessRelayOptions) {
   let closed = false
   let seq = 0
   let generation: number | undefined
+  /** This bridge, for what it closes before it is told its binding. */
+  const bridge = {}
+  let bound = false
   let grants: AccessAnswer['grants'] = []
   /** Commands given to the gate, with its answer once there is one. */
   const commands = new Map<string, GateAnswer | undefined>()
@@ -221,7 +224,7 @@ export function createAccessRelay(options: AccessRelayOptions) {
     if (closed) return
     // A notice since then: not carried out. The core asks again, if it still wants to.
     if (closures.latest(next.address) !== notice) return void commands.delete(key)
-    if (found) {
+    if (found.state === 'present') {
       closures.epoch(next.address, next.epoch)
       return options.post(next)
     }
@@ -242,7 +245,7 @@ export function createAccessRelay(options: AccessRelayOptions) {
       const each = reports[i]!
       if (each.kind === 'group' && each.address === report.address) reports.splice(i, 1)
     }
-    const number = closures.close(report.address, report)
+    const number = closures.close(report.address, report, bound ? undefined : bridge)
     if (grants.some((grant) => grant.address === report.address)) {
       grants = grants.filter((grant) => grant.address !== report.address)
       prune()
@@ -257,7 +260,9 @@ export function createAccessRelay(options: AccessRelayOptions) {
     if (event === 'mention') {
       const notice = closures.latest(address)
       const found = await membership.verify(address, {})
-      if (!closed && found && closures.latest(address) === notice) queueReport(named(report, found))
+      if (found.state === 'out') accountOut(report, notice)
+      else if (!closed && found.state === 'present' && closures.latest(address) === notice)
+        queueReport(named(report, found.group))
       return
     }
     // Until its lookup ends, and for good if this bridge stops first, a join is told as a removal.
@@ -266,7 +271,8 @@ export function createAccessRelay(options: AccessRelayOptions) {
     checking.add(notice)
     const found = await membership.verify(address, { fresh: true })
     checking.delete(notice)
-    if (!closed && found) closures.amend(address, notice, named({ ...report, event: 'join' }, found))
+    if (!closed && found.state === 'present')
+      closures.amend(address, notice, named({ ...report, event: 'join' }, found.group))
     await flushReports()
   }
 
@@ -275,18 +281,24 @@ export function createAccessRelay(options: AccessRelayOptions) {
     if (reports.length > MAX_REPORTS) reports.shift()
   }
 
-  /** True for a sender who is in the group with the account. An account that is out closes the group. */
+  /** A lookup found the account out: the group closes at once, unless a notice has overtaken that lookup. */
+  function accountOut(
+    { address, mid, sentAt }: { address: string; mid: string; sentAt: number },
+    notice: number
+  ): void {
+    if (closed || closures.latest(address) !== notice) return
+    noticed({ kind: 'group', address, event: 'unverified', mid, sentAt })
+    void flushReports()
+  }
+
+  /** True for a sender who is in the group with the account. */
   async function present(message: Extract<Message, { kind: 'group' }>): Promise<boolean> {
     const { chat, mid, sentAt } = message
     const notice = closures.latest(chat)
     const sender = [message.sender, ...(message.twin ? [message.twin] : [])]
-    if (await membership.verify(chat, { sender })) return true
-    const out = await membership.left(chat)
-    if (out && !closed && closures.latest(chat) === notice) {
-      noticed({ kind: 'group', address: chat, event: 'unverified', mid, sentAt })
-      void flushReports()
-    }
-    return false
+    const found = await membership.verify(chat, { sender })
+    if (found.state === 'out') accountOut({ address: chat, mid, sentAt }, notice)
+    return found.state === 'present'
   }
 
   async function turn(message: Message): Promise<void> {
@@ -334,7 +346,10 @@ export function createAccessRelay(options: AccessRelayOptions) {
     apply(access: AccessAnswer | undefined): void {
       if (closed) return
       generation = access?.generation
-      if (generation !== undefined) closures.binding(generation)
+      if (generation !== undefined) {
+        closures.binding(generation, bridge)
+        bound = true
+      }
       const listed = access?.grants ?? []
       // Listed while its closure is still owed, a private epoch may be the one that answers it: it is not counted as
       // closed. A group's is, as no new form of an address can open it again.

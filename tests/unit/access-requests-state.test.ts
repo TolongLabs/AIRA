@@ -58,13 +58,16 @@ const actions = (state: RequestsState, id = 'a') => {
 }
 
 describe('Requests page state', () => {
-  it('offers the actions of each state, and none for an unavailable group or an expired request', () => {
+  it('offers the actions of each state, none for an expired request, and no approval for an unavailable group', () => {
     const of = (change: Partial<AccessRow>) => actions(loaded(row('a', change)))
     expect(of({})).toEqual(['approve', 'block', 'decline'])
     expect(of({ identity: { name: null, address: '1234567890@lid', verified: false } })).toEqual(['block', 'decline'])
     const group = { kind: 'group' as const, identity: { name: null, address: '123456789012@g.us', verified: true } }
     expect(of(group)).toEqual(['approve', 'block', 'decline'])
-    expect(of({ ...group, unavailable: true })).toEqual([])
+    // What closes a group never waits for the runtime.
+    expect(of({ ...group, unavailable: true })).toEqual(['block', 'decline'])
+    expect(of({ ...group, state: 'active', unavailable: true })).toEqual(['revoke'])
+    expect(of({ ...group, state: 'blocked', unavailable: true })).toEqual(['unblock'])
     expect(of({ expiresAt: at(NOW - 1) })).toEqual([])
     expect(of({ state: 'activating' })).toEqual([])
     expect(of({ state: 'active' })).toEqual(['revoke'])
@@ -521,6 +524,18 @@ describe('group rows', () => {
     expect(sections([ended])[1]!.rows).toEqual([ended])
     expect(stateText(ended, NOW)).toBe('Revoked')
     expect(actions(loaded(ended))).toEqual([])
+  })
+
+  it('closes an open review when the row becomes unavailable, and keeps what ends access', () => {
+    for (const [action, state, stays] of [
+      ['approve', 'requested', false],
+      ['block', 'requested', true],
+      ['revoke', 'active', true]
+    ] as const) {
+      const opened = run(loaded(group({ state })), { type: 'open', id: 'a', action })
+      expect(opened.cards['a']?.open).toBe(true)
+      expect(run(opened, ...reading(2, group({ state, unavailable: true }))).cards['a']?.open ?? false).toBe(stays)
+    }
   })
 
   it('words a failed membership check', () => {

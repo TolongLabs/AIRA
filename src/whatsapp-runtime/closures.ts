@@ -10,6 +10,8 @@ interface Entry<R> {
   closed: number
   /** The report that the core has not taken. */
   owed?: R
+  /** The bridge that gave the newest closure before it was told its binding. */
+  unbound?: object
 }
 
 export type Closures<R> = ReturnType<typeof createClosures<R>>
@@ -26,10 +28,20 @@ export function createClosures<R>() {
   }
 
   return {
-    /** The core has ended every grant of an earlier generation, and the new one counts its epochs again. */
-    binding(next: number): void {
-      if (generation !== undefined && generation !== next) entries.clear()
+    /**
+     * The core has ended every grant of an earlier generation, and the new one counts its epochs again. What `bridge`
+     * closed before it was told this generation is of this one, and stays.
+     */
+    binding(next: number, bridge?: object): void {
+      const ended = generation !== undefined && generation !== next
       generation = next
+      for (const [scope, each] of entries) {
+        const own = bridge !== undefined && each.unbound === bridge
+        if (own) delete each.unbound
+        if (!ended) continue
+        if (own && each.owed !== undefined) each.known = each.closed = 0
+        else entries.delete(scope)
+      }
     },
     /** An epoch that a list or a load of the core names. */
     epoch(scope: string, epoch: number): void {
@@ -39,8 +51,10 @@ export function createClosures<R>() {
       if (found.owed !== undefined) found.closed = found.known
     },
     /** Closes what is known to be open, at once. Returns the number of this closure. */
-    close(scope: string, report: R): number {
+    close(scope: string, report: R, unbound?: object): number {
       const found = entry(scope)
+      if (unbound) found.unbound = unbound
+      else delete found.unbound
       found.latest = ++count
       found.closed = found.known
       found.owed = report

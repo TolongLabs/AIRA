@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import type { ToGate } from '../../src/access/gate-protocol.js'
-import { createAccessRelay } from '../../src/whatsapp-runtime/access.js'
+import { type Closing, createAccessRelay } from '../../src/whatsapp-runtime/access.js'
+import { createClosures } from '../../src/whatsapp-runtime/closures.js'
 
 // The runtime's membership checks (docs/trd/access-requests.md#runtime-connection). Invented values only.
 
@@ -14,7 +15,7 @@ const OWN_LID = '123456789012@lid'
 
 const settle = () => new Promise((done) => setTimeout(done, 5))
 
-function relay() {
+function relay(shared: { closures?: ReturnType<typeof createClosures<Closing>>; unbound?: boolean } = {}) {
   const asked: { action: string; body: Record<string, unknown> }[] = []
   const posted: ToGate[] = []
   const sent: string[] = []
@@ -45,12 +46,13 @@ function relay() {
       return state.group
     },
     self: () => state.self,
-    monotonic: () => state.time
+    monotonic: () => state.time,
+    ...(shared.closures ? { closures: shared.closures } : {})
   })
   const grants = [{ kind: 'group' as const, address: GROUP, lid: null, epoch: 2, cutoff: 1 }]
   const apply = (commands: NonNullable<Parameters<typeof made.apply>[0]>['commands'] = []) =>
     made.apply({ generation: 1, grants, commands })
-  apply()
+  if (!shared.unbound) apply()
   let mids = 0
   const say = async (over: Record<string, unknown> = {}) => {
     made.receive({
@@ -323,5 +325,74 @@ describe('what a notice has closed', () => {
     f.state.group = { name: '', members: ['12345678901_1:7@s.whatsapp.net', MEMBER] }
     await f.say()
     expect(f.turns()).toHaveLength(1)
+  })
+})
+
+describe('one lookup, one verdict', () => {
+  /** The first lookup answers that the account is out, after `slow` ms; every later one fails. */
+  function outOnce(f: ReturnType<typeof relay>, slow: number) {
+    let answered = false
+    Object.defineProperty(f.state, 'group', {
+      get() {
+        if (answered) return undefined
+        answered = true
+        f.state.time += slow
+        return { name: '', members: [MEMBER] }
+      }
+    })
+  }
+
+  it('closes on a lookup that answered after its answer had aged out', async () => {
+    const f = relay()
+    outOnce(f, 5500)
+    await f.say()
+    expect(f.lookups).toHaveLength(1)
+    expect(f.reports()).toEqual([expect.objectContaining({ address: GROUP, event: 'unverified' })])
+    f.apply()
+    expect(f.granted()).toEqual([])
+  })
+
+  it('tells the core when a mention without a grant finds the account out', async () => {
+    const f = relay()
+    f.state.group = { name: '', members: [MEMBER] }
+    f.heard('mention')
+    await settle()
+    expect(f.reports()).toEqual([expect.objectContaining({ address: GROUP, event: 'unverified' })])
+    expect(f.granted()).toEqual([])
+  })
+})
+
+describe('a notice before the binding is known', () => {
+  const answer = (generation: number) => ({ generation, grants: [], commands: [] })
+
+  it('is kept when the same bridge is then told a new generation', async () => {
+    for (const event of ['join', 'removed']) {
+      const closures = createClosures<Closing>()
+      const old = relay({ closures })
+      old.relay.close()
+      const next = relay({ closures, unbound: true })
+      next.heard(event)
+      await settle()
+      expect(next.reports()).toEqual([])
+      next.relay.apply(answer(2))
+      await settle()
+      expect(next.reports(), event).toEqual([expect.objectContaining({ address: GROUP, event })])
+    }
+  })
+
+  it('of another bridge ends with the old generation', async () => {
+    for (const bound of [true, false]) {
+      const closures = createClosures<Closing>()
+      relay({ closures }).relay.close()
+      const old = relay({ closures, unbound: !bound })
+      old.state.answer = () => undefined
+      old.heard('removed')
+      await settle()
+      old.relay.close()
+      const next = relay({ closures, unbound: true })
+      next.relay.apply(answer(2))
+      await settle()
+      expect(next.reports(), String(bound)).toEqual([])
+    }
   })
 })

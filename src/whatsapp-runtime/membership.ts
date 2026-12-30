@@ -7,6 +7,8 @@ import type { GroupInfo } from './bridge.js'
 const REUSE_MS = 5000
 const MAX_KEPT = 1000
 
+export type Membership = { state: 'present'; group: GroupInfo } | { state: 'out' | 'unknown' }
+
 export interface MembershipOptions {
   group?: (address: string) => Promise<GroupInfo | undefined>
   self?: () => string[]
@@ -31,24 +33,19 @@ export function createMembership(options: MembershipOptions) {
   }
 
   return {
-    /** The group, only when it lists the account and, when asked, one of the sender's forms. */
-    async verify(address: string, check: { fresh?: boolean; sender?: string[] }): Promise<GroupInfo | undefined> {
-      const found = await lookup(address, check.fresh === true)
-      const members = new Set(found?.members.map(bare))
-      if (!options.self?.().some((own) => members.has(own))) return undefined
-      if (check.sender && !check.sender.some((form) => members.has(form))) return undefined
-      return found
-    },
     /**
-     * True when the last answer lists others and not the account. An empty list or a failed request says nothing:
-     * the pinned bridge gives one while it reconnects.
+     * What one answer of the bridge says. `out`: it lists others and not the account. `unknown` proves nothing: an
+     * empty list or a failed request, which the pinned bridge gives while it reconnects, unreadable own addresses, or
+     * a sender who is not listed.
      */
-    async left(address: string): Promise<boolean> {
-      const found = await lookup(address, false)
+    async verify(address: string, check: { fresh?: boolean; sender?: string[] }): Promise<Membership> {
+      const found = await lookup(address, check.fresh === true)
       const own = options.self?.() ?? []
-      if (!found?.members.length || !own.length) return false
+      if (!found?.members.length || !own.length) return { state: 'unknown' }
       const members = new Set(found.members.map(bare))
-      return !own.some((form) => members.has(form))
+      if (!own.some((form) => members.has(form))) return { state: 'out' }
+      if (check.sender && !check.sender.some((form) => members.has(form))) return { state: 'unknown' }
+      return { state: 'present', group: found }
     },
     forget(address: string): void {
       kept.delete(address)

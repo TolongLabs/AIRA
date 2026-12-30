@@ -447,7 +447,8 @@ it('reviews a group for mentions only, and offers nothing while groups are unsup
   await article.getByText('Unavailable', { exact: true }).waitFor()
   expect(await article.getByText('Active', { exact: true }).count()).toBe(0)
   expect(await article.getByText(/Ask a member to mention AIRA/).count()).toBe(0)
-  expect(await article.getByRole('button').count()).toBe(0)
+  // Ending access never waits for the runtime.
+  expect(await article.getByRole('button').allTextContents()).toEqual(['Revoke'])
 
   core.groups(true)
   core.unverified(GROUP)

@@ -11,15 +11,17 @@ export interface AccessBinding {
   generation: number
   /** The managed link is in `ready`. */
   ready: boolean
-  /** The runtime supports group requests. */
+  /** Group requests are supported now: the runtime names them and could be given grants. */
   groups?: boolean
+  /** The runtime names group support, served or not. The policy revision follows this; `groups` without it. */
+  supportsGroups?: boolean
 }
 
 /** The kinds that can be requested and approved on this binding. */
 const kindsOf = (groups: boolean | undefined) => (groups ? ['dm', 'group'] : ['dm'])
 
 /** What grants belong to, without the state of the link. */
-export type BindingId = Omit<AccessBinding, 'ready' | 'groups'>
+export type BindingId = Omit<AccessBinding, 'ready' | 'groups' | 'supportsGroups'>
 
 export interface AccessLimits {
   /** Open requests per installation. */
@@ -60,6 +62,8 @@ export interface AccessRuntime {
   load(grant: PreparedGrant): Promise<LoadAnswer>
   /** True only when the runtime confirms that its gate is open for this epoch. */
   open(grant: PreparedGrant & { cutoff: number }): Promise<boolean>
+  /** This activation is over: whatever still waits for it is refused. */
+  cancel?(requestId: string, epoch: number): void
 }
 
 export interface AccessLogger {
@@ -137,8 +141,10 @@ export function createContext(options: AccessOptions) {
     return binding ? { key: secret, link: linkKey(secret, binding), binding } : undefined
   }
 
-  const policyRevision = (link: string | undefined) =>
-    plainHash([limits, kindsOf(options.binding()?.groups), link ?? null]).slice(0, 32)
+  const policyRevision = (link: string | undefined) => {
+    const binding = options.binding()
+    return plainHash([limits, kindsOf(binding?.supportsGroups ?? binding?.groups), link ?? null]).slice(0, 32)
+  }
 
   const scopeById = (db: Db, id: string) =>
     db.prepare('SELECT * FROM access_scope WHERE id = ?').get(id) as ScopeRow | undefined
@@ -178,6 +184,8 @@ export function createContext(options: AccessOptions) {
   /** Closes an open grant with its chat, deliveries and reminders. Returns the chat to cancel, if it has one. */
   function revokeScope(db: Db, scope: ScopeRow, actor: ChangeActor): string[] {
     const at = now()
+    // Its waiting command would hold every other activation back.
+    if (scope.state === 'activating') options.runtime.cancel?.(scope.id, scope.epoch)
     closeScope(db, scope, actor, at)
     if (!scope.chat_id) return []
     setChatStatus(options.storage, { chatId: scope.chat_id, status: 'pending', actor: 'access' }, now)

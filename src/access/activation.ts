@@ -46,7 +46,7 @@ export function createActivation(context: AccessContext) {
 
   function prepare(current: Current, id: string, approval: Approval): PreparedGrant {
     return context.storage.tx((db) => {
-      const scope = decidable(context, db, current, id, approval)
+      const scope = decidable(context, db, current, id, approval, true)
       if (scope.state !== 'requested' || scope.expires_at <= now().toISOString())
         throw new AccessError(409, 'invalid_state')
       if (scope.ambiguity) throw new AccessError(409, 'ambiguous_identity')
@@ -194,6 +194,8 @@ export function createActivation(context: AccessContext) {
           : refusal.code === 'membership_unverified'
             ? refusal.code
             : step
+      // The deadline here can end an activation whose command still waits.
+      options.runtime.cancel?.(id, grant.epoch)
       context.cancel(context.storage.tx((db) => rollback(db, id, grant.epoch, reason)))
       throw refusal
     }

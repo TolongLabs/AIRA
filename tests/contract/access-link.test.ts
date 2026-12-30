@@ -121,6 +121,19 @@ describe('link and admission', () => {
     expect(f.link.admits(f.runtimeId, f.generation)).toBe('stale_binding')
   })
 
+  it('supports groups only while the runtime that names them could be given grants', () => {
+    const f = linked()
+    const capabilities = ['admission', 'groups']
+    f.running({ capabilities })
+    expect(f.link.binding()).toMatchObject({ groups: true, supportsGroups: true })
+    f.advance(10_000)
+    expect(f.link.binding()).toMatchObject({ groups: false, supportsGroups: true })
+    f.running({ capabilities })
+    expect(f.link.binding()).toMatchObject({ groups: true })
+    f.running({ capabilities, connected: false })
+    expect(f.link.binding()).toMatchObject({ groups: false, supportsGroups: true })
+  })
+
   it('names the binding with its own generation, ready only while the link is', () => {
     const f = linked()
     expect(f.link.binding()).toMatchObject({ account: ACCOUNT, generation: f.generation, ready: true })

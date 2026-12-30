@@ -819,10 +819,13 @@ export function createWhatsAppLink(options: LinkOptions) {
   }
 
   /** The stored binding, for the keys of grants. Reading it judges nothing. */
-  function binding(): (Binding & { ready: boolean; groups: boolean }) | undefined {
+  function binding(): (Binding & { ready: boolean; groups: boolean; supportsGroups: boolean }) | undefined {
     if (!record.binding) return undefined
     const ready = pending === undefined && record.state === 'ready'
-    return { ...record.binding, ready, groups: runtime?.groups === true }
+    const supportsGroups = runtime?.groups === true
+    // Group work only while this runtime could be given grants.
+    const groups = supportsGroups && alive() && confirmed(runtime!)
+    return { ...record.binding, ready, groups, supportsGroups }
   }
 
   /** The one check of the access routes: the current, fresh, judged runtime of an open link and this binding. */

@@ -73,9 +73,11 @@ export function expired(row: AccessRow, now: number): boolean {
 export function allowed(state: RequestsState, row: AccessRow, now: number): ReadonlySet<AccessAction> {
   const card = state.cards[row.requestId]
   if (!state.list || state.failed || card?.sending !== undefined || card?.waiting) return none
-  if (row.unavailable || expired(row, now)) return none
+  if (expired(row, now)) return none
   if (row.state === 'requested')
-    return new Set<AccessAction>(row.identity.verified ? ['approve', 'decline', 'block'] : ['decline', 'block'])
+    return new Set<AccessAction>(
+      row.identity.verified && !row.unavailable ? ['approve', 'decline', 'block'] : ['decline', 'block']
+    )
   if (row.state === 'active') return new Set<AccessAction>(['revoke'])
   if (row.state === 'blocked') return new Set<AccessAction>(['unblock'])
   return none
@@ -102,7 +104,8 @@ export function confirmable(
   return reviewed(card, row) && loaded(card.choice!, characters ?? [])
 }
 
-const fits = (action: AccessAction, row: AccessRow) => row.state === (action === 'revoke' ? 'active' : 'requested')
+const fits = (action: AccessAction, row: AccessRow) =>
+  !(action === 'approve' && row.unavailable) && row.state === (action === 'revoke' ? 'active' : 'requested')
 
 /** What a card becomes once a read that started after everything it waited for has arrived. */
 function settle(card: Card, row: AccessRow | undefined): Card | undefined {
