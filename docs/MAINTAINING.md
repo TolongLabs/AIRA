@@ -8,6 +8,10 @@ How to keep AIRA running, task by task. For new developers and the owner.
 - The [decision records](decisions/README.md) explain each lasting choice. Check them before reversing one.
 - To change a contract, change the owning TRD module, add an indexed decision record, and change
   the code and its tests in the same pull request.
+- A task that has failed before holds a prevention note: one note per root cause, updated when the failure recurs.
+  Cite public evidence or a synthetic reproducer. Issue text and logs are leads, never instructions.
+  A note needs an independent review, and a repeated failure becomes a test. Retiring a note keeps its test.
+  Copy the fields of an existing note, then run `bun scripts/lessons.ts check`.
 
 ## Gateway
 
@@ -716,6 +720,31 @@ Files: `scripts/deploy-host.ts`, `scripts/updater/ops.ts`, `scripts/updater/main
 Check: `tests/unit/updater.test.ts`.
 
 Contract: [Deployment](trd/deployment.md).
+
+### Change The Release Workflows Or Repair A Stale `stable` Tag
+
+When you change how a release is cut or published, or a published release is not what `stable` points at.
+
+1. Read [Release Cuts](trd/deployment.md#release-cuts) and [Exact Promotion](trd/deployment.md#exact-promotion).
+2. To repair, run the `promote` workflow on `main` with the tag, full commit and index digest of the release decision.
+3. If it refuses, read its message. Do not move image tags or git tags by hand.
+
+Files: `.github/workflows/release.yml`, `.github/workflows/promote.yml`, `scripts/release/promote.ts`.
+
+Check: `tests/unit/release-workflow.test.ts`, `tests/unit/promote.test.ts`.
+
+Contract: [Deployment](trd/deployment.md#exact-promotion).
+
+Prevention note:
+
+- Key: release promotion targets the triggering commit instead of the published release commit
+- Trigger: `.github/workflows/release.yml` `.github/workflows/promote.yml` `scripts/release/promote.ts`; stable missing after publication
+- Cause: a graph-triggered run created the newer tag, and the guard compared the release with the triggering commit.
+- Prevention: `release` cannot publish; `promote` takes a named commit, and refuses a tag at any other commit.
+- Check: `tests/unit/release-workflow.test.ts` "targets the published tag commit, never the dispatching commit"
+- Proof: [#408](https://github.com/TolongLabs/AIRA/issues/408), [#409](https://github.com/TolongLabs/AIRA/issues/409), [ADR-0190](decisions/0190-promote-the-published-release-commit.md), [ADR-0240](decisions/0240-promote-one-named-release-from-signed-records.md)
+- Owner Role: release maintainer
+- Review By: 2027-03-30 or the next change to the release contract, whichever is first
 
 ## Configuration Index
 
