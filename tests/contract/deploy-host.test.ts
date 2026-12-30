@@ -137,7 +137,9 @@ describe('deferrals leave the core serving', () => {
     ['superseded', { target: [true, false] }],
     ['superseded', { target: [true, true, false] }],
     ['install_drift', { drift: true }],
-    ['photo_route_active', { photo: true }],
+    ['photo_route_active', { photo: [true] }],
+    // The corrected helper was live at the first look and gone before the freeze.
+    ['photo_route_active', { photo: [false, true] }],
     // 2 x 10 MB of database and 2 x 100 MB of the installed stop threshold.
     ['low_disk', { freeBytes: 219 * MB }],
     ['slow_start', { rehearsalMs: SLOW_START_MS + 1 }],

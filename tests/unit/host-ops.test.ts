@@ -199,12 +199,12 @@ describe('the data folder', () => {
     const route = join(folder, 'route.json')
     const beat = join(folder, 'gateway-helper.json')
     const id = '12345678-1234-4123-8123-123456789abc'
-    const write = (routeId: unknown, ageSeconds = 0, schemaVersion = 1) => {
-      writeFileSync(beat, JSON.stringify({ schemaVersion, routeId }))
+    const write = (routeId: unknown, ageSeconds = 0, schemaVersion = 1, profile: unknown = 'default') => {
+      writeFileSync(beat, JSON.stringify({ schemaVersion, routeId, profile }))
       const at = new Date(Date.now() - ageSeconds * 1000)
       utimesSync(beat, at, at)
     }
-    writeFileSync(route, JSON.stringify({ routeId: id }))
+    writeFileSync(route, JSON.stringify({ routeId: id, profile: 'default' }))
     write(id)
     expect(await ops.photoRouteActive(dataRoot)).toBe(false)
     for (const [routeId, age, version] of [
@@ -215,6 +215,10 @@ describe('the data folder', () => {
       [undefined, 0, 1]
     ] as const) {
       write(routeId, age, version)
+      expect(await ops.photoRouteActive(dataRoot)).toBe(true)
+    }
+    for (const profile of ['other', null]) {
+      write(id, 0, 1, profile)
       expect(await ops.photoRouteActive(dataRoot)).toBe(true)
     }
     writeFileSync(beat, 'not json')

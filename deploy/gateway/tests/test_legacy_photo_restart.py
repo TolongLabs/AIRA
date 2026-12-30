@@ -21,6 +21,7 @@ REAL = {name: getattr(legacy_photo, name) for name in ("HOLD_SECONDS", "POST_SEC
 SCALED = {"HOLD_SECONDS": 2.2, "RETRY_SECONDS": 0.1, "INLINE_SECONDS": 0.3, "POST_SECONDS": 0.5}
 ROUTE = "12345678-1234-4123-8123-123456789abc"
 TOKEN = "synthetic-token-for-loopback-fixture"
+PHOTO = "show me a photo of a seedling"  # a cue the core owns; it leaves a /photo command to Hermes
 
 
 def event(mid, chat="fixture-chat@lid", body="ordinary words"):
@@ -62,7 +63,7 @@ class Native:
 
 
 class Core:
-    """The pinned core behaviour: ingress is idempotent by (chat, mid), and a /photo request is owned."""
+    """The core behaviour: ingress is idempotent by (chat, mid), and a photo cue without /photo is owned."""
 
     def __init__(self):
         with socket.socket() as probe:
@@ -88,7 +89,8 @@ class Core:
                 if action in ("ingress", "resume"):
                     if action == "ingress":
                         core.ingresses.append(body["mid"])
-                        core.events.setdefault(body["mid"], "owned" if body["text"].startswith("/photo") else "pass")
+                        owned = "photo" in body["text"] and "/photo" not in body["text"]
+                        core.events.setdefault(body["mid"], "owned" if owned else "pass")
                     disposition = core.events.get(body["mid"])
                     if disposition is None:
                         self.send_response(409)
@@ -166,7 +168,7 @@ class RestartTests(unittest.IsolatedAsyncioTestCase):
     async def restart(self, seconds):
         for index, chat in enumerate(("a@lid", "a@lid", "b@lid", "c@lid")):
             self.assertLess(await self.take(event(f"m{index}", chat)), 0.45)
-        self.assertLess(await self.take(event("p", "c@lid", "/photo fixture")), 0.45)
+        self.assertLess(await self.take(event("p", "c@lid", PHOTO)), 0.45)
         self.assertEqual(self.native.released, [])
         await asyncio.sleep(seconds)
         self.core.up()
@@ -211,7 +213,7 @@ class RestartTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_photo_request_outlives_the_hold_and_is_delivered_once(self):
         with patch.object(legacy_photo, "HOLD_SECONDS", 0.2):
-            await self.take(event("p", body="/photo fixture"))
+            await self.take(event("p", body=PHOTO))
             await self.until(lambda: self.native.lines, 8)
         self.core.up()
         await self.until(lambda: self.native.bubbles, 8)
@@ -241,7 +243,7 @@ class RestartTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_gateway_stop_says_so_and_the_next_gateway_stays_quiet(self):
         await self.take(event("m0"))
-        await self.take(event("p", "c@lid", "/photo fixture"))
+        await self.take(event("p", "c@lid", PHOTO))
         self.native._shutting_down = True
         started = time.monotonic()
         await self.helper.stop()
@@ -300,7 +302,7 @@ class RestartTests(unittest.IsolatedAsyncioTestCase):
         beat = self.home / "gateway-helper.json"
         self.helper.start()
         await self.until(beat.exists, 3)
-        self.assertEqual(json.loads(beat.read_text()), {"schemaVersion": 1, "routeId": ROUTE})
+        self.assertEqual(json.loads(beat.read_text()), {"schemaVersion": 1, "routeId": ROUTE, "profile": "default"})
         first = beat.stat().st_mtime_ns
         with patch.object(legacy_photo, "BEAT_SECONDS", 0.1):
             await self.until(lambda: beat.stat().st_mtime_ns > first, 8)

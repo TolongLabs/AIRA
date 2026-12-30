@@ -100,26 +100,29 @@ journal stay as they are. Set the paths of the gateway host first. `SOURCE` is t
    helper works, but the deploy sees no evidence and keeps deferring.
 1. Run the [owner source fixture](trd/deployment.md#separate-web-photo-activation) from `CHECKOUT`.
 1. Stop the selected gateway.
-1. Back up the live helper, then install the new one and check the pin and the patch:
+1. Back up the live helper and the five sources that the `legacy-photo` patch owns. Then install the new helper and
+   check the pin and the patch:
 
    ```sh
-   cp -p "$SOURCE/gateway/aira_legacy_photo.py" "$HOME/aira_legacy_photo.py.before"
-   sha256sum "$SOURCE/gateway/aira_legacy_photo.py" "$CHECKOUT/deploy/gateway/legacy_photo.py"
+   FILES="gateway/aira_legacy_photo.py plugins/platforms/whatsapp/adapter.py gateway/run.py gateway/platforms/base.py \
+     scripts/whatsapp-bridge/bridge.js scripts/whatsapp-bridge/bridge_helpers.js"
+   BACKUP="$HOME/aira-photo-helper.before.tar"
+   tar -C "$SOURCE" -cpf "$BACKUP" $FILES
    install -m 0644 "$CHECKOUT/deploy/gateway/legacy_photo.py" "$SOURCE/gateway/aira_legacy_photo.py"
    cd "$CHECKOUT" && python3 deploy/gateway/patches.py --hermes-agent "$SOURCE" \
      --only legacy-photo --check --python "$OWNER_PYTHON"
    ```
 
    If the check refuses the patch because an older `legacy-photo` revision is installed, run the same command without
-   `--check`. It upgrades that exact revision in place. It refuses any other source: then restore the backup.
+   `--check`. It upgrades that exact revision in place. It refuses any other source: then roll back.
 
-1. Run `sha256sum` on the installed file again. It must equal the checkout's `legacy_photo.py`.
+1. Run `sha256sum` on the installed helper and on `$CHECKOUT/deploy/gateway/legacy_photo.py`. They must be equal.
 1. Start the gateway. Within 10 seconds, `<data>/legacy-photo/gateway-helper.json` must exist, and
    `stat -c %y` on it must advance every 5 seconds.
 1. Remove `AIRA_DEPLOY_ACCEPT_PHOTO_LOSS` from the install's `.env`, if set.
 
-To roll back, stop the gateway, copy the backup over `gateway/aira_legacy_photo.py` and start it. The deploy defers
-again within 20 seconds.
+To roll back, stop the gateway, restore the helper and its patch together with `tar -C "$SOURCE" -xpf "$BACKUP"`, and
+start it. The deploy defers again within 20 seconds. Keep the journal and the route marker.
 
 ### Deploy By Hand
 

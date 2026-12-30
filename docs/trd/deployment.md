@@ -652,9 +652,9 @@ replay tombstones. Do not rewrite or clear the frozen plan to force a retry. Dur
 identification citations must remain valid under the previously deployed evidence parser.
 
 For [held messages during a core restart](system.md#while-the-legacy-photo-route-is-on), only the helper file changes.
-The `legacy-photo` patch revision, the route marker and the journal stay. The
-[runbook](../RUNBOOK.md#install-the-corrected-photo-helper) has the host steps. An older helper reads the same journal,
-so rollback restores the backed-up helper file; the deploy then defers again.
+The `legacy-photo` patch revision, the route marker and the journal stay, unless the installed patch is older. The
+[runbook](../RUNBOOK.md#install-the-corrected-photo-helper) has the one procedure for install and rollback. An older
+helper reads the same journal. After a rollback the deploy defers again.
 
 Run the [owner source fixture](harness.md#web-photo-route-and-model-checks) before deploying. Supply the
 public pinned checkout and the separate seven-file reviewed owner baseline. Keep live profiles out of this test.
@@ -1040,11 +1040,12 @@ is lost, repeated or answered twice. The model, the owner service, `systemctl` a
 #### Corrected Gateway Helper Evidence
 
 A helper that [holds messages](system.md#while-the-legacy-photo-route-is-on) writes `gateway-helper.json`, holding
-`schemaVersion` 1 and its `routeId`, beside its route credential and rewrites it every 5 seconds while its route is
-active and usable. The deploy proceeds only when `<data>/legacy-photo/gateway-helper.json` names the route of
-`route.json` and was modified within the last 20 seconds. No older helper writes the file, and a stopped or rolled
-back helper stops refreshing it. A gateway whose `AIRA_PHOTO_TOKEN_FILE` is not in `<data>/legacy-photo/` gives no
-evidence, so the deploy keeps deferring.
+`schemaVersion` 1, its `routeId` and its `profile`, beside its route credential, and rewrites it every 5 seconds while
+its route is active and usable. The deploy proceeds only when `<data>/legacy-photo/gateway-helper.json` names the route
+and the profile of `route.json` and was modified within the last 20 seconds. It reads the file at its start and again
+directly before it freezes the core, and defers if the evidence is gone. No older helper writes the file, and a stopped
+or rolled back helper stops refreshing it. A gateway whose `AIRA_PHOTO_TOKEN_FILE` is not in `<data>/legacy-photo/`
+gives no evidence, so the deploy keeps deferring.
 
 ### Standalone stable update
 

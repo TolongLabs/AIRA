@@ -7,7 +7,7 @@ const TESTS = 'deploy/gateway/tests'
 const files = readdirSync(TESTS).filter((name) => /^test.*\.py$/.test(name))
 
 // A file whose tests wait too long for one process runs in parts, side by side. Part i of n runs every n-th test.
-const PARTS: Record<string, number> = { 'test_standalone_agents.py': 3 }
+const PARTS: Record<string, number> = { 'test_standalone_agents.py': 3, 'test_legacy_photo_restart.py': 3 }
 const runs = files.flatMap((name) => {
   const parts = PARTS[name] ?? 1
   return Array.from({ length: parts }, (_, part) => ({ name, part, parts }))

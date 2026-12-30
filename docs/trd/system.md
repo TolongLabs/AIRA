@@ -499,19 +499,30 @@ The core runs them as turns in their chat, with the bound character and the chat
 
 #### While the Legacy Photo Route Is On
 
-`gateway/aira_legacy_photo.py` asks the core about every message of an authorized sender before Hermes sees it. An
-unanswered question must not lose the message:
+`gateway/aira_legacy_photo.py` asks the core about each message of an authorized sender before Hermes sees it. An
+unanswered question must not lose the message.
 
-- The helper repeats the identical `ingress` once a second for 22 seconds from arrival, with 5 seconds for each
-  attempt. The core keeps one decision for each chat and message id, so a repeat changes nothing.
-- The wait is off the gateway's poll loop after at most 1 second. Later messages of the same chat queue behind the
-  waiting one, in order. Other chats continue. A redelivery of a waiting or released message is consumed.
-- `pass` releases the message to Hermes once. `owned` keeps it in the core, and it never reaches Hermes.
-- Without an answer the message is never released. The chat gets the `brain.failure` line, quoting the message, once
-  for each unanswered run. The helper keeps asking for 10 minutes, so a photo request is still delivered; a late
-  `pass` ends silently.
-- A gateway stop sends the same line for each chat that is still waiting. The message text is held only in memory: the
-  WhatsApp user must send it again. A killed gateway loses a waiting message without a line.
+- **Asking:** the helper repeats the identical `ingress` once a second, with 5 seconds for each attempt. The core keeps
+  one decision for each chat and message id, so a repeat changes nothing. The gateway's poll loop waits at most
+  1 second.
+- **Deadline:** 22 seconds from arrival. No attempt starts after it, and a `pass` that arrives after it releases
+  nothing. An `owned` answer still counts.
+- **Order:** while a chat has a waiting message, each later event of that chat queues behind it, whatever its sender
+  identity, author or preflight result. Other chats continue.
+- **Release:** `pass` releases the message to Hermes once. `owned` keeps it in the core. A redelivery of a waiting or
+  released message is consumed, for the life of the gateway process and for the last 4096 messages.
+- **Two exceptions need no `pass`:** an event for which the journal has no room, and an event whose preflight defers
+  to the runner, both go to Hermes without `ingress`, as does any event the helper never asks about. Behind a waiting
+  message they keep their place and are released in turn, without a deadline.
+- **Line:** without an answer the message is never released. The chat gets the `brain.failure` line, quoting the
+  message. One line covers all the messages that had arrived before it was sent. The helper keeps asking for
+  10 minutes, so a photo request is still delivered after the line. A sender without authority, a bot and the owner's
+  own message get no line.
+- **Gateway stop:** a dispatch or line already started has 5 seconds to finish. Each chat that still has an unreleased
+  message then gets one line. A dispatch cut off at that limit counts as not released: the line wins, although Hermes
+  may have begun to act on the message. A message taken during the stop also gets the line.
+- **What stays silent:** the message text is held only in memory, so a killed gateway loses a waiting message without
+  a line. A line that the bridge refuses is not sent again.
 - A standalone photo route does not wait or queue. Its helper consumes an unanswered message as before.
 
 ### Chat Flags File

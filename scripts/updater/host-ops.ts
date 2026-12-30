@@ -30,7 +30,9 @@ async function holdingHelperLive(folder: string): Promise<boolean> {
     if (age > 20_000 || age < -5_000) return false
     const beat = JSON.parse(await readFile(path, 'utf8'))
     const route = JSON.parse(await readFile(join(folder, 'route.json'), 'utf8'))
-    return beat.schemaVersion === 1 && typeof route.routeId === 'string' && beat.routeId === route.routeId
+    // Route and profile together, as the core's own authority check compares them.
+    const same = (key: 'routeId' | 'profile') => typeof route[key] === 'string' && beat[key] === route[key]
+    return beat.schemaVersion === 1 && same('routeId') && same('profile')
   } catch {
     return false
   }
