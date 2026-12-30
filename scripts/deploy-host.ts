@@ -200,9 +200,9 @@ async function killAndWatch(run: Run, id: string, deadline: number): Promise<boo
 }
 
 /** The one of these recorded containers that runs and answers ready. */
-async function serving(ops: HostOps, cores: Core[]): Promise<string | undefined> {
+async function serving(ops: HostOps, cores: Core[]): Promise<Core | undefined> {
   const core = cores.find((item) => item.status === 'running')
-  return core && (await answersAs(ops, core.id, true, LAST_LOOK_MS)) ? core.id : undefined
+  return core && (await answersAs(ops, core.id, true, LAST_LOOK_MS)) ? core : undefined
 }
 
 /** Removes exactly these containers and confirms that they are gone. */
@@ -317,7 +317,7 @@ async function rollback(
       ops,
       targets.filter((core) => mine(journal, core))
     )
-    if (live) return commit(run, journal, live, disarm, keep)
+    if (live) return commit(run, journal, live.id, disarm, keep)
     await removeExactly(
       ops,
       targets.map((core) => core.id)
@@ -333,7 +333,12 @@ async function rollback(
         const floor = ops.now().getTime() + WAY_BACK_LAUNCH_MS
         made = await launch(ops, config.installDir, journal, previous, Math.max(deadline, floor))
       }
-      return readyFrom(ops, made.id, made.started, deadline)
+      if (!(await readyFrom(ops, made.id, made.started, deadline))) return false
+      // A death before the journal is gone must find this version, not start another.
+      await recordLive(config.installDir, journal, { id: made.id, imageId: previous.imageId }).catch(() =>
+        ops.alert('The deploy journal could not name the previous version')
+      )
+      return true
     }
     if (!(await step(ops, 'rollback', back))) return end(run, 'rollback_failed', reason)
   } catch (err) {
@@ -497,7 +502,10 @@ async function removeProvision(run: Run, journal: Journal): Promise<string | und
     ops,
     cores.filter((core) => mine(journal, core))
   )
-  if (live) return live
+  if (live) {
+    await recordLive(config.installDir, journal, live)
+    return live.id
+  }
   await removeExactly(
     ops,
     cores.map((core) => core.id)
@@ -568,10 +576,8 @@ async function recoverProvision(run: Run, journal: Journal): Promise<DeployHostR
     refuseForeign(journal, cores)
     // A run that died before it saved a replacement left it recorded: one that runs is the live core now.
     const up = cores.find((core) => runs(core) && !core.unbound && mine(journal, core))
-    if (journal.live && up && up.id !== journal.live && up.imageId === journal.liveImage) {
-      journal.live = up.id
-      await writeJournal(config.installDir, journal)
-    }
+    // A save that fails here is made again at its answer below.
+    if (journal.live && up) await recordLive(config.installDir, journal, up).catch(() => {})
     if (journal.live && !cores.some(runs)) await revive(ops, config.installDir, journal, cores, undefined)
     if (journal.live || (await running())) {
       const deadline = ops.now().getTime() + (config.guardWindowMs ?? SETTLE_WINDOW_MS)

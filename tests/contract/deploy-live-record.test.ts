@@ -1,0 +1,105 @@
+// What the journal on disk names when a core has answered (docs/trd/deployment.md#guard-and-recovery). Every path that
+// accepts a ready core saves it first, and a save that failed is made again.
+import { readFileSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  installFiles,
+  type Journal,
+  readJournal,
+  type SwitchJournal,
+  settle,
+  writeJournal
+} from '../../scripts/updater/journal.js'
+import { createFake, type Fake, PREVIOUS_IMAGE, TARGET, TARGET_IMAGE } from '../support/host-fake.js'
+
+const disk = vi.hoisted(() => ({ removed: [] as string[], failures: 0 }))
+vi.mock('node:fs/promises', async (original) => {
+  const real = await original<typeof import('node:fs/promises')>()
+  return {
+    ...real,
+    rm: async (path: string, options?: object) => {
+      if (path.endsWith('deploy-journal.json')) disk.removed.push(readFileSync(path, 'utf8'))
+      return real.rm(path, options)
+    },
+    rename: async (from: string, to: string) => {
+      if (to.endsWith('deploy-journal.json') && disk.failures-- > 0) throw new Error('EIO')
+      return real.rename(from, to)
+    }
+  }
+})
+
+beforeEach(() => {
+  disk.removed = []
+  disk.failures = 0
+  vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+})
+afterEach(() => vi.restoreAllMocks())
+
+const live = async (fake: Fake) => (await readJournal(fake.installDir))?.live
+
+/** A committed deploy whose journal names a container that is gone. Its replacement runs and is ready. */
+async function replaced(kind: Journal['kind']) {
+  const fake = createFake(kind === 'switch' ? { newReadyMs: 1000 } : { state: 'absent', dbBytes: 0 })
+  await fake.dieAt(`start:${TARGET}`)
+  const [core] = fake.world.cores
+  await fake.ops.start(core!.id)
+  fake.advance(2000)
+  const journal = (await readJournal(fake.installDir))!
+  const committed = { phase: 'committed', live: 'gone', liveImage: TARGET_IMAGE, restarted: 'gone' } as const
+  await writeJournal(fake.installDir, { ...journal, ...committed })
+  await installFiles(fake.installDir, journal)
+  return { fake, id: core!.id }
+}
+
+/** The files select another image, so the journal stays open and can be read afterwards. */
+function staysOpen(fake: Fake) {
+  const { installed } = fake.ops
+  fake.ops.installed = async () => ({ ...(await installed()), imageId: 'other' })
+}
+
+describe('the journal names the core that answered', () => {
+  it('after a rollback, before it is removed', async () => {
+    const fake = createFake({ newReadyMs: Number.POSITIVE_INFINITY })
+    expect(await fake.run()).toMatchObject({ action: 'rolled_back' })
+    const [core] = fake.world.cores
+    expect(core!.imageId).toBe(PREVIOUS_IMAGE)
+    expect(JSON.parse(disk.removed.at(-1)!)).toMatchObject({ live: core!.id, liveImage: PREVIOUS_IMAGE })
+  })
+
+  it('when the clean-up of a provisioning finds that a late start landed', async () => {
+    const fake = createFake({ state: 'absent', dbBytes: 0 })
+    await fake.dieAt(`start:${TARGET}`)
+    const { id } = fake.world.cores[0]!
+    const { containers } = fake.ops
+    let looks = 0
+    fake.ops.containers = async (ms) => {
+      // The first looks of the recovery see it created. It runs from the look of the clean-up on.
+      if (++looks === 3) {
+        await fake.ops.start(id)
+        fake.advance(2000)
+      }
+      return containers(ms)
+    }
+    expect(await fake.run()).toMatchObject({ action: 'rollback_failed' })
+    expect(await live(fake)).toBe(id)
+  })
+
+  it.each(['switch', 'provision'] as const)('although the first saves failed, in a %s', async (kind) => {
+    const { fake, id } = await replaced(kind)
+    staysOpen(fake)
+    disk.failures = 2
+    expect(await fake.run()).toMatchObject({ action: 'rollback_failed' })
+    expect(await live(fake)).toBe(id)
+  })
+
+  it('although the save of the first answer failed', async () => {
+    const fake = createFake({ newReadyMs: 1000 })
+    await fake.dieAt(`start:${TARGET}`)
+    const { id } = fake.world.cores[0]!
+    await fake.ops.start(id)
+    const journal = (await readJournal(fake.installDir)) as SwitchJournal
+    disk.failures = 2
+    await settle(fake.ops, fake.installDir, journal, 5000)
+    expect(await live(fake)).toBe(id)
+  })
+})
