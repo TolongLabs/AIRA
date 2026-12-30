@@ -102,6 +102,7 @@ export function ModelCards({
           <RefreshCw size={15} /> Refresh status
         </Button>
       </div>
+      {status.unsent && <p role="alert">The status check was not sent. Sign in and try again.</p>}
     </>
   )
 }

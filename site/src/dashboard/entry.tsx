@@ -38,12 +38,12 @@ const standalone = document.documentElement.dataset.airaInstallMode === 'standal
 const signed = signedTransport(() => authHeaders()['X-TolongAI-Token'] ?? null, requestToken, forgetToken)
 if (standalone) onTokenFromOtherTab(credentialFeed.replaced)
 
-useCoreTransport(async (path, init) => {
+useCoreTransport(async (path, { once, ...init }) => {
   const url = path.replace(/^\/api\//, '/owner-api/core/')
   const load = () =>
     fetch(url, { ...init, headers: authHeaders(Object.fromEntries(new Headers(init.headers).entries())) })
   // Only the standalone views hold readbacks that a refused credential must withdraw.
-  if (standalone) return signed(load)
+  if (standalone) return signed(load, once)
   const result = await load()
   if (result.status !== 401) return result
   await requestToken()

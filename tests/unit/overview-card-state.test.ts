@@ -640,3 +640,49 @@ describe('credential transport', () => {
     expect(t.prompts()).toBe(1)
   })
 })
+
+describe('requests sent once', () => {
+  const refusal = { status: 401 } as Response
+  const accepted = { status: 200 } as Response
+
+  it('returns a refusal of the current credential without sending again or waiting for the sign-in', async () => {
+    let sends = 0
+    let signedIn = () => {}
+    const events: string[] = []
+    const stop = credentialFeed.subscribe({
+      refused: () => events.push('refused'),
+      renewed: () => events.push('renewed'),
+      replaced: () => events.push('replaced'),
+      written: () => {}
+    })
+    const send = signedTransport(
+      () => 'fixture',
+      () => new Promise<void>((done) => (signedIn = done))
+    )
+    const result = await send(async () => {
+      sends++
+      return refusal
+    }, true)
+    expect([result.status, sends, events]).toEqual([401, 1, ['refused']])
+    signedIn()
+    await new Promise((done) => setTimeout(done, 0))
+    expect(events).toEqual(['refused', 'renewed'])
+    stop()
+  })
+
+  it('does not send again when another tab replaced the credential meanwhile', async () => {
+    let token = 'old'
+    let sends = 0
+    const send = signedTransport(
+      () => token,
+      async () => {}
+    )
+    const load = async () => {
+      sends++
+      token = 'new'
+      return sends === 1 ? refusal : accepted
+    }
+    expect((await send(load, true)).status).toBe(401)
+    expect(sends).toBe(1)
+  })
+})

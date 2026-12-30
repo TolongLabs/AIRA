@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { isStatusAnswer } from '../../site/src/lib/model-answers.js'
 import { createModelStatus } from '../../src/config/model-status.js'
 import type { Config } from '../../src/config/schema.js'
 import { recordModelCall } from '../../src/records/turn-record.js'
@@ -332,6 +333,7 @@ describe('model status on a standalone core', () => {
     const config = testConfig()
     const status = createModelStatus({ config, env: () => ({}), storage: tmpStorage(), revision: 'fixture-revision' })
     expect((await status.get(false)).revision).toBe('fixture-revision')
+    expect(isStatusAnswer(await status.get(false))).toBe(true)
   })
 
   it('keeps the reason a role cannot be checked', async () => {

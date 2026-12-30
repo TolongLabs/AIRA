@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isConfigAnswer, isStatusAnswer } from '../../site/src/lib/model-answers.js'
+import { confirmsSave, isConfigAnswer, isStatusAnswer } from '../../site/src/lib/model-answers.js'
 
 // One validator for every model configuration and status answer (docs/trd/dashboard-state.md#shared-model-editor).
 
@@ -70,6 +70,34 @@ describe('configuration answers', () => {
   })
 })
 
+describe('contradictory answers', () => {
+  it('refuses equal revisions with other values and configured without a running primary', () => {
+    const moved = { ...pair, main: { ...target, baseUrl: 'http://127.0.0.1:9/v1' } }
+    expect(isConfigAnswer({ ...answer, applied: moved })).toBe(false)
+    for (const main of [null, { ...target, credentialConfigured: false }]) {
+      const none = { ...pair, main }
+      expect(isConfigAnswer({ ...answer, saved: none, applied: none })).toBe(false)
+    }
+  })
+
+  it('confirms a save only when it holds the submitted values', () => {
+    const sent = { ...without(target, 'credentialConfigured'), model: 'fixture-model' }
+    const state = { ...answer, saved: pair }
+    const body = { main: sent, fallback: null }
+    expect(confirmsSave(body, state)).toBe(true)
+    expect(confirmsSave({ ...body, main: { ...sent, apiKey: 'fixture-key' } }, state)).toBe(true)
+    for (const wrong of [
+      { ...body, main: { ...sent, effort: 'low' } },
+      { ...body, main: { ...sent, imageInput: true } },
+      { ...body, main: { ...sent, apiKey: null } },
+      { ...body, fallback: sent },
+      { ...body, main: null },
+      { ...body, media: { provider: 'gemini', model: 'fixture-gemini' } }
+    ])
+      expect(confirmsSave(wrong, state), JSON.stringify(wrong)).toBe(false)
+  })
+})
+
 describe('status answers', () => {
   const role = { role: 'main', model: 'fixture-model', check: { state: 'ok', checkedAt: '' }, lastCall: null }
   it('refuses anything the cards could not draw', () => {
@@ -79,6 +107,7 @@ describe('status answers', () => {
       {},
       { revision: 'one' },
       { roles: {} },
+      { revision: 1, roles: [] },
       { roles: [null] },
       { roles: [without(role, 'check')] },
       { roles: [without(role, 'lastCall')] },

@@ -21,6 +21,41 @@ const isTarget = (value: unknown) =>
 const isMedia = (value: unknown) =>
   isRecord(value) && value.provider === 'gemini' && isString(value.model) && isBoolean(value.credentialConfigured)
 
+/** The same values, whatever the order of their keys. */
+const same = (a: unknown, b: unknown): boolean =>
+  a === b ||
+  (isRecord(a) &&
+    isRecord(b) &&
+    [...new Set([...Object.keys(a), ...Object.keys(b)])].every((key) => same(a[key], b[key])))
+
+const keeps = (apiKey: unknown, saved: unknown) =>
+  apiKey === null ? saved === false : apiKey === undefined || apiKey === '' || saved === true
+
+/** Does the saved role hold what was submitted? A choice that was not sent may be anything. */
+function holds(sent: unknown, saved: unknown): boolean {
+  if (sent === null) return saved === null || saved === undefined
+  if (!isRecord(sent) || !isRecord(saved)) return false
+  const { apiKey, ...values } = sent
+  return (
+    keeps(apiKey, saved.credentialConfigured) &&
+    Object.entries(values).every(([key, value]) => saved[key] === (key === 'model' ? String(value).trim() : value))
+  )
+}
+
+/** Whether the readback of a save answers that save. An omitted media role is kept by the core. */
+export function confirmsSave(
+  body: { main: unknown; fallback: unknown; media?: unknown },
+  state: { saved: unknown }
+): boolean {
+  const saved = state.saved
+  return (
+    isRecord(saved) &&
+    holds(body.main, saved.main) &&
+    holds(body.fallback, saved.fallback) &&
+    (body.media === undefined || holds(body.media, saved.media))
+  )
+}
+
 /** Both reply roles are always named, and the media role whenever the core offers it. */
 const isPair = (value: unknown, media: boolean) =>
   value === null ||
@@ -47,7 +82,10 @@ export function isConfigAnswer(value: unknown): boolean {
   if (!shaped) return false
   // An unreadable store has no pairs to agree with its revisions.
   if (configuration === 'invalid') return true
+  const main = isRecord(applied) && isRecord(applied.main) ? applied.main : null
   return (
+    (savedRevision !== appliedRevision || same(saved, applied)) &&
+    (configuration !== 'configured' || main?.credentialConfigured === true) &&
     (savedRevision === null) === (saved === null) &&
     (appliedRevision === null) === (applied === null) &&
     (configuration === 'pending_activation') === (savedRevision !== appliedRevision) &&
@@ -78,5 +116,7 @@ const isStatusRole = (value: unknown) =>
   )
 
 export function isStatusAnswer(value: unknown): boolean {
-  return isRecord(value) && Array.isArray(value.roles) && value.roles.every(isStatusRole)
+  return (
+    isRecord(value) && optional(value.revision, isId) && Array.isArray(value.roles) && value.roles.every(isStatusRole)
+  )
 }

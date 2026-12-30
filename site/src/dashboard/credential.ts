@@ -49,7 +49,8 @@ export const credentialFeed = {
 /**
  * Sends a request under the credential of the moment. A refusal of a credential that has since been replaced changes
  * nothing, and the request is sent again with the current one. A refusal of the current one withdraws what it had
- * read and drops the stored token, then asks once: requests refused together share that prompt.
+ * read and drops the stored token, then asks once: requests refused together share that prompt. A request sent `once` is
+ * never sent again: its refusal is returned at once, for the caller to say that nothing was sent.
  */
 export function signedTransport(
   token: () => string | null,
@@ -61,13 +62,15 @@ export function signedTransport(
   // The dropped token stands for itself until the sign-in, so that requests refused with it still count as current.
   let dropped: string | null = null
   const current = () => `${signIns}:${replacements}:${token() ?? dropped ?? ''}`
-  return async (load: () => Promise<Response>): Promise<Response> => {
+  return async (load: () => Promise<Response>, once = false): Promise<Response> => {
     let asked = false
     for (;;) {
       const sent = current()
       const result = await load()
       if (result.status !== 401) return result
-      if (sent === current()) {
+      const late = sent !== current()
+      if (late && once) return result
+      if (!late) {
         credentialFeed.refused()
         dropped = token() ?? dropped
         forget()
@@ -76,15 +79,21 @@ export function signedTransport(
       if (asked) return result
       asked = true
       const prompted = signIns
-      // An empty submission stores nothing, so the prompt opens again.
-      do await signIn()
-      while (!token())
-      // The first request to resume announces the sign-in for all of them.
-      if (prompted === signIns) {
+      const renew = async () => {
+        // An empty submission stores nothing, so the prompt opens again.
+        do await signIn()
+        while (!token())
+        // The first request to resume announces the sign-in for all of them.
+        if (prompted !== signIns) return
         signIns++
         dropped = null
         credentialFeed.renewed()
       }
+      if (once) {
+        void renew()
+        return result
+      }
+      await renew()
     }
   }
 }

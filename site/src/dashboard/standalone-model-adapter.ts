@@ -77,9 +77,12 @@ export const seedDraft = (state: StandaloneConfigState): ModelDraft => ({
 export const isComplete = (state: StandaloneConfigState): boolean =>
   state.configuration !== 'invalid' && (state.savedRevision === null || state.saved !== null)
 
-/** A readback of the same revision refreshes what was read. A newer revision leaves the draft stale. */
-export const followDraft = (draft: ModelDraft, state: StandaloneConfigState): ModelDraft =>
-  isComplete(state) && draft.revision === state.savedRevision ? { ...draft, saved: state.saved } : draft
+/** A readback of the same revision refreshes what was read. A newer revision leaves the draft stale. One that lost
+ *  an offered role keeps the complete baseline. */
+export const followDraft = (draft: ModelDraft, state: StandaloneConfigState, offered?: Capabilities): ModelDraft =>
+  isComplete(state) && !lostCapability(offered, state) && draft.revision === state.savedRevision
+    ? { ...draft, saved: state.saved }
+    : draft
 
 function readRole(draft: ModelDraft, role: ReplyRole): RoleValues {
   const target = draft.saved?.[role]
@@ -247,6 +250,8 @@ export function saveProblem(
     if (input && (!input.model || !input.baseUrl))
       return `Enter a model ID and an endpoint for the ${name} model before saving.`
   }
+  const media = saveBody(draft, state).media
+  if (media && !media.model) return 'Enter a model ID for the media model before saving.'
   for (const [role, name] of roles)
     if (movesSavedKey(draft, role, typed) && !formRole(draft, role).keepKey)
       return `Choose what happens to the saved key of the ${name} model before saving.`
@@ -353,7 +358,12 @@ export interface SaveStateView {
 
 export function saveState(
   state: StandaloneConfigState,
-  { applying, timedOut, unconfirmed }: { applying: boolean; timedOut: boolean; unconfirmed?: boolean }
+  {
+    applying,
+    timedOut,
+    unconfirmed,
+    runs
+  }: { applying: boolean; timedOut: boolean; unconfirmed?: boolean; runs?: boolean }
 ): SaveStateView | null {
   const busy = applying || (state.activation !== 'idle' && !timedOut)
   if (!busy && !unconfirmed && !timedOut && state.savedRevision === null && state.configuration !== 'invalid')
@@ -362,9 +372,14 @@ export function saveState(
   const view = (word: SaveStateView['word'], message: string): SaveStateView => ({
     word,
     message,
-    running: state.appliedRevision
-      ? `Revision ${shortRevision(state.appliedRevision)} ${word === 'Active' ? 'is running' : 'still runs'}.`
-      : 'No revision runs yet.'
+    running:
+      state.configuration === 'invalid' && state.appliedRevision
+        ? `Last recorded applied revision ${shortRevision(state.appliedRevision)}. ${
+            runs ? 'The core confirms that it still runs.' : 'The core has not confirmed that it runs.'
+          }`
+        : state.appliedRevision
+          ? `Revision ${shortRevision(state.appliedRevision)} ${word === 'Active' ? 'is running' : 'still runs'}.`
+          : 'No revision runs yet.'
   })
   if (busy) return view('Applying', 'Activating… rechecking the readback for up to 60 seconds.')
   if (unconfirmed) return view('Unknown', 'No readback confirms the current state. Refresh to read it again.')

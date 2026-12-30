@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } f
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { editRole, saveBody, seedDraft } from '../../site/src/dashboard/standalone-model-adapter.js'
+import { confirmsSave, isConfigAnswer } from '../../site/src/lib/model-answers.js'
 import { createStandaloneModelStore } from '../../src/config/standalone-models.js'
 import { testConfig } from '../support/core.js'
 import { tmpDir } from '../support/tmp.js'
@@ -357,5 +358,47 @@ describe('standalone model revision authority', () => {
     )
     for (const suffix of ['.credentials.json', '.images.json', '.media.json', '.media.credentials.json'])
       expect(file(second.savedRevision!, suffix)).toBe(file(first.savedRevision!, suffix))
+  })
+
+  it('passes the page validator in every state the core can answer', () => {
+    const { root, store } = fixture()
+    const check = () => {
+      const snapshot = store.snapshot()
+      expect(isConfigAnswer(snapshot), JSON.stringify(snapshot)).toBe(true)
+      return snapshot
+    }
+    check()
+    const save = (body: { main: unknown; fallback: unknown; media?: unknown }) => {
+      const answer = store.save({ expectedRevision: store.snapshot().savedRevision, ...body })
+      expect(confirmsSave(body, answer), JSON.stringify(answer)).toBe(true)
+      return check().savedRevision!
+    }
+    const activate = (revision: string) => {
+      store.requestActivation({ expectedRevision: revision })
+      check()
+    }
+    save({ main: null, fallback: null })
+    save({ main, fallback: null, media })
+    let revision = save({
+      main: { ...main, model: ' padded-model ', apiKey: key, imageInput: true },
+      fallback: { ...main, apiKey: '' },
+      media: { ...media, apiKey: mediaKey }
+    })
+    activate(revision)
+    store.beginBoot()
+    check()
+    store.completeActivation(revision)
+    check()
+    revision = save({ main: { ...main, apiKey: null }, fallback: null, media: null })
+    activate(revision)
+    store.beginBoot()
+    store.failActivation(revision)
+    check()
+    activate(revision)
+    store.beginBoot()
+    store.completeActivation(revision)
+    expect(check().configuration).toBe('setup_required')
+    writeFileSync(join(root, 'standalone', 'revisions', revision + '.json'), 'unreadable')
+    expect(check().configuration).toBe('invalid')
   })
 })
