@@ -21,24 +21,33 @@ const MAX_GRANTS = 500
 const MAX_NAME = 80
 const MAX_TEXT = 32_768
 const MAX_MID = 200
+/** A join notice older than this is a replay: it may close and never open. */
+const JOIN_FRESH_MS = 60_000
+// Fields that WhatsApp puts beside a text. The second is the sender's group key, which comes with a member's first text.
+const BESIDE = ['messageContextInfo', 'senderKeyDistributionMessage']
+// The pinned library's `messageStubType` of the group notices that count.
+const JOINS = [20, 27]
+const REMOVALS = [28, 32]
+const CREATE = 20
 
-const JID = /^([0-9]{5,20})(?::[0-9]{1,4})?@(s\.whatsapp\.net|lid)$/
-// The grammar of src/whatsapp/protocol.ts, repeated because this module imports nothing. A test pins both.
+// The grammar of src/whatsapp/protocol.ts, repeated because this module imports nothing. A test pins both. Every
+// address is read by it: of the account, a chat, a participant and a sender.
 const IDENTITY = /^([0-9]{5,20})(?:_[0-9]+)?(?::[0-9]+)?@(s\.whatsapp\.net|lid|hosted|hosted\.lid)$/
 const PHONE = /^[0-9]{5,20}@s\.whatsapp\.net$/
 const LID = /^[0-9]{5,20}@lid$/
+const GROUP = /^[0-9]{5,20}(-[0-9]{5,20})?@g\.us$/
 
-/** A person's address without its device part, or null for every other kind of address. */
-export function parseJid(value) {
-  const match = typeof value === 'string' ? JID.exec(value) : null
-  if (!match) return null
-  return { type: match[2] === 'lid' ? 'lid' : 'phone', value: `${match[1]}@${match[2]}` }
-}
-
-/** The number and server of a device identity of the linked account, or nothing. */
+/** The number and server of a device identity, or nothing. */
 export function parseIdentity(id) {
   const [, number, server] = (typeof id === 'string' && IDENTITY.exec(id)) || []
   return number ? { number, server } : undefined
+}
+
+/** A person's address without its agent and device parts, or null for every other kind of address. */
+export function parseJid(value) {
+  const identity = parseIdentity(value)
+  if (identity?.server !== 's.whatsapp.net' && identity?.server !== 'lid') return null
+  return { type: identity.server === 'lid' ? 'lid' : 'phone', value: `${identity.number}@${identity.server}` }
 }
 
 /** A whole second from a number or a protobuf Long, or null. */
@@ -54,12 +63,9 @@ export function serverSeconds(value) {
 /** Steps 2 and 3: the metadata of a message from one other person, or null. */
 export function directEvent(msg, account) {
   const key = msg?.key
-  // Each form of the account without its agent and device parts.
-  const [phoneOwn, lidOwn] = [account?.id, account?.lid].map((id) => {
-    const identity = parseIdentity(id)
-    return identity && `${identity.number}@${identity.server}`
-  })
-  const own = phoneOwn?.endsWith('@s.whatsapp.net') ? phoneOwn : undefined
+  const phoneForm = parseJid(account?.id)
+  const own = phoneForm?.type === 'phone' ? phoneForm.value : undefined
+  const lidOwn = parseJid(account?.lid)?.value
   if (!key || !own || key.fromMe || msg.broadcast || !msg.message) return null
   const chat = parseJid(key.remoteJid)
   if (!chat) return null
@@ -90,11 +96,66 @@ export function touched(grants, event) {
   return { found, fits }
 }
 
-/** The words of a plain or linked text, also a disappearing one. No other field of the message is read. */
-export function plainText(message) {
+/** The account's own addresses, by phone and LID. */
+function ownForms(account) {
+  return [parseJid(account?.id)?.value, parseJid(account?.lid)?.value].filter(Boolean)
+}
+
+/**
+ * A group notice about the account: `join`, `removed`, or null. Of the participants only their addresses are read,
+ * and of a `create` nothing: it carries the group's subject.
+ */
+export function groupNotice(msg, account, now) {
+  const stub = msg?.messageStubType
+  if (!JOINS.includes(stub) && !REMOVALS.includes(stub)) return null
+  const address = msg.key?.remoteJid
+  const mid = msg.key?.id
+  const sentAt = serverSeconds(msg.messageTimestamp)
+  if (typeof address !== 'string' || !GROUP.test(address) || sentAt === null) return null
+  if (typeof mid !== 'string' || !mid || mid.length > MAX_MID) return null
+  if (stub !== CREATE) {
+    const own = ownForms(account)
+    const named = msg.messageStubParameters?.some((parameter) => {
+      const one = JSON.parse(parameter)
+      return [one.id, one.phoneNumber, one.lid].some((id) => own.includes(parseJid(id)?.value))
+    })
+    if (!named) return null
+  }
+  const live = JOINS.includes(stub) && Math.abs(now - sentAt * 1000) <= JOIN_FRESH_MS
+  return { address, mid, sentAt, event: live ? 'join' : 'removed' }
+}
+
+/**
+ * The metadata of a group message from another person whose mention list names the account, or null. The mention
+ * list is read before any text; a quoted message is never opened.
+ */
+export function mentionEvent(msg, account) {
+  const key = msg?.key
+  if (key?.fromMe !== false || msg.broadcast || !msg.message) return null
+  const address = key.remoteJid
+  if (typeof address !== 'string' || !GROUP.test(address)) return null
+  const sender = parseJid(key.participant)
+  const alt = parseJid(key.participantAlt)
+  const own = ownForms(account)
+  if (!sender || own.includes(sender.value) || (alt && own.includes(alt.value))) return null
+  const twin = alt && alt.type !== sender.type ? alt.value : undefined
+  const mid = key.id
+  const sentAt = serverSeconds(msg.messageTimestamp)
+  if (typeof mid !== 'string' || !mid || mid.length > MAX_MID || sentAt === null) return null
+  const extended = textHolder(msg.message)?.extended
+  const mentioned = extended?.contextInfo?.mentionedJid
+  if (!Array.isArray(mentioned) || !mentioned.some((jid) => own.includes(parseJid(jid)?.value))) return null
+  return { address, sender: sender.value, twin, mid, sentAt }
+}
+
+/**
+ * Where the words of a message of one kind are: a plain or linked text, also a disappearing one. Decided by the
+ * names of its fields alone, so that no content is read.
+ */
+function textHolder(message) {
   if (!message || typeof message !== 'object') return null
   let content = message
-  const kinds = (value) => Object.keys(value).filter((name) => name !== 'messageContextInfo')
+  const kinds = (value) => Object.keys(value).filter((name) => !BESIDE.includes(name))
   let names = kinds(content)
   if (names.length === 1 && names[0] === 'ephemeralMessage') {
     content = content.ephemeralMessage?.message
@@ -102,12 +163,16 @@ export function plainText(message) {
     names = kinds(content)
   }
   if (names.length !== 1) return null
-  let text = null
-  if (names[0] === 'conversation') text = content.conversation
-  else if (names[0] === 'extendedTextMessage') {
-    const extended = content.extendedTextMessage
-    if (extended?.viewOnce !== true) text = extended?.text
-  }
+  if (names[0] === 'conversation') return { holder: content, field: 'conversation' }
+  const extended = content.extendedTextMessage
+  if (names[0] !== 'extendedTextMessage' || !isObject(extended) || extended.viewOnce === true) return null
+  return Object.hasOwn(extended, 'text') ? { holder: extended, field: 'text', extended } : null
+}
+
+/** The words of a plain or linked text. No other field of the message is read. */
+export function plainText(message) {
+  const found = textHolder(message)
+  const text = found?.holder[found.field]
   return typeof text === 'string' && text.length <= MAX_TEXT && text.trim() !== '' ? text : null
 }
 
@@ -117,12 +182,12 @@ const exact = (value, names) =>
 const count = (value) => Number.isSafeInteger(value) && value >= 0
 const second = (value) => Number.isSafeInteger(value) && value > 0
 const requestId = (value) => typeof value === 'string' && value.length > 0 && value.length <= 64
-const scope = (value) =>
+const person = (value) =>
   value.kind === 'dm' &&
-  typeof value.address === 'string' &&
   PHONE.test(value.address) &&
-  (value.lid === null || (typeof value.lid === 'string' && LID.test(value.lid))) &&
-  count(value.epoch)
+  (value.lid === null || (typeof value.lid === 'string' && LID.test(value.lid)))
+const group = (value) => value.kind === 'group' && GROUP.test(value.address) && value.lid === null
+const scope = (value) => typeof value.address === 'string' && (person(value) || group(value)) && count(value.epoch)
 
 /** A message from the runtime in one of its exact shapes, or null. */
 export function parseRuntimeMessage(value) {
@@ -166,7 +231,7 @@ export function createGate({ send, monotonic, wall }) {
   let unsent = false
   let seenAt = Number.NEGATIVE_INFINITY
   const reported = new Map()
-  /** Epochs that evidence has closed. Only a later epoch of the core opens the chat again. */
+  /** Epochs that evidence or a notice has closed. Only a later epoch of the core opens the chat or group again. */
   const suspended = new Set()
   const epochKey = (grant) => `${grant.address} ${grant.epoch}`
 
@@ -217,12 +282,46 @@ export function createGate({ send, monotonic, wall }) {
     return true
   }
 
+  /** A join or a removal closes what was open for the group, also before the core has heard of it or answers again. */
+  function observeNotice(msg, account) {
+    if (dead) return
+    // Reported also without a list: the runtime keeps it, and no later list restores the grant.
+    const notice = groupNotice(msg, account, wall())
+    if (!notice) return
+    const { address, mid, sentAt, event } = notice
+    for (const grant of grants ?? []) if (grant.address === address) suspended.add(epochKey(grant))
+    if (pending?.address === address) {
+      suspended.add(epochKey(pending))
+      pending = null
+    }
+    post({ type: 'report', kind: 'group', address, event, mid, sentAt })
+  }
+
+  function observeMention(msg, account) {
+    if (!fresh()) return
+    const event = mentionEvent(msg, account)
+    if (!event) return
+    const { address, sender, twin, mid, sentAt } = event
+    const listed = grants.find((each) => each.kind === 'group' && each.address === address)
+    // A suspended epoch is no grant: the mention is told to the core like one without a grant.
+    const grant = listed && !suspended.has(epochKey(listed)) ? listed : undefined
+    if (grant) {
+      if (sentAt <= grant.cutoff) return
+      const text = plainText(msg.message)
+      if (text === null) return
+      const who = { sender, ...(twin ? { twin } : {}) }
+      post({ type: 'message', kind: 'group', chat: address, ...who, mid, sentAt, epoch: grant.epoch, text })
+    } else if (mayReport(address)) post({ type: 'report', kind: 'group', address, event: 'mention', mid, sentAt })
+  }
+
   function observe(msg, account) {
     if (!fresh()) return
     const event = directEvent(msg, account)
     if (!event) return
     const { mid, sentAt } = event
-    const { found, fits } = touched(pending ? [...grants, pending] : grants, event)
+    // A private event is judged against private grants only.
+    const direct = (pending ? [...grants, pending] : grants).filter((grant) => grant.kind === 'dm')
+    const { found, fits } = touched(direct, event)
     if (found.length > 0 && !fits) {
       // Before anything else, and past the ten second limit: the runtime keeps this one.
       for (const grant of found) suspended.add(epochKey(grant))
@@ -258,11 +357,14 @@ export function createGate({ send, monotonic, wall }) {
   return {
     inbound(type, msg, account) {
       try {
+        // The library hands every group notice over as `append`. It carries no content and no `seen` time.
+        if (msg?.messageStubType && (type === 'notify' || type === 'append')) return observeNotice(msg, account)
         // History sync, offline backlog and retries arrive as another type.
         if (type !== 'notify') return
         noteServerTime(msg)
         flushSeen()
-        observe(msg, account)
+        if (typeof msg?.key?.remoteJid === 'string' && GROUP.test(msg.key.remoteJid)) observeMention(msg, account)
+        else observe(msg, account)
       } catch {
         // A fault loses this message. It never reaches the bridge.
       }

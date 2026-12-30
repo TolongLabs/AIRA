@@ -32,6 +32,7 @@ export async function accessSite(options: { mode?: 'standalone' | 'legacy'; herm
   const logs: string[] = []
   const logger = createLogger({ module: 'test', level: 'debug', sink: (line) => logs.push(line) })
 
+  let groups = true
   /** While held, an approval waits in `activating`. */
   let gate: Promise<void> | undefined
   const runtime: AccessRuntime = {
@@ -45,7 +46,7 @@ export async function accessSite(options: { mode?: 'standalone' | 'legacy'; herm
   const access = createAccess({
     storage,
     dataRoot: dir,
-    binding: () => ({ installationId: 'a'.repeat(32), account: '123456789', generation: 1, ready: true }),
+    binding: () => ({ installationId: 'a'.repeat(32), account: '123456789', generation: 1, ready: true, groups }),
     runtime,
     checkCharacter(character, revision) {
       const pack = packs().packs.get(character)
@@ -105,6 +106,20 @@ export async function accessSite(options: { mode?: 'standalone' | 'legacy'; herm
     token: OWNER_TOKEN,
     report(input: { address: string; name?: string; twin?: string }) {
       return access.report({ kind: 'dm', mid: `mid-${++mids}`, sentAt: Math.floor(Date.now() / 1000), ...input })
+    },
+    /** A live join of the account. */
+    join(input: { address: string; name?: string }) {
+      const sentAt = Math.floor(Date.now() / 1000)
+      return access.report({ kind: 'group', event: 'join', mid: `mid-${++mids}`, sentAt, ...input })
+    },
+    /** A membership check of the runtime found the account out of the group. */
+    unverified(address: string) {
+      const sentAt = Math.floor(Date.now() / 1000)
+      return access.report({ kind: 'group', event: 'unverified', mid: `mid-${++mids}`, sentAt, address })
+    },
+    /** The runtime stops, or starts, to support groups. */
+    groups(supported: boolean) {
+      groups = supported
     },
     /** Returns the release. */
     hold() {

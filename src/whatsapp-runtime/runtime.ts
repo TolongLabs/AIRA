@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { ADMISSION } from '../access/wire.js'
+import { CAPABILITIES } from '../access/wire.js'
 import {
   type BundleRegistry,
   type LinkAnswer,
@@ -19,6 +19,7 @@ import {
   gateMatches,
   markSession,
   sessionAttempt,
+  sessionSelf,
   treeMatches
 } from './files.js'
 
@@ -322,6 +323,8 @@ export function createRuntime(options: RuntimeOptions) {
         post: (message) => current.bridge?.post?.(message),
         send: async (chat, text) => (await current.bridge?.send?.(chat, text)) ?? 'failed',
         fresh: () => running === current && fresh(),
+        group: async (address) => current.bridge?.group?.(address),
+        self: () => sessionSelf(options.sessionDir),
         monotonic,
         closures
       })
@@ -447,7 +450,7 @@ export function createRuntime(options: RuntimeOptions) {
       connected,
       attemptId: about?.attemptId ?? null,
       generation: about?.generation ?? null,
-      capabilities: ADMISSION
+      capabilities: CAPABILITIES
     })
     if (stopped || !answer) return
     lastContact = sentAt

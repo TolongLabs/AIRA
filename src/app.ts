@@ -1332,10 +1332,8 @@ export async function createApp(options: AppOptions): Promise<App> {
             access.revokeBinding(binding)
           },
           access: () => ({
-            grants: (access?.grants() ?? []).map(({ address, lid, epoch, cutoff }) => ({
-              kind: 'dm' as const,
-              address,
-              lid,
+            grants: (access?.grants() ?? []).map(({ kind, address, lid, epoch, cutoff }) => ({
+              ...(kind === 'group' ? { kind, address, lid: null } : { kind, address, lid }),
               epoch,
               cutoff
             })),

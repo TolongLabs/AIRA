@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { type AccessAnswer, ADMISSION } from '../access/wire.js'
+import { type AccessAnswer, ADMISSION, CAPABILITIES } from '../access/wire.js'
 import { readPrivateText, writePrivateText } from '../config/private-store.js'
 import { ensurePrivateToken, verifyStandaloneOwnerToken } from '../config/standalone-owner.js'
 import {
@@ -171,6 +171,8 @@ interface Runtime {
   generation: number | null
   /** It can enforce admission. */
   capable: boolean
+  /** It can also enforce group mentions. */
+  groups: boolean
 }
 
 type Sync = z.infer<typeof syncSchema>
@@ -185,6 +187,10 @@ const senderSchema = z.object({ runtimeId: z.uuid(), seq: z.number().int().posit
 const attemptBody = z.strictObject({ attemptId: z.uuid() })
 const generationBody = z.strictObject({ expectedGeneration: z.number().int().nonnegative() })
 const encode = (record: LinkRecord): string => JSON.stringify(record) + '\n'
+
+/** Exactly this list. A joined comparison would take `admission,groups` as one name for both. */
+const names = (capabilities: string[] | undefined, known: string[]): boolean =>
+  capabilities?.length === known.length && known.every((name, at) => capabilities[at] === name)
 
 export function createWhatsAppLink(options: LinkOptions) {
   const now = options.now ?? (() => new Date())
@@ -585,7 +591,8 @@ export function createWhatsAppLink(options: LinkOptions) {
         connected: false,
         attemptId: null,
         generation: null,
-        capable: false
+        capable: false,
+        groups: false
       }
     return runtime
   }
@@ -733,7 +740,8 @@ export function createWhatsAppLink(options: LinkOptions) {
       connected: data.connected,
       attemptId: data.attemptId,
       generation: data.generation,
-      capable: data.capabilities?.join() === ADMISSION.join()
+      capable: names(data.capabilities, ADMISSION) || names(data.capabilities, CAPABILITIES),
+      groups: names(data.capabilities, CAPABILITIES)
     })
     reportPairing(data, arrived)
     requireIntact()
@@ -811,8 +819,10 @@ export function createWhatsAppLink(options: LinkOptions) {
   }
 
   /** The stored binding, for the keys of grants. Reading it judges nothing. */
-  function binding(): (Binding & { ready: boolean }) | undefined {
-    return record.binding ? { ...record.binding, ready: pending === undefined && record.state === 'ready' } : undefined
+  function binding(): (Binding & { ready: boolean; groups: boolean }) | undefined {
+    if (!record.binding) return undefined
+    const ready = pending === undefined && record.state === 'ready'
+    return { ...record.binding, ready, groups: runtime?.groups === true }
   }
 
   /** The one check of the access routes: the current, fresh, judged runtime of an open link and this binding. */

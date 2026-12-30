@@ -56,6 +56,8 @@ export type GatewayRequest =
       typedRouteId?: string
       /** The epoch of the managed grant that admitted this message. Assigned by the managed gateway only. */
       grantEpoch?: number
+      /** A managed group sender's other form that `allowedSenders` admits. Set by the managed gateway alone. */
+      allowedAs?: string
       stream: boolean
       includeUsage: boolean
     }

@@ -53,9 +53,16 @@ function linked(access: LinkOptions['access'] = () => ({ grants: [GRANT], comman
 }
 
 describe('link and admission', () => {
-  it('answers run, with access, only to the capability admission alone', () => {
+  it('answers run, with access, only to a known list of capabilities', () => {
     const f = linked()
-    for (const capabilities of [undefined, [], ['groups'], ['admission', 'groups'], ['admission', 'admission']]) {
+    for (const capabilities of [
+      undefined,
+      [],
+      ['groups'],
+      ['groups', 'admission'],
+      ['admission', 'admission'],
+      ['admission,groups']
+    ]) {
       const answer = f.sync({ capabilities })
       expect(answer.desired, String(capabilities)).toBe('idle')
       expect(answer).not.toHaveProperty('access')

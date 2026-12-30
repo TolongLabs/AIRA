@@ -21,6 +21,13 @@ export function parseAddress(input: unknown): Address | undefined {
   return { type: match[2] === 'lid' ? 'lid' : 'phone', value: `${match[1]}@${match[2]}` }
 }
 
+const GROUP = /^[0-9]{5,20}(-[0-9]{5,20})?@g\.us$/
+
+/** A group's address, or undefined for anything else. */
+export function parseGroup(input: unknown): string | undefined {
+  return typeof input === 'string' && GROUP.test(input) ? input : undefined
+}
+
 export function keyedHash(key: Buffer, ...parts: (string | number)[]): string {
   return createHmac('sha256', key).update(JSON.stringify(parts)).digest('hex')
 }

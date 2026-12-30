@@ -1,8 +1,9 @@
 import { z } from 'zod'
+import { resolveSettings } from '../settings/settings.js'
 import type { Db } from '../storage/database.js'
 import type { AccessContext, Current, ScopeRow } from './context.js'
 import { intact } from './intact.js'
-import { keyedHash, parseAddress } from './keys.js'
+import { type Address, keyedHash, parseAddress, parseGroup } from './keys.js'
 import { MARK_TTL_MS, markCount } from './store.js'
 
 // What a turn, a delivery claim and scheduled work of a managed chat must pass
@@ -16,6 +17,8 @@ const turnSchema = z.strictObject({
   kind: z.enum(['dm', 'group']),
   chat: z.string().max(64),
   sender: z.string().max(64),
+  /** A group sender's other form, when WhatsApp supplied one. */
+  twin: z.string().max(64).optional(),
   mid: z.string().min(1).max(200),
   sentAt: z.number().int().positive()
 })
@@ -27,6 +30,7 @@ export type Refusal =
   | 'invalid_turn'
   | 'stale_binding'
   | 'not_granted'
+  | 'sender_not_allowed'
   | 'stale_epoch'
   | 'duplicate'
   | 'seen_before_activation'
@@ -36,7 +40,8 @@ export type Refusal =
   | 'marks_full'
 
 export type Admission =
-  | { ok: true; chatId: string; chat: string; epoch: number }
+  /** `allowedAs` is the sender's other form, when only that one is what an `allowedSenders` restriction knows. */
+  | { ok: true; chatId: string; chat: string; sender: string; epoch: number; allowedAs?: string }
   /** `chatId` comes with `duplicate` alone, so the caller can return the first turn's stored result. */
   | { ok: false; code: Refusal; chatId?: string }
 
@@ -56,12 +61,18 @@ export function createAdmission(context: AccessContext) {
 
   function check(db: Db, current: Current, turn: z.output<typeof turnSchema>): Admission {
     const { key, binding, link } = current
-    const chat = parseAddress(turn.chat)
+    const group = turn.kind === 'group'
+    if (group ? !binding.groups : turn.twin !== undefined) return refuse('not_granted')
+    const chat = group ? parseGroup(turn.chat) : parseAddress(turn.chat)?.value
     const sender = parseAddress(turn.sender)
-    if (!chat || !sender || turn.kind !== 'dm') return refuse('not_granted')
+    const twin = turn.twin === undefined ? undefined : parseAddress(turn.twin)
+    if (!chat || !sender || (turn.twin !== undefined && !twin)) return refuse('not_granted')
+    const forms = [sender, ...(twin ? [twin] : [])]
+    // The account is never a sender of its own groups.
+    if (group && forms.some((form) => form.value === `${binding.account}@s.whatsapp.net`)) return refuse('not_granted')
     const hash = (value: string) =>
       keyedHash(key, 'scope', binding.installationId, binding.account, binding.generation, turn.kind, value)
-    const chatKey = hash(chat.value)
+    const chatKey = hash(chat)
     const found = db
       .prepare('SELECT * FROM access_scope WHERE binding_key = ? OR lid_key = ?')
       .all(chatKey, chatKey) as ScopeRow[]
@@ -70,11 +81,14 @@ export function createAdmission(context: AccessContext) {
       return refuse('not_granted')
     if (!intact(db, current, scope)) return refuse('not_granted')
     if (scope.epoch !== turn.epoch) return refuse('stale_epoch')
+    // A group grant names the group, not its members.
     const senderKey = hash(sender.value)
-    if (senderKey !== scope.binding_key && senderKey !== scope.lid_key) return refuse('not_granted')
+    if (!group && senderKey !== scope.binding_key && senderKey !== scope.lid_key) return refuse('not_granted')
     const row = db.prepare("SELECT wa_id FROM chat WHERE chat_id = ? AND status = 'active'").get(scope.chat_id) as
       { wa_id: string } | undefined
     if (!row) return refuse('not_granted')
+    const speaker = group ? speakerOf(db, scope.chat_id!, forms) : { sender: row.wa_id }
+    if (speaker === undefined) return refuse('sender_not_allowed')
 
     const at = now().getTime()
     db.prepare('DELETE FROM access_seen WHERE scope_id = ? AND expires_at <= ?').run(scope.id, now().toISOString())
@@ -93,7 +107,28 @@ export function createAdmission(context: AccessContext) {
       'INSERT INTO access_seen (scope_id, mid_hash, sent_at, accepted, expires_at) VALUES (?, ?, ?, 1, ?)'
     ).run(scope.id, midHash, turn.sentAt, new Date(at + MARK_TTL_MS).toISOString())
     db.prepare('UPDATE access_scope SET last_seen = ? WHERE id = ?').run(now().toISOString(), scope.id)
-    return { ok: true, chatId: scope.chat_id!, chat: row.wa_id, epoch: scope.epoch }
+    return {
+      ok: true,
+      chatId: scope.chat_id!,
+      chat: row.wa_id,
+      ...speaker,
+      epoch: scope.epoch
+    }
+  }
+
+  /**
+   * A group sender takes a turn under the phone when WhatsApp supplied it, and an `allowedSenders` restriction of
+   * the chat may know either form. Undefined when it admits neither.
+   */
+  function speakerOf(db: Db, chatId: string, forms: Address[]): { sender: string; allowedAs?: string } | undefined {
+    const allowed = resolveSettings(context.storage, { chatId, type: 'group' })['allowedSenders']?.value
+    const phoneFirst = [...forms].sort((a, b) => Number(a.type === 'lid') - Number(b.type === 'lid'))
+    const sender = phoneFirst[0]!.value
+    if (allowed === 'all') return { sender }
+    const subject = db.prepare('SELECT subject_id FROM identity WHERE wa_id = ?').pluck()
+    const known = phoneFirst.find((form) => Array.isArray(allowed) && allowed.includes(subject.get(form.value)))?.value
+    if (known === undefined) return undefined
+    return known === sender ? { sender } : { sender, allowedAs: known }
   }
 
   /** Every check and the replay mark in one transaction. */
@@ -128,7 +163,7 @@ export function createAdmission(context: AccessContext) {
           )
           .all(current.link) as ScopeRow[]
       )
-        .filter((scope) => intact(db, current, scope))
+        .filter((scope) => (scope.kind === 'dm' || current.binding.groups) && intact(db, current, scope))
         .map((scope) => ({
           requestId: scope.id,
           kind: scope.kind,

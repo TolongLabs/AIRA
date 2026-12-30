@@ -4,6 +4,7 @@ import {
   confirmable,
   countText,
   displayName,
+  headingText,
   initial,
   managedRuntime,
   numberText,
@@ -11,7 +12,8 @@ import {
   type RequestsState,
   reduce,
   refusalText,
-  sections
+  sections,
+  stateText
 } from '../../site/src/dashboard/access-requests-state.js'
 import type { AccessAction, AccessList, AccessRow, AccessState } from '../../site/src/lib/access-answers.js'
 import { accessAnswer, accessList } from '../../site/src/lib/access-answers.js'
@@ -56,11 +58,13 @@ const actions = (state: RequestsState, id = 'a') => {
 }
 
 describe('Requests page state', () => {
-  it('offers the actions of each state, and none for a group or an expired request', () => {
+  it('offers the actions of each state, and none for an unavailable group or an expired request', () => {
     const of = (change: Partial<AccessRow>) => actions(loaded(row('a', change)))
     expect(of({})).toEqual(['approve', 'block', 'decline'])
     expect(of({ identity: { name: null, address: '1234567890@lid', verified: false } })).toEqual(['block', 'decline'])
-    expect(of({ kind: 'group' })).toEqual([])
+    const group = { kind: 'group' as const, identity: { name: null, address: '123456789012@g.us', verified: true } }
+    expect(of(group)).toEqual(['approve', 'block', 'decline'])
+    expect(of({ ...group, unavailable: true })).toEqual([])
     expect(of({ expiresAt: at(NOW - 1) })).toEqual([])
     expect(of({ state: 'activating' })).toEqual([])
     expect(of({ state: 'active' })).toEqual(['revoke'])
@@ -461,5 +465,65 @@ describe('Requests page answers', () => {
       await expect(core.decideAccess('a', action, { nonce: 'n' })).rejects.toMatchObject({ status: 401 })
     expect(sent.map((request) => request.once)).toEqual([true, true, true, true, true])
     expect(refusalText('owner_token_required')).toContain('was not sent')
+  })
+})
+
+describe('group rows', () => {
+  const group = (change: Partial<AccessRow> = {}) =>
+    row('a', {
+      kind: 'group',
+      identity: { name: 'Sample Group', address: '123456789012@g.us', verified: true },
+      ...change
+    })
+
+  it('names a group by the end of its id and never as a number', () => {
+    expect(headingText(group())).toBe('Group …789012')
+    expect(headingText(group({ identity: { name: null, address: '1234567890-1234567@g.us', verified: true } }))).toBe(
+      'Group …234567'
+    )
+    expect(headingText(group({ identity: { name: null, address: null, verified: false } }))).toBe(
+      'Group No Longer Stored'
+    )
+    expect(headingText(row('a'))).toBe('+1234567890')
+  })
+
+  it('asks for a mention after the approval of a group, and a new message after that of a chat', () => {
+    const said = (each: AccessRow) =>
+      run(
+        loaded(each),
+        { type: 'open', id: 'a', action: 'approve' },
+        { type: 'choose', id: 'a', choice: pack },
+        send('approve', 2),
+        { type: 'answered', id: 'a', seq: 2, result: 'ok' }
+      ).said.text
+    expect(said(group())).toBe('Approved. Ask a member to mention AIRA in a new message.')
+    expect(said(row('a'))).toBe('Approved. Ask the contact to send a new message.')
+  })
+
+  it('takes a group only with a group address', () => {
+    expect(accessList(list(group()))).toBeDefined()
+    expect(accessList(list(group({ unavailable: true })))).toBeDefined()
+    const bad = { name: null, address: '1234567890@s.whatsapp.net', verified: true }
+    expect(accessList(list(group({ identity: bad })))).toBeUndefined()
+    expect(accessList(list(group({ unavailable: 'yes' as unknown as boolean })))).toBeUndefined()
+  })
+
+  it('calls a group Unavailable while groups are unsupported, whatever its state', () => {
+    for (const state of ['active', 'requested', 'blocked'] as const)
+      expect(stateText(group({ state, unavailable: true }), NOW)).toBe('Unavailable')
+    expect(stateText(group({ state: 'active' }), NOW)).toBe('Active')
+  })
+
+  it('lists an approval that a membership check ended under Approved Chats, with nothing to decide', () => {
+    const ended = group({ state: 'revoked', reason: 'membership_unverified' })
+    expect(accessList(list(ended))).toBeDefined()
+    expect(accessList(list(group({ reason: 'other' as 'membership_unverified' })))).toBeUndefined()
+    expect(sections([ended])[1]!.rows).toEqual([ended])
+    expect(stateText(ended, NOW)).toBe('Revoked')
+    expect(actions(loaded(ended))).toEqual([])
+  })
+
+  it('words a failed membership check', () => {
+    expect(refusalText('membership_unverified')).toMatch(/could not confirm that the account is in this group/)
   })
 })

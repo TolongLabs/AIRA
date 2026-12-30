@@ -80,7 +80,7 @@ Where the record came from.
 ## Architecture
 
 Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and
-social readers. 177 records, in ID order.
+social readers. 178 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -258,6 +258,7 @@ social readers. 177 records, in ID order.
 | ADR-0250 | 2026-12-30 | [Let People Request Agent Access From Their DM][ADR-0250]                               | Accepted                                                      |
 | ADR-0256 | 2026-12-30 | [Run Only the Pinned Bridge for WhatsApp Pairing][ADR-0256]                             | Accepted                                                      |
 | ADR-0257 | 2026-12-30 | [Keep Unknown WhatsApp Chats Silent Until Approved][ADR-0257]                           | Accepted                                                      |
+| ADR-0258 | 2026-12-30 | [Answer Approved Groups Only When Mentioned][ADR-0258]                                  | Accepted                                                      |
 | ADR-0260 | 2026-12-30 | [Offer Unquoted Answers and Free Replies to Notices][ADR-0260]                          | Accepted                                                      |
 | ADR-0261 | 2026-12-30 | [Let an Ended Session Leave Without a Login][ADR-0261]                                  | Accepted                                                      |
 | ADR-0264 | 2026-12-30 | [Offer an Optional Claude Code Plugin With Shell Hooks][ADR-0264]                       | Accepted                                                      |
@@ -439,6 +440,7 @@ social readers. 177 records, in ID order.
 [ADR-0122]: 0122-raise-the-shared-short-video-limit-to-300-seconds.md
 [ADR-0256]: 0256-run-only-the-pinned-bridge-for-whatsapp-pairing.md
 [ADR-0257]: 0257-keep-unknown-whatsapp-chats-silent-until-approved.md
+[ADR-0258]: 0258-answer-approved-groups-only-when-mentioned.md
 
 ## Data
 

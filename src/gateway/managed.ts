@@ -70,11 +70,17 @@ export function createManagedGateway(options: ManagedGatewayOptions) {
       platform: 'whatsapp',
       kind: data.kind,
       chat: admitted.chat,
-      sender: admitted.chat,
+      sender: admitted.sender,
       mid: data.mid,
       text
     })
-    const reply = await options.turns().handle({ ...request, typedRouteId: route, grantEpoch: admitted.epoch })
+    const { allowedAs } = admitted
+    const reply = await options.turns().handle({
+      ...request,
+      typedRouteId: route,
+      grantEpoch: admitted.epoch,
+      ...(allowedAs ? { allowedAs } : {})
+    })
     const binding =
       reply.turnId && granted(admitted.chatId, admitted.epoch)
         ? { routeId: route, chatId: admitted.chatId, mid: data.mid, turnId: reply.turnId }

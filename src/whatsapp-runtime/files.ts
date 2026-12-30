@@ -142,13 +142,14 @@ const bytes = (length: number) =>
       .regex(BASE64)
       .refine((data) => Buffer.from(data, 'base64').length === length)
   })
+const identity = z.string().refine((id) => parseIdentity(id) !== undefined)
 const keyPair = z.object({ private: bytes(32), public: bytes(32) })
 /**
  * What the pinned library needs to log in again instead of showing a code: the account and device it logs in as, the
  * noise key of the handshake, and the Signal identity, signed pre-key and registration id of its sessions.
  */
 const credsSchema = z.object({
-  me: z.object({ id: z.string().refine((id) => parseIdentity(id) !== undefined) }),
+  me: z.object({ id: identity, lid: identity.optional() }),
   noiseKey: keyPair,
   signedIdentityKey: keyPair,
   signedPreKey: z.object({ keyPair, signature: bytes(64), keyId: z.number().int().nonnegative() }),
@@ -167,6 +168,20 @@ function hasCredentials(sessionDir: string, beingWritten: boolean): boolean | 'u
     return credsSchema.safeParse(JSON.parse(readFileSync(path, 'utf8'))).success
   } catch (error) {
     return proves(error) ? false : 'unknown'
+  }
+}
+
+/** The linked account's own addresses without a device part: its phone, and its LID when the session names one. */
+export function sessionSelf(sessionDir: string): string[] {
+  try {
+    const raw = JSON.parse(readFileSync(join(sessionDir, 'creds.json'), 'utf8'))
+    const { me } = credsSchema.parse(raw)
+    return [me.id, me.lid].flatMap((id) => {
+      const known = id && parseIdentity(id)
+      return known ? [`${known.number}@${known.server}`] : []
+    })
+  } catch {
+    return []
   }
 }
 

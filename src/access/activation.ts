@@ -19,7 +19,8 @@ export interface Approval extends Decision {
   characterRevision: string
 }
 
-type Reason = 'load_failed' | 'open_failed' | 'timeout' | 'clock_unverified' | 'restart' | 'changed'
+type Reason =
+  'load_failed' | 'open_failed' | 'timeout' | 'clock_unverified' | 'restart' | 'changed' | 'membership_unverified'
 
 export function computeCutoff(input: {
   coreNow: number
@@ -91,8 +92,9 @@ export function createActivation(context: AccessContext) {
       const scope = unchanged(db, grant, approval)
       checkCharacter(approval)
       const existing =
-        getChatByWaIdInTx(db, scope.address!) ?? (scope.lid ? getChatByWaIdInTx(db, scope.lid) : undefined)
-      const chatId = existing ?? ensureChat(context.storage, { waId: scope.address!, type: 'dm' }, now).chatId
+        getChatByWaIdInTx(db, scope.address!, scope.kind) ??
+        (scope.lid ? getChatByWaIdInTx(db, scope.lid, scope.kind) : undefined)
+      const chatId = existing ?? ensureChat(context.storage, { waId: scope.address!, type: scope.kind }, now).chatId
       db.prepare(
         `INSERT INTO access_chat (chat_id, history_floor)
          VALUES (?, (SELECT coalesce(max(id), 0) FROM session_message WHERE chat_id = ?))
@@ -186,11 +188,13 @@ export function createActivation(context: AccessContext) {
       return { state: 'active', chatId }
     } catch (error) {
       const refusal = error instanceof AccessError ? error : new AccessError(409, step)
-      context.cancel(
-        context.storage.tx((db) =>
-          rollback(db, id, grant.epoch, refusal.code === 'activation_timeout' ? 'timeout' : step)
-        )
-      )
+      const reason: Reason =
+        refusal.code === 'activation_timeout'
+          ? 'timeout'
+          : refusal.code === 'membership_unverified'
+            ? refusal.code
+            : step
+      context.cancel(context.storage.tx((db) => rollback(db, id, grant.epoch, reason)))
       throw refusal
     }
   }
@@ -210,6 +214,7 @@ export function createActivation(context: AccessContext) {
 }
 
 // Read on the writer: the shared reader does not see what this transaction has not committed.
-function getChatByWaIdInTx(db: Db, waId: string): string | undefined {
-  return db.prepare("SELECT chat_id FROM chat WHERE wa_id = ? AND type = 'dm'").pluck().get(waId) as string | undefined
+function getChatByWaIdInTx(db: Db, waId: string, type: 'dm' | 'group'): string | undefined {
+  return db.prepare('SELECT chat_id FROM chat WHERE wa_id = ? AND type = ?').pluck().get(waId, type) as
+    string | undefined
 }

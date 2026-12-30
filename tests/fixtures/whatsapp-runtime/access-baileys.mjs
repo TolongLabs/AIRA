@@ -57,7 +57,11 @@ export function makeWASocket() {
     sendReceipts: async () => record('receipt'),
     sendPresenceUpdate: async () => record('presence'),
     updateMediaMessage: async () => record('update-media'),
-    groupMetadata: async () => record('group-metadata')
+    groupMetadata: async () => {
+      appendFileSync(join(home, 'lookups.log'), 'group\n')
+      const { subject, members } = JSON.parse(readFileSync(join(home, 'group.json'), 'utf8'))
+      return { subject, participants: members.map((id) => ({ id })) }
+    }
   }
   setTimeout(() => {
     ev.emit('creds.update', {})

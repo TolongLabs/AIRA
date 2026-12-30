@@ -22,6 +22,10 @@ export interface AccessRow {
   expiresAt: string | null
   state: AccessState
   nonce: string
+  /** A group while the runtime does not support groups. */
+  unavailable?: boolean
+  /** Why an approval ended, where the owner has to be told. */
+  reason?: 'membership_unverified'
   chatId?: string
 }
 
@@ -38,10 +42,9 @@ const time = (value: unknown) => typeof value === 'string' && !Number.isNaN(Date
 function accessRow(value: unknown): boolean {
   if (!isRecord(value) || !isRecord(value.identity)) return false
   const { name, address, verified } = value.identity
-  // A direct chat's address is a number or a LID, and only a number can be verified.
-  const known =
-    address === null ||
-    (typeof address === 'string' && (value.kind !== 'dm' || /^\d{5,20}@(s\.whatsapp\.net|lid)$/.test(address)))
+  // A direct chat's address is a number or a LID, and only a number can be verified. A group's is its group id.
+  const form = value.kind === 'group' ? /^\d{5,20}(-\d{5,20})?@g\.us$/ : /^\d{5,20}@(s\.whatsapp\.net|lid)$/
+  const known = address === null || (typeof address === 'string' && form.test(address))
   return (
     typeof value.requestId === 'string' &&
     /^[A-Za-z0-9_-]{1,64}$/.test(value.requestId) &&
@@ -55,6 +58,8 @@ function accessRow(value: unknown): boolean {
     (value.expiresAt === null || time(value.expiresAt)) &&
     STATES.includes(value.state as AccessState) &&
     text(value.nonce) &&
+    (value.unavailable === undefined || typeof value.unavailable === 'boolean') &&
+    (value.reason === undefined || value.reason === 'membership_unverified') &&
     (value.chatId === undefined || text(value.chatId))
   )
 }

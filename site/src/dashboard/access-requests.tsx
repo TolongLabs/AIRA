@@ -10,15 +10,16 @@ import {
   countText,
   displayName,
   expired,
+  headingText,
   initial,
   loaded,
   managedRuntime,
-  numberText,
   reduce,
   refusalText,
   type RequestsEvent,
   type RequestsState,
-  sections
+  sections,
+  stateText
 } from './access-requests-state'
 import { isDenied } from './card-state'
 import { InstallationContext } from './context'
@@ -152,13 +153,10 @@ function time(iso: string) {
   return new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-function stateText(row: AccessRow, now: number): string {
-  if (expired(row, now)) return 'Expired'
-  if (row.state === 'requested') return 'Waiting for Your Decision'
-  return row.state[0]!.toUpperCase() + row.state.slice(1)
-}
+const labelOf = (row: AccessRow, action: AccessAction) =>
+  action === 'approve' && row.kind === 'group' ? 'Approve Mentions' : labels[action]
 
-/** The characters and preview of one review, with its one Approve DM button. */
+/** The characters and preview of one review, with its one approval button. */
 function CharacterChoice({ requests, row, card }: { requests: Requests; row: AccessRow; card: Card }) {
   const [tick, reload] = useRecheck()
   const read = useCoreRead(core.checkedCharacters, tick)
@@ -232,7 +230,7 @@ function CharacterChoice({ requests, row, card }: { requests: Requests; row: Acc
           disabled={!confirmable(requests.state, row, Date.now(), characters)}
           onClick={() => void requests.decide(row, 'approve')}
         >
-          Approve DM
+          {labelOf(row, 'approve')}
         </Button>
         <Button size="sm" variant="outline" disabled={busy} onClick={() => requests.close(row.requestId, 'approve')}>
           Cancel
@@ -246,26 +244,33 @@ function CharacterChoice({ requests, row, card }: { requests: Requests; row: Acc
 function Panel({ requests, row, card }: { requests: Requests; row: AccessRow; card: Card }) {
   const heading = useId()
   const id = row.requestId
-  if (card.action === 'approve')
+  if (card.action === 'approve') {
+    const group = row.kind === 'group'
+    const speaker = card.choice ? card.choice.displayName : 'The character you choose'
     return (
       <div role="group" aria-labelledby={heading} className="flex flex-col gap-3 border-t border-line pt-3">
         <h4 id={heading} className="m-0 text-[1rem] font-semibold">
           <span id={panelFocusId(id)} tabIndex={-1}>
-            Approve This Private Chat
+            {group ? 'Approve Mentions in This Group' : 'Approve This Private Chat'}
           </span>
         </h4>
-        <p className="m-0 font-mono break-all">{numberText(row)}</p>
-        <p className="m-0">
-          Only this private chat is approved. Nothing is sent, and earlier messages stay unanswered.
+        <p className="m-0 font-mono break-all">{headingText(row)}</p>
+        <p className="m-0 [overflow-wrap:anywhere]">
+          {group
+            ? `${speaker} will answer in this group. Every current and future member can ask by mentioning AIRA. ` +
+              'Everyone in the group can read the replies. No private chat is approved. Nothing is sent now, and ' +
+              'earlier messages stay unanswered.'
+            : 'Only this private chat is approved. Nothing is sent, and earlier messages stay unanswered.'}
         </p>
         <CharacterChoice key={card.refusal ?? ''} requests={requests} row={row} card={card} />
       </div>
     )
+  }
   const block = card.action === 'block'
   return (
     <div role="group" aria-labelledby={heading} className="flex flex-col gap-3 border-t border-line pt-3">
       <h4 id={heading} className="m-0 text-[1rem] font-semibold">
-        {block ? 'Block This Number?' : 'Revoke This Approval?'}
+        {block ? (row.kind === 'group' ? 'Block This Group?' : 'Block This Number?') : 'Revoke This Approval?'}
       </h4>
       <p className="m-0">
         {block
@@ -297,7 +302,7 @@ function Panel({ requests, row, card }: { requests: Requests; row: AccessRow; ca
 }
 
 function offered(row: AccessRow, now: number): AccessAction[] {
-  if (row.kind !== 'dm' || expired(row, now)) return []
+  if (row.unavailable || expired(row, now)) return []
   if (row.state === 'requested') return ['approve', 'decline', 'block']
   if (row.state === 'active') return ['revoke']
   return row.state === 'blocked' ? ['unblock'] : []
@@ -310,9 +315,10 @@ function Row({ requests, row }: { requests: Requests; row: AccessRow }) {
   const can = allowed(requests.state, row, now)
   const actions = offered(row, now)
   const name = displayName(row.identity.name)
+  const group = row.kind === 'group'
   const facts = [
-    ['First Message', time(row.firstSeen)],
-    ['Last Message', time(row.lastSeen)],
+    [group ? 'First Seen' : 'First Message', time(row.firstSeen)],
+    [group ? 'Last Seen' : 'Last Message', time(row.lastSeen)],
     ...(row.expiresAt ? [['Expires', time(row.expiresAt)]] : []),
     ['State', stateText(row, now)]
   ]
@@ -324,7 +330,7 @@ function Row({ requests, row }: { requests: Requests; row: AccessRow }) {
         className="flex min-w-0 flex-col gap-2 rounded-card border border-line bg-card p-4"
       >
         <h3 id={titleId(id)} tabIndex={-1} className="m-0 font-mono text-[1.05rem] break-all">
-          {numberText(row)}
+          {headingText(row)}
         </h3>
         <p className="m-0 [overflow-wrap:anywhere]">
           <span className="text-muted">Name on WhatsApp: </span>
@@ -344,9 +350,15 @@ function Row({ requests, row }: { requests: Requests; row: AccessRow }) {
             </div>
           ))}
         </dl>
-        {row.kind === 'group' && <p className="m-0">Group chats cannot be approved yet.</p>}
+        {row.unavailable && <p className="m-0">The WhatsApp runtime does not support groups now.</p>}
+        {row.reason === 'membership_unverified' && (
+          <p className="m-0">
+            AIRA could not confirm that it is still in this group, so this approval ended. A new mention of AIRA makes a
+            new request.
+          </p>
+        )}
         {row.state === 'activating' && <p className="m-0">Nothing can be decided until the activation ends.</p>}
-        {actions.includes('approve') && !row.identity.verified && (
+        {actions.includes('approve') && !group && !row.identity.verified && (
           <p className="m-0">
             Approve DM is unavailable: WhatsApp has not confirmed which number this chat belongs to.
           </p>
@@ -356,8 +368,11 @@ function Row({ requests, row }: { requests: Requests; row: AccessRow }) {
         {card?.waiting === 'unknown' && (
           <p className="m-0 text-down">The result is not confirmed. Nothing can be decided until the list is read.</p>
         )}
-        {card?.approved && row.state === 'active' && (
-          <p className="m-0">Ask the contact to send a new message. Earlier messages stay unanswered.</p>
+        {card?.approved && row.state === 'active' && !row.unavailable && (
+          <p className="m-0">
+            {group ? 'Ask a member to mention AIRA in a new message.' : 'Ask the contact to send a new message.'}{' '}
+            Earlier messages stay unanswered.
+          </p>
         )}
         {card?.open ? (
           <Panel requests={requests} row={row} card={card} />
@@ -379,12 +394,16 @@ function Row({ requests, row }: { requests: Requests; row: AccessRow }) {
                         : requests.open(id, action)
                     }
                   >
-                    {labels[action]}
+                    {labelOf(row, action)}
                   </Button>
                 ))}
               </div>
               {actions.includes('decline') && (
-                <p className="m-0 text-[0.85rem] text-muted">Decline pauses requests from this chat for 24 hours.</p>
+                <p className="m-0 text-[0.85rem] text-muted">
+                  {group
+                    ? 'Decline keeps AIRA silent in this group for 24 hours and does not leave it.'
+                    : 'Decline pauses requests from this chat for 24 hours.'}
+                </p>
               )}
               {actions.includes('unblock') && (
                 <p className="m-0 text-[0.85rem] text-muted">
