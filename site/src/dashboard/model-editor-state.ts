@@ -68,7 +68,10 @@ export interface EditorState {
 
 export type WriteFailure = 'unsent' | 'invalid' | 'stale' | 'lost'
 export type EditorEvent =
-  | { type: 'read' | 'save' | 'apply'; id: number; now: number }
+  | { type: 'read'; id: number; now: number }
+  | { type: 'save'; id: number; now: number }
+  /** `revision` is the saved revision that the pressed button was shown with. */
+  | { type: 'apply'; id: number; now: number; revision: string | null }
   | { type: 'answered'; id: number; answer: StandaloneConfigState; now: number; replaced?: boolean }
   | { type: 'failed'; id: number; error: WriteFailure; now: number; text?: string }
   | { type: 'tick'; now: number }
@@ -151,6 +154,9 @@ const announce = (state: EditorState, id: number, text: string, failed?: boolean
   notice: { id, text, failed }
 })
 
+/** Doubt that a new failure adds. The doubt of a timeout outlasts it, because that activation can still be on its way. */
+const doubtOf = (state: EditorState): EditorState['doubt'] => (state.doubt === 'timeout' ? 'timeout' : 'unconfirmed')
+
 /** A deadline that has passed ends its operation before anything else is looked at, also when no timer ran yet. */
 function expire(state: EditorState, now: number): EditorState {
   if (!state.operation || now < state.operation.deadline) return state
@@ -213,7 +219,7 @@ function answered(state: EditorState, event: Extract<EditorEvent, { type: 'answe
   if (operation?.id === id && operation.writing) {
     const after = { ...operation, writing: false }
     if (event.replaced || operation.replaced) {
-      const doubted = { ...state, doubt: 'unconfirmed' as const, floor: state.issued, error: replacedMidway }
+      const doubted = { ...state, doubt: doubtOf(state), floor: state.issued, error: replacedMidway }
       return { ...doubted, operation: { ...after, recovering: true } }
     }
     const shown = { ...accept(state, answer, true), floor: state.issued }
@@ -230,7 +236,7 @@ function failed(state: EditorState, event: Extract<EditorEvent, { type: 'failed'
   const { id, error } = event
   const { operation } = state
   if (operation?.id === id && operation.writing) {
-    const doubted = { ...state, doubt: 'unconfirmed' as const, floor: state.issued, error: failures[error] }
+    const doubted = { ...state, doubt: doubtOf(state), floor: state.issued, error: failures[error] }
     const told = error === 'lost' && event.text ? announce(doubted, id, event.text, true) : doubted
     if (error === 'unsent' && operation.kind === 'apply') return { ...told, operation: null }
     return { ...told, operation: { ...operation, writing: false, recovering: true } }
@@ -241,7 +247,7 @@ function failed(state: EditorState, event: Extract<EditorEvent, { type: 'failed'
   return { ...state, offline: true, floor: id, operation: ends ? null : operation }
 }
 
-function start(state: EditorState, event: { type: 'save' | 'apply'; id: number; now: number }): EditorState {
+function start(state: EditorState, event: Extract<EditorEvent, { type: 'save' | 'apply' }>): EditorState {
   const { snapshot, draft, offline, operation, offered } = state
   if (operation || offline || !snapshot || snapshot.activation !== 'idle') return state
   if (event.type === 'save') {
@@ -249,7 +255,13 @@ function start(state: EditorState, event: { type: 'save' | 'apply'; id: number; 
     const problem = saveProblem(draft, snapshot, { offered, typed: typedPresence(state) })
     // A lost capability is already said above the buttons.
     if (problem) return { ...state, error: lostCapability(offered, snapshot) ? '' : problem }
-  } else if (!snapshot.savedRevision || lostCapability(offered, snapshot)) return state
+  } else {
+    // The press counts for what its button showed, and never over a role that both sides changed.
+    if (!snapshot.savedRevision || snapshot.savedRevision !== event.revision) return state
+    if (lostCapability(offered, snapshot)) return state
+    const stale = draft && isComplete(snapshot) && draft.revision !== snapshot.savedRevision
+    if (stale && conflicts(draft, snapshot, typedPresence(state)).length) return state
+  }
   const next = {
     id: event.id,
     kind: event.type,
@@ -270,7 +282,7 @@ function step(state: EditorState, event: EditorEvent): EditorState {
       return { ...state, issued: event.id }
     case 'save':
     case 'apply':
-      return start(state, { type: event.type, id: event.id, now: event.now })
+      return start(state, event)
     case 'answered':
       return answered(state, event)
     case 'failed':
@@ -286,7 +298,7 @@ function step(state: EditorState, event: EditorEvent): EditorState {
         offline: false,
         operation: null,
         floor: state.issued,
-        doubt: operation || state.doubt ? 'unconfirmed' : null,
+        doubt: operation || state.doubt ? doubtOf(state) : null,
         error: operation ? 'The last change is unconfirmed. Check the saved state.' : ''
       }
     case 'renewed':

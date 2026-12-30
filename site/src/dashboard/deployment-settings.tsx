@@ -15,12 +15,18 @@ import './deployment-settings.css'
 const readStatus = (refresh: boolean) => get('/api/core/model-status' + (refresh ? '?refresh=1' : ''))
 
 /** A host write that is never answered is a lost one: the controls come back and the state is Unknown. */
+const late = () => new Error('The host did not answer in 60 seconds.')
 function answered<T>(request: Promise<T>, until = Date.now() + 60_000): Promise<T> {
   let timer = 0
   const silent = new Promise<never>((_, reject) => {
-    timer = window.setTimeout(() => reject(new Error('The host did not answer in 60 seconds.')), until - Date.now())
+    timer = window.setTimeout(() => reject(late()), until - Date.now())
   })
-  return Promise.race([request, silent]).finally(() => window.clearTimeout(timer))
+  // A suspended tab can hold the answer back past the deadline and handle it before the timer.
+  const inTime = request.then((value) => {
+    if (Date.now() >= until) throw late()
+    return value
+  })
+  return Promise.race([inTime, silent]).finally(() => window.clearTimeout(timer))
 }
 
 export type CoreSettingsTab = 'models' | 'core-config' | 'credentials'
@@ -144,7 +150,9 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
   const file = useApi<HostSettingsSnapshot>('/api/settings/core_config')
   const host = file.data
   const [saving, setSaving] = useState(false)
-  const [applying, setApplying] = useState(false)
+  /** The Apply in hand: the revision it is for, and when the page stops waiting for the host to start or finish it. */
+  const [applied, setApplied] = useState<{ revision: string; until: number } | null>(null)
+  const applying = applied !== null
   const [notice, setNotice] = useState('')
   const [failure, setFailure] = useState('')
   /** A Save or Apply that was refused or lost: the last read no longer speaks for the host. */
@@ -153,23 +161,26 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
   // Orders settings reads against writes: only a read that started after the last write settled speaks for the host.
   const [guard] = useState(createAnswerGuard)
   const reload = file.reload
-  const readHost = useCallback(async () => {
-    const counts = guard.read()
-    const next = await reload()
-    if (next && counts()) setUnconfirmed(false)
-    return next
-  }, [guard, reload])
+  const readHost = useCallback(
+    async (until = Date.now() + 60_000) => {
+      const counts = guard.read()
+      const next = await reload()
+      if (next && counts() && Date.now() < until) setUnconfirmed(false)
+      return next
+    },
+    [guard, reload]
+  )
   const modelStatus = useModelStatus({ read: readStatus, active: tab === 'models', applied: data?.appliedAt })
   const busy = saving || applying || host?.state === 'applying'
   useEffect(() => {
-    if (!applying && host?.state !== 'applying') return
+    if (!applied && host?.state !== 'applying') return
     let live = true
     let timer: ReturnType<typeof setTimeout>
     async function poll() {
-      const next = await readHost()
+      const next = await answered(readHost()).catch(() => undefined)
       if (!live) return
       if (next && ['current', 'restored', 'failed'].includes(next.state)) {
-        setApplying(false)
+        setApplied(null)
         setNotice(next.state === 'current' ? 'Changes are active.' : '')
         if (next.state !== 'current')
           setFailure(
@@ -178,6 +189,14 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
               : 'Recovery needs attention on the host.'
           )
         void result.reload()
+      } else if (applied && next?.state === 'pending' && next.revision !== applied.revision) {
+        // A newer Save took its place: what the host shows speaks for itself.
+        setApplied(null)
+        void result.reload()
+      } else if (applied && next?.state !== 'applying' && Date.now() >= applied.until) {
+        setApplied(null)
+        setUnconfirmed(true)
+        setFailure('The host did not report the result in 60 seconds. Refresh to read it again.')
       } else timer = setTimeout(() => void poll(), 2000)
     }
     timer = setTimeout(() => void poll(), 1500)
@@ -185,7 +204,7 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
       live = false
       clearTimeout(timer)
     }
-  }, [applying, host?.state, readHost, result.reload])
+  }, [applied, host?.state, readHost, result.reload])
   const save: SaveSettings = async (payload) => {
     if (!host || busy) return false
     setSaving(true)
@@ -200,7 +219,7 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
       // What was read before this Save no longer speaks for the host.
       setUnconfirmed(true)
       // A read that is still out at the deadline ends no doubt, whenever it answers.
-      await answered(readHost(), until).catch(() => guard.withdraw())
+      await answered(readHost(until), until).catch(() => guard.withdraw())
       setNotice('Saved on the host.')
       return true
     } catch (e) {
@@ -219,9 +238,10 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
     setNotice('')
     const settled = guard.write()
     try {
-      await answered(post('/api/settings/core_apply', { revision: host.revision }))
+      const until = Date.now() + 60_000
+      await answered(post('/api/settings/core_apply', { revision: host.revision }), until)
       settled()
-      setApplying(true)
+      setApplied({ revision: host.revision, until })
     } catch (e) {
       settled()
       setUnconfirmed(true)

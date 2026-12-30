@@ -426,7 +426,11 @@ export function StandaloneModels() {
 
   async function submit(kind: 'save' | 'apply') {
     const id = ++issued.current
-    const next = send({ type: kind, id, now: Date.now() })
+    // `snapshot` is the one that this render, and so its button, shows.
+    const revision = snapshot?.savedRevision ?? null
+    const next = send(
+      kind === 'save' ? { type: kind, id, now: Date.now() } : { type: kind, id, now: Date.now(), revision }
+    )
     if (next.operation?.id !== id) return
     const controller = new AbortController()
     write.current = { id, controller }

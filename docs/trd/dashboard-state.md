@@ -253,7 +253,8 @@ when the timer itself runs late. A status refresh stops waiting after 60 seconds
 sign-in is not sent again. An activation that times out shows Unknown, also after an earlier failure.
 
 A timeout, a refused or lost write and a replaced credential leave the state Unknown until a valid readback that started
-afterwards. A new Save does not end that. After a timeout the readback must also show no activation. The page shows
+afterwards. A new Save does not end that. After a timeout the readback must also show no activation, and no later
+failure, refusal or sign-in weakens that: the activation that timed out can still be on its way. The page shows
 **Applying** only while an answer or a readback shows the activation accepted. While an accepted activation is pending
 the fields can be edited, and Save and Apply wait.
 
@@ -288,7 +289,8 @@ the same role, it shows the differing fields, keeps the draft visible to copy fr
 without Apply or Reset. A
 key, an image choice and an on or off state are never combined with a target that the owner did not see. An image choice
 belongs to one exact provider, model and endpoint. Pressing the button names the revision it was shown with. The draft
-moves, and is saved, only when the newest readback still has that revision and no role conflicts.
+moves, and is saved, only when the newest readback still has that revision and no role conflicts. Apply follows the same
+rule: it activates only the revision that its button was shown with, and never one that conflicts with the draft.
 
 When the owner changes the provider or endpoint of a role with a saved key and types no new key, the page says next to
 the key field that the saved key would be sent to the new endpoint. It saves only after the owner chooses to keep it,
@@ -313,7 +315,10 @@ successful Save counts. The page stops waiting for such an answer after 60 secon
 
 A successful host Save ends the earlier **Active**: the state is Unknown until its read succeeds. That read shares the
 Save's 60 seconds. At the deadline the controls return and the state stays Unknown until a read that started afterwards
-succeeds.
+succeeds. The page compares the clock when an answer arrives, so a suspended tab accepts none after the deadline. A host
+Apply ends without credit or blame when the host shows a newer pending revision. When the host does not report that it
+is applying or has finished within 60 seconds, the controls return and the state is Unknown. While the host itself
+reports that it applies, the page follows it for as long as that lasts.
 
 On a standalone page the model status shows the last call only. The live check of
 [Model Status](site.md#model-status) runs when the owner presses **Refresh status**, never on opening the page or
