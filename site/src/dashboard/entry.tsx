@@ -1,4 +1,4 @@
-import { authHeaders, onTokenFromOtherTab, requestToken } from '@/lib/api'
+import { authHeaders, forgetToken, onTokenFromOtherTab, requestToken } from '@/lib/api'
 import { core, onAgentRequests, useCoreTransport } from '@/lib/core'
 import { lazy, startTransition, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
@@ -35,7 +35,7 @@ import './shell.css'
 // Non-secret mode hint from the static document, read once. Authenticated routes remain the authority.
 const standalone = document.documentElement.dataset.airaInstallMode === 'standalone'
 
-const signed = signedTransport(() => authHeaders()['X-TolongAI-Token'] ?? null, requestToken)
+const signed = signedTransport(() => authHeaders()['X-TolongAI-Token'] ?? null, requestToken, forgetToken)
 if (standalone) onTokenFromOtherTab(credentialFeed.replaced)
 
 useCoreTransport(async (path, init) => {

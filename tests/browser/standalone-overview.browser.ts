@@ -711,7 +711,9 @@ step('takes a sign-in from another tab and drops what the old credential left', 
   await page.unroute(setupRoute)
   await page.unroute(setupRoute + '/confirm')
   await core.route('connect')
-  await page.reload()
+  await core.refocus()
+  // The confirmation that hangs under the old credential holds no control.
+  await expect.poll(() => confirm.isEnabled(), { timeout: 5_000 }).toBe(true)
 
   // A refused credential withdraws the page at once, and a sign-in there answers the prompt that is open here.
   await confirm.waitFor()
@@ -719,6 +721,8 @@ step('takes a sign-in from another tab and drops what the old credential left', 
   const prompt = page.getByPlaceholder('owner token')
   await prompt.waitFor()
   expect(await confirm.count()).toBe(0)
+  // A refused token is not kept.
+  expect(await page.evaluate("localStorage.getItem('tolongai-token')")).toBeNull()
   await store(token)
   await prompt.waitFor({ state: 'hidden', timeout: 5_000 })
   await confirm.click()

@@ -220,6 +220,12 @@ describe('checked Overview answers', () => {
       bad({ ...health, appliedRevision: '12345678-1234-f000-8000-123456789abc' }),
       bad({ ...health, appliedRevision: '12345678-1234-4000-0000-123456789abc' }),
       bad({ ...health, appliedRevision: undefined }),
+      // Typed fields belong to a connected typed route only.
+      bad({ ...health, hermes: { ...health.hermes, ...typedRoute, protocolVersion: undefined } }),
+      bad({ ...health, hermes: { ...health.hermes, routeId: typedRoute.routeId } }),
+      bad({ ...health, hermes: { ...health.hermes, capabilities: ['text'] } }),
+      bad({ ...health, hermes: { state: 'disconnected', ...typedRoute } }),
+      bad({ ...health, hermes: { ...health.hermes, state: 'disconnected' } }),
       bad({ ...health, hermes: { ...health.hermes, ...typedRoute, routeId: undefined } }),
       bad({ ...health, hermes: { ...health.hermes, ...typedRoute, routeId: 'r1' } }),
       ...[
@@ -380,6 +386,40 @@ describe('credential transport', () => {
     expect(late.sent).toEqual(['old', 'new'])
     expect(t.prompts()).toBe(1)
     expect(t.events).toHaveLength(seen)
+  })
+
+  it('forgets a refused credential, and never a newer one', async () => {
+    let token: string | null = 'wrong'
+    let prompts = 0
+    const release: (() => void)[] = []
+    const send = signedTransport(
+      () => token,
+      async () => {
+        prompts++
+        expect(token).toBeNull()
+        token = 'right'
+      },
+      () => (token = null)
+    )
+    const seen: (string | null)[] = []
+    const request = () =>
+      send(async () => {
+        const used = token
+        seen.push(used)
+        await new Promise<void>((done) => release.push(done))
+        return new Response('{}', { status: used === 'right' ? 200 : 401 })
+      })
+    const both = [request(), request()]
+    release.shift()!()
+    await new Promise((done) => setTimeout(done))
+    release.shift()!()
+    await new Promise((done) => setTimeout(done))
+    for (const done of release.splice(0)) done()
+    expect((await Promise.all(both)).map((result) => result.status)).toEqual([200, 200])
+    expect(token).toBe('right')
+    expect(prompts).toBe(1)
+    // Nothing went out without a credential in between.
+    expect(seen).toEqual(['wrong', 'wrong', 'right', 'right'])
   })
 
   it('sends a late refusal once more after another tab went to a second credential and back', async () => {

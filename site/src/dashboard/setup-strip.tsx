@@ -3,6 +3,7 @@ import { Button } from '@/components/ui'
 import { core, type CoreChat, CoreError, reasonText } from '@/lib/core'
 import { toast } from '@/lib/hooks'
 import { isAddressRefused, isDenied, refusalText } from './card-state'
+import { credentialFeed } from './credential'
 import { useCoreRead, useRecheck } from './core-read'
 import { dashboardHref } from './navigation'
 import { setupAction, setupSteps } from './setup-progress'
@@ -13,10 +14,12 @@ let completionSeen = false
 export function useSetup() {
   const [tick, reload] = useRecheck()
   const { data: progress, error, write } = useCoreRead(core.setup, tick)
-  const [busy, setBusy] = useState(false)
+  // A confirmation holds its control only under the credential it was sent with.
+  const [out, setOut] = useState<{ epoch: string }>()
   if (progress?.state === 'complete' || (error instanceof CoreError && error.completed)) completionSeen = true
   async function confirm() {
-    setBusy(true)
+    const mine = { epoch: credentialFeed.epoch() }
+    setOut(mine)
     const written = write()
     try {
       const answer = await core.confirmSetup()
@@ -25,10 +28,18 @@ export function useSetup() {
       // The refusal of a write that a newer sign-in replaced says nothing about now.
       if (written()) toast(isAddressRefused(failure) ? refusalText(true) : reasonText(failure), false)
     } finally {
-      setBusy(false)
+      setOut((held) => (held === mine ? undefined : held))
     }
   }
-  return { progress, error, completed: completionSeen, tick, reload, confirm, busy }
+  return {
+    progress,
+    error,
+    completed: completionSeen,
+    tick,
+    reload,
+    confirm,
+    busy: out?.epoch === credentialFeed.epoch()
+  }
 }
 
 export function SetupUnavailable({ error, reload }: { error: unknown; reload: () => void }) {
