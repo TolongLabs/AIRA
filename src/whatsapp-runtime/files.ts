@@ -23,13 +23,22 @@ import type { BundleRegistry } from '../whatsapp/protocol.js'
 
 // What must be true on disk before the bridge starts (docs/trd/whatsapp-runtime.md#closed-by-default).
 
+/** What a failed call says when the entry is not there or is of another kind. */
+const PROOF = new Set(['ENOENT', 'ENOTDIR', 'ELOOP', 'EISDIR'])
+
 /**
- * A file that is not there, or an entry of another kind, is a proven difference. Any other failure to read proves
- * nothing and is thrown.
+ * Whether a failed read proves something: the entry is not there or is of another kind, or its content was read and
+ * refused. Any other failure of a call proves nothing.
  */
+function proves(error: unknown): boolean {
+  const { code, cause } = error as NodeJS.ErrnoException & { cause?: NodeJS.ErrnoException }
+  const errno = code ?? cause?.code
+  return typeof errno !== 'string' || PROOF.has(errno)
+}
+
+/** A proven difference. Anything that proves nothing is thrown. */
 function differs(error: unknown): false {
-  const { code } = error as NodeJS.ErrnoException
-  if (typeof code === 'string' && code !== 'ENOENT' && code !== 'ENOTDIR') throw error
+  if (!proves(error)) throw error
   return false
 }
 
@@ -131,14 +140,14 @@ const credsSchema = z.object({
  * Whether `creds.json` is usable. A running bridge rewrites the file in place, so then its presence is enough: a
  * half-written read must not end the binding.
  */
-function hasCredentials(sessionDir: string, beingWritten: boolean): boolean {
+function hasCredentials(sessionDir: string, beingWritten: boolean): boolean | 'unknown' {
   const path = join(sessionDir, 'creds.json')
   try {
     if (!lstatSync(path).isFile()) return false
     if (beingWritten) return true
     return credsSchema.safeParse(JSON.parse(readFileSync(path, 'utf8'))).success
-  } catch {
-    return false
+  } catch (error) {
+    return proves(error) ? false : 'unknown'
   }
 }
 
@@ -170,14 +179,15 @@ export function markSession(sessionDir: string, attemptId: string, allowed: () =
   return true
 }
 
-/** The attempt that created the usable session, or null. */
+/** The attempt that created the usable session, null without one, or `unknown` when a read failed. */
 export function sessionAttempt(sessionDir: string, beingWritten: boolean): string | null {
-  if (!hasCredentials(sessionDir, beingWritten)) return null
+  const usable = hasCredentials(sessionDir, beingWritten)
+  if (usable !== true) return usable || null
   try {
     const raw = readPrivateText(join(sessionDir, ATTEMPT_FILE), 256)
     return raw === undefined ? null : attemptSchema.parse(JSON.parse(raw)).attemptId
-  } catch {
-    return null
+  } catch (error) {
+    return proves(error) ? null : 'unknown'
   }
 }
 

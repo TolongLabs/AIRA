@@ -15,7 +15,7 @@ import {
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LINK_LOSS_MS } from '../../src/whatsapp/protocol.js'
-import { bridgeEnv, lineReader, startBridge } from '../../src/whatsapp-runtime/bridge.js'
+import { bridgeEnv, drawCode, lineReader, startBridge } from '../../src/whatsapp-runtime/bridge.js'
 import { createLinkClient, type LinkClient } from '../../src/whatsapp-runtime/client.js'
 import { deleteSession, sessionAttempt, treeId } from '../../src/whatsapp-runtime/files.js'
 import { createRuntime, KILL_AFTER_MS, STOP_AFTER_MS } from '../../src/whatsapp-runtime/runtime.js'
@@ -33,13 +33,16 @@ const disk = vi.hoisted(() => ({
   /** How many removals of session files succeed before one fails. */
   removals: undefined as number | undefined,
   /** A file that cannot be read right now. */
-  unreadable: undefined as string | undefined
+  unreadable: undefined as string | undefined,
+  /** A file that cannot be opened right now. */
+  unopenable: undefined as string | undefined
 }))
 const failure = () => Object.assign(new Error('EIO'), { code: 'EIO' })
 vi.mock('node:fs', async (load) => {
   const fs = await load<typeof import('node:fs')>()
   const sessions = new Set<number>()
   const openSync = ((path: string, ...rest: [number, number?]) => {
+    if (disk.unopenable !== undefined && String(path).endsWith(disk.unopenable)) throw failure()
     if (String(path).endsWith('/aira-attempt.json') && typeof rest[0] === 'number' && rest[0] & fs.constants.O_CREAT)
       disk.onMarkerOpen?.()
     const fd = fs.openSync(path, ...rest)
@@ -98,6 +101,7 @@ afterEach(async () => {
   disk.onSessionList = undefined
   disk.removals = undefined
   disk.unreadable = undefined
+  disk.unopenable = undefined
 })
 
 const until = (check: () => unknown) => vi.waitFor(check, { timeout: 8000, interval: 20 })
@@ -127,6 +131,8 @@ async function setup() {
   const bundleCheck = { slowMs: 0 }
   /** Refuses a start the way a full process table does: nothing ever runs. */
   const spawn = { refuse: () => false }
+  /** The next codes cannot be drawn: the encoder cannot be read from the disk. */
+  const draw = { failures: 0 }
   const sessionCheck = { slowMs: 0 }
   const sent: Record<string, unknown>[] = []
   let skew = 0
@@ -186,6 +192,10 @@ async function setup() {
       startBridge: (options, handlers) => {
         if (spawn.refuse()) return Promise.reject(Object.assign(new Error('EAGAIN'), { code: 'EAGAIN' }))
         return startBridge(options, handlers)
+      },
+      encode: (payload) => {
+        if (draw.failures-- > 0) throw failure()
+        return drawCode(bundle.dir, payload)
       },
       afterBundleCheck: () => {
         skew += bundleCheck.slowMs
@@ -247,6 +257,7 @@ async function setup() {
     net,
     bundleCheck,
     spawn,
+    draw,
     sessionCheck,
     held: () => held,
     elapse: (ms: number) => {
@@ -1134,5 +1145,76 @@ describe('bridge process boundary', () => {
     await f.ready()
     expect(f.events.filter((event) => event === 'bridge.not_started')).toHaveLength(2)
     expect(f.sent.map((event) => event['type'])).not.toContain('failed')
+  })
+
+  it('keeps the binding over a disk that does not answer, and reports no missing session', async () => {
+    for (const fault of ['creds.json', 'aira-attempt.json'] as const) {
+      const f = await setup()
+      const runtime = f.start(200_000)
+      await f.ready()
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 150))
+      const fail = (on: boolean) => {
+        const name = on ? fault : undefined
+        if (fault === 'creds.json') disk.unreadable = name
+        else disk.unopenable = name
+      }
+      // For a moment: the last attempt that was read stands.
+      fail(true)
+      await settle()
+      expect(await f.core.view(), fault).toMatchObject({ state: 'ready', online: true })
+      // For longer: nothing is known, so nothing runs, and nothing ends.
+      f.elapse(6_000)
+      await until(async () => expect(await f.core.view()).toMatchObject({ state: 'ready', online: false }))
+      fail(false)
+      await until(async () => expect(await f.core.view()).toMatchObject({ state: 'ready', online: true }))
+      await runtime.stop()
+      // A new runtime has read nothing yet.
+      fail(true)
+      f.core.advance(10_000)
+      const second = f.start(200_000)
+      await settle()
+      expect((await f.core.view()).state, fault).toBe('ready')
+      fail(false)
+      await until(async () => expect(await f.core.view()).toMatchObject({ state: 'ready', online: true }))
+      await second.stop()
+    }
+  })
+
+  it('keeps the attempt when a code cannot be drawn for a disk error', async () => {
+    const f = await setup()
+    f.draw.failures = 1
+    f.start()
+    await f.pair()
+    await until(() => expect(f.events).toContain('bundle.unreadable'))
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect((await f.core.view()).state).toBe('awaiting_scan')
+    expect(f.sent.map((event) => event['type'])).not.toContain('failed')
+  })
+
+  it('tells a session that is absent from one that it cannot read', () => {
+    const session = join(tmpDir('aira-wa-read-'), 'session')
+    mkdirSync(session, { mode: 0o700 })
+    const attemptId = randomUUID()
+    const creds = join(session, 'creds.json')
+    const marker = join(session, 'aira-attempt.json')
+    expect(sessionAttempt(session, false)).toBeNull()
+    writeFileSync(creds, JSON.stringify(syntheticCreds()), { mode: 0o600 })
+    expect(sessionAttempt(session, false)).toBeNull()
+    writeFileSync(marker, JSON.stringify({ attemptId }), { mode: 0o600 })
+    expect(sessionAttempt(session, false)).toBe(attemptId)
+    for (const fault of ['creds.json', 'aira-attempt.json']) {
+      disk.unreadable = fault === 'creds.json' ? fault : undefined
+      disk.unopenable = fault === 'creds.json' ? undefined : fault
+      expect(sessionAttempt(session, false), fault).toBe('unknown')
+    }
+    disk.unreadable = undefined
+    disk.unopenable = undefined
+    // What was really read proves it.
+    writeFileSync(creds, '{')
+    expect(sessionAttempt(session, false)).toBeNull()
+    writeFileSync(creds, JSON.stringify(syntheticCreds()))
+    rmSync(marker)
+    symlinkSync(creds, marker)
+    expect(sessionAttempt(session, false)).toBeNull()
   })
 })

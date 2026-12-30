@@ -108,6 +108,8 @@ export function createRuntime(options: RuntimeOptions) {
   let stopped = false
   /** Since when a session that a bridge may be rewriting has not been complete. */
   let unreadableSince: number | undefined
+  /** The attempt of the session as it was last really read, since this runtime last changed the directory. */
+  let known: { attemptId: string; at: number } | undefined
   /** When the last answered request was sent. The core saw it no earlier than that. */
   let lastContact = 0
   let loop: Promise<void> | undefined
@@ -186,8 +188,11 @@ export function createRuntime(options: RuntimeOptions) {
         // WhatsApp keeps the first code for a minute and each later one for twenty seconds.
         const until = monotonic() + (current.codes++ === 0 ? 60_000 : 20_000)
         send(current, 'code', { ...encode(event['qr']), ordinal: ++codeOrdinal, until })
-      } catch {
-        abandon(current, 'bridge_exited')
+      } catch (error) {
+        // A disk that does not answer proves nothing about the bridge: its next code is tried.
+        const { code } = error as NodeJS.ErrnoException
+        if (/^E[A-Z]+$/.test(code ?? '')) options.log('bundle.unreadable')
+        else abandon(current, 'bridge_exited')
       }
     } else if (event['event'] === 'connected') {
       const account = accountOf(event['user'])
@@ -252,6 +257,7 @@ export function createRuntime(options: RuntimeOptions) {
       options.log('link.stale')
       return
     }
+    if (mode === 'pair') known = undefined
     try {
       // A new pairing starts from nothing, or the bridge would reuse an earlier login without a code.
       if (mode === 'pair' && !deleteSession(options.sessionDir, fresh)) {
@@ -330,6 +336,7 @@ export function createRuntime(options: RuntimeOptions) {
       options.log('link.stale')
       return
     }
+    known = undefined
     try {
       // The pinned bridge has no logout route: the device stays listed on the phone until the owner removes it.
       if (!deleteSession(options.sessionDir, fresh)) {
@@ -351,15 +358,26 @@ export function createRuntime(options: RuntimeOptions) {
     return isStopping ? 'stopping' : (finished?.phase ?? 'idle')
   }
 
-  /** The attempt of the stored session. While a bridge may be writing it, a short unreadable spell is no loss. */
-  function session(): string | null {
+  /** What the directory holds. While a bridge may be writing it, a short incomplete spell is no loss. */
+  function readSession(): string | null {
     const complete = sessionAttempt(options.sessionDir, false)
+    if (complete === 'unknown') return complete
     if (complete !== null || (running === undefined && !isStopping)) {
       unreadableSince = undefined
       return complete
     }
     unreadableSince ??= monotonic()
     return monotonic() - unreadableSince < REWRITE_TOLERANCE_MS ? sessionAttempt(options.sessionDir, true) : null
+  }
+
+  /** What to report. A read that fails for a moment repeats what was read before, and never longer than this. */
+  function session(): string | null {
+    const read = readSession()
+    if (read !== 'unknown') {
+      known = read === null ? undefined : { attemptId: read, at: monotonic() }
+      return read
+    }
+    return known && monotonic() - known.at < REWRITE_TOLERANCE_MS ? known.attemptId : read
   }
 
   async function tick(): Promise<void> {

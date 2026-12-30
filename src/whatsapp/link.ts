@@ -159,6 +159,7 @@ function parse<T>(schema: z.ZodType<T>, input: unknown): T {
   return parsed.data
 }
 
+const senderSchema = z.object({ runtimeId: z.uuid(), seq: z.number().optional().catch(undefined) })
 const attemptBody = z.strictObject({ attemptId: z.uuid() })
 const generationBody = z.strictObject({ expectedGeneration: z.number().int().nonnegative() })
 const encode = (record: LinkRecord): string => JSON.stringify(record) + '\n'
@@ -269,9 +270,13 @@ export function createWhatsAppLink(options: LinkOptions) {
    */
   function recover(): void {
     if (!pending) return
-    const current = readPrivateText(path, RECORD_BYTES)
-    if (current !== published && current !== encode(pending.next))
-      throw new Error('the stored record is not the known one')
+    let current: string | undefined
+    try {
+      current = readPrivateText(path, RECORD_BYTES)
+    } catch {
+      throw damage()
+    }
+    if (current !== published && current !== encode(pending.next)) throw damage()
     // An uncertain write of ours is now the known text, whatever is written next.
     published = current
     const { next, ends } = overtaken(pending)
@@ -356,16 +361,20 @@ export function createWhatsAppLink(options: LinkOptions) {
   }
 
   /**
-   * Every answer to the runtime and every owner result passes here first. Damage is doubt: nothing is overwritten, the
-   * code is dropped, and the link answers again once both exact files are back and `recover` has written the record.
+   * Damage is doubt: nothing is overwritten, the code is dropped, and the link answers again once both exact files are
+   * back and `recover` has written the record.
    */
-  function requireIntact(): void {
-    if (filesIntact()) return
+  function damage(): LinkError {
     pending ??= { next: record, ends: [] }
     if (runtime) runtime.judged = false
     suspect = true
     code = undefined
-    throw new LinkError(503, 'whatsapp_unavailable')
+    return new LinkError(503, 'whatsapp_unavailable')
+  }
+
+  /** Every answer to the runtime and every owner result passes here first. */
+  function requireIntact(): void {
+    if (!filesIntact()) throw damage()
   }
 
   /** A contradiction noted against the stored binding ends it, through the same path as a recovery. */
@@ -387,12 +396,15 @@ export function createWhatsAppLink(options: LinkOptions) {
     else if (!alive()) endAttempt('failed', 'runtime_lost')
   }
 
-  /** A failure of our own leaves the doubt in place. The next synchronization tries again. */
+  /**
+   * A failed write of our own leaves the doubt in place, and the next synchronization tries again. A record that cannot
+   * be read is refused.
+   */
   function quietRefresh(): void {
     try {
       guarded(refresh)
-    } catch {
-      // Closed.
+    } catch (error) {
+      if (error instanceof LinkError) throw error
     }
   }
 
@@ -400,10 +412,10 @@ export function createWhatsAppLink(options: LinkOptions) {
   function tryRefresh(): void {
     try {
       requireIntact()
+      quietRefresh()
     } catch {
-      return
+      // Damage stays noted.
     }
-    quietRefresh()
   }
 
   function snapshot(): LinkView {
@@ -552,15 +564,17 @@ export function createWhatsAppLink(options: LinkOptions) {
     (seen.attemptId === held.attemptId && seen.generation === held.generation) ||
     (!isLinked(held.state) && seen.generation >= held.binding!.generation && seen.generation < held.generation)
 
-  /** A restored backup holds the binding but never the session, and may be older than the session on disk. */
-  function noteContradictions(data: Sync): void {
-    // A result still to be stored says more about the session than the record that it replaces.
-    const current = pending?.next.binding ? pending.next : record
-    if (current.binding && isLinked(current.state) && data.session !== current.attemptId)
-      lost.add(keyOf(current.binding))
+  /**
+   * A restored backup holds the binding but never the session, and may be older than the session on disk. Every record
+   * that the core holds is judged, the stored one and the one still to be stored.
+   */
+  function noteContradictions({ session, account }: Sync): void {
     for (const held of [pending?.next, record]) {
-      if (!held?.binding || !data.account || data.account.id === held.binding.account) continue
-      if (ranFor(data.account, held)) refused.set(keyOf(held.binding), data.account.generation)
+      if (!held?.binding) continue
+      // An ended run keeps no session, so only a linked binding can miss one. A session that was not read is no news.
+      if (isLinked(held.state) && session !== 'unknown' && session !== held.attemptId) lost.add(keyOf(held.binding))
+      if (account && account.id !== held.binding.account && ranFor(account, held))
+        refused.set(keyOf(held.binding), account.generation)
     }
   }
 
@@ -587,6 +601,14 @@ export function createWhatsAppLink(options: LinkOptions) {
   /** The highest `seq` of every runtime since the start, so that no other one's arrival resets it. */
   const orders = new Map<string, number>()
 
+  /** Only an unreadable report of the lease holder, or of nobody that can be told, may say something about its bridge. */
+  function concernsHolder(input: unknown): boolean {
+    const sender = senderSchema.safeParse(input)
+    if (!sender.success) return true
+    const { runtimeId, seq } = sender.data
+    return runtimeId === runtime?.id && (seq === undefined || seq > (orders.get(runtimeId) ?? 0))
+  }
+
   function sync(input: unknown): LinkAnswer {
     const parsed = syncSchema.safeParse(input)
     if (parsed.success) {
@@ -597,8 +619,9 @@ export function createWhatsAppLink(options: LinkOptions) {
       if (highest !== undefined && seq <= highest) throw new LinkError(409, 'stale_event')
       orders.set(runtimeId, seq)
     }
-    // A later synchronization overtakes the earlier judgement, also one that cannot be read.
-    if (runtime && (!parsed.success || parsed.data.runtimeId === runtime.id)) runtime.judged = false
+    // A later synchronization of the holder overtakes its earlier judgement, also one that cannot be read.
+    if (runtime && (parsed.success ? parsed.data.runtimeId === runtime.id : concernsHolder(input)))
+      runtime.judged = false
     if (!parsed.success) throw new LinkError(400, 'invalid_body')
     const { data } = parsed
     // Only the phase tells whether a bridge exists: a kept account outlives its bridge.
@@ -622,7 +645,8 @@ export function createWhatsAppLink(options: LinkOptions) {
       requireIntact()
       try {
         guarded(refresh)
-      } catch {
+      } catch (error) {
+        if (error instanceof LinkError) throw error
         return answer('idle')
       }
     }
@@ -647,7 +671,8 @@ export function createWhatsAppLink(options: LinkOptions) {
         suspect = false
         return answer(desired(current))
       })
-    } catch {
+    } catch (error) {
+      if (error instanceof LinkError) throw error
       return answer('idle')
     }
   }
