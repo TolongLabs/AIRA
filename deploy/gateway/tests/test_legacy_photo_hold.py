@@ -76,9 +76,11 @@ class World:
         await self.behave(self.send_delay)
 
     async def abandon(self):
-        for task in self.abandoned:
-            task.cancel()
-        await asyncio.gather(*self.abandoned, return_exceptions=True)
+        # A cancellation right after another one counts once, and a swallowed one starts a sleep of 30 s: repeat it.
+        while left := [task for task in self.abandoned if not task.done()]:
+            for task in left:
+                task.cancel()
+            await asyncio.wait(left, timeout=0.05)
 
     @property
     def quoted(self):
@@ -500,6 +502,7 @@ class RandomWalk(Harness):
             deadline = time.monotonic() + 0.8
             while helper.held and time.monotonic() < deadline:
                 await asyncio.sleep(0.01)
+            await asyncio.sleep(0)  # a drain that ended just now leaves the register in the next step of the loop
             if any(task.done() for task in helper.drains.values()):
                 problem("dead drain registered", str(list(helper.held)))
             if helper.held:  # only a dispatch that hangs may hold a queue, and the stop reports it
