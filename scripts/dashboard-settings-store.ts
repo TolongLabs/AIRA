@@ -35,8 +35,9 @@ interface Pending {
   prepare?: { before: string; file: FileName }
   files: FileName[]
   phase: 'pending' | 'applying' | 'restored' | 'failed'
-  /** The earlier files are being put back. Stored first, so a restart goes on with that. */
-  restoring?: true
+  /** The earlier files are being put back. Stored first, so a restart goes on with that. It holds a digest of the
+   *  failed and the earlier content of each file: any other content is somebody's repair and stays. */
+  restoring?: Partial<Record<FileName, [string, string]>>
 }
 
 /** Replace on one filesystem, with private permissions, before acknowledging a save. */
@@ -300,27 +301,41 @@ export class DashboardSettingsStore {
     try {
       await recreate()
     } catch {
-      state.restoring = true
+      const { config, env } = this.files()
+      if (this.revision(config, env) !== state.revision) return this.fail(state)
+      state.restoring = {}
+      for (const name of state.files) state.restoring[name] = [this.digest(name), this.digest(name, true)]
       this.setState(state)
       return this.restore(state, recreate)
     }
     rmSync(join(this.dir, 'state.json'), { force: true })
     for (const name of state.files) rmSync(join(this.dir, name + '.previous'), { force: true })
   }
+  /** Neither the new nor the earlier settings are known to run. The files stay as they are. */
+  private fail(state: Pending): never {
+    delete state.restoring
+    state.phase = 'failed'
+    const { config, env } = this.files()
+    state.revision = this.revision(config, env)
+    this.setState(state)
+    throw new SettingsError(503, 'Recovery needs attention on the host')
+  }
+  /** Of an installed file, or of its earlier content. */
+  private digest(name: FileName, earlier = false) {
+    const path = earlier ? join(this.dir, name + '.previous') : join(this.root, name)
+    return createHmac('sha256', this.signingKey).update(name).update('\0').update(readFileSync(path)).digest('hex')
+  }
   /** Puts the earlier files back and starts them. It always throws: the Apply did not succeed. */
   private async restore(state: Pending, recreate: () => Promise<void>): Promise<never> {
+    if (state.files.some((name) => !state.restoring?.[name]?.includes(this.digest(name)))) return this.fail(state)
     for (const name of state.files)
       replace(join(this.root, name), readFileSync(join(this.dir, name + '.previous'), 'utf8'))
-    delete state.restoring
     try {
       await recreate()
     } catch {
-      state.phase = 'failed'
-      const restored = this.files()
-      state.revision = this.revision(restored.config, restored.env)
-      this.setState(state)
-      throw new SettingsError(503, 'Recovery needs attention on the host')
+      return this.fail(state)
     }
+    delete state.restoring
     state.phase = 'restored'
     state.files = []
     this.setState(state)

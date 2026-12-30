@@ -117,6 +117,8 @@ one entry per role that has a model set (`main`, then `fallback`). Both roles ar
   On a standalone installation only `?refresh=1` makes the live request. Without it, the core returns the last check of
   this process, or `unsupported` with the detail "Not checked yet", and contacts no provider.
   The standalone answer also names `revision`, the model revision that process runs, or `null`.
+  A host-managed answer names `appliedAt`, when that process applied its configuration. The page shows it only on the
+  cards of settings with the same `appliedAt`. For any other it shows no status and reads the settings again.
   A standalone configuration answer carries `cachedStatus: true` when the core serves
   `GET /owner-api/core/model-status/cached`, which answers like a plain read and can never make a live request. The page
   reads status by itself only there, and not at all without that flag, because an older core checks the provider on a

@@ -306,7 +306,8 @@ export function differences(draft: ModelDraft, state: StandaloneConfigState, typ
     const other = formRole(theirs, name)
     const fields: string[] = []
     if (mine.enabled !== other.enabled) fields.push('On or off')
-    else if (mine.enabled) {
+    // A role that is switched off keeps its fields, so what changed beneath it is still told.
+    if (other.enabled && (mine.enabled || mine.model.trim())) {
       for (const field of textFields) if (mine[field].trim() !== other[field]) fields.push(fieldNames[field])
       for (const [field, , , title] of priceFields) if (mine[field] !== other[field]) fields.push(title)
       if (mine.imageInput !== other.imageInput) fields.push('Image input')
@@ -318,7 +319,7 @@ export function differences(draft: ModelDraft, state: StandaloneConfigState, typ
   const other = formMedia(theirs)
   const fields: string[] = []
   if (mine.enabled !== other.enabled) fields.push('On or off')
-  else if (mine.enabled) {
+  if (other.enabled && (mine.enabled || mine.model.trim())) {
     if (mine.model.trim() !== other.model) fields.push('Model ID')
     fields.push(...keyFields('media', mine.clearKey))
   }

@@ -333,9 +333,10 @@ ones they were read under: another session can have activated something in betwe
 host. The model status is first read once the running settings are, and a later revision drops it. The host reports an
 accepted Apply as `applying` from its first check on, also while it still prepares the container. It stores a rollback
 before it puts the earlier files back, and after a restart of its service it goes on with the activation or the rollback
-that was interrupted. An activation in its store that nothing works on is reported as `failed`. A manual refresh has no
-deadline: its answer counts, however late, unless a newer read or write came first. The page looks at the host no later
-than the deadline, and not again after it.
+that was interrupted. A rollback replaces only content that it knows, the failed or the earlier one. A file that
+somebody repaired meanwhile stays, and the state is `failed`. An activation in its store that nothing works on is
+reported as `failed`. A manual refresh has no deadline: its answer counts, however late, unless a newer read or write
+came first. The page looks at the host no later than the deadline, and not again after it.
 
 On a standalone page the model status shows the last call, and the check and balance that an earlier refresh left in the
 core. The live check of [Model Status](site.md#model-status) runs when the owner presses **Refresh status**, never on

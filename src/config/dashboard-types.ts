@@ -34,6 +34,8 @@ export interface ModelRoleStatus {
 export interface ModelStatus {
   /** Standalone only: the model revision of the process that answered. */
   revision?: string | null
+  /** Host-managed only: when the process that answered applied its configuration. */
+  appliedAt?: string
   roles: ModelRoleStatus[]
 }
 

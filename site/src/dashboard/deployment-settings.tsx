@@ -190,7 +190,13 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
     },
     [guard, reload]
   )
-  const modelStatus = useModelStatus({ read: readStatus, active: tab === 'models', applied: data?.appliedAt })
+  const refresh = useCallback(() => void readHost().finally(() => setAsked((n) => n + 1)), [readHost])
+  const modelStatus = useModelStatus({
+    read: readStatus,
+    active: tab === 'models',
+    applied: data?.appliedAt,
+    outdated: refresh
+  })
   /** An Apply that this page did not start. In doubt, what was read before no longer counts. */
   const found = host?.state === 'applying' && !unconfirmed
   const busy = saving || applying || found
@@ -315,9 +321,7 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
               : 'Edit the Installed config.yml, Then Apply Saved Changes to the Core.'
         }
         disabled={result.loading || busy}
-        onRefresh={() => {
-          void readHost().finally(() => setAsked((n) => n + 1))
-        }}
+        onRefresh={refresh}
       />
       {(host || file.error) && (
         <SaveState

@@ -238,7 +238,9 @@ describe('owner deployment settings', () => {
     const res = await fetch(url, { headers })
     expect(res.status).toBe(200)
     expect(res.headers.get('cache-control')).toBe('no-store')
-    const body = (await res.json()) as { roles: { role: string; check: { state: string } }[] }
+    const body = (await res.json()) as { appliedAt: string; roles: { role: string; check: { state: string } }[] }
+    const running = await fetch(site + '/owner-api/core/deployment-settings', { headers })
+    expect(body.appliedAt).toBe(((await running.json()) as { appliedAt: string }).appliedAt)
     expect(body.roles.map((role) => role.role)).toContain('main')
     for (const role of body.roles)
       expect(['ok', 'auth_failed', 'unreachable', 'unsupported']).toContain(role.check.state)

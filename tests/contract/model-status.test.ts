@@ -334,7 +334,7 @@ describe('model status on a standalone core', () => {
     const revision = '33333333-3333-4333-8333-333333333333'
     const status = createModelStatus({ config, env: () => ({}), storage: tmpStorage(), revision })
     expect((await status.get(false)).revision).toBe(revision)
-    expect(isStatusAnswer(await status.get(false))).toBe(true)
+    expect(isStatusAnswer(await status.get(false), true)).toBe(true)
   })
 
   it('keeps the reason a role cannot be checked', async () => {
