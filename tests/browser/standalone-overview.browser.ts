@@ -747,6 +747,34 @@ step('reads the cards again when the core refuses a confirmation', async (core) 
   await board.getByText('0 Active', { exact: true }).waitFor({ timeout: 5_000 })
 })
 
+step('repeats every reading on any Retry, so that no card contradicts the strip', async (core) => {
+  const { app, page, board, strip, refocus } = core
+  await core.reply()
+  const status = (value: 'active' | 'pending') =>
+    setChatStatus(app.storage, { chatId: listChats(app.storage)[0]!.chatId, status: value, actor: 'test' })
+  const chats = '**/owner-api/core/chats'
+  // The card fails alone. Meanwhile another device turns replies off.
+  await page.route(chats, (r) => r.abort())
+  await refocus()
+  await board.getByText('Chats Unavailable', { exact: true }).waitFor()
+  await strip.getByRole('button', { name: 'I received the reply' }).waitFor()
+  status('pending')
+  await page.unroute(chats)
+  await board.getByRole('button', { name: 'Retry' }).click()
+  await board.getByText('0 Active', { exact: true }).waitFor()
+  await strip.getByText('Enable a Chat with a Character', { exact: true }).waitFor({ timeout: 5_000 })
+  // And the other way round.
+  await page.route(setupRoute, (r) => r.abort())
+  await refocus()
+  await strip.getByText('Setup Progress Unavailable', { exact: true }).waitFor()
+  await board.getByText('0 Active', { exact: true }).waitFor()
+  status('active')
+  await page.unroute(setupRoute)
+  await strip.getByRole('button', { name: 'Retry' }).click()
+  await strip.getByRole('button', { name: 'I received the reply' }).waitFor()
+  await board.getByText('1 Active', { exact: true }).waitFor({ timeout: 5_000 })
+})
+
 step('shows a stored confirmation although a newer read was still open and the next one hangs', async (core) => {
   const { page } = core
   await core.reply()
