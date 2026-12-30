@@ -154,6 +154,13 @@
     ]
   },
   "private": [
+    { "text": "@peer-link 7K4P", "private": true },
+    { "text": "@fixture-bot.link 7K4P", "private": true },
+    { "text": "@peerlink 7K4P", "private": true },
+    { "text": "@a-no-yes ab2d", "private": true },
+    { "text": "see @peer", "private": false },
+    { "text": "@peer-/dev help", "private": true },
+    { "text": "@scope/dev", "private": false },
     { "text": "@peer,link 7K4P", "private": true },
     { "text": "@fixture-bot\u0085link 7K4P", "private": true },
     { "text": "@123 yes ab2d", "private": true },

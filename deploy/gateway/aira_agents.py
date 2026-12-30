@@ -36,7 +36,9 @@ _SPACES = dict.fromkeys(map(ord, "\t\n\x0b\x0c\r \xa0\u1680\u2028\u2029\u202f\u2
                             + "".join(map(chr, range(0x2000, 0x200b)))), " ")
 _CONFIRM = re.compile(r"(?:send|cancel)\s+[a-z][0-9]", re.I | re.ASCII)
 # Where an address may stand, as in isPrivateText. Read after every white space has become one space.
-_ADDRESSES = (r"(?!)", r"@[0-9]+[,:;.-]*", r"@[^ ,:;]+[,:;.]*", r"@[^ ]+")
+_ADDRESSES = tuple(re.compile(address, re.I | re.ASCII) for address in (
+    r"(?!)", r"@[0-9]+[,:;.-]*", r"@[^ ,:;]+[,:;.]*", r"@[^ ]+",
+    r"@[^ ]+?(?:(?=(?:link|yes|no|send|cancel) )|[,:;.-](?=/dev)|(?= |$))"))  # a code word typed against an address
 _PERSON = re.compile(r"[A-Za-z0-9._+-]+(?::[0-9]+)?@(?:lid|s\.whatsapp\.net)")
 _GROUP = re.compile(r"[A-Za-z0-9._+-]+@g\.us")
 _TEXT_LIMIT = 16384  # The core's ingress limit, in UTF-16 units (src/agents/gateway.ts).
@@ -107,7 +109,7 @@ def _command(m):
 
 
 def _private_text(text):
-    """isPrivateText of src/agents/commands.ts: the same four addresses, and style marks dropped for codes only."""
+    """isPrivateText of src/agents/commands.ts: the same addresses, and style marks dropped for codes only."""
     # split() also reads U+001C to U+001F and U+0085 as white space.
     spaced = " ".join(text.translate(_SPACES).split())
     unstyled = spaced.translate(_STYLE)
