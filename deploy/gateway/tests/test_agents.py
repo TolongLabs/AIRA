@@ -249,10 +249,13 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         events = self.bodies("ingress")
         queued = [m["body"] for m in commands if not agents._login(m)]
         codes = [m["body"] for m in commands if agents._login(m)]
-        self.assertEqual([e["text"] for e in events], [short["body"], *queued, "fixture", *codes])
+        # Codes have a queue of their own, so only the order within each queue is fixed.
+        rest = [e for e in events if e["text"] not in codes]
+        self.assertEqual([e["text"] for e in rest], [short["body"], *queued, "fixture"])
+        self.assertEqual([e["text"] for e in events if e["text"] in codes], codes)
         self.assertIs(events[0]["approvalOnly"], True)
         self.assertTrue(all("approvalOnly" not in e for e in events[1:]))
-        self.assertEqual(events[-len(codes) - 1]["quotedMid"], "card")
+        self.assertEqual(rest[-1]["quotedMid"], "card")
 
     async def test_approval_requires_enabled_chat_and_boolean_flag(self):
         reply = message("fixture")
@@ -483,6 +486,34 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(sending.wait(), 2)
             self.assertEqual(await self.judged(), [reply])
             await self.stop()
+        self.assertEqual(self.adapter._aira_agents.notices, set())
+
+    async def test_shutdown_also_ends_a_notice_made_while_it_stops(self):
+        post, trying, ended = agents._post, asyncio.Event(), []
+
+        async def answered_anyway(adapter, route, body):
+            if route != "ingress":
+                return await post(adapter, route, body)
+            trying.set()
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                pass  # the refusal arrived in the same turn as the shutdown
+            return {"accepted": False}
+
+        async def slow(adapter, route, body=None):
+            try:
+                await asyncio.sleep(30)
+            finally:
+                ended.append(route)
+
+        with patch.object(agents, "_post", answered_anyway), patch.object(agents, "_bridge", slow):
+            self.assertEqual(await self.before(message("link 7K4P")), [])
+            await asyncio.wait_for(trying.wait(), 2)
+            before = asyncio.all_tasks()
+            await self.stop()
+            left = asyncio.all_tasks() - before
+        self.assertEqual(left, set())
         self.assertEqual(self.adapter._aira_agents.notices, set())
 
     async def test_a_cancelled_worker_leaves_no_queue_without_a_consumer(self):
