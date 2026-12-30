@@ -148,11 +148,12 @@ async function replyOnce(core: Core) {
 async function confirmAccount(core: Core, root: string) {
   const linkToken = readFileSync(join(root, 'standalone', 'whatsapp-link.token'), 'utf8').trim()
   const runtimeId = randomUUID()
+  let seq = 0
   async function link(path: 'sync' | 'event', body: Record<string, unknown>) {
     const response = await fetch(`http://127.0.0.1:${core.gatewayPort}/v3/aira/link/${path}`, {
       method: 'POST',
       headers: { authorization: 'Bearer ' + linkToken, 'content-type': 'application/json' },
-      body: JSON.stringify({ schemaVersion: 3, runtimeId, ...body })
+      body: JSON.stringify({ schemaVersion: 3, runtimeId, ...(path === 'sync' ? { seq: ++seq } : {}), ...body })
     })
     expect(response.ok).toBe(true)
   }

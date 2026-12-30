@@ -21,10 +21,12 @@ function fixture() {
   })
   at += 10_000
   const runtimeId = randomUUID()
+  let seq = 0
   const sync = (phase = 'idle') =>
     link.sync({
       schemaVersion: 3,
       runtimeId,
+      seq: ++seq,
       bundleId,
       buildSha: 'unknown',
       phase,

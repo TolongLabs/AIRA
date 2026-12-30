@@ -27,6 +27,7 @@ const desktop = { width: 1440, height: 810 }
 function fakeRuntime(core: Installation) {
   const token = readFileSync(join(core.root, 'standalone', 'whatsapp-link.token'), 'utf8').trim()
   const runtimeId = randomUUID()
+  let seq = 0
   const state = {
     phase: 'idle',
     account: null as string | null,
@@ -37,12 +38,19 @@ function fakeRuntime(core: Installation) {
     const response = await fetch(`http://127.0.0.1:${core.ports.gateway}/v3/aira/link/${path}`, {
       method: 'POST',
       headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
-      body: JSON.stringify({ schemaVersion: 3, runtimeId, ...body })
+      body: JSON.stringify({ schemaVersion: 3, runtimeId, ...(path === 'sync' ? { seq: ++seq } : {}), ...body })
     })
     expect(response.ok, `link ${path} ${response.status}`).toBe(true)
     return response
   }
-  async function sync() {
+  // One at a time, as the real runtime sends them: a later one overtaking an earlier one would be refused.
+  let last: Promise<unknown> = Promise.resolve()
+  function sync(): Promise<void> {
+    const next = last.catch(() => undefined).then(syncOnce)
+    last = next
+    return next
+  }
+  async function syncOnce() {
     const response = await post('sync', {
       bundleId: loadBundleRegistry().id,
       buildSha: 'unknown',
