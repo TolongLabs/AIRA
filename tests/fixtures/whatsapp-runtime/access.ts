@@ -3,10 +3,11 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, s
 import { join } from 'node:path'
 import { afterEach, expect, vi } from 'vitest'
 import { activationRevision } from '../../../src/character/revision.js'
-import type { ModelClient } from '../../../src/models/types.js'
+import type { ModelClient, ModelRequest } from '../../../src/models/types.js'
+import type { LinkAnswer } from '../../../src/whatsapp/protocol.js'
 import { createLinkClient, type LinkClient } from '../../../src/whatsapp-runtime/client.js'
 import { createRuntime } from '../../../src/whatsapp-runtime/runtime.js'
-import { queueModel } from '../../support/app.js'
+import { type Answer, queueModel } from '../../support/app.js'
 import { tmpDir } from '../../support/tmp.js'
 import { fakeBundle } from './bundle.js'
 import { type Core, startCore } from './core.js'
@@ -39,8 +40,33 @@ export interface Sent {
   message: string
 }
 
-export async function accessFlow(model: ModelClient & { requests: unknown[] } = queueModel([{ text: 'reply one' }])) {
+/** A model whose first answer waits until the test releases it. */
+export function heldModel(answers: Answer[] = [{ text: 'late reply' }]) {
+  const requests: ModelRequest[] = []
+  const signals: (AbortSignal | undefined)[] = []
+  let release = () => {}
+  const held = new Promise<void>((done) => (release = done))
+  const inner = queueModel(answers)
+  const model: ModelClient & { requests: ModelRequest[] } = {
+    requests,
+    async call(request, signal) {
+      requests.push(request)
+      signals.push(signal)
+      await held
+      return inner.call(request, signal)
+    }
+  }
+  return { model, signals, release }
+}
+
+export async function accessFlow(
+  model: ModelClient & { requests: unknown[] } = queueModel([{ text: 'reply one' }]),
+  /** `realClock` waits out each cutoff. Without it the core's clock skips there, and messages are stamped after it. */
+  options: { realClock?: boolean } = {}
+) {
   let core: Core = await startCore({ model })
+  /** The earliest server time of a new message: just after the newest cutoff. */
+  let after = 0
   const bundle = fakeBundle()
   const home = tmpDir('aira-access-session-')
   const session = join(home, 'session')
@@ -57,8 +83,14 @@ export async function accessFlow(model: ModelClient & { requests: unknown[] } = 
     after: undefined as ((action: string) => Promise<unknown>) | undefined
   }
   const real = () => createLinkClient(core.gatewayUrl, core.linkToken)
+  /** Every answer of the link to a synchronization. */
+  const answers: LinkAnswer[] = []
   const client: LinkClient = {
-    sync: (body) => real().sync(body),
+    async sync(body) {
+      const answer = await real().sync(body)
+      if (answer) answers.push(answer)
+      return answer
+    },
     event: (body, refused) => real().event(body, refused),
     async access(action, body, timeoutMs) {
       const entry: (typeof asked)[number] = { path: action, body: body as Record<string, unknown> }
@@ -117,10 +149,15 @@ export async function accessFlow(model: ModelClient & { requests: unknown[] } = 
     renameSync(path + '.tmp', path)
     await until(() => expect(existsSync(path)).toBe(false))
   }
-  const message = (text: string, over: { from?: string; mid?: string; at?: number } = {}) => ({
-    key: { remoteJid: over.from ?? PHONE, fromMe: false, id: over.mid ?? randomUUID() },
+  const message = (text: string, over: { from?: string; alt?: string; mid?: string; at?: number } = {}) => ({
+    key: {
+      remoteJid: over.from ?? PHONE,
+      ...(over.alt ? { remoteJidAlt: over.alt } : {}),
+      fromMe: false,
+      id: over.mid ?? randomUUID()
+    },
     message: { conversation: text },
-    messageTimestamp: over.at ?? seconds(),
+    messageTimestamp: over.at ?? Math.max(seconds(), after),
     pushName: 'Fixture'
   })
 
@@ -152,9 +189,68 @@ export async function accessFlow(model: ModelClient & { requests: unknown[] } = 
     })
     expect(result).toMatchObject({ status: 200, body: { state: 'active' } })
     const cutoff = rows<{ cutoff: number }>("SELECT cutoff FROM access_scope WHERE state = 'active'").at(-1)!.cutoff
-    // Only a message after the cutoff counts, and the gate has the list by then.
-    await until(() => expect(seconds()).toBeGreaterThan(cutoff))
+    // Only a message after the cutoff counts.
+    if (options.realClock) await until(() => expect(seconds()).toBeGreaterThan(cutoff))
+    else {
+      after = cutoff + 1
+      core.skipTo(after * 1000)
+      // Two synchronizations, so that the gate holds the list.
+      await sleep(200)
+    }
     return { requestId: request.requestId, cutoff }
+  }
+  /** The approval of the one request, whatever it answers. */
+  async function tryApprove() {
+    const listed = await requests()
+    const request = listed.requests[0]!
+    const pack = [...core.app.packs().packs.values()][0]!
+    return core.access(`/${request.requestId}/approve`, {
+      nonce: request.nonce,
+      policyRevision: listed.policyRevision,
+      character: pack.id,
+      characterRevision: activationRevision(pack)
+    })
+  }
+  /** Attaches a typed Hermes route and returns its turns, or undefined while the core refuses the attachment. */
+  async function attachHermes() {
+    const post = async (path: string, body: unknown) => {
+      const response = await fetch(core.gatewayUrl + path, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + readFileSync(join(core.root, 'standalone', 'gateway.token'), 'utf8').trim(),
+          'content-type': 'application/json'
+        },
+        body: JSON.stringify(body)
+      })
+      return { status: response.status, body: (await response.json()) as { hermes?: { routeId: string } } }
+    }
+    const attached = await post('/v2/aira/attach-check', {
+      schemaVersion: 2,
+      adapterVersion: 'hermes-v0.23.4',
+      profile: 'fixture',
+      action: 'connect',
+      capabilities: ['text'],
+      // Inside the ten seconds by the core's clock, which tests move forward.
+      deadlineMs: core.time() + 9000
+    })
+    if (attached.status !== 200) return undefined
+    const routeId = attached.body.hermes!.routeId
+    return {
+      routeId,
+      turn: (chat: string, mid: string = randomUUID()) =>
+        post('/v2/aira/turn', {
+          schemaVersion: 2,
+          profile: 'fixture',
+          routeId,
+          platform: 'whatsapp',
+          kind: 'dm',
+          chat,
+          sender: chat,
+          mid,
+          text: 'from the other route'
+        }),
+      post
+    }
   }
   async function decide(requestId: string, action: 'revoke' | 'block') {
     const listed = await requests()
@@ -177,8 +273,12 @@ export async function accessFlow(model: ModelClient & { requests: unknown[] } = 
     message,
     sent,
     rows,
+    run: (sql: string) => core.app.storage.tx((db) => db.exec(sql)),
+    answers,
     requests,
     approve,
+    tryApprove,
+    attachHermes,
     decide,
     trigger,
     bridgeStarted,
@@ -187,11 +287,14 @@ export async function accessFlow(model: ModelClient & { requests: unknown[] } = 
     async restartRuntime() {
       await runtime.stop()
       rmSync(join(control, 'started.json'), { force: true })
+      // The core admits the next runtime only after ten seconds without the old one.
+      core.elapse(10_000)
       runtime = start()
     },
     async restartCore() {
       await core.app.close()
       core = await startCore({ model, root: core.root })
+      after = 0
       await online()
     }
   }

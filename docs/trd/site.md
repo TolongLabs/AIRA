@@ -507,10 +507,10 @@ too. So after a repair the fault shows until AIRA next replies or restarts.
 System, Service Health shows the same names: its chatbot reads **Not Replying** with the name while one of these, or
 breakers that leave no model to answer, stop replies. That holds also while the Reply Model unit shows **Changes
 Pending** or **Invalid Configuration**, which describe what is stored and not what runs. Settings that decline senders,
-mute or pause chats are choices and not faults, so no unit reports them. Chatbot readiness is not a fourth unit: it
-follows from AIRA Core, the loaded model and the Hermes route, and not yet from the managed runtime. An unsupported
-integration is never counted as offline. The destination of an unsupported card, reached from the card, the navigation
-or a direct URL, shows the capability notice and makes no host request.
+mute or pause chats are choices and not faults, so no unit reports them. Chatbot readiness follows from
+[one rule](system.md#standalone-service-readiness) and is not a fourth unit. An unsupported integration is never counted
+as offline. The destination of an unsupported card, reached from the card, the navigation or a direct URL, shows the
+capability notice and makes no host request.
 
 ### Setup Progress
 
@@ -721,8 +721,9 @@ credential end them. Focus moves to the pane heading when a state replaces the f
 included. At every width the Hermes Route pane is below the WhatsApp Connection pane, in the same column.
 
 The WhatsApp Route unit in Service Health is online when the Hermes route is connected or the managed runtime is `ready`
-and online. Chatbot readiness does not change with the managed runtime until chats can be admitted through it. When only
-the pairing read is answered 403, the whole card says that the core refused the address.
+and online. The reported chatbot is also `ready` for a managed runtime, by the rule of
+[Standalone Service Readiness](system.md#standalone-service-readiness). When only the pairing read is answered
+403, the whole card says that the core refused the address.
 
 The example pack is the only character of a new installation, and [every picker offers it](#starter-selection). Service
 Health sends the owner to the Chats directory for this step: open the chat, go to its **Access** tab, choose its

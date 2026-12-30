@@ -146,7 +146,10 @@ new link, a new account or a new generation does not lift it. Every known form o
 
 The key of these hashes is 32 random bytes in the private file `<data>/standalone/access.key`. The core creates it only
 while the access tables are empty. A missing, damaged or different key closes every managed scope and gives 503
-`access_unavailable`, whatever status its chat shows; the core still starts and replaces nothing.
+`access_unavailable`, whatever status its chat shows; the core still starts and replaces nothing. When the request
+records themselves cannot be read, a chat that was approved before stays closed to every other route, and other chats
+work. An unlink then cannot end the grants, so it stays open with 503 and the link stays closed until the store is
+repaired. `aira whatsapp remove` on the host still deletes the session.
 
 States:
 
@@ -239,6 +242,10 @@ Approval opens one scope in two phases. Both the core and the bridge stay closed
 If any step fails or takes longer than thirty seconds, both sides stay closed and the scope returns to `requested` with
 a reason. After a restart, an `activating` scope returns to `requested`. An `active` scope stays closed at the bridge
 until the runtime has confirmed the current epoch again.
+
+A bridge that has just started has seen no server time until a message arrives, so an approval then fails with
+`clock_unverified`. Nothing is approved. The page asks the owner to have the contact send another message and to approve
+again; that message gives the connection WhatsApp's time.
 
 The page then asks the owner to have the contact send a new message. A message from before the cutoff is never answered.
 

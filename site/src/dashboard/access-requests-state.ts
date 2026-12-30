@@ -161,6 +161,12 @@ const characterRefusals = [
 ]
 
 export function refusalText(code: string): string {
+  // A bridge that just started has seen no time until a message arrives: a second try then succeeds.
+  if (code === 'clock_unverified')
+    return (
+      'The connection has not seen WhatsApp’s time yet, or the clocks differ. Nothing was approved. ' +
+      'Ask the contact to send another message, then approve again.'
+    )
   const late = 'The WhatsApp runtime did not confirm the approval. Nothing was approved.'
   const words: Record<string, string> = {
     stale_decision: 'This request changed elsewhere, or the review took too long.',
@@ -170,7 +176,6 @@ export function refusalText(code: string): string {
     grant_limit: 'The limit of approved chats is reached.',
     group_unavailable: 'Group chats cannot be approved yet.',
     binding_unavailable: 'The WhatsApp account is not connected.',
-    clock_unverified: 'The clocks could not be compared. Nothing was approved.',
     changed: 'Something changed during the approval. Nothing was approved.',
     load_failed: late,
     open_failed: late,

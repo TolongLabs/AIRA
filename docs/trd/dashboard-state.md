@@ -384,7 +384,8 @@ An invalid applied store reports `invalid` and an inactive chatbot when essentia
 Deployment or storage failure is still a failed service start. Never report a saved revision as applied
 on a successful HTTP write alone. UI and CLI poll the protected readback with a bounded deadline and
 compare the expected applied ID. The core reports model `configured` independently of Hermes connection;
-without a verified adapter, chatbot remains inactive with reason `hermes_disconnected`.
+with neither a verified adapter nor a ready managed link, chatbot remains inactive with reason `hermes_disconnected`.
+[Standalone Service Readiness](system.md#standalone-service-readiness) owns the rule.
 
 ## Host settings, routines, markets, and files
 

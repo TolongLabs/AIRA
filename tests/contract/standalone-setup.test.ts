@@ -254,8 +254,8 @@ describe('standalone setup progress', () => {
     expect((await core.setup()).body).toMatchObject({ milestones: { whatsapp: false }, next: 'whatsapp' })
     await confirmAccount(core, root)
     expect((await core.setup()).body).toMatchObject({ milestones: { whatsapp: true }, next: 'chat' })
-    // The runtime is not the Hermes route, so chatbot readiness does not move.
-    expect((await core.call('health')).body).toMatchObject({ chatbot: 'inactive' })
+    // A ready managed link makes the chatbot ready, with no Hermes route.
+    expect((await core.call('health')).body).toMatchObject({ chatbot: 'ready', chatbotReason: null })
     await core.close()
     core = await boot(root)
     expect((await core.setup()).body).toMatchObject({ milestones: { whatsapp: true }, next: 'chat' })
