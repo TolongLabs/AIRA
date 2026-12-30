@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useState } from 'react'
 import { Button, Empty, Picker } from '@/components/ui'
 import { Loading } from '@/dashboard/loading'
 import { personaChoices, personaLabel } from '@/lib/chat-view-model'
@@ -8,79 +8,137 @@ import { toast } from '@/lib/hooks'
 /* Standalone activation of one pending chat (docs/trd/site.md#starter-selection). Choosing only previews:
    the one write binds the previewed pack and turns replies on. */
 
-const RELOADABLE = ['unknown_character', 'unverifiable_character', 'stale_character', 'stale_revision']
+const RELOADABLE = [
+  'unknown_character',
+  'unverifiable_character',
+  'stale_character',
+  'stale_revision',
+  'chat_not_pending'
+]
 
-/** What the owner reviewed: the pack as shown, and the chat settings it was shown against. */
+/** One of the page's reads, numbered so that a caller can tell a later read from one already on its way. */
+export interface PageRead {
+  loading: boolean
+  error?: string
+  /** The number of the latest read that succeeded. */
+  read: number
+  /** The number of the latest read that started. */
+  started: () => number
+  reload: () => void
+}
+
+type ActivationChat = Pick<CoreChat, 'chatId' | 'activationRevision'>
+
+/** What the owner reviewed: the pack as shown, and the chat as it stood then. */
 interface Preview {
   pack: CoreCharacter
-  settingsRevision: string | undefined
+  revision: string | undefined
+}
+
+interface Refusal {
+  text: string
+  reload: boolean
+  /** The reads that had started when Reload was asked. */
+  after?: { chats: number; characters: number }
+}
+
+/** The preview, the refusal and the unread write of one chat. The caller keys its component by chat id. */
+export function useActivation(chat: ActivationChat, chats: PageRead, characters: PageRead) {
+  // The previewed copy, not the id: it stays on screen and keeps both revisions when the lists change.
+  const [preview, setPreview] = useState<Preview | null>(null)
+  const [refusal, setRefusal] = useState<Refusal | null>(null)
+  const [writtenAt, setWrittenAt] = useState<number | null>(null)
+  const [busy, setBusy] = useState(false)
+  const after = refusal?.after
+  const reread = after !== undefined && chats.read > after.chats && characters.read > after.characters
+  const preselect = useCallback(
+    (pack: CoreCharacter) => setPreview((previous) => previous ?? { pack, revision: chat.activationRevision }),
+    [chat.activationRevision]
+  )
+
+  return {
+    preview,
+    refusal,
+    busy,
+    reread,
+    reading: chats.loading || characters.loading,
+    readError: chats.error ?? characters.error,
+    /** The activation was written, and no read that started after its answer has succeeded. */
+    unread: writtenAt !== null && chats.read <= writtenAt,
+    preselect,
+    choose(pack: CoreCharacter | undefined) {
+      setPreview(pack ? { pack, revision: chat.activationRevision } : null)
+      if (!refusal?.reload || reread) setRefusal(null)
+    },
+    reload() {
+      setRefusal((value) => value && { ...value, after: { chats: chats.started(), characters: characters.started() } })
+      characters.reload()
+      chats.reload()
+    },
+    async activate() {
+      if (!preview?.pack.revision || !preview.revision) return
+      setBusy(true)
+      try {
+        await core.activateChat(chat.chatId, {
+          character: preview.pack.id,
+          characterRevision: preview.pack.revision,
+          expectedRevision: preview.revision
+        })
+        setWrittenAt(chats.started())
+        toast('Replies are on for this chat.')
+        chats.reload()
+      } catch (cause) {
+        setRefusal({ text: reasonText(cause), reload: cause instanceof CoreError && RELOADABLE.includes(cause.code) })
+      } finally {
+        setBusy(false)
+      }
+    }
+  }
 }
 
 export function ChatActivation({
+  activation,
   chat,
   current,
   characters,
   loading,
-  error,
-  activated,
-  refreshError,
-  onActivated,
-  onReload
+  error
 }: {
-  chat: Pick<CoreChat, 'chatId' | 'settingsRevision'>
+  activation: ReturnType<typeof useActivation>
+  chat: ActivationChat
   /** The chat's effective character, previewed without a choice when it is loaded. */
   current?: string
   characters: CoreCharacter[]
   loading: boolean
   error?: string
-  /** The activation was written and the chat has not been read back since. */
-  activated: boolean
-  /** Why the latest read of the chat failed. */
-  refreshError?: string
-  onActivated: () => void
-  /** Refreshes both the characters and the chat. */
-  onReload: () => void
 }) {
-  // The previewed copy, not the id: it stays on screen and keeps both revisions when the lists change.
-  const [preview, setPreview] = useState<Preview | null>(null)
+  const { preview, refusal, busy, reread, reading, readError, unread, preselect } = activation
   const chosen = preview?.pack ?? null
-  const [refusal, setRefusal] = useState<{ text: string; reload: boolean } | null>(null)
-  const [busy, setBusy] = useState(false)
   const headingId = useId()
   const previewId = useId()
-  const review = (pack: CoreCharacter | undefined) =>
-    setPreview(pack ? { pack, settingsRevision: chat.settingsRevision } : null)
+  const inherited = characters.find((pack) => pack.id === current)
 
   useEffect(() => {
-    const pack = characters.find((item) => item.id === current)
-    if (pack) setPreview((previous) => previous ?? { pack, settingsRevision: chat.settingsRevision })
-  }, [characters, current, chat.settingsRevision])
+    if (inherited) preselect(inherited)
+  }, [inherited, preselect])
 
   let outdated: string | undefined
   if (chosen && !characters.some((pack) => pack.id === chosen.id && pack.revision === chosen.revision))
     outdated = 'This character changed or is no longer loaded. Choose a character again.'
-  else if (preview && preview.settingsRevision !== chat.settingsRevision)
-    outdated = 'This chat’s settings changed since the preview. Choose a character again.'
+  else if (preview && preview.revision !== chat.activationRevision)
+    outdated = 'This chat changed since the preview. Choose a character again.'
   else if (chosen && !chosen.revision)
     outdated = 'This character’s files could not be read in full, so it cannot be activated.'
 
-  async function activate() {
-    if (!chosen?.revision || !preview?.settingsRevision) return
-    setBusy(true)
-    try {
-      await core.activateChat(chat.chatId, {
-        character: chosen.id,
-        characterRevision: chosen.revision,
-        expectedRevision: preview.settingsRevision
-      })
-      toast('Replies are on for this chat.')
-      onActivated()
-    } catch (cause) {
-      setRefusal({ text: reasonText(cause), reload: cause instanceof CoreError && RELOADABLE.includes(cause.code) })
-    } finally {
-      setBusy(false)
-    }
-  }
+  let notice: { text: string; action?: string } | undefined
+  const failed = readError ? ' This page could not refresh. ' + readError : ''
+  if (unread) {
+    if (readError) notice = { text: 'Replies are on, but the chat is unread.' + failed, action: 'Retry' }
+  } else if (refusal) {
+    const again = refusal.reload && reread ? ' Choose a character again.' : ''
+    notice = { text: refusal.text + again + failed, action: refusal.reload && !reread ? 'Reload' : undefined }
+  } else if (readError) notice = { text: failed.trim(), action: 'Reload' }
+  else if (outdated) notice = { text: outdated }
 
   let body = null
   if (!chosen && !characters.length) {
@@ -96,19 +154,7 @@ export function ChatActivation({
         </h3>
         <p className="m-0 text-[0.92rem] text-muted">Choose Who Answers This Chat</p>
       </div>
-      {activated &&
-        (refreshError ? (
-          <div role="alert" className="flex flex-wrap items-center gap-3">
-            <p className="m-0 text-[0.92rem] text-down">
-              Replies are on, but this page could not refresh. {refreshError}
-            </p>
-            <Button size="sm" variant="outline" onClick={onReload}>
-              Retry
-            </Button>
-          </div>
-        ) : (
-          <Loading>Refreshing this chat…</Loading>
-        ))}
+      {unread && !readError && <Loading>Refreshing this chat…</Loading>}
       {body ?? (
         <Picker
           ariaLabel="Character"
@@ -119,11 +165,8 @@ export function ChatActivation({
           }))}
           value={chosen?.id ?? null}
           placeholder={chosen ? personaLabel(chosen, 'standalone') : 'Choose a character'}
-          onChange={(id) => {
-            review(characters.find((pack) => pack.id === id))
-            setRefusal(null)
-          }}
-          disabled={busy || activated}
+          onChange={(id) => activation.choose(characters.find((pack) => pack.id === id))}
+          disabled={busy || unread}
         />
       )}
       {chosen && (
@@ -143,42 +186,30 @@ export function ChatActivation({
           </dl>
         </div>
       )}
-      {refusal ? (
+      {notice && (
         <div role="alert" className="flex flex-wrap items-center gap-3">
-          <p className="m-0 text-[0.92rem] text-down">{refusal.text}</p>
-          {refusal.reload && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                setRefusal(null)
-                onReload()
-              }}
-            >
-              Reload
+          <p className="m-0 text-[0.92rem] text-down">{notice.text}</p>
+          {notice.action && (
+            <Button size="sm" variant="outline" onClick={activation.reload}>
+              {notice.action}
             </Button>
           )}
         </div>
-      ) : (
-        outdated &&
-        !activated && (
-          <p role="alert" className="m-0 text-[0.92rem] text-down">
-            {outdated}
-          </p>
-        )
       )}
       <div>
         <Button
           size="sm"
           disabled={
             busy ||
-            activated ||
-            !chosen?.revision ||
-            !preview?.settingsRevision ||
+            unread ||
+            reading ||
+            readError !== undefined ||
+            refusal?.reload === true ||
             outdated !== undefined ||
-            refusal?.reload === true
+            !chosen?.revision ||
+            !preview?.revision
           }
-          onClick={() => void activate()}
+          onClick={() => void activation.activate()}
         >
           Turn replies on
         </Button>

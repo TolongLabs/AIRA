@@ -3,7 +3,7 @@ import { Slot } from '@radix-ui/react-slot'
 import * as React from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { DashboardContext } from '@/dashboard/context'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useId } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
@@ -125,16 +125,22 @@ export function Picker({
   const [q, setQ] = useState('')
   const [active, setActive] = useState(0)
   const searchRef = useRef<HTMLInputElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const listId = useId()
   const chosen = options.find((o) => o.value === value) || null
   const searchable = options.length > searchAfter
 
   useEffect(() => {
+    // Focus and highlight are one: the search field names the highlighted option, a short list focuses it.
     if (open && searchable) searchRef.current?.focus()
-    if (!open) {
-      setQ('')
-      setActive(0)
-    }
+    else if (open) listRef.current?.querySelector<HTMLElement>('[data-active="true"]')?.focus()
+    if (!open) setQ('')
   }, [open, searchable])
+
+  useEffect(() => {
+    if (disabled) setOpen(false)
+  }, [disabled])
 
   const needle = q.trim().toLowerCase()
   const matches = needle
@@ -148,47 +154,68 @@ export function Picker({
   const shown = matches.slice(0, MAX_RENDERED)
   const hidden = matches.length - shown.length
 
-  function commit(v: string) {
-    onChange(v)
+  function close() {
     setOpen(false)
+    triggerRef.current?.focus()
+  }
+
+  function commit(v: string) {
+    close()
+    onChange(v)
+  }
+
+  function toggle() {
+    if (open) return setOpen(false)
+    setActive(
+      Math.max(
+        0,
+        options.slice(0, MAX_RENDERED).findIndex((o) => o.value === value)
+      )
+    )
+    setOpen(true)
   }
 
   function onKey(e: React.KeyboardEvent) {
+    // A closed picker leaves every key to its button, which opens it.
+    if (!open) return
     if (e.key === 'Escape') {
-      setOpen(false)
+      close()
       return
     }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
-      setActive((i) => {
-        const next = e.key === 'ArrowDown' ? i + 1 : i - 1
-        return Math.max(0, Math.min(shown.length - 1, next))
-      })
+      const next = Math.max(0, Math.min(shown.length - 1, e.key === 'ArrowDown' ? active + 1 : active - 1))
+      setActive(next)
+      const option = listRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[next]
+      if (e.target === searchRef.current) option?.scrollIntoView({ block: 'nearest' })
+      else option?.focus()
       return
     }
-    // Enter on the closed picker is left to the button, which opens it. A focused option takes its own Enter.
-    if (e.key === 'Enter' && open && shown[active] && !(e.target as HTMLElement).closest('[role="option"]')) {
+    // A focused option takes its own Enter. Anywhere else it takes the highlighted one and submits no form.
+    if (e.key === 'Enter' && !(e.target as HTMLElement).closest('[role="option"]')) {
       e.preventDefault()
-      commit(shown[active].value)
+      if (shown[active]) commit(shown[active].value)
     }
   }
 
   return (
     <div className={cn('min-w-56', className)} onKeyDown={onKey}>
       <Button
+        ref={triggerRef}
+        type="button"
         variant="outline"
         className="w-full justify-between font-normal"
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={ariaLabel ? [ariaLabel, chosen?.label ?? placeholder].join(', ') : undefined}
         disabled={disabled}
-        onClick={() => setOpen((v) => !v)}
+        onClick={toggle}
       >
         <span className={cn('truncate', !chosen && 'text-muted')}>{chosen ? chosen.label : placeholder}</span>
         <ChevronDown className={cn('shrink-0 transition-transform', open && 'rotate-180')} />
       </Button>
 
-      {open && (
+      {open && !disabled && (
         <div className="mt-1 rounded-card border border-line bg-sunk p-1">
           {searchable && (
             <Input
@@ -196,6 +223,8 @@ export function Picker({
               value={q}
               placeholder={searchPlaceholder}
               aria-label="filter the list"
+              aria-controls={listId}
+              aria-activedescendant={shown[active] ? `${listId}-${active}` : undefined}
               onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
                 setQ(e.target.value)
                 setActive(0)
@@ -203,10 +232,19 @@ export function Picker({
               className="mb-1"
             />
           )}
-          <div role="listbox" className="max-h-72 overflow-y-auto">
+          <div
+            ref={listRef}
+            id={listId}
+            role="listbox"
+            aria-label={ariaLabel ?? placeholder}
+            className="max-h-72 overflow-y-auto"
+          >
             {shown.map((o, i) => (
               <button
                 key={o.value}
+                id={`${listId}-${i}`}
+                data-active={i === active}
+                onFocus={() => setActive(i)}
                 type="button"
                 role="option"
                 aria-selected={o.value === value}
@@ -215,6 +253,7 @@ export function Picker({
                 className={cn(
                   'block w-full cursor-pointer rounded-[7px] border-0 px-3 py-2 text-left',
                   'min-h-11 transition-colors',
+                  i === active && 'ring-2 ring-accent ring-inset',
                   o.value === value
                     ? 'bg-accent-soft text-accent'
                     : i === active
@@ -226,11 +265,11 @@ export function Picker({
                 {o.hint && <span className="block truncate text-[0.78rem] text-faint">{o.hint}</span>}
               </button>
             ))}
-            {!shown.length && <p className="m-0 px-3 py-2 text-[0.85rem] text-muted">nothing matches “{q}”</p>}
-            {hidden > 0 && (
-              <p className="m-0 px-3 py-2 text-[0.8rem] text-faint">{hidden} more — keep typing to narrow it</p>
-            )}
           </div>
+          {!shown.length && <p className="m-0 px-3 py-2 text-[0.85rem] text-muted">nothing matches “{q}”</p>}
+          {hidden > 0 && (
+            <p className="m-0 px-3 py-2 text-[0.8rem] text-faint">{hidden} more — keep typing to narrow it</p>
+          )}
         </div>
       )}
     </div>

@@ -17,6 +17,8 @@ export interface CoreChat {
   deliveryTarget?: string | null
   hasPortrait?: boolean
   settingsRevision?: string
+  /** Standalone only: what an activation preview is made against. Settings and status changes move it. */
+  activationRevision?: string
   chatId: string
   waId: string
   lastInboundAt?: string | null
@@ -542,6 +544,7 @@ export function reasonText(error: unknown): string {
     unknown_person: 'This person is no longer available. Refresh the list.',
     invalid_setting: 'That value is not allowed for this setting.',
     unknown_character: 'That character is not loaded.',
+    chat_not_pending: 'Replies are already on for this chat.',
     stale_character: 'That character changed since you previewed it. Reload and choose it again.',
     unverifiable_character: 'That character’s files could not be read in full, so it was not activated.',
     missing_character: 'An active chat requires a loaded character.',

@@ -2029,3 +2029,60 @@ it('moves the available local AIRA router from primary to fallback in one saved 
     await fixture.close()
   }
 })
+
+it('keeps the shared picker out of form submission and takes the option the keyboard shows', async () => {
+  const state = baseState()
+  const markets = state.settings.markets as { watchlist: string[] }
+  markets.watchlist = ['spx', 'ndx', 'dji']
+  const fixture = await startFixture(state)
+  const browser = await chromium.launch()
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 810 }, reducedMotion: 'reduce' })
+    const page = await context.newPage()
+    await auth(page, fixture.origin)
+    const trigger = page.getByRole('button', { name: /^which symbol, / })
+    const list = page.getByRole('listbox', { name: 'which symbol' })
+    const open = async () => {
+      await page.goto(fixture.origin + '/app/preview/markets/alerts')
+      await trigger.waitFor()
+      await page.evaluate("window.submits = 0; document.addEventListener('submit', () => { window.submits++ }, true)")
+    }
+    const submits = () => page.evaluate('window.submits')
+
+    await open()
+    await trigger.click()
+    await expect(list).toBeVisible()
+    await trigger.click()
+    await trigger.focus()
+    await page.keyboard.press('Enter')
+    await expect(list).toBeVisible()
+    expect(await submits()).toBe(0)
+    const audit = await new AxeBuilder({ page }).include('form').analyze()
+    expect(audit.violations.map((row) => row.id)).toEqual([])
+    await page.keyboard.press('ArrowDown')
+    await expect(page.getByRole('option', { name: 'NDX', exact: true })).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(trigger).toHaveAccessibleName('which symbol, NDX')
+    await expect(trigger).toBeFocused()
+    expect(await submits()).toBe(0)
+
+    // A long list is filtered from its search field, which names the highlighted option.
+    markets.watchlist = ['spx', 'ndx', 'dji', 'aaa', 'bbb', 'ccc', 'ddd', 'eee', 'fff', 'ggg']
+    await open()
+    await trigger.click()
+    const search = page.getByRole('textbox', { name: 'filter the list' })
+    await expect(search).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    const highlighted = await page.getByRole('option', { name: 'NDX', exact: true }).getAttribute('id')
+    await expect(search).toHaveAttribute('aria-activedescendant', highlighted!)
+    await page.keyboard.press('Enter')
+    await expect(trigger).toHaveAccessibleName('which symbol, NDX')
+    await trigger.click()
+    await search.fill('no such symbol')
+    await page.keyboard.press('Enter')
+    expect(await submits()).toBe(0)
+  } finally {
+    await browser.close()
+    await fixture.close()
+  }
+})
