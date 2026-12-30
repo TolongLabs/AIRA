@@ -74,7 +74,8 @@ export const eventSchema = z.discriminatedUnion('type', [
         .string()
         .max(177 * 177)
         .regex(/^[01]+$/),
-      expiresAt: z.iso.datetime()
+      // What remains of the code when the event is sent.
+      expiresInMs: z.number().int().min(1).max(CODE_MAX_TTL_MS)
     })
     .refine((value) => value.modules.length === value.size * value.size),
   z.strictObject({ ...event, type: z.literal('linked'), account: accountSchema }),

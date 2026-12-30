@@ -15,6 +15,8 @@ import { bundleMatches, checkSession, deleteSession, markSession, sessionAttempt
 /** Without a valid answer for this long, the bridge is told to stop, and forced if it has not gone this much later. */
 export const STOP_AFTER_MS = 5000
 export const KILL_AFTER_MS = 3000
+/** A running bridge rewrites its credentials in place. Unreadable for this long, they are missing. */
+const REWRITE_TOLERANCE_MS = 5000
 
 export interface RuntimeOptions {
   client: LinkClient
@@ -78,6 +80,8 @@ export function createRuntime(options: RuntimeOptions) {
   /** The request already carried out or failed. The same one never starts the bridge again. */
   let finished: (Attempt & { key: string; phase: RuntimePhase }) | undefined
   let stopped = false
+  /** Since when a session that a bridge may be rewriting has not been complete. */
+  let unreadableSince: number | undefined
   /** When the last answered request was sent. The core saw it no earlier than that. */
   let lastContact = 0
   let loop: Promise<void> | undefined
@@ -134,8 +138,8 @@ export function createRuntime(options: RuntimeOptions) {
       if (typeof event['qr'] !== 'string') return
       try {
         // WhatsApp keeps the first code for a minute and each later one for twenty seconds.
-        const expiresAt = new Date(Date.now() + (current.codes++ === 0 ? 60_000 : 20_000)).toISOString()
-        send(current, 'code', { ...encode(event['qr']), expiresAt })
+        const until = monotonic() + (current.codes++ === 0 ? 60_000 : 20_000)
+        send(current, 'code', { ...encode(event['qr']), until })
       } catch {
         abandon(current, 'bridge_exited')
       }
@@ -194,16 +198,23 @@ export function createRuntime(options: RuntimeOptions) {
       options.log('session.refused')
       return fail(attempt, 'bridge_exited')
     }
+    /** Asked right before the child exists. A `run` needs the complete session of exactly this attempt. */
+    const mayStart = (): boolean => {
+      if (!fresh()) options.log('link.stale')
+      else if (mode === 'run' && sessionAttempt(options.sessionDir, false) !== answer.attemptId)
+        options.log('session.unusable')
+      else return true
+      return false
+    }
     const current: Running = { ...attempt, mode, connected: false, codes: 0 }
     running = current
     try {
       current.bridge = await startBridge(
-        { ...options, mode, killMs: options.killMs ?? KILL_AFTER_MS, fresh },
+        { ...options, mode, killMs: options.killMs ?? KILL_AFTER_MS, mayStart },
         { event: (event) => onEvent(current, event), exit: (code) => onExit(current, code) }
       )
       if (!current.bridge) {
         if (running === current) running = undefined
-        options.log('link.stale')
         return
       }
       options.log('bridge.started')
@@ -247,6 +258,17 @@ export function createRuntime(options: RuntimeOptions) {
     return isStopping ? 'stopping' : (finished?.phase ?? 'idle')
   }
 
+  /** The attempt of the stored session. While a bridge may be writing it, a short unreadable spell is no loss. */
+  function session(): string | null {
+    const complete = sessionAttempt(options.sessionDir, false)
+    if (complete !== null || (running === undefined && !isStopping)) {
+      unreadableSince = undefined
+      return complete
+    }
+    unreadableSince ??= monotonic()
+    return monotonic() - unreadableSince < REWRITE_TOLERANCE_MS ? sessionAttempt(options.sessionDir, true) : null
+  }
+
   async function tick(): Promise<void> {
     const about = running ?? finished
     const sentAt = monotonic()
@@ -257,7 +279,7 @@ export function createRuntime(options: RuntimeOptions) {
       bundleId: options.bundleId,
       buildSha: options.buildSha,
       phase: phase(),
-      session: sessionAttempt(options.sessionDir, running !== undefined || isStopping),
+      session: session(),
       // What a `run` bridge has shown stays reported, connected or not.
       account: seen ?? (running?.mode === 'run' ? (running.account ?? null) : null),
       connected: running?.mode === 'run' && running.connected,
@@ -276,7 +298,13 @@ export function createRuntime(options: RuntimeOptions) {
   async function flush(): Promise<void> {
     while (outbox.length && !stopped) {
       const next = outbox[0]!
-      if (!(await options.client.event({ schemaVersion: 3, runtimeId, ...next }))) return
+      const { until, ...body } = next
+      // A code is sent with what is left of it at this moment, and not at all once nothing is.
+      const left = typeof until === 'number' ? Math.floor(until - monotonic()) : undefined
+      if (left === undefined || left > 0) {
+        const expiry = left === undefined ? {} : { expiresInMs: left }
+        if (!(await options.client.event({ schemaVersion: 3, runtimeId, ...body, ...expiry }))) return
+      }
       const index = outbox.indexOf(next)
       if (index !== -1) outbox.splice(index, 1)
     }

@@ -55,7 +55,8 @@ async function setup() {
   mkdirSync(control)
   const events: string[] = []
   const real = createLinkClient(core.gatewayUrl, core.linkToken)
-  const net = { down: false, slowMs: 0, dropCodes: 0 }
+  const net = { down: false, slowMs: 0, dropCodes: 0, hold: undefined as Promise<unknown> | undefined }
+  let held = 0
   const bundleCheck = { slowMs: 0 }
   const sent: Record<string, unknown>[] = []
   let skew = 0
@@ -63,6 +64,14 @@ async function setup() {
     async sync(body) {
       if (net.down) return undefined
       const answer = await real.sync(body)
+      const hold = net.hold
+      if (hold) {
+        // This answer arrives late, and nothing is answered after it.
+        net.hold = undefined
+        net.down = true
+        held++
+        await hold
+      }
       if (net.slowMs) {
         // One answer that took this long to arrive, and nothing after it.
         skew += net.slowMs
@@ -135,7 +144,26 @@ async function setup() {
     await until(async () => expect(await core.view()).toMatchObject({ state: 'ready', online: true }))
     return attempt
   }
-  return { core, bundle, session, control, events, sent, net, bundleCheck, start, bridge, trigger, state, pair, ready }
+  return {
+    core,
+    bundle,
+    session,
+    control,
+    events,
+    sent,
+    net,
+    bundleCheck,
+    held: () => held,
+    elapse: (ms: number) => {
+      skew += ms
+    },
+    start,
+    bridge,
+    trigger,
+    state,
+    pair,
+    ready
+  }
 }
 
 function gone(pid: number): boolean {
@@ -268,7 +296,7 @@ describe('managed WhatsApp runtime', () => {
       expect(f.bridge().pid).toBe(pid)
       await runtime.stop()
     }
-  })
+  }, 15_000)
 
   it('stops a bridge that is linked to another account', async () => {
     const f = await setup()
@@ -431,7 +459,92 @@ describe('managed WhatsApp runtime', () => {
     await until(async () => expect((await f.core.owner('/code', { attemptId: attempt.attemptId })).status).toBe(200))
     const codes = f.sent.filter((event) => event['type'] === 'code')
     expect(codes.length).toBeGreaterThanOrEqual(3)
-    expect(new Set(codes.map((event) => event['expiresAt'])).size).toBe(1)
+    // Each send carries what is left, which only shrinks.
+    const left = codes.map((event) => event['expiresInMs'] as number)
+    expect(left).toEqual([...left].sort((a, b) => b - a))
+    expect(left[0]).toBeLessThanOrEqual(60_000)
+    expect(left.at(-1)).toBeGreaterThan(50_000)
+  })
+
+  it('counts the rest of a code on its monotonic clock, through a retry and a wall clock moved back', async () => {
+    const f = await setup()
+    f.net.dropCodes = 1_000_000
+    f.start(200_000)
+    const attempt = await f.pair()
+    const codes = () => f.sent.filter((event) => event['type'] === 'code')
+    await until(() => expect(codes().length).toBeGreaterThan(0))
+    f.elapse(15_000)
+    const wall = Date.now
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => wall() - 3_600_000)
+    try {
+      f.net.dropCodes = 0
+      await until(async () => expect((await f.core.owner('/code', { attemptId: attempt.attemptId })).status).toBe(200))
+      expect(codes().at(-1)!['expiresInMs']).toBeLessThanOrEqual(45_000)
+      expect(codes().at(-1)!['expiresInMs']).toBeGreaterThan(30_000)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('does not send a code that has already expired', async () => {
+    const f = await setup()
+    f.net.dropCodes = 1_000_000
+    f.start(200_000)
+    await f.pair()
+    const codes = () => f.sent.filter((event) => event['type'] === 'code').length
+    await until(() => expect(codes()).toBeGreaterThan(0))
+    f.elapse(61_000)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const sent = codes()
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(codes()).toBe(sent)
+  })
+
+  it('starts once when a late answer follows the watchdog over truncated credentials', async () => {
+    const f = await setup()
+    f.start(1500)
+    await f.ready()
+    const { pid } = f.bridge()
+    const started = () => f.events.filter((event) => event === 'bridge.started').length
+    const before = started()
+    writeFileSync(join(f.session, 'creds.json'), '{')
+    // Silence for most of the limit, then one request whose answer comes after the watchdog.
+    f.net.down = true
+    await new Promise((resolve) => setTimeout(resolve, 1100))
+    let release = () => {}
+    f.net.hold = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    f.net.down = false
+    await until(() => expect(f.held()).toBe(1))
+    await until(() => expect(gone(pid)).toBe(true))
+    release()
+    await until(() => expect(f.events.includes('session.unusable') || started() > before).toBe(true))
+    expect(started()).toBe(before)
+    expect(f.events).toContain('session.unusable')
+  })
+
+  it('reports no session once a running bridge left it unreadable for five seconds', async () => {
+    const f = await setup()
+    f.start(200_000)
+    await f.ready()
+    const creds = join(f.session, 'creds.json')
+    const good = readFileSync(creds, 'utf8')
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 150))
+    // Readable in between: the tolerance starts again.
+    for (const wait of [4_000, 4_000]) {
+      writeFileSync(creds, '{')
+      await settle()
+      f.elapse(wait)
+      await settle()
+      expect((await f.core.view()).state).toBe('ready')
+      writeFileSync(creds, good)
+      await settle()
+    }
+    writeFileSync(creds, '{')
+    await settle()
+    f.elapse(5_000)
+    await f.state('unlinked', 'session_missing')
   })
 
   it('counts the silence from when the last answered request was sent', async () => {

@@ -19,6 +19,7 @@ const OTHER = '123456789'
 const MODULES = '10'.repeat(220) + '1'
 const BUILD = 'unknown'
 const bundleId = loadBundleRegistry().id
+const UNAVAILABLE = [503, 'whatsapp_unavailable']
 
 // A directory that cannot be synced: the rename has happened, its durability is unknown.
 const disk = vi.hoisted(() => ({ failDirectorySync: false }))
@@ -82,9 +83,18 @@ function setup(root = tmpDir('aira-wa-'), time = clock(), hermes = { active: fal
   })
   time.advance(10_000)
   const runtimeId = randomUUID()
-  // The runtime reports the session of the latest attempt unless a test says otherwise.
+  // The runtime reports the session of the latest attempt unless a test says otherwise, also over a damaged file.
+  let known: string | null = null
+  const attempted = (): string | null => {
+    try {
+      known = link.view().attemptId
+    } catch {
+      // The runtime keeps what it knew.
+    }
+    return known
+  }
   const sync = (over: Record<string, unknown> = {}, id = runtimeId) =>
-    link.sync(syncBody(id, { session: link.view().attemptId, ...over }))
+    link.sync(syncBody(id, { session: attempted(), ...over }))
   /** A sync from a connected bridge. */
   const connected = (account = ACCOUNT) => sync({ phase: 'running', account, connected: true })
   const ahead = (ms: number) => new Date(time.now().getTime() + ms).toISOString()
@@ -98,7 +108,9 @@ function setup(root = tmpDir('aira-wa-'), time = clock(), hermes = { active: fal
     })
   const pair = () => {
     sync()
-    return link.pair({ expectedGeneration: link.view().generation })
+    const attempt = link.pair({ expectedGeneration: link.view().generation })
+    known = attempt.attemptId
+    return attempt
   }
   const linked = (account = ACCOUNT) => {
     const attempt = pair()
@@ -108,6 +120,8 @@ function setup(root = tmpDir('aira-wa-'), time = clock(), hermes = { active: fal
   const ready = (account = ACCOUNT) => link.confirm({ attemptId: linked(account) })
   return { root, time, link, invalidated, grants, runtimeId, sync, connected, ahead, send, pair, linked, ready }
 }
+
+type Fixture = ReturnType<typeof setup>
 
 function refusal(run: () => unknown): [number, string] {
   try {
@@ -125,7 +139,7 @@ const restart = (root: string, time = clock()) =>
 
 describe('managed WhatsApp pairing states', () => {
   it('goes from absent through a code to ready', () => {
-    const { link, sync, send, pair, root, connected, ahead } = setup()
+    const { link, sync, send, pair, root, connected } = setup()
     expect(link.view()).toMatchObject({ state: 'absent', generation: 0, online: false, account: null })
     expect(refusal(() => link.pair({ expectedGeneration: 0 }))).toEqual([409, 'runtime_absent'])
     expect(sync()).toEqual({ desired: 'idle', attemptId: null, generation: 0 })
@@ -139,7 +153,7 @@ describe('managed WhatsApp pairing states', () => {
     expect(refusal(() => link.pair({ expectedGeneration: 0 }))).toEqual([409, 'stale_generation'])
     expect(refusal(() => link.code({ attemptId }))).toEqual([409, 'code_pending'])
 
-    send({ type: 'code', size: 21, modules: MODULES, expiresAt: ahead(60_000) })
+    send({ type: 'code', size: 21, modules: MODULES, expiresInMs: 60_000 })
     expect(link.code({ attemptId })).toEqual({ size: 21, modules: MODULES, expiresAt: '2030-01-01T00:01:00.000Z' })
     expect(JSON.stringify(link.view())).not.toContain(MODULES)
     expect(stored(root)).not.toContain(MODULES)
@@ -163,9 +177,9 @@ describe('managed WhatsApp pairing states', () => {
   })
 
   it('expires codes and attempts, and refuses events of an earlier attempt', () => {
-    const { link, time, sync, send, pair, ahead } = setup()
+    const { link, time, sync, send, pair } = setup()
     const first = pair()
-    send({ type: 'code', size: 21, modules: MODULES, expiresAt: ahead(20_000) })
+    send({ type: 'code', size: 21, modules: MODULES, expiresInMs: 20_000 })
     time.advance(9_000)
     sync()
     time.advance(9_000)
@@ -193,9 +207,9 @@ describe('managed WhatsApp pairing states', () => {
   })
 
   it('cancels an open or unconfirmed attempt and has the session deleted', () => {
-    const { link, sync, send, linked, pair, ahead } = setup()
+    const { link, sync, send, linked, pair } = setup()
     const attemptId = pair().attemptId!
-    send({ type: 'code', size: 21, modules: MODULES, expiresAt: ahead(20_000) })
+    send({ type: 'code', size: 21, modules: MODULES, expiresInMs: 20_000 })
     expect(link.cancel({ attemptId: randomUUID() }).state).toBe('awaiting_scan')
     expect(link.cancel({ attemptId })).toMatchObject({ state: 'cancelled', reason: 'owner_cancelled' })
     expect(refusal(() => link.code({ attemptId }))).toEqual([410, 'code_expired'])
@@ -452,18 +466,18 @@ describe('managed WhatsApp pairing states', () => {
     const { link, time, send, pair, ahead, sync } = setup()
     const { attemptId } = pair()
     const code = { type: 'code', size: 21, modules: MODULES }
-    expect(refusal(() => send({ ...code, expiresAt: ahead(60_001) }))).toEqual([400, 'invalid_body'])
+    expect(refusal(() => send({ ...code, expiresInMs: 60_001 }))).toEqual([400, 'invalid_body'])
     const expiresAt = ahead(20_000)
-    send({ ...code, expiresAt })
+    send({ ...code, expiresInMs: 20_000 })
     time.advance(5_000)
-    send({ ...code, expiresAt: ahead(20_000) })
+    send({ ...code, expiresInMs: 20_000 })
     expect(link.code({ attemptId }).expiresAt).toBe(expiresAt)
     for (const step of [8_000, 7_000]) {
       sync()
       time.advance(step)
     }
     expect(refusal(() => link.code({ attemptId }))).toEqual([410, 'code_expired'])
-    send({ ...code, expiresAt })
+    send({ ...code, expiresInMs: 20_000 })
     expect(refusal(() => link.code({ attemptId }))).toEqual([410, 'code_expired'])
   })
 
@@ -533,8 +547,8 @@ describe('managed WhatsApp pairing states', () => {
     expect(sync({ phase: 'running', account: OTHER }).desired).toBe('idle')
     disk.failDirectorySync = false
     writeFileSync(path, '{}\n')
-    expect(connected().desired).toBe('idle')
-    expect(link.view().online).toBe(false)
+    expect(refusal(connected)).toEqual(UNAVAILABLE)
+    expect(refusal(link.view)).toEqual(UNAVAILABLE)
     expect(stored(root)).toBe('{}\n')
   })
 
@@ -660,9 +674,9 @@ describe('managed WhatsApp pairing states', () => {
   })
 
   it('never shows an earlier code of the attempt again', () => {
-    const { link, time, send, pair, ahead, sync } = setup()
+    const { link, time, send, pair, sync } = setup()
     const { attemptId } = pair()
-    const code = (modules: string, ms = 20_000) => send({ type: 'code', size: 21, modules, expiresAt: ahead(ms) })
+    const code = (modules: string, ms = 20_000) => send({ type: 'code', size: 21, modules, expiresInMs: ms })
     const other = '0'.repeat(441)
     code(MODULES)
     code(other)
@@ -737,9 +751,9 @@ describe('managed WhatsApp pairing states', () => {
       expect(link.view().online).toBe(true)
       damage()
       const left = existsSync(path) ? stored(root) : undefined
-      expect(link.view().online).toBe(false)
-      expect(connected().desired).toBe('idle')
-      expect(sync().desired).toBe('idle')
+      expect(refusal(link.view)).toEqual(UNAVAILABLE)
+      expect(refusal(connected)).toEqual(UNAVAILABLE)
+      expect(refusal(sync)).toEqual(UNAVAILABLE)
       expect(existsSync(path) ? stored(root) : undefined).toBe(left)
       writeFileSync(path, good, { mode: 0o600 })
       chmodSync(path, 0o600)
@@ -782,7 +796,7 @@ describe('managed WhatsApp pairing states', () => {
     link.sync(syncBody(id))
     const { attemptId, generation } = link.pair({ expectedGeneration: 0 })
     const event = { schemaVersion: 3, runtimeId: id, attemptId, generation, type: 'code', size: 21, modules: MODULES }
-    link.event({ ...event, expiresAt: new Date(wall + 20_000).toISOString() })
+    link.event({ ...event, expiresInMs: 20_000 })
     wall -= 3_600_000
     const pass = (ms: number) => {
       for (let step = 0; step < ms; step += 5_000) {
@@ -800,15 +814,168 @@ describe('managed WhatsApp pairing states', () => {
     expect(link.view()).toMatchObject({ state: 'expired', reason: 'timeout' })
   })
 
+  const states = {
+    absent: () => {},
+    prepared: (f: Fixture) => f.sync(),
+    awaiting_scan: (f: Fixture) => f.pair(),
+    linked_unapproved: (f: Fixture) => f.linked(),
+    ready: (f: Fixture) => f.ready(),
+    expired: (f: Fixture) => {
+      f.pair()
+      f.send({ type: 'failed', reason: 'timeout' })
+    },
+    failed: (f: Fixture) => {
+      f.pair()
+      f.send({ type: 'failed', reason: 'bridge_exited' })
+    },
+    cancelled: (f: Fixture) => f.link.cancel({ attemptId: f.pair().attemptId }),
+    unlinked: (f: Fixture) => f.link.unlink({ expectedGeneration: f.ready().generation })
+  }
+
+  it.each(Object.keys(states) as (keyof typeof states)[])(
+    'refuses every answer and owner result over a damaged file in state %s',
+    (state) => {
+      for (const file of ['whatsapp.json', 'whatsapp-link.token']) {
+        for (const damage of ['changed', 'truncated', 'missing', 'unreadable'] as const) {
+          const f = setup()
+          states[state](f)
+          const before = f.link.view()
+          expect(before.state).toBe(state)
+          const path = join(f.root, 'standalone', file)
+          const good = existsSync(path) ? readFileSync(path, 'utf8') : undefined
+          // A record that was never written cannot go missing.
+          if (good === undefined && damage === 'missing') continue
+          if (damage === 'missing') rmSync(path)
+          else if (damage === 'unreadable') {
+            if (good === undefined) writeFileSync(path, '', { mode: 0o600 })
+            chmodSync(path, 0)
+          } else {
+            const changed = file === 'whatsapp.json' ? (good ?? '') + ' ' : 'e'.repeat(64) + '\n'
+            writeFileSync(path, damage === 'changed' ? changed : (good ?? '{"a":1}').slice(0, 5), { mode: 0o600 })
+          }
+          const left = () => {
+            if (!existsSync(path)) return 'missing'
+            const mode = statSync(path).mode & 0o777
+            return mode === 0 ? 'unreadable' : readFileSync(path, 'utf8')
+          }
+          const damaged = left()
+          const at = { attemptId: before.attemptId ?? randomUUID(), generation: before.generation }
+          const entries = {
+            sync: () => f.link.sync(syncBody(f.runtimeId, { session: before.attemptId })),
+            event: () =>
+              f.link.event({ schemaVersion: 3, runtimeId: f.runtimeId, ...at, type: 'linked', account: ACCOUNT }),
+            view: () => f.link.view(),
+            pair: () => f.link.pair({ expectedGeneration: before.generation }),
+            code: () => f.link.code({ attemptId: at.attemptId }),
+            cancel: () => f.link.cancel({ attemptId: at.attemptId }),
+            confirm: () => f.link.confirm({ attemptId: at.attemptId }),
+            unlink: () => f.link.unlink({ expectedGeneration: before.generation })
+          }
+          for (const [name, entry] of Object.entries(entries))
+            expect(refusal(entry), `${file} ${damage} ${name}`).toEqual(UNAVAILABLE)
+          expect(left(), `${file} ${damage}`).toBe(damaged)
+          // The exact file returns: the link answers again, from the same record.
+          if (good === undefined) rmSync(path)
+          else {
+            if (existsSync(path)) chmodSync(path, 0o600)
+            writeFileSync(path, good, { mode: 0o600 })
+          }
+          expect(f.link.view(), `${file} ${damage}`).toMatchObject({ state, online: false })
+        }
+      }
+    }
+  )
+
+  it('drops the code, and offers nothing online before a new judgement, after a file returns', () => {
+    const f = setup()
+    const { attemptId } = f.pair()
+    f.send({ type: 'code', size: 21, modules: MODULES, expiresInMs: 60_000 })
+    const token = join(f.root, 'standalone', 'whatsapp-link.token')
+    const good = readFileSync(token, 'utf8')
+    writeFileSync(token, 'e'.repeat(64) + '\n')
+    expect(refusal(() => f.link.code({ attemptId }))).toEqual(UNAVAILABLE)
+    writeFileSync(token, good)
+    expect(refusal(() => f.link.code({ attemptId }))).toEqual([409, 'code_pending'])
+
+    const run = setup()
+    run.ready()
+    run.connected()
+    const path = join(run.root, 'standalone', 'whatsapp-link.token')
+    const original = readFileSync(path, 'utf8')
+    writeFileSync(path, 'e'.repeat(64) + '\n')
+    expect(refusal(run.connected)).toEqual(UNAVAILABLE)
+    writeFileSync(path, original)
+    expect(run.link.view().online).toBe(false)
+    expect(run.connected().desired).toBe('run')
+    expect(run.link.view().online).toBe(true)
+  })
+
+  it('refuses over damage while a write is pending, and finishes that write once the file is back', () => {
+    const f = setup()
+    const attemptId = f.linked()
+    const directory = join(f.root, 'standalone')
+    const path = join(directory, 'whatsapp.json')
+    const good = stored(f.root)
+    chmodSync(directory, 0o500)
+    try {
+      expect(() => f.link.confirm({ attemptId })).toThrow()
+      expect(f.sync().desired).toBe('idle')
+    } finally {
+      chmodSync(directory, 0o700)
+    }
+    writeFileSync(path, '{}\n')
+    expect(refusal(f.sync)).toEqual(UNAVAILABLE)
+    expect(stored(f.root)).toBe('{}\n')
+    writeFileSync(path, good)
+    expect(f.sync().desired).toBe('run')
+  })
+
+  it('keeps an account report while a file is damaged, and judges it afterwards', () => {
+    const f = setup()
+    f.ready()
+    const path = join(f.root, 'standalone', 'whatsapp.json')
+    const good = stored(f.root)
+    writeFileSync(path, '{}\n')
+    expect(refusal(() => f.connected(OTHER))).toEqual(UNAVAILABLE)
+    writeFileSync(path, good)
+    expect(f.sync().desired).toBe('idle')
+    expect(f.link.view()).toMatchObject({ state: 'failed', reason: 'wrong_account' })
+  })
+
+  it('counts a code from its own clocks, whatever the wall clock did', () => {
+    let wall = Date.parse('2030-01-01T00:00:00.000Z')
+    let mono = 0
+    const link = createWhatsAppLink({
+      dataRoot: tmpDir('aira-wa-'),
+      bundleId,
+      buildSha: BUILD,
+      now: () => new Date(wall),
+      monotonic: () => mono
+    })
+    mono += 10_000
+    const id = randomUUID()
+    link.sync(syncBody(id))
+    const { attemptId, generation } = link.pair({ expectedGeneration: 0 })
+    wall -= 3_600_000
+    const event = { schemaVersion: 3, runtimeId: id, attemptId, generation, type: 'code', size: 21, modules: MODULES }
+    link.event({ ...event, expiresInMs: 8_000 })
+    expect(link.code({ attemptId }).expiresAt).toBe(new Date(wall + 8_000).toISOString())
+    mono += 8_000
+    link.sync(syncBody(id, { phase: 'pairing' }))
+    expect(refusal(() => link.code({ attemptId }))).toEqual([410, 'code_expired'])
+  })
+
   it('refuses bodies outside the strict shapes', () => {
     const { link, sync, send, pair } = setup()
     expect(refusal(() => sync({ extra: true }))).toEqual([400, 'invalid_body'])
     const attempt = pair()
-    const expiresAt = '2030-01-01T00:00:01.000Z'
+    const expiresInMs = 1
     for (const body of [
-      { type: 'code', size: 22, modules: '1'.repeat(484), expiresAt },
-      { type: 'code', size: 21, modules: MODULES.slice(1), expiresAt },
+      { type: 'code', size: 22, modules: '1'.repeat(484), expiresInMs },
+      { type: 'code', size: 21, modules: MODULES.slice(1), expiresInMs },
       { type: 'code', size: 21, modules: MODULES, ttlMs: 1 },
+      { type: 'code', size: 21, modules: MODULES, expiresAt: '2030-01-01T00:00:01.000Z' },
+      { type: 'code', size: 21, modules: MODULES, expiresInMs: 0 },
       { type: 'connected', account: ACCOUNT },
       { type: 'linked', account: ACCOUNT + '@s.whatsapp.net' },
       { type: 'linked', account: ACCOUNT, extra: 1 }
@@ -920,8 +1087,8 @@ describe('managed WhatsApp routes', () => {
     const { attemptId, generation } = (await paired.json()) as { attemptId: string; generation: number }
     const base = { schemaVersion: 3, runtimeId, attemptId, generation }
     expect((await owner('/code', { attemptId })).status).toBe(409)
-    const expiresAt = new Date(f.time.now().getTime() + 60_000).toISOString()
-    expect((await link('event', { ...base, type: 'code', size: 21, modules: MODULES, expiresAt })).status).toBe(200)
+    const drawn = { ...base, type: 'code', size: 21, modules: MODULES, expiresInMs: 60_000 }
+    expect((await link('event', drawn)).status).toBe(200)
     const code = await owner('/code', { attemptId })
     expect(code.headers.get('cache-control')).toBe('no-store')
     expect(await code.json()).toMatchObject({ size: 21, modules: MODULES })
@@ -952,6 +1119,31 @@ describe('managed WhatsApp routes', () => {
       expect(failure).toBe('the standalone private credentials must all differ')
       expect(logs.join('\n')).not.toContain(value)
     }
+  })
+
+  it('answers 503 on the routes while a file is damaged under a running core', async () => {
+    const root = tmpDir('aira-wa-live-')
+    const f = await start(root)
+    const runtimeId = randomUUID()
+    const sync = () =>
+      fetch(f.gateway + '/v3/aira/link/sync', {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + f.link, 'content-type': 'application/json' },
+        body: JSON.stringify(syncBody(runtimeId))
+      })
+    expect((await sync()).status).toBe(200)
+    writeFileSync(join(root, 'standalone', 'whatsapp.json'), '{}\n')
+    for (const [route, init] of [
+      ['', {}],
+      ['/pair', { method: 'POST', body: '{"expectedGeneration":0}' }]
+    ] as const) {
+      const response = await fetch(f.site + '/owner-api/core/whatsapp' + route, {
+        ...init,
+        headers: { 'x-tolongai-token': f.owner, 'content-type': 'application/json' }
+      })
+      expect([response.status, await response.json()]).toEqual([503, { error: 'whatsapp_unavailable' }])
+    }
+    expect((await sync()).status).toBe(503)
   })
 
   it('starts with WhatsApp closed when a private file is damaged, and leaves the file alone', async () => {

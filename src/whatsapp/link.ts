@@ -6,7 +6,6 @@ import { ensurePrivateToken, verifyStandaloneOwnerToken } from '../config/standa
 import {
   accountSchema,
   bundleIdSchema,
-  CODE_MAX_TTL_MS,
   eventSchema,
   LINK_LOSS_MS,
   LINK_TOKEN_FILE,
@@ -132,6 +131,7 @@ export function createWhatsAppLink(options: LinkOptions) {
   if (new Set(tokens).size !== tokens.length) throw new Error('private credentials are not separate')
   const token = tokens[2]!
   const path = join(options.dataRoot, 'standalone', 'whatsapp.json')
+  const tokenPath = join(options.dataRoot, 'standalone', LINK_TOKEN_FILE)
   const startedAt = monotonic()
 
   /** The exact text last known to be stored. */
@@ -226,20 +226,31 @@ export function createWhatsAppLink(options: LinkOptions) {
       lost !== record.generation &&
       current.session === record.attemptId &&
       (current.account === null || current.account === record.account) &&
-      !options.hermesActive?.() &&
-      storedAsKnown()
+      !options.hermesActive?.()
     )
   }
 
-  /** Reads the record again. A difference or a failure is doubt, and `recover` then leaves the file alone. */
-  function storedAsKnown(): boolean {
+  /** Both files are still the loaded ones. An own publication of unknown durability is not damage. */
+  function filesIntact(): boolean {
     try {
-      if (readPrivateText(path, 4096) === published) return true
+      const stored = readPrivateText(path, 4096)
+      const known = stored === published || (pending !== undefined && stored === encode(pending.next))
+      return known && readPrivateText(tokenPath, 65) === token + '\n'
     } catch {
-      // An unreadable record is as doubtful as a different one.
+      return false
     }
+  }
+
+  /**
+   * Every answer to the runtime and every owner result passes here first. Damage is doubt: nothing is overwritten, the
+   * code is dropped, and the link answers again once both exact files are back and `recover` has written the record.
+   */
+  function requireIntact(): void {
+    if (filesIntact()) return
     pending ??= { next: record }
-    return false
+    if (runtime) runtime.judged = false
+    code = undefined
+    throw new LinkError(503, 'whatsapp_unavailable')
   }
 
   /** A contradiction outranks whatever was pending: a recovery never opens the link over it. */
@@ -274,6 +285,7 @@ export function createWhatsAppLink(options: LinkOptions) {
   /** For readers: a failure leaves the doubt in place, and the answer shows the record in memory, offline. */
   function tryRefresh(): void {
     try {
+      requireIntact()
       guarded(refresh)
     } catch {
       // Closed. The next synchronization tries again.
@@ -301,12 +313,14 @@ export function createWhatsAppLink(options: LinkOptions) {
   }
 
   function view(): LinkView {
+    requireIntact()
     tryRefresh()
     return guarded(snapshot)
   }
 
   /** An owner's change. It starts from a recovered record or not at all. */
   function change(apply: () => void): LinkView {
+    requireIntact()
     return guarded(() => {
       refresh()
       apply()
@@ -338,6 +352,7 @@ export function createWhatsAppLink(options: LinkOptions) {
     })
 
   function readCode(input: unknown) {
+    requireIntact()
     guarded(refresh)
     const { attemptId } = parse(attemptBody, input)
     if (record.state !== 'awaiting_scan' || record.attemptId !== attemptId) throw new LinkError(410, 'code_expired')
@@ -433,6 +448,7 @@ export function createWhatsAppLink(options: LinkOptions) {
     // Only the phase tells whether a bridge exists: a kept account outlives its bridge.
     const hasBridge = data.phase === 'pairing' || data.phase === 'running' || data.phase === 'stopping'
     if (starting() && !hasBridge) {
+      requireIntact()
       // No answer for an account without a bridge: the runtime keeps it and reports it again.
       if (data.account !== null) throw new LinkError(503, 'starting')
       // No lease and no change: the bridge that may still be running has not reported yet.
@@ -451,6 +467,7 @@ export function createWhatsAppLink(options: LinkOptions) {
       connected: data.connected
     })
     noteContradictions(data)
+    requireIntact()
     try {
       return guarded(() => {
         judge(current)
@@ -472,17 +489,16 @@ export function createWhatsAppLink(options: LinkOptions) {
       case 'code':
         if (record.state !== 'awaiting_scan') throw stale()
         {
-          const expiresAt = Date.parse(data.expiresAt)
-          if (expiresAt > now().getTime() + CODE_MAX_TTL_MS) throw new LinkError(400, 'invalid_body')
           // A code is taken once: a repeat extends nothing, and an earlier one never comes back.
           const print = createHash('sha256').update(data.modules).digest('hex')
-          if (expiresAt <= now().getTime() || shown.has(print) || shown.size >= MAX_CODES) return
+          if (shown.has(print) || shown.size >= MAX_CODES) return
           shown.add(print)
+          // Both ends come from the core's own clocks: the wall one for the owner, the monotonic one to decide.
           code = {
             size: data.size,
             modules: data.modules,
-            expiresAt: Math.min(expiresAt, Date.parse(record.expiresAt!)),
-            deadline: monotonic() + (expiresAt - now().getTime())
+            expiresAt: Math.min(now().getTime() + data.expiresInMs, Date.parse(record.expiresAt!)),
+            deadline: monotonic() + data.expiresInMs
           }
           return
         }
@@ -509,6 +525,7 @@ export function createWhatsAppLink(options: LinkOptions) {
     const data = parse(eventSchema, input)
     // Not heard yet, so not refused for good: the runtime sends it again.
     if (starting() && runtime?.id !== data.runtimeId) throw new LinkError(503, 'starting')
+    requireIntact()
     guarded(() => apply(data))
   }
 
