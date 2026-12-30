@@ -26,6 +26,7 @@ from .result import (
 TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+MIN_DISK_BYTES = 2 * 1024 ** 3
 
 
 @dataclass
@@ -356,7 +357,7 @@ def verify_native_image(ref):
 def preflight(home):
     check_native_platform()
     ancestor = _ancestor(home)
-    if shutil.disk_usage(ancestor).free < 2 * 1024 ** 3:
+    if shutil.disk_usage(ancestor).free < MIN_DISK_BYTES:
         raise prereq_error("disk_full", "At least 2 GiB of host space is needed.", "Free disk space and retry.")
     if not os.access(ancestor, os.W_OK | os.X_OK):
         raise prereq_error("path_unwritable", "The installation path is not writable.", "Choose another --home.")
@@ -731,9 +732,20 @@ def _commit(home, manifest, verified, checks, warnings, opts, operation_id):
     return result
 
 
+def planned_image(known, explicit=None):
+    """The image reference that a setup of an uncommitted installation uses."""
+    return explicit or (_ref_from_env(known) if known else compose.default_image_ref())
+
+
+def staged_ports(known, site_port=None, core_port=None):
+    """Explicit ports, else the ones a prepared installation saved. None leaves the choice to `pick_ports`."""
+    return tuple(flag if flag is not None else int(known[key]) if known.get(key) else None
+                 for flag, key in ((site_port, "AIRA_SITE_PORT"), (core_port, "AIRA_PORT")))
+
+
 def _fresh(home, manifest, opts, checks, warnings, operation_id):
     known = compose.parse_env_file(home / ".env")
-    image = opts.image or (_ref_from_env(known) if known else compose.default_image_ref())
+    image = planned_image(known, opts.image)
     management, release = management_for_ref(image)
     if manifest is None:
         # UUID project names cannot collide with an unrelated checkout or basename.
@@ -750,8 +762,7 @@ def _fresh(home, manifest, opts, checks, warnings, operation_id):
         return _commit(home, manifest, _verify(home, manifest, "standalone", manifest.project, checks, warnings),
                        checks, warnings, opts, operation_id)
     # Do not silently move a staged port on resume, but accept an explicit pre-commit repair override.
-    explicit_site = opts.site_port if opts.site_port is not None else int(known["AIRA_SITE_PORT"]) if known.get("AIRA_SITE_PORT") else None
-    explicit_core = opts.core_port if opts.core_port is not None else int(known["AIRA_PORT"]) if known.get("AIRA_PORT") else None
+    explicit_site, explicit_core = staged_ports(known, opts.site_port, opts.core_port)
     site, core = pick_ports(explicit_site, explicit_core)
     _runtime(opts, warnings)
     template, config = launcher.template_sources(opts.repo_root)
@@ -829,6 +840,16 @@ def _existing(home, manifest, opts, checks, warnings, operation_id):
     return _commit(home, manifest, verified, checks, warnings, opts, operation_id)
 
 
+def refuse_foreign_target(home):
+    """Setup never writes into a source checkout or into a directory that holds someone else's files."""
+    if is_checkout_dir(home):
+        raise conflict_error("install_ambiguous", "Refusing to overwrite a source checkout.",
+                             recovery="Select a separate installation directory with --home.")
+    if home.exists() and not looks_like_install(home) and any(p.name != "deploy.lock" for p in home.iterdir()):
+        raise conflict_error("install_ambiguous", "The selected directory contains unrelated files.",
+                             recovery="Choose a new empty installation directory.")
+
+
 def run_setup(opts):
     op = operations.new_operation_id()
     timer = operations.Timer()
@@ -837,12 +858,7 @@ def run_setup(opts):
     stage = "discover"
     try:
         home, _ = resolve_home(opts.home)
-        if is_checkout_dir(home):
-            raise conflict_error("install_ambiguous", "Refusing to overwrite a source checkout.",
-                                 recovery="Select a separate installation directory with --home.")
-        if home.exists() and not looks_like_install(home) and any(p.name != "deploy.lock" for p in home.iterdir()):
-            raise conflict_error("install_ambiguous", "The selected directory contains unrelated files.",
-                                 recovery="Choose a new empty installation directory.")
+        refuse_foreign_target(home)
         stage = "preflight"
         checks.extend(preflight(home))
         if not home.exists():

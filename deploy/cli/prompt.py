@@ -1,0 +1,140 @@
+"""A single-choice terminal prompt, standard library only (docs/trd/guided-start.md#terminal-behavior)."""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import select
+import signal
+import sys
+import termios
+import textwrap
+import tty
+
+WIDTH = 60
+# How long the bytes of an escape sequence may lag behind its first byte. A lone Esc is silent for longer.
+ESCAPE_WAIT_S = 0.1
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+
+
+class Stopped(BaseException):
+    """A signal or a closed terminal ends the run. Like KeyboardInterrupt, no `except Exception` catches it."""
+
+
+def wrap(text: str, indent: str = "") -> list[str]:
+    """Lines of at most 60 columns. A path, address or command word is never broken."""
+    return textwrap.wrap(text, WIDTH, initial_indent=indent, subsequent_indent=indent,
+                         break_long_words=False, break_on_hyphens=False) or [""]
+
+
+def say(text: str = "", indent: str = "") -> None:
+    sys.stdout.write("\n".join(wrap(text, indent)) + "\n")
+    sys.stdout.flush()
+
+
+def _stop(number, frame):
+    raise Stopped()
+
+
+@contextlib.contextmanager
+def _handlers(handler):
+    saved = [(number, signal.signal(number, handler)) for number in STOP_SIGNALS]
+    try:
+        yield
+    finally:
+        for number, previous in saved:
+            signal.signal(number, previous)
+
+
+def stop_signals():
+    """SIGTERM and SIGHUP unwind the stack, so every `finally` restores the terminal."""
+    return _handlers(_stop)
+
+
+def default_signals():
+    """The signal behavior of any other command, for the time another command's action runs."""
+    return _handlers(signal.SIG_DFL)
+
+
+@contextlib.contextmanager
+def keys_mode(fd: int):
+    """Single keys without echo. Ctrl+C stays a signal. Keys typed earlier are discarded and answer nothing."""
+    saved = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd, termios.TCSAFLUSH)
+        # A suspended process would come back without this mode, so Ctrl+Z is a key like any other here.
+        mode = termios.tcgetattr(fd)
+        mode[6][termios.VSUSP] = b"\x00"
+        termios.tcsetattr(fd, termios.TCSADRAIN, mode)
+        yield
+    finally:
+        # A terminal that has hung up has no mode left to restore.
+        with contextlib.suppress(termios.error):
+            termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+
+
+def _byte(fd: int, timeout: float | None) -> bytes | None:
+    if not select.select([fd], [], [], timeout)[0]:
+        return None
+    value = os.read(fd, 1)
+    if not value:
+        raise Stopped()
+    return value
+
+
+def read_key(fd: int, timeout: float | None = None) -> str | None:
+    """`up`, `down`, `enter`, `esc` or `other`; None when no key came in time."""
+    first = _byte(fd, timeout)
+    if first is None:
+        return None
+    if first in (b"\r", b"\n"):
+        return "enter"
+    if first == b"\x03":
+        raise KeyboardInterrupt
+    if first != b"\x1b":
+        return "other"
+    second = _byte(fd, ESCAPE_WAIT_S)
+    if second is None or second == b"\x1b":
+        return "esc"
+    if second not in (b"[", b"O"):
+        return "other"
+    sequence = b""
+    while (value := _byte(fd, ESCAPE_WAIT_S)) is not None:
+        sequence += value
+        if 0x40 <= value[0] <= 0x7E:
+            break
+    return {b"A": "up", b"B": "down"}.get(sequence, "other")
+
+
+def _draw(choices, selected: int) -> None:
+    color = "" if os.environ.get("NO_COLOR") else "\x1b[36m"
+    for index, label in enumerate(choices):
+        line = ("> " if index == selected else "  ") + label
+        if color and index == selected:
+            line = color + line + "\x1b[0m"
+        sys.stdout.write("\r\x1b[2K" + line + "\n")
+
+
+def choose(question: str, choices: list[str], *, back: bool = False) -> int | None:
+    """Ask one question. The first choice is highlighted and the highlight never wraps around. None means Esc."""
+    fd = sys.stdin.fileno()
+    selected = 0
+    with keys_mode(fd):
+        say()
+        say(question)
+        _draw(choices, selected)
+        say(f"Up/Down move, Enter chooses, Esc {'goes back' if back else 'pauses'}.")
+        while True:
+            key = read_key(fd)
+            if key == "enter":
+                return selected
+            if key == "esc":
+                return None
+            moved = max(0, min(len(choices) - 1, selected + {"up": -1, "down": 1}.get(key, 0)))
+            if moved != selected:
+                selected = moved
+                # Over the choices and the hint, which stays.
+                sys.stdout.write(f"\x1b[{len(choices) + 1}A")
+                _draw(choices, selected)
+                sys.stdout.write("\x1b[1B\r")
+                sys.stdout.flush()

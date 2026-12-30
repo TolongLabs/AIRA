@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 import argparse
-import getpass
 import os
 import shutil
-import socket
 import subprocess
 import sys
 from pathlib import Path
 
 from . import (
     backup, compose, configure, diagnostics, hermes, hermes_versions,
-    install, launcher, login, notices, operations, pack, update, whatsapp,
+    install, launcher, login, notices, operations, pack, start, update, whatsapp,
 )
 from .result import CommandError, args_error, conflict_error, emit, error_envelope, ok_envelope, operational_error
 
@@ -62,6 +60,11 @@ def build_parser():
     _globals(login_parser, True)
     login_parser.add_argument("--new", action="store_true",
                               help="Make a new owner token; every signed-in browser must sign in again.")
+    start_parser = sub.add_parser("start", help="Guide a new owner to a verified WhatsApp reply.")
+    _globals(start_parser, True)
+    _browser_flags(start_parser)
+    # What `setup` and `whatsapp prepare` read; the guided start offers none of them.
+    start_parser.set_defaults(site_port=None, core_port=None, image=None, yes=False)
     status = sub.add_parser("status", help="Read-only installation and runtime state.")
     _globals(status, True)
     doctor = sub.add_parser("doctor", help="Run read-only installation diagnostics.")
@@ -276,17 +279,7 @@ def cmd_login(args, op):
         err = operational_error("service_stopped" if service == "stopped" else "health_timeout",
                                 "The dashboard service is not available.", "login", recovery)
         return error_envelope("login", op, err, report["state"], report["checks"], report["warnings"], dashboard)
-    site_url = dashboard["url"]
-    if args.new:
-        with install.DeployLock(home):
-            token = login.replace_owner_token(home, manifest, path, dashboard, standalone)
-    else:
-        token = install.read_owner_token(path, standalone=standalone)
-        if not login.LINK_TOKEN.fullmatch(token):
-            raise operational_error("owner_auth_failed", "The owner token has characters a sign-in link cannot carry.",
-                                    "login", "Run aira login --new to make a new one.")
-    lines = login.sign_in_lines(site_url, token, path, ssh_connection=os.environ.get("SSH_CONNECTION"),
-                                user=getpass.getuser(), host_name=socket.gethostname(), new=bool(args.new))
+    lines, path = login.owner_link(home, manifest, report, bool(args.new))
     sys.stdout.write("\n".join(lines) + "\n")
     result = _envelope("login", op, report)
     result["login"] = {"tokenFile": str(path), "newToken": bool(args.new)}
@@ -326,6 +319,8 @@ def main(argv=None, repo_root=None):
             result = cmd_dashboard(args, op)
         elif command == "login":
             result = cmd_login(args, op)
+        elif command == "start":
+            result = start.run_start(args, op, _open)
         elif command == "status":
             home, _, report = _report(args)
             result = _envelope("status", op, report)

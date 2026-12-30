@@ -1328,6 +1328,20 @@ def _still_approved(args, shown, detail):
         raise _conflict("The WhatsApp runtime changed while the command waited. Repeat it to review the new plan.")
 
 
+def apply_reviewed(args, home, detail, shown, asked=True):
+    """Prepare under the lock, after the owner saw `detail` and `shown`, its identity. `asked` is False when nothing had
+    to change, so nothing was confirmed. Returns plan and detail."""
+    with install.DeployLock(home):
+        manifest = install.read_manifest(home)
+        planned = plan(args, home, manifest)
+        # What was shown can also have been finished by another command meanwhile.
+        if asked or not planned["unchanged"]:
+            _still_approved(args, (detail, shown), (_detail(home, manifest, planned, False), planned["identity"]))
+        detail = _detail(home, manifest, planned, True)
+        apply(home, manifest, planned)
+    return planned, detail
+
+
 def _require_standalone(manifest):
     if not manifest or manifest.mode != "standalone":
         raise conflict_error("standalone_required", "This is not a standalone installation.")
@@ -1347,15 +1361,7 @@ def _run(args, home, manifest):
             asked = not planned["unchanged"]
             if asked:
                 _confirm(args, "Prepare and start the WhatsApp runtime?", detail)
-            with install.DeployLock(home):
-                manifest = install.read_manifest(home)
-                planned = plan(args, home, manifest)
-                # What was shown can also have been finished by another command meanwhile.
-                if asked or not planned["unchanged"]:
-                    _still_approved(args, (detail, shown),
-                                    (_detail(home, manifest, planned, False), planned["identity"]))
-                detail = _detail(home, manifest, planned, True)
-                apply(home, manifest, planned)
+            planned, detail = apply_reviewed(args, home, detail, shown, asked)
         return planned["report"], detail
 
     root = home / "whatsapp"

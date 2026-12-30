@@ -513,7 +513,8 @@ and the link. `aira dashboard` prints the same same-port tunnel and ends with a 
 
 Global flags: `--home PATH`, `--json`, `--non-interactive`. `--help` and `--version` are install-independent.
 `setup` takes `--site-port`, `--core-port`, `--image`, `--no-open`; `dashboard` takes
-`--open`, `--no-open`, `--show-token`; `login` takes `--new`. `status` and `doctor` are read-only. Config, attach, logs,
+`--open`, `--no-open`, `--show-token`; `login` takes `--new`; `start` takes `--open` and `--no-open`
+([Guided Start](guided-start.md)). `status` and `doctor` are read-only. Config, attach, logs,
 and update follow their typed contracts as integrated, not generic file or host operations.
 [Update notices](#update-notices) are `update` subcommands.
 
