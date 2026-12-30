@@ -183,7 +183,8 @@ function minutesQuiet(row: SessionRow, now: Date): number {
   return Math.max(0, (now.getTime() - Date.parse(row.lastSeenAt)) / 60000)
 }
 
-const quietAfter = 30
+/** Minutes without a call before a session counts as not active. */
+export const quietAfter = 30
 
 function state(row: SessionRow, now: Date): string {
   const minutes = minutesQuiet(row, now)

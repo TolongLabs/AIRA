@@ -65,7 +65,8 @@ async function fixture(migrate = false) {
     report: vi.fn<AgentsService['report']>(() => ({ delivery: 'dm', repeated: true })),
     ask: vi.fn<AgentsService['ask']>(() => ({ question_id: 'q_test', delivery: 'held', expires_at })),
     startFile: () => ({ token: 'test_upload', expires_at }),
-    storeFile: vi.fn<AgentsService['storeFile']>()
+    storeFile: vi.fn<AgentsService['storeFile']>(),
+    leave: vi.fn<AgentsService['leave']>()
   } satisfies AgentsService
   const server = createAgentServer(runtime, login, service)
   expect(server.listening).toBe(false)

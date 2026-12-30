@@ -80,7 +80,7 @@ Where the record came from.
 ## Architecture
 
 Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and
-social readers. 172 records, in ID order.
+social readers. 174 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -257,6 +257,7 @@ social readers. 172 records, in ID order.
 | ADR-0238 | 2026-12-30 | [Verify Web Photos at the Recipient][ADR-0238]                                          | Accepted                                                      |
 | ADR-0250 | 2026-12-30 | [Let People Request Agent Access From Their DM][ADR-0250]                               | Accepted                                                      |
 | ADR-0256 | 2026-12-30 | [Run Only the Pinned Bridge for WhatsApp Pairing][ADR-0256]                             | Accepted                                                      |
+| ADR-0261 | 2026-12-30 | [Let an Ended Session Leave Without a Login][ADR-0261]                                  | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -306,6 +307,7 @@ social readers. 172 records, in ID order.
 [ADR-0237]: 0237-answer-image-questions-with-pixels.md
 [ADR-0238]: 0238-verify-web-photos-at-the-recipient.md
 [ADR-0250]: 0250-let-people-request-agent-access-from-their-dm.md
+[ADR-0261]: 0261-let-an-ended-session-leave-without-a-login.md
 [ADR-0181]: 0181-recover-malformed-api-replies.md
 [ADR-0180]: 0180-fetch-only-verified-youtube-shorts.md
 [ADR-0001]: 0001-build-the-core-as-a-typescript-service-on-node-24.md
@@ -546,7 +548,7 @@ The owner site: its front end, write protection, hosting and footer editing. 14 
 
 ## Deployment
 
-Images, deploys, repository process, records of failures and retention checks. 25 records, in ID order.
+Images, deploys, repository process, records of failures and retention checks. 26 records, in ID order.
 
 | ID       | Date       | Decision                                                               | Status                   |
 | -------- | ---------- | ---------------------------------------------------------------------- | ------------------------ |

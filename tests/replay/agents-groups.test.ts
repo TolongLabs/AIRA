@@ -831,6 +831,7 @@ describe('agents groups replay (UAT 11-22)', () => {
         'factsLine',
         'ingress',
         'inspect',
+        'leave',
         'lookup',
         'poll',
         'prepare',
