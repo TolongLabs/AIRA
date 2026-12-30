@@ -230,6 +230,11 @@ export async function createApp(options: AppOptions): Promise<App> {
   })
   const logger = options.logger ?? createLogger({ level: config.log.level, module: 'core', redactor })
   if (redactor.weak.length > 0) logger.warn('records.weak_secret', { keys: redactor.weak })
+  // A candidate being verified on the real data (docs/trd/deployment.md#candidate-standby): it serves requests and
+  // starts nothing that works on its own. A standalone core has no candidate, so it ignores the flag.
+  const standby = !standalone && options.env['AIRA_STANDBY'] === '1'
+  if (standby) logger.info('core.standby', {})
+  else if (options.env['AIRA_STANDBY'] === '1') logger.warn('core.standby_ignored', { reason: 'standalone' })
   const configStatusHolder = createConfigStatus({
     config,
     ...(!standalone && options.configPath !== undefined ? { configPath: options.configPath } : {}),
@@ -585,12 +590,16 @@ export async function createApp(options: AppOptions): Promise<App> {
     // written at start-up, which is the reminders' start-up reconciliation, and after every change.
     const schedule = {
       sync: () => {
-        if (!standalone) writeScheduleFile(storage, paths.root, now)
+        if (!standalone && !standby) writeScheduleFile(storage, paths.root, now)
       }
     }
-    if (!standalone) logger.info('schedule.written', { reminders: writeScheduleFile(storage, paths.root, now) })
+    if (!standalone && !standby)
+      logger.info('schedule.written', { reminders: writeScheduleFile(storage, paths.root, now) })
     pruneGroupContext(storage, standalone)
-    writeChatFlags(storage, paths.root, packs)
+    const syncChatFlags = () => {
+      if (!standby) writeChatFlags(storage, paths.root, packs)
+    }
+    syncChatFlags()
     const registry = createToolRegistry({ storage, config, logger: logger.child({ module: 'tools' }), redactor, now })
     const exaKey = env['EXA_API_KEY']
     const serpKey = env['SERPAPI_API_KEY']
@@ -743,7 +752,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       })
     })
     // No background model work while the standalone chatbot is inactive.
-    if (!standalone) closers.push(worker.start(1000))
+    if (!standalone && !standby) closers.push(worker.start(1000))
     const agents = standalone
       ? undefined
       : integrateAgents({
@@ -756,6 +765,7 @@ export async function createApp(options: AppOptions): Promise<App> {
           packs,
           gatewayToken: legacyToken,
           diskOk: () => started.diskGuard.state().level === 'ok',
+          standby,
           api: mainRole?.normal
         })
     if (agents) closers.push(agents.close)
@@ -854,8 +864,10 @@ export async function createApp(options: AppOptions): Promise<App> {
       now,
       onFailure: () => alerter.raise('feedback_sync_failed', {})
     })
-    closers.push(feedback.start(config.feedback.pollMinutes * 60_000))
-    void feedback.tick()
+    if (!standby) {
+      closers.push(feedback.start(config.feedback.pollMinutes * 60_000))
+      void feedback.tick()
+    }
     // The lessons and library tools, behind `features.lessons`.
     // No lyrics provider is built, so the lyrics tools stay hidden.
     if (!standalone) registerLessonTools(registry, { ...options.ports, filesDir: paths.files })
@@ -1045,12 +1057,13 @@ export async function createApp(options: AppOptions): Promise<App> {
         now
       })
       memory = memoryWorker
-      closers.push(memoryWorker.start(MEMORY_TICK_MS))
+      if (!standby) closers.push(memoryWorker.start(MEMORY_TICK_MS))
     }
 
     // The gateway's failure helper reads the default pack's unavailable line from the data volume.
     let writtenLine: string | undefined
     const refreshUnavailableLine = (): void => {
+      if (standby) return
       try {
         const id = storage.read((db): string | undefined => {
           const row = db.prepare("SELECT value FROM setting WHERE level = 'global' AND key = 'character'")
@@ -1083,17 +1096,18 @@ export async function createApp(options: AppOptions): Promise<App> {
       storageFault('storage_error', error)
     )
     const offsite = createOffsite({ config, env, storage, alerter, logger, now })
-    const stopSnapshots = startSnapshotTimer(storage, paths.snapshots, {
-      everyMin: config.backup.everyMin,
-      keepDays: config.backup.keepDays,
-      now,
-      redactor,
-      onError: (error) => storageFault('backup_failed', error, true),
-      onResult: (result) => {
-        if (result.state === 'verified') logger.info('storage.snapshot', { file: result.file })
-      },
-      onVerified: (file) => offsite.ship(file)
-    })
+    const startSnapshots = () =>
+      startSnapshotTimer(storage, paths.snapshots, {
+        everyMin: config.backup.everyMin,
+        keepDays: config.backup.keepDays,
+        now,
+        redactor,
+        onError: (error) => storageFault('backup_failed', error, true),
+        onResult: (result) => {
+          if (result.state === 'verified') logger.info('storage.snapshot', { file: result.file })
+        },
+        onVerified: (file) => offsite.ship(file)
+      })
     let retentionRunning: Promise<void> | undefined
     const checkRetention = (): Promise<void> => {
       if (retentionRunning) return retentionRunning
@@ -1168,14 +1182,17 @@ export async function createApp(options: AppOptions): Promise<App> {
         })
       return retentionRunning
     }
-    closers.push(stopDiskGuard, stopSnapshots, offsite.start())
-    await checkRetention()
-    const retention = setInterval(() => void checkRetention(), 3_600_000)
-    retention.unref()
-    closers.push(async () => {
-      clearInterval(retention)
-      await retentionRunning
-    })
+    closers.push(stopDiskGuard)
+    if (!standby) {
+      closers.push(startSnapshots(), offsite.start())
+      await checkRetention()
+      const retention = setInterval(() => void checkRetention(), 3_600_000)
+      retention.unref()
+      closers.push(async () => {
+        clearInterval(retention)
+        await retentionRunning
+      })
+    }
 
     // Step 6: report ready. Service readiness is independent of chatbot readiness in standalone mode
     // (docs/trd/system.md#standalone-service-readiness): health reports ready while turns stay refused.
@@ -1325,6 +1342,7 @@ export async function createApp(options: AppOptions): Promise<App> {
           }),
       afterTurn: refreshUnavailableLine,
       health: () => ({
+        ...(standby ? { standby: true } : {}),
         webPhotoRoute: currentPhotoRoute()
           ? {
               active: true,
@@ -1408,7 +1426,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       now,
       onWrite: () => {
         pruneGroupContext(storage, standalone)
-        writeChatFlags(storage, paths.root, packs)
+        syncChatFlags()
       }
     })
 
@@ -1454,7 +1472,8 @@ export async function createApp(options: AppOptions): Promise<App> {
         }
       },
       listen: async (port, host) => {
-        await agents?.listen(env['AIRA_AGENTS_CONTAINER'] === '1' && host === '0.0.0.0')
+        // A candidate must not answer the agents proxy, which reaches the service by name on the Compose network.
+        if (!standby) await agents?.listen(env['AIRA_AGENTS_CONTAINER'] === '1' && host === '0.0.0.0')
         return new Promise<AddressInfo>((resolve, reject) => {
           server.once('error', reject)
           server.listen(port, host, () => resolve(server.address() as AddressInfo))

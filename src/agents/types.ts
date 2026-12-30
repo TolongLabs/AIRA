@@ -297,6 +297,8 @@ export interface AgentRuntime {
   config: Config['agents']
   timeZone?: string
   diskOk: () => boolean
+  /** A candidate core starts no retention sweep. */
+  standby?: boolean
   enabledHere: (chatId: string) => boolean
   alert: (kind: AgentAlert) => void
   log: (event: string, fields: Record<string, string | number | boolean>) => void
