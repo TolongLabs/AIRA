@@ -157,7 +157,7 @@ describe('the pairing answers the dashboard accepts', () => {
     const attemptId = f.pair()
     // The pairing bridge reports itself before it shows a code.
     f.sync('pairing')
-    f.send({ type: 'code', size: 21, modules: '1'.repeat(441), expiresInMs: 20_000 })
+    f.send({ type: 'code', ordinal: 1, size: 21, modules: '1'.repeat(441), expiresInMs: 20_000 })
     const code = f.link.code({ attemptId })
     answers(code)
     await expect(core.whatsAppCode(attemptId)).resolves.toMatchObject(code)

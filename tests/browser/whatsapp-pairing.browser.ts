@@ -84,6 +84,7 @@ function fakeRuntime(core: Installation) {
     timer = setInterval(() => void sync().catch(() => undefined), 1000)
   }
   closers.push(silence)
+  let codes = 0
   return {
     state,
     sync,
@@ -92,7 +93,7 @@ function fakeRuntime(core: Installation) {
     // A code counts only after a synchronization that reported this pairing bridge.
     code: async (modules: string, ttlMs = 60_000) => {
       await sync()
-      await event({ type: 'code', size: 21, modules, expiresInMs: ttlMs })
+      await event({ type: 'code', ordinal: ++codes, size: 21, modules, expiresInMs: ttlMs })
     },
     // The pairing process has ended: no bridge runs until the account is confirmed.
     linked: async (account = ACCOUNT) => {
