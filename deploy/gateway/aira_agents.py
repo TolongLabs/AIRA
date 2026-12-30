@@ -392,10 +392,12 @@ async def _worker(adapter, state):
                 for task in pause:
                     task.cancel()
     finally:
-        tasks = [*state.drains, *state.notices]
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        # A queue that is ending can still make a notice, so the notices end after all queues did.
+        for group in (state.drains, state.notices):
+            tasks = list(group)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def _probe(adapter, route, body=None):
