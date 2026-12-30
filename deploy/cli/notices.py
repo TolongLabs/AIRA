@@ -195,12 +195,12 @@ def _version_of(commit, release):
         return release["version"]
     try:
         tags = _json(_get(f"{API}/repos/{REPOSITORY}/tags?per_page=100", {"Accept": "application/vnd.github+json"}))
-        named = {t["name"]: t["commit"]["sha"] for t in tags if _match(VERSION_RE, t["name"])}
+        named = {(t["name"], t["commit"]["sha"]) for t in tags if _match(VERSION_RE, t["name"])}
     except (_Failed, KeyError, TypeError):
         return None
-    if named.get(release["version"], release["commit"]) != release["commit"]:
+    if len(dict(named)) != len(named) or dict(named).get(release["version"], release["commit"]) != release["commit"]:
         raise _Failed("mismatch")
-    found = [name for name, sha in named.items() if sha == commit]
+    found = [name for name, sha in named if sha == commit]
     return max(found, key=_order) if found else None
 
 
@@ -404,13 +404,14 @@ def _check(home, mode=None):
 
 def _checked(home, mode):
     background = mode is not None
-    release = version = commit = None
+    before = release = version = commit = None
     try:
         manifest, local = _eligible(home)
         facts = _image_facts(manifest, local)
         commit = facts[0] if facts else None
+        before = _read_state(home, manifest)
         # Opting out while Docker was asked stops the run before its first request.
-        if background and not _due(_read_state(home, manifest), mode):
+        if background and not _due(before, mode):
             return True
         deadline = time.monotonic() + TOTAL_S
         arch = install.normalize_native_arch()
@@ -438,6 +439,8 @@ def _checked(home, mode):
     try:
         state = _read_state(home, manifest)
         if background and (state is None or state["mode"] != mode):
+            return True
+        if before and state is None:  # `off` ran meanwhile, and an explicit check does not undo it either.
             return True
         state = state or _blank(manifest)
         state["lastCheck"] = {"at": _now(), "result": result}
@@ -498,7 +501,15 @@ def _ours(service, home):
     """A unit may be removed or replaced only when its service file was read and names this folder, or a folder that
     is gone."""
     named = _unit_home(service)
-    return named is not None and (named == home or not os.path.lexists(named))
+    if named is None or named == home:
+        return named is not None
+    try:
+        os.lstat(named)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        pass  # a folder that cannot be looked up is not known to be gone
+    return False
 
 
 def _remove_units(home, manifest):
@@ -712,7 +723,11 @@ def _act(action, args, home):
         except CommandError:
             manifest = None
         if manifest is None:  # No readable install: no lock file is made and no file in the folder is touched.
-            return True, _remove_units(home, None)
+            warnings = _remove_units(home, None)
+            if os.path.lexists(home / "install.json") and os.path.lexists(home / STATE_NAME):
+                raise _refuse("opt_out_incomplete", "install.json could not be read, so notices.json was left.",
+                              "Retry. If it still fails, delete notices.json in the install folder yourself.")
+            return True, warnings
         with install.DeployLock(home):
             warnings = _remove_units(home, manifest)
             (home / STATE_NAME).unlink(missing_ok=True)

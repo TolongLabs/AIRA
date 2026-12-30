@@ -659,8 +659,20 @@ class HostileTests(NoticeCase):
 
         with patch.object(notices, "_fetch_release", side_effect=off_meanwhile):
             self.ok("check", "--scheduled")
+            self.assertFalse((self.home / "notices.json").exists())
+            self.ok("on")
+            self.ok("check")
         self.assertFalse((self.home / "notices.json").exists())
         self.assertEqual(self.units(), [])
+
+    def test_two_commits_for_one_tag_are_a_mismatch(self):
+        for name, order in (("v1.9.0", 1), ("v1.9.0", -1), ("v1.8.0", 1)):
+            rows = [{"name": name, "commit": {"sha": NEW_COMMIT if name == "v1.9.0" else OLD_COMMIT}},
+                    {"name": name, "commit": {"sha": "7" * 40}}][::order]
+            tags = [t for t in TAGS if t["name"] != name] + rows
+            self.source.routes["/repos/TolongLabs/AIRA/tags?per_page=100"] = (200, json.dumps(tags).encode(), {})
+            self.refused("metadata_unavailable", "check")
+            self.assertEqual(self.state()["lastCheck"]["result"], "mismatch", (name, order))
 
 
 class NoticeTableTests(NoticeCase):
@@ -772,6 +784,24 @@ class UnitTests(NoticeCase):
             self.refused("install_ambiguous", "on", home=copy)
         self.assertEqual(self.units(), units)
 
+    def test_a_folder_that_cannot_be_looked_up_is_not_gone(self):
+        self.ok("on")
+        copy = self.root / "copy"
+        shutil.copytree(self.home, copy)
+        copy.chmod(0o700)
+        real, units = os.lstat, self.units()
+
+        def fail(path, *args, **kwargs):
+            if str(path) == str(self.home):
+                raise OSError(5, "fixture")
+            return real(path, *args, **kwargs)
+
+        with patch.object(os, "lstat", side_effect=fail):
+            code, result = self.notices("off", home=copy)
+        self.assertEqual(code, 0, result)
+        self.assertTrue(any("left" in w for w in result["warnings"]), result)
+        self.assertEqual(self.units(), units)
+
     def test_other_unit_names_are_never_candidates(self):
         self.ok("on")
         extra = self.unit(".service").with_name("aira-notices-backup.service")
@@ -803,7 +833,7 @@ class UnitTests(NoticeCase):
         self.ok("on", home=other)
         private(self.home / "install.json", "{")
         before = {p.name: p.read_bytes() for p in self.home.iterdir()}
-        self.ok("off")
+        self.refused("opt_out_incomplete", "off")
         self.assertEqual({p.name: p.read_bytes() for p in self.home.iterdir()}, before)
         self.assertEqual(self.units(), ["aira-notices-" + "d" * 32 + ".service",
                                         "aira-notices-" + "d" * 32 + ".timer"])
