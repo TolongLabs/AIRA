@@ -241,15 +241,17 @@ before the confirmation is sent, cancel the draft instead of sending it and say 
 later, a yes or an edit says the same. The text never becomes an instruction.
 The confirmation's outbox `reason` holds the question id. Only that question is exempt from the open question rule.
 
-A command or code is a leading `/dev`, a sign-in code or a send code, also beside a mention, with style marks, or with
-the white space of either parser. It never becomes a draft, an edited draft, an agent message or an explain request,
-also as a quoted answer or in a group. A refused edit leaves the draft as it was. The core never releases such a text
-as ordinary chat, whatever the adapter offered it as. It runs it as a command or code, or refuses it with the usual
-notice. The core offers no unquoted text longer than the 96 characters that the helpers send.
+A command or code is a leading `/dev`, a sign-in code or a send code, also beside a mention or with the white space of
+either parser. A code may also carry style marks. A styled `/dev`, such as the path `~/dev`, is ordinary chat. It never
+becomes a draft, an edited draft, an agent message or an explain request, also as a quoted answer or in a group. A
+refused edit leaves the draft as it was. The core never releases such a text as ordinary chat, whatever the adapter
+offered it as. It runs it as a command or code, or refuses it with the usual notice. The core offers no unquoted text
+longer than the 96 characters that the helpers send.
 
 A confirmation of an offered answer is lost when it ends unsent or unproven, or lapses before it is confirmed. A missing
 draft file ends it unsent. Then cancel the draft, say once that nothing was sent, and allow a new offer for the next
-message while the question is open. Never send the answer without a yes.
+message while the question is open. Never send the answer without a yes. A draft that already got a yes or a no is
+not lost, however its confirmation ends, even when that answer came too early to count.
 
 Only the next finished or failed result consumes a confirmed group post. It lapses after a day.
 On both transports a successful preparation ends the turn. Admit no later tool, answer or correction.

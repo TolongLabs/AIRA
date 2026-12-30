@@ -572,3 +572,34 @@ it.each(['unknown', 'failed', 'lapsed', 'missing'])(
     expect(f.outbox.due(f.runtime.now())).toEqual([])
   }
 )
+
+it('offers again after the confirmation of an edited offer is lost', () => {
+  const f = fixture()
+  ask(f)
+  deliver(f, 'question')
+  f.reply('Water', undefined, unquoted)
+  deliver(f, 'offer')
+  f.reply('edit: Tea', 'offer')
+  const replacement = f.outbox.due(f.runtime.now())[0]!.id
+  f.outbox.claim(replacement, f.runtime.now())
+  f.outbox.ack(replacement, f.chat, 'unknown', [])
+  expect(deliver(f, 'notice')).toContain('Nothing Sent')
+  expect(f.reply('Tea', undefined, unquoted)).toBe(true)
+  expect(deliver(f, 'again')).toContain('> Tea')
+})
+
+it.each(['yes', 'no'])('treats a draft answered "%s" before the acknowledgement as answered, not lost', (answer) => {
+  const f = fixture()
+  ask(f)
+  deliver(f, 'question')
+  f.reply('Water', undefined, unquoted)
+  const confirm = f.outbox.due(f.runtime.now())[0]!.id
+  f.outbox.claim(confirm, f.runtime.now())
+  expect(f.reply(answer, undefined, unquoted)).toBe(true)
+  f.outbox.ack(confirm, f.chat, 'unknown', [])
+  expect(deliver(f, 'hint')).toContain('Reply to the draft')
+  expect(f.outbox.due(f.runtime.now())).toEqual([])
+  expect(f.value('SELECT state FROM agent_draft')).toBe('open')
+  f.advance(600000)
+  expect(f.outbox.due(f.runtime.now())).toEqual([])
+})

@@ -36,11 +36,22 @@ function spelling() {
     ['/dev', ''],
     ['/dev', 'data']
   ] as const)
-  const parts = [style(letters(word))]
-  if (code) parts.push(style(word === '/dev' ? code : letters(code)))
-  if (below(2)) parts.splice(below(parts.length + 1), 0, style(pick(['@fixture-bot', '@123'])) + pick(['', ',', ':']))
+  // Style marks belong to codes. A styled /dev is ordinary chat.
+  const mark = word === '/dev' ? (text: string) => text : style
+  const parts = [mark(letters(word))]
+  if (code) parts.push(mark(word === '/dev' ? code : letters(code)))
+  const address = mark(pick(['@fixture-bot', '@123', '@peer'])) + pick(['', ',', ':'])
+  if (below(2)) parts.splice(below(parts.length + 1), 0, address)
   const body = parts.reduce((text, part) => (text ? text + space() + part : part), '')
-  return maybe(space) + style(body) + maybe(space)
+  return maybe(space) + mark(body) + maybe(space)
+}
+
+/** Ordinary chat by construction, with the marks, paths and code words that come close to a command. */
+function chatter() {
+  const near = ['~/dev', '~/dev?', './dev', '_/dev_example', '*/dev*', '/dev/null', '/device', 'yes ab2d', 'send K7']
+  const words = ['please', 'see', 'you', 'tomorrow', '*really*', '_now_', '@peer', 'a@b.example']
+  // A word on each side, so that neither a path nor a code word stands alone or leads.
+  return [pick(['see', 'so', '_hm_']), pick(near), pick(words), 'then'].join(pick(spaces))
 }
 
 function setup() {
@@ -106,6 +117,19 @@ it('keeps every spelling of a command or code from chat, drafts and agents', asy
     execFileSync('python3', ['-B', '-m', 'tests.support.agent_codes'], { input: JSON.stringify(rows) }).toString()
   ) as { released: boolean; text: string }[]
   const offers = setup()
+  const plain = Array.from({ length: 60 }, () => ({ text: chatter(), group: !below(2), proven: !below(2) }))
+  plain.push(...['~/dev', '~/dev?', '_/dev_example'].map((text) => ({ text, group: false, proven: false })))
+  const chat = setup()
+  await chat.send({ text: 'Water', approvalOnly: true })
+  const held = plain.length
+  const free = JSON.parse(
+    execFileSync('python3', ['-B', '-m', 'tests.support.agent_codes'], { input: JSON.stringify(plain) }).toString()
+  ) as { released: boolean }[]
+  expect(free.length).toBe(held)
+  for (const [i, { text }] of plain.entries()) {
+    expect([text, free[i]!.released]).toEqual([text, true])
+    expect([text, (await chat.send({ text, approvalOnly: true })).ordinary]).toEqual([text, true])
+  }
   const edits = setup()
   await edits.send({ text: 'Water', approvalOnly: true })
   edits.flush('offer')

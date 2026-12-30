@@ -268,25 +268,34 @@ function ended(db: Db, row: Row, at: string) {
 
 /**
  * Offered answers whose confirmation can no longer arrive: it ended unsent or unproven, or lapsed before it was
- * confirmed. Each gets one notice, and its question may be offered again.
+ * confirmed. Each gets one notice, and its question may be offered again. An answered draft is not lost.
  */
 function lost(db: Db, at: string) {
   const rows = db
-    .prepare<[number, string], { id: string; draft: string; chat_id: string; for_subject_id: string }>(
-      `SELECT o.delivery_id AS id,d.draft_id AS draft,o.chat_id,o.for_subject_id FROM agent_outbox o
+    .prepare<
+      [number, string],
+      { id: string; draft: string; question: string; chat_id: string; for_subject_id: string }
+    >(
+      `SELECT o.delivery_id AS id,d.draft_id AS draft,o.reason AS question,o.chat_id,o.for_subject_id
+      FROM agent_outbox o
       JOIN agent_draft d ON d.draft_id=o.about
       WHERE o.moment='confirm' AND o.reason IS NOT NULL AND o.state<>'confirmed' AND d.state IN ('open','lapsed')
+      AND NOT EXISTS (SELECT 1 FROM agent_outbox a WHERE a.about=d.draft_id AND a.moment='trouble')
       AND (o.state IN ('unknown','cancelled') OR (o.state='failed' AND o.attempts>?) OR d.state='lapsed'
       OR d.expires_at<=?)`
     )
     .all(delays.length, at)
   for (const row of rows) {
     db.prepare("UPDATE agent_draft SET state='cancelled' WHERE draft_id=?").run(row.draft)
-    // Without its reason the card no longer counts as the question's one offer.
     db.prepare(
-      `UPDATE agent_outbox SET reason=NULL,state=CASE WHEN state IN ('pending','failed') THEN 'cancelled' ELSE state END,
-      finished_at=coalesce(finished_at,?) WHERE delivery_id=?`
+      `UPDATE agent_outbox SET state='cancelled',finished_at=coalesce(finished_at,?)
+      WHERE delivery_id=? AND state IN ('pending','failed')`
     ).run(at, row.id)
+    // An edit leaves earlier cards. Without their reason none of them counts as the question's one offer.
+    db.prepare("UPDATE agent_outbox SET reason=NULL WHERE moment='confirm' AND reason=? AND for_subject_id=?").run(
+      row.question,
+      row.for_subject_id
+    )
   }
   return rows
 }

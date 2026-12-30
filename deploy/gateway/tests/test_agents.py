@@ -663,6 +663,13 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.answers["quote"] = {"is": "agent", "ordinary": 1}
         self.assertEqual(await self.before(message("fixture chat", "fixture-list")), [])
 
+    def test_private_text_as_the_core_judges_it(self):
+        # tests/unit/agents-adapter-grammar.test.ts runs the same rows through the core's isPrivateText.
+        rows = json.loads((Path(__file__).parent / "agent-text-examples.json").read_text("utf-8"))["private"]
+        for row in rows:
+            m = message(row["text"], "fixture-list", chat=GROUP)
+            self.assertEqual(agents._private(m), row["private"], ascii(row["text"]))
+
     async def test_command_white_space_matches_the_core(self):
         spaces = "\t\n\x0b\x0c\r \xa0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff"
         spaces += "".join(map(chr, range(0x2000, 0x200b)))

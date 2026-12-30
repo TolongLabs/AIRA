@@ -363,7 +363,8 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
     db: Db,
     actor: Speaker,
     event: InboundEvent,
-    reason: 'choose_draft' | 'unclear_draft' | 'question_closed'
+    reason: 'choose_draft' | 'unclear_draft' | 'question_closed',
+    about?: string
   ) {
     outbox.queue(db, {
       class: 'reply',
@@ -371,7 +372,8 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
       chatId: actor.chatId,
       forSubject: actor.subjectId,
       replyTo: event.mid,
-      reason
+      reason,
+      about
     })
     return true
   }
@@ -386,7 +388,10 @@ export function createReplies(runtime: AgentRuntime, options: Options) {
   }
 
   function approve(db: Db, actor: Speaker, event: InboundEvent, row: Draft, choice = decision(event.text)) {
-    if (!choice || choice === 'unclear' || !delivered(db, actor, row)) return clarify(db, actor, event, 'unclear_draft')
+    const answered = !!choice && choice !== 'unclear'
+    // A yes or no that came too early still answers the draft. Named on the notice, so that it is not taken for lost.
+    if (!answered || !delivered(db, actor, row))
+      return clarify(db, actor, event, 'unclear_draft', answered ? row.draft_id : undefined)
     settle(db, actor, event, row, choice === 'cancel')
     return true
   }

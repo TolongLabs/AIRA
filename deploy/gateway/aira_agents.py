@@ -35,6 +35,8 @@ _STYLE = str.maketrans("", "", "`*_~")  # A copied code keeps its WhatsApp style
 _SPACES = dict.fromkeys(map(ord, "\t\n\x0b\x0c\r \xa0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff"
                             + "".join(map(chr, range(0x2000, 0x200b)))), " ")
 _CONFIRM = re.compile(r"(?:send|cancel)\s+[a-z][0-9]", re.I | re.ASCII)
+# Where an address may stand, as in isPrivateText. Read after every white space has become one space.
+_ADDRESSES = (r"(?!)", r"@[0-9]+[,:;.-]*", r"@[^ ,:;]+[,:;.]*", r"@[^ ]+")
 _PERSON = re.compile(r"[A-Za-z0-9._+-]+(?::[0-9]+)?@(?:lid|s\.whatsapp\.net)")
 _GROUP = re.compile(r"[A-Za-z0-9._+-]+@g\.us")
 _TEXT_LIMIT = 16384  # The core's ingress limit, in UTF-16 units (src/agents/gateway.ts).
@@ -104,6 +106,20 @@ def _command(m):
     return bool(_COMMAND.match(text) or _CONFIRM.fullmatch(text) or _login(m))
 
 
+def _private_text(text):
+    """isPrivateText of src/agents/commands.ts: the same four addresses, and style marks dropped for codes only."""
+    # split() also reads U+001C to U+001F and U+0085 as white space.
+    spaced = " ".join(text.translate(_SPACES).split())
+    unstyled = spaced.translate(_STYLE)
+    for address in _ADDRESSES:
+        if _COMMAND.match(" ".join(re.sub(address, " ", spaced).split())):
+            return True
+        rest = " ".join(re.sub(address, " ", unstyled).split())
+        if _LOGIN.fullmatch(rest) or _CONFIRM.fullmatch(rest):
+            return True
+    return False
+
+
 def _private(m):
     """Whether a reply to a notice stays out of chat: a command or code in any form a later step could read."""
     if _command(m):
@@ -115,18 +131,7 @@ def _private(m):
     for raw in (body, body.translate(_SPACES)):
         seen = dict(m, body=raw)
         forms.update((raw, _photo._stock_text(seen), _photo._authored_text(seen, raw)))
-    names = {who.split("@", 1)[0].translate(_STYLE) for key in ("botIds", "mentionedIds")
-             for who in _photo._mention_ids(m, key)}
-    # A known or numbered address keeps what is typed against it. Any other one goes with its whole word.
-    known = "|".join([*map(re.escape, sorted(names, key=len, reverse=True)), "[0-9]+"])
-    for form in forms - {None}:
-        text = form.translate(_SPACES).translate(_STYLE)
-        for address in (r"(?!)", rf"@(?:{known})[,:;.-]*", r"@\S+"):
-            # split() also reads U+001C to U+001F and U+0085 as white space, as the parsers above do.
-            rest = " ".join(re.sub(address, " ", text).split())
-            if _code(rest) or _CONFIRM.fullmatch(rest) or _COMMAND.match(rest):
-                return True
-    return False
+    return any(_private_text(form) for form in forms - {None})
 
 
 def maybe_agent(message, marks=None):
