@@ -10,6 +10,7 @@ import {
   type RequestsEvent,
   type RequestsState,
   reduce,
+  refusalText,
   sections
 } from '../../site/src/dashboard/access-requests-state.js'
 import type { AccessAction, AccessList, AccessRow, AccessState } from '../../site/src/lib/access-answers.js'
@@ -233,6 +234,15 @@ describe('Requests page state', () => {
     expect(state.cards.a).toEqual({ action: 'approve', approved: true })
     state = run(state, ...reading(5, row('a', { state: 'requested' })))
     expect(state.cards.a).toBeUndefined()
+  })
+})
+
+describe('a refused approval', () => {
+  it('says how to recover while the connection has not seen the time of WhatsApp', () => {
+    expect(refusalText('clock_unverified')).toBe(
+      'The connection has not seen WhatsApp’s time yet, or the clocks differ. Nothing was approved. ' +
+        'Ask the contact to send another message, then approve again.'
+    )
   })
 })
 

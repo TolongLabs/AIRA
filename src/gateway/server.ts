@@ -173,6 +173,12 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
   const log = logger.child({ module: 'gateway' })
   let mediaRequests = 0
 
+  /** Why these routes are closed. No reason is reported while only the managed runtime makes the chatbot ready. */
+  function inactiveReason(): string {
+    const readiness = options.standaloneReadiness?.()
+    return readiness ? (readiness.chatbotReason ?? 'hermes_disconnected') : 'model_setup_required'
+  }
+
   function sendReply(
     response: ServerResponse,
     reply: { id: string; content: string },
@@ -435,9 +441,7 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
         503,
         {
           error: {
-            code: !options.ready()
-              ? 'service_unavailable'
-              : (options.standaloneReadiness?.().chatbotReason ?? 'model_setup_required')
+            code: !options.ready() ? 'service_unavailable' : inactiveReason()
           }
         },
         log
@@ -827,7 +831,7 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
               error: {
                 message: 'the standalone chatbot is inactive',
                 type: 'server_error',
-                code: options.standaloneReadiness?.().chatbotReason ?? 'model_setup_required'
+                code: inactiveReason()
               }
             },
             log

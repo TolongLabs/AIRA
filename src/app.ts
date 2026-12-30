@@ -1364,10 +1364,14 @@ export async function createApp(options: AppOptions): Promise<App> {
         logger: logger.child({ module: 'access' }),
         now
       })
+    const modelRuns = (): boolean => activationCommitted && Boolean(modelBoot?.configured)
+    /** What opens the gateway's turn, delivery and photo routes: in standalone a connected Hermes route alone. */
+    const gatewayReadyNow = (): boolean =>
+      serviceReady && (!standalone || (modelRuns() && standaloneGateway?.status().state === 'connected'))
+    /** The reported chatbot: a way to WhatsApp of either kind (docs/trd/system.md#standalone-service-readiness). */
     const chatbotReadyNow = (): boolean =>
-      serviceReady &&
-      (!standalone ||
-        (activationCommitted && Boolean(modelBoot?.configured) && standaloneGateway?.status().state === 'connected'))
+      gatewayReadyNow() ||
+      (serviceReady && modelRuns() && access?.available() === true && whatsapp?.binding()?.ready === true)
     const repliesBlocked = (): RepliesBlocked | null => {
       if (storage.writeFailing()) return 'storage_failing'
       try {
@@ -1465,7 +1469,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       logger,
       redactor,
       ready: () => serviceReady,
-      chatbotReady: chatbotReadyNow,
+      chatbotReady: gatewayReadyNow,
       mediaReady: mediaReadyNow,
       installationMode,
       ...(standalone ? { standaloneReadiness } : {}),
@@ -1542,7 +1546,7 @@ export async function createApp(options: AppOptions): Promise<App> {
         ? {
             standaloneModels,
             standaloneReadiness,
-            outboundPhotosReady: () => chatbotReadyNow() && !!standaloneGateway?.photoStatus(),
+            outboundPhotosReady: () => gatewayReadyNow() && !!standaloneGateway?.photoStatus(),
             repliesBlocked
           }
         : {}),

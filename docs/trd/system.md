@@ -40,7 +40,15 @@ If the server is draining or not initialized, health retains HTTP 503.
 
 While the standalone chatbot is inactive, gateway POST entry points return HTTP 503, with
 `error.code: model_setup_required` for the chat-completions endpoint, before parsing, admission, or model calls.
-No auxiliary, scheduled, or autofetch request bypasses this gate. An authenticated standalone adapter contract
+No auxiliary, scheduled, or autofetch request bypasses this gate.
+
+An installation with the [managed WhatsApp runtime](whatsapp-runtime.md) is `ready` when a model is applied and runs,
+the [access state](access-requests.md#request-record) can be read, and the link's binding is `ready`. That readiness
+is reported only. The gateway turn, media, claim, reminder and photo routes still open for a connected Hermes route
+alone, and refuse as before with `hermes_disconnected` while there is none. `hermes_disconnected` stays the reason
+when neither way to WhatsApp is there.
+
+An authenticated standalone adapter contract
 must be proven before enabling any standalone transport; the legacy scope-marker contract is not relaxed.
 
 ## Standalone Hermes Transport

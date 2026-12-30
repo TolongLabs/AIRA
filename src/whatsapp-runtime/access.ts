@@ -48,8 +48,11 @@ export function createAccessRelay(options: AccessRelayOptions) {
   const call = (action: AccessAction, body: Record<string, unknown>, timeoutMs?: number) =>
     options.request(action, { schemaVersion: 3, runtimeId: options.runtimeId, generation, ...body }, timeoutMs)
 
-  const granted = (chat: string, epoch: number): boolean =>
-    !closed && options.fresh() && grants.some((g) => g.epoch === epoch && (g.address === chat || g.lid === chat))
+  const grantOf = (chat: string, epoch: number) =>
+    !closed && options.fresh()
+      ? grants.find((g) => g.epoch === epoch && (g.address === chat || g.lid === chat))
+      : undefined
+  const granted = (chat: string, epoch: number): boolean => grantOf(chat, epoch) !== undefined
 
   async function flushReports(): Promise<void> {
     if (reporting || generation === undefined || reports.length === 0) return
@@ -135,11 +138,13 @@ export function createAccessRelay(options: AccessRelayOptions) {
         commands.set(keyOf(message.type === 'loaded' ? 'load' : 'open', message), message)
         void call('answer', { answer: message })
       } else if (message.type === 'message') {
-        if (!granted(message.chat, message.epoch)) return
-        const queue = waiting.get(message.chat) ?? []
+        const grant = grantOf(message.chat, message.epoch)
+        if (!grant) return
+        // One person by phone or by LID is one chat.
+        const queue = waiting.get(grant.address) ?? []
         if (queue.length >= MAX_WAITING) return
         queue.push(message)
-        waiting.set(message.chat, queue)
+        waiting.set(grant.address, queue)
         pump()
       }
     },

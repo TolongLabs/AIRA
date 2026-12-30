@@ -15,7 +15,9 @@ export function createAccess(options: AccessOptions) {
     ...createRequestStore(context),
     ...createDecisions(context),
     ...createAdmission(context),
-    approve: activation.approve
+    approve: activation.approve,
+    /** False while the key or the tables cannot be read: every managed chat is closed then. */
+    available: () => context.key() !== undefined
   }
 }
 

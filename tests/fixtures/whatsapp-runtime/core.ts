@@ -91,11 +91,23 @@ export async function startCore(options: { model?: ModelClient; root?: string } 
       })
       return response.status
     },
+    call,
+    /** The core's wall clock. */
+    time: () => Date.now() + wall,
+    health: () => call<Record<string, unknown>>('health'),
     access: (path = '', body?: unknown) => call<ReturnType<Access['list']>>('access' + path, body),
     view: async () => (await owner()).body,
     gatewayUrl: `http://127.0.0.1:${gateway.port}`,
     linkToken: token('whatsapp-link.token'),
     linkTokenPath: join(root, 'standalone', 'whatsapp-link.token'),
+    /** Moves the core's wall clock forward to `ms`, leaving its monotonic one alone. */
+    skipTo: (ms: number) => {
+      wall = Math.max(wall, ms - Date.now())
+    },
+    /** Lets the monotonic clock run on alone, so that a lost runtime's lease ends at once. */
+    elapse: (ms: number) => {
+      offset += ms
+    },
     advance: (ms: number) => {
       offset += ms
       wall += ms

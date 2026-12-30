@@ -17,6 +17,8 @@ const message = (chat: string, mid: string) => ({
   text: 'words'
 })
 
+const LID = '12345678901234@lid'
+
 function relay() {
   const asked: { action: string; mid: string; chat: string }[] = []
   const releases: (() => void)[] = []
@@ -35,7 +37,7 @@ function relay() {
   const grants = Array.from({ length: 6 }, (_, n) => ({
     kind: 'dm' as const,
     address: phone(n),
-    lid: null,
+    lid: n === 0 ? LID : null,
     epoch: 1,
     cutoff: 1
   }))
@@ -55,6 +57,15 @@ describe('runtime turn queue', () => {
     expect(f.asked.map((a) => a.mid)).toEqual(['a0', 'a1', 'a2', 'a3'])
     await f.release()
     expect(f.asked.map((a) => a.mid).slice(4)).toEqual(['a4', 'a5', 'b0'])
+  })
+
+  it('runs one turn a chat when the same chat comes by phone and by LID', async () => {
+    const f = relay()
+    f.relay.receive(message(phone(0), 'by-phone'))
+    f.relay.receive(message(LID, 'by-lid'))
+    expect(f.asked.map((a) => a.mid)).toEqual(['by-phone'])
+    await f.release()
+    expect(f.asked.map((a) => a.mid)).toEqual(['by-phone', 'by-lid'])
   })
 
   it('keeps twenty messages waiting and drops the rest, and all of them on close', async () => {

@@ -41,26 +41,36 @@ export function recordChange(
 const OF_CHAT = `FROM access_scope s JOIN chat c ON c.chat_id = ?
   WHERE (s.chat_id = c.chat_id OR c.wa_id = s.address OR c.wa_id = s.lid)`
 
+/**
+ * Reads the request records. When their table is damaged, `fallback` answers from what else marks a managed chat,
+ * so that only those chats are closed. Any other failure is not damage and is thrown.
+ */
+function ofScopes<T>(read: () => T, fallback: () => T): T {
+  try {
+    return read()
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== 'SQLITE_ERROR') throw error
+    return fallback()
+  }
+}
+
 /** True for a direct chat that this module governs: a request or a grant names it, or it holds a history floor. */
 export function isManagedAddress(db: Db, address: string): boolean {
   const bare = parseAddress(address)?.value ?? address
-  return Boolean(
-    db
-      .prepare(
-        `SELECT 1 FROM access_scope WHERE address = @bare OR lid = @bare
-         UNION ALL SELECT 1 FROM chat c JOIN access_chat a ON a.chat_id = c.chat_id
-         WHERE c.wa_id IN (@address, @bare)`
-      )
-      .get({ address, bare })
+  const approved = 'SELECT 1 FROM chat c JOIN access_chat a ON a.chat_id = c.chat_id WHERE c.wa_id IN (@address, @bare)'
+  const find = (sql: string) => Boolean(db.prepare(sql).get({ address, bare }))
+  return ofScopes(
+    () => find(`SELECT 1 FROM access_scope WHERE address = @bare OR lid = @bare UNION ALL ${approved}`),
+    () => find(approved)
   )
 }
 
 /** Refuses `active` for a managed chat that has no open grant. Other chats are not affected. */
 export function assertMayActivate(db: Db, chatId: string): void {
-  const scopes = db.prepare(`SELECT s.state, s.cutoff ${OF_CHAT}`).all(chatId) as {
-    state: string
-    cutoff: number | null
-  }[]
+  const scopes = ofScopes(
+    () => db.prepare(`SELECT s.state, s.cutoff ${OF_CHAT}`).all(chatId) as { state: string; cutoff: number | null }[],
+    () => []
+  )
   if (scopes.some((s) => s.state === 'active' || (s.state === 'activating' && s.cutoff !== null))) return
   if (scopes.length === 0 && !db.prepare('SELECT 1 FROM access_chat WHERE chat_id = ?').get(chatId)) return
   throw new AccessError(409, 'approval_required')
@@ -89,10 +99,15 @@ export function endScheduled(db: Db, chatId: string, at: Date): void {
 
 /** Setting a managed chat to pending revokes its grant. */
 export function revokeGrantsOfChat(db: Db, chatId: string, at: Date): void {
-  const open = db.prepare(`SELECT s.id, s.epoch ${OF_CHAT} AND s.state IN ('activating', 'active')`).all(chatId) as {
-    id: string
-    epoch: number
-  }[]
+  // Unreadable records hold no grant that anything would honour.
+  const open = ofScopes(
+    () =>
+      db.prepare(`SELECT s.id, s.epoch ${OF_CHAT} AND s.state IN ('activating', 'active')`).all(chatId) as {
+        id: string
+        epoch: number
+      }[],
+    () => []
+  )
   for (const scope of open) closeScope(db, scope, 'owner', at)
   if (open.length > 0) endScheduled(db, chatId, at)
 }

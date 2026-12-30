@@ -216,7 +216,8 @@ absent -> prepared -> awaiting_scan -> linked_unapproved -> ready
 - `absent`: no runtime has reported. `prepared`: a compatible runtime reports and no account is linked.
 - `awaiting_scan`: one attempt is open. `linked_unapproved`: WhatsApp accepted the link, the pairing process ended, and
   the owner has not confirmed the account. The bridge does not run in this state.
-- `ready`: the owner confirmed the account. The bridge runs [closed](#closed-by-default). It is not a claim that a chat
+- `ready`: the owner confirmed the account. The bridge runs [closed](#closed-by-default). With an applied model the
+  chatbot [reports ready](system.md#standalone-service-readiness). It is not a claim that a chat
   is approved or that a reply arrived.
 - `expired`, `failed`, `cancelled` and `unlinked` keep a reason code and allow a new attempt.
 
