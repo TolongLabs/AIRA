@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from deploy.cli import hermes, install, operations
+from deploy.cli import configure, hermes, install, operations
 from deploy.cli.result import CommandError
 from deploy.gateway import standalone_adapter
 
@@ -77,6 +77,23 @@ class SchedulerProfileProbeTests(unittest.TestCase):
                         explicit.explicit_multiplex_flag = lambda _: flag
                         self.assertFalse(hermes._profile_status({**plan, "capabilities":
                                                               list(hermes.hermes_versions.SCHEDULER_CAPABILITIES)}))
+
+
+class ManagedRuntimeRefusalTests(unittest.TestCase):
+    def test_dry_run_and_apply_refuse_while_a_runtime_receipt_exists(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp).resolve()
+            (home / "whatsapp").mkdir()
+            (home / "whatsapp" / "runtime.json").symlink_to(home / "absent")
+            manifest = SimpleNamespace(mode="standalone", stage="installed")
+            for apply in (False, True):
+                args = SimpleNamespace(home=str(home), apply=apply, yes=True, non_interactive=True, json=True)
+                with (patch.object(configure, "selected_api", return_value={"home": home, "manifest": manifest}),
+                      patch.object(operations, "log_event", return_value="fixture")):
+                    result = hermes.run_attach(args, "9" * 32)
+                self.assertEqual((result["error"]["code"], result["error"]["exitClass"], result["error"]["stage"]),
+                                 ("whatsapp_runtime_active", "conflict", "plan"))
+            self.assertEqual(sorted(p.name for p in home.iterdir()), ["whatsapp"])
 
 
 class AttachmentTests(unittest.TestCase):

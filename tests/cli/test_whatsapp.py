@@ -1,0 +1,487 @@
+"""Contract tests for `aira whatsapp` (docs/trd/whatsapp-runtime.md). No Docker, network or real credential."""
+import contextlib
+import hashlib
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+import urllib.error
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from deploy.cli import compose, install, launcher, main, update, whatsapp
+
+REPO = Path(__file__).resolve().parents[2]
+IMAGE = "sha256:" + "a" * 64
+NEXT_IMAGE = "sha256:" + "b" * 64
+SECRET = "not-a-real-value"
+FILES = {name: f"// fixture {name}\n".encode() for name in ("bridge.js", "package.json", "package-lock.json")}
+
+
+def tree(root):
+    return {str(p.relative_to(root)): (os.readlink(p) if p.is_symlink() else p.read_bytes() if p.is_file() else None)
+            for p in sorted(root.rglob("*"))}
+
+
+class Docker:
+    """Fake process runner. Every child output carries a sentinel that must never surface."""
+
+    def __init__(self):
+        self.calls, self.project, self.image, self.label = [], None, None, "1"
+        self.npm_code, self.npm_error, self.interrupt, self.up_code = 0, "", None, 0
+        self.registry, self.registry_code = b"", 0
+
+    def read_output(self, argv, limit, timeout_s):
+        self.calls.append(argv)
+        return self.registry_code, self.registry[:limit + 1]
+
+    def __call__(self, argv, timeout_s=90, env=None):
+        self.calls.append(argv)
+        out, code = "", 0
+        if argv[1:3] == ["image", "inspect"]:
+            out = self.label
+        elif argv[1:3] == ["compose", "ls"]:
+            out = json.dumps([self.project] if self.project else [])
+        elif argv[1] == "run":
+            mount = argv[argv.index("--mount") + 1]
+            staging = Path(mount.split("source=")[1].split(",")[0])
+            (staging / "node_modules" / ".bin").mkdir(parents=True)
+            (staging / "node_modules" / "tool.js").write_text("x")
+            (staging / "node_modules" / ".bin" / "tool").symlink_to("../tool.js")
+            if self.interrupt == "run":
+                raise KeyboardInterrupt
+            return self.npm_code, SECRET, self.npm_error + SECRET
+        elif argv[1] == "inspect":
+            out = self.image
+        elif argv[1] == "compose" and "up" in argv:
+            if self.interrupt == "up":
+                raise KeyboardInterrupt
+            path = argv[argv.index("-f") + 1]
+            self.project = {"Name": argv[argv.index("--project-name") + 1], "ConfigFiles": path}
+            self.image = next(x for x in (IMAGE, NEXT_IMAGE) if x in Path(path).read_text())
+            code = self.up_code
+        elif argv[1] == "compose" and "ps" in argv:
+            out = json.dumps([{"ID": "c" * 12, "Service": "whatsapp", "State": "running"}])
+        elif argv[1] == "compose" and "down" in argv:
+            self.project = None
+        return code, out + ("" if out else SECRET), SECRET
+
+    def ran(self, word):
+        return [c for c in self.calls if word in c]
+
+
+class WhatsAppTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="aira-wa-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.patch(patch.dict(os.environ, {
+            "HOME": str(self.root), "PATH": os.environ.get("PATH", ""),
+            "XDG_CONFIG_HOME": str(self.root / "config"), "XDG_STATE_HOME": str(self.root / "state")}, clear=True))
+        self.repo = self.root / "repo"
+        (self.repo / "deploy").mkdir(parents=True)
+        shutil.copy(REPO / "deploy" / "whatsapp.compose.yml", self.repo / "deploy")
+        self.registry = json.dumps({
+            "schemaVersion": 1, "revision": "1" * 40, "source": "scripts/whatsapp-bridge",
+            "files": [{"path": n, "sha256": hashlib.sha256(d).hexdigest()} for n, d in FILES.items()]}).encode()
+        self.bundle_id = hashlib.sha256(self.registry).hexdigest()
+
+        self.home = self.root / "install"
+        self.home.mkdir(mode=0o700)
+        (self.home / "data" / "standalone").mkdir(parents=True, mode=0o700)
+        self.private("data/standalone/whatsapp-link.token", "t" * 32)
+        self.private("data/standalone/owner.token", "ab" * 32)
+        self.private("compose.yml", "core\n")
+        self.private(".env", "AIRA_PORT=9881\n")
+        self.private("config.yml", "gateway: {}\n")
+        self.manifest = install.Manifest(
+            installId="d" * 32, project="aira-fixture", imageId=IMAGE, sitePort=9890, corePort=9881,
+            uid=os.geteuid(), gid=os.getegid(), stage="installed")
+        install.write_manifest(self.home, self.manifest)
+        hermes = self.root / ".hermes"
+        (hermes / "session").mkdir(parents=True)
+        (hermes / "config.yaml").write_text("unrelated: true\n")
+
+        self.docker = Docker()
+        self.docker.registry = self.registry
+        self.patch(patch.object(whatsapp, "_read_output", self.docker.read_output))
+        self.state = {"installation": "installed", "service": "running", "hermes": "detected"}
+        self.downloads = []
+        self.served = dict(FILES)
+        self.free = 10 * 1024 ** 3
+        self.patch(patch.object(compose, "run", self.docker))
+        self.patch(patch.object(compose.shutil, "which", return_value="/usr/bin/docker"))
+        self.patch(patch.object(install, "check_native_platform"))
+        self.patch(patch.object(install, "observe", self.observe))
+        self.patch(patch.object(whatsapp, "download", self.download))
+        self.patch(patch.object(whatsapp.shutil, "disk_usage", lambda _: SimpleNamespace(free=self.free)))
+
+    def patch(self, patcher):
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def private(self, name, text):
+        path = self.home / name
+        path.write_text(text)
+        path.chmod(0o600)
+
+    def observe(self, home, manifest):
+        return {"state": dict(self.state), "checks": [], "warnings": [], "mode": "standalone",
+                "dashboard": {"url": "http://127.0.0.1:9890/overview", "sitePort": 9890}}
+
+    def download(self, url):
+        self.downloads.append(url)
+        data = self.served[url.rsplit("/", 1)[1]]
+        if isinstance(data, BaseException):
+            raise data
+        return data
+
+    def cli(self, *argv, json_out=True):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main.main(["--home", str(self.home), *(["--json"] if json_out else []), "whatsapp", *argv],
+                             repo_root=str(self.repo))
+        log = self.root / "state" / "aira" / "operations.jsonl"
+        everything = out.getvalue() + err.getvalue() + (log.read_text() if log.exists() else "")
+        self.assertNotIn(SECRET, everything)
+        self.assertNotIn("ab" * 32, everything)
+        return code, json.loads(out.getvalue()) if json_out else out.getvalue()
+
+    def prepare(self):
+        return self.cli("prepare", "--apply", "--yes")
+
+    def assert_error(self, outcome, name, exit_code):
+        code, result = outcome
+        self.assertEqual((result.get("error", {}).get("code"), code), (name, exit_code), result)
+
+    def receipt(self):
+        return json.loads((self.home / "whatsapp" / "runtime.json").read_text())
+
+    def test_dry_run_writes_nothing(self):
+        before = tree(self.home)
+        code, result = self.cli("prepare", "--dry-run")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["whatsapp"]["bundleId"], self.bundle_id)
+        self.assertEqual(result["whatsapp"]["project"], "aira-fixture-whatsapp")
+        self.assertEqual(result["whatsapp"]["network"], "aira-fixture_default")
+        self.assertEqual(tree(self.home), before)
+        self.assertFalse(self.downloads or self.docker.ran("npm") or self.docker.ran("up"))
+
+    def refused(self, name, exit_code):
+        before = tree(self.home)
+        for flags in (("--dry-run",), ("--apply", "--yes")):
+            self.assert_error(self.cli("prepare", *flags), name, exit_code)
+        self.assertEqual(tree(self.home), before)
+        self.assertFalse(self.downloads or self.docker.ran("npm") or self.docker.ran("up"))
+
+    def test_refuses_legacy(self):
+        self.manifest.mode = "legacy"
+        install.write_manifest(self.home, self.manifest)
+        self.refused("standalone_required", 4)
+
+    def test_refuses_unhealthy_core(self):
+        self.state["service"] = "unhealthy"
+        self.refused("standalone_required", 4)
+
+    def test_refuses_missing_link_credential(self):
+        (self.home / "data/standalone/whatsapp-link.token").unlink()
+        self.refused("standalone_required", 4)
+
+    def test_refuses_unlabelled_image(self):
+        self.docker.label = "<no value>"
+        self.refused("image_unsupported", 3)
+        self.assertEqual(self.docker.ran("inspect")[0][-1], IMAGE)
+
+    def test_refuses_low_disk(self):
+        self.free = 1024 ** 3 - 1
+        self.refused("disk_space", 3)
+
+    def test_refuses_connected_hermes_route(self):
+        self.state["hermes"] = "connected"
+        self.refused("hermes_route_active", 4)
+
+    def test_refuses_hermes_receipts_that_are_not_a_disconnect(self):
+        for name, text in (("hermes.json", '{"schemaVersion":1,"state":"connected"}'), ("attach-host.json", "{}")):
+            self.private("data/standalone/" + name, text)
+            self.refused("hermes_route_active", 4)
+            (self.home / "data/standalone" / name).unlink()
+        self.private("data/standalone/hermes.json", '{"schemaVersion":1,"state":"disconnected"}')
+        self.private("data/standalone/attach-host.json", "{}")
+        self.assertEqual(self.prepare()[0], 0)
+
+    def test_refuses_foreign_directory_content(self):
+        (self.home / "whatsapp").mkdir(mode=0o700)
+        self.private("whatsapp/notes.txt", "mine")
+        self.refused("whatsapp_state_conflict", 4)
+
+    def test_refuses_symlinked_directory_and_session(self):
+        outside = self.root / "outside"
+        outside.mkdir(mode=0o700)
+        (self.home / "whatsapp").symlink_to(outside)
+        self.refused("whatsapp_state_conflict", 4)
+        self.assertEqual(list(outside.iterdir()), [])
+        (self.home / "whatsapp").unlink()
+        self.assertEqual(self.prepare()[0], 0)
+        (self.home / "whatsapp/session/link").symlink_to(outside)
+        for command in ("prepare", "remove"):
+            self.assert_error(self.cli(command, "--apply", "--yes"), "whatsapp_state_conflict", 4)
+
+    def test_refuses_foreign_compose_project(self):
+        self.docker.project = {"Name": "aira-fixture-whatsapp", "ConfigFiles": "/elsewhere/compose.yml"}
+        self.refused("whatsapp_state_conflict", 4)
+        self.assert_error(self.cli("remove", "--apply", "--yes"), "whatsapp_state_conflict", 4)
+        self.assertFalse(self.docker.ran("down"))
+
+    def test_apply_publishes_isolated_runtime(self):
+        code, result = self.prepare()
+        self.assertEqual(code, 0, result)
+        root = self.home / "whatsapp"
+        self.assertEqual(self.receipt(), {"schemaVersion": 1, "installId": "d" * 32, "bundleId": self.bundle_id,
+                                          "imageId": IMAGE, "stage": "installed"})
+        self.assertEqual((root / "runtime.json").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((root / "session").stat().st_mode & 0o777, 0o700)
+        self.assertEqual(sorted(p.name for p in root.iterdir()), ["compose.yml", "runtime", "runtime.json", "session"])
+        self.assertEqual(self.downloads[0], "https://raw.githubusercontent.com/NousResearch/hermes-agent/"
+                         + "1" * 40 + "/scripts/whatsapp-bridge/bridge.js")
+        read, run = self.docker.ran("run")[0], self.docker.ran("npm")[0]
+        for flag in ("--rm", "none", "--read-only", "ALL", "no-new-privileges"):
+            self.assertIn(flag, read)
+        self.assertEqual(read[-4:], ["--entrypoint", "cat", IMAGE, "/app/dist/src/whatsapp-runtime/bundle.json"])
+        for flag in ("--rm", "--read-only", "--cap-drop", "no-new-privileges", "--memory"):
+            self.assertIn(flag, run)
+        self.assertEqual(run[-4:], [IMAGE, "ci", "--ignore-scripts", "--omit=dev"])
+        self.assertEqual(run.count("--mount"), 1)
+        self.assertEqual(self.docker.ran("up")[0][-4:], ["up", "-d", "--pull", "never"])
+        text = (root / "compose.yml").read_text()
+        for forbidden in ("ports:", "env_file", "docker.sock", f'"{self.home / "data"}"', "AIRA_BUILD_SHA", "@"):
+            self.assertNotIn(forbidden, text)
+        for required in (f'image: "{IMAGE}"', "read_only: true", "- ALL", "no-new-privileges", "mem_limit: 512m",
+                         "restart: unless-stopped", 'name: "aira-fixture_default"', self.bundle_id):
+            self.assertIn(required, text)
+
+    def test_repeat_changes_nothing(self):
+        self.prepare()
+        before, calls = tree(self.home), len(self.downloads)
+        code, result = self.prepare()
+        self.assertEqual(code, 0, result)
+        self.assertFalse(result["whatsapp"]["changes"])
+        self.assertEqual(tree(self.home), before)
+        self.assertEqual((len(self.downloads), len(self.docker.ran("up")), len(self.docker.ran("npm"))), (calls, 1, 1))
+
+    def test_image_change_recreates_the_container_without_downloading(self):
+        self.prepare()
+        calls = len(self.downloads)
+        self.manifest.imageId = NEXT_IMAGE
+        install.write_manifest(self.home, self.manifest)
+        self.assertEqual(self.prepare()[0], 0)
+        self.assertEqual((self.receipt()["imageId"], self.docker.image), (NEXT_IMAGE, NEXT_IMAGE))
+        self.assertEqual((len(self.downloads), len(self.docker.ran("up"))), (calls, 2))
+
+    def failed_before_publication(self, name, exit_code=1):
+        self.assert_error(self.prepare(), name, exit_code)
+        self.assertEqual(sorted(tree(self.home / "whatsapp")), ["runtime"])
+        self.assertFalse(self.docker.ran("up"))
+
+    def test_bad_downloads_publish_nothing(self):
+        for data, name in ((b"tampered", "artifact_invalid"), (FILES["bridge.js"][:-3], "artifact_invalid"),
+                           (b"x" * (whatsapp.MAX_FILE_BYTES + 1), "artifact_invalid"),
+                           (ValueError("redirect refused"), "artifact_invalid"),
+                           (urllib.error.URLError(SECRET), "artifact_unavailable")):
+            self.served["bridge.js"] = data
+            self.failed_before_publication(name)
+        self.assertFalse(self.docker.ran("npm"))
+        self.served = dict(FILES)
+        self.assertEqual(self.prepare()[0], 0)
+
+    def test_npm_failure_publishes_nothing(self):
+        self.docker.npm_code = 1
+        self.failed_before_publication("package_install_failed")
+        self.docker.npm_error = "npm error code EINTEGRITY "
+        self.failed_before_publication("artifact_invalid")
+
+    def test_interrupted_package_install_cleans_up_then_repeats(self):
+        self.docker.interrupt = "run"
+        self.assert_error(self.prepare(), "operation_interrupted", 1)
+        self.assertEqual(sorted(tree(self.home / "whatsapp")), ["runtime"])
+        self.assertTrue(self.docker.ran("rm"))
+        self.docker.interrupt = None
+        self.assertEqual(self.prepare()[0], 0)
+
+    def test_interrupted_start_stays_prepared_then_repeats(self):
+        self.docker.interrupt = "up"
+        self.assert_error(self.prepare(), "operation_interrupted", 1)
+        self.assertEqual(self.receipt()["stage"], "prepared")
+        self.docker.interrupt, self.docker.up_code = None, 1
+        self.assert_error(self.prepare(), "service_start_failed", 1)
+        self.docker.up_code = 0
+        calls = len(self.downloads)
+        self.assertEqual(self.prepare()[0], 0)
+        self.assertEqual((self.receipt()["stage"], len(self.downloads)), ("installed", calls))
+
+    def test_killed_between_publication_and_receipt_or_mid_stage_repeats(self):
+        self.prepare()
+        root = self.home / "whatsapp"
+        (root / "runtime.json").unlink()
+        (root / "compose.yml").unlink()
+        (root / "session").rmdir()
+        self.docker.project = None
+        (root / ".stage-partial").mkdir(mode=0o700)
+        (root / ".stage-partial" / "bridge.js").write_text("half")
+        self.assertEqual(self.prepare()[0], 0)
+        self.assertFalse((root / ".stage-partial").exists())
+
+    def test_tampered_bundle_stops_preparation(self):
+        self.prepare()
+        (self.home / "whatsapp/runtime" / self.bundle_id / "bridge.js").write_text("changed")
+        self.assert_error(self.prepare(), "artifact_invalid", 1)
+
+    def test_missing_or_invalid_registry_is_an_unsupported_image(self):
+        valid = json.loads(self.registry)
+        for registry, code in ((b"", 1), (b"not json", 0), (self.registry, 1),
+                               (self.registry + b" " * whatsapp.MAX_REGISTRY_BYTES, 0),
+                               (json.dumps({**valid, "files": [{"path": "../x", "sha256": "a" * 64}]}).encode(), 0),
+                               (json.dumps({**valid, "files": valid["files"] + valid["files"][:1]}).encode(), 0),
+                               (json.dumps({**valid, "revision": "main"}).encode(), 0)):
+            self.docker.registry, self.docker.registry_code = registry, code
+            self.refused("image_unsupported", 3)
+
+    def test_a_new_image_registry_publishes_a_new_bundle(self):
+        self.prepare()
+        self.docker.registry = self.registry + b"\n"
+        self.manifest.imageId = NEXT_IMAGE
+        install.write_manifest(self.home, self.manifest)
+        self.assertEqual(self.prepare()[0], 0)
+        self.assertEqual(self.receipt()["bundleId"], hashlib.sha256(self.registry + b"\n").hexdigest())
+
+    def test_status_and_remove_need_no_registry(self):
+        self.prepare()
+        self.docker.registry_code = 1
+        self.docker.calls.clear()
+        with patch.object(compose, "http_get_json", return_value=(200, {"state": "unlinked",
+                                                                          "reason": "session_missing"}, "ok")):
+            code, result = self.cli("status")
+        self.assertEqual((code, result["whatsapp"]["core"]["reason"]), (0, "session_missing"))
+        self.assertEqual(self.cli("remove", "--apply", "--yes")[0], 0)
+        self.assertFalse(self.docker.ran("cat"))
+        self.assertFalse((self.home / "whatsapp").exists())
+
+    def test_remove_clears_a_publication_that_has_no_receipt(self):
+        self.prepare()
+        root = self.home / "whatsapp"
+        (root / "runtime.json").unlink()
+        (root / "compose.yml").unlink()
+        (root / "session").rmdir()
+        self.docker.project, self.docker.registry_code = None, 1
+        self.assertEqual(self.cli("remove", "--apply", "--yes")[0], 0)
+        self.assertFalse(root.exists())
+
+    def test_update_hook_moves_the_runtime_to_the_new_image(self):
+        self.prepare()
+        self.manifest.imageId = NEXT_IMAGE
+        install.write_manifest(self.home, self.manifest)
+        warnings = []
+        with contextlib.redirect_stderr(io.StringIO()):
+            update._move_whatsapp_runtime(SimpleNamespace(repo_root=str(self.repo)), self.home, self.manifest, warnings)
+        self.assertEqual((warnings, self.receipt()["imageId"], self.docker.image), ([], NEXT_IMAGE, NEXT_IMAGE))
+
+    def test_unattended_apply_needs_yes(self):
+        before = tree(self.home)
+        for command in ("prepare", "remove"):
+            self.assert_error(self.cli(command, "--apply"), "invalid_args", 2)
+        self.assertEqual(tree(self.home), before)
+        self.assertFalse(self.docker.calls)
+
+    def test_remove_touches_only_the_runtime(self):
+        neighbour = self.root / "neighbour"
+        neighbour.mkdir()
+        (neighbour / "file").write_text("keep")
+        core = tree(self.home)
+        self.prepare()
+        (self.home / "whatsapp/session/creds.json").write_text(SECRET)
+        prepared = tree(self.home)
+        code, result = self.cli("remove", "--dry-run")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(tree(self.home), prepared)
+        self.assertNotIn("creds.json", json.dumps(result))
+        self.assertEqual(self.cli("remove", "--apply", "--yes")[0], 0)
+        down = self.docker.ran("down")[0]
+        self.assertEqual(down[down.index("--project-name") + 1], "aira-fixture-whatsapp")
+        self.assertNotIn("--volumes", down)
+        after = tree(self.home)
+        after.pop("deploy.lock")
+        self.assertEqual(after, core)
+        self.assertEqual((neighbour / "file").read_text(), "keep")
+        self.assertEqual(self.cli("remove", "--apply", "--yes")[0], 0)
+
+    def test_remove_refuses_another_installations_receipt(self):
+        self.prepare()
+        self.private("whatsapp/runtime.json", json.dumps({**self.receipt(), "installId": "e" * 32}))
+        before = tree(self.home)
+        self.assert_error(self.cli("remove", "--apply", "--yes"), "whatsapp_state_conflict", 4)
+        self.assertEqual(tree(self.home), before)
+
+    def test_unrelated_hermes_home_is_byte_identical(self):
+        before = tree(self.root / ".hermes")
+        self.docker.npm_code = 1
+        self.prepare()
+        self.assertEqual(tree(self.root / ".hermes"), before)
+        self.docker.npm_code = 0
+        self.assertEqual(self.prepare()[0], 0)
+        self.assertEqual(self.cli("remove", "--apply", "--yes")[0], 0)
+        self.assertEqual(tree(self.root / ".hermes"), before)
+
+    def test_status_never_prints_code_or_account(self):
+        self.prepare()
+        body = {"state": "linked_unapproved", "reason": SECRET, "online": True, "account": SECRET, "modules": SECRET}
+        with patch.object(compose, "http_get_json", return_value=(200, body, "ok")):
+            code, result = self.cli("status")
+            _, human = self.cli("status", json_out=False)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["whatsapp"]["core"], {"state": "linked_unapproved", "reason": None, "online": True})
+        self.assertEqual((result["whatsapp"]["stage"], result["whatsapp"]["container"]), ("installed", "running"))
+        self.assertIn('"stage": "installed"', human)
+
+    def test_installed_launcher_carries_template_but_no_registry(self):
+        target, _, _ = launcher.install_runtime(str(REPO))
+        self.assertFalse((target / "whatsapp.bundle.json").exists())
+        self.assertEqual((target / "whatsapp.compose.yml").read_bytes(),
+                         (REPO / "deploy/whatsapp.compose.yml").read_bytes())
+        self.assertTrue((target / "cli" / "whatsapp.py").is_file())
+        self.assertIn("LABEL io.tolonglabs.aira.whatsapp-runtime=1", (REPO / "deploy/Dockerfile").read_text())
+
+
+class RegistryReadTests(unittest.TestCase):
+    def test_reads_exact_bytes_and_stops_past_the_limit(self):
+        echo = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'a\\r\\n' * int(sys.argv[1]))"]
+        self.assertEqual(whatsapp._read_output([*echo, "2"], 64, 30), (0, b"a\r\na\r\n"))
+        self.assertEqual(len(whatsapp._read_output([*echo, "100000"], 64, 30)[1]), 65)
+        with self.assertRaises(compose.RunError):
+            whatsapp._read_output([sys.executable, "-c", "import time; time.sleep(30)"], 64, 0.2)
+
+
+class DownloadTests(unittest.TestCase):
+    def test_refuses_other_hosts_schemes_and_redirects(self):
+        for url in ("http://raw.githubusercontent.com/x", "https://example.invalid/x"):
+            with self.assertRaises(ValueError):
+                whatsapp.download(url)
+        handler = whatsapp._SameHostRedirect()
+        for target in ("https://example.invalid/x", "http://raw.githubusercontent.com/x"):
+            with self.assertRaises(ValueError):
+                handler.redirect_request(None, None, 302, "Found", {}, target)
+
+    def test_read_is_bounded(self):
+        class Response(io.BytesIO):
+            read1 = io.BytesIO.read
+
+        opener = SimpleNamespace(open=lambda *a, **k: Response(b"x" * (whatsapp.MAX_FILE_BYTES + 1)))
+        with patch.object(whatsapp.urllib.request, "build_opener", return_value=opener):
+            with self.assertRaises(ValueError):
+                whatsapp.download("https://raw.githubusercontent.com/x")
+
+
+if __name__ == "__main__":
+    unittest.main()

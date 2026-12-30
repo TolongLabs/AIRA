@@ -1,0 +1,52 @@
+# Managed WhatsApp runtime (docs/trd/whatsapp-runtime.md#ownership-and-isolation).
+#
+# `aira whatsapp prepare` renders this file to <home>/whatsapp/compose.yml. Each at-delimited name is replaced with a quoted
+# value. No published port, env file, Docker socket or data directory ever enters the container.
+services:
+  whatsapp:
+    image: '@IMAGE@'
+    command: ['node', 'dist/src/whatsapp-runtime/main.js']
+    restart: unless-stopped
+    user: '@USER@'
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges
+    mem_limit: 512m
+    environment:
+      AIRA_LINK_URL: http://aira:9881
+      AIRA_LINK_TOKEN_FILE: /run/aira/whatsapp-link.token
+      AIRA_BRIDGE_DIR: /bridge
+      AIRA_SESSION_DIR: /session
+      AIRA_BUNDLE_ID: '@BUNDLE_ID@'
+    volumes:
+      - type: bind
+        source: '@BUNDLE@'
+        target: /bridge
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: '@SESSION@'
+        target: /session
+        bind:
+          create_host_path: false
+      - type: bind
+        source: '@TOKEN@'
+        target: /run/aira/whatsapp-link.token
+        read_only: true
+        bind:
+          create_host_path: false
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+
+networks:
+  default:
+    external: true
+    name: '@NETWORK@'

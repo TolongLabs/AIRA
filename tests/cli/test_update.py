@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from deploy.cli import backup, compose, install, operations, update
+from deploy.cli import backup, compose, install, operations, update, whatsapp
 from deploy.cli.result import CommandError, operational_error, prereq_error
 
 
@@ -348,6 +348,57 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(self.trace, [])
         self.assertEqual((self.home / ".env").read_bytes(), before)
         self.assertFalse((self.home / "update.json").exists())
+
+    def runtime_receipt(self):
+        (self.home / "whatsapp").mkdir(mode=0o700)
+        private(self.home / "whatsapp/runtime.json", "synthetic receipt")
+
+    def test_committed_update_moves_the_runtime_inside_the_lock(self):
+        self.runtime_receipt()
+        moved = []
+
+        def apply(home, manifest, planned):
+            with self.assertRaises(CommandError):
+                install.DeployLock(home).acquire(timeout_s=0)
+            moved.append((manifest.imageId, install.read_manifest(home).imageId, planned,
+                          (home / "update.json").exists()))
+
+        with (patch.object(whatsapp, "plan", return_value="planned"), patch.object(whatsapp, "apply", apply)):
+            result = self.run_update()
+        self.assertEqual((result["outcome"], result["warnings"]), ("ok", []))
+        self.assertEqual(moved, [(self.NEW, self.NEW, "planned", False)])
+
+    def test_runtime_failure_is_a_warning_and_keeps_the_update(self):
+        self.runtime_receipt()
+        for failure, code in ((prereq_error("disk_space", "Full.", "test"), "disk_space"),
+                              (OSError("fixture"), "whatsapp_move_failed")):
+            with self.subTest(code=code):
+                self.active, self.manifest.imageId = self.OLD, self.OLD
+                install.write_manifest(self.home, self.manifest)
+                private(self.home / ".env", "AIRA_IMAGE='fixture'\nAIRA_VERSION='old'\n")
+                with patch.object(whatsapp, "plan", side_effect=failure):
+                    result = update.update_command(SimpleNamespace(image=None), self.home, self.manifest,
+                                                   ("6" if code == "disk_space" else "7") * 32)
+                self.assertEqual(result["outcome"], "ok", result)
+                self.assertEqual(result["warnings"], [
+                    f"{code}: the WhatsApp runtime was not moved; run aira whatsapp prepare --apply."])
+                self.assertEqual(install.read_manifest(self.home).imageId, self.NEW)
+                self.assertEqual(self.active, self.NEW)
+
+    def test_rolled_back_update_leaves_the_runtime(self):
+        self.runtime_receipt()
+        self.probe_ok = False
+        with patch.object(whatsapp, "plan") as plan, patch.object(whatsapp, "apply") as apply:
+            self.assertEqual(self.run_update()["error"]["code"], "update_rolled_back")
+        plan.assert_not_called()
+        apply.assert_not_called()
+        self.assertEqual((self.home / "whatsapp/runtime.json").read_text(), "synthetic receipt")
+
+    def test_update_without_a_runtime_never_plans_one(self):
+        with patch.object(whatsapp, "plan") as plan:
+            self.assertEqual(self.run_update()["outcome"], "ok")
+        plan.assert_not_called()
+        self.assertFalse((self.home / "whatsapp").exists())
 
     def test_validates_the_resolved_image_id_not_the_mutable_candidate_tag(self):
         with patch.object(install, "verify_native_image", wraps=install.verify_native_image) as verify:
