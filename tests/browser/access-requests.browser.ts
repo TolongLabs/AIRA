@@ -1,0 +1,405 @@
+import { mkdir } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { AxeBuilder } from '@axe-core/playwright'
+import { type Browser, chromium, type Locator, type Page } from 'playwright'
+import { afterAll, afterEach, beforeAll, expect, it } from 'vitest'
+import { type AccessSite, accessSite } from '../support/access-site.js'
+
+// Invented values only.
+const PHONE = '1234567890'
+const SECOND = '123456789012'
+const THIRD = '12345678901'
+const LID = '123456789098765'
+const NAME = 'Sample\u202e Person'
+const LONG = `Active\n+999 ${'w'.repeat(60)}`
+const jid = (number: string) => number + '@s.whatsapp.net'
+const secrets = [PHONE, SECOND, THIRD, LID, 'Sample Person', 'w'.repeat(20)]
+
+let browser: Browser
+const closers: (() => unknown)[] = []
+beforeAll(async () => {
+  browser = await chromium.launch()
+})
+afterEach(async () => {
+  for (const close of closers.splice(0).reverse()) await close()
+})
+afterAll(async () => {
+  await browser.close()
+})
+
+async function site(options: Parameters<typeof accessSite>[0] = {}) {
+  const core = await accessSite(options)
+  closers.push(() => core.stop())
+  return core
+}
+
+async function open(core: AccessSite, path = 'chats/requests', clock = false) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 810 }, reducedMotion: 'reduce' })
+  closers.push(() => context.close())
+  const page = await context.newPage()
+  if (clock) await page.clock.install()
+  const requests: string[] = []
+  const messages: string[] = []
+  page.on('request', (request) => {
+    const { pathname, search } = new URL(request.url())
+    if (pathname.startsWith('/owner-api/') || pathname.startsWith('/api/')) requests.push(pathname + search)
+  })
+  page.on('console', (message) => messages.push(message.text()))
+  page.on('pageerror', (error) => messages.push(error.message))
+  await page.route('**/*', (route) =>
+    new URL(route.request().url()).origin === core.origin ? route.continue() : route.abort()
+  )
+  await page.goto(core.origin + '/app/preview/' + path)
+  return { page, requests, messages }
+}
+
+async function signIn(page: Page, core: AccessSite) {
+  await page.getByPlaceholder('owner token').fill(core.token)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+}
+
+const row = (page: Page, number: string) => page.getByRole('article', { name: '+' + number, exact: true })
+const section = (page: Page, title: string) =>
+  page.locator('section', { has: page.getByRole('heading', { name: title, exact: true }) })
+const button = (scope: Page | Locator, name: string) => scope.getByRole('button', { name, exact: true })
+const focusedText = (page: Page) => page.evaluate('document.activeElement?.textContent ?? ""') as Promise<string>
+const refocus = (page: Page) => page.evaluate("window.dispatchEvent(new Event('focus'))")
+
+async function press(page: Page, target: Locator) {
+  await expect.poll(() => target.isEnabled()).toBe(true)
+  await target.focus()
+  await page.keyboard.press('Enter')
+}
+
+/** Every text the live region has held. */
+async function listen(page: Page) {
+  await page.locator('main [role="status"].sr-only').waitFor({ state: 'attached' })
+  await page.evaluate(`
+    window.said = []
+    const region = document.querySelector('main [role="status"].sr-only')
+    new MutationObserver(() => region.textContent && window.said.push(region.textContent))
+      .observe(region, { childList: true, characterData: true, subtree: true })
+  `)
+}
+const said = (page: Page) => page.evaluate('window.said') as Promise<string[]>
+
+async function choose(page: Page, scope: Locator) {
+  await press(page, scope.getByRole('button', { name: /^Character, / }))
+  await press(page, scope.getByRole('option', { name: /sample · uploaded/ }))
+}
+
+async function capture(page: Page, name: string) {
+  const folder = process.env.AIRA_DASHBOARD_EVIDENCE_DIR
+  if (!folder) return
+  await mkdir(folder, { recursive: true })
+  await page.screenshot({ path: resolve(folder, name + '.png'), animations: 'disabled', fullPage: true })
+}
+
+it('decides every request by keyboard and keeps numbers and names on the screen alone', async () => {
+  const core = await site()
+  core.report({ address: jid(PHONE), name: NAME })
+  core.report({ address: jid(SECOND), name: LONG })
+  core.report({ address: jid(THIRD) })
+  core.report({ address: LID + '@lid', name: PHONE })
+  const { page, requests, messages } = await open(core, 'chats')
+  await signIn(page, core)
+
+  const link = page.getByRole('link', { name: 'Requests 4', exact: true })
+  await link.waitFor()
+  await press(page, link)
+  await row(page, PHONE).waitFor()
+  await listen(page)
+  expect(await page.title()).toBe('Requests · AIRA')
+  expect(await page.getByRole('heading', { level: 2 }).allTextContents()).toEqual([
+    'Waiting for Your Decision',
+    'Approved Chats',
+    'Declined and Blocked'
+  ])
+  await section(page, 'Approved Chats').getByText('No chat is approved.').waitFor()
+  await section(page, 'Declined and Blocked').getByText('No chat is declined or blocked.').waitFor()
+
+  // The number is the heading. The name is one quoted line with no direction control left in it.
+  await row(page, PHONE).getByText('Name on WhatsApp: “Sample Person”').waitFor()
+  await row(page, SECOND)
+    .getByText(`Name on WhatsApp: “Active +999 ${'w'.repeat(60)}”`)
+    .waitFor()
+  expect(await row(page, SECOND).locator('bdi').getAttribute('dir')).toBe('auto')
+  await row(page, THIRD).getByText('Name on WhatsApp: Not given').waitFor()
+  const unverified = page.getByRole('article', { name: 'Number Not Verified', exact: true })
+  await unverified.getByText(/WhatsApp has not confirmed which number/).waitFor()
+  expect(await button(unverified, 'Approve DM').isDisabled()).toBe(true)
+  expect(await button(unverified, 'Decline').isEnabled()).toBe(true)
+  expect(await button(unverified, 'Block').isEnabled()).toBe(true)
+  for (const term of ['First Message', 'Last Message', 'Expires', 'State'])
+    await row(page, PHONE).getByText(term, { exact: true }).waitFor()
+
+  // The review takes focus, writes nothing and returns focus.
+  const decisions = () => requests.filter((path) => path.startsWith('/owner-api/core/access/'))
+  await press(page, button(row(page, PHONE), 'Approve DM'))
+  const review = row(page, PHONE).getByRole('group', { name: 'Approve This Private Chat' })
+  await review.waitFor()
+  expect(await focusedText(page)).toBe('Approve This Private Chat')
+  await review
+    .getByText('Only this private chat is approved. Nothing is sent, and earlier messages stay unanswered.', {
+      exact: true
+    })
+    .waitFor()
+  expect(await button(review, 'Approve DM').isDisabled()).toBe(true)
+  await press(page, button(review, 'Cancel'))
+  await review.waitFor({ state: 'detached' })
+  expect(await focusedText(page)).toBe('Approve DM')
+  await press(page, button(row(page, PHONE), 'Approve DM'))
+  await choose(page, review)
+  const preview = review.locator('dl')
+  await preview.getByText('sample', { exact: true }).waitFor()
+  await preview.getByText('Uploaded', { exact: true }).waitFor()
+  expect(decisions()).toEqual([])
+  await capture(page, 'requests-review')
+
+  // Active is said only once the core says it.
+  const release = core.hold()
+  await press(page, button(review, 'Approve DM'))
+  await expect.poll(() => core.access.list().requests[0]!.state).toBe('activating')
+  await refocus(page)
+  await row(page, PHONE).getByText('Activating', { exact: true }).waitFor()
+  expect(await row(page, PHONE).getByText('Active', { exact: true }).count()).toBe(0)
+  expect(await button(row(page, PHONE), 'Approve DM').count()).toBe(1)
+  expect(await button(row(page, PHONE), 'Approve DM').isDisabled()).toBe(true)
+  release()
+  const approved = section(page, 'Approved Chats').getByRole('article', { name: '+' + PHONE, exact: true })
+  await approved.getByText('Active', { exact: true }).waitFor()
+  await approved.getByText(/Ask the contact to send a new message/).waitFor()
+  await expect.poll(() => focusedText(page)).toBe('+' + PHONE)
+  expect(decisions()).toHaveLength(1)
+
+  // Revoke asks once more and names its effect.
+  await press(page, button(approved, 'Revoke'))
+  const revoke = approved.getByRole('group', { name: 'Revoke This Approval?' })
+  await revoke.getByText(/Replies that are not sent yet are stopped/).waitFor()
+  expect(await focusedText(page)).toBe('Cancel')
+  await page.keyboard.press('Enter')
+  await revoke.waitFor({ state: 'detached' })
+  expect(await focusedText(page)).toBe('Revoke')
+  expect(decisions()).toHaveLength(1)
+  await press(page, button(approved, 'Revoke'))
+  await press(page, button(revoke, 'Revoke'))
+  await row(page, PHONE).waitFor({ state: 'detached' })
+
+  // Decline acts at once; its pause is named beside it.
+  await row(page, THIRD).getByText('Decline pauses requests from this chat for 24 hours.').waitFor()
+  await press(page, button(row(page, THIRD), 'Decline'))
+  const refused = section(page, 'Declined and Blocked')
+  await refused
+    .getByRole('article', { name: '+' + THIRD, exact: true })
+    .getByText('Declined')
+    .waitFor()
+
+  await press(page, button(row(page, SECOND), 'Block'))
+  const block = row(page, SECOND).getByRole('group', { name: 'Block This Number?' })
+  await block.getByText('The block lasts until you lift it, also after a new link.').waitFor()
+  expect(await focusedText(page)).toBe('Cancel')
+  await press(page, button(block, 'Block'))
+  const blocked = refused.getByRole('article', { name: '+' + SECOND, exact: true })
+  await blocked.getByText('Blocked', { exact: true }).waitFor()
+  await blocked.getByText('Unblock approves nothing. A new message makes a new request.').waitFor()
+  await press(page, button(blocked, 'Unblock'))
+  await blocked.getByText('Unblocked', { exact: true }).waitFor()
+  expect(await blocked.getByRole('button').count()).toBe(0)
+
+  expect(await said(page)).toEqual([
+    'Approved. Ask the contact to send a new message.',
+    'Approval revoked.',
+    'Declined. This chat is paused for 24 hours.',
+    'Blocked.',
+    'Unblocked. Nothing is approved.'
+  ])
+  expect(decisions().map((path) => path.split('/').at(-1))).toEqual([
+    'approve',
+    'revoke',
+    'decline',
+    'block',
+    'unblock'
+  ])
+  const exposed = JSON.stringify([
+    page.url(),
+    await page.title(),
+    await page.evaluate('JSON.stringify([{ ...localStorage }, { ...sessionStorage }, history.state])'),
+    requests,
+    messages,
+    core.logs
+  ])
+  for (const secret of secrets) expect(exposed, secret).not.toContain(secret)
+}, 120_000)
+
+it('words a refusal, holds an unknown result and never repeats or invents a decision', async () => {
+  const core = await site()
+  core.report({ address: jid(PHONE), name: 'Sample' })
+  const { page, requests } = await open(core)
+  await signIn(page, core)
+  await row(page, PHONE).waitFor()
+  await listen(page)
+  const posts = () => requests.filter((path) => path.startsWith('/owner-api/core/access/')).length
+  const decline = button(row(page, PHONE), 'Decline')
+  const approve = button(row(page, PHONE), 'Approve DM')
+
+  // A lost answer and a 5xx are unknown: nothing is offered until a later read succeeds.
+  for (const failure of ['lost', 'unavailable'] as const) {
+    await page.route('**/owner-api/core/access/*/decline', (route) =>
+      failure === 'lost' ? route.abort() : route.fulfill({ status: 503, json: { error: 'access_unavailable' } })
+    )
+    await page.route('**/owner-api/core/access', (route) => route.fulfill({ status: 500, json: {} }))
+    await press(page, decline)
+    await row(page, PHONE)
+      .getByText(/The result is not confirmed/)
+      .waitFor()
+    await page.getByRole('alert').getByText('The requests could not be read.', { exact: false }).waitFor()
+    for (const name of ['Approve DM', 'Decline', 'Block'])
+      expect(await button(row(page, PHONE), name).isDisabled()).toBe(true)
+    await page.unroute('**/owner-api/core/access')
+    await press(page, button(page, 'Retry'))
+    await expect.poll(() => decline.isEnabled()).toBe(true)
+    await page.unroute('**/owner-api/core/access/*/decline')
+  }
+  expect(posts()).toBe(2)
+
+  // A truncated or malformed 200 is a failed read, never an empty list.
+  for (const body of ['{"policyRevision":"p","requests":[', '{"requests":[]}', '{}']) {
+    await page.route('**/owner-api/core/access', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body })
+    )
+    await refocus(page)
+    await page.getByRole('alert').waitFor()
+    expect(await decline.isDisabled()).toBe(true)
+    expect(await page.getByText('No chat is waiting.').count()).toBe(0)
+    await page.unroute('**/owner-api/core/access')
+    await refocus(page)
+    await page.getByRole('alert').waitFor({ state: 'detached' })
+  }
+
+  // A malformed 200 answer to a decision is not a success.
+  await page.route('**/owner-api/core/access/*/decline', (route) => route.fulfill({ status: 200, json: {} }))
+  await press(page, decline)
+  await expect.poll(() => said(page).then((texts) => texts.at(-1))).toBe('The result is not confirmed.')
+  await page.unroute('**/owner-api/core/access/*/decline')
+
+  // A character refusal keeps the choice, reads again and asks for a new one.
+  await press(page, approve)
+  const review = row(page, PHONE).getByRole('group', { name: 'Approve This Private Chat' })
+  await choose(page, review)
+  await page.route('**/owner-api/core/access/*/approve', (route) =>
+    route.fulfill({ status: 409, json: { error: 'stale_character' } })
+  )
+  const before = posts()
+  await press(page, button(review, 'Approve DM'))
+  await row(page, PHONE)
+    .getByText(/That character changed since you previewed it/)
+    .waitFor()
+  await review.getByRole('button', { name: /^Character, Example/ }).waitFor()
+  expect(await button(review, 'Approve DM').isDisabled()).toBe(true)
+  expect(posts()).toBe(before + 1)
+  await page.unroute('**/owner-api/core/access/*/approve')
+  await choose(page, review)
+  await expect.poll(() => button(review, 'Approve DM').isEnabled()).toBe(true)
+  await press(page, button(review, 'Cancel'))
+
+  // Another tab decided first: the refusal stays, the fresh row shows and nothing is sent again.
+  const shown = core.access.list()
+  core.access.decline(shown.requests[0]!.requestId, {
+    nonce: shown.requests[0]!.nonce,
+    policyRevision: shown.policyRevision
+  })
+  const sent = posts()
+  await press(page, decline)
+  await section(page, 'Declined and Blocked')
+    .getByText(/took too long/)
+    .waitFor()
+  await row(page, PHONE).getByText('Declined', { exact: true }).waitFor()
+  expect(posts()).toBe(sent + 1)
+}, 120_000)
+
+it('withdraws every number and name while a refused credential waits', async () => {
+  const core = await site()
+  core.report({ address: jid(PHONE), name: 'Sample' })
+  const { page } = await open(core)
+  await signIn(page, core)
+  await row(page, PHONE).waitFor()
+  await page.route('**/owner-api/core/access', (route) => route.fulfill({ status: 401, json: {} }))
+  await refocus(page)
+  await page.getByPlaceholder('owner token').waitFor()
+  const body = (await page.locator('body').textContent())!
+  for (const secret of [PHONE, 'Sample']) expect(body).not.toContain(secret)
+  await page.unroute('**/owner-api/core/access')
+  await signIn(page, core)
+  await row(page, PHONE).waitFor()
+}, 120_000)
+
+it('reads again every 30 seconds while it is visible, and not while it is hidden', async () => {
+  const core = await site()
+  const { page, requests } = await open(core, 'chats/requests', true)
+  await signIn(page, core)
+  await page.getByText('No chat is waiting.').waitFor()
+  core.report({ address: jid(PHONE) })
+  await page.clock.fastForward(30_000)
+  await row(page, PHONE).waitFor()
+  await page.evaluate(`
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+  `)
+  const before = requests.length
+  await page.clock.fastForward(90_000)
+  await new Promise((done) => setTimeout(done, 500))
+  expect(requests).toHaveLength(before)
+}, 120_000)
+
+it('shows the capability notice outside the managed runtime and asks for no requests', async () => {
+  for (const options of [{ mode: 'legacy' as const }, { hermes: true }]) {
+    const core = await site(options)
+    core.report({ address: jid(PHONE), name: 'Sample' })
+    const { page, requests } = await open(core)
+    // A host page needs no request to know that it has none, so no sign-in is asked for.
+    if (options.hermes) await signIn(page, core)
+    await page.getByText(/Requests is not available on this installation/).waitFor()
+    // Health only, read again after sign-in.
+    if (options.hermes) expect([...new Set(requests)]).toEqual(['/owner-api/core/health'])
+    else expect(requests).toEqual([])
+    await page.goto(core.origin + '/app/preview/chats')
+    if (!options.hermes) await signIn(page, core)
+    await page.getByRole('searchbox', { name: 'Search chats' }).waitFor()
+    // Long enough for the directory's own reads, which a link would come from.
+    await page.waitForTimeout(1500)
+    expect(await page.getByRole('link', { name: /^Requests/ }).count()).toBe(0)
+    expect(requests.filter((path) => path.includes('/access'))).toEqual([])
+  }
+}, 120_000)
+
+it('fits narrow phones in both themes, with the review and a confirmation open', async () => {
+  const core = await site()
+  core.report({ address: jid(PHONE), name: LONG })
+  core.report({ address: jid(SECOND), name: 'w'.repeat(80) })
+  const { page } = await open(core)
+  await signIn(page, core)
+  await row(page, PHONE).waitFor()
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate((value) => localStorage.setItem('tolongai-theme', value), theme)
+    for (const width of [320, 396]) {
+      await page.setViewportSize({ width, height: 704 })
+      await page.reload()
+      await press(page, button(row(page, PHONE), 'Approve DM'))
+      await choose(page, row(page, PHONE))
+      await press(page, button(row(page, SECOND), 'Block'))
+      const overflow = await page.evaluate(
+        `[...document.querySelectorAll('html, #workspace, #workspace article, #workspace article *')]
+          .filter((element) => !element.closest('.sr-only'))
+          .map((element) => element.getBoundingClientRect().right)
+          .reduce((most, right) => Math.max(most, right), document.documentElement.scrollWidth)`
+      )
+      expect(overflow, `${theme} ${width}`).toBeLessThanOrEqual(width)
+      await capture(page, `requests-${theme}-${width}`)
+    }
+    const audit = await new AxeBuilder({ page })
+      .include('#workspace')
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze()
+    expect(audit.violations.map((violation) => violation.id)).toEqual([])
+  }
+}, 120_000)

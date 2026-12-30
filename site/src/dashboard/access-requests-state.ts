@@ -1,0 +1,304 @@
+import type { AccessAction, AccessList, AccessRow, AccessState } from '../lib/access-answers.js'
+import { CoreError, type CoreCharacter, type CoreHealth, reasonText } from '../lib/core.js'
+
+/* Every visible state and enabled action of the Requests page derives from this reducer
+   (docs/trd/access-requests.md#requests-page). Reads and decisions share one sequence of numbers. */
+
+export interface Card {
+  action: AccessAction
+  /** The review or the confirmation is open. */
+  open?: boolean
+  /** The number the review was opened for. */
+  address?: string | null
+  choice?: CoreCharacter
+  /** The number of the decision that is out. */
+  sending?: number
+  /** Answered, and no read that started afterwards has succeeded. */
+  waiting?: 'done' | 'refused' | 'unknown'
+  refusal?: string
+  rechoose?: boolean
+  /** Approved on this page. */
+  approved?: boolean
+  /** The credential was refused while the decision was out: its answer restores nothing. */
+  void?: boolean
+}
+
+export interface RequestsState {
+  list?: AccessList
+  /** The latest read that settled failed, so the rows are old. */
+  failed: boolean
+  denied: boolean
+  /** The newest read that has started. */
+  started: number
+  /** No read up to this number counts any more. */
+  floor: number
+  cards: Record<string, Card>
+  said: { n: number; text: string }
+}
+
+export type RequestsEvent =
+  | { type: 'readStarted'; seq: number }
+  | { type: 'readDone'; seq: number; list: AccessList }
+  | { type: 'readFailed'; seq: number; denied: boolean }
+  | { type: 'refused' }
+  | { type: 'open'; id: string; action: 'approve' | 'block' | 'revoke' }
+  | { type: 'close'; id: string }
+  | { type: 'choose'; id: string; choice: CoreCharacter }
+  | {
+      type: 'send'
+      id: string
+      action: AccessAction
+      seq: number
+      /** The row as it was on screen when the owner clicked. */
+      shown: { nonce: string; policyRevision: string }
+      now: number
+    }
+  | { type: 'answered'; id: string; seq: number; result: 'ok' | 'unknown' | { refused: string } }
+
+export const initial: RequestsState = {
+  failed: false,
+  denied: false,
+  started: 0,
+  floor: 0,
+  cards: {},
+  said: { n: 0, text: '' }
+}
+
+const none: ReadonlySet<AccessAction> = new Set()
+
+export function expired(row: AccessRow, now: number): boolean {
+  return row.state === 'requested' && row.expiresAt !== null && Date.parse(row.expiresAt) <= now
+}
+
+export function allowed(state: RequestsState, row: AccessRow, now: number): ReadonlySet<AccessAction> {
+  const card = state.cards[row.requestId]
+  if (!state.list || state.failed || card?.sending !== undefined || card?.waiting) return none
+  if (row.kind !== 'dm' || expired(row, now)) return none
+  if (row.state === 'requested')
+    return new Set<AccessAction>(row.identity.verified ? ['approve', 'decline', 'block'] : ['decline', 'block'])
+  if (row.state === 'active') return new Set<AccessAction>(['revoke'])
+  if (row.state === 'blocked') return new Set<AccessAction>(['unblock'])
+  return none
+}
+
+/** Whether a review's character is still the one that is loaded. */
+export function loaded(choice: CoreCharacter, characters: readonly CoreCharacter[]): boolean {
+  return characters.some((pack) => pack.id === choice.id && pack.revision === choice.revision)
+}
+
+const reviewed = (card: Card | undefined, row: AccessRow) =>
+  Boolean(card?.choice?.revision) && !card!.rechoose && card!.address === row.identity.address
+
+/** Whether the button of the open review or confirmation may send. */
+export function confirmable(
+  state: RequestsState,
+  row: AccessRow,
+  now: number,
+  characters?: readonly CoreCharacter[]
+): boolean {
+  const card = state.cards[row.requestId]
+  if (!card?.open || !allowed(state, row, now).has(card.action)) return false
+  if (card.action !== 'approve') return true
+  return reviewed(card, row) && loaded(card.choice!, characters ?? [])
+}
+
+const fits = (action: AccessAction, row: AccessRow) => row.state === (action === 'revoke' ? 'active' : 'requested')
+
+/** What a card becomes once a read that started after everything it waited for has arrived. */
+function settle(card: Card, row: AccessRow | undefined): Card | undefined {
+  if (card.sending !== undefined) return card
+  if (!row) return undefined
+  // An approval that was sent from here and reads as landed, whether or not its answer arrived.
+  if (card.approved || (card.action === 'approve' && (card.waiting === 'done' || card.waiting === 'unknown')))
+    return row.state === 'active' || row.state === 'activating' ? { action: 'approve', approved: true } : undefined
+  if (card.waiting === 'done' || card.waiting === 'unknown') return undefined
+  const open = card.open === true && fits(card.action, row)
+  return open || card.refusal ? { ...card, waiting: undefined, open } : undefined
+}
+
+function settled(cards: Record<string, Card>, list: AccessList): Record<string, Card> {
+  const next: Record<string, Card> = {}
+  for (const [id, card] of Object.entries(cards)) {
+    const kept = settle(
+      card,
+      list.requests.find((row) => row.requestId === id)
+    )
+    if (kept) next[id] = kept
+  }
+  return next
+}
+
+/** A refused credential: every number and name goes, and only the locks of decisions that are out stay. */
+function withdrawn(state: RequestsState): RequestsState {
+  const cards: Record<string, Card> = {}
+  for (const [id, card] of Object.entries(state.cards))
+    if (card.sending !== undefined) cards[id] = { action: card.action, sending: card.sending, void: true }
+  return {
+    failed: false,
+    denied: true,
+    started: state.started,
+    floor: state.started,
+    cards,
+    said: { n: state.said.n, text: '' }
+  }
+}
+
+const done: Record<AccessAction, string> = {
+  approve: 'Approved. Ask the contact to send a new message.',
+  decline: 'Declined. This chat is paused for 24 hours.',
+  block: 'Blocked.',
+  unblock: 'Unblocked. Nothing is approved.',
+  revoke: 'Approval revoked.'
+}
+
+const characterRefusals = [
+  'missing_character',
+  'unknown_character',
+  'stale_character',
+  'unverifiable_character',
+  'invalid_character_id',
+  'pack_lines_missing'
+]
+
+export function refusalText(code: string): string {
+  const late = 'The WhatsApp runtime did not confirm the approval. Nothing was approved.'
+  const words: Record<string, string> = {
+    stale_decision: 'This request changed elsewhere, or the review took too long.',
+    stale_policy: 'The access rules or the linked account changed.',
+    invalid_state: 'This request is no longer in that state.',
+    ambiguous_identity: 'WhatsApp has not confirmed which number this chat belongs to.',
+    grant_limit: 'The limit of approved chats is reached.',
+    group_unavailable: 'Group chats cannot be approved yet.',
+    binding_unavailable: 'The WhatsApp account is not connected.',
+    clock_unverified: 'The clocks could not be compared. Nothing was approved.',
+    changed: 'Something changed during the approval. Nothing was approved.',
+    load_failed: late,
+    open_failed: late,
+    activation_timeout: late
+  }
+  return (words[code] ?? reasonText(new CoreError(409, code))) + ' Check the row, then decide again.'
+}
+
+const say = (state: RequestsState, text: string) => ({ n: state.said.n + 1, text })
+
+const put = (state: RequestsState, id: string, card: Card | undefined): RequestsState => {
+  const cards = { ...state.cards }
+  if (card) cards[id] = card
+  else delete cards[id]
+  return { ...state, cards }
+}
+
+export function reduce(state: RequestsState, event: RequestsEvent): RequestsState {
+  switch (event.type) {
+    case 'readStarted':
+      return { ...state, started: Math.max(state.started, event.seq) }
+    case 'readDone':
+      if (event.seq <= state.floor) return state
+      return {
+        ...state,
+        list: event.list,
+        failed: false,
+        denied: false,
+        floor: event.seq,
+        cards: settled(state.cards, event.list)
+      }
+    case 'readFailed':
+      if (event.seq <= state.floor) return state
+      return event.denied ? withdrawn(state) : { ...state, failed: true, floor: event.seq }
+    case 'refused':
+      return withdrawn(state)
+    case 'answered': {
+      const card = state.cards[event.id]
+      if (card?.sending !== event.seq) return state
+      // Every read already on its way may show the row as it was before the answer.
+      const answered = { ...state, floor: Math.max(state.floor, state.started) }
+      const { action, open, address, choice } = card
+      if (card.void) return put(answered, event.id, { action, waiting: 'unknown' })
+      if (event.result === 'ok')
+        return { ...put(answered, event.id, { action, waiting: 'done' }), said: say(state, done[action]) }
+      if (event.result === 'unknown')
+        return {
+          ...put(answered, event.id, { action, waiting: 'unknown' }),
+          said: say(state, 'The result is not confirmed.')
+        }
+      const code = event.result.refused
+      return {
+        ...put(answered, event.id, {
+          action,
+          open,
+          address,
+          choice,
+          waiting: 'refused',
+          refusal: code,
+          rechoose: characterRefusals.includes(code)
+        }),
+        said: say(state, refusalText(code))
+      }
+    }
+    default:
+      break
+  }
+  const row = state.list?.requests.find((candidate) => candidate.requestId === event.id)
+  const card = state.cards[event.id]
+  switch (event.type) {
+    case 'open':
+      if (!row || card?.open || !allowed(state, row, Number.NEGATIVE_INFINITY).has(event.action)) return state
+      return put(state, event.id, { action: event.action, open: true, address: row.identity.address })
+    case 'close':
+      if (!card?.open) return state
+      return put(state, event.id, card.sending !== undefined || card.waiting ? { ...card, open: false } : undefined)
+    case 'choose':
+      if (!row || !card?.open || !allowed(state, row, Number.NEGATIVE_INFINITY).has(card.action)) return state
+      return put(state, event.id, { ...card, choice: event.choice, refusal: undefined, rechoose: false })
+    case 'send': {
+      if (!row || !allowed(state, row, event.now).has(event.action)) return state
+      const direct = event.action === 'decline' || event.action === 'unblock'
+      if (direct ? card?.open : !card?.open || card.action !== event.action) return state
+      if (event.action === 'approve' && !reviewed(card, row)) return state
+      return {
+        ...put(state, event.id, {
+          action: event.action,
+          sending: event.seq,
+          ...(direct ? {} : { open: true, address: card!.address, choice: card!.choice })
+        }),
+        said: { n: state.said.n, text: '' }
+      }
+    }
+  }
+}
+
+export function sections(rows: readonly AccessRow[]): { title: string; empty: string; rows: AccessRow[] }[] {
+  const of = (...states: AccessState[]) => rows.filter((row) => states.includes(row.state))
+  return [
+    { title: 'Waiting for Your Decision', empty: 'No chat is waiting.', rows: of('requested', 'activating') },
+    { title: 'Approved Chats', empty: 'No chat is approved.', rows: of('active') },
+    {
+      title: 'Declined and Blocked',
+      empty: 'No chat is declined or blocked.',
+      rows: of('declined', 'blocked', 'unblocked')
+    }
+  ]
+}
+
+/** The number first. A LID is not a number and a name never stands in for one. */
+export function numberText({ identity }: AccessRow): string {
+  if (!identity.address) return 'Number No Longer Stored'
+  const phone = /^(\d+)@s\.whatsapp\.net$/.exec(identity.address)
+  if (!phone) return 'Number Not Verified'
+  return '+' + phone[1] + (identity.verified ? '' : ' (Not Verified)')
+}
+
+/** Untrusted text on one line, without the characters that reorder what surrounds them. */
+export function displayName(name: string | null): string {
+  return (name ?? '')
+    .replace(/\p{Bidi_Control}/gu, '')
+    .replace(/[\s\p{Cc}]+/gu, ' ')
+    .trim()
+}
+
+export const countText = (count: number) => (count > 99 ? '99+' : String(count))
+
+/** An attached Hermes profile keeps its own admission rules, as the pairing routes decide it. */
+export function managedRuntime({ hermes }: { hermes?: Pick<NonNullable<CoreHealth['hermes']>, 'state'> }): boolean {
+  return !hermes || hermes.state === 'disconnected'
+}

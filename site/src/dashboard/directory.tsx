@@ -11,6 +11,7 @@ import { Unconfirmed } from './selection-result'
 import { personaChoices, personaLabel, STARTER_ID } from '@/lib/chat-view-model'
 import { InstallationContext } from './context'
 import { chatHref } from './navigation'
+import { RequestsLink } from './access-requests'
 import SelectionTable from './selection-table'
 
 function inbound(iso: string | null | undefined): string {
@@ -143,6 +144,7 @@ export default function Directory() {
           Chat Defaults
         </a>
       </WorkspaceTools>
+      <RequestsLink />
       <div className="directory-filters">
         <div className="directory-search">
           <Search aria-hidden="true" size={16} />

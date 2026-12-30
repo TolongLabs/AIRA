@@ -1,3 +1,5 @@
+import { accessAnswer, accessList, characterList, type AccessAction } from './access-answers.js'
+
 /* The chatbot's own API, served by the core on this origin (docs/trd/site.md#serving-the-site).
  *
  * The server binds to a private loopback or Tailscale address and enforces Host
@@ -714,6 +716,11 @@ async function dated<T>(
   return check(await answer, sent)
 }
 
+function checked<T>(value: T | undefined): T {
+  if (value === undefined) throw new CoreError(502, 'invalid_answer')
+  return value
+}
+
 export type AgentChange = 'allow' | 'remove' | 'disconnect' | 'clear_conflict' | 'decline' | 'block' | 'unblock'
 export interface AgentPerson {
   subjectId: string
@@ -778,6 +785,13 @@ export const core = {
   characters: () =>
     call<{ characters: CoreCharacter[]; faults: { id: string; reason: string }[]; footerKinds: FooterKindInfo[] }>(
       '/api/characters'
+    ),
+  checkedCharacters: () => call<unknown>('/api/characters').then((value) => checked(characterList(value))),
+  /** Silent chat requests of the managed runtime (docs/trd/access-requests.md#owner-decisions). */
+  access: () => call<unknown>('/api/access').then((value) => checked(accessList(value))),
+  decideAccess: (id: string, action: AccessAction, body: Record<string, string>) =>
+    post<unknown>(`/api/access/${encodeURIComponent(id)}/${action}`, body).then((value) =>
+      checked(accessAnswer(action, value))
     ),
   setStatus: (chatId: string, status: CoreChat['status']) =>
     put<{ changed: boolean }>(`/api/chats/${encodeURIComponent(chatId)}/status`, { status }),
