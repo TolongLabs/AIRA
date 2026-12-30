@@ -8,7 +8,6 @@ import { z } from 'zod'
 import { type App, createApp } from '../../src/app.js'
 import { createStandaloneModelStore } from '../../src/config/standalone-models.js'
 import { createLogger } from '../../src/records/logger.js'
-import { setSetting } from '../../src/settings/settings.js'
 import { queueModel } from '../support/app.js'
 import { testConfig } from '../support/core.js'
 import { tmpDir } from '../support/tmp.js'
@@ -464,19 +463,27 @@ it('keeps the shared Overview and one setup strip from first run until the owner
     expect(await progress.getByRole('link', { name: 'Chats', exact: true }).last().getAttribute('href')).toBe(
       '/app/preview/chats'
     )
+    // The owner follows the words of the page, on an installation that has only the example pack.
+    const words = progress.locator('p').filter({ hasText: 'To give a chat its character' })
+    expect(await words.textContent()).toBe(
+      'To give a chat its character, select it in Chats and choose Assign Persona, then Example. ' +
+        'To let AIRA answer there, select it again and choose Review, then Activate.'
+    )
+    await words.getByRole('link', { name: 'Chats', exact: true }).click()
+    const press = (name: string) => page.getByRole('button', { name, exact: true }).click()
+    const chat = page.locator('tbody').getByRole('checkbox')
+    await chat.check()
+    await press('Assign Persona')
+    await page.getByRole('combobox', { name: 'Persona to assign' }).click()
+    await page.getByRole('option', { name: 'Example', exact: true }).click()
+    await press('Confirm Assign Persona')
+    await page.getByText(/Assign Persona: 1 succeeded/).waitFor()
+    await chat.check()
+    await press('Review')
+    await press('Activate')
+    await press('Confirm Activate')
+    await page.getByText(/^Activate: 1 succeeded/).waitFor()
     await page.goto(origin + '/app/preview/overview')
-
-    setSetting(app!.storage, { level: 'global', scope: '', key: 'character', value: 'example', actor: 'test' })
-    const headers = { 'x-tolongai-token': token, 'content-type': 'application/json' }
-    const listed = await fetch(origin + '/owner-api/core/chats', { headers })
-    const chats = z.object({ chats: z.array(z.object({ chatId: z.string() })) }).parse(await listed.json()).chats
-    const enabled = await fetch(origin + '/owner-api/core/chats/' + chats[0]!.chatId + '/status', {
-      method: 'PUT',
-      headers,
-      body: JSON.stringify({ status: 'active' })
-    })
-    expect(enabled.status).toBe(200)
-    await refocus()
     await step(3, 'Send a Message in the Enabled Chat')
 
     // A simulated reply. No WhatsApp account or send is used.

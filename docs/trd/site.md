@@ -455,7 +455,11 @@ The strip and the progress list follow these rules:
   than the 91 days of the calendar.
 - Standalone has no send form: `/chats/<id>/send` and its `settings#send` form show the capability notice.
 
-The example pack is available in Studio before activation. The model step links to System Settings, where the typed
+The example pack is the only character of a new installation. Studio shows it read-only, and the character pickers of
+Chat Settings and Chat Defaults leave it out until it is assigned. So Service Health sends the owner to the Chats
+directory for this step: select the chat, Assign Persona, Example, then select it again, Review, Activate.
+
+The model step links to System Settings, where the typed
 standalone model revision form replaces the legacy host editor. The form distinguishes saved, applied,
 invalid and pending revisions and displays recoverable activation failures. It never retrieves raw
 credentials; empty key input means unchanged and a deliberate clear removes it from the saved revision.
