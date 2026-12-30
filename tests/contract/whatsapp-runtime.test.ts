@@ -1,8 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   appendFileSync,
-  cpSync,
   existsSync,
   linkSync,
   mkdirSync,
@@ -15,15 +14,16 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { LINK_LOSS_MS, loadBundleRegistry } from '../../src/whatsapp/protocol.js'
+import { LINK_LOSS_MS } from '../../src/whatsapp/protocol.js'
 import { bridgeEnv, lineReader } from '../../src/whatsapp-runtime/bridge.js'
 import { createLinkClient, type LinkClient } from '../../src/whatsapp-runtime/client.js'
-import { treeId } from '../../src/whatsapp-runtime/files.js'
+import { deleteSession, sessionAttempt, treeId } from '../../src/whatsapp-runtime/files.js'
 import { createRuntime, KILL_AFTER_MS, STOP_AFTER_MS } from '../../src/whatsapp-runtime/runtime.js'
+import { fakeBundle } from '../fixtures/whatsapp-runtime/bundle.js'
 import { startCore } from '../fixtures/whatsapp-runtime/core.js'
+import { syntheticCreds } from '../fixtures/whatsapp-runtime/creds.mjs'
 import { tmpDir } from '../support/tmp.js'
 
-const FIXTURES = 'tests/fixtures/whatsapp-runtime'
 const ENV_KEYS = [
   'HERMES_WHATSAPP_BRIDGE_TOKEN',
   'HOME',
@@ -44,26 +44,6 @@ afterEach(async () => {
 })
 
 const until = (check: () => unknown) => vi.waitFor(check, { timeout: 8000, interval: 20 })
-
-function fakeBundle() {
-  const dir = tmpDir('aira-wa-bundle-')
-  cpSync(join(FIXTURES, 'fake-bridge.mjs'), join(dir, 'bridge.js'))
-  writeFileSync(join(dir, 'package.json'), '{"type":"module"}\n')
-  const qrcode = join(dir, 'node_modules', 'qrcode-terminal', 'vendor', 'QRCode')
-  mkdirSync(qrcode, { recursive: true })
-  writeFileSync(join(dir, 'node_modules', 'qrcode-terminal', 'package.json'), '{}\n')
-  cpSync(join(FIXTURES, 'fake-qrcode.cjs'), join(qrcode, 'index.js'))
-  writeFileSync(join(qrcode, 'QRErrorCorrectLevel.js'), 'module.exports = { L: 1 }\n')
-  const hash = (name: string) =>
-    createHash('sha256')
-      .update(readFileSync(join(dir, name)))
-      .digest('hex')
-  const registry = {
-    id: loadBundleRegistry().id,
-    files: { 'bridge.js': hash('bridge.js'), 'package.json': hash('package.json') }
-  }
-  return { dir, registry, tree: treeId(dir) }
-}
 
 async function setup() {
   const core = await startCore()
@@ -423,6 +403,26 @@ describe('managed WhatsApp runtime', () => {
     expect(existsSync(join(f.control, 'started.json'))).toBe(false)
   })
 
+  it('is offline as soon as the bridge says it lost the connection', async () => {
+    const f = await setup()
+    f.start()
+    await f.ready()
+    const { pid } = f.bridge()
+    f.trigger('disconnect')
+    await until(async () => expect(await f.core.view()).toMatchObject({ state: 'ready', online: false }))
+    expect(gone(pid)).toBe(false)
+    f.trigger('reconnect')
+    await until(async () => expect((await f.core.view()).online).toBe(true))
+  })
+
+  it('pairs over the staging file that a killed marker write left behind', async () => {
+    const f = await setup()
+    writeFileSync(join(f.session, '.' + randomUUID() + '.tmp'), '{', { mode: 0o600 })
+    f.start()
+    await f.ready()
+    expect(readdirSync(f.session).sort()).toEqual(['aira-attempt.json', 'creds.json'])
+  })
+
   it('sends one expiry per code, however often the code is retried', async () => {
     const f = await setup()
     f.net.dropCodes = 2
@@ -474,6 +474,60 @@ describe('managed WhatsApp runtime', () => {
     await until(() => expect(gone(pid)).toBe(true))
     await until(() => expect(readdirSync(f.session)).toEqual([]))
     await f.state('unlinked', 'owner_cancelled')
+  })
+})
+
+describe('session files', () => {
+  const marked = () => {
+    const session = join(tmpDir('aira-wa-creds-'), 'session')
+    mkdirSync(session, { mode: 0o700 })
+    const attemptId = randomUUID()
+    writeFileSync(join(session, 'aira-attempt.json'), JSON.stringify({ attemptId }), { mode: 0o600 })
+    const creds = (value: unknown) => writeFileSync(join(session, 'creds.json'), JSON.stringify(value))
+    return { session, attemptId, creds }
+  }
+
+  it('counts credentials only with what the library needs to log in again', () => {
+    const { session, attemptId, creds } = marked()
+    const good = syntheticCreds()
+    creds(good)
+    expect(sessionAttempt(session, false)).toBe(attemptId)
+    const short = { type: 'Buffer', data: Buffer.alloc(31).toString('base64') }
+    for (const bad of [
+      {},
+      [],
+      { ...good, me: undefined },
+      { ...good, me: { id: 'nobody' } },
+      { ...good, noiseKey: undefined },
+      { ...good, noiseKey: { private: short, public: good.noiseKey.public } },
+      { ...good, signedIdentityKey: { private: good.noiseKey.private } },
+      { ...good, signedPreKey: { ...good.signedPreKey, signature: short } },
+      { ...good, signedPreKey: { ...good.signedPreKey, keyId: undefined } },
+      { ...good, registrationId: '1' }
+    ]) {
+      creds(bad)
+      expect(sessionAttempt(session, false), JSON.stringify(bad)).toBeNull()
+    }
+    // While a bridge writes the file, its presence is enough.
+    writeFileSync(join(session, 'creds.json'), '{')
+    expect(sessionAttempt(session, true)).toBe(attemptId)
+    expect(sessionAttempt(session, false)).toBeNull()
+  })
+
+  it('removes only the staging file pattern of its own marker writes', () => {
+    const { session } = marked()
+    const staged = '.' + randomUUID() + '.tmp'
+    const foreign = ['.notes.tmp', randomUUID() + '.tmp', '.' + randomUUID() + '.tmp.keep', '.ABC.tmp']
+    for (const name of [staged, ...foreign]) writeFileSync(join(session, name), '')
+    mkdirSync(join(session, '.' + randomUUID() + '.tmp'))
+    deleteSession(session)
+    expect(readdirSync(session)).toHaveLength(foreign.length + 1)
+    expect(existsSync(join(session, staged))).toBe(false)
+    const linked = '.' + randomUUID() + '.tmp'
+    writeFileSync(join(session, linked), '')
+    linkSync(join(session, linked), join(session, '..', 'elsewhere'))
+    expect(() => deleteSession(session)).toThrow()
+    expect(existsSync(join(session, linked))).toBe(true)
   })
 })
 

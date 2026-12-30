@@ -20,7 +20,7 @@ import { ConfigError, requireDeployable } from './config/loader.js'
 import { createModelStatus } from './config/model-status.js'
 import type { Config } from './config/schema.js'
 import { createStandaloneModelStore } from './config/standalone-models.js'
-import { ensureStandaloneOwnerToken } from './config/standalone-owner.js'
+import { ensureStandaloneOwnerToken, privateCredentialsDiffer } from './config/standalone-owner.js'
 import { createStandaloneSetup } from './config/standalone-setup.js'
 import { createConfigStatus } from './config/status.js'
 import { expireFeedback, pruneFeedbackAnswers } from './feedback/store.js'
@@ -223,6 +223,9 @@ export async function createApp(options: AppOptions): Promise<App> {
     if (!options.config.agents.publicUrl) throw new ConfigError('Agents require an HTTPS agents.publicUrl.')
   }
   if (standalone) requireDeployable(options.config, installationMode)
+  // Before anything authenticates with any of them.
+  if (standalone && !privateCredentialsDiffer(options.config.storage.path))
+    throw new ConfigError('the standalone private credentials must all differ')
   const standaloneModels = standalone
     ? createStandaloneModelStore(options.config.storage.path, options.config)
     : undefined

@@ -40,8 +40,10 @@ export const syncSchema = z.strictObject({
   phase,
   /** The attempt that created the stored session, or null without usable credentials. */
   session: z.uuid().nullable(),
-  /** The account of a bridge that is connected in `run`. */
+  /** The account that a bridge in `run` has shown. It proves nothing about a bridge that runs now. */
   account: accountSchema.nullable(),
+  /** True only while that bridge is connected now. */
+  connected: z.boolean(),
   attemptId: z.uuid().nullable(),
   generation: generation.nullable()
 })

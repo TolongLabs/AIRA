@@ -3,6 +3,7 @@
 import { EventEmitter } from 'node:events'
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { syntheticCreds } from './creds.mjs'
 
 // Control files sit beside the session: the bundle directory must stay as it was hashed.
 const home = join(dirname(process.argv[process.argv.indexOf('--session') + 1]), 'control')
@@ -38,7 +39,7 @@ export async function useMultiFileAuthState(dir) {
   session = dir
   return {
     state: { creds: {} },
-    saveCreds: () => writeFileSync(join(session, 'creds.json'), '{}')
+    saveCreds: () => writeFileSync(join(session, 'creds.json'), JSON.stringify(syntheticCreds()))
   }
 }
 
