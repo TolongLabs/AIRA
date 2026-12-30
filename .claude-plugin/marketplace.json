@@ -1,0 +1,12 @@
+{
+  "name": "aira",
+  "description": "Plugins for connecting a coding agent to AIRA",
+  "owner": { "name": "TolongLabs" },
+  "plugins": [
+    {
+      "name": "aira",
+      "source": "./plugins/aira",
+      "description": "Check in to AIRA on the first turn and leave its session list on exit"
+    }
+  ]
+}

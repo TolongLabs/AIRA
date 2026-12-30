@@ -7,7 +7,14 @@ import type { Actor, AgentRuntime, AgentsService, Store } from './types.js'
 export function setupCommands(publicUrl: string): AppSetup[] {
   const url = publicUrl + '/mcp'
   return [
-    { app: 'claude-code', commands: [`claude mcp add --transport http aira ${url}`, 'claude mcp login aira'] },
+    {
+      app: 'claude-code',
+      commands: [`claude mcp add --transport http aira ${url}`, 'claude mcp login aira'],
+      plugin: [
+        'claude plugin marketplace add TolongLabs/AIRA',
+        `claude plugin install aira@aira --config public_url=${publicUrl}`
+      ]
+    },
     { app: 'codex', commands: [`codex mcp add aira --url ${url}`, 'codex mcp login aira'] },
     { app: 'opencode', commands: [`opencode mcp add aira --url ${url}`, 'opencode mcp auth aira'] }
   ]
@@ -66,7 +73,7 @@ export function createFacts(runtime: AgentRuntime, store: Store): Pick<AgentsSer
         return {
           apps: setupCommands(runtime.config.publicUrl),
           steps:
-            'Run both commands for one app, in a terminal on the computer where it works. For Claude Code, use the project folder. The browser opens: name the computer and send the code it shows in this DM. Then go back to the browser, check the name and choose Finish.'
+            'Run both commands for one app, in a terminal on the computer where it works. For Claude Code, use the project folder. The browser opens: name the computer and send the code it shows in this DM. Then go back to the browser, check the name and choose Finish. The Claude Code plugin commands are optional and come after that. They need macOS, Linux, or Windows with Git for Windows.'
         }
       }
       return runtime.storage.read((db) => {

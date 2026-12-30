@@ -1,0 +1,12 @@
+{
+  "name": "aira",
+  "description": "Check in to AIRA on the first turn and leave its session list on exit",
+  "author": { "name": "TolongLabs" },
+  "userConfig": {
+    "public_url": {
+      "type": "string",
+      "title": "AIRA address",
+      "description": "The https address of your own AIRA, without /mcp. The /dev setup guide shows it."
+    }
+  }
+}
