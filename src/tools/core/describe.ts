@@ -192,7 +192,6 @@ function featureOn(
  */
 export const STANDALONE_UNLISTED: ReadonlySet<string> = new Set([
   'features.autofetch',
-  'features.agents',
   'features.voice',
   'features.contextChaining',
   'features.identify',

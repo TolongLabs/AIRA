@@ -38,7 +38,8 @@ const windowMs = 10 * 60_000
 /** A reservation is durable. Only a complete, written MCP response records a pickup. */
 export function createHandoff(runtime: AgentRuntime, { authority, store, spool, outbox }: Options) {
   const { storage } = runtime
-  const waits = new Map<string, { stop: () => void; poll: () => void }>()
+  const waits = new Map<string, { stop: () => void; poll: () => void; refuse: () => void }>()
+  const refused = () => new AgentError('unavailable', 'AIRA cannot complete this request.')
   let stopping = false
 
   function outcome(db: Db, row: Message, result: 'picked_up' | 'expired', at: string) {
@@ -106,32 +107,39 @@ export function createHandoff(runtime: AgentRuntime, { authority, store, spool, 
   const reserve: AgentsService['reserve'] = async (actor, input, signal) => {
     const { session, call, resend } = input
     function take() {
+      if (runtime.held?.() === false) throw refused()
       if (stopping || signal.aborted) return []
       return storage.tx((db) => {
         authority.check(db, actor, { do: 'call', session, clientSessionId: input.clientSessionId })
         const now = runtime.now()
         const at = now.toISOString()
         const cutoff = new Date(+now - windowMs).toISOString()
+        // Standalone hands over only what this person sent from their own allowed DM.
+        const own = runtime.held ? ' AND origin_chat_id=? AND sender_subject_id=?' : ''
+        const dm = runtime.held ? [allowedDm(runtime, db, actor.subjectId), actor.subjectId] : []
         const room = resend
           ? 10
           : 10 -
             (db
               .prepare(
                 `SELECT count(*) FROM agent_message WHERE session_id=?
-          AND (state='reserved' OR (state='picked_up' AND picked_up_at>?))`
+          AND (state='reserved' OR (state='picked_up' AND picked_up_at>?))${own}`
               )
               .pluck()
-              .get(session, cutoff) as number)
+              .get(session, cutoff, ...dm) as number)
         if (room <= 0) return []
         const rows = (
           resend
             ? db
                 .prepare(
                   messages +
-                    " WHERE session_id=? AND state='picked_up' AND picked_up_at>? ORDER BY picked_up_at,rowid LIMIT 10"
+                    ` WHERE session_id=? AND state='picked_up' AND picked_up_at>?${own}
+                    ORDER BY picked_up_at,rowid LIMIT 10`
                 )
-                .all(session, cutoff)
-            : db.prepare(messages + " WHERE session_id=? AND state='waiting' ORDER BY created_at,rowid").all(session)
+                .all(session, cutoff, ...dm)
+            : db
+                .prepare(`${messages} WHERE session_id=? AND state='waiting'${own} ORDER BY created_at,rowid`)
+                .all(session, ...dm)
         ) as Message[]
         const result: HandedMessage[] = []
         for (const row of rows) {
@@ -178,6 +186,7 @@ export function createHandoff(runtime: AgentRuntime, { authority, store, spool, 
       signal.addEventListener('abort', stop, { once: true })
       waits.set(session, {
         stop,
+        refuse: () => finish([], refused()),
         poll() {
           try {
             const next = take()
@@ -196,6 +205,9 @@ export function createHandoff(runtime: AgentRuntime, { authority, store, spool, 
     settle,
     expire,
     waiting: (id: string) => waits.has(id),
+    refuse() {
+      for (const waiter of [...waits.values()]) waiter.refuse()
+    },
     wake() {
       for (const waiter of waits.values()) waiter.poll()
     },

@@ -68,6 +68,10 @@ export type EndScope =
   | { connection: string }
   | { person: string }
   | 'cards'
+  /** Standalone: all work in flight, when its route ends. */
+  | 'route'
+  /** Standalone: all group work a legacy host left behind. */
+  | 'groups'
   | 'everything'
 /** Raises the counter on disk, runs `change` and the ending in one transaction, then unlinks the texts. */
 export type EndAccess = (scope: EndScope, reason: string, change?: (db: Db) => void) => void
@@ -300,6 +304,13 @@ export interface AgentRuntime {
   /** A candidate core starts no retention sweep. */
   standby?: boolean
   enabledHere: (chatId: string) => boolean
+  /**
+   * Standalone: whether the attached profile holds the capability now. Absent on the legacy gateway. Its
+   * presence also limits the service to direct messages.
+   */
+  held?: () => boolean
+  /** Standalone: the negotiated route, held or lapsed. Work is bound to the one it arrived on. */
+  route?: () => string | null
   alert: (kind: AgentAlert) => void
   log: (event: string, fields: Record<string, string | number | boolean>) => void
 }

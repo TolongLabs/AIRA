@@ -140,7 +140,10 @@ export async function explainOnce(
       return { ...row, text }
     })
     if (typeof taken === 'string') return taken
+    const route = runtime.route?.()
     const body = await options.explain({ request: input.request, packId: input.packId, text: taken.text })
+    // Its route ended meanwhile: nothing goes to the chat.
+    if (route !== runtime.route?.()) return 'explained'
     if (!body?.trim()) return 'failed'
     return runtime.storage.tx((db) => {
       const row = source(runtime, db, input, runtime.now())

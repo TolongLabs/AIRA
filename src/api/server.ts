@@ -365,7 +365,16 @@ export function createSiteApiServer(options: SiteApiServerOptions): Server {
       }
       // Owner-authenticated, like deployment settings: only through the /owner-api/core/ prefix.
       if (path === '/api/agents' || path.startsWith('/api/agents/')) {
-        const result = await agentsRoute(options.agents, path, request.method ?? '', () => readJson(request))
+        const route = standalone ? options.agentsRoute?.() : undefined
+        const gone = () =>
+          standalone && !!options.agents && (options.agentsReady?.() !== true || options.agentsRoute?.() !== route)
+        const missing = { status: 503, body: { error: 'agents_transport_missing' } }
+        if (gone()) return json(response, missing.status, missing.body)
+        const result = await agentsRoute(options.agents, path, request.method ?? '', async () => {
+          const read = await readJson(request)
+          // The route can end while the body is in flight. No await follows this check before the change.
+          return gone() ? { status: missing.status, error: missing.body.error } : read
+        })
         return json(response, result.status, result.body)
       }
       // The cached address never contacts a provider. An older core does not have it, so it cannot mistake it.

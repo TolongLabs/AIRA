@@ -101,6 +101,7 @@ type StandaloneAction =
   | 'v2ReminderClaim'
   | 'v2ReminderAck'
   | 'v3AttachPhoto'
+  | 'v1AttachAgents'
 const STANDALONE_ENDPOINTS = new Map<string, StandaloneAction>([
   ['/v1/aira/attach-check', 'v1Attach'],
   ['/v1/aira/turn', 'v1Turn'],
@@ -112,7 +113,8 @@ const STANDALONE_ENDPOINTS = new Map<string, StandaloneAction>([
   ['/v2/aira/reminders/poll', 'v2ReminderPoll'],
   ['/v2/aira/reminders/claim', 'v2ReminderClaim'],
   ['/v2/aira/reminders/ack', 'v2ReminderAck'],
-  ['/v3/aira/attach-photo', 'v3AttachPhoto']
+  ['/v3/aira/attach-photo', 'v3AttachPhoto'],
+  ['/v1/aira/agents/attach', 'v1AttachAgents']
 ])
 const PHOTO_ENDPOINTS = new Map<string, PhotoAction>([
   ['/v3/aira/photo/ingress', 'ingress'],
@@ -440,10 +442,11 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
     try {
       let input: unknown
       try {
-        const raw = await readBody(request, action === 'v3AttachPhoto' ? 4096 : isMedia ? MAX_MEDIA_BODY : 256 * 1024)
+        const attachment = action === 'v3AttachPhoto' || action === 'v1AttachAgents'
+        const raw = await readBody(request, attachment ? 4096 : isMedia ? MAX_MEDIA_BODY : 256 * 1024)
         input = JSON.parse(raw)
-        if (action === 'v3AttachPhoto') {
-          // This new contract is flat. Reject duplicate keys (including escaped aliases) before negotiation.
+        if (attachment) {
+          // These contracts are flat. Reject duplicate keys (including escaped aliases) before negotiation.
           const keys = new Set<string>()
           for (const token of raw.matchAll(/("(?:[^"\\]|\\.)*")\s*(:)?/gs)) {
             if (!token[2]) continue
@@ -475,6 +478,11 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
             return
           }
           json(response, 200, { schemaVersion: 3, photo: adapter.attachPhoto(input) }, log)
+          return
+        }
+        if (action === 'v1AttachAgents') {
+          if (response.destroyed) return
+          json(response, 200, { schemaVersion: 1, agents: adapter.attachAgents(input) }, log)
           return
         }
         if (action === 'v2Claim') {
@@ -560,11 +568,31 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
     const path = (request.url ?? '').split('?')[0] ?? ''
     const standalone = options.installationMode === 'standalone'
     const action = /^\/v1\/aira\/agents\/(quote|ingress|poll|claim|ack|members)$/.exec(path)?.[1]
-    if (action && request.method === 'POST' && !standalone) {
+    if (action && request.method === 'POST') {
       const handle = options.agentsGateway
       const drain = action === 'ack' ? options.agentsDrain : undefined
       response.setHeader('cache-control', 'no-store')
-      if (!gatewayAuthorized(request.headers.authorization, options.legacyAuth?.token)) {
+      // Standalone also needs the current capability route. Both checks read headers only.
+      const routeHeader = request.headers['x-aira-agents-route']
+      const routeId = typeof routeHeader === 'string' ? routeHeader : undefined
+      // A poll proves the helper is alive. An ack only records what the bridge did. The rest needs that proof.
+      const door = () =>
+        options.standaloneGateway?.agentsDoor(
+          request.headers.authorization,
+          routeId,
+          action !== 'poll' && action !== 'ack'
+        ) ?? 'refused'
+      const refuse = (state: 'refused' | 'waiting') => {
+        // The adapter ends a refused route for good, so a lapse or a disk fault has its own answer.
+        const code = state === 'refused' ? 'agents_route_refused' : 'agents_route_waiting'
+        log.warn('gateway.' + code, { route: path })
+        response.setHeader('connection', 'close')
+        json(response, state === 'refused' ? 403 : 503, { error: { code } })
+      }
+      const first = standalone ? door() : 'open'
+      if (first !== 'open') {
+        refuse(first)
+      } else if (!standalone && !gatewayAuthorized(request.headers.authorization, options.legacyAuth?.token)) {
         log.warn('gateway.token_missing', { route: path })
         response.setHeader('connection', 'close')
         json(response, 401, { error: { code: 'gateway_auth_required' } })
@@ -585,10 +613,16 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
               if (!drain?.accepting() || !target || !drain.outstanding(target.id))
                 return json(response, 503, { accepted: false })
             }
+            // The route can be revoked while the body is in flight.
+            const state = standalone ? door() : 'open'
+            if (state !== 'open') return refuse(state)
             // A claim may be settled just before shutdown begins. Keep its response in the drain too.
             const finishAck = drain?.beginAck()
             try {
-              const result = await handle(action, body)
+              // Before a valid poll is answered, so that the answer and the listener agree.
+              const result = await handle(action, body, () => {
+                if (standalone && action === 'poll' && routeId) options.standaloneGateway?.agentsPolled(routeId)
+              })
               if (finishAck && !options.ready()) response.setHeader('connection', 'close')
               if (result === undefined) json(response, 400, { error: { code: 'invalid_request' } })
               else json(response, 200, result)

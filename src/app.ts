@@ -34,6 +34,7 @@ import { discardInterruptedReminders } from './gateway/reminder-scope.js'
 import { writeScheduleFile } from './gateway/schedule.js'
 import { createGatewayServer } from './gateway/server.js'
 import { createStandaloneGateway } from './gateway/standalone.js'
+import { VERIFIED_STANDALONE_AGENTS_HELPERS } from './gateway/standalone-agents-pin.js'
 import { standaloneReplyChars } from './gateway/standalone-delivery.js'
 import { VERIFIED_STANDALONE_PHOTO_HELPERS } from './gateway/standalone-photo-pin.js'
 import { gatewayToken } from './gateway/token.js'
@@ -212,8 +213,9 @@ export async function createApp(options: AppOptions): Promise<App> {
   const installationMode = installationModeFromEnv(options.env)
   const standalone = installationMode === 'standalone'
   if (options.config.agents.enabled === 'on') {
-    if (standalone) throw new ConfigError('Agents require the legacy gateway.')
-    if (options.config.gateway.requireToken !== 'on') throw new ConfigError('Agents require gateway.requireToken on.')
+    // Standalone always authenticates the adapter, and has its own negotiated capability.
+    if (!standalone && options.config.gateway.requireToken !== 'on')
+      throw new ConfigError('Agents require gateway.requireToken on.')
     if (!options.config.agents.publicUrl) throw new ConfigError('Agents require an HTTPS agents.publicUrl.')
   }
   if (standalone) requireDeployable(options.config, installationMode)
@@ -267,7 +269,13 @@ export async function createApp(options: AppOptions): Promise<App> {
     if (standalone) discardInterruptedReminders(storage, now)
     const standaloneOwnerToken = standalone ? ensureStandaloneOwnerToken(paths.root) : undefined
     const standaloneGateway = standalone
-      ? createStandaloneGateway(paths.root, storage, now, VERIFIED_STANDALONE_PHOTO_HELPERS)
+      ? createStandaloneGateway(
+          paths.root,
+          storage,
+          now,
+          VERIFIED_STANDALONE_PHOTO_HELPERS,
+          VERIFIED_STANDALONE_AGENTS_HELPERS
+        )
       : undefined
     const legacyToken = standalone ? undefined : gatewayToken(paths.root, config.gateway.requireToken)
     const legacyPhoto = !standalone ? createLegacyPhotoAuthority(paths.root) : undefined
@@ -760,22 +768,42 @@ export async function createApp(options: AppOptions): Promise<App> {
         stop = worker.start(1000)
       })
     }
-    const agents = standalone
-      ? undefined
-      : integrateAgents({
-          storage,
-          root: paths.root,
-          now,
-          config,
-          logger,
-          alerter,
-          packs,
-          gatewayToken: legacyToken,
-          diskOk: () => started.diskGuard.state().level === 'ok',
-          standby,
-          api: mainRole?.normal
-        })
-    if (agents) closers.push(agents.close)
+    // Standalone builds the service when it is on, and while old files still need their sweep.
+    const agentsOn = config.agents.enabled === 'on'
+    const agentsHeld = () => agentsOn && standaloneGateway?.agentsHeld() === true
+    const agents =
+      standalone && !agentsOn && !existsSync(join(paths.root, 'agents'))
+        ? undefined
+        : integrateAgents({
+            storage,
+            root: paths.root,
+            now,
+            config,
+            logger,
+            alerter,
+            packs,
+            gatewayToken: standaloneGateway?.gatewayToken ?? legacyToken,
+            diskOk: () => started.diskGuard.state().level === 'ok',
+            standby,
+            api: mainRole?.normal,
+            ...(standaloneGateway
+              ? {
+                  transport: {
+                    held: standaloneGateway.agentsHeld,
+                    route: () => standaloneGateway.agentsStatus()?.routeId ?? null,
+                    heal: standaloneGateway.healAgents
+                  }
+                }
+              : {})
+          })
+    if (agents) {
+      closers.push(agents.close)
+      if (standaloneGateway) {
+        standaloneGateway.onAgents({ changed: agents.sync, revoked: agents.revoked })
+        closers.push(standaloneGateway.stopAgentsLease)
+        agents.sync()
+      }
+    }
     registerCoreTools(
       registry,
       {
@@ -813,7 +841,8 @@ export async function createApp(options: AppOptions): Promise<App> {
           // Served only by the legacy gateway, the host owner service or tools standalone never registers.
           ...(standalone ? { unsupported: STANDALONE_UNLISTED } : {}),
           ready: (key, context) => {
-            if (key === 'features.agents') return !!agents?.tools
+            if (key === 'features.agents')
+              return !!agents?.tools && (!standaloneGateway || (agentsHeld() && context.chat.type === 'dm'))
             // Research searches too: with no search key every job fails for want of sources.
             if (key === 'features.search' || key === 'features.research') return Boolean(search)
             // The photo search key serves only a native photo route; elsewhere send_photo needs image search.
@@ -889,6 +918,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     const harnessRules = loadHarnessRules(options.harnessRulesPath)
     const prompt = createPromptBuilder({
       agents: agents?.prompt,
+      agentsDirectOnly: standalone,
       storage,
       config,
       harnessRules,
@@ -1266,6 +1296,7 @@ export async function createApp(options: AppOptions): Promise<App> {
                 ? 'model_config_invalid'
                 : 'model_setup_required',
         appliedRevision: snapshot?.appliedRevision ?? null,
+        ...(agentsOn && !agentsHeld() ? { agentsReason: 'agents_transport_missing' as const } : {}),
         ...(hermes ? { hermes } : {})
       }
     }
@@ -1384,7 +1415,8 @@ export async function createApp(options: AppOptions): Promise<App> {
         : { appliedAt: configStatusHolder.appliedAt })
     })
     const siteServer = createSiteApiServer({
-      agents: agents?.admin,
+      agents: standalone && !agentsOn ? undefined : agents?.admin,
+      ...(standalone ? { agentsReady: agentsHeld, agentsRoute: () => standaloneGateway?.agentsStatus()?.routeId } : {}),
       packValidation: { ceiling: config.prompt.maxSystemTokens, harnessRules },
       packPreview: (pack, message, live) =>
         previewPack({
@@ -1487,8 +1519,9 @@ export async function createApp(options: AppOptions): Promise<App> {
         }
       },
       listen: async (port, host) => {
+        // Standalone inherits no environment, but the container flag comes from its own Compose template.
         // A candidate must not answer the agents proxy, which reaches the service by name on the Compose network.
-        if (!standby) await agents?.listen(env['AIRA_AGENTS_CONTAINER'] === '1' && host === '0.0.0.0')
+        if (!standby) await agents?.listen(options.env['AIRA_AGENTS_CONTAINER'] === '1' && host === '0.0.0.0')
         return new Promise<AddressInfo>((resolve, reject) => {
           server.once('error', reject)
           server.listen(port, host, () => resolve(server.address() as AddressInfo))

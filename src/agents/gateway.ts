@@ -57,7 +57,8 @@ export function createAgentsGateway(
   membership: Pick<Membership, 'put'>,
   now: () => Date
 ) {
-  return async (action: string, body: unknown) => {
+  /** `proved` runs for a valid poll only, before it is answered. */
+  return async (action: string, body: unknown, proved?: () => void) => {
     switch (action) {
       case 'quote': {
         const data = quote.safeParse(body).data
@@ -71,7 +72,9 @@ export function createAgentsGateway(
       }
       case 'poll': {
         const data = poll.safeParse(body).data
-        return data ? service.poll(data.capabilities) : undefined
+        if (!data) return
+        proved?.()
+        return service.poll(data.capabilities)
       }
       case 'claim': {
         const data = claim.safeParse(body).data

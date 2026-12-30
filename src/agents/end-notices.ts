@@ -14,7 +14,7 @@ function targets(db: Db, scope: EndScope): Target[] {
   const query = `SELECT DISTINCT p.subject_id,c.machine,s.name FROM agent_person p
     LEFT JOIN agent_connection c ON c.subject_id=p.subject_id AND c.state='active'
     LEFT JOIN agent_session s USING(connection_id) WHERE `
-  if (scope === 'cards') return []
+  if (scope === 'cards' || scope === 'route' || scope === 'groups') return []
   if (scope === 'everything')
     return db
       .prepare<[], Target>("SELECT subject_id,NULL AS name,NULL AS machine FROM agent_person WHERE state='allowed'")
@@ -36,6 +36,7 @@ function targets(db: Db, scope: EndScope): Target[] {
 }
 
 function ended(scope: EndScope, row: Target) {
+  // Only 'everything' of the string scopes has receivers.
   if (typeof scope === 'string') return 'Agent Access Was Reset'
   if ('person' in scope) return 'All Your Agents Were Disconnected'
   if ('connection' in scope) return row.machine + ' Was Disconnected'

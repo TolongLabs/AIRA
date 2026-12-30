@@ -34,6 +34,10 @@ export interface SiteApiDeps {
   installationMode?: InstallationMode
   standaloneReadiness?: () => StandaloneReadiness
   outboundPhotosReady?: () => boolean
+  /** Standalone only: agents are on and the attached profile holds the capability. */
+  agentsReady?: () => boolean
+  /** Standalone only: the current agents route id. */
+  agentsRoute?: () => string | undefined
   repliesBlocked?: () => RepliesBlocked | null
   registry: ToolRegistry
   extractorAvailable?: boolean
@@ -126,6 +130,7 @@ function handleHealth(deps: SiteApiDeps): RouteResult {
       reportDocuments: hasDocumentCapability(readiness?.hermes),
       inboundMedia: hasMediaCapability(readiness?.hermes) && base.roles.media.configured,
       outboundPhotos: deps.outboundPhotosReady?.() === true,
+      agents: deps.agentsReady?.() === true,
       scheduler: readiness?.chatbot === 'ready' && hasSchedulerCapability(readiness.hermes)
     }
   })

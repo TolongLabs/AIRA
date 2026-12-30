@@ -61,7 +61,7 @@ export function createFacts(runtime: AgentRuntime, store: Store): Pick<AgentsSer
     lookup(actor, topic) {
       if (actor.door === 'mcp' || runtime.config.enabled === 'off' || !runtime.enabledHere(actor.chatId))
         return { code: 'off_here' }
-      if (topic === 'help') return renderHelp()
+      if (topic === 'help') return renderHelp(!!runtime.held)
       if (topic === 'setup') {
         return {
           apps: setupCommands(runtime.config.publicUrl),

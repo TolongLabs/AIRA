@@ -87,11 +87,12 @@ export function registerCoreTools(
     registry.register({ ...sendPhotoTool(storage, ports), permission: options.standalonePhotoPermission })
   }
   registry.register(setMuteTool(storage))
+  // Both installs. The agents permission itself follows the standalone capability.
+  if (options.agents) {
+    registry.register(agentsLookupTool(options.agents))
+    registry.register(agentsPrepareTool(options.agents))
+  }
   if (!options.standaloneTextOnly) {
-    if (options.agents) {
-      registry.register(agentsLookupTool(options.agents))
-      registry.register(agentsPrepareTool(options.agents))
-    }
     registry.register(makeReportTool(storage, ports))
     registry.register(feedbackLinkTool(options.feedback))
     if (options.identify) registry.register(identifyImageTool(options.identify))

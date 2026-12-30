@@ -394,6 +394,7 @@ jobs:
             python3 tests/install/run_hermes_typed_fixture.py "$fixture" --scheduler
             if [ -z "$suffix" ]; then
               python3 tests/install/run_hermes_standalone_photo_fixture.py "$fixture" --python "$fixture/.venv/bin/python"
+              python3 tests/install/run_hermes_standalone_agents_fixture.py "$fixture" --python "$fixture/.venv/bin/python"
             fi
           done
 

@@ -51,7 +51,7 @@ export function readPrivateText(path: string, maxBytes = 65_536): string | undef
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   } catch (error) {
     if (missing(error)) return undefined
-    throw new Error('standalone private state is unreadable')
+    throw new Error('standalone private state is unreadable', { cause: error })
   }
   try {
     const stats = fstatSync(fd)

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { toNodeHandler } from '@modelcontextprotocol/node'
-import { createMcpHandler, Server, type Tool } from '@modelcontextprotocol/server'
+import { createMcpHandler, readRequestBody, Server, type Tool } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import type { AgentLimits } from './limits.js'
 import { checkInLabels } from './store.js'
@@ -199,16 +199,22 @@ export function handleMcp(
   limits: AgentLimits
 ) {
   let complete = false
+  // The request belongs to the route that admitted it, whatever arrives while its body is read.
+  const route = runtime.route?.()
+  const gone = () => runtime.held?.() === false || runtime.route?.() !== route
   const closed = new AbortController()
   res.once('close', () => closed.abort())
   const handler = createMcpHandler(
     ({ era }) => {
       const server = new Server({ name: 'aira', version: '1.0' }, { instructions, capabilities: { tools: {} } })
-      server.setRequestHandler('tools/list', () => ({ tools }))
+      server.setRequestHandler('tools/list', () => {
+        if (gone()) throw new AgentError('unavailable', 'Unavailable')
+        return { tools }
+      })
       if (era === 'legacy') {
         // Each stateless POST gets its own SDK server, including the cancellation POST.
         server.setNotificationHandler('notifications/cancelled', ({ params }) => {
-          if (params.requestId !== undefined) limits.cancel(actor.connectionId, params.requestId)
+          if (!gone() && params.requestId !== undefined) limits.cancel(actor.connectionId, params.requestId)
         })
       }
       // Validate here so both eras get an envelope even when the input fails its published schema.
@@ -218,6 +224,8 @@ export function handleMcp(
         const signal = AbortSignal.any([closed.signal, mcpReq.signal])
         try {
           signal.throwIfAborted()
+          // The body arrived after the request was admitted.
+          if (gone()) throw new AgentError('unavailable', 'Unavailable')
           const meta = mcpReq._meta
           const args =
             meta && Object.hasOwn(meta, 'ai.opencode/sessionID')
@@ -263,9 +271,17 @@ export function handleMcp(
             } finally {
               release?.()
             }
+            if (gone()) {
+              settle(false)
+              envelope.messages = []
+              throw new AgentError('unavailable', 'Unavailable')
+            }
             if (res.destroyed || signal.aborted || res.writableEnded) settle(false)
             else {
-              res.once('finish', () => settle(complete && res.statusCode === 200 && !res.destroyed))
+              // After a route change the pickup is not recorded. A lapse alone does not undo a written answer.
+              res.once('finish', () =>
+                settle(runtime.route?.() === route && complete && res.statusCode === 200 && !res.destroyed)
+              )
               res.once('close', () => settle(false))
             }
           }
@@ -295,7 +311,13 @@ export function handleMcp(
   return toNodeHandler(
     {
       async fetch(request, options) {
-        const response = await handler.fetch(request, options)
+        // Read here, so that the route is checked after the body and before the SDK answers any method.
+        const body = await readRequestBody(request, maxRequestBodySize)
+        const refuse = (status: number) => new Response(null, { status, headers: { connection: 'close' } })
+        if (gone()) return refuse(503)
+        if (body.tooLarge) return refuse(413)
+        const { url, method, headers, signal } = request
+        const response = await handler.fetch(new Request(url, { method, headers, signal, body: body.text }), options)
         if (!response.body) return response
         const stream = response.body.pipeThrough(
           new TransformStream<Uint8Array, Uint8Array>({

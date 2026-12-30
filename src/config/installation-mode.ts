@@ -19,5 +19,7 @@ export interface StandaloneReadiness {
   chatbot: 'inactive' | 'ready' | 'degraded'
   chatbotReason: string | null
   appliedRevision: string | null
+  /** Present only when agents are on and the attached profile does not hold the capability. */
+  agentsReason?: 'agents_transport_missing'
   hermes?: import('../gateway/standalone.js').HermesRouteStatus
 }

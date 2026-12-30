@@ -131,6 +131,34 @@ export function createLifecycle(runtime: AgentRuntime, { spool, handoff, endAcce
   function recover() {
     recoverEpoch(runtime, endAccess)
     const now = runtime.now()
+    if (runtime.held) {
+      // A legacy host's database can hold group work. A standalone install never serves it.
+      const groups = storage.read(
+        (db) =>
+          db
+            .prepare(
+              `WITH g AS (SELECT chat_id FROM chat WHERE type='group')
+        SELECT (SELECT count(*) FROM agent_message WHERE origin_chat_id IN g) AS messages,
+          (SELECT count(*) FROM agent_share WHERE chat_id IN g) AS shares,
+          (SELECT count(*) FROM agent_outbox WHERE chat_id IN g AND state IN ('pending','failed','claimed')) AS cards,
+          (SELECT count(*) FROM agent_draft WHERE state='open' AND (chat_id IN g OR target_chat_id IN g)) AS drafts,
+          (SELECT count(*) FROM agent_group_post WHERE state='armed') AS posts`
+            )
+            .get() as { messages: number; shares: number; cards: number; drafts: number; posts: number }
+      )
+      const live = storage.read((db) =>
+        db
+          .prepare(
+            `SELECT 1 FROM agent_message m JOIN chat c ON c.chat_id=m.origin_chat_id WHERE c.type='group'
+          AND (m.state IN ('waiting','reserved') OR (m.state='picked_up' AND m.picked_up_at>?))`
+          )
+          .get(new Date(+now - 10 * minute).toISOString())
+      )
+      if (live || groups.shares || groups.cards || groups.drafts || groups.posts) {
+        endAccess('groups', 'disabled')
+        runtime.log('agents.group_work_cancelled', groups)
+      }
+    }
     if (runtime.config.enabled === 'off') {
       const pending = storage.read((db) =>
         db

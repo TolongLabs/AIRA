@@ -133,6 +133,41 @@ const deliveryAck = deliveryBinding.extend({ outcome: z.enum(['confirmed', 'fail
 const schedulerScope = z.strictObject({ schemaVersion: z.literal(2), routeId: z.uuid(), profile: profileId })
 const schedulerClaim = schedulerScope.extend({ id: z.uuid() })
 const schedulerAck = schedulerClaim.extend({ outcome: z.enum(['confirmed', 'failed', 'unknown']) })
+// The agents capability has its own receipt, bound to one typed parent (docs/trd/agents.md#standalone-transport).
+const agentsAttachmentBase = z.strictObject({
+  schemaVersion: z.literal(1),
+  adapterVersion: adapterVersionSchema,
+  profile: profileId,
+  parentRouteId: z.uuid(),
+  helperSha256: helperHash,
+  deadlineMs
+})
+const agentsAttachment = z.discriminatedUnion('action', [
+  agentsAttachmentBase.extend({ action: z.literal('connect') }),
+  agentsAttachmentBase.extend({ action: z.literal('disconnect'), routeId: z.uuid() })
+])
+const agentsActivation = z.strictObject({ routeId: z.uuid({ version: 'v4' }) })
+const agentsRevoked = z.strictObject({ state: z.literal('revoked') })
+const agentsReceipt = agentsAttachmentBase.omit({ deadlineMs: true }).extend({ routeId: z.uuid({ version: 'v4' }) })
+/** A disk that cannot be read proves nothing about a route, unlike a file that is gone or wrong. */
+const UNREADABLE = Symbol('unreadable')
+function ioFault(error: unknown): boolean {
+  const code = ((error as Error).cause ?? (error as NodeJS.ErrnoException)) as NodeJS.ErrnoException
+  return typeof code.code === 'string' && code.code !== 'ELOOP' && code.code !== 'ENOTDIR'
+}
+/** Undefined is a private file that is absent or wrong. */
+function readState(path: string): unknown {
+  try {
+    const raw = readPrivateText(path, 4096)
+    return raw === undefined ? undefined : JSON.parse(raw)
+  } catch (error) {
+    return ioFault(error) ? UNREADABLE : undefined
+  }
+}
+
+/** The helper polls about once a second. One send may hold a poll back for the bridge's 30 seconds. */
+export const AGENTS_LEASE_MS = 30_000
+export type AgentsRouteStatus = { routeId: string; profile: string }
 type StructuredTurn = Pick<z.infer<typeof turnSchema>, 'platform' | 'kind' | 'chat' | 'sender' | 'mid' | 'text'>
 type InactiveRoute = {
   state: 'disconnected' | 'invalid' | 'unsupported'
@@ -183,7 +218,8 @@ export function createStandaloneGateway(
   dataRoot: string,
   storage: Storage,
   now: () => Date = () => new Date(),
-  verifiedPhotoHelpers: readonly VerifiedStandalonePhotoHelper[] = []
+  verifiedPhotoHelpers: readonly VerifiedStandalonePhotoHelper[] = [],
+  verifiedAgentsHelpers: readonly string[] = []
 ) {
   const token = ensurePrivateToken(dataRoot, 'gateway.token')
   const receiptPath = join(dataRoot, 'standalone', 'hermes.json')
@@ -191,25 +227,34 @@ export function createStandaloneGateway(
   // Not included in portable backups: a copied database cannot activate an old native route.
   const photoActivationPath = join(dataRoot, 'web-photo-activation.json')
 
+  const agentsReceiptPath = join(dataRoot, 'standalone', 'hermes-agents.json')
+  // Outside the backed-up trees, so a restored backup, which holds the database row, stays dormant.
+  const agentsActivationPath = join(dataRoot, 'hermes-agents-activation.json')
+  let agentsHooks = { changed: () => {}, revoked: () => {} }
+  let agentsSeen: { routeId: string; at: number } | undefined
+  let agentsLapse: NodeJS.Timeout | undefined
+
+  const parentStatus = (value: unknown): HermesRouteStatus => {
+    if (disconnectReceipt.safeParse(value).success) return { ...detached }
+    const parsed = connectedReceipt.safeParse(value)
+    if (!parsed.success) return { ...detached, state: 'invalid' }
+    const adapterVersion = adapterVersionSchema.safeParse(parsed.data.adapterVersion)
+    if (!adapterVersion.success) return { ...detached, state: 'unsupported' }
+    const route: ConnectedRoute = {
+      state: 'connected',
+      adapterVersion: adapterVersion.data,
+      profile: parsed.data.profile,
+      verifiedAt: parsed.data.verifiedAt
+    }
+    return parsed.data.schemaVersion === 2
+      ? { ...route, protocolVersion: 2, routeId: parsed.data.routeId, capabilities: parsed.data.capabilities }
+      : route
+  }
+
   const status = (): HermesRouteStatus => {
     try {
       const raw = readPrivateText(receiptPath, 4096)
-      if (raw === undefined) return { ...detached }
-      const value: unknown = JSON.parse(raw)
-      if (disconnectReceipt.safeParse(value).success) return { ...detached }
-      const parsed = connectedReceipt.safeParse(value)
-      if (!parsed.success) return { ...detached, state: 'invalid' }
-      const adapterVersion = adapterVersionSchema.safeParse(parsed.data.adapterVersion)
-      if (!adapterVersion.success) return { ...detached, state: 'unsupported' }
-      const route: ConnectedRoute = {
-        state: 'connected',
-        adapterVersion: adapterVersion.data,
-        profile: parsed.data.profile,
-        verifiedAt: parsed.data.verifiedAt
-      }
-      return parsed.data.schemaVersion === 2
-        ? { ...route, protocolVersion: 2, routeId: parsed.data.routeId, capabilities: parsed.data.capabilities }
-        : route
+      return raw === undefined ? { ...detached } : parentStatus(JSON.parse(raw))
     } catch {
       return { ...detached, state: 'invalid' }
     }
@@ -268,6 +313,8 @@ export function createStandaloneGateway(
     return activePhotoStatus(parent)?.routeId === routeId ? receipt?.notBeforeMs : undefined
   }
   const retirePhotoRoute = (routeId: string) => {
+    // First, so that a restored receipt can never revive this route.
+    writePrivateText(photoActivationPath, JSON.stringify({ state: 'revoked' }) + '\n', true)
     // Retire the old generation's prepared/uncertain checkpoints before changing the route authority.
     recoverPhotoCheckpoints(storage, now, routeId)
     storage.tx((db) =>
@@ -396,6 +443,271 @@ export function createStandaloneGateway(
   const mayRunReminder = (scope: ReminderScope, chatId: string): boolean =>
     sameReminderScope(reminderScopeFor(scope.routeId, chatId), scope)
 
+  const boundAgentsReceipt = (parent: HermesRouteStatus, value: unknown) => {
+    if (parent.state !== 'connected' || parent.protocolVersion !== 2) return null
+    const receipt = agentsReceipt.safeParse(value).data
+    return receipt &&
+      receipt.parentRouteId === parent.routeId &&
+      receipt.profile === parent.profile &&
+      receipt.adapterVersion === parent.adapterVersion
+      ? receipt
+      : null
+  }
+
+  const activatedAgentsRoute = (): string | undefined =>
+    agentsActivation.safeParse(readState(agentsActivationPath)).data?.routeId
+  /** Only `connect` writes this row, so a file that comes back cannot bring its route back. */
+  const currentAgentsRoute = () =>
+    storage.read((db) => db.prepare<[], string>('SELECT route_id FROM agent_route').pluck().get())
+
+  /** Routes seen to disagree. Kept in memory too, in case the revocation itself cannot be written. */
+  const condemned = new Set<string>()
+
+  type AgentsReading = {
+    route: AgentsRouteStatus | null
+    parent: HermesRouteStatus
+    receipt: z.infer<typeof agentsReceipt> | null
+    activated: string | null
+  }
+
+  /**
+   * The one reader of the route state: the gateway door, the status, a poll, the sweep and the attach calls all come
+   * here, and each file is opened once. When the row or the activation names a route and the row, the activation and
+   * the receipts no longer agree, the route is revoked before this returns. A file that cannot be read only refuses.
+   */
+  const readAgents = (): AgentsReading | typeof UNREADABLE => {
+    let row: string | undefined
+    try {
+      row = currentAgentsRoute()
+    } catch {
+      return UNREADABLE
+    }
+    const activation = readState(agentsActivationPath)
+    const stored = readState(agentsReceiptPath)
+    const typed = readState(receiptPath)
+    const unreadable = [activation, stored, typed].includes(UNREADABLE)
+    const parent = parentStatus(typed)
+    const receipt = boundAgentsReceipt(parent, stored)
+    const activated = agentsActivation.safeParse(activation).data?.routeId
+    const seen = { parent, receipt, activated: activated ?? null }
+    if (row === undefined && activated === undefined) return unreadable ? UNREADABLE : { route: null, ...seen }
+    if (
+      !unreadable &&
+      receipt &&
+      receipt.adapterVersion === STANDALONE_ADAPTER_VERSION &&
+      verifiedAgentsHelpers.includes(receipt.helperSha256) &&
+      receipt.routeId === row &&
+      receipt.routeId === activated &&
+      !condemned.has(receipt.routeId)
+    )
+      return { route: { routeId: receipt.routeId, profile: receipt.profile }, ...seen }
+    // A file that could not be read proves nothing. What the readable ones contradict is final all the same.
+    if (unreadable && (activation === UNREADABLE || (row !== undefined && row === activated))) return UNREADABLE
+    for (const routeId of [row, activated]) if (routeId) condemned.add(routeId)
+    try {
+      endAgents(false, activated ?? null)
+    } catch {
+      // The route stays condemned, and the cleanup is retried.
+    }
+    return unreadable ? UNREADABLE : { route: null, ...seen }
+  }
+
+  const readAgentsRoute = (): AgentsRouteStatus | null | typeof UNREADABLE => {
+    const reading = readAgents()
+    return reading === UNREADABLE ? UNREADABLE : reading.route
+  }
+
+  /** For an attach call: what it sees is revoked first, and a route that cannot be read changes nothing. */
+  const reconcileAgents = (): AgentsReading => {
+    const reading = readAgents()
+    if (reading === UNREADABLE) throw new StandaloneGatewayError(503, 'hermes_contract_failed')
+    return reading
+  }
+
+  /** The negotiated route, read from disk on every call, so a revoked route stops at once. */
+  const agentsStatus = (): AgentsRouteStatus | null => {
+    const route = readAgentsRoute()
+    return route === UNREADABLE ? null : route
+  }
+
+  const leased = (routeId: string): boolean => {
+    if (agentsSeen?.routeId !== routeId) return false
+    const age = now().getTime() - agentsSeen.at
+    return age >= 0 && age < AGENTS_LEASE_MS
+  }
+
+  /** The route authorizes new work only while its helper proves it is alive. */
+  const agentsHeld = (): boolean => {
+    const route = agentsStatus()
+    return route !== null && leased(route.routeId)
+  }
+
+  /** A timer can fire early by the clock, so it waits again for what is left. */
+  const endLeaseIn = (ms: number): void => {
+    agentsLapse = setTimeout(() => {
+      const left = agentsSeen!.at + AGENTS_LEASE_MS - now().getTime()
+      if (left > 0 && left <= AGENTS_LEASE_MS) endLeaseIn(left)
+      else agentsHooks.changed()
+    }, ms)
+    agentsLapse.unref()
+  }
+
+  /** Call only for a poll that passed `authorizedAgentsRoute`. */
+  const agentsPolled = (routeId: string): void => {
+    if (agentsStatus()?.routeId !== routeId) return
+    const held = leased(routeId)
+    // After a lapse, first end all that waited, as the timer does. By the clock, whether or not it has fired.
+    if (!held && agentsSeen) agentsHooks.changed()
+    agentsSeen = { routeId, at: now().getTime() }
+    clearTimeout(agentsLapse)
+    endLeaseIn(AGENTS_LEASE_MS)
+    if (!held) agentsHooks.changed()
+  }
+
+  /**
+   * The door of the six agent routes. Only `refused` is final for the adapter. `waiting` is a lapsed lease or a
+   * disk fault, which the next poll or read can end. `live` asks for the lease as well.
+   */
+  const agentsDoor = (
+    header: string | undefined,
+    routeId: string | undefined,
+    live: boolean
+  ): 'open' | 'refused' | 'waiting' => {
+    if (!authorized(header) || routeId === undefined) return 'refused'
+    const route = readAgentsRoute()
+    if (route === UNREADABLE) return 'waiting'
+    if (route?.routeId !== routeId) return 'refused'
+    return !live || leased(routeId) ? 'open' : 'waiting'
+  }
+
+  const writeAgents = (path: string, value: unknown) => {
+    try {
+      writePrivateText(path, JSON.stringify(value) + '\n', true)
+    } catch {
+      throw new StandaloneGatewayError(503, 'hermes_contract_failed')
+    }
+  }
+
+  /** Owed once a route's row is gone, until its work is cancelled. */
+  let cleanupDue = false
+  /**
+   * Ends the current route for good: the database first, then the activation. The caller changes a receipt only
+   * after this returns, so a stop at any step leaves nothing authorized.
+   */
+  const revokeAgents = (activated: string | null | undefined = activatedAgentsRoute()): boolean => {
+    const ended = storage.tx((db) => db.prepare('DELETE FROM agent_route').run().changes > 0)
+    const active = activated != null
+    // The row is gone, so no new route can exist before the cleanup is done: from here on it is owed.
+    if (ended || active) cleanupDue = true
+    if (active) writeAgents(agentsActivationPath, { state: 'revoked' })
+    return ended || active
+  }
+
+  let ending = false
+  /**
+   * Revokes, then cancels the route's work when something ended or `always`. The waits and the listener are told in
+   * every case, also when a write fails part way. What was left unfinished is retried by the sweep.
+   */
+  const endAgents = (always: boolean, activated?: string | null): void => {
+    if (ending) return
+    ending = true
+    let ended = true
+    try {
+      ended = revokeAgents(activated) || always || cleanupDue
+      if (ended) agentsHooks.revoked()
+      cleanupDue = false
+    } finally {
+      try {
+        if (ended) agentsHooks.changed()
+      } finally {
+        ending = false
+      }
+    }
+  }
+
+  /** The route of a disconnect that could not write its receipt. */
+  let receiptDue: string | undefined
+  const writeDisconnected = () => {
+    writeAgents(agentsReceiptPath, { schemaVersion: 1, state: 'disconnected' })
+    receiptDue = undefined
+  }
+
+  /** The sweep: finish an unfinished cleanup and receipt, then look at the route. */
+  const healAgents = (): void => {
+    if (cleanupDue)
+      try {
+        endAgents(false)
+      } catch {
+        // Still due.
+      }
+    // Not while cleanup is owed: a retried disconnect needs the receipt to finish it.
+    if (receiptDue && !cleanupDue) {
+      const stored = readState(agentsReceiptPath)
+      // A later connect has written its own receipt, which stays.
+      if (stored !== UNREADABLE && agentsReceipt.safeParse(stored).data?.routeId !== receiptDue) receiptDue = undefined
+      else if (stored !== UNREADABLE)
+        try {
+          writeDisconnected()
+        } catch {
+          // Still due.
+        }
+    }
+    agentsStatus()
+  }
+
+  const attachAgents = (input: unknown): AgentsRouteStatus | null => {
+    const parsed = agentsAttachment.safeParse(input)
+    if (!parsed.success) throw new StandaloneGatewayError(400, 'hermes_contract_failed')
+    const data = parsed.data
+    const { route: active, parent, receipt: current, activated } = reconcileAgents()
+    const remaining = data.deadlineMs - now().getTime()
+    if (remaining <= 0 || remaining > 10_000) throw new StandaloneGatewayError(409, 'hermes_contract_failed')
+    if (parent.state === 'connected' && parent.profile !== data.profile)
+      throw new StandaloneGatewayError(409, 'hermes_profile_conflict')
+    if (
+      data.adapterVersion !== STANDALONE_ADAPTER_VERSION ||
+      (parent.state === 'connected' && parent.protocolVersion !== 2)
+    )
+      throw new StandaloneGatewayError(409, 'agents_transport_unsupported')
+    if (
+      parent.state !== 'connected' ||
+      parent.protocolVersion !== 2 ||
+      parent.routeId !== data.parentRouteId ||
+      parent.adapterVersion !== data.adapterVersion
+    )
+      throw new StandaloneGatewayError(409, 'hermes_contract_failed')
+    if (data.action === 'disconnect') {
+      if (current?.routeId !== data.routeId || current.helperSha256 !== data.helperSha256)
+        throw new StandaloneGatewayError(409, 'hermes_contract_failed')
+      try {
+        endAgents(true, activated)
+        writeDisconnected()
+      } catch (error) {
+        // With the row gone the route has ended, so the sweep may finish its receipt.
+        if (currentAgentsRoute() === undefined) receiptDue = current.routeId
+        throw error
+      }
+      return null
+    }
+    if (!verifiedAgentsHelpers.includes(data.helperSha256))
+      throw new StandaloneGatewayError(409, 'hermes_contract_failed')
+    if (active) {
+      if (current?.helperSha256 !== data.helperSha256) throw new StandaloneGatewayError(409, 'hermes_contract_failed')
+      return active
+    }
+    const { action: _action, deadlineMs: _deadline, ...capability } = data
+    const routeId = randomUUID()
+    // A new route starts with no work from an earlier one.
+    endAgents(true, activated)
+    writeAgents(agentsReceiptPath, { ...capability, routeId })
+    writeAgents(agentsActivationPath, { routeId })
+    storage.tx((db) => db.prepare('INSERT INTO agent_route VALUES (1,?)').run(routeId))
+    agentsHooks.changed()
+    const result = agentsStatus()
+    if (!result) throw new StandaloneGatewayError(503, 'hermes_contract_failed')
+    return result
+  }
+
   const delivery = createStandaloneDeliveryLedger(storage, {
     now,
     filesDir: join(dataRoot, 'files'),
@@ -408,18 +720,21 @@ export function createStandaloneGateway(
   const reminders = createStandaloneReminderQueue(storage, delivery, currentReminderScope, now)
 
   const persist = (receipt: unknown): HermesRouteStatus => {
+    // A change of the typed parent ends the agents capability, before the parent receipt changes.
+    endAgents(false)
     try {
       writePrivateText(receiptPath, JSON.stringify(receipt) + '\n', true)
     } catch {
       throw new StandaloneGatewayError(503, 'hermes_contract_failed')
     }
+    agentsHooks.changed()
     return status()
   }
 
   const attach = (input: unknown): HermesRouteStatus => {
     const parsed = attachment.safeParse(input)
     if (!parsed.success) throw new StandaloneGatewayError(400, 'hermes_contract_failed')
-    const current = status()
+    const { parent: current } = reconcileAgents()
     if (current.state === 'connected' && current.profile !== parsed.data.profile)
       throw new StandaloneGatewayError(409, 'hermes_profile_conflict')
     if (
@@ -444,9 +759,9 @@ export function createStandaloneGateway(
   const attachTyped = (input: unknown): HermesRouteStatus => {
     const parsed = typedAttachment.safeParse(input)
     if (!parsed.success) throw new StandaloneGatewayError(400, 'hermes_contract_failed')
+    const { parent: current } = reconcileAgents()
     const remaining = parsed.data.deadlineMs - now().getTime()
     if (remaining <= 0 || remaining > 10_000) throw new StandaloneGatewayError(409, 'hermes_contract_failed')
-    const current = status()
     const { profile, adapterVersion } = parsed.data
     if (current.state === 'connected' && current.profile !== profile)
       throw new StandaloneGatewayError(409, 'hermes_profile_conflict')
@@ -612,6 +927,22 @@ export function createStandaloneGateway(
   return {
     status,
     authorized,
+    /** The credential the adapter uses. Agents quote hashes are HMACs under it. */
+    gatewayToken: token,
+    agentsStatus,
+    agentsHeld,
+    healAgents,
+    agentsPolled,
+    agentsDoor,
+    attachAgents,
+    onAgents(hooks: typeof agentsHooks) {
+      agentsHooks = hooks
+      // An owed cleanup lives in memory only. After a restart it is owed again, and cancelling twice is harmless.
+      if (agentsRevoked.safeParse(readState(agentsActivationPath)).success) cleanupDue = true
+    },
+    stopAgentsLease() {
+      clearTimeout(agentsLapse)
+    },
     photoStatus,
     photoSelected: () => existsSync(photoReceiptPath),
     photoCutoff,

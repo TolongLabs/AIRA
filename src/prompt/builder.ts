@@ -139,7 +139,9 @@ export interface PromptBuilderOptions {
   /** Recalled memory for this turn, already limited to this chat. Memory supplies it later. */
   recall?: (input: TurnInput) => string[]
   /** Install only when agents are enabled. Resolve the speaker from this turn. */
-  agents?: (input: TurnInput) => string
+  agents?: (input: TurnInput) => string | undefined
+  /** Standalone serves agents in direct messages only, and its rules say so. */
+  agentsDirectOnly?: boolean
   /** Text about the tools offered, generated from the registry. Tools supplies it later. */
   toolRules?: (context: TurnContext) => string
   newSeed?: () => number
@@ -352,8 +354,11 @@ async function askTurnJudge(
 
 export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilder {
   const agents = options.config.agents?.enabled === 'off' ? undefined : options.agents
-  const harnessRules = agents
-    ? [options.harnessRules, loadHarnessRules('prompts/agents.md')].join('\n\n')
+  const agentsRules = agents
+    ? [
+        options.harnessRules,
+        loadHarnessRules(options.agentsDirectOnly ? 'prompts/agents-direct.md' : 'prompts/agents.md')
+      ].join('\n\n')
     : options.harnessRules
   const generateSeed = options.newSeed ?? newSeed
   const clock = options.now ?? (() => new Date())
@@ -503,7 +508,9 @@ export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilde
       const tone = moodObj?.tone ?? ''
       const recalled = options.recall ? options.recall(input) : []
       const contextBlock = formatContextBlock(input, clock(), recalled, options.config.format?.timeZone ?? 'UTC')
-      const contextText = agents ? [contextBlock, agents(input)].join('\n') : contextBlock
+      const note = agents?.(input)
+      const harnessRules = note === undefined ? options.harnessRules : agentsRules
+      const contextText = note === undefined ? contextBlock : [contextBlock, note].join('\n')
       const toolRules = options.toolRules ? options.toolRules(input.context) : undefined
 
       const blocksFor = (replyShape: ReplyShape) =>

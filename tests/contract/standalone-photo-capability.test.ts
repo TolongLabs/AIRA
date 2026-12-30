@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, readFileSync, statSync, unlinkSync } from 'node:fs'
+import { chmodSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
@@ -313,6 +313,19 @@ describe('standalone photo capability', () => {
     expect(next.routeId).not.toBe(old.routeId)
     expect(core.adapter.photoCutoff(next.routeId)).toBe(now().getTime())
     expect(core.adapter.status()).toEqual(core.parent)
+  })
+
+  it('never revives a revoked photo route from a restored receipt', async () => {
+    const core = await fixture()
+    expect((await core.post(core.attachment)).status).toBe(200)
+    const route = core.adapter.photoStatus()!
+    const path = join(core.root, 'standalone', 'hermes-photo.json')
+    const saved = readFileSync(path, 'utf8')
+    const { mimes: _mimes, ...attachment } = core.attachment
+    expect((await core.post({ ...attachment, action: 'disconnect', routeId: route.routeId })).status).toBe(200)
+    writeFileSync(path, saved, { mode: 0o600 })
+    expect(core.adapter.photoStatus()).toBeNull()
+    expect(core.adapter.authorizedPhotoRoute(core.authorization, route.routeId, profile)).toBe(false)
   })
 
   it('exposes attachment only on a ready standalone server, not a legacy server', async () => {

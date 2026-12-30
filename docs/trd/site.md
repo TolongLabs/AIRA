@@ -484,9 +484,9 @@ other legacy controls.
 The Hermes panel in Service Health shows the verified profile/version/route receipt if available and exact host CLI
 dry-run and apply instructions. It does not run host commands. Refresh the authenticated health
 readback after the operator runs them. New chat identity appears as pending and the owner must select
-a character and enable the chat. Standalone gates legacy-only library, market, routine, agents,
-file/send and host-settings views; the navigation still lists them. Preserve all legacy views when
-the standalone DTO is absent. A direct unsupported link shows an explicit capability-unavailable
+a character and enable the chat. Standalone gates legacy-only library, market, routine, file/send and
+host-settings views, and the Agents view, using authenticated capabilities; the navigation still lists them.
+Preserve all legacy views when the standalone DTO is absent. A direct unsupported link shows an explicit capability-unavailable
 message, not fake empty data. The existing sign-in prompt includes the standalone TTY reveal path
 and the existing legacy credential path. See [dashboard design](../DESIGN.md#standalone-first-run).
 The standalone chat and defaults forms keep character, language, text length, context, memory recall,
@@ -505,14 +505,18 @@ is enabled by the evaluation; each needs a separate contract, owner choice and v
 | Area                                              | Decision and prerequisite                                                                                                                                                                           |
 | ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Host owner service, direct sends and file browser | Keep legacy-only. A portable companion would need explicitly scoped operations and separate credentials, rather than proxying arbitrary host paths or commands.                                     |
-| Subscription runner and Agents                    | Keep legacy-only. They depend on the existing host account and process lifecycle; a separate opt-in companion would need its own configuration, auth, failure and teardown contract.                |
+| Subscription runner                               | Keep legacy-only. It depends on the existing host account and process lifecycle.                                                                                                                    |
+| Agents                                            | Standalone runs it in direct messages on an attached Hermes profile ([ADR-0249][agents-adr]).                                                                                                       |
 | Lessons, library and markets                      | Local SQLite lesson storage and stateless quote/analysis/news are candidates. The host library UI, watchlists/holdings and alert timers retain separate state and delivery dependencies.            |
 | MCP and research                                  | Require explicit trusted server configuration and optional role credentials, bounded worker lifecycle and durable completion delivery. No inherited host credentials or implicit worker activation. |
 | Reminders and routines                            | Only the explicit route-owned [self-reminder candidate](system.md#standalone-reminders); legacy gateway cron and owner routines remain unavailable.                                                 |
 
+[agents-adr]: ../decisions/0249-run-agents-on-an-attached-hermes-profile.md
+
 The authenticated integration refusal contract tests in `tests/contract/standalone-owner.test.ts` exercise
 library, agents, file access, markets, model probe, cron and direct-send paths with a configured loopback
-fake host service. Every route returns `503 capability_unavailable` and no request reaches that host.
+fake host service. Host routes return `503 capability_unavailable`, the Agents owner routes return `404` while no
+service is built, and no request reaches that host.
 
 ## Owner Page Edits
 

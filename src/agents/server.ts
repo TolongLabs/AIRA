@@ -10,6 +10,8 @@ export function createAgentServer(runtime: AgentRuntime, login: Login, service: 
   const limits = new AgentLimits()
 
   async function route(req: IncomingMessage, res: ServerResponse) {
+    // The listener closes after a revoke. Refuse what arrives before it has.
+    if (runtime.held?.() === false) return res.writeHead(503, { Connection: 'close' }).end()
     const { host, origin, authorization } = req.headers
     if (host !== url.host || req.headersDistinct.host?.length !== 1 || (origin !== undefined && origin !== publicUrl))
       return res.writeHead(403).end()
