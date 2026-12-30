@@ -1,529 +1,547 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+// The host deploy against a host in memory, by the numbered steps of docs/trd/deployment.md#deploy.
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  type DeployHostConfig,
-  type DeployHostOps,
-  runDeployHost,
+  FROZEN_BACKUP_MS,
+  parseArgs,
+  SLOW_START_MS,
+  SWITCH_READY_MS,
   sendNtfy,
   updateEnvContent,
   writeInstallEnv
 } from '../../scripts/deploy-host.js'
+import { type Journal, readJournal, settle, writeJournal } from '../../scripts/updater/journal.js'
 import {
-  createRealOps,
-  DOCKER_PULL_ATTEMPTS,
-  DOCKER_PULL_BUDGET_MS,
-  DOCKER_PULL_TIMEOUT_MS,
-  type RunOptions,
-  SYNTHETIC_TURN_TIMEOUT_MS
-} from '../../scripts/updater/ops.js'
-import type { DeployRecord } from '../../scripts/updater/update.js'
+  COMMIT,
+  createFake,
+  DIGEST,
+  ENV_BEFORE,
+  type Fake,
+  PREVIOUS,
+  PREVIOUS_IMAGE,
+  TARGET,
+  TARGET_IMAGE
+} from '../support/host-fake.js'
 import { tmpDir } from '../support/tmp.js'
 
-interface FakeControls {
-  running: string | undefined
-  activeTurnsQueue: (number | undefined)[]
-  snapshotOk: boolean
-  healthyQueue: boolean[]
-  syntheticOk: boolean
-  fail: {
-    pull?: boolean
-    writeEnv?: boolean
-    start?: boolean
-    pruneImages?: boolean
-  }
+const MB = 1024 * 1024
+const ROLLBACK_TAG = `rollback-${'1'.repeat(16)}`
+/** Nothing that changes what runs or what the next start selects. */
+const CHANGES = /^(pause|kill|remove|up:|tag:sha-)/
+
+beforeEach(() => {
+  vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+})
+afterEach(() => vi.restoreAllMocks())
+
+const changes = (fake: Fake) => fake.calls.filter((call) => CHANGES.test(call))
+const running = (fake: Fake) => fake.world.cores.map((core) => `${core.imageId} ${core.status}`)
+
+function untouched(fake: Fake) {
+  expect(running(fake)).toEqual([`${PREVIOUS_IMAGE} running`])
+  expect(fake.file('.env')).toBe(ENV_BEFORE)
+  expect(fake.phase()).toBe('none')
 }
 
-function createFakeOps(overrides: Partial<FakeControls> = {}) {
-  const controls: FakeControls = {
-    running: 'sha-0000001',
-    activeTurnsQueue: [0],
-    snapshotOk: true,
-    healthyQueue: [true],
-    syntheticOk: true,
-    fail: {},
-    ...overrides
-  }
-
-  let clockMs = Date.parse('2026-01-01T00:00:00.000Z')
-  const calls: string[] = []
-  const records: DeployRecord[] = []
-  const alerts: string[] = []
-  let startCount = 0
-
-  const ops: DeployHostOps = {
-    async newestRelease() {
-      return undefined
-    },
-    async runningVersion() {
-      calls.push('runningVersion')
-      return controls.running
-    },
-    async activeTurns() {
-      calls.push('activeTurns')
-      if (controls.activeTurnsQueue.length === 0) return 0
-      return controls.activeTurnsQueue.length === 1 ? controls.activeTurnsQueue[0] : controls.activeTurnsQueue.shift()
-    },
-    async snapshot() {
-      calls.push('snapshot')
-      return controls.snapshotOk
-    },
-    async pull(version) {
-      calls.push(`pull:${version}`)
-      if (controls.fail.pull) throw new Error('pull error')
-    },
-    async writeEnv(version) {
-      calls.push(`writeEnv:${version}`)
-      if (controls.fail.writeEnv) throw new Error('env error')
-    },
-    async start(version) {
-      calls.push(`start:${version}`)
-      startCount += 1
-      if (startCount === 1 && controls.fail.start) throw new Error('start error')
-    },
-    async healthy() {
-      calls.push('healthy')
-      if (controls.healthyQueue.length === 0) return false
-      return controls.healthyQueue.length === 1
-        ? (controls.healthyQueue[0] ?? false)
-        : (controls.healthyQueue.shift() ?? false)
-    },
-    async syntheticTurn() {
-      calls.push('syntheticTurn')
-      return controls.syntheticOk
-    },
-    async pruneImages(current, previous) {
-      calls.push(`pruneImages:${current}:${previous ?? 'none'}`)
-      if (controls.fail.pruneImages) throw new Error('prune error')
-    },
-    async record(entry) {
-      calls.push(`record:${entry.outcome}`)
-      records.push(entry)
-    },
-    async alert(message) {
-      calls.push('alert')
-      alerts.push(message)
-    },
-    async sleep(ms) {
-      calls.push(`sleep:${ms}`)
-      clockMs += ms
-    },
-    now() {
-      return new Date(clockMs)
-    }
-  }
-
-  return { ops, calls, records, alerts }
+/** The previous version runs, its files are back and the deploy left no journal. */
+function restored(fake: Fake) {
+  untouched(fake)
+  expect(fake.file('config.yml')).not.toContain('added')
+  expect(fake.file('compose.yml')).not.toContain('unless-stopped')
 }
 
-const defaultConfig: DeployHostConfig = {
-  version: 'sha-1234567',
-  waitForIdleMs: 6000,
-  healthTimeoutMs: 6000,
-  pollMs: 2000
+async function guard(fake: Fake, windowMs = 5000): Promise<boolean> {
+  const journal = (await readJournal(fake.installDir)) as Journal
+  return settle(fake.ops, fake.installDir, journal, windowMs)
 }
 
-describe('runDeployHost', () => {
-  afterEach(() => {
-    vi.useRealTimers()
-    vi.restoreAllMocks()
-  })
-
-  it('executes the full deploy flow in contract order and alerts on success', async () => {
-    const { ops, calls, records, alerts } = createFakeOps({
-      activeTurnsQueue: [1, 0]
-    })
-
-    const result = await runDeployHost(ops, defaultConfig)
-
-    expect(result).toEqual({
-      action: 'deployed',
-      from: 'sha-0000001',
-      to: 'sha-1234567'
-    })
-    expect(calls).toEqual([
-      'runningVersion',
-      'activeTurns',
-      'sleep:2000',
-      'activeTurns',
-      'snapshot',
-      'pull:sha-1234567',
-      'writeEnv:sha-1234567',
-      'start:sha-1234567',
-      'healthy',
-      'syntheticTurn',
-      'pruneImages:sha-1234567:sha-0000001',
-      'record:deployed',
-      'alert'
-    ])
-    expect(records).toEqual([
-      {
-        at: '2026-01-01T00:00:02.000Z',
-        from: 'sha-0000001',
-        to: 'sha-1234567',
-        outcome: 'deployed'
-      }
-    ])
-    expect(alerts).toHaveLength(1)
-    expect(alerts[0]).toContain('sha-1234567')
-    expect(alerts[0]).toContain('succeeded')
-  })
-
-  it('rolls back .env and container when health check times out', async () => {
-    const { ops, calls, records, alerts } = createFakeOps({
-      healthyQueue: [false, false, false, true]
-    })
-
-    const result = await runDeployHost(ops, {
-      version: 'sha-1234567',
-      waitForIdleMs: 2000,
-      healthTimeoutMs: 4000,
-      pollMs: 2000
-    })
-
-    expect(result).toEqual({
-      action: 'rolled_back',
-      from: 'sha-0000001',
-      to: 'sha-1234567',
-      reason: 'unhealthy'
-    })
-    expect(calls).toContain('writeEnv:sha-0000001')
-    expect(calls).toContain('start:sha-0000001')
-    expect(calls).not.toContain('syntheticTurn')
-    expect(calls).not.toContain('pruneImages:sha-1234567:sha-0000001')
-    expect(records[0]).toMatchObject({
-      from: 'sha-0000001',
-      to: 'sha-1234567',
-      outcome: 'rolled_back',
-      reason: 'unhealthy'
-    })
-    expect(alerts).toHaveLength(1)
-    expect(alerts[0]).toContain('unhealthy')
-  })
-
-  it('rolls back .env and container when synthetic turn fails', async () => {
-    const { ops, calls, records, alerts } = createFakeOps({
-      syntheticOk: false
-    })
-
-    const result = await runDeployHost(ops, defaultConfig)
-
-    expect(result).toEqual({
-      action: 'rolled_back',
-      from: 'sha-0000001',
-      to: 'sha-1234567',
-      reason: 'synthetic_turn_failed'
-    })
-    expect(calls).toContain('writeEnv:sha-0000001')
-    expect(calls).toContain('start:sha-0000001')
-    expect(calls).not.toContain('pruneImages:sha-1234567:sha-0000001')
-    expect(records[0]).toMatchObject({
-      from: 'sha-0000001',
-      to: 'sha-1234567',
-      outcome: 'rolled_back',
-      reason: 'synthetic_turn_failed'
-    })
-    expect(alerts).toHaveLength(1)
-    expect(alerts[0]).toContain('synthetic_turn_failed')
-  })
-
-  function createRealPullHarness(
-    onPull: (attempt: number, options?: RunOptions) => Promise<{ code: number; stdout: string; stderr: string }>
-  ) {
-    const dir = tmpDir()
-    const envFile = join(dir, '.env')
-    const recordFile = join(dir, 'deploys.jsonl')
-    const initialEnv = 'AIRA_IMAGE=ghcr.io/tolonglabs/aira\nAIRA_VERSION=sha-0000001\n'
-    writeFileSync(envFile, initialEnv, 'utf8')
-
-    const commands: string[][] = []
-    const pullTimeouts: (number | undefined)[] = []
-    const alerts: string[] = []
-    let healthCall = 0
-    let pullAttempt = 0
-
-    const baseOps = createRealOps({
-      image: 'ghcr.io/tolonglabs/aira',
-      repository: 'TolongLabs/AIRA',
-      composeFile: join(dir, 'compose.yml'),
-      service: 'aira',
-      coreUrl: 'http://127.0.0.1:9881',
-      recordFile,
-      run: async (_command, args, _env, options) => {
-        commands.push(args)
-        if (args.includes('dist/scripts/deploy-turn-probe.js')) return { code: 0, stdout: 'deploy-turn-ok', stderr: '' }
-        if (args.includes('images')) {
-          return {
-            code: 0,
-            stdout: JSON.stringify([{ Repository: 'ghcr.io/tolonglabs/aira', Tag: 'sha-0000001' }]),
-            stderr: ''
-          }
-        }
-        if (args[0] === 'pull') {
-          pullAttempt += 1
-          pullTimeouts.push(options?.timeoutMs)
-          return onPull(pullAttempt, options)
-        }
-        return { code: 0, stdout: '', stderr: '' }
-      },
-      fetch: (async (input: string | URL | Request) => {
-        if (String(input).endsWith('/v1/chat/completions')) {
-          return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200 })
-        }
-        healthCall += 1
-        return new Response(
-          JSON.stringify({ status: 'ready', activeTurns: 0, snapshot: { id: healthCall, state: 'verified' } }),
-          { status: 200 }
-        )
-      }) as typeof fetch
-    })
-
-    const writeEnv = vi.fn((version: string) => writeInstallEnv(envFile, 'ghcr.io/tolonglabs/aira', version))
-
-    const ops: DeployHostOps = {
-      ...baseOps,
-      writeEnv,
-      alert: async (message) => {
-        alerts.push(message)
-      }
-    }
-
-    return { ops, envFile, recordFile, initialEnv, commands, pullTimeouts, alerts, writeEnv }
-  }
-
-  it('a stalled pull ends the deploy as pull_failed with the core untouched', async () => {
-    vi.useFakeTimers()
-    vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
-
-    const { ops, envFile, recordFile, initialEnv, commands, pullTimeouts, alerts, writeEnv } = createRealPullHarness(
-      (_attempt, options) =>
-        new Promise((resolve) => {
-          options?.signal?.addEventListener(
-            'abort',
-            () => resolve({ code: 1, stdout: '', stderr: 'killed by SIGTERM' }),
-            { once: true }
-          )
-        })
-    )
-
-    const resultPromise = runDeployHost(ops, defaultConfig)
-    await vi.advanceTimersByTimeAsync(DOCKER_PULL_TIMEOUT_MS + 6_000)
-    await vi.advanceTimersByTimeAsync(DOCKER_PULL_BUDGET_MS)
-    const result = await resultPromise
-
-    expect(commands.filter((args) => args[0] === 'pull')).toHaveLength(2)
-    expect(pullTimeouts[0]).toBe(DOCKER_PULL_TIMEOUT_MS)
-    expect(pullTimeouts[1]).toBeGreaterThan(DOCKER_PULL_BUDGET_MS - DOCKER_PULL_TIMEOUT_MS - 10_000)
-    expect(result).toEqual({
-      action: 'failed',
-      from: 'sha-0000001',
-      to: 'sha-1234567',
-      reason: 'pull_failed'
-    })
-    expect(writeEnv).not.toHaveBeenCalled()
-    expect(commands.some((args) => args.includes('up'))).toBe(false)
-    expect(readFileSync(envFile, 'utf8')).toBe(initialEnv)
-    const savedRecord = JSON.parse(readFileSync(recordFile, 'utf8').trim()) as DeployRecord
-    expect(savedRecord).toMatchObject({
-      from: 'sha-0000001',
-      to: 'sha-1234567',
-      outcome: 'failed_before_start',
-      reason: 'pull_failed'
-    })
-    expect(alerts).toHaveLength(1)
-    expect(alerts[0]).toContain('pull failed')
-  })
-
-  it('a pull that needs 15 minutes succeeds on the second attempt, after the short first one', async () => {
-    vi.useFakeTimers()
-    vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
-
-    const fifteenMinutesMs = 15 * 60_000
-    const { ops, envFile, commands, pullTimeouts } = createRealPullHarness(
-      (_attempt, options) =>
-        new Promise((resolve) => {
-          const timer = setTimeout(() => resolve({ code: 0, stdout: '', stderr: '' }), fifteenMinutesMs)
-          options?.signal?.addEventListener(
-            'abort',
-            () => {
-              clearTimeout(timer)
-              resolve({ code: 1, stdout: '', stderr: 'killed by SIGTERM' })
-            },
-            { once: true }
-          )
-        })
-    )
-
-    const resultPromise = runDeployHost(ops, defaultConfig)
-    await vi.advanceTimersByTimeAsync(DOCKER_PULL_TIMEOUT_MS + 6_000)
-    await vi.advanceTimersByTimeAsync(fifteenMinutesMs)
-    const result = await resultPromise
-
-    expect(result).toEqual({
-      action: 'deployed',
-      from: 'sha-0000001',
-      to: 'sha-1234567'
-    })
-    expect(commands.filter((args) => args[0] === 'pull')).toHaveLength(2)
-    expect(pullTimeouts[0]).toBe(DOCKER_PULL_TIMEOUT_MS)
-    expect(readFileSync(envFile, 'utf8')).toContain('AIRA_VERSION=sha-1234567')
-  })
-
-  it('after the budget is spent, no further attempt starts and it fails as pull_failed before .env', async () => {
-    vi.useFakeTimers()
-    vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
-
-    const firstAttemptMs = 2 * 60_000
-    const remainingMs = DOCKER_PULL_BUDGET_MS - firstAttemptMs
-    const { ops, envFile, initialEnv, commands, pullTimeouts, writeEnv } = createRealPullHarness((attempt, options) => {
-      if (attempt === 1) {
-        return new Promise((resolve) => {
-          setTimeout(() => resolve({ code: 1, stdout: '', stderr: 'connection reset' }), firstAttemptMs)
-        })
-      }
-      return new Promise((resolve) => {
-        options?.signal?.addEventListener(
-          'abort',
-          () => resolve({ code: 1, stdout: '', stderr: 'killed by SIGTERM' }),
-          { once: true }
-        )
+describe('a deploy', () => {
+  it('prepares, freezes, switches, commits and finishes in the order of the contract', async () => {
+    const fake = createFake()
+    const phases: string[] = []
+    for (const call of ['armGuard', 'pause', `tag:${TARGET}`, 'kill', `up:${TARGET}`, 'hostFiles'])
+      fake.hooks.set(call, () => {
+        phases.push(`${call}=${fake.phase()}`)
       })
-    })
 
-    const resultPromise = runDeployHost(ops, defaultConfig)
-    await vi.advanceTimersByTimeAsync(firstAttemptMs)
-    await vi.advanceTimersByTimeAsync(remainingMs + 6_000)
-    const result = await resultPromise
-
-    expect(pullTimeouts).toEqual([DOCKER_PULL_TIMEOUT_MS, remainingMs])
-    expect(commands.filter((args) => args[0] === 'pull')).toHaveLength(2)
-    expect(commands.filter((args) => args[0] === 'pull').length).toBeLessThan(DOCKER_PULL_ATTEMPTS)
-    expect(result).toEqual({
-      action: 'failed',
-      from: 'sha-0000001',
-      to: 'sha-1234567',
-      reason: 'pull_failed'
-    })
-    expect(writeEnv).not.toHaveBeenCalled()
-    expect(readFileSync(envFile, 'utf8')).toBe(initialEnv)
-    expect(commands.some((args) => args.includes('up'))).toBe(false)
-  })
-
-  it('a timed-out synthetic turn counts as failed and rolls back', async () => {
-    vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
-    let checkedTimeout = 0
-    const dir = tmpDir()
-    const envFile = join(dir, '.env')
-    const recordFile = join(dir, 'deploys.jsonl')
-    writeFileSync(envFile, 'AIRA_IMAGE=ghcr.io/tolonglabs/aira\nAIRA_VERSION=sha-0000001\n', 'utf8')
-
-    const upVersions: (string | undefined)[] = []
-    const alerts: string[] = []
-    let healthCall = 0
-
-    const baseOps = createRealOps({
-      image: 'ghcr.io/tolonglabs/aira',
-      repository: 'TolongLabs/AIRA',
-      composeFile: join(dir, 'compose.yml'),
-      service: 'aira',
-      coreUrl: 'http://127.0.0.1:9881',
-      recordFile,
-      run: async (_command, args, env, options) => {
-        if (args.includes('dist/scripts/deploy-turn-probe.js')) {
-          checkedTimeout = options?.timeoutMs ?? 0
-          if (upVersions.at(-1) === 'sha-0000001') return { code: 0, stdout: 'deploy-turn-ok', stderr: '' }
-          throw new Error('synthetic turn timed out')
-        }
-        if (args.includes('images')) {
-          return {
-            code: 0,
-            stdout: JSON.stringify([{ Repository: 'ghcr.io/tolonglabs/aira', Tag: 'sha-0000001' }]),
-            stderr: ''
-          }
-        }
-        if (args.includes('up')) {
-          upVersions.push(env?.['AIRA_VERSION'])
-        }
-        return { code: 0, stdout: '', stderr: '' }
-      },
-      fetch: (async () => {
-        healthCall += 1
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({ status: 'ready', activeTurns: 0, snapshot: { id: healthCall, state: 'verified' } }),
-            { status: 200 }
-          )
-        )
-      }) as typeof fetch
-    })
-
-    const ops: DeployHostOps = {
-      ...baseOps,
-      writeEnv: (version) => writeInstallEnv(envFile, 'ghcr.io/tolonglabs/aira', version),
-      alert: async (message) => {
-        alerts.push(message)
-      }
-    }
-
-    const result = await runDeployHost(ops, defaultConfig)
-
-    expect(checkedTimeout).toBe(SYNTHETIC_TURN_TIMEOUT_MS)
-    expect(result).toEqual({
-      action: 'rolled_back',
-      from: 'sha-0000001',
-      to: 'sha-1234567',
-      reason: 'synthetic_turn_failed'
-    })
-    expect(upVersions).toEqual(['sha-1234567', 'sha-0000001'])
-    expect(readFileSync(envFile, 'utf8')).toContain('AIRA_VERSION=sha-0000001')
-    const savedRecord = JSON.parse(readFileSync(recordFile, 'utf8').trim()) as DeployRecord
-    expect(savedRecord).toMatchObject({
-      from: 'sha-0000001',
-      to: 'sha-1234567',
-      outcome: 'rolled_back',
-      reason: 'synthetic_turn_failed'
-    })
-    expect(alerts).toHaveLength(1)
-    expect(alerts[0]).toContain('synthetic_turn_failed')
-  })
-
-  it('the deploy prints a start and done line for each step', async () => {
-    const chunks: string[] = []
-    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
-      chunks.push(String(chunk))
-      return true
-    })
-
-    const { ops } = createFakeOps({
-      activeTurnsQueue: [1, 0]
-    })
-
-    const result = await runDeployHost(ops, defaultConfig)
-    expect(result.action).toBe('deployed')
-
-    const lines = chunks.join('').split('\n').filter(Boolean)
-    expect(lines).toEqual([
-      'deploy: running-version start',
-      'deploy: running-version done 0s',
-      'deploy: idle-wait start',
-      'deploy: idle-wait done 2s',
-      'deploy: snapshot start',
-      'deploy: snapshot done 0s',
-      'deploy: pull sha-1234567 start',
-      'deploy: pull done 0s',
-      'deploy: env sha-1234567 start',
-      'deploy: env done 0s',
-      'deploy: recreate sha-1234567 start',
-      'deploy: recreate done 0s',
-      'deploy: health start',
-      'deploy: health done 0s',
-      'deploy: synthetic-turn start',
-      'deploy: synthetic-turn done 0s',
-      'deploy: prune start',
-      'deploy: prune done 0s',
-      'deploy: alert start',
-      'deploy: alert done 0s'
+    expect(await fake.run()).toEqual({ action: 'deployed', from: PREVIOUS, to: TARGET })
+    expect(fake.calls).toEqual([
+      'targetCurrent',
+      'installed',
+      'stage',
+      `tag:${ROLLBACK_TAG}`,
+      'rehearse',
+      'activeTurns',
+      'targetCurrent',
+      'armGuard',
+      'pause',
+      'openWork',
+      'targetCurrent',
+      'backup',
+      `tag:${TARGET}`,
+      'kill',
+      `up:${TARGET}`,
+      'disarm',
+      'hostFiles',
+      'siteReady',
+      `prune:${TARGET}:${ROLLBACK_TAG}`
     ])
+    expect(phases).toEqual([
+      'armGuard=armed',
+      'pause=armed',
+      `tag:${TARGET}=armed`,
+      'kill=switched',
+      `up:${TARGET}=switched`,
+      'hostFiles=none'
+    ])
+    expect(running(fake)).toEqual([`${TARGET_IMAGE} running`])
+    expect(fake.file('.env')).toContain(`AIRA_VERSION=${TARGET}`)
+    expect(fake.file('.env')).toContain('LLM_API_KEY=fixture-secret')
+    expect(fake.file('config.yml')).toContain('added: true')
+    expect(fake.records).toMatchObject([{ outcome: 'deployed', from: PREVIOUS, to: TARGET }])
+    expect(fake.alerts.join()).not.toContain('fixture-secret')
+  })
+
+  it('keeps a private journal', async () => {
+    const fake = createFake()
+    await fake.dieAt('kill')
+    expect(statSync(join(fake.installDir, 'deploy-journal.json')).mode & 0o777).toBe(0o600)
+    expect(fake.phase()).toBe('switched')
+  })
+
+  it('only finishes the host files when the version already runs as installed', async () => {
+    const fake = createFake()
+    await fake.run()
+    fake.calls.length = 0
+    expect((await fake.run()).action).toBe('deployed')
+    expect(changes(fake)).toEqual([])
+    expect(fake.calls).toContain('hostFiles')
+  })
+})
+
+describe('deferrals leave the core serving', () => {
+  it.each([
+    ['superseded', { target: [false] }],
+    ['superseded', { target: [true, false] }],
+    ['superseded', { target: [true, true, false] }],
+    ['install_drift', { drift: true }],
+    ['photo_route_active', { photo: true }],
+    // 2 x 10 MB of database and 2 x 100 MB of the installed stop threshold.
+    ['low_disk', { freeBytes: 219 * MB }],
+    ['slow_start', { rehearsalMs: SLOW_START_MS + 1 }],
+    ['busy', { turns: [1] }],
+    ['busy', { work: [1] }],
+    ['idle_unknown', { turns: [undefined] }],
+    ['backup_failed', { backup: [false] }],
+    ['open_work_unknown', { work: [new Error('database is malformed')] }],
+    ['previous_image_missing', { throws: [`tag:${ROLLBACK_TAG}`] }]
+  ])('%s (%o)', async (reason, controls) => {
+    const fake = createFake(controls)
+    expect(await fake.run()).toMatchObject({ action: 'deferred', reason })
+    untouched(fake)
+    expect(fake.calls).not.toContain('kill')
+    expect(fake.records).toMatchObject([{ outcome: 'deferred', reason }])
+  })
+
+  it('takes exactly the room of step 4', async () => {
+    expect((await createFake({ freeBytes: 220 * MB }).run()).action).toBe('deployed')
+  })
+
+  it.each(['exited', 'paused', 'restarting'] as const)('a %s service is left as it is', async (state) => {
+    const fake = createFake({ state })
+    expect(await fake.run()).toMatchObject({ action: 'deferred', reason: 'service_not_running' })
+    expect(changes(fake)).toEqual([])
+  })
+
+  it('no container beside a database is not first provisioning', async () => {
+    const fake = createFake({ state: 'absent' })
+    expect(await fake.run()).toMatchObject({ action: 'deferred', reason: 'service_not_running' })
+    expect(changes(fake)).toEqual([])
+  })
+
+  it.each([
+    ['work that appears between idle and the pause', { work: [1, 0] }],
+    ['a backup that is too slow once', { backup: [false, true] }],
+    ['turns in flight', { turns: [2, 1, 0] }]
+  ])('%s thaws and tries again', async (_name, controls) => {
+    const fake = createFake(controls)
+    expect((await fake.run()).action).toBe('deployed')
+    expect(fake.calls.filter((call) => call === 'armGuard')).toHaveLength(1)
+    expect(fake.calls.filter((call) => call === 'kill')).toHaveLength(1)
+  })
+
+  it('a container that was replaced before the pause is not touched', async () => {
+    const fake = createFake()
+    fake.hooks.set('armGuard', () => {
+      fake.world.cores[0]!.startedAt = 'later'
+    })
+    expect(await fake.run()).toMatchObject({ reason: 'container_changed' })
+    expect(fake.calls).not.toContain('pause')
+  })
+
+  it('a core thawed by someone before the kill is not killed', async () => {
+    const fake = createFake()
+    fake.hooks.set(`tag:${TARGET}`, () => {
+      fake.world.cores[0]!.status = 'running'
+    })
+    expect(await fake.run()).toMatchObject({ action: 'deferred', reason: 'container_changed' })
+    expect(fake.calls).not.toContain('kill')
+    restored(fake)
+  })
+})
+
+describe('failures before the kill', () => {
+  it.each([
+    ['rehearsal_failed', { rehearsalMs: new Error('probe') }, []],
+    ['guard_failed', { throws: ['armGuard'] }, []],
+    ['pull_failed', { throws: ['stage'] }, []]
+  ])('%s changes nothing', async (reason, controls, expected) => {
+    const fake = createFake(controls)
+    expect(await fake.run()).toMatchObject({ action: 'failed', reason })
+    expect(changes(fake)).toEqual(expected)
+    untouched(fake)
+  })
+
+  it('a version tag that fails thaws the core and puts the files back', async () => {
+    const fake = createFake({ throws: [`tag:${TARGET}`] })
+    expect(await fake.run()).toMatchObject({ action: 'failed', reason: 'files_failed' })
+    expect(fake.calls).not.toContain('kill')
+    restored(fake)
+  })
+
+  it('never overwrites an install file that was edited after the plan', async () => {
+    const fake = createFake()
+    fake.hooks.set('pause', () => writeFileSync(join(fake.installDir, 'config.yml'), 'owner: edit\n'))
+    expect(await fake.run()).toMatchObject({ reason: 'files_failed' })
+    expect(fake.file('config.yml')).toBe('owner: edit\n')
+    expect(running(fake)).toEqual([`${PREVIOUS_IMAGE} running`])
+  })
+
+  it.each([
+    ['pause_failed', 'pause'],
+    ['thaw_failed', 'unpause']
+  ])('%s keeps the journal and the guard', async (reason, call) => {
+    const fake = createFake({ throws: [call], ...(call === 'unpause' ? { work: [1] } : {}) })
+    expect(await fake.run()).toMatchObject({ action: 'failed', reason })
+    expect(fake.phase()).toBe('armed')
+    expect(fake.calls).not.toContain('disarm')
+    expect(fake.calls).not.toContain('kill')
+  })
+
+  it.each(['.env', 'compose.yml', 'config.yml', 'deploy-journal.json', 'deploys.jsonl'])(
+    'refuses a linked %s',
+    async (name) => {
+      const fake = createFake()
+      const path = join(fake.installDir, name)
+      writeFileSync(path, 'x')
+      const real = `${path}.real`
+      writeFileSync(real, 'x')
+      rmSync(path)
+      symlinkSync(real, path)
+      expect(await fake.run()).toMatchObject({ action: 'failed', reason: 'unsafe_install' })
+      expect(changes(fake)).toEqual([])
+    }
+  )
+
+  it('refuses a linked folder above a host file', async () => {
+    const fake = createFake()
+    const home = tmpDir()
+    mkdirSync(join(home, 'real'))
+    symlinkSync(join(home, 'real'), join(home, '.local'))
+    fake.ops.hostFiles.targets = () => [join(home, '.local', 'bin', 'aira')]
+    expect(await fake.run({ home })).toMatchObject({ reason: 'unsafe_install' })
+  })
+})
+
+describe('the switch', () => {
+  it('does not wait for the answer of docker kill', async () => {
+    const fake = createFake({ killAnswers: false, killMs: 300 })
+    const before = fake.now()
+    expect((await fake.run()).action).toBe('deployed')
+    expect(fake.now() - before).toBeLessThan(SWITCH_READY_MS)
+  })
+
+  it('starts again while the port is not yet free', async () => {
+    const fake = createFake()
+    let tries = 0
+    fake.hooks.set(`up:${TARGET}`, () => {
+      if (++tries < 3) throw new Error('port is already allocated')
+    })
+    expect((await fake.run()).action).toBe('deployed')
+    expect(tries).toBe(3)
+  })
+
+  it('commits at the first ready answer and kills nothing after it, whatever fails', async () => {
+    const fake = createFake({ site: false })
+    expect(await fake.run()).toMatchObject({ action: 'deployed_site_failed' })
+    expect(fake.calls.filter((call) => call === 'kill')).toHaveLength(1)
+    expect(running(fake)).toEqual([`${TARGET_IMAGE} running`])
+    expect(fake.phase()).toBe('none')
+  })
+
+  it('keeps the new core when the host files fail', async () => {
+    const fake = createFake({ hostFiles: false })
+    expect(await fake.run()).toMatchObject({ action: 'deployed_host_files_failed' })
+    expect(running(fake)).toEqual([`${TARGET_IMAGE} running`])
+    expect(fake.file('.env')).toContain(TARGET)
+  })
+
+  it('takes back a new version that is not ready in time, with time left for the previous one', async () => {
+    const fake = createFake({ newReadyMs: Number.POSITIVE_INFINITY, previousReadyMs: 3000 })
+    let killed = 0
+    let started = 0
+    fake.hooks.set('kill', () => {
+      killed ||= fake.now()
+    })
+    fake.hooks.set(`up:${PREVIOUS}`, () => {
+      started = fake.now()
+    })
+    expect(await fake.run()).toMatchObject({ action: 'rolled_back', reason: 'unhealthy' })
+    expect(started - killed).toBeGreaterThanOrEqual(SWITCH_READY_MS)
+    expect(started + 3000 - killed).toBeLessThanOrEqual(12_000)
+    restored(fake)
+    expect(fake.tags.get(fake.ops.ref(PREVIOUS))).toBe(PREVIOUS_IMAGE)
+  })
+
+  it('rolls back when the version tag was rebuilt over the running image', async () => {
+    const fake = createFake({ newReadyMs: Number.POSITIVE_INFINITY })
+    writeFileSync(join(fake.installDir, '.env'), ENV_BEFORE)
+    expect((await fake.run({ version: PREVIOUS })).action).toBe('rolled_back')
+    expect(running(fake)).toEqual([`${PREVIOUS_IMAGE} running`])
+  })
+
+  it('leaves a slow previous version running and keeps the journal for the guard', async () => {
+    const fake = createFake({ newReadyMs: Number.POSITIVE_INFINITY, previousReadyMs: 60_000 })
+    expect(await fake.run()).toMatchObject({ action: 'rollback_failed' })
+    expect(running(fake)).toEqual([`${PREVIOUS_IMAGE} running`])
+    expect(fake.phase()).toBe('switched')
+    expect(fake.calls).not.toContain('disarm')
+  })
+
+  it('thaws the core when the kill never takes effect', async () => {
+    const fake = createFake({ killMs: 10 * 60_000 })
+    expect(await fake.run()).toMatchObject({ action: 'rolled_back', reason: 'kill_failed' })
+    restored(fake)
+  })
+
+  it("keeps the owner's later edit and takes back only the two version lines of .env", async () => {
+    const fake = createFake({ newReadyMs: Number.POSITIVE_INFINITY })
+    fake.hooks.set(`up:${TARGET}`, () => {
+      writeFileSync(join(fake.installDir, '.env'), `${fake.file('.env')}ADDED=1\n`)
+      writeFileSync(join(fake.installDir, 'config.yml'), 'owner: edit\n')
+    })
+    expect((await fake.run()).action).toBe('rolled_back')
+    expect(fake.file('config.yml')).toBe('owner: edit\n')
+    expect(fake.file('.env')).toContain('ADDED=1')
+    expect(fake.file('.env')).toContain(`AIRA_VERSION=${PREVIOUS}`)
+    expect(fake.file('.env')).not.toContain(TARGET)
+  })
+
+  it('gives the frozen backup its own short bound', () => {
+    expect(FROZEN_BACKUP_MS).toBe(5000)
+    expect(SWITCH_READY_MS).toBeLessThanOrEqual(7000)
+  })
+})
+
+describe('a deploy that dies, the guard and the next deploy', () => {
+  // Every point between the first journal write and the commit.
+  it.each([
+    ['armed, before the pause', 'armGuard'],
+    ['armed, at the pause', 'pause'],
+    ['armed, core paused', 'openWork'],
+    ['armed, at the backup', 'backup'],
+    ['files written', `tag:${TARGET}`],
+    ['switched, at the kill', 'kill'],
+    ['switched, before the new start', `up:${TARGET}`]
+  ])('%s: the guard leaves the previous version running', async (_name, call) => {
+    const fake = createFake()
+    await fake.dieAt(call)
+    // The command that was outstanding has not landed; for the kill it lands below.
+    expect(await guard(fake)).toBe(true)
+    expect(running(fake)).toEqual([`${PREVIOUS_IMAGE} running`])
+    expect(fake.file('.env')).toBe(ENV_BEFORE)
+    expect(fake.calls.filter((entry) => entry === 'kill').length).toBeLessThanOrEqual(1)
+
+    const next = await fake.run()
+    expect(next).toMatchObject({ action: 'recovered', from: PREVIOUS })
+    restored(fake)
+  })
+
+  it.each([
+    ['pause', 'paused'],
+    ['kill', 'exited']
+  ])('a %s that lands late still ends with the core running', async (call, status) => {
+    const fake = createFake()
+    await fake.dieAt(call)
+    fake.after(3000, () => {
+      fake.world.cores[0]!.status = status
+    })
+    expect(await guard(fake)).toBe(true)
+    expect(running(fake)).toEqual([`${PREVIOUS_IMAGE} running`])
+    expect(fake.file('.env')).toBe(ENV_BEFORE)
+  })
+
+  it('the next deploy does the same alone, and only reports it', async () => {
+    const fake = createFake()
+    await fake.dieAt('kill')
+    fake.world.cores[0]!.status = 'exited'
+    expect(await fake.run()).toMatchObject({ action: 'recovered' })
+    expect(fake.calls.filter((call) => call === 'stage')).toHaveLength(1)
+    restored(fake)
+  })
+
+  it('never kills a new core that runs, and lets the files select it', async () => {
+    const fake = createFake({ newReadyMs: 3000 })
+    await fake.dieAt(`up:${TARGET}`)
+    fake.world.cores = [{ ...fake.world.cores[0]!, id: 'late', imageId: TARGET_IMAGE, status: 'running' }]
+    fake.tags.set(fake.ops.ref(TARGET), TARGET_IMAGE)
+    expect(await guard(fake)).toBe(true)
+    expect(running(fake)).toEqual([`${TARGET_IMAGE} running`])
+    expect(fake.file('.env')).toContain(TARGET)
+    expect(fake.calls.filter((call) => call === 'kill')).toHaveLength(1)
+  })
+
+  it('a committed journal is only closed, and the deploy goes on', async () => {
+    const fake = createFake()
+    await fake.dieAt('kill')
+    const journal = (await readJournal(fake.installDir)) as Journal
+    await writeJournal(fake.installDir, { ...journal, phase: 'committed' })
+    fake.world.cores[0]!.status = 'running'
+    writeFileSync(join(fake.installDir, '.env'), ENV_BEFORE)
+    writeFileSync(join(fake.installDir, 'config.yml'), journal.files[1].before!.data)
+    writeFileSync(join(fake.installDir, 'compose.yml'), journal.files[0].before!.data)
+    expect((await fake.run()).action).toBe('deployed')
+  })
+
+  it.each([
+    ['is not JSON', () => '{'],
+    ['lacks a file', (journal: Journal) => JSON.stringify({ ...journal, files: journal.files.slice(1) })],
+    ['lacks a field', (journal: Journal) => JSON.stringify({ ...journal, targetImageId: undefined })],
+    ['names another file', (journal: Journal) => JSON.stringify(journal).replace('"config.yml"', '"../x"')],
+    ['has a wrong hash', (journal: Journal) => JSON.stringify(journal).replace('AIRA_VERSION', 'AIRA_VERSIOM')]
+  ])('stops on a journal that %s, without quoting it', async (_name, spoil) => {
+    const fake = createFake()
+    await fake.dieAt('kill')
+    const path = join(fake.installDir, 'deploy-journal.json')
+    writeFileSync(path, spoil((await readJournal(fake.installDir)) as Journal))
+    expect(await fake.run()).toMatchObject({ action: 'failed', reason: 'journal_unreadable' })
+    expect(fake.alerts.join()).not.toContain('fixture-secret')
+    expect(fake.calls.filter((call) => call === 'kill')).toHaveLength(1)
+  })
+
+  it.each([
+    ['others can read', (path: string) => chmodSync(path, 0o644)],
+    [
+      'is a link',
+      (path: string) => {
+        renameSync(path, `${path}.real`)
+        symlinkSync(`${path}.real`, path)
+      }
+    ]
+  ])('refuses a journal that %s', async (_name, spoil) => {
+    const fake = createFake()
+    await fake.dieAt('kill')
+    spoil(join(fake.installDir, 'deploy-journal.json'))
+    await expect(readJournal(fake.installDir)).rejects.toThrow()
+  })
+
+  it('does nothing for a stale run', async () => {
+    const fake = createFake()
+    await fake.dieAt('kill')
+    fake.ops.targetCurrent = async () => false
+    expect(await fake.run()).toMatchObject({ reason: 'superseded' })
+    expect(fake.phase()).toBe('switched')
+  })
+})
+
+describe('--recover', () => {
+  it.each(['running', 'restarting', 'paused'] as const)('refuses a %s core', async (state) => {
+    const fake = createFake({ state })
+    expect(await fake.run({ recover: true })).toMatchObject({ reason: 'service_not_stopped' })
+    expect(changes(fake)).toEqual([])
+  })
+
+  it('refuses a core it cannot read', async () => {
+    const fake = createFake()
+    fake.ops.containers = async () => {
+      throw new Error('docker is away')
+    }
+    expect(await fake.run({ recover: true })).toMatchObject({ action: 'deferred', reason: 'service_not_stopped' })
+    expect(changes(fake)).toEqual([])
+  })
+
+  it('deploys over a stopped core without pausing or killing', async () => {
+    const fake = createFake({ state: 'exited' })
+    expect((await fake.run({ recover: true })).action).toBe('deployed')
+    expect(fake.calls).not.toContain('pause')
+    expect(fake.calls).not.toContain('kill')
+    expect(running(fake)).toEqual([`${TARGET_IMAGE} running`])
+  })
+
+  it('starts the previous version when the new one fails', async () => {
+    const fake = createFake({ state: 'exited', newReadyMs: Number.POSITIVE_INFINITY })
+    expect((await fake.run({ recover: true })).action).toBe('rolled_back')
+    expect(running(fake)).toEqual([`${PREVIOUS_IMAGE} running`])
+  })
+})
+
+describe('first provisioning', () => {
+  const empty = { state: 'absent' as const, dbBytes: 0 }
+
+  it('installs the files, starts the version and checks it', async () => {
+    const fake = createFake(empty)
+    expect(await fake.run()).toEqual({ action: 'deployed', from: undefined, to: TARGET })
+    expect(running(fake)).toEqual([`${TARGET_IMAGE} running`])
+    expect(fake.calls).not.toContain('kill')
+    expect(fake.phase()).toBe('none')
+  })
+
+  it('removes a start that never answered, and the files', async () => {
+    const fake = createFake({ ...empty, newReadyMs: Number.POSITIVE_INFINITY })
+    expect(await fake.run()).toMatchObject({ action: 'failed', reason: 'provision_failed' })
+    expect(fake.world.cores).toEqual([])
+    expect(fake.file('.env')).toBeUndefined()
+    expect(fake.phase()).toBe('none')
+  })
+
+  it('adopts the running container of a run that died, and never kills it', async () => {
+    const fake = createFake({ ...empty, newReadyMs: Number.POSITIVE_INFINITY })
+    await fake.dieAt(`up:${TARGET}`)
+    fake.tags.set(fake.ops.ref(TARGET), TARGET_IMAGE)
+    await fake.ops.up()
+    expect(await fake.run()).toMatchObject({ action: 'recovered' })
+    expect(running(fake)).toEqual([`${TARGET_IMAGE} running`])
+    expect(changes(fake).filter((call) => call === 'kill' || call === 'remove')).toEqual([])
+  })
+
+  it('cleans up a run that died before its start', async () => {
+    const fake = createFake(empty)
+    await fake.dieAt(`up:${TARGET}`)
+    expect(await fake.run()).toMatchObject({ action: 'recovered' })
+    expect(fake.file('.env')).toBeUndefined()
+    expect((await fake.run()).action).toBe('deployed')
+  })
+})
+
+describe('arguments', () => {
+  const base = ['--version', TARGET, '--commit', COMMIT, '--settings-bundle', '/tmp/x.mjs']
+
+  it('reads the commit, digest, bundle and recover flag', () => {
+    expect(parseArgs([...base, `--digest=${DIGEST}`, '--install', '/srv/aira', '--recover'])).toEqual({
+      version: TARGET,
+      commit: COMMIT,
+      digest: DIGEST,
+      settingsBundle: '/tmp/x.mjs',
+      install: '/srv/aira',
+      recover: true
+    })
+    expect(parseArgs(base).recover).toBe(false)
+  })
+
+  it.each(['--version', '--commit', '--settings-bundle'])('requires %s', (name) => {
+    const at = base.indexOf(name)
+    expect(() => parseArgs([...base.slice(0, at), ...base.slice(at + 2)])).toThrow(`${name} is required`)
   })
 })
 

@@ -35,8 +35,7 @@ Contents:
 6. **Resolve.** Every review conversation must be marked resolved before merging.
 7. **Merge and delete.** With a current verdict, every required check green and the base unchanged, run
    `gh pr merge --rebase --match-head-commit <sha>`. The branch deletes itself. Compare the landed tree with the
-   reviewed one, and watch the `main` run. Only its `deploy` job may fail, while the
-   [deploy hold](../trd/deployment.md#deploy-hold) lasts.
+   reviewed one, and watch the `main` run, its [deploy](../trd/deployment.md#deploy) included.
 
 ## Review Record
 
@@ -184,7 +183,7 @@ what the pull request list, the notification, and the reviewer see first.
 | `.github/workflows/ci.yml` `site`     | A site that does not build                                                             |
 | `.github/workflows/ci.yml` `scan`     | A secret in the history (gitleaks)                                                     |
 | `.github/workflows/ci.yml` `image`    | An image that does not build or cannot be pulled anonymously                           |
-| `.github/workflows/ci.yml` `deploy`   | Nothing; on a push to `main` it reports the deploy hold and fails                      |
+| `.github/workflows/ci.yml` `deploy`   | Nothing; on a push to `main` it deploys, and goes back on failure                      |
 | `.github/workflows/assign-issues.yml` | An unassigned issue — assigns the author or owner                                      |
 | `.github/workflows/pr-header.yml`     | A pull request missing its header or visual                                            |
 | `.github/pull_request_template.md`    | Nothing; it reminds you                                                                |

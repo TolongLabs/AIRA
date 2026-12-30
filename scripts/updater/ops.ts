@@ -3,6 +3,7 @@ import { appendFile, mkdir, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { commandName, SafeError } from './safe.js'
 import type { DeployRecord, Release, UpdaterOps } from './update.js'
 
 /**
@@ -48,7 +49,7 @@ export interface RealOpsOptions {
   fetch?: typeof fetch
 }
 
-type RunFn = NonNullable<RealOpsOptions['run']>
+export type RunFn = NonNullable<RealOpsOptions['run']>
 export type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess
 
 interface HealthBody {
@@ -148,10 +149,8 @@ export async function execChecked(
   let timer: ReturnType<typeof setTimeout> | undefined
   let forceRejectTimer: ReturnType<typeof setTimeout> | undefined
 
-  const sub = args[0]
-  const label = sub ? `${command} ${sub}` : command
   const duration = timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)}s` : `${timeoutMs}ms`
-  const timeoutError = () => new Error(`${label} timed out after ${duration}`)
+  const timeoutError = () => new SafeError(`${commandName(command, args)} timed out after ${duration}`)
 
   const runPromise = run(command, args, env, { timeoutMs, killGraceMs, signal: controller.signal })
 
@@ -189,6 +188,28 @@ export async function execChecked(
     if (timer !== undefined) clearTimeout(timer)
     if (forceRejectTimer !== undefined) clearTimeout(forceRejectTimer)
   }
+}
+
+/** Pulls one reference under the shared budget and attempt limit. */
+export async function pullWithRetries(run: RunFn, ref: string): Promise<void> {
+  const deadline = Date.now() + DOCKER_PULL_BUDGET_MS
+  let lastError: unknown
+  for (let attempt = 1; attempt <= DOCKER_PULL_ATTEMPTS; attempt += 1) {
+    const remainingMs = deadline - Date.now()
+    if (remainingMs <= 0) break
+    // The first attempt is short, so a stalled first connection retries quickly; later ones get the time left.
+    const timeoutMs = attempt === 1 ? Math.min(DOCKER_PULL_TIMEOUT_MS, remainingMs) : remainingMs
+    try {
+      await execChecked(run, 'docker', ['pull', ref], undefined, timeoutMs)
+      return
+    } catch (error) {
+      lastError = error
+      if (attempt < DOCKER_PULL_ATTEMPTS && deadline - Date.now() > 0) {
+        process.stdout.write(`deploy: pull attempt ${attempt} failed, retrying\n`)
+      }
+    }
+  }
+  throw lastError ?? new Error('docker pull budget exhausted')
 }
 
 function isManualBody(body: unknown): boolean {
@@ -382,24 +403,7 @@ export function createRealOps(options: RealOpsOptions): UpdaterOps {
         process.stdout.write(`deploy: pull skipped for local image ${options.image}:${version}\n`)
         return
       }
-      const deadline = Date.now() + DOCKER_PULL_BUDGET_MS
-      let lastError: unknown
-      for (let attempt = 1; attempt <= DOCKER_PULL_ATTEMPTS; attempt += 1) {
-        const remainingMs = deadline - Date.now()
-        if (remainingMs <= 0) break
-        // The first attempt is short, so a stalled first connection retries quickly; later ones get the time left.
-        const timeoutMs = attempt === 1 ? Math.min(DOCKER_PULL_TIMEOUT_MS, remainingMs) : remainingMs
-        try {
-          await execChecked(run, 'docker', ['pull', `${options.image}:${version}`], undefined, timeoutMs)
-          return
-        } catch (error) {
-          lastError = error
-          if (attempt < DOCKER_PULL_ATTEMPTS && deadline - Date.now() > 0) {
-            process.stdout.write(`deploy: pull attempt ${attempt} failed, retrying\n`)
-          }
-        }
-      }
-      throw lastError ?? new Error('docker pull budget exhausted')
+      await pullWithRetries(run, `${options.image}:${version}`)
     },
 
     async start(version: string): Promise<void> {
@@ -509,7 +513,7 @@ export function deployLockPath(composeFile: string): string {
   return join(dirname(composeFile), 'deploy.lock')
 }
 
-function installValue(text: string, key: string): string | undefined {
+export function installValue(text: string, key: string): string | undefined {
   const line = text.split(/\r?\n/).find((candidate) => candidate.startsWith(`${key}=`))
   if (!line) return undefined
   let value = line.slice(key.length + 1).trim()

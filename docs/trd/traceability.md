@@ -126,17 +126,17 @@ still require the operator, real phones and the installed gateway.
 
 ## Non-Functional Requirements
 
-| ID     | Status      | Main Code Paths                                        | Test Paths    | TRD Module       | Gap                                                            |
-| ------ | ----------- | ------------------------------------------------------ | ------------- | ---------------- | -------------------------------------------------------------- |
-| NFR-1  | Not audited | bench/casual.yml, src/bench/run.ts                     | On demand     | harness.md       | No audited run against the PRD targets.                        |
-| NFR-2  | Not audited | src/prompt/builder.ts                                  | tests/gates   | prompt-engine.md | The build throws past the ceiling; no gate run shown.          |
-| NFR-3  | Not audited | src/turn/pipeline.ts                                   | tests/harness | system.md        | One loop and one tool list; fallback changes the model only.   |
-| NFR-4  | Shipped     | src/storage/database.ts                                | tests/restart | storage.md       | None.                                                          |
-| NFR-5  | Not audited | —                                                      | tests/gates   | harness.md       | The privacy scan gates it; fixtures were not verified here.    |
-| NFR-6  | Partial     | .github/workflows/ci.yml                               | tests/gates   | deployment.md    | The scan runs gitleaks only; no id or name scan.               |
-| NFR-7  | Partial     | scripts/deploy-host.ts, deploy/host/aira-updater.timer | —             | deployment.md    | Merge deploys are held; timer values disagree with config.yml. |
-| NFR-8  | Open        | docs/trd/deployment.md                                 | —             | deployment.md    | Shadow and rehearsal dropped; rollback stays one step.         |
-| NFR-9  | Not audited | —                                                      | —             | —                | Small modules and current docs; not measured here.             |
-| NFR-10 | Not audited | src/models/spend.ts                                    | —             | models.md        | The monthly cap exists; no end-to-end spend proof shown.       |
-| NFR-11 | Shipped     | src/storage/recovery.ts, src/storage/leases.ts         | tests/restart | storage.md       | A twice-interrupted research job fails terminally, by design.  |
-| NFR-12 | Open        | src/storage/snapshot.ts                                | —             | —                | Verified local snapshots only; no off-host copy shown.         |
+| ID     | Status      | Main Code Paths                                        | Test Paths    | TRD Module       | Gap                                                           |
+| ------ | ----------- | ------------------------------------------------------ | ------------- | ---------------- | ------------------------------------------------------------- |
+| NFR-1  | Not audited | bench/casual.yml, src/bench/run.ts                     | On demand     | harness.md       | No audited run against the PRD targets.                       |
+| NFR-2  | Not audited | src/prompt/builder.ts                                  | tests/gates   | prompt-engine.md | The build throws past the ceiling; no gate run shown.         |
+| NFR-3  | Not audited | src/turn/pipeline.ts                                   | tests/harness | system.md        | One loop and one tool list; fallback changes the model only.  |
+| NFR-4  | Shipped     | src/storage/database.ts                                | tests/restart | storage.md       | None.                                                         |
+| NFR-5  | Not audited | —                                                      | tests/gates   | harness.md       | The privacy scan gates it; fixtures were not verified here.   |
+| NFR-6  | Partial     | .github/workflows/ci.yml                               | tests/gates   | deployment.md    | The scan runs gitleaks only; no id or name scan.              |
+| NFR-7  | Partial     | scripts/deploy-host.ts, deploy/host/aira-updater.timer | —             | deployment.md    | Timer values disagree with config.yml.                        |
+| NFR-8  | Open        | docs/trd/deployment.md                                 | —             | deployment.md    | Shadow and rehearsal dropped; rollback stays one step.        |
+| NFR-9  | Not audited | —                                                      | —             | —                | Small modules and current docs; not measured here.            |
+| NFR-10 | Not audited | src/models/spend.ts                                    | —             | models.md        | The monthly cap exists; no end-to-end spend proof shown.      |
+| NFR-11 | Shipped     | src/storage/recovery.ts, src/storage/leases.ts         | tests/restart | storage.md       | A twice-interrupted research job fails terminally, by design. |
+| NFR-12 | Open        | src/storage/snapshot.ts                                | —             | —                | Verified local snapshots only; no off-host copy shown.        |

@@ -6,11 +6,12 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-def snapshot(root):
+def snapshot(root, copy=None):
+    """A verified backup in root/deploy-recovery, or at copy when one is named."""
     db = root / "aira.db"
     if not db.is_file():
         raise ValueError("Missing core database")
-    out = root / "deploy-recovery"
+    out = copy.parent if copy else root / "deploy-recovery"
     out.mkdir(mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=out, suffix=".partial")
     os.close(fd)
@@ -18,12 +19,15 @@ def snapshot(root):
         src = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=5)
         dest = sqlite3.connect(tmp)
         try:
-            src.backup(dest, pages=512, sleep=0.05)
-            if dest.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            src.backup(dest)
+            if dest.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                 raise ValueError("Snapshot integrity check failed")
         finally:
             dest.close()
             src.close()
+        if copy:
+            os.replace(tmp, copy)
+            return
         final = out / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + ".db")
         os.replace(tmp, final)
         cutoff = (datetime.now(timezone.utc) - timedelta(days=14)).timestamp()
@@ -34,4 +38,4 @@ def snapshot(root):
         Path(tmp).unlink(missing_ok=True)
 
 if __name__ == "__main__":
-    snapshot(Path(sys.argv[1]).resolve())
+    snapshot(Path(sys.argv[1]).resolve(), *[Path(arg).resolve() for arg in sys.argv[2:3]])

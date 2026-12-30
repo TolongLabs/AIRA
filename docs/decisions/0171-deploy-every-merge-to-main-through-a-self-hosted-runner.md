@@ -1,7 +1,7 @@
 # ADR-0171: Deploy Every Merge to `main` Through a Self-Hosted Runner
 
 - **Date:** 2026-11-17
-- **Status:** Accepted. Its deploys are held by [ADR-0239](0239-hold-merges-and-host-deploys.md)
+- **Status:** Accepted. [ADR-0250](0250-rehearse-on-a-copy-then-switch-the-host.md) changes how a deploy runs
 - **Group:** [Deployment](README.md#deployment)
 - **Supersedes:** [ADR-0170](0170-build-one-container-image-per-tagged-release.md)
 

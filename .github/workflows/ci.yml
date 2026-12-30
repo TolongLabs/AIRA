@@ -831,16 +831,44 @@ jobs:
           [ "$IMAGE_RESULT" = success ] || { echo "::error::Image build finished as $IMAGE_RESULT"; exit 1; }
           echo "Image build passed"
 
-  # Held (docs/trd/deployment.md#deploy-hold). It reaches no host and no secret, and it fails, so an undeployed commit
-  # is never green and is never promoted.
+  # docs/trd/deployment.md#deploy. A deploy that defers or fails exits non-zero, so an undeployed commit is never green
+  # and is never promoted.
   deploy:
     needs: [check, site, scan, image, image-index]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
+    runs-on: [self-hosted, aira-dev2]
+    # A named environment makes each run a GitHub deployment, listed on the repository page.
+    environment:
+      name: production
+    # Worst case is lock wait, a full pull budget, the rehearsal, the idle wait, a recovery window and a rollback.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    concurrency:
+      group: aira-deploy
+      cancel-in-progress: false
     steps:
-      - name: Report the deploy hold
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Bun comes from the runner's tool cache; nothing is installed on the host itself.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - run: bun install --frozen-lockfile --production --ignore-scripts
+
+      # Only a build in the runner's temporary folder. deploy-host.ts makes every change to the host.
+      - name: Build the host settings bundle
         run: |
-          echo "::error title=Deploy held::This commit was not deployed. See docs/trd/deployment.md#deploy-hold."
-          exit 1
+          bun build scripts/dashboard-settings-host.ts --target=node --format=esm \
+            --outfile="$RUNNER_TEMP/aira-dashboard-settings.mjs"
+
+      - name: Deploy on host
+        env:
+          SECRET_NTFY_URL: ${{ secrets.AIRA_NTFY_URL }}
+          INDEX_DIGEST: ${{ needs.image-index.outputs.digest }}
+        run: |
+          if [ -n "$SECRET_NTFY_URL" ]; then export AIRA_NTFY_URL="$SECRET_NTFY_URL"; fi
+          bun scripts/deploy-host.ts --version "sha-${GITHUB_SHA::7}" --commit "$GITHUB_SHA" \
+            --digest "$INDEX_DIGEST" --settings-bundle "$RUNNER_TEMP/aira-dashboard-settings.mjs" \
+            --install "$HOME/aira"

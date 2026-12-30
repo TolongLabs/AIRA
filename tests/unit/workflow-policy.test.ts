@@ -142,28 +142,23 @@ describe('workflow privilege policy', () => {
     expect(violations(workflows)).toEqual([])
   })
 
-  // The deploy hold (docs/trd/deployment.md#deploy-hold): nothing reaches the maintained host.
-  it('gives no job a self-hosted runner or an environment while deploys are held', () => {
+  // docs/trd/deployment.md#deploy-limits: the repository is public, so the host's runner takes one job only.
+  it('gives the self-hosted runner and the environment to the deploy job of a push to main only', () => {
     for (const [file, workflow] of Object.entries(workflows)) {
       for (const [name, job] of Object.entries(workflow.jobs)) {
+        if (file === 'ci.yml' && name === 'deploy') continue
         for (const label of runners(job)) expect(label, `${file}:${name}`).toMatch(/^ubuntu-[\w.-]+$/)
         expect(job.environment, `${file}:${name}`).toBeUndefined()
       }
     }
   })
 
-  it('never reports a held deploy as a success', () => {
-    const job = workflows['ci.yml']!.jobs['deploy']!
-    expect(job.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/main'")
-    expect(job.steps).toHaveLength(1)
-    expect(Object.keys(job.steps![0]!).sort()).toEqual(['name', 'run'])
-    // Compared, never run: a changed step could do anything before it exits 1.
-    expect(job.steps![0]!.run).toBe(
-      'echo "::error title=Deploy held::This commit was not deployed. See docs/trd/deployment.md#deploy-hold."\nexit 1\n'
-    )
-    expect(job.permissions).toEqual({})
-    expect(usesSecrets(job)).toBe(false)
-    expect(JSON.stringify(job)).not.toContain('continue-on-error')
+  it('deploys from a push to main alone, on the host runner', () => {
+    const deploy = workflows['ci.yml']!.jobs['deploy']!
+    expect(deploy.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/main'")
+    expect(runners(deploy)).toEqual(['self-hosted', 'aira-dev2'])
+    expect(deploy.environment).toEqual({ name: 'production' })
+    expect(deploy.concurrency).toEqual({ group: 'aira-deploy', 'cancel-in-progress': false })
   })
 
   it('names every job that may write packages, and no default beyond reading contents', () => {

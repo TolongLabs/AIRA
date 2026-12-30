@@ -17,7 +17,6 @@ Each diagram has a JSON source in `src/` and a committed SVG beside this file. D
 | `lessons-tools`       | Lessons Tool Map                             | `docs/trd/tools.md`                         |
 | `media-intake`        | Media Intake                                 | `docs/trd/models.md`                        |
 | `model-routing`       | Model Routing                                | `docs/trd/models.md`                        |
-| `release-deploy`      | Release And Deploy Path                      | `docs/RUNBOOK.md`, `docs/trd/deployment.md` |
 | `site-api`            | Site API Request                             | `docs/trd/site.md`                          |
 | `site-pages`          | Site Page To API Map                         | `docs/trd/site.md`                          |
 | `social-readers`      | Social Readers                               | `docs/trd/models.md`                        |
