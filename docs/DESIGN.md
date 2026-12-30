@@ -77,8 +77,8 @@ The model step links to System Settings, where the existing field, input, button
 edit model targets and a write-only password field. A saved revision is distinct from the applied
 revision; applying displays pending progress and rechecks the server, not a premature success toast.
 The Hermes task is a selectable command block, copy action and status, with no host execution.
-Use the existing Studio, Chat Defaults and pending Chat Directory links to select a character and
-enable a chat. Host-only destinations stay in the navigation, are clearly unavailable in standalone and retain their
+The character step sends the owner to the Chats directory, in the order that [Owner Site](trd/site.md) gives.
+Host-only destinations stay in the navigation, are clearly unavailable in standalone and retain their
 existing routes and visual treatment in legacy. On phone, the tasks stack with full-width fields;
 loading, offline, error, retry and keyboard states follow the shared controls.
 

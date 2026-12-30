@@ -466,7 +466,8 @@ it('keeps the shared Overview and one setup strip from first run until the owner
     // The owner follows the words of the page, on an installation that has only the example pack.
     const words = progress.locator('p').filter({ hasText: 'To give a chat its character' })
     expect(await words.textContent()).toBe(
-      'To give a chat its character, select it in Chats and choose Assign Persona, then Example. ' +
+      'To give a chat its character, select it in Chats and choose Assign Persona, ' +
+        'then a character (Example on a new installation). ' +
         'To let AIRA answer there, select it again and choose Review, then Activate.'
     )
     await words.getByRole('link', { name: 'Chats', exact: true }).click()
