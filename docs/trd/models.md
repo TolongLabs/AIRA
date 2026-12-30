@@ -19,7 +19,7 @@ key is switched off, and features that need it say so in character.
 Use the main API route first for a supported still image, then the configured capable fallback. Set
 `llm.main.imageInput` or `llm.fallback.imageInput` for each model. Native Anthropic accepts images by default.
 An OpenAI-compatible endpoint requires explicit opt-in because some servers silently ignore images.
-On standalone, use the [role switch](dashboard-state.md#model-revision-authority) in System Settings
+On standalone, use the [role switch](dashboard-state.md#model-revision-authority) in Host Settings
 or the [CLI](deployment.md#typed-configuration-and-diagnostics-commands). Keep all inbound media permissions.
 Without a configured watcher, only a route explicitly set to `imageInput: true` may read still images.
 A default capability alone never enables a previously disabled installation. An explicit off always wins.

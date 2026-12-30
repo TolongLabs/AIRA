@@ -73,7 +73,7 @@ one compact strip sits above the cards: a short progress count, the next action 
 control. It uses a single row on desktop and stacks on phone, and the cards keep their order and size when it
 disappears. Cards without a source on this installation keep their heading and position and state the reason in
 words. State is never conveyed by color alone. Service Health in System holds the full progress list.
-The model step links to System Settings, where the existing field, input, button and error patterns
+The model step links to Host Settings, where the existing field, input, button and error patterns
 edit model targets and a write-only password field. A saved revision is distinct from the applied
 revision; applying displays pending progress and rechecks the server, not a premature success toast.
 The Hermes task is a selectable command block, copy action and status, with no host execution.

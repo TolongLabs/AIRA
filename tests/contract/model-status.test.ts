@@ -27,7 +27,8 @@ function setup(
   mutate: (config: Config) => void,
   env: NodeJS.ProcessEnv,
   handler: Handler,
-  storage: Storage = tmpStorage()
+  storage: Storage = tmpStorage(),
+  liveOnRefreshOnly = false
 ) {
   const calls: FakeCall[] = []
   const fetchFake = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -40,7 +41,14 @@ function setup(
     config.llm.fallback.model = ''
     mutate(config)
   })
-  const status = createModelStatus({ config, env: () => env, storage, fetch: fetchFake, now: () => t })
+  const status = createModelStatus({
+    config,
+    env: () => env,
+    storage,
+    fetch: fetchFake,
+    now: () => t,
+    liveOnRefreshOnly
+  })
   return {
     status,
     calls,
@@ -293,6 +301,43 @@ describe('model status caching', () => {
     advance(60_000)
     await status.get(false)
     expect(calls).toHaveLength(3)
+  })
+})
+
+describe('model status on a standalone core', () => {
+  it('contacts the provider only for a refresh and then keeps the last check of this process', async () => {
+    const { status, calls, advance } = setup(
+      () => {},
+      { LLM_API_KEY: KEY },
+      () => respond(200, { data: [] }),
+      tmpStorage(),
+      true
+    )
+    expect((await status.get(false)).roles[0]?.check).toEqual({
+      state: 'unsupported',
+      checkedAt: '2026-12-17T00:00:00.000Z',
+      detail: 'Not checked yet'
+    })
+    expect(calls).toEqual([])
+    const refreshed = (await status.get(true)).roles[0]?.check
+    expect(refreshed?.state).toBe('ok')
+    expect(calls).toHaveLength(1)
+    // Long past the host cache window: a plain read still asks no provider.
+    advance(3_600_000)
+    expect((await status.get(false)).roles[0]?.check).toEqual(refreshed)
+    expect(calls).toHaveLength(1)
+  })
+
+  it('keeps the reason a role cannot be checked', async () => {
+    const { status, calls } = setup(
+      () => {},
+      {},
+      () => respond(200),
+      tmpStorage(),
+      true
+    )
+    expect((await status.get(false)).roles[0]?.check.detail).toBe('No API key here')
+    expect(calls).toEqual([])
   })
 })
 

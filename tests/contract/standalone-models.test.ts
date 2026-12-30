@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { editRole, saveBody, seedDraft } from '../../site/src/dashboard/standalone-model-adapter.js'
 import { createStandaloneModelStore } from '../../src/config/standalone-models.js'
 import { testConfig } from '../support/core.js'
 import { tmpDir } from '../support/tmp.js'
@@ -336,5 +337,34 @@ describe('standalone model revision authority', () => {
     expect(boot.env.LLM_API_KEY).toBeUndefined()
     store.completeActivation(third.savedRevision!)
     expect(store.snapshot().configuration).toBe('setup_required')
+  })
+
+  it('saves one edited field of the main role and leaves every other saved value byte for byte', () => {
+    const { root, store } = fixture()
+    const priced = { ...main, usdPerMTokIn: 0.0000001, usdPerMTokOut: 2.5, usdPerMTokCached: 0.3, imageInput: true }
+    const first = store.save({
+      expectedRevision: null,
+      main: { ...priced, apiKey: key },
+      fallback: { ...priced, model: 'backup', imageInput: false, apiKey: key },
+      media: { ...media, apiKey: mediaKey }
+    })
+    const file = (revision: string, suffix: string) =>
+      readFileSync(join(root, 'standalone', 'revisions', revision + suffix), 'utf8')
+    const draft = editRole(seedDraft(first), 'main', { effort: 'low' })
+    const second = store.save(saveBody(draft, first))
+    expect(file(second.savedRevision!, '.json')).toBe(
+      file(first.savedRevision!, '.json').replace('"effort":""', '"effort":"low"')
+    )
+    for (const suffix of ['.credentials.json', '.images.json', '.media.json', '.media.credentials.json'])
+      expect(file(second.savedRevision!, suffix)).toBe(file(first.savedRevision!, suffix))
+
+    // Capabilities that vanish between the load and the save must not reset the roles they described.
+    const older = { ...second, optionalRoles: undefined, supportsImageInput: undefined }
+    const body = saveBody(editRole(seedDraft(second), 'main', { effort: '' }), older)
+    expect(body).not.toHaveProperty('media')
+    expect(body.fallback).not.toHaveProperty('imageInput')
+    const third = store.save(body)
+    for (const suffix of ['.json', '.credentials.json', '.images.json', '.media.json', '.media.credentials.json'])
+      expect(file(third.savedRevision!, suffix)).toBe(file(first.savedRevision!, suffix))
   })
 })
