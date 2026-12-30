@@ -25,13 +25,17 @@ Contents:
 4. **Open a pull request.** `gh pr create --fill-first`, then check the title. Not `--fill`: on a branch with more than
    one commit that takes the title from the branch name, which the title check rejects. `--fill-first` takes it from the
    first commit, which may not describe the whole branch, so pass `--title` when it does not. The body follows
-   `.github/pull_request_template.md`, and `scripts/pr-header.ts` checks it. Then set it to merge itself: `gh pr merge --auto --rebase --delete-branch`.
-   GitHub merges it when every required check passes and every conversation is resolved, so nobody waits on CI.
-5. **Review.** No approval is required (see the ruleset below). Review still looks at the diff and at the commit
-   history, because the history is what lands.
+   `.github/pull_request_template.md`, and `scripts/pr-header.ts` checks it. Never turn on auto-merge.
+5. **Review.** Get an independent verdict on the full diff at its exact head and base. For an outside contribution, a
+   person who did not write it reviews it. For a maintainer's or agent's change, a separate read-only reviewer session
+   may do so; call that a machine review, never an approval. A comment, a label, the author's own check or
+   approval to run a fork's workflows is not a verdict. A new head, a new base or a changed file voids it.
+   Generated graph and release pull requests follow the same rule.
 6. **Resolve.** Every review conversation must be marked resolved before merging.
-7. **Merge and delete.** Auto-merge rebase-merges, then the branch deletes itself. To hold a pull request back,
-   run `gh pr merge --disable-auto`.
+7. **Merge and delete.** With a current verdict, every required check green and the base unchanged, run
+   `gh pr merge --rebase --match-head-commit <sha>`. The branch deletes itself. Compare the landed tree with the
+   reviewed one, and watch the `main` run. Only its `deploy` job may fail, while the
+   [deploy hold](../trd/deployment.md#deploy-hold) lasts.
 
 ## Issues
 
@@ -77,26 +81,27 @@ what the pull request list, the notification, and the reviewer see first.
 
 ## What Enforces What
 
-| Where                                 | What it blocks                                                     |
-| ------------------------------------- | ------------------------------------------------------------------ |
-| The `main` ruleset                    | A merge that skips a step of [the loop](#the-loop)                 |
-| `.husky/commit-msg`                   | A commit whose message is not conventional                         |
-| `.husky/pre-push`                     | A push straight to the default branch                              |
-| `.github/workflows/ci.yml` `check`    | A failing test, a type error, a lint error or an unformatted tree  |
-| `.github/workflows/ci.yml` `site`     | A site that does not build                                         |
-| `.github/workflows/ci.yml` `scan`     | A secret in the history (gitleaks)                                 |
-| `.github/workflows/ci.yml` `image`    | An image that does not build or cannot be pulled anonymously       |
-| `.github/workflows/ci.yml` `deploy`   | Nothing; on a push to `main` it deploys, and rolls back on failure |
-| `.github/workflows/assign-issues.yml` | An unassigned issue — assigns the author or owner                  |
-| `.github/workflows/pr-header.yml`     | A pull request missing its header or visual                        |
-| `.github/pull_request_template.md`    | Nothing; it reminds you                                            |
-| `.github/ISSUE_TEMPLATE/`             | Blank issues, and titles with no type                              |
+| Where                                 | What it blocks                                                    |
+| ------------------------------------- | ----------------------------------------------------------------- |
+| The `main` ruleset                    | A merge that skips a step of [the loop](#the-loop)                |
+| `.husky/commit-msg`                   | A commit whose message is not conventional                        |
+| `.husky/pre-push`                     | A push straight to the default branch                             |
+| `.github/workflows/ci.yml` `check`    | A failing test, a type error, a lint error or an unformatted tree |
+| `.github/workflows/ci.yml` `site`     | A site that does not build                                        |
+| `.github/workflows/ci.yml` `scan`     | A secret in the history (gitleaks)                                |
+| `.github/workflows/ci.yml` `image`    | An image that does not build or cannot be pulled anonymously      |
+| `.github/workflows/ci.yml` `deploy`   | Nothing; on a push to `main` it reports the deploy hold and fails |
+| `.github/workflows/assign-issues.yml` | An unassigned issue — assigns the author or owner                 |
+| `.github/workflows/pr-header.yml`     | A pull request missing its header or visual                       |
+| `.github/pull_request_template.md`    | Nothing; it reminds you                                           |
+| `.github/ISSUE_TEMPLATE/`             | Blank issues, and titles with no type                             |
 
 The ruleset is what turns the workflows into merge gates. It is a repository setting rather than a file, it covers
 `main`, and nobody is on its bypass list, admins included. A pull request merges only with:
 
 - no approval: the maintainers' agents open and merge pull requests from one account, so a required approval would
-  stop every merge (owner's decision, 17 Nov 2026);
+  stop every merge (owner's decision, 17 Nov 2026). The independent verdict in [the loop](#the-loop) is therefore a
+  rule that GitHub does not enforce;
 - every review conversation resolved;
 - a rebase merge, the only method it allows, onto a linear history;
 - passing **check**, **site**, **scan**, **image**, **images-ok** and **PR header** checks. `deploy` is not
@@ -139,9 +144,8 @@ Local hooks install themselves:
 bun install
 ```
 
-The `graph` workflow refreshes the knowledge graph after changes land on
-`main`. See [Graphify](../agents/graphify.md) for the bot pull request and local
-refresh commands. To install the same Graphify version locally:
+The `graph` workflow refreshes the knowledge graph when someone starts it. See [Graphify](../agents/graphify.md) for the
+bot pull request and local refresh commands. To install the same Graphify version locally:
 
 ```sh
 uv tool install 'graphifyy[sql]==0.9.71'

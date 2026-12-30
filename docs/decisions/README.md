@@ -561,6 +561,7 @@ Images, deploys, repository process, records of failures and retention checks. 2
 | ADR-0192 | 2026-11-26 | [Publish Only Natively Verified Image Manifests][ADR-0192]             | Accepted                 |
 | ADR-0198 | 2026-11-27 | [Skip Native QA for Document-Only Pull Requests][ADR-0198]             | Accepted                 |
 | ADR-0210 | 2026-12-09 | [Test Native Images in Parallel Shards and Auto-Merge][ADR-0210]       | Accepted                 |
+| ADR-0239 | 2026-12-30 | [Hold Merges and Host Deploys][ADR-0239]                               | Accepted                 |
 
 [ADR-0163]: 0163-build-one-container-image-per-tagged-release.md
 [ADR-0164]: 0164-deploy-every-merge-to-main-through-a-self-hosted-runner.md
@@ -583,6 +584,7 @@ Images, deploys, repository process, records of failures and retention checks. 2
 [ADR-0192]: 0192-publish-only-natively-verified-image-manifests.md
 [ADR-0198]: 0198-skip-native-qa-for-document-only-pull-requests.md
 [ADR-0210]: 0210-test-native-images-in-parallel-shards-and-auto-merge.md
+[ADR-0239]: 0239-hold-merges-and-host-deploys.md
 
 ## Search Depth
 
