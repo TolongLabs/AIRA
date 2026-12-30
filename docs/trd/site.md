@@ -622,6 +622,7 @@ The strip and the progress list follow these rules:
   includes a connected route without its receipt, a date that does not exist, a day counted twice and a range longer
   than the 91 days of the calendar.
 - Standalone has no send form: `/chats/<id>/send` and its `settings#send` form show the capability notice.
+- `/chats/requests` is the [Requests page](access-requests.md#requests-page) of the managed runtime.
 
 ### WhatsApp Connection
 

@@ -107,7 +107,7 @@ function dashboardPage(raw: string): boolean {
     if (/^\/library\/item\/[^/]{1,2048}$/.test(raw)) return true
     // Encoded characters are valid only inside opaque record IDs.
     if (path !== raw && !raw.startsWith('/automations/routines/')) return false
-    return /^\/(?:overview|chats(?:\/(?:files|defaults|c_[a-zA-Z0-9_-]+\/(?:settings|send)))?|characters(?:\/(?:new|import|simulator|[a-z0-9_-]+\/(?:edit|footer)))?|library(?:\/(?:graph|costs))?|automations(?:\/(?:agents|routines(?:\/[a-zA-Z0-9_:.-]{1,160})?))?|markets(?:\/(?:watchlist|alerts|news))?|system(?:\/(?:health|settings|appearance))?)$/.test(
+    return /^\/(?:overview|chats(?:\/(?:files|defaults|requests|c_[a-zA-Z0-9_-]+\/(?:settings|send)))?|characters(?:\/(?:new|import|simulator|[a-z0-9_-]+\/(?:edit|footer)))?|library(?:\/(?:graph|costs))?|automations(?:\/(?:agents|routines(?:\/[a-zA-Z0-9_:.-]{1,160})?))?|markets(?:\/(?:watchlist|alerts|news))?|system(?:\/(?:health|settings|appearance))?)$/.test(
       path
     )
   } catch {

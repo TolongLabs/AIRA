@@ -60,6 +60,7 @@ const views = {
   chats: lazy(() => import('./directory')),
   'chats/defaults': lazy(() => import('./chat-defaults')),
   'chats/files': lazy(() => import('@/pages/send')),
+  'chats/requests': lazy(() => import('./access-requests')),
   library: Library,
   'library/graph': lazy(() => import('@/pages/graph')),
   markets: lazy(() => import('@/pages/markets')),
@@ -121,6 +122,7 @@ function Dashboard() {
     chats: 'Chat Directory',
     'chats/defaults': 'Chat Defaults',
     'chats/files': 'Send File',
+    'chats/requests': 'Requests',
     'system/appearance': 'Appearance'
   }
   const title = routeTitles[path] ?? destinations.find(([key]) => key === section)?.[1] ?? 'Page unavailable'
