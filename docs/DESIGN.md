@@ -13,6 +13,11 @@ carries the reusable tokens, components, and states, and Website holds the owner
 and workflow states. The site starts directly on /overview. Where this file and Figma
 disagree, Figma wins.
 
+The Website page is currently older than the live dashboard. Until
+[issue #619](https://github.com/TolongLabs/AIRA/issues/619) refreshes it, take colors, cards, controls and type
+from `site/src/dashboard/shell.css`, for both new mockups and code. New screens still need an approved Figma mockup
+first.
+
 ## Canvas and shell
 
 Design targets desktop at 1440 by 810 and phone at 396 by 704. Desktop uses the full shell
