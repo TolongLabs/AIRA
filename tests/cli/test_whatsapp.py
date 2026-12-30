@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -37,6 +38,7 @@ class Docker:
         self.registry, self.registry_code = b"", 0
         self.daemon, self.listing = "daemon-fixture-1", None
         self.other_mounts, self.ps_code = [], 0
+        self.up_error, self.compose_ps, self.bundle = False, None, None
 
     def read_output(self, argv, limit, timeout_s):
         self.calls.append(argv)
@@ -64,15 +66,21 @@ class Docker:
             ids = (["c" * 64] if self.project else []) + self.other_mounts
             return self.ps_code, "".join(i + "\n" for i in ids), SECRET
         elif argv[1] == "inspect":
-            out = self.image
+            out = self.image if "{{.Image}}" in argv else json.dumps(
+                [{"Type": "bind", "Destination": "/bridge", "Source": self.bundle}])
         elif argv[1] == "compose" and "up" in argv:
             if self.interrupt == "up":
                 raise KeyboardInterrupt
+            if self.up_error:
+                return 1, SECRET, SECRET
             path = argv[argv.index("-f") + 1]
+            self.bundle = json.loads(re.search(r"source: (\".*/runtime/.*\")", Path(path).read_text()).group(1))
             self.project = {"Name": argv[argv.index("--project-name") + 1], "ConfigFiles": path}
             self.image = next(x for x in (IMAGE, NEXT_IMAGE) if x in Path(path).read_text())
             code = self.up_code
         elif argv[1] == "compose" and "ps" in argv:
+            if self.compose_ps is not None:
+                return 0, self.compose_ps, ""
             out = json.dumps([{"ID": "c" * 64, "Service": "whatsapp", "State": "running"}])
         elif argv[1] == "compose" and "down" in argv:
             self.project = None
@@ -453,6 +461,110 @@ class WhatsAppTests(unittest.TestCase):
                 self.assertLessEqual(len(self.receipt()["bundles"]), most)
                 self.assertEqual({p.name for p in (self.home / "whatsapp/runtime").iterdir()},
                                  set(self.receipt()["bundles"]))
+
+    def next_bundle(self):
+        self.docker.registry += b"\n"
+        return hashlib.sha256(self.docker.registry).hexdigest()
+
+    def published(self):
+        return {p.name for p in (self.home / "whatsapp/runtime").iterdir()}
+
+    def test_an_interrupted_prune_blocks_nothing(self):
+        for action in (("prepare", "--apply", "--yes"), ("remove", "--apply", "--yes")):
+            self.prepare()
+            new = self.next_bundle()
+            real = whatsapp.shutil.rmtree
+
+            def killed(path, *rest, **options):
+                if ".stage-" in str(path) and any(Path(path).rglob("tool")):
+                    raise KeyboardInterrupt
+                return real(path, *rest, **options)
+            with patch.object(whatsapp.shutil, "rmtree", killed):
+                self.assertNotEqual(self.prepare()[0], 0)
+            self.assertTrue(list((self.home / "whatsapp").glob(".stage-*")))
+            self.assertEqual(self.cli(*action)[0], 0)
+            self.assertFalse(list(self.home.glob("whatsapp/.stage-*")))
+            if action[0] == "prepare":
+                self.assertEqual(self.published(), {new})
+
+    def test_the_mounted_bundle_stays_until_its_replacement_runs(self):
+        self.prepare()
+        self.docker.up_error = True
+        for _ in range(2):
+            new = self.next_bundle()
+            self.assertEqual(self.prepare()[0], 1)
+            self.assertEqual(self.published(), {self.bundle_id, new})
+        self.next_bundle()
+        self.served = {name: b"other" for name in FILES}
+        self.assertEqual(self.prepare()[0], 1)
+        self.assertIn(self.bundle_id, self.published())
+        self.served, self.docker.up_error = dict(FILES), False
+        self.assertEqual(self.prepare()[0], 0)
+        self.assertEqual(self.published(), {self.receipt()["bundleId"]})
+
+    def test_an_unprovable_mounted_bundle_stops_preparation(self):
+        self.prepare()
+        before = tree(self.home / "whatsapp")
+        self.next_bundle()
+        self.docker.bundle = "/elsewhere"
+        self.assertEqual(self.prepare()[0], 4)
+        self.assertEqual(tree(self.home / "whatsapp"), before)
+
+    def attended(self, *argv, answer="y\n"):
+        """One attended command with a real confirmation prompt."""
+        class Tty(io.StringIO):
+            def isatty(self):
+                return True
+        with patch.object(sys, "stdin", Tty(answer)), patch.object(Tty, "fileno", lambda _: 0, create=True), \
+                contextlib.redirect_stdout(Tty()), contextlib.redirect_stderr(io.StringIO()) as err:
+            code = main.main(["--home", str(self.home), "whatsapp", *argv], repo_root=str(self.repo))
+        return code, err.getvalue().count("[y/N]")
+
+    def test_a_plan_that_changed_before_the_lock_needs_a_new_confirmation(self):
+        self.prepare()
+        real = install.DeployLock
+
+        def changed(change):
+            def lock(home):
+                change()
+                return real(home)
+            return patch.object(install, "DeployLock", lock)
+        done = []
+
+        def once(*argv):
+            if not done:
+                done.append(1)
+                with patch.object(install, "DeployLock", real):
+                    self.cli(*argv)
+        with changed(lambda: once("remove", "--apply", "--yes")):
+            self.assertEqual(self.attended("prepare", "--apply"), (4, 0))
+        self.assertFalse((self.home / "whatsapp").exists())
+        self.assertEqual(self.attended("prepare", "--apply"), (0, 1))
+        done.clear()
+        with changed(lambda: once("remove", "--apply", "--yes")):
+            self.assertEqual(self.attended("remove", "--apply"), (4, 1))
+
+    def test_a_receipt_with_three_bundles_or_a_linked_credential_is_refused(self):
+        self.prepare()
+        path = self.home / "whatsapp/runtime.json"
+        good, value = path.read_text(), self.receipt()
+        value["bundles"].update({"1" * 64: "2" * 64, "3" * 64: "4" * 64})
+        path.write_text(json.dumps(value))
+        self.docker.calls.clear()
+        self.downloads.clear()
+        self.refused("whatsapp_state_conflict", 4)
+        path.write_text(good)
+        for name in ("whatsapp-link", "owner", "gateway"):
+            os.link(self.home / f"data/standalone/{name}.token", self.root / "link")
+            self.refused("standalone_required", 4)
+            (self.root / "link").unlink()
+
+    def test_a_listed_project_without_containers_is_unverified(self):
+        self.prepare()
+        before = tree(self.home / "whatsapp")
+        self.docker.compose_ps = "\n"
+        self.assert_error(self.cli("remove", "--apply", "--yes"), "docker_unreachable", 1)
+        self.assertEqual(tree(self.home / "whatsapp"), before)
 
     def test_one_command_records_one_event(self):
         for argv in (("prepare", "--dry-run"), ("prepare", "--apply", "--yes"), ("status",)):

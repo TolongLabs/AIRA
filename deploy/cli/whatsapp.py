@@ -202,7 +202,9 @@ def tree_id(root):
 
 def _check_tree(root, links_below=None):
     """Refuse foreign owners and special files. Symlinks are tolerated only below `links_below`, never followed."""
-    for entry in os.scandir(root):
+    with os.scandir(root) as found:
+        entries = list(found)
+    for entry in entries:
         path = Path(entry.path)
         info = entry.stat(follow_symlinks=False)
         if info.st_uid != os.geteuid():
@@ -242,6 +244,7 @@ def read_receipt(home, manifest):
             set(value) == {"schemaVersion", "installId", "daemonId", "bundleId", "imageId", "bundles", "stage"}
             and value["schemaVersion"] == 1 and value["installId"] == manifest.installId
             and DAEMON.fullmatch(value["daemonId"]) and value["bundleId"] in value["bundles"]
+            and len(value["bundles"]) <= 2
             and all(HEX64.fullmatch(part) for pair in value["bundles"].items() for part in pair)
             and install.DIGEST_RE.fullmatch(value["imageId"])
             and value["stage"] in ("prepared", "installed")
@@ -360,8 +363,12 @@ def containers(home, manifest, receipt):
     project = project_name(manifest)
     if receipt and daemon_id() != receipt["daemonId"]:
         raise _conflict("The WhatsApp runtime was prepared on another Docker daemon.")
-    code, out, _ = _docker(["docker", "compose", "ls", "--all", "--format", "json"], 30)
-    projects = _inventory(code, out, ("Name", "ConfigFiles"))
+
+    def listed():
+        code, out, _ = _docker(["docker", "compose", "ls", "--all", "--format", "json"], 30)
+        return _inventory(code, out, ("Name", "ConfigFiles"))
+
+    projects = listed()
     expected = str(home / "whatsapp" / "compose.yml")
     # Our file under another project name is a runtime that `down` would miss.
     if any((p["Name"] == project) != (expected in p["ConfigFiles"].split(",")) for p in projects):
@@ -371,8 +378,9 @@ def containers(home, manifest, receipt):
         if receipt is None:
             raise _conflict()
         code, out, _ = _compose(home, project, ["ps", "--all", "--no-trunc", "--format", "json"])
-        # Compose prints nothing at all for a project whose containers have just gone.
-        entries = _inventory(code, out if out.strip() else "[]", ("ID", "Service", "State"))
+        # Compose prints nothing for a project whose containers have just gone. Then it is no longer listed either.
+        gone = code == 0 and not out.strip() and all(p["Name"] != project for p in listed())
+        entries = [] if gone else _inventory(code, out, ("ID", "Service", "State"))
         if any(e["Service"] != "whatsapp" for e in entries):
             raise _conflict()
     if _mounting(home) - {e["ID"] for e in entries}:
@@ -399,6 +407,22 @@ def _container_image(entries):
         return None
     code, out, _ = _docker(["docker", "inspect", "--format", "{{.Image}}", cid], 20)
     return out.strip() if code == 0 and install.DIGEST_RE.fullmatch(out.strip()) else None
+
+
+def _mounted_bundles(home, entries, receipt):
+    """The bundles that the runtime's container uses, whatever the receipt calls current."""
+    mounted = set()
+    for entry in entries:
+        code, out, _ = _docker(["docker", "inspect", "--format", "{{json .Mounts}}", entry["ID"]], 20)
+        sources = [m["Source"] for m in _inventory(code, out, ("Destination",))
+                   if m["Destination"] == "/bridge" and isinstance(m.get("Source"), str)]
+        names = [name for name in receipt["bundles"] if sources == [str(home / "whatsapp" / "runtime" / name)]]
+        if not names:
+            raise _conflict("The WhatsApp runtime container uses an unknown bridge bundle.")
+        mounted.add(names[0])
+    if len(mounted) > 1:
+        raise _conflict()
+    return mounted
 
 
 def _container_current(entries, image_id):
@@ -469,13 +493,14 @@ def plan(args, home, manifest):
                              recovery="Disconnect the Hermes profile first. One installation uses one of the two.")
     token = home / "data" / "standalone" / "whatsapp-link.token"
     try:
-        info = token.lstat()
-        usable = stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o600
-    except OSError:
+        for name in CREDENTIALS:
+            _owned(token.parent / name, "file", 0o600)
+        usable = True
+    except (CommandError, OSError):
         usable = False
     if not usable:
         # A missing bind source would otherwise be created by Docker as a root-owned directory.
-        raise conflict_error("standalone_required", "The core has not provided a private link credential.",
+        raise conflict_error("standalone_required", "The core's private credentials are missing or not private.",
                              recovery="Run aira doctor and check the installed release.")
     try:
         tokens = [(token.parent / name).read_bytes() for name in CREDENTIALS]
@@ -507,7 +532,7 @@ def plan(args, home, manifest):
         == render_compose(args.repo_root, home, manifest, bundle["id"], tree, manifest.imageId)
         and _container_current(entries, manifest.imageId))
     return {"report": report, "bundle": bundle, "treeId": tree, "bundles": bundles, "daemonId": daemon,
-            "inUse": receipt["bundleId"] if receipt else None,
+            "mounted": _mounted_bundles(home, entries, receipt),
             "repoRoot": args.repo_root, "unchanged": unchanged}
 
 
@@ -612,9 +637,9 @@ def _prune(manifest, root, bundles, keep):
     for old in set(bundles) - keep:
         path = root / "runtime" / old
         if os.path.lexists(path):
-            # Renamed first, so an interruption leaves a staging directory and never half a bundle.
+            # It takes the place of an empty staging directory first, so an interruption never leaves half a bundle.
             aside = Path(tempfile.mkdtemp(prefix=_stage_prefix(manifest), dir=root))
-            path.rename(aside / "old")
+            path.rename(aside)
             shutil.rmtree(aside)
     return {k: v for k, v in bundles.items() if k in keep}
 
@@ -629,8 +654,8 @@ def apply(home, manifest, planned):
             if entry.name.startswith(_stage_prefix(manifest)):
                 shutil.rmtree(entry)
 
-    # Earlier failed preparations leave no pile: only the bundle last started and the new one stay.
-    bundles = _prune(manifest, root, planned["bundles"], {planned["inUse"], bundle["id"]})
+    # Earlier failed preparations leave no pile: only the bundle that the container mounts and the new one stay.
+    bundles = _prune(manifest, root, planned["bundles"], planned["mounted"] | {bundle["id"]})
 
     def write_receipt(tree, stage):
         value = _receipt(manifest, bundle, planned["daemonId"], {**bundles, bundle["id"]: tree}, stage)
@@ -716,6 +741,12 @@ def _confirm(args, prompt, detail):
         raise conflict_error("whatsapp_declined", "No change was made.")
 
 
+def _still_approved(args, shown, detail):
+    """The lock may have been waited for. An attended owner approved only what was shown."""
+    if not args.yes and shown != detail:
+        raise _conflict("The WhatsApp runtime changed while the command waited. Repeat it to review the new plan.")
+
+
 def _run(args, home, manifest):
     action = args.whatsapp_command
     if action == "status":
@@ -730,6 +761,8 @@ def _run(args, home, manifest):
             with install.DeployLock(home):
                 manifest = install.read_manifest(home)
                 planned = plan(args, home, manifest)
+                if not planned["unchanged"]:
+                    _still_approved(args, detail, _detail(home, manifest, planned, False))
                 detail = _detail(home, manifest, planned, True)
                 apply(home, manifest, planned)
         return planned["report"], detail
@@ -753,7 +786,9 @@ def _run(args, home, manifest):
         _confirm(args, "Remove the WhatsApp runtime and delete its session?", detail)
         with install.DeployLock(home):
             manifest = install.read_manifest(home)
+            shown = detail
             entries, detail = inventory()
+            _still_approved(args, shown, detail)
             remove(home, manifest, entries)
     detail["applied"] = bool(args.apply)
     return install.observe(home, manifest), detail
