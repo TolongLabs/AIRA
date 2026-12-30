@@ -347,3 +347,18 @@ it('disconnects all apps on the exact machine for this subject alone', () => {
   expect(f.value("SELECT count(*) FROM agent_connection WHERE end_reason='user'")).toBe(2)
   expect(f.value("SELECT subject_id FROM agent_connection WHERE state='active'")).toBe('peer')
 })
+
+it('drops the signed-in apps before it drops a missed update', () => {
+  const f = fixture()
+  f.storage.tx((db) => {
+    db.prepare('DELETE FROM agent_session').run()
+    const add = db.prepare("INSERT INTO agent_outcome VALUES(?,'owner',?,'cancelled',?)")
+    for (let i = 0; i < 58; i++) add.run('message-' + i, String(i).padStart(40, 'x'), f.runtime.now().toISOString())
+  })
+  const crowded = f.dmReply('/dev')!
+  expect(crowded.match(/x{38}/g)).toHaveLength(58)
+  expect(crowded).not.toContain('Signed In')
+  expect(f.last().about).toBe(f.runtime.now().toISOString())
+  f.storage.tx((db) => db.prepare('DELETE FROM agent_outcome').run())
+  expect(f.dmReply('/dev')).toContain('Signed In')
+})

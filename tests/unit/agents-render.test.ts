@@ -134,7 +134,7 @@ describe('session lists', () => {
   it('renders the DM board', () => {
     const sessions = [
       row('client API', 'needs_you', 4),
-      row('payroll fix', 'working', 30),
+      row('payroll fix', 'working', 29),
       shared,
       { ...row('new post', 'working', 120), machine: 'hp-workstation', app: 'codex' as const }
     ]
@@ -185,7 +185,21 @@ describe('session lists', () => {
       '*No Sessions Yet*\n\n`mac-laptop` · Codex\n└ Signed In. No Session Checked In\n\n' +
         'To See A Session Here, Ask Your Agent To Check In With AIRA'
     )
-    expect(renderList({ sessions, now, empty, groupId: 'build' })).not.toContain('Signed In')
+    expect(renderList({ sessions, now, empty, groupId: 'build' })).toBe(
+      '*Your Sessions Here*\n└ 1. *game map* · Last Seen 20m Ago'
+    )
+    expect(renderList({ sessions: [], now, empty, groupId: 'build' })).toBe('*No Sessions Shared Here*')
+  })
+  it('moves a session at exactly 30 minutes and keeps its number on a mixed later page', () => {
+    expect(renderList({ sessions: [row('edge', 'working', 30)], now })).toContain(
+      '*Not Active*\n\n`mac-laptop` · Claude Code\n└ 1. *edge* · Last Seen 30m Ago'
+    )
+    const sessions = Array.from({ length: 23 }, (_, i) => row('map ' + (i + 1), 'idle', i === 21 ? 1 : 90))
+    sessions[21]!.shares = [{ chatId: 'friends', shownName: 'map 22' }]
+    expect(renderList({ sessions, now, groups, page: 2 })).toContain(
+      '└ 22. *map 22* · Last Seen 1m Ago → B\n\n*Not Active*\n\n`mac-laptop` · Claude Code\n' +
+        '├ 21. *map 21* · Last Seen 1h Ago\n└ 23. *map 23* · Last Seen 1h Ago'
+    )
   })
   it('keeps missed outcomes visible after the last session ends', () => {
     const missed = [{ session: 'closed project', moment: 'expired' as const, time: '10:05' }]
