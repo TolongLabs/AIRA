@@ -1206,6 +1206,7 @@ it('calls the applied revision of an invalid store recorded until health confirm
     const cards = page.locator('.core-model')
     await expect.poll(() => cards.getByText('Unavailable', exact).count()).toBe(2)
     expect(await cards.getByText(/Not configured|Not set|No key/).count()).toBe(0)
+    expect(await page.getByRole('button', { name: 'Refresh status' }).isDisabled()).toBe(true)
     await fixture.boot()
     await page.reload()
     await page.getByText(/The core has not confirmed that it runs/).waitFor()
@@ -1789,6 +1790,30 @@ it('shows no running model from before an activation that another tab made', () 
     fails = false
     await refreshButton(page).click()
     await expect.poll(() => cards.count()).toBe(2)
+  }))
+
+it('shows no running model that was read before the host first answered', () =>
+  onHost('current', async (page) => {
+    const cards = page.locator('.core-model')
+    const script = await scriptedHost(page)
+    script.fails = true
+    await page.reload()
+    // Without a word from the host, what the core runs is all there is to show.
+    await expect.poll(() => cards.count()).toBe(2)
+    Object.assign(script, { fails: false, patch: { revision: 'newer-revision' } })
+    let fails = true
+    await page.route('**/owner-api/core/deployment-settings', (route) =>
+      fails ? route.fulfill({ status: 503, json: { error: 'fixture' } }) : route.continue()
+    )
+    await refreshButton(page).click()
+    await page.getByText('Could not read the running core settings. Use Refresh to retry.').waitFor()
+    await expect.poll(() => cards.count()).toBe(0)
+    // Another revision arrives with this Refresh, and the running settings are read after it.
+    script.patch = { revision: 'newest-revision' }
+    fails = false
+    await refreshButton(page).click()
+    await expect.poll(() => cards.count()).toBe(2)
+    expect(await page.getByText('Could not read the running core settings. Use Refresh to retry.').count()).toBe(0)
   }))
 
 it('shows what a slow manual refresh found instead of the state before it', () =>

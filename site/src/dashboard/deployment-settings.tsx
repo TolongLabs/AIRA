@@ -149,7 +149,7 @@ function ConfigGroups({
 }
 
 export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
-  const result = useApi<DeploymentSettings>('/api/core/deployment-settings')
+  const result = useApi<DeploymentSettings>('/api/core/deployment-settings', true)
   const file = useApi<HostSettingsSnapshot>('/api/settings/core_config')
   const host = file.data
   const [saving, setSaving] = useState(false)
@@ -163,16 +163,18 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
   /** A Save or Apply that was refused or lost: the last read no longer speaks for the host. */
   const [unconfirmed, setUnconfirmed] = useState(false)
   const data = result.data
-  /** An Apply has ended, in any way: what ran before it describes nothing until the core is read again. */
-  const [stale, setStale] = useState(false)
+  /** What the host last said. The running settings are shown only while they were read under the same word. */
+  const word = host ? host.state + ' ' + host.revision : ''
+  /** The host's word when the shown running settings were asked for. Undefined once an Apply has ended, in any way. */
+  const [basis, setBasis] = useState<string>()
+  const stale = basis !== word
   const { reload: reloadRunning, forget: forgetRunning } = result
   const withdrawRunning = useCallback(() => {
     forgetRunning()
-    setStale(true)
+    setBasis(undefined)
   }, [forgetRunning])
-  const readRunning = useCallback(async () => {
-    if (await reloadRunning()) setStale(false)
-  }, [reloadRunning])
+  /** Another Refresh. The running settings are read after the host has answered it, or failed to. */
+  const [asked, setAsked] = useState(0)
   // Orders settings reads against writes: only a read that started after the last write settled speaks for the host.
   const [guard] = useState(createAnswerGuard)
   const reload = file.reload
@@ -196,21 +198,26 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
     if (found && !applied) setApplied(startHostApply(host.revision, Date.now()))
   }, [found, applied, host])
   /** The state and revision of the settings read before. Any other pair can mean an activation that this page missed. */
-  const before = useRef<string | null>(null)
+  const before = useRef('')
   useLayoutEffect(() => {
-    if (!host) return
-    const now = host.state + ' ' + host.revision
-    const changed = before.current !== null && before.current !== now
-    before.current = now
-    if (!changed || host.state === 'applying') return
-    withdrawRunning()
+    const changed = before.current !== '' && before.current !== word
+    before.current = word
     // What an earlier Apply failed with does not describe this revision.
-    setFailure('')
-  }, [host, withdrawRunning])
+    if (changed && !word.startsWith('applying')) setFailure('')
+  }, [word])
   // Only once the host has said what it does now: before that, an Apply can still be on its way.
+  const settled = (host !== null || file.error !== null) && !unconfirmed && !applying && !found
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another Refresh reads again under the same word.
   useEffect(() => {
-    if (stale && !unconfirmed && !applying && !found) void readRunning()
-  }, [stale, unconfirmed, applying, found, readRunning])
+    if (!settled) return
+    let live = true
+    void reloadRunning(() => live).then((next) => {
+      if (next && live) setBasis(word)
+    })
+    return () => {
+      live = false
+    }
+  }, [settled, word, asked, reloadRunning])
   useEffect(() => {
     if (!applied) return
     let live = true
@@ -309,9 +316,7 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
         }
         disabled={result.loading || busy}
         onRefresh={() => {
-          // In doubt, the read of the running settings waits for what the host says.
-          if (!(stale && unconfirmed)) void readRunning()
-          void readHost()
+          void readHost().finally(() => setAsked((n) => n + 1))
         }}
       />
       {(host || file.error) && (

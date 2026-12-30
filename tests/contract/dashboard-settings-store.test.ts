@@ -46,13 +46,54 @@ describe('host deployment settings', () => {
     const { store } = setup()
     const { revision } = store.snapshot(down)
     // Nothing waits for an Apply, so preparing one changes nothing.
-    expect(store.snapshot(down, revision).state).toBe('current')
+    expect(store.snapshot(down, { revision }).state).toBe('current')
     store.save({ revision, group: 'memory', changes: { recallTokenBudget: 373 } }, down)
     const saved = store.snapshot(down)
-    expect(store.snapshot(down, saved.revision).state).toBe('applying')
-    expect(store.snapshot(down, revision).state).toBe('pending')
+    expect(store.snapshot(down, saved).state).toBe('applying')
+    expect(store.snapshot(down, { revision }).state).toBe('pending')
     await store.apply(saved.revision, async () => {})
-    expect(store.snapshot(down, saved.revision).state).toBe('current')
+    expect(store.snapshot(down, saved).state).toBe('current')
+  })
+  it('finishes a rollback that a restart interrupted, and reports no Apply that nothing works on', async () => {
+    const { root, store } = setup()
+    const original = readFileSync(join(root, 'config.yml'), 'utf8')
+    store.save({ revision: store.snapshot(down).revision, group: 'memory', changes: { recallTokenBudget: 373 } }, down)
+    const saved = store.snapshot(down)
+    let calls = 0
+    let interrupted = () => {}
+    const reached = new Promise<void>((done) => (interrupted = done))
+    // The new settings do not become healthy, and the service stops while the earlier ones start again.
+    void store.apply(saved.revision, () => {
+      if (calls++ === 0) return Promise.reject(Error())
+      interrupted()
+      return new Promise(() => {})
+    })
+    await reached
+    const next = new DashboardSettingsStore(root, Buffer.from('synthetic-owner-token'))
+    expect(next.snapshot(down, {}).state).toBe('applying')
+    expect(next.snapshot(down).state).toBe('failed')
+    expect(next.interrupted()).toBe(true)
+    let recreated = 0
+    await expect(next.resume(async () => void recreated++)).rejects.toThrow(/restored/)
+    expect(recreated).toBe(1)
+    expect(next.snapshot(down).state).toBe('restored')
+    expect(readFileSync(join(root, 'config.yml'), 'utf8')).toBe(original)
+  })
+  it('resumes an Apply that a restart interrupted, and nothing else', async () => {
+    const { root, store } = setup()
+    let recreated = 0
+    const recreate = async () => void recreated++
+    await store.resume(recreate)
+    store.save({ revision: store.snapshot(down).revision, group: 'memory', changes: { recallTokenBudget: 373 } }, down)
+    expect(store.interrupted()).toBe(false)
+    await store.resume(recreate)
+    expect(recreated).toBe(0)
+    const saved = store.snapshot(down)
+    void store.apply(saved.revision, () => new Promise(() => {}))
+    const next = new DashboardSettingsStore(root, Buffer.from('synthetic-owner-token'))
+    await next.resume(recreate)
+    expect(recreated).toBe(1)
+    expect(next.snapshot(down)).toMatchObject({ state: 'current', revision: saved.revision })
   })
   it('replaces and clears one credential without echoing values, disturbing a multiline neighbor, or accepting arbitrary names', async () => {
     const { root, store } = setup()

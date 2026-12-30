@@ -5,7 +5,8 @@ import { isStatusAnswer } from '@/lib/model-answers'
 import { credentialFeed } from './credential'
 
 /** Model status for the cards (docs/trd/site.md#model-status). `read(false)` must never contact a provider.
- *  A change of `applied` drops the status of what ran before; `reload` then reads it again. */
+ *  A change of `applied` drops the status of what ran before; `reload` then reads it again. Without `reload` the first
+ *  read waits for `applied`, so that a status always belongs to settings that were read. */
 export function useModelStatus({
   read,
   active,
@@ -73,29 +74,30 @@ export function useModelStatus({
     if (before !== undefined && before !== applied) discard(reload ? null : { roles: [] })
   }, [applied, reload, discard])
   const again = reload ? applied : undefined
+  const on = active && (reload || applied !== undefined)
   useEffect(() => {
-    if (!active) return
+    if (!on) return
     void load(false)
     return () => {
       generation.current++
       setLoading(false)
     }
-  }, [active, again, load])
+  }, [on, again, load])
   useEffect(
     () =>
       credentialFeed.subscribe({
         refused: () => discard(null),
         renewed: () => {
-          if (active) void load(false)
+          if (on) void load(false)
         },
         replaced() {
           generation.current++
           setLoading(false)
-          if (active) void load(false)
+          if (on) void load(false)
         },
         written: () => {}
       }),
-    [active, load, discard]
+    [on, load, discard]
   )
   const refresh = () => {
     setUnsent(false)

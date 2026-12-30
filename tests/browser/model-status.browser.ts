@@ -113,7 +113,9 @@ it('shows a host status only for the model on the card, and drops it after an ap
       return route.fulfill({ json: { roles: [role] } })
     })
     let appliedAt: string | undefined
+    let unread = true
     await page.route('**/owner-api/core/deployment-settings', async (route) => {
+      if (unread) return route.fulfill({ status: 503, json: { error: 'fixture' } })
       const response = await route.fetch()
       const body = await response.json()
       if (appliedAt) body.appliedAt = appliedAt
@@ -122,6 +124,12 @@ it('shows a host status only for the model on the card, and drops it after an ap
     await page.goto(origin + '/app/#token=fixture-owner')
     await page.waitForFunction(() => localStorage.getItem('tolongai-token') === 'fixture-owner')
     await page.goto(origin + '/system/settings#models')
+    // A status belongs to running settings that were read, so none is asked for before.
+    await page.getByText('Could not read the running core settings. Use Refresh to retry.').waitFor()
+    await page.waitForTimeout(300)
+    expect(requests).toBe(0)
+    unread = false
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click()
     const primary = page.locator('.core-model', { hasText: 'Primary model' })
     await primary.getByText('main-model', { exact: true }).waitFor()
     await expect.poll(() => requests).toBe(1)

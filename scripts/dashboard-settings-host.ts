@@ -90,8 +90,8 @@ function respond(res: ServerResponse, status: number, data: unknown) {
     })
     .end(JSON.stringify(data))
 }
-/** The revision of the Apply in hand. Its preparation can take minutes before the store hears of it. */
-let preparing: string | undefined
+/** The Apply that this process works on. Its preparation can take minutes before the store hears of it. */
+let inHand: { revision?: string } | undefined
 async function handle(req: IncomingMessage, res: ServerResponse) {
   // This fixed inference path is reachable only over the owner-mode Unix socket, never from the dashboard proxy.
   if (req.method === 'POST' && req.url === '/internal/aira_router') return forwardRouter(req, res)
@@ -101,7 +101,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     throw new SettingsError(401, 'Owner token required')
   const store = new DashboardSettingsStore(root, Buffer.from(token))
   if (req.url === '/api/settings/core_config' && req.method === 'GET')
-    return respond(res, 200, store.snapshot(await routerStatus(), preparing))
+    return respond(res, 200, store.snapshot(await routerStatus(), inHand))
   if (req.method !== 'POST' || !['/api/settings/core_save', '/api/settings/core_apply'].includes(req.url ?? ''))
     throw new SettingsError(404, 'Unknown settings operation')
   const input = await readBody(req)
@@ -110,7 +110,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   let background = false
   try {
     if (req.url === '/api/settings/core_apply') {
-      if (typeof input.revision === 'string') preparing = input.revision
+      inHand = typeof input.revision === 'string' ? { revision: input.revision } : undefined
       const snapshot = store.snapshot(await routerStatus())
       if (input.revision !== snapshot.revision)
         throw new SettingsError(409, 'Settings changed. Refresh before applying.')
@@ -126,7 +126,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
         .apply(input.revision, recreate)
         .catch(() => {})
         .finally(() => {
-          preparing = undefined
+          inHand = undefined
           return lock.release()
         })
     } else {
@@ -136,7 +136,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     }
   } finally {
     if (!background) {
-      preparing = undefined
+      inHand = undefined
       await lock.release()
     }
   }
@@ -154,15 +154,21 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     server.requestTimeout = 15000
     // Resume an interrupted activation under the same lock used by releases.
     const startup = async () => {
-      const lock = await acquireDeployLock(join(root, 'deploy.lock'))
-      if (!lock) return
+      const mine = {}
+      inHand = mine
       try {
-        const store = new DashboardSettingsStore(root, Buffer.from(readFileSync(tokenFile, 'utf8').trim()))
-        store.recoverPrepared()
-        const current = store.snapshot({ available: false, status: 'Unchecked' })
-        if (current.state === 'applying') await store.apply(current.revision, await prepareRecreate())
+        const lock = await acquireDeployLock(join(root, 'deploy.lock'))
+        if (!lock) return
+        try {
+          const store = new DashboardSettingsStore(root, Buffer.from(readFileSync(tokenFile, 'utf8').trim()))
+          store.recoverPrepared()
+          // Prepared first: a container runtime that is not up yet says nothing about the new settings.
+          if (store.interrupted()) await store.resume(await prepareRecreate())
+        } finally {
+          await lock.release()
+        }
       } finally {
-        await lock.release()
+        if (inHand === mine) inHand = undefined
       }
     }
     void startup().catch(() => {})
