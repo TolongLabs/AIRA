@@ -104,7 +104,7 @@ def _get(url, headers=None, redirect_to=()):
         if f"{parts.scheme}://{parts.netloc}" not in allowed:
             raise _Failed("malformed")
         kind = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-        connection = kind(parts.netloc, timeout=TIMEOUT_S)
+        connection, response = kind(parts.netloc, timeout=TIMEOUT_S), None
         try:
             connection.request("GET", parts.path + ("?" + parts.query if parts.query else ""),
                                headers={"User-Agent": "aira-cli", **(headers or {})})
@@ -124,6 +124,8 @@ def _get(url, headers=None, redirect_to=()):
         except (OSError, http.client.HTTPException, ValueError):
             raise _Failed("offline") from None
         finally:
+            if response:  # it owns the socket once the server announced the end of the connection
+                response.close()
             connection.close()
     raise _Failed("malformed")
 
