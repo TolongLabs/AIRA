@@ -1,7 +1,7 @@
 import type { CronJob, Dashboard } from '@/lib/api'
 import { core } from '@/lib/core'
 import { useApi } from '@/lib/hooks'
-import { cardState, hostSummary, standaloneUnits } from './card-state'
+import { cardState, healthRead, hostSummary } from './card-state'
 import { useCoreRead, useRecheck } from './core-read'
 import { OverviewBoard } from './overview-board'
 import { SetupStrip } from './setup-strip'
@@ -38,15 +38,13 @@ export function StandaloneOverview() {
   const [tick, reload] = useRecheck()
   const health = useCoreRead(core.checkedHealth, tick)
   const runtime = useCoreRead(core.whatsapp, tick)
-  // The units wait for both reads; a runtime state that cannot be read is that one unit's state.
-  const units = health.data && (runtime.data || runtime.error) ? standaloneUnits(health.data, runtime) : undefined
   const chats = useCoreRead(core.checkedChats, tick)
   const activity = useCoreRead(core.checkedActivity, tick)
   return (
     <>
       <SetupStrip chats={chats.data?.chats} />
       <OverviewBoard
-        health={cardState({ data: units, error: health.error }, none, reload)}
+        health={cardState(healthRead(health, runtime), none, reload)}
         chats={cardState({ data: chats.data?.chats, error: chats.error }, noRows, reload)}
         routines={{ status: 'unsupported', reason: 'No Host Scheduler on This Installation' }}
         library={{ status: 'unsupported', reason: 'No Host Library on This Installation' }}

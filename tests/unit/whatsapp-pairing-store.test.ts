@@ -282,4 +282,105 @@ describe('pairing store', () => {
       expect(every(), 'refused').toBeUndefined()
     }
   })
+
+  it('keeps the order of an action’s answer across a failed read', async () => {
+    const world = await linked()
+    act(world, 'confirm')
+    const first = world.read()
+    const second = world.read()
+    await world.posts('confirm')[0]!.answer(view('ready'))
+    await first.answer({ error: 'internal' }, 500)
+    await second.answer(view('linked_unapproved'))
+    expect(world.pairingStore.get().view?.state).not.toBe('linked_unapproved')
+  })
+
+  it('says nothing for a 401 that arrives after the owner has signed in again', async () => {
+    const world = await linked()
+    const read = world.read()
+    act(world, 'confirm')
+    await read.answer({ error: 'unauthorized' }, 401)
+    world.signIn()
+    await settle()
+    await world.posts('confirm')[0]!.answer({ error: 'unauthorized' }, 401)
+    expect(world.notices()).toEqual([])
+  })
+
+  it('records a code request’s refusal that arrives after a failed read of the same attempt', async () => {
+    const world = await load()
+    await world.reads()[0]!.answer(view('awaiting_scan'))
+    await world.read().answer({ error: 'internal' }, 500)
+    await world.posts('code')[0]!.answer({ error: 'origin_refused' }, 403)
+    await world.read().answer(view('awaiting_scan'))
+    expect(world.pairingStore.get().codeError).toBeDefined()
+    expect(world.posts('code')).toHaveLength(1)
+  })
+
+  it('takes a 403 for the address before it reads any reason', async () => {
+    const world = await load()
+    await world.reads()[0]!.answer(view('awaiting_scan'))
+    await world.posts('code')[0]!.answer({ error: 'code_pending' }, 403)
+    expect(world.pairingStore.get().codeError).toBeDefined()
+    await world.read().answer(damaged, 403)
+    expect(world.pairingStore.get().damage).toBeUndefined()
+    await world.read().answer(view('prepared'))
+    act(world, 'pair')
+    await world.posts('pair')[0]!.answer(damaged, 403)
+    expect(world.pairingStore.get().damage).toBeUndefined()
+    expect(world.notices()).toEqual(['The core refused this address.'])
+  })
+
+  it('does not look every second under damage, or for an attempt past its expiry', async () => {
+    const world = await linked()
+    const every = () => world.reducer.lookEvery(world.pairingStore.get(), performance.now())
+    act(world, 'confirm')
+    await world.posts('confirm')[0]!.answer({ error: 'not_linked' }, 409)
+    await world.read().answer(damaged, 503)
+    expect(every(), 'damaged').toBeUndefined()
+    await world.read().answer(view('awaiting_scan', 3, { expiresAt: new Date(Date.now() - 5000).toISOString() }))
+    await world
+      .reads()
+      .at(-1)!
+      .answer(view('awaiting_scan', 3, { expiresAt: new Date(Date.now() - 5000).toISOString() }))
+    expect(every(), 'past its expiry').toBe(5000)
+  })
+
+  it('keeps an owed Cancel notice until it has been shown, and looks for it', async () => {
+    const world = await linked()
+    const other = view('linked_unapproved', 4, { attemptId: 'second-attempt' })
+    act(world, 'cancel')
+    await world.read().answer(other)
+    await world.posts('cancel')[0]!.answer(other)
+    act(world, 'confirm')
+    expect(world.posts('confirm')).toHaveLength(0)
+    await world.reads().at(-1)!.answer({ error: 'internal' }, 500)
+    expect(world.reducer.lookEvery(world.pairingStore.get(), performance.now())).toBe(1000)
+    await world.read().answer(other)
+    expect(world.notices()).toEqual([world.reducer.changedElsewhere])
+  })
+
+  it('counts down the kept attempt through failed reads, and not after damage or a refusal', async () => {
+    const world = await load()
+    const left = () => world.reducer.countdown(world.pairingStore.get(), performance.now())
+    await world.reads()[0]!.answer(view('awaiting_scan'))
+    await world.read().answer({ error: 'internal' }, 500)
+    expect(left()?.attemptId).toBe('fixture-attempt')
+    await world.read().answer(damaged, 503)
+    expect(left()).toBeUndefined()
+    await world.read().answer(view('awaiting_scan'))
+    world.feed.refused()
+    expect(left()).toBeUndefined()
+  })
+
+  it('keeps the not-sent notice with the state it was first shown with, as every notice', async () => {
+    const world = await linked()
+    act(world, 'confirm')
+    await world.posts('confirm')[0]!.answer({ error: 'unauthorized' }, 401)
+    // Left before any state was read under the new credential: it has not been seen with one yet.
+    world.signIn()
+    await settle()
+    await world.read().answer(view('linked_unapproved'))
+    expect(world.notices()).toEqual([world.reducer.actionNotSent])
+    await world.read().answer(view('ready'))
+    expect(world.notices()).toEqual([])
+  })
 })

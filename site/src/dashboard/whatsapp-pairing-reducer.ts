@@ -1,6 +1,6 @@
 import { CoreError, type WhatsAppCode, type WhatsAppView } from '../lib/core.js'
-import { failureText } from './card-state.js'
-import { supersedes } from './whatsapp-pairing-state.js'
+import { failureKind, failureText } from './card-state.js'
+import { secondsLeft, supersedes } from './whatsapp-pairing-state.js'
 
 // The pairing pane's whole state, without React (docs/trd/site.md#whatsapp-connection). Answers arrive in any order,
 // so every rule about their order is here.
@@ -17,6 +17,7 @@ interface Outcome {
   reason: string
   /** Only a read that started after this request number settles it. */
   since: number
+  /* An overtaken one without an `answer` is a Cancel that met another attempt: it is owed until it has been shown. */
   read: boolean
   /** The state and attempt the notice was first shown with. */
   key?: string
@@ -34,10 +35,9 @@ export interface PairingState {
   /** A read numbered up to this one no longer counts. */
   floor: number
   view?: WhatsAppView
-  /** The last request number that had started when the shown state arrived. */
-  shownAt: number
-  /** The shown state is an action's answer: a read that was out with it has to prove that it is newer. */
-  answered?: boolean
+  /** The last state taken, kept across a failed read: its generation, the latest request then started, and whether it
+   *  was an action's answer, which a read out with it has to prove older. */
+  accepted?: { generation: number; at: number; answered: boolean }
   /** The last good state, kept across an ordinary failed read, for how often to look. */
   last?: WhatsAppView
   /** The credential count that the latest refusal made. */
@@ -52,9 +52,9 @@ export interface PairingState {
   asking?: { id: number; attemptId: string }
   /** A code request that failed for a reason the owner has to see. Nothing is asked again until they retry. */
   codeError?: { attemptId: string; error: unknown }
-  /** The last action was refused with a 401, so it was never carried out. */
-  unsent?: boolean
-  /** The earliest estimate of the open attempt's end. */
+  /** The last action was refused with a 401, so it was never carried out. `key` as in an outcome. */
+  unsent?: { key?: string }
+  /** The open attempt and the earliest estimate of its end, kept across a failed read. */
   end?: { attemptId: string; at: number }
   now: number
 }
@@ -65,7 +65,6 @@ export const initialPairing: PairingState = {
   credential: 0,
   issued: 0,
   floor: 0,
-  shownAt: 0,
   lastAction: 0,
   now: 0
 }
@@ -88,14 +87,17 @@ export type PairingEvent =
   | { type: 'codeAnswered'; id: number; credential: number; code: WhatsAppCode; now: number }
   | { type: 'codeFailed'; id: number; credential: number; error: unknown; now: number }
   | { type: 'credential'; refused: boolean; now: number }
+  | { type: 'renewed'; now: number }
 
-export const isDamage = (error: unknown): boolean => error instanceof CoreError && error.code === 'whatsapp_unavailable'
+export const isDamage = (error: unknown): boolean => failureKind(error) === 'damage'
 const keyOf = (view: WhatsAppView) => `${view.state}:${view.attemptId}`
 const signature = (view: WhatsAppView) => `${keyOf(view)}:${view.generation}`
 
 /** An action is out, or its result is not known and still waits for a read. An overtaken one did answer. */
-export const isLocked = (state: PairingState): boolean =>
-  Boolean(state.action || (state.outcome && !state.outcome.read && state.outcome.kind !== 'overtaken'))
+export const isLocked = (state: PairingState): boolean => {
+  const { action, outcome } = state
+  return Boolean(action || (outcome && !outcome.read && (outcome.kind !== 'overtaken' || !outcome.answer)))
+}
 
 export function wantsCode(state: PairingState): boolean {
   const { view, end, now } = state
@@ -109,7 +111,9 @@ function bounded(state: PairingState): PairingState {
   const open =
     state.mounted && !state.hidden && view?.state === 'awaiting_scan' && end && now < end.at ? view.attemptId : null
   const keptCode = code && code.attemptId === open && now < code.deadline ? code : undefined
-  const keptAsking = asking && asking.attemptId === open ? asking : undefined
+  // A request that is out belongs to the attempt, not to what is shown: its failure is still to be said.
+  const running = state.mounted && end && now < end.at ? end.attemptId : null
+  const keptAsking = asking && asking.attemptId === running ? asking : undefined
   const { codeError } = state
   const stillOpen = !view || (view.state === 'awaiting_scan' && view.attemptId === codeError?.attemptId)
   const keptError = stillOpen ? codeError : undefined
@@ -119,11 +123,21 @@ function bounded(state: PairingState): PairingState {
 
 /** How often the pane looks by itself, if at all. */
 export function lookEvery(state: PairingState, now: number): 1000 | 5000 | undefined {
-  const { view, last, action } = state
-  if (!state.mounted || state.hidden) return undefined
+  const { view, last, end, action } = state
+  if (!state.mounted || state.hidden || state.damage) return undefined
   if (isLocked(state) && !action) return 1000
-  if (last?.state === 'awaiting_scan') return view || now < last.deadline! ? 1000 : undefined
+  if (last?.state === 'awaiting_scan') {
+    if (end && now < end.at) return 1000
+    // Past its expiry, and the core has not said so yet.
+    return view ? 5000 : undefined
+  }
   return last?.state === 'ready' && !last.online ? 5000 : undefined
+}
+
+/** The open attempt and the whole seconds left to scan it. */
+export function countdown(state: PairingState, now: number): { attemptId: string; seconds: number } | undefined {
+  const { end } = state
+  return end && { attemptId: end.attemptId, seconds: secondsLeft(end.at, now) }
 }
 
 /** Takes a state from a read or an action. */
@@ -135,7 +149,11 @@ function show(state: PairingState, view: WhatsAppView, answered = false): Pairin
         attemptId: open,
         at: state.end?.attemptId === open ? Math.min(state.end.at, view.deadline!) : view.deadline!
       }
-  return { ...state, view, last: view, answered, shownAt: state.issued, failure: undefined, end }
+  const accepted = { generation: view.generation, at: state.issued, answered }
+  // The not-sent notice stays with the state it is first shown with.
+  const { unsent } = state
+  const notSent = unsent && (unsent.key ?? keyOf(view)) === keyOf(view) ? { key: keyOf(view) } : undefined
+  return { ...state, view, last: view, accepted, failure: undefined, end, unsent: notSent }
 }
 
 /** A read that started after an action settled lifts its lock; the notice then stays with that state. */
@@ -157,14 +175,25 @@ const damaged = (state: PairingState, error: unknown): PairingState => ({
   view: undefined,
   failure: undefined,
   last: undefined,
-  end: undefined
+  accepted: undefined,
+  end: undefined,
+  codeError: undefined
 })
 
 function step(state: PairingState, event: PairingEvent): PairingState {
   if ('credential' in event && event.credential !== state.credential) return state
   switch (event.type) {
     case 'mount':
-      return { ...state, mounted: true, hidden: event.hidden, view: undefined, failure: undefined, last: undefined }
+      return {
+        ...state,
+        mounted: true,
+        hidden: event.hidden,
+        view: undefined,
+        failure: undefined,
+        accepted: undefined,
+        end: undefined,
+        codeError: undefined
+      }
     case 'unmount':
       // Reads that are out belong to the pane that left. An action, and what it has not settled, stays.
       return {
@@ -173,8 +202,12 @@ function step(state: PairingState, event: PairingEvent): PairingState {
         view: undefined,
         failure: undefined,
         last: undefined,
+        accepted: undefined,
+        end: undefined,
+        codeError: undefined,
         floor: state.issued,
-        outcome: state.outcome?.read ? undefined : state.outcome
+        outcome: state.outcome?.read ? undefined : state.outcome,
+        unsent: state.unsent?.key ? undefined : state.unsent
       }
     case 'visibility':
       return { ...state, hidden: event.hidden, last: event.hidden ? undefined : state.last }
@@ -187,11 +220,12 @@ function step(state: PairingState, event: PairingEvent): PairingState {
       if (seq <= state.floor || (state.damage && seq <= state.damage.seq)) return state
       // Generations are compared only between requests that were out together. A read that started after the shown
       // state arrived is newer whatever it says, as after a restored or replaced record.
+      const { accepted } = state
       const together =
-        state.view && seq <= state.shownAt ? { seq: state.floor, generation: state.view.generation } : undefined
+        accepted && seq <= accepted.at ? { seq: state.floor, generation: accepted.generation } : undefined
       if (!supersedes(together, { seq, generation: view.generation })) return state
       // Out together with an action's answer, the same generation does not say which of the two is the older.
-      if (state.answered && together && view.generation === together.generation) return state
+      if (together && accepted!.answered && view.generation === together.generation) return state
       return acknowledge(show({ ...state, floor: seq, damage: undefined }, view), seq)
     }
     case 'readFailed':
@@ -218,7 +252,8 @@ function step(state: PairingState, event: PairingEvent): PairingState {
       const elsewhere =
         action.kind === 'cancel' && (view.state !== 'cancelled' || view.attemptId !== action.seen.attemptId)
       // An action counts from when it was asked for: after the answer to a later request, its state is history.
-      const older = state.view && view.generation < state.view.generation && action.id <= state.shownAt
+      const { accepted } = state
+      const older = accepted && view.generation < accepted.generation && action.id <= accepted.at
       if (action.id <= state.floor || state.damage || !state.mounted || older) {
         const outcome: Outcome = {
           kind: 'overtaken',
@@ -240,8 +275,11 @@ function step(state: PairingState, event: PairingEvent): PairingState {
       const changes = state.credential - event.sent
       if (event.id !== state.lastAction || changes > 1 || (changes === 1 && state.refusedAt !== state.credential))
         return state
-      return { ...state, action: undefined, outcome: undefined, unsent: true }
+      return { ...state, action: undefined, outcome: undefined, unsent: {} }
     }
+    case 'renewed':
+      // A 401 that comes back from now on is history: the owner has signed in since that refusal.
+      return { ...state, refusedAt: undefined }
     case 'codeRetry':
       return { ...state, codeError: undefined }
     case 'actionFailed': {
@@ -271,8 +309,7 @@ function step(state: PairingState, event: PairingEvent): PairingState {
       if (isDamage(event.error)) return damaged(state, event.error)
       if (state.asking?.id !== event.id) return state
       // A code that is not ready or has run out is asked for again. Anything else is the owner's to see.
-      if (event.error instanceof CoreError && ['code_pending', 'code_expired'].includes(event.error.code))
-        return { ...state, asking: undefined }
+      if (failureKind(event.error) === 'waiting') return { ...state, asking: undefined }
       return { ...state, asking: undefined, codeError: { attemptId: state.asking.attemptId, error: event.error } }
     case 'credential':
       return {
@@ -281,6 +318,7 @@ function step(state: PairingState, event: PairingEvent): PairingState {
         refusedAt: event.refused ? state.credential + 1 : undefined,
         unsent: undefined,
         last: undefined,
+        accepted: undefined,
         floor: state.issued,
         view: undefined,
         failure: event.refused ? new CoreError(401, 'owner_token_required') : undefined,

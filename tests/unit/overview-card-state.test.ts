@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { createAnswerGuard } from '../../site/src/dashboard/answer-guard.js'
-import { cardState, hostSummary, replyStop, standaloneUnits, unitLabel } from '../../site/src/dashboard/card-state.js'
+import {
+  cardState,
+  healthRead,
+  hostSummary,
+  replyStop,
+  standaloneUnits,
+  unitLabel
+} from '../../site/src/dashboard/card-state.js'
 import { credentialFeed, signedTransport } from '../../site/src/dashboard/credential.js'
 import { setupAction, setupSteps } from '../../site/src/dashboard/setup-progress.js'
 import {
@@ -48,6 +55,15 @@ describe('overview card state', () => {
 
   it('keeps data a source already answered with', () => {
     expect(cardState({ data: [1], error: 'late failure' }, isEmpty)).toEqual({ status: 'ready', data: [1] })
+  })
+})
+
+describe('standalone service health card', () => {
+  const data = { status: 'ready', configuration: 'configured', hermes: { state: 'connected' } } as CoreHealth
+
+  it('says that the address was refused when the pairing read alone is answered 403', () => {
+    const read = healthRead({ data }, { error: new CoreError(403, 'origin_refused') })
+    expect(cardState(read, () => false)).toEqual({ status: 'denied', address: true })
   })
 })
 

@@ -44,7 +44,7 @@ The standalone Overview uses the same cards as the host Overview. The states and
 | Card           | Host source                | Standalone source                              |
 | -------------- | -------------------------- | ---------------------------------------------- |
 | Setup strip    | Not shown                  | `/owner-api/core/setup`                        |
-| Service Health | `/api/dashboard`           | `/owner-api/core/health`                       |
+| Service Health | `/api/dashboard`           | `/owner-api/core/health` and `/whatsapp`       |
 | Chats          | `/owner-api/core/chats`    | `/owner-api/core/chats`                        |
 | Routines       | `/api/cron`                | Unsupported: no host scheduler, and no request |
 | Library        | `/api/dashboard`           | Unsupported: no host library, and no request   |

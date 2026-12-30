@@ -241,6 +241,9 @@ async function fits(page: Page, width: number) {
 it('pairs, confirms and unlinks by keyboard, and keeps the code inside its drawing', async () => {
   const core = await installation()
   const { page, hostRequests, console } = await open(core)
+  // Listening from before anything is paired: a download at any step counts.
+  const downloads: string[] = []
+  page.on('download', (download) => downloads.push(download.url()))
   await signIn(page, core.token)
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: core.origin })
 
@@ -321,7 +324,8 @@ it('pairs, confirms and unlinks by keyboard, and keeps the code inside its drawi
       await page.locator('body').ariaSnapshot(),
       await page.evaluate('navigator.clipboard.readText()'),
       console,
-      core.logs
+      core.logs,
+      downloads
     ])
   for (const sentinel of [FIRST, SECOND, codePath(21, SECOND)]) expect(await exposed()).not.toContain(sentinel)
   // The path is the drawing itself; the module string never reaches the document.
@@ -334,8 +338,6 @@ it('pairs, confirms and unlinks by keyboard, and keeps the code inside its drawi
     .waitFor()
   expect(await code(page).count()).toBe(0)
   expect(await spoken(page).textContent()).toBe('')
-  const downloads: string[] = []
-  page.on('download', (download) => downloads.push(download.url()))
   const leaked = async () => {
     const places = JSON.stringify([
       page.url(),
@@ -1498,3 +1500,35 @@ it('does not announce an attempt again after a failed read', async () => {
   await page.waitForTimeout(1500)
   expect(await page.evaluate('globalThis.spokenChanges')).toBe(0)
 }, 60_000)
+
+it('shows the refused address on Overview when the pairing read alone is refused', async () => {
+  const core = await installation()
+  const { page } = await open(core)
+  await signIn(page, core.token)
+  await page.route('**/owner-api/core/whatsapp', (route) =>
+    route.fulfill({ status: 403, json: { error: 'origin_refused' } })
+  )
+  await page.goto(core.origin + '/app/preview/overview')
+  await page.getByText('The Core Refused This Address').first().waitFor({ timeout: 8000 })
+}, 60_000)
+
+it('keeps counting and announcing while every state read fails', async () => {
+  const core = await installation()
+  const { page } = await open(core)
+  await signIn(page, core.token)
+  await title(page, 'Prepare the WhatsApp Runtime')
+  await page.route('**/owner-api/core/whatsapp/code', (route) =>
+    route.fulfill({ status: 409, json: { error: 'code_pending' } })
+  )
+  await scanningFor(page, 36)
+  await refocus(page)
+  await expect.poll(() => spoken(page).textContent()).toBe('36 seconds left to scan.')
+  await page.unroute('**/owner-api/core/whatsapp')
+  await page.route('**/owner-api/core/whatsapp', (route) => route.fulfill({ status: 500, json: { error: 'internal' } }))
+  await pane(page).getByRole('button', { name: 'Retry', exact: true }).waitFor()
+  await pane(page)
+    .getByText(/^Time left: /)
+    .waitFor()
+  await expect.poll(() => spoken(page).textContent(), { timeout: 12_000 }).toBe('30 seconds left to scan.')
+  await expect.poll(() => spoken(page).textContent(), { timeout: 40_000 }).toBe('The time to scan has ended.')
+}, 90_000)

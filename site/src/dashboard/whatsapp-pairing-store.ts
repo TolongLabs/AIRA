@@ -1,4 +1,5 @@
-import { core, CoreError, type WhatsAppView } from '../lib/core.js'
+import { core, type WhatsAppView } from '../lib/core.js'
+import { failureKind } from './card-state.js'
 import { credentialFeed } from './credential.js'
 import {
   type ActionKind,
@@ -76,8 +77,7 @@ async function act(kind: ActionKind, seen: WhatsAppView) {
     dispatch({ type: 'actionAnswered', id: action.id, credential, view })
   } catch (error) {
     // Refused with a 401: nothing was carried out and nothing is read here. The sign-in brings the next read.
-    if (error instanceof CoreError && error.status === 401)
-      return dispatch({ type: 'actionUnsent', id: action.id, sent: credential })
+    if (failureKind(error) === 'credential') return dispatch({ type: 'actionUnsent', id: action.id, sent: credential })
     dispatch({ type: 'actionFailed', id: action.id, credential, error })
   }
   // Every view of the pairing and of setup progress reads again, wherever the owner is by now.
@@ -93,6 +93,7 @@ credentialFeed.subscribe({
     if (state.mounted) read()
   },
   renewed() {
+    dispatch({ type: 'renewed' })
     if (state.mounted) read()
   },
   written() {}
