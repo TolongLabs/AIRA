@@ -70,11 +70,17 @@ export const syncSchema = z.strictObject({
   generation: generation.nullable()
 })
 
-export const answerSchema = z.strictObject({
-  desired: z.enum(['idle', 'pair', 'run', 'unlink']),
-  attemptId: z.uuid().nullable(),
-  generation
-})
+export const answerSchema = z
+  .strictObject({
+    desired: z.enum(['idle', 'pair', 'run', 'unlink']),
+    attemptId: z.uuid().nullable(),
+    generation
+  })
+  // An instruction that starts a bridge names what it is for. One that does not is no answer at all.
+  .refine(
+    ({ desired, attemptId, generation }) =>
+      (desired !== 'pair' && desired !== 'run') || (attemptId !== null && generation > 0)
+  )
 export type LinkAnswer = z.infer<typeof answerSchema>
 
 const event = { schemaVersion: z.literal(3), runtimeId: z.uuid(), attemptId: z.uuid().nullable(), generation }
