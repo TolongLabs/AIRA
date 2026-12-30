@@ -132,7 +132,7 @@ def load_bundle(image_id):
         raise operational_error("docker_unreachable", "The image could not be read.", "plan",
                                 "Run aira doctor, then retry.", retryable=True) from exc
     try:
-        value = json.loads(raw)
+        value = json.loads(raw, object_pairs_hook=compose.unique_fields)
         files = {entry["path"]: entry["sha256"] for entry in value["files"]}
         valid = (
             code == 0 and len(raw) <= MAX_REGISTRY_BYTES
@@ -363,12 +363,32 @@ def _scan(home, manifest):
     return receipt
 
 
-def _delete(home, manifest, directory):
-    """The one recursive delete below <home>/whatsapp. Right before it, proves again that all of it is ours and that
-    no other container reaches the session: one can have mounted it since the last look."""
-    containers(home, manifest, scan(home, manifest))
+def _inode(path):
+    """Device and inode of the entry itself, or None without one."""
+    with _reading():
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+    return info.st_dev, info.st_ino
+
+
+def _last_look(home, manifest, proved, stopped=False):
+    """The last check before something of ours goes. Docker first, because it is slow, the files next, and `proved` last:
+    whether what was verified is still at its path. `stopped` also refuses any container of the runtime."""
+    if containers(home, manifest, scan(home, manifest)) and stopped:
+        raise _conflict("The WhatsApp runtime started again during the removal. Nothing more was deleted.",
+                        "Repeat the removal.")
     scan(home, manifest)
     _refuse_mounts(home / "whatsapp")
+    if not proved():
+        raise _conflict("The WhatsApp runtime directory changed before a deletion. Nothing more was deleted.",
+                        "Check its content, then repeat the command.")
+
+
+def _delete(home, manifest, directory, proved, stopped=False):
+    """The one recursive delete below <home>/whatsapp."""
+    _last_look(home, manifest, proved, stopped)
     shutil.rmtree(directory)
 
 
@@ -504,8 +524,9 @@ def _mounts():
             found = {e["id"]: e.get("mounts") for e in entries}
             if len(entries) != len(ids) or set(found) != set(ids) or not all(
                     # A tmpfs has no source. A bind mount without one would hide from the check of the session.
-                    isinstance(m, list) and all(isinstance(x, dict) and isinstance(x.get("Source"), str)
-                                                and (x["Source"] or x.get("Type") not in (None, "bind")) for x in m)
+                    isinstance(m, list) and all(
+                        isinstance(x, dict) and isinstance(x.get("Source"), str)
+                        and (x["Source"].startswith("/") or x.get("Type") not in (None, "bind")) for x in m)
                     for m in found.values()):
                 raise _unverified()
             return {cid: [m["Source"] for m in value] for cid, value in found.items()}
@@ -595,7 +616,7 @@ def _mounted_bundles(home, entries, receipt):
         code, out, _ = _docker(["docker", "inspect", "--format", "{{json .Mounts}}", entry["ID"]], 20)
         sources = [m["Source"] for m in _inventory(code, out, ("Destination", "Source"), "Destination")
                    if m["Destination"] == "/bridge"]
-        if "" in sources:
+        if not all(source.startswith("/") for source in sources):
             raise _unverified()
         names = [name for name in receipt["bundles"] if sources == [str(home / "whatsapp" / "runtime" / name)]]
         if not names:
@@ -737,6 +758,8 @@ def plan(args, home, manifest):
     if shutil.disk_usage(home).free < MIN_FREE_BYTES:
         raise prereq_error("disk_space", "At least 1 GiB of free space is needed at the installation.",
                            "Free disk space and retry.")
+    # A damaged directory or receipt is a conflict under any report, so look before a route refuses.
+    scan(home, manifest)
     if _hermes_route(home, report):
         raise conflict_error("hermes_route_active", "An attached Hermes route exists.",
                              recovery="Disconnect the Hermes profile first. One installation uses one of the two.")
@@ -745,7 +768,7 @@ def plan(args, home, manifest):
         raise conflict_error("path_unwritable", "The install path cannot be mounted safely.")
     bundle = load_bundle(manifest.imageId)
     # Listed before the check, so nothing can slip in between: publication compares with both.
-    found = _entries(home / "whatsapp")
+    found, bundle_dirs = _entries(home / "whatsapp"), _entries(home / "whatsapp" / "runtime")
     receipt = scan(home, manifest)
     entries = containers(home, manifest, receipt, preparing=True)
     root = home / "whatsapp"
@@ -759,6 +782,7 @@ def plan(args, home, manifest):
     if present and not (_verified(published, bundle) and tree_id(published) == tree):
         raise operational_error("artifact_invalid", "The published bridge bundle differs from the registry.", "verify",
                                 "Run aira whatsapp remove --apply, then prepare again.")
+    _mounted_bundles(home, entries, receipt)  # A container with a bundle that is not ours stops it before any write.
     daemon, bundles = daemon_id(), receipt["bundles"] if receipt else {}
     unchanged = bool(
         present and receipt == _receipt(manifest, bundle, daemon, bundles, "installed")
@@ -768,12 +792,11 @@ def plan(args, home, manifest):
         == render_compose(args.repo_root, home, manifest, bundle["id"], tree, manifest.imageId)
         and _container_current(entries, manifest.imageId))
     return {"report": report, "bundle": bundle, "treeId": tree, "bundles": bundles, "daemonId": daemon,
-            "mounted": _mounted_bundles(home, entries, receipt), "credentials": credentials,
-            # Compose was stopped while it replaced the container: the old and the new one both exist.
-            "halfReplaced": len(entries) > 1,
+            "credentials": credentials,
             # Private: a confirmation covers it, and nothing prints it.
             "identity": (_identity(root, receipt, entries, _live(entries)), credentials),
-            "repoRoot": args.repo_root, "unchanged": unchanged, "receipt": receipt, "entries": found}
+            "repoRoot": args.repo_root, "unchanged": unchanged, "receipt": receipt, "entries": found,
+            "published": bundle_dirs}
 
 
 def _entries(root):
@@ -865,8 +888,14 @@ def _publish(manifest, bundle, root, announce, retract):
     runtime = root / "runtime"
     published = runtime / bundle["id"]
     install.ensure_private_dir(root)
+    # What this preparation makes, by the identity it has when made.
+    made = {}
+    with contextlib.suppress(FileExistsError):
+        runtime.mkdir(mode=0o700)
+        made["runtime"] = _inode(runtime)
     install.ensure_private_dir(runtime)
     staging = Path(tempfile.mkdtemp(prefix=_stage_prefix(manifest), dir=root))
+    own = made[staging.name] = _inode(staging)
     try:
         progress("Downloading the pinned bridge files.")
         _fetch(bundle, staging)
@@ -878,7 +907,11 @@ def _publish(manifest, bundle, root, announce, retract):
         tree = tree_id(staging)
         _fsync_tree(staging)
         try:
-            announce(tree)
+            proved = announce(tree, made)
+            # Storing the receipt takes time, and the bundle goes only into the directory that was compared.
+            if (_inode(runtime), _inode(staging)) != (proved, own):
+                raise _conflict("The WhatsApp runtime directory changed during the publication.",
+                                "Check its content, then repeat the command.")
             staging.rename(published)
             install.fsync_dir(runtime)
             install.fsync_dir(root)
@@ -886,39 +919,51 @@ def _publish(manifest, bundle, root, announce, retract):
             # The bundle goes before the receipt that names it. When that fails, this receipt stays: it names every
             # bundle, so a repeat completes the preparation. Without a bundle the earlier receipt is the true one. The
             # new one can be in place even when storing it failed: the directory is written through only afterwards.
-            if _present(published):
+            if _inode(published) == own:
                 published.rename(staging)
                 install.fsync_dir(runtime)
             retract()
             raise
-        return tree
+        return tree, own
     except BaseException:
         # A clean-up that cannot be proven leaves the files, and the first failure is the one to report.
         if os.path.lexists(staging):
             with contextlib.suppress(Exception):
-                _delete(root.parent, manifest, staging)
+                _delete(root.parent, manifest, staging, lambda: _inode(staging) == own)
         raise
 
 
-def _prune(manifest, root, bundles, keep):
-    """Delete published bundles that are no longer needed. Returns those the receipt still names."""
+def _prune(manifest, root, bundles, keep, found):
+    """Delete published bundles that are no longer needed, each only while it is the directory in `found` and no
+    container mounts it. Returns those the receipt still names."""
+    keep = set(keep)
     for old in set(bundles) - keep:
         path = root / "runtime" / old
         if _present(path):
+            # Asked here: the plan's answer is as old as the staging, and each deletion takes time too.
+            stored = read_receipt(root.parent, manifest)
+            entries = containers(root.parent, manifest, scan(root.parent, manifest))
+            if old in _mounted_bundles(root.parent, entries, stored):
+                keep.add(old)
+                continue
             _refuse_mounts(root)
+            proved = found.get(old)
             # It takes the place of an empty staging directory first, so an interruption never leaves half a bundle.
             aside = Path(tempfile.mkdtemp(prefix=_stage_prefix(manifest), dir=root))
+            if proved is None or _inode(path) != proved:
+                raise _conflict("A bridge bundle was replaced during the preparation. It was not deleted.",
+                                "Check its content, then repeat the command.")
             path.rename(aside)
             # Gone from the disk before a receipt stops naming it.
             install.fsync_dir(root / "runtime")
-            _delete(root.parent, manifest, aside)
+            _delete(root.parent, manifest, aside, lambda: _inode(aside) == proved)
     return {k: v for k, v in bundles.items() if k in keep}
 
 
 def _still_alone(home, manifest):
     """Staging takes minutes. When the runtime is replaced or started, the directory must still be ours, without a
-    mount, and nothing else may reach the session."""
-    containers(home, manifest, scan(home, manifest), preparing=True)
+    mount, and nothing else may reach the session. Returns the runtime's containers."""
+    return containers(home, manifest, scan(home, manifest), preparing=True)
 
 
 def apply(home, manifest, planned):
@@ -929,35 +974,66 @@ def apply(home, manifest, planned):
     if _present(root):
         for entry in root.iterdir():
             if entry.name.startswith(_stage_prefix(manifest)):
-                _delete(home, manifest, entry)
+                proved = planned["entries"].get(entry.name)
+                _delete(home, manifest, entry, lambda: proved is not None and _inode(entry) == proved)
 
     bundles = planned["bundles"]
     stored = root / "runtime.json"
     earlier = stored.read_text(encoding="utf-8") if _present(stored) else None
 
+    # The stored receipt as this preparation knows it: the planned one, then each one that it wrote.
+    known = planned["entries"].get("runtime.json")
+    found = dict(planned["published"])
+
+    def unreplaced(*_):
+        if _inode(stored) != known:
+            raise _conflict("The WhatsApp host receipt was replaced during the preparation.",
+                            "Check its content, then repeat the command.")
+
+    def store(text, proof):
+        nonlocal known
+        staged = None
+
+        def check(path):
+            nonlocal staged
+            proof(path)
+            staged = _inode(path)
+        try:
+            install.atomic_write_text(stored, text, before_replace=check)
+        finally:
+            # Ours only when the rename happened, also if writing the directory through then failed. A write that
+            # failed before it adopts nothing.
+            if staged is not None and _inode(stored) == staged:
+                known = staged
+
     def retract():
         if earlier is None:
+            unreplaced()
             stored.unlink(missing_ok=True)
             install.fsync_dir(root)
         else:
-            install.atomic_write_text(stored, earlier)
+            store(earlier, unreplaced)
 
-    def write_receipt(tree, stage):
+    def write_receipt(tree, stage, proof=unreplaced):
         value = _receipt(manifest, bundle, planned["daemonId"], {**bundles, bundle["id"]: tree}, stage)
-        install.atomic_write_text(stored, json.dumps(value, sort_keys=True) + "\n")
+        store(json.dumps(value, sort_keys=True) + "\n", proof)
 
-    def announce(tree):
-        # The new receipt replaces what proves the directory ours, so prove it against the planned one first.
-        unchanged = scan(home, manifest) == planned["receipt"]
-        ours = ("runtime", _stage_prefix(manifest))  # Made by this preparation.
-        if not unchanged or any(planned["entries"].get(name) != found
-                                for name, found in _entries(root).items() if not name.startswith(ours)):
-            raise _conflict("The WhatsApp runtime directory changed during the preparation. Nothing was published.",
-                            "Check its content, then repeat the command.")
+    def announce(tree, made):
+        """Stores the new receipt. Returns the identity of the runtime/ that was compared."""
+        compared = {**planned["entries"], **made}
+
+        def proof(staged):
+            # The new receipt replaces what proves the directory ours, so prove it against the planned one first.
+            unchanged = scan(home, manifest) == planned["receipt"]
+            if not unchanged or any(compared.get(name) != entry
+                                    for name, entry in _entries(root).items() if name != staged.name):
+                raise _conflict("The WhatsApp runtime directory changed during the preparation. Nothing was published.",
+                                "Check its content, then repeat the command.")
         if len({**bundles, bundle["id"]: tree}) > MAX_BUNDLES:
             raise _conflict("The WhatsApp runtime holds too many bundles of interrupted preparations.",
                             "Run aira whatsapp remove --apply, then prepare again.")
-        write_receipt(tree, "prepared")
+        write_receipt(tree, "prepared", proof)
+        return compared.get("runtime")
 
     # The receipt comes before anything it names, so any interruption from here reads as `prepared` and ours.
     tree = planned["treeId"]
@@ -965,36 +1041,42 @@ def apply(home, manifest, planned):
         # An earlier publication may have failed exactly at writing this directory through.
         install.fsync_dir(root / "runtime")
         try:
-            announce(tree)
+            announce(tree, {})
         except OSError:
             retract()
             raise
     else:
-        tree = _publish(manifest, bundle, root, announce, retract)
-    _still_alone(home, manifest)
+        tree, found[bundle["id"]] = _publish(manifest, bundle, root, announce, retract)
     # The new bundle is in place under its receipt. Only now anything of the earlier runtime goes.
-    mounted = planned["mounted"]
-    if planned["halfReplaced"]:
+    if len(_still_alone(home, manifest)) > 1:
+        # Compose was stopped while it replaced the container: the old and the new one both exist.
         _take_down(home, manifest)
-        mounted = set()
     # Earlier failed preparations leave no pile: only the bundle that the container mounts and the new one stay.
-    bundles = _prune(manifest, root, bundles, mounted | {bundle["id"]})
+    bundles = _prune(manifest, root, bundles, {bundle["id"]}, found)
     write_receipt(tree, "prepared")
     install.ensure_private_dir(root / "session")
     rendered = render_compose(planned["repoRoot"], home, manifest, bundle["id"], tree, manifest.imageId)
-    install.atomic_write_text(root / "compose.yml", rendered)
-    _still_alone(home, manifest)
-    # Before the last look, because writing can block.
+    install.atomic_write_text(root / "compose.yml", rendered, before_replace=unreplaced)
+    # Before the last looks, because writing can block.
     progress("Starting the WhatsApp runtime.")
+    _still_alone(home, manifest)
     # A restore may have replaced a credential meanwhile. This is the last look: only the start follows.
     if _credentials(home) != planned["credentials"]:
         raise _conflict("A private credential of the core changed during the preparation. Nothing was started.",
                         "Run aira doctor, then repeat aira whatsapp prepare --apply.")
+    # The same for the file that `up` reads, and for the directories that it names by inode.
+    unreplaced()
+    again = render_compose(planned["repoRoot"], home, manifest, bundle["id"], tree, manifest.imageId)
+    with _reading():
+        written = (root / "compose.yml").read_text(encoding="utf-8")
+    if not rendered == again == written:
+        raise _conflict("The WhatsApp runtime directory changed before the start. Nothing was started.",
+                        "Check its content, then repeat the command.")
     code, _, _ = _compose(home, project_name(manifest), ["up", "-d", "--pull", "never"])
     if code != 0 or not _container_current(containers(home, manifest, read_receipt(home, manifest)), manifest.imageId):
         raise operational_error("service_start_failed", "The WhatsApp runtime did not start.", "start",
                                 "Run aira doctor, then repeat aira whatsapp prepare --apply.", retryable=True)
-    bundles = _prune(manifest, root, bundles, {bundle["id"]})
+    bundles = _prune(manifest, root, bundles, {bundle["id"]}, found)
     write_receipt(tree, "installed")
 
 
@@ -1016,13 +1098,15 @@ def remove(home, manifest, entries, verified, approved=None):
     root = home / "whatsapp"
     if entries:
         _take_down(home, manifest)
-        # The bridge could still write until it had stopped.
-        receipt = scan(home, manifest)
-        if approved and _identity(root, receipt, [], _live(entries))[2] != approved[2]:
-            raise _conflict("The WhatsApp session changed while the runtime stopped. Nothing was deleted.",
-                            "Run aira whatsapp prepare --apply to start it again, or repeat the removal.")
     if not _present(root):
         return
+    # The bridge could still write until it had stopped.
+    receipt = scan(home, manifest)
+    if entries and approved and _identity(root, receipt, [], _live(entries))[2] != approved[2]:
+        raise _conflict("The WhatsApp session changed while the runtime stopped. Nothing was deleted.",
+                        "Run aira whatsapp prepare --apply to start it again, or repeat the removal.")
+    # Nothing writes any more, so from here the content of the session counts too.
+    settled = _identity(root, receipt, [], False)[2]
     def unchanged():
         """What is left, all of it verified."""
         left = _entries(root)
@@ -1031,24 +1115,34 @@ def remove(home, manifest, entries, verified, approved=None):
                             "Check its content, then repeat the command.")
         return left
 
+    def proved(name):
+        # The session goes first, while the whole directory is still as it was settled.
+        return _inode(root / name) == verified[name] and (
+            name != "session" or _identity(root, receipt, [], False)[2] == settled)
+
     # The receipt goes last, so an interrupted removal stays provably ours.
-    for name in sorted(verified, key=lambda n: n == "runtime.json"):
+    for name in sorted(verified, key=lambda n: (n == "runtime.json", n != "session")):
         if name in unchanged():
             entry = root / name
             if entry.is_dir() and not entry.is_symlink():
-                _delete(home, manifest, entry)
-            else:
-                entry.unlink()
+                _delete(home, manifest, entry, lambda: proved(name), stopped=True)
+                continue
+            if name == "runtime.json":
+                _last_look(home, manifest, lambda: proved(name), stopped=True)
+            entry.unlink()
     unchanged()
     root.rmdir()
     install.fsync_dir(home)
 
 
-def core_state(home, report):
+def core_state(home, manifest, report):
     """Allow-listed fields only; the answer also holds the linked account."""
     unavailable = {"state": "unavailable", "reason": None, "online": None}
     dashboard = report.get("dashboard")
     if report.get("mode") != "standalone" or report["state"]["service"] != "running" or not dashboard:
+        return unavailable
+    # The observation took time: ask again right before the credential goes.
+    if _own_core(home, manifest) is not True:
         return unavailable
     token = install.read_owner_token(home / "data" / "standalone" / "owner.token")
     status, body, _ = compose.http_get_json(
@@ -1080,19 +1174,21 @@ def to_move(home, manifest):
 
 def _status(home, manifest):
     receipt, container, image = None, "absent", None
-    if manifest and manifest.mode == "standalone":
+    standalone = bool(manifest and manifest.mode == "standalone")
+    # First: a copy is told so, whatever its runtime directory holds. Without a listed project there is no core to ask.
+    if standalone and _own_core(home, manifest) is False:
+        raise _foreign_core()
+    if standalone:
         # Also without a receipt: leftovers of a runtime are never reported as absence.
         receipt = scan(home, manifest)
         entries = containers(home, manifest, receipt)
         if entries:
             container = "running" if compose.service_running(entries) else "stopped"
-            image = _container_image(entries)
+            # A replacement that stopped half way leaves two; the one that runs is the runtime.
+            running = [e for e in entries if e["State"] == "running"]
+            image = _container_image(running if len(running) == 1 else entries)
         if receipt is None:
             _refuse_leftovers(home / "whatsapp")
-    standalone = bool(manifest and manifest.mode == "standalone")
-    # Unlisted means no container, so nothing to probe. Other files under its name are another installation's.
-    if standalone and _own_core(home, manifest) is False:
-        raise _foreign_core()
     report = install.observe(home, manifest, strict=standalone)
     if standalone and report.get("dockerUnverified"):
         raise _unverified()
@@ -1102,7 +1198,7 @@ def _status(home, manifest):
         "bundleId": receipt["bundleId"] if receipt else None, "imageId": image,
         # Against the image that the core runs: an interrupted update can leave another one in the manifest.
         "imageCurrent": image == core_image if image and core_image else None,
-        "core": core_state(home, report),
+        "core": core_state(home, manifest, report),
     }
 
 
@@ -1173,7 +1269,7 @@ def _run(args, home, manifest):
             _still_approved(args, shown, found)
             remove(home, manifest, entries, verified, None if args.yes else found)
     detail["applied"] = bool(args.apply)
-    return install.observe(home, manifest), detail
+    return install.observe(home, manifest, strict=True), detail
 
 
 def run_whatsapp(args, op):

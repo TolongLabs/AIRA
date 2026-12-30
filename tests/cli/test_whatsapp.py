@@ -684,10 +684,10 @@ class WhatsAppTests(unittest.TestCase):
             self.docker.calls.clear()
             real = install.atomic_write_text
 
-            def full(path, text):
+            def full(path, text, **options):
                 if path.name == "runtime.json":
                     raise OSError(28, "No space left on device")
-                return real(path, text)
+                return real(path, text, **options)
             with patch.object(install, "atomic_write_text", full):
                 self.assertNotEqual(self.prepare()[0], 0)
             self.assertEqual(tree(self.home / "whatsapp"), before)
@@ -812,11 +812,11 @@ class WhatsAppTests(unittest.TestCase):
             return real(directory)
         write = install.atomic_write_text
 
-        def stored(path, text, *rest):
+        def stored(path, text, **options):
             if path.name == "runtime.json" and not done:
                 done.append(1)
                 armed.append(1)
-            return write(path, text, *rest)
+            return write(path, text, **options)
         for first in (True, False):
             before = tree(self.home / "whatsapp") if not first else None
             done = []
@@ -1108,7 +1108,7 @@ class WhatsAppTests(unittest.TestCase):
                     self.assertNotEqual(self.cli(*action)[0], 0, (broken, action))
                 if broken != root:
                     with self.assertRaises(CommandError):
-                        whatsapp._prune(self.manifest, root, {self.bundle_id: "0" * 64}, set())
+                        whatsapp._prune(self.manifest, root, {self.bundle_id: "0" * 64}, set(), {})
             self.assertEqual(self.receipt(), receipt)
             self.assertEqual(self.published(), set(receipt["bundles"]))
 
@@ -2042,6 +2042,321 @@ class WhatsAppTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, "install_ambiguous")
             with self.assertRaises(compose.RunError):
                 compose.container_id(self.home, "aira-fixture", strict=True)
+
+
+    def inventory_runs(self, change):
+        """`change` happens during the Docker inventory that follows the approval, which is a deletion's own."""
+        real = whatsapp._still_approved
+
+        def approved(*args):
+            real(*args)
+            self.docker.on_list = lambda: change() or True
+        return patch.object(whatsapp, "_still_approved", approved)
+
+    def stopped_runtime(self):
+        self.prepare()
+        session = self.home / "whatsapp/session"
+        (session / "creds.json").write_text("{}")
+        self.docker.project = None
+        return session
+
+    def test_removal_never_deletes_a_session_replaced_during_the_inventory(self):
+        session = self.stopped_runtime()
+
+        def replaced():
+            session.rename(self.root / "moved")
+            session.mkdir(mode=0o700)
+            (session / "restored.json").write_text("{}")
+
+        def rewritten():
+            (session / "restored.json").write_text('{"restored":2}')
+        for change in (replaced, rewritten):
+            with self.subTest(change=change.__name__), self.inventory_runs(change):
+                self.assert_error(self.cli("remove", "--apply", "--yes"), "whatsapp_state_conflict", 4)
+                self.assertTrue((session / "restored.json").exists())
+                self.assertTrue((self.home / "whatsapp/runtime.json").exists())
+
+    def test_removal_never_deletes_the_session_of_a_runtime_that_started_late(self):
+        self.prepare()
+        session, real, project = self.home / "whatsapp/session", whatsapp._still_approved, self.docker.project
+        (session / "creds.json").write_text("{}")
+        self.docker.project = None
+
+        def approved(*args):
+            real(*args)
+            self.docker.project = project  # An interrupted `compose up` finishes now.
+        with patch.object(whatsapp, "_still_approved", approved):
+            self.assert_error(self.cli("remove", "--apply", "--yes"), "whatsapp_state_conflict", 4)
+        self.assertTrue((session / "creds.json").exists())
+        self.assertTrue((self.home / "whatsapp/runtime.json").exists())
+
+    def replaced_by_a_copy(self, path):
+        aside = self.root / ("moved-" + path.name)
+        path.rename(aside)
+        if aside.is_dir():
+            shutil.copytree(aside, path, symlinks=True)
+        else:
+            shutil.copy2(aside, path)
+
+    def test_publication_exempts_only_what_it_made_itself(self):
+        root = self.home / "whatsapp"
+        self.prepare()
+        self.next_bundle()
+        for name in ("runtime", "runtime.json"):
+            before = (root / "runtime.json").read_text()
+            with self.subTest(replaced=name), self.restored(lambda: self.replaced_by_a_copy(root / name)):
+                self.assert_error(self.prepare(), "whatsapp_state_conflict", 4)
+                self.assertEqual((root / "runtime.json").read_text(), before)
+                self.assertEqual(self.published(), {self.bundle_id})
+            shutil.rmtree(self.root / ("moved-" + name), ignore_errors=True)
+        # A stage of ours by its name only is not the one that this preparation made.
+        stage = root / f".stage-{self.manifest.installId}-restored"
+        with self.restored(lambda: stage.mkdir(mode=0o700)):
+            self.assert_error(self.prepare(), "whatsapp_state_conflict", 4)
+        self.assertEqual(self.published(), {self.bundle_id})
+
+    def test_a_later_step_keeps_what_replaced_its_proof(self):
+        root = self.home / "whatsapp"
+        self.prepare()
+        old = root / "runtime" / self.bundle_id
+        self.docker.second = str(old)  # A stopped replacement: preparation takes both down and prunes the bundle.
+        self.next_bundle()
+        real = whatsapp._still_alone
+
+        def bundle(*args):
+            entries = real(*args)
+            if old.exists() and not (self.root / ("moved-" + self.bundle_id)).exists():
+                self.replaced_by_a_copy(old)
+            return entries
+        with patch.object(whatsapp, "_still_alone", bundle):
+            self.assert_error(self.prepare(), "whatsapp_state_conflict", 4)
+        self.assertTrue((old / "bridge.js").exists())
+        self.assertTrue(self.docker.ran("down"))
+        # The receipt is replaced while Compose starts: the final write leaves it alone.
+        run = self.docker.__call__
+
+        def docker(argv, *rest, **options):
+            answer = run(argv, *rest, **options)
+            if "up" in argv:
+                self.replaced_by_a_copy(root / "runtime.json")
+                self.private("whatsapp/runtime.json", json.dumps({**self.receipt(), "stage": "prepared"}, indent=1))
+            return answer
+        self.next_bundle()
+        with patch.object(compose, "run", docker):
+            self.assert_error(self.prepare(), "whatsapp_state_conflict", 4)
+        self.assertIn("\n ", (root / "runtime.json").read_text())
+
+    def test_the_receipt_is_compared_right_before_it_is_replaced(self):
+        root = self.home / "whatsapp"
+        self.prepare()
+        self.next_bundle()
+        real, done = os.fsync, []
+
+        def fsync(fd):
+            # The new receipt's staging file is being written through: the last slow step before it replaces ours.
+            if not done and list(root.glob(".runtime.json.*")):
+                done.append(1)
+                self.replaced_by_a_copy(root / "runtime.json")
+            return real(fd)
+        before = (root / "runtime.json").read_text()
+        with patch.object(os, "fsync", fsync):
+            self.assert_error(self.prepare(), "whatsapp_state_conflict", 4)
+        self.assertEqual((done, (root / "runtime.json").read_text()), ([1], before))
+
+    def test_nothing_that_blocks_follows_the_last_mount_check(self):
+        real = whatsapp.progress
+
+        def slow(message):
+            if message.startswith("Starting"):
+                self.docker.other_mounts = {"e" * 64: [str(self.home)]}
+            real(message)
+        with patch.object(whatsapp, "progress", slow):
+            self.assert_error(self.prepare(), "whatsapp_state_conflict", 4)
+        self.assertFalse(self.docker.ran("up"))
+
+    def test_a_core_that_appears_meanwhile_gets_no_credential(self):
+        self.real_observe()
+        self.assertEqual(self.prepare()[0], 0)
+        theirs = self.docker.core
+        original, self.home = self.home, self.root / "copy"
+        shutil.copytree(original, self.home, symlinks=True)
+        real = self.docker.__call__
+
+        kept = self.root / "kept"
+        shutil.copytree(self.home / "whatsapp", kept, symlinks=True)
+        project = self.docker.project
+        shutil.rmtree(self.home / "whatsapp")
+        self.docker.project = None
+        for action in (("status",), ("remove", "--dry-run")):
+            listed = []
+
+            def docker(argv, *rest, **options):
+                if argv[1:3] == ["compose", "ls"]:
+                    listed.append(argv)
+                    self.docker.core = None if len(listed) <= 2 else theirs  # The original starts meanwhile.
+                return real(argv, *rest, **options)
+            compose.http_get_json.reset_mock()
+            with self.subTest(action=action), patch.object(compose, "run", docker):
+                self.cli(*action)
+                self.assertGreater(len(listed), 2)
+                self.assertEqual([c for c in compose.http_get_json.call_args_list if len(c.args) > 2], [])
+        # A copy that holds a runtime is told what it is, not that the runtime is foreign.
+        shutil.copytree(kept, self.home / "whatsapp", symlinks=True)
+        self.docker.project, self.docker.core = project, theirs
+        self.assert_error(self.cli("status"), "standalone_required", 4)
+
+    def test_ownership_is_proved_again_right_before_the_owner_token_goes(self):
+        self.real_observe()
+        self.assertEqual(self.prepare()[0], 0)
+        ours, health = self.docker.core, compose.http_get_json.return_value
+
+        def probe(url, *rest, **options):
+            if url.endswith("/health") and not rest[1:]:
+                self.docker.core = {**ours, "ConfigFiles": "/elsewhere/compose.yml"}
+            return health
+        with patch.object(compose, "http_get_json", side_effect=probe) as sent:
+            self.assert_error(self.cli("status"), "docker_unreachable", 1)
+        self.assertEqual([c.args[0] for c in sent.call_args_list if len(c.args) > 2], [])
+
+    def test_strict_parsing_accepts_only_what_docker_prints(self):
+        self.real_observe()
+        self.assertEqual(self.prepare()[0], 0)
+        real = self.docker.__call__
+
+        def answering(match, change):
+            def answer(argv, *rest, **options):
+                code, out, err = real(argv, *rest, **options)
+                return code, change(out) if match(argv) else out, err
+            return patch.object(compose, "run", answer)
+        with self.subTest("blank project listing"):
+            with answering(lambda a: a[1:3] == ["compose", "ls"], lambda out: "\n"):
+                self.assertTrue(install.observe(self.home, self.manifest, strict=True)["dockerUnverified"])
+        core = self.docker.core
+        self.docker.listing = '[{"Name":"aira-fixture","ConfigFiles":"/x","ConfigFiles":"%s"}]' % core["ConfigFiles"]
+        with self.subTest("duplicate listing field"):
+            self.unverified(("status",))
+        self.docker.listing = None
+        two = [{"ID": i * 64, "State": "running", "Service": "aira"} for i in "fa"]
+        self.docker.core_ps = [json.dumps(two)] * 8
+        with self.subTest("two core containers"):
+            self.unverified(("status",))
+        with self.subTest("running port"):
+            with answering(lambda a: a[-2:] == ["aira", "9881"], lambda out: "127.0.0.1:98_81\n"):
+                self.unverified(("status",))
+        stopped = json.dumps([{"ID": "f" * 64, "State": "exited", "Service": "aira"}])
+        good = '"HostIp": "127.0.0.1", "HostPort": "9890"'
+        for name, fields in (("host not text", '"HostIp": false, "HostPort": "9890"'),
+                             ("port not text", '"HostIp": "127.0.0.1", "HostPort": 9890'),
+                             ("port not digits", '"HostIp": "127.0.0.1", "HostPort": "98_90"'),
+                             ("duplicate field", '"HostPort": "1", ' + good)):
+            self.docker.core_ps = [stopped] * 8
+            text = '{"9890/tcp": [{%s}]}' % fields
+            with self.subTest(name), answering(lambda a: "{{json .HostConfig.PortBindings}}" in a, lambda out: text):
+                self.unverified(("status",))
+        self.docker.core_ps = []
+        self.docker.other_mounts = {"9" * 64: ["relative/dir"]}
+        with self.subTest("relative bind source"):
+            self.unverified()
+        self.docker.other_mounts = {}
+        with self.subTest("duplicate source"):
+            with answering(lambda a: a[1] == "inspect" and "{{json .Id}}" in a[3],
+                           lambda out: out.replace('"Source":', '"Source": "/x", "Source":')):
+                self.unverified()
+
+    def test_a_damaged_receipt_counts_under_a_connected_report(self):
+        self.prepare()
+        self.state["hermes"] = "connected"
+        self.private("whatsapp/runtime.json", json.dumps({**self.receipt(), "schemaVersion": True}))
+        self.refused_again("whatsapp_state_conflict", 4)
+
+    def refused_again(self, name, exit_code):
+        before = tree(self.home)
+        for flags in (("--dry-run",), ("--apply", "--yes")):
+            self.assert_error(self.cli("prepare", *flags), name, exit_code)
+        self.assertEqual(tree(self.home), before)
+
+    def test_status_reports_the_image_of_the_one_running_container(self):
+        self.prepare()
+        self.docker.second = str(self.home / "whatsapp/runtime" / self.bundle_id)
+        detail = self.cli("status")[1]["whatsapp"]
+        self.assertEqual((detail["container"], detail["imageId"], detail["imageCurrent"]), ("running", IMAGE, True))
+
+
+    def test_a_bundle_mounted_during_staging_is_not_pruned(self):
+        self.prepare()
+        old, project = self.home / "whatsapp/runtime" / self.bundle_id, self.docker.project
+        self.docker.project = None
+        self.docker.up_error = True  # Nothing replaces the late container before the first pruning.
+        self.next_bundle()
+
+        def started():
+            self.docker.project = project  # An earlier `compose up` finishes now.
+        with self.restored(started):
+            self.assertNotEqual(self.prepare()[0], 0)
+        self.assertTrue((old / "bridge.js").exists())
+
+    def test_the_start_runs_only_the_compose_file_that_was_rendered(self):
+        root, real = self.home / "whatsapp", whatsapp.progress
+
+        def session():
+            (root / "session").rename(self.root / "moved")
+            (root / "session").mkdir(mode=0o700)
+        for change in (lambda: self.private("whatsapp/compose.yml", "restored\n"), session):
+            def slow(message, change=change):
+                if message.startswith("Starting"):
+                    change()
+                real(message)
+            with patch.object(whatsapp, "progress", slow):
+                self.assert_error(self.prepare(), "whatsapp_state_conflict", 4)
+            self.assertFalse(self.docker.ran("up"))
+
+    def test_the_compose_file_is_written_only_under_our_receipt(self):
+        self.prepare()
+        root, real = self.home / "whatsapp", whatsapp.render_compose
+        before = (root / "compose.yml").read_text()
+        self.next_bundle()
+
+        def render(*args):
+            text = real(*args)
+            if self.receipt()["bundleId"] != self.bundle_id:  # The new receipt is stored: this is the write.
+                self.replaced_by_a_copy(root / "runtime.json")
+            return text
+        with patch.object(whatsapp, "render_compose", render):
+            self.assert_error(self.prepare(), "whatsapp_state_conflict", 4)
+        self.assertEqual((root / "compose.yml").read_text(), before)
+
+    def test_a_write_that_failed_adopts_no_replaced_receipt(self):
+        self.prepare()
+        self.next_bundle()
+        root, real = self.home / "whatsapp", install.atomic_write_text
+        foreign = json.dumps({**self.receipt(), "installId": "e" * 32})
+
+        def full(path, text, **options):
+            if path.name != "runtime.json" or done:
+                return real(path, text, **options)
+            done.append(1)
+            self.private("other.json", foreign)
+            (self.home / "other.json").rename(path)  # A restore, and then the disk is full.
+            raise OSError(28, "No space left on device")
+        done = []
+        with patch.object(install, "atomic_write_text", full):
+            self.assertNotEqual(self.prepare()[0], 0)
+        self.assertEqual((root / "runtime.json").read_text(), foreign)
+
+    def test_a_repeated_owner_request_asks_again_whose_the_core_is(self):
+        self.real_observe()
+        self.assertEqual(self.prepare()[0], 0)
+        ours, health, tokens = self.docker.core, compose.http_get_json.return_value, []
+
+        def probe(url, *rest, **options):
+            if len(rest) < 2:
+                return health
+            tokens.append(url)
+            self.docker.core = {**ours, "ConfigFiles": "/elsewhere/compose.yml"}
+            return 503, None, "http_503"
+        with patch.object(compose, "http_get_json", side_effect=probe):
+            self.assert_error(self.cli("status"), "docker_unreachable", 1)
+        self.assertEqual(len(tokens), 1)
 
 
 class RegistryReadTests(unittest.TestCase):
