@@ -529,8 +529,8 @@ it('keeps the shared Overview and one setup strip from first run until the owner
     await page.unroute(silent)
     await board.getByRole('button', { name: 'Retry' }).first().click()
     await board.getByText('3 of 3 Online', { exact: true }).waitFor()
-    expect(await board.getByRole('button', { name: 'Retry' }).count()).toBe(0)
-    // One Retry repeats every reading, also that of the strip.
+    // One Retry repeats every reading, also that of the strip. Each card changes when its own answer arrives.
+    await expect.poll(() => board.getByRole('button', { name: 'Retry' }).count()).toBe(0)
     await step(4, 'Check That the Generated Reply Arrived on WhatsApp')
 
     const refused = '**/owner-api/core/health'
