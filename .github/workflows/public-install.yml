@@ -1,0 +1,43 @@
+name: public-install
+
+# Follows the advertised install path with the public release, not a candidate (docs/trd/deployment.md).
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - README.md
+      - docs/INSTALL.md
+      - tests/install/public_path.py
+      - tests/install/public_rules.py
+      - tests/install/smoke.py
+      - tests/cli/test_public_path.py
+      - .github/workflows/public-install.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-install-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  public-install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Follow the public install path
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/public"
+          python3 tests/install/public_path.py --work "$RUNNER_TEMP/public" --report "$RUNNER_TEMP/public-install.json"
+
+      - name: Upload the redacted report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-install-report
+          path: ${{ runner.temp }}/public-install.json
+          retention-days: 90
