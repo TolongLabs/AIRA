@@ -166,10 +166,15 @@ function expire(state: EditorState, now: number): EditorState {
   return { ...state, operation: null, doubt: 'timeout', floor: state.issued }
 }
 
+/** What this page has seen the core offer, which a later answer never takes back. */
+function everOffered(before: Capabilities, answer: StandaloneConfigState): Capabilities {
+  const now = capabilities(answer)
+  return { media: before.media || now.media, images: before.images || now.images }
+}
+
 /** Show a readback. `written` means it answers a write, so it is newer than any doubt. */
 function accept(state: EditorState, next: StandaloneConfigState, written: boolean): EditorState {
-  const now = capabilities(next)
-  const offered = { media: state.offered.media || now.media, images: state.offered.images || now.images }
+  const offered = everOffered(state.offered, next)
   const seeded = isComplete(next) && !lostCapability(offered, next) ? seedDraft(next) : null
   // After a timeout only a readback without an activation settles the question.
   const settles = written || state.doubt === 'unconfirmed' || next.activation === 'idle'
@@ -229,8 +234,10 @@ function answered(state: EditorState, event: Extract<EditorEvent, { type: 'answe
       return { ...doubted, operation: { ...after, recovering: true } }
     }
     // An answer that names the revision as applied already is no readback: what the last one confirmed stays shown.
-    if (operation.kind === 'apply' && answer.activation === 'idle')
-      return { ...state, floor: state.issued, operation: { ...after, accepted: true } }
+    if (operation.kind === 'apply' && answer.activation === 'idle') {
+      const offered = everOffered(state.offered, answer)
+      return { ...state, offered, floor: state.issued, operation: { ...after, accepted: true } }
+    }
     const shown = { ...accept(state, answer, true), floor: state.issued }
     if (operation.kind === 'apply') return { ...shown, operation: { ...after, accepted: true } }
     // A core that lost an offered role does not become the baseline.

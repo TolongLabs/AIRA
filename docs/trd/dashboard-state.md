@@ -242,11 +242,11 @@ target names a provider, a model and an endpoint. Equal revision ids carry equal
 `configuration` is `pending_activation` exactly when the saved and applied ids differ; otherwise it is `configured`
 exactly when the applied primary model has a key, and `setup_required` when not. An activation that is not idle has a
 saved revision that differs from the applied one, and an applied revision implies a saved one. An invalid store carries
-no targets and no activation. A save answer must also hold the values that were submitted, as a revision that is neither
-applied nor being activated, and an activation answer must name the requested revision as pending or applied. Anything
-else is a failed answer. It changes no baseline, clears no
-draft and no typed key, and the page shows Unknown until a new readback. A status answer has its own validator; one that
-fails it counts as an unavailable status and leaves the editor as it is.
+no targets and no activation, and its cards say Unavailable, never that a model or key is not set. A save answer must
+also hold the values that were submitted, as a revision that is neither applied nor being activated, and an activation
+answer must name the requested revision as pending or applied. Anything else is a failed answer. It changes no baseline,
+clears no draft and no typed key, and the page shows Unknown until a new readback. A status answer has its own
+validator; one that fails it counts as an unavailable status and leaves the editor as it is.
 
 Save and Apply each have one deadline, 60 seconds after they start. It covers the request and every read that recovers
 from it. At the deadline the controls return, the page shows Unknown, and no later answer of that operation counts, also
@@ -254,13 +254,13 @@ when the timer itself runs late. A status refresh stops waiting after 60 seconds
 sign-in is not sent again. An activation that times out shows Unknown, also after an earlier failure.
 
 A timeout, a refused or lost write and a replaced credential leave the state Unknown until a valid readback that started
-afterwards. A new Save does not end that. A new Apply that the core accepts does, because the core accepts none while
-another is under way. After a timeout the readback must also show no activation, and no later failure, refusal or
-sign-in weakens that: the activation that timed out can still be on its way. The page shows **Applying** only while an
-answer or a readback shows the activation accepted. The answer to Apply never ends it, also when it names the revision
-as applied already: only a readback that started afterwards reports success or failure, and until then the page shows
-the applied revision and the cards of the last readback. While an accepted activation is pending the fields can be
-edited, and Save and Apply wait. Every event is handled after the clock has been checked.
+afterwards. A new Save that is refused or lost does not end that. A Save or Apply that the core accepts does, because
+the core accepts none while an activation is under way. After a timeout the readback must also show no activation, and
+no later failure, refusal or sign-in weakens that: the activation that timed out can still be on its way. The page shows
+**Applying** only while an answer or a readback shows the activation accepted. The answer to Apply never ends it, also
+when it names the revision as applied already: only a readback that started afterwards reports success or failure, and
+until then the page shows the applied revision and the cards of the last readback. While an accepted activation is
+pending the fields can be edited, and Save and Apply wait. Every event is handled after the clock has been checked.
 
 A claim never outlasts what supports it:
 
@@ -327,9 +327,11 @@ arrives later ends the Apply. **Changes are active** stands only while the newes
 host read that no longer counts is not shown at all, so no control acts on its revision. The host's fields, those of
 every settings group included, are disabled while its Save is out. Once an Apply has ended in any way, a lost, refused
 or silent one included, the page shows no running model, status or limit from before it: they return with a read of the
-running settings that started after the settings read had settled what the host does. A manual refresh has no deadline:
-its answer counts, however late, unless a newer read or write came first. The page looks at the host no later than the
-deadline, and not again after it.
+running settings that started after the settings read had settled what the host does. The same holds whenever a settings
+read shows another revision or state than the one before it, because another session can have activated something in
+between. The host reports an accepted Apply as `applying` from its first check on, also while it still prepares the
+container. A manual refresh has no deadline: its answer counts, however late, unless a newer read or write came first.
+The page looks at the host no later than the deadline, and not again after it.
 
 On a standalone page the model status shows the last call, and the check and balance that an earlier refresh left in the
 core. The live check of [Model Status](site.md#model-status) runs when the owner presses **Refresh status**, never on

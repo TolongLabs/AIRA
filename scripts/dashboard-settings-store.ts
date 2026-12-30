@@ -180,12 +180,15 @@ export class DashboardSettingsStore {
     this.setState(state)
     rmSync(join(this.dir, 'pending.write'), { force: true })
   }
-  snapshot(router: RouterStatus): HostSettingsSnapshot {
+  /** `preparing` is the revision of an Apply that was accepted and has not reached the store yet. */
+  snapshot(router: RouterStatus, preparing?: string): HostSettingsSnapshot {
     const { config, env } = this.files()
+    const revision = this.revision(config, env)
+    const phase = this.pending()?.phase ?? 'current'
     const entries = new Map(assignments(env).map((e) => [e.key, e.present]))
     return {
-      revision: this.revision(config, env),
-      state: this.pending()?.phase ?? 'current',
+      revision,
+      state: phase === 'pending' && preparing === revision ? 'applying' : phase,
       router,
       fields: hostConfigFields(parseConfig(config)),
       credentials: Object.entries(credentialPurposes).map(([name, purpose]) => ({

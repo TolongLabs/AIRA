@@ -1202,6 +1202,10 @@ it('calls the applied revision of an invalid store recorded until health confirm
     writeFileSync(join(fixture.root, 'standalone', 'revisions', id + '.json'), 'unreadable')
     await refocus(page)
     await page.getByText(/The core confirms that it still runs/).waitFor()
+    // Its targets are withheld, which says nothing about a key or a model.
+    const cards = page.locator('.core-model')
+    await expect.poll(() => cards.getByText('Unavailable', exact).count()).toBe(2)
+    expect(await cards.getByText(/Not configured|Not set|No key/).count()).toBe(0)
     await fixture.boot()
     await page.reload()
     await page.getByText(/The core has not confirmed that it runs/).waitFor()
@@ -1766,6 +1770,25 @@ it('shows no running model after a host Apply whose answer was lost, until the c
     await state(page, 'Saved').waitFor()
     await expect.poll(() => cards.count()).toBe(2)
     expect(reads).toBe(1)
+  }))
+
+it('shows no running model from before an activation that another tab made', () =>
+  onHost('current', async (page) => {
+    await state(page, 'Active').waitFor()
+    const cards = page.locator('.core-model')
+    await expect.poll(() => cards.count()).toBe(2)
+    const script = await scriptedHost(page)
+    script.patch = { revision: 'newer-revision' }
+    let fails = true
+    await page.route('**/owner-api/core/deployment-settings', (route) =>
+      fails ? route.fulfill({ status: 503, json: { error: 'fixture' } }) : route.continue()
+    )
+    await refreshButton(page).click()
+    await page.getByText('Could not read the running core settings. Use Refresh to retry.').waitFor()
+    await expect.poll(() => cards.count()).toBe(0)
+    fails = false
+    await refreshButton(page).click()
+    await expect.poll(() => cards.count()).toBe(2)
   }))
 
 it('shows what a slow manual refresh found instead of the state before it', () =>

@@ -472,6 +472,23 @@ describe('what an operation may claim', () => {
     expect([read.notice?.text, editorView(read)?.word]).toEqual(['Model revision applied.', 'Active'])
   })
 
+  it('remembers a capability that an Apply answer is the first to offer', () => {
+    const { optionalRoles: _roles, supportsImageInput: _images, ...plain } = answerOf(loaded().server)
+    const from = reduce(reduce(initialEditor, { type: 'read', id: 1, now: 0 }), {
+      type: 'answered',
+      id: 1,
+      answer: plain,
+      now: 0
+    })
+    expect(from.offered).toEqual({ media: false, images: false })
+    const revision = plain.savedRevision
+    const sent = reduce(from, { type: 'apply', id: 2, revision, now: 0 })
+    const done = { appliedRevision: revision, applied: plain.saved, configuration: 'configured' as const }
+    const told = reduce(sent, { type: 'answered', id: 2, answer: { ...answerOf(loaded().server), ...done }, now: 0 })
+    expect(told.offered).toEqual({ media: true, images: true })
+    expect(told.snapshot).toBe(from.snapshot)
+  })
+
   it('credits no activation from a store that cannot be read', () => {
     const world = worldAfter('apply', 'answer')
     const revision = world.state.operation!.revision
