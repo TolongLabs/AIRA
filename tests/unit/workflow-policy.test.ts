@@ -132,6 +132,13 @@ describe('workflow privilege policy', () => {
     expect(violations(workflows)).toEqual([])
   })
 
+  it('lets only the PR header job read pull requests', () => {
+    const header = workflows['pr-header.yml']!
+    expect(header.permissions).toEqual({ contents: 'read' })
+    expect(header.jobs['pr-header']!.permissions).toEqual({ contents: 'read', 'pull-requests': 'read' })
+    expect(triggers(header)).toEqual(['pull_request'])
+  })
+
   it('records the version beside every pinned action', () => {
     for (const text of Object.values(files)) {
       for (const line of text.split('\n').filter((entry) => /^\s*(- )?uses:/.test(entry))) {
