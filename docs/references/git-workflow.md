@@ -55,13 +55,23 @@ bun scripts/review-gate.ts landed --record record.json --commit <sha on main>
 - **The reviewer adds** who they are (a person's login, or a machine session's role, session id and job id, all
   three), the changed interfaces, the tests they relied on, the strongest counterexample they tried, open findings,
   and `pass` or `reject`.
+- **Input is strict.** The record is a regular file of at most 1 MiB with no key repeated in any object. A repeated
+  command option is a usage hold.
+- **Policy** is this document, `scripts/review-gate.ts`, `scripts/pr-header.ts` and the workflows. The three files and
+  both workflows named below must be regular files on the base.
+- **The latest pusher** comes from the newest branch activity, which must be a `push`, `force_push` or
+  `branch_creation` that made this head.
+- **Answers are exact.** Thread pages list each conversation once, each with a new cursor, within 30 pages. A Git or
+  GitHub answer of another shape is `dependency_unavailable`.
 - **`check` reads the live state again and holds by default.** It answers `proceed` only when every fact is unchanged, the
   verdict is `pass` with no open finding, the reviewer is independent, all six required checks passed on that head, no
   conversation is open and GitHub reports the pull request mergeable.
-- **One snapshot.** Head, base, draft state, mergeability, latest pusher and conversations are read at the start and
-  again immediately before the answer, and every thread page must agree. A change holds with `changed_during_check`.
-  A `proceed` is valid only while base and head are unchanged, and the merge command must pin the head
-  (`gh pr merge --match-head-commit <sha>`). The tool does not merge.
+- **One snapshot.** The check evidence, the latest pusher, and the pull request with its base and conversations are
+  read, and all of them are read again before the answer. The pull request is the last call. Any difference holds with
+  `changed_during_check`.
+- **What stays unseen.** A change after the last call, and a check or push that changes after its own second read, go
+  unnoticed until the merge. A `proceed` is valid only while base and head are unchanged. The merge command must pin the
+  head (`gh pr merge --match-head-commit <sha>`), which does not pin the base or the checks. The tool does not merge.
 - **A check comes from its workflow, not its name.** `check`, `site`, `scan`, `image` and `images-ok` are jobs of
   `.github/workflows/ci.yml`; `PR header` is a job of `.github/workflows/pr-header.yml`. Each is read from the current
   attempt of that workflow's newest `pull_request` run for the reviewed head and branch, for this pull request where
@@ -75,6 +85,37 @@ bun scripts/review-gate.ts landed --record record.json --commit <sha on main>
 - **`landed` compares trees only.** A rebase makes new commits, so it compares contents. It answers `same_tree` or
   `different_tree`, never `proceed`, and holds for a record that is not a `pass` or has open findings. On a difference,
   stop publication and deployment and keep both trees for the correction.
+
+A complete record. `facts` is the file that the `facts` command writes. A person reviewer is
+`{ "kind": "person", "login": "<login>" }`. A machine review needs both session lists filled.
+
+```json
+{
+  "schemaVersion": 1,
+  "facts": {
+    "schemaVersion": 1,
+    "repository": "example/repo",
+    "pr": 7,
+    "author": "author-login",
+    "latestPusher": "pusher-login",
+    "head": "1111111111111111111111111111111111111111",
+    "base": "2222222222222222222222222222222222222222",
+    "tree": "3333333333333333333333333333333333333333",
+    "files": ["src/example.ts"],
+    "policy": "4444444444444444444444444444444444444444444444444444444444444444"
+  },
+  "review": {
+    "reviewer": { "kind": "machine", "role": "reviewer", "sessionId": "session-review", "jobId": "job-review" },
+    "authoringSessions": ["session-author"],
+    "integratingSessions": ["session-integrate"],
+    "interfaces": ["none"],
+    "tests": ["tests/unit/example.test.ts"],
+    "counterexample": "An empty input still returns a reply.",
+    "openFindings": [],
+    "verdict": "pass"
+  }
+}
+```
 
 The tool checks a record. It cannot prove who wrote the file, and GitHub does not run it as a required check. Until a
 separate trusted App reports it, this is a local hold, not server enforcement, and automatic merging stays off.
