@@ -510,7 +510,11 @@ unanswered question must not lose the message.
 - **Order:** while a chat has a waiting message, each later event of that chat queues behind it, whatever its sender
   identity, author or preflight result. Other chats continue.
 - **Release:** `pass` releases the message to Hermes once. `owned` keeps it in the core. A redelivery of a waiting or
-  released message is consumed, for the life of the gateway process and for the last 4096 messages.
+  released message is consumed while the route is active, for the life of the gateway process and for the last 4096
+  messages.
+- **At most once:** a message whose stock dispatch fails after a `pass`, or a sender's without authority whose release
+  from behind a waiting message fails, is not released again on a redelivery, so that sender loses a second pairing
+  attempt.
 - **Two exceptions need no `pass`:** an event for which the journal has no room, and an event whose preflight defers
   to the runner, both go to Hermes without `ingress`, as does any event the helper never asks about. Behind a waiting
   message they keep their place and are released in turn, without a deadline.
@@ -518,9 +522,12 @@ unanswered question must not lose the message.
   message. One line covers all the messages that had arrived before it was sent. The helper keeps asking for
   10 minutes, so a photo request is still delivered after the line. A sender without authority, a bot and the owner's
   own message get no line.
-- **Gateway stop:** a dispatch or line already started has 5 seconds to finish. Each chat that still has an unreleased
-  message then gets one line. A dispatch cut off at that limit counts as not released: the line wins, although Hermes
-  may have begun to act on the message. A message taken during the stop also gets the line.
+- **A failed release:** a dispatch or a line that ends in an error or a cancellation leaves the queue, which goes on.
+  The message counts as not released and gets the line.
+- **Gateway stop:** the helper takes at most 11 seconds. What has started, an unanswered `ingress` included, has 5
+  seconds to finish. An answer that arrives is recorded, so an `owned` photo request gets no line, but a `pass` releases
+  nothing. Each waiting chat then gets one line. A dispatch cut off at the limit counts as not released: the line wins,
+  although Hermes may have begun to act on the message. Each message taken during the stop gets its own line.
 - **What stays silent:** the message text is held only in memory, so a killed gateway loses a waiting message without
   a line. A line that the bridge refuses is not sent again.
 - A standalone photo route does not wait or queue. Its helper consumes an unanswered message as before.

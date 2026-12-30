@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
@@ -226,6 +226,13 @@ describe('the data folder', () => {
     write(undefined)
     writeFileSync(route, '{}')
     expect(await ops.photoRouteActive(dataRoot)).toBe(true)
+  })
+
+  it('counts the photo route as on when the settings cannot be read', async () => {
+    const { ops, dir } = await hostOps(() => '')
+    rmSync(join(dir, '.env'))
+    mkdirSync(join(dir, '.env'))
+    expect(await ops.photoRouteActive(tmpDir())).toBe(true)
   })
 
   it('sizes the database with its log', async () => {
