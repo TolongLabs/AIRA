@@ -208,7 +208,7 @@ test('loopback flow binds approval, redirect, client, PKCE and resource and dete
     assert.equal(bad.location, null)
   }
   const flow = await f.start()
-  assert.match(flow.page.text, /OpenCode \(Not Verified\)/)
+  assert.match(flow.page.text, /Connect OpenCode to AIRA[\s\S]*App Not Verified/)
   assert.equal((await flow.poll(flow.page.cookie + 'x')).status, 400)
   assert.equal((await flow.poll()).data().status, 'waiting')
   assert.equal((await flow.poll()).status, 429)

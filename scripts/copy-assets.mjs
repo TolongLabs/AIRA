@@ -2,4 +2,5 @@
 import { cpSync } from 'node:fs'
 
 cpSync('src/storage/migrations', 'dist/src/storage/migrations', { recursive: true })
+cpSync('site/public/dashboard/fonts', 'dist/site/public/dashboard/fonts', { recursive: true })
 cpSync('scripts/updater/offline-snapshot.py', 'dist/scripts/updater/offline-snapshot.py')

@@ -281,8 +281,8 @@ async function beginLogin(clientId: string, redirectUri: string): Promise<Pendin
   })
   const res = await http('GET', '/oauth/authorize?' + query.toString())
   expect(res.status).toBe(200)
-  expect(res.body).toContain('Connect This Agent To AIRA')
-  expect(res.body).toContain('I understand, and I want to connect this agent.')
+  expect(res.body).toContain('What AIRA Gets')
+  expect(res.body).toContain('I understand and want to connect this agent.')
   const setCookie = res.headers['set-cookie']
   const cookie = (Array.isArray(setCookie) ? setCookie[0] : setCookie)?.split(';')[0] ?? ''
   expect(cookie).toMatch(/^__Host-aira-login-login_[a-f0-9]{32}=/)
