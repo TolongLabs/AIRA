@@ -11,16 +11,13 @@ export interface SetupState {
   error?: unknown
   /** Advances with each answer or failure applied. */
   version: number
-  /** Completion is permanent, so it outlives a later failed or overtaken answer. Nothing else does. */
+  /** Completion is permanent and belongs to the installation: any answer the core gave proves it, whatever its order
+   *  or the credential of now. Nothing else outlives a newer answer. */
   completedBy?: 'owner' | 'existing'
   /** The credential epoch of a confirmation that is out. */
   confirming?: string
-}
-
-/** What a failed confirmation leaves to say. `latest`: nothing newer was read since it was sent. */
-export interface ConfirmFailure {
-  failure: unknown
-  latest: boolean
+  /** Why the last confirmation failed. It goes with completion, a new confirmation and its credential. */
+  failed?: unknown
 }
 
 export function createSetupStore(source: {
@@ -31,60 +28,60 @@ export function createSetupStore(source: {
   const views = new Set<() => void>()
   const guard = createAnswerGuard({ readsDuringWrites: true })
 
-  function set(next: SetupState) {
-    state = next
+  function set(change: Partial<SetupState>) {
+    state = { ...state, ...change }
     for (const changed of views) changed()
   }
+  const apply = (progress?: SetupProgress, error?: unknown) => set({ progress, error, version: state.version + 1 })
 
-  function apply({ progress, error }: { progress?: SetupProgress; error?: unknown }) {
-    const { completedBy: known, confirming, version } = state
-    const seen = progress?.completedBy ?? (error instanceof CoreError && error.completed ? 'owner' : undefined)
-    set({ progress, error, version: version + 1, completedBy: known ?? seen, confirming })
+  function learn({ progress, error }: { progress?: SetupProgress; error?: unknown }) {
+    const completedBy = progress?.completedBy ?? (error instanceof CoreError && error.completed ? 'owner' : undefined)
+    if (completedBy && !state.completedBy) set({ completedBy, failed: undefined })
   }
 
   async function read() {
     const current = guard.read()
     try {
       const progress = await source.read()
-      if (current()) apply({ progress })
+      learn({ progress })
+      if (current()) apply(progress)
     } catch (error) {
-      if (current()) apply({ error })
+      learn({ error })
+      if (current()) apply(undefined, error)
     }
   }
 
-  async function confirm(): Promise<ConfirmFailure | undefined> {
+  async function confirm() {
     const epoch = credentialFeed.epoch()
-    if (state.confirming === epoch) return undefined
-    set({ ...state, confirming: epoch })
+    if (state.confirming === epoch) return
+    set({ confirming: epoch, failed: undefined })
     const settled = guard.write()
-    /** An answer that outlived its credential restores and says nothing. */
+    /** The milestones and the failure of an answer that outlived its credential are not shown. */
     const counts = () => epoch === credentialFeed.epoch()
-    let failed: ConfirmFailure | undefined
     try {
       const progress = await source.confirm()
-      const latest = settled()
-      if (counts() && latest) apply({ progress })
-      else if (counts()) set({ ...state, completedBy: state.completedBy ?? progress.completedBy ?? undefined })
-    } catch (failure) {
-      const latest = settled()
-      if (counts() && failure instanceof CoreError && failure.completed)
-        set({ ...state, completedBy: state.completedBy ?? 'owner' })
-      if (counts() && !state.completedBy) failed = { failure, latest }
+      learn({ progress })
+      if (settled() && counts()) apply(progress)
+    } catch (error) {
+      settled()
+      learn({ error })
+      if (counts() && !state.completedBy) set({ failed: error })
     }
-    if (state.confirming === epoch) set({ ...state, confirming: undefined })
+    if (state.confirming === epoch) set({ confirming: undefined })
     credentialFeed.written(source.read)
-    return failed
   }
 
   const again = () => void (views.size && read())
   credentialFeed.subscribe({
     refused() {
       guard.withdraw()
-      apply({ error: new CoreError(401, 'owner_token_required') })
+      set({ failed: undefined })
+      apply(undefined, new CoreError(401, 'owner_token_required'))
     },
     renewed: again,
     replaced() {
       guard.withdraw()
+      set({ failed: undefined })
       again()
     },
     written(changed) {

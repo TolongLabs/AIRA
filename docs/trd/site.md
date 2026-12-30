@@ -388,8 +388,8 @@ The strip and the progress list follow these rules:
 - Every view draws from one copy of the setup answers. A view shows only what was read since it opened.
 - Readbacks and confirmations are ordered. An answer that is older than one already applied is dropped, and a
   confirmation is followed by a fresh read. A confirmation that hangs hides no read that started after it.
-- Completion alone is permanent: the strip stays hidden afterwards. It counts as soon as the core reports it, also in
-  the answer of an overtaken or failed confirmation, and then no view offers the confirmation again. A later failed or malformed read still shows on
+- Completion alone is permanent: the strip stays hidden afterwards. It counts as soon as any
+  answer of the core reports it, also an overtaken or failed one or one sent under an earlier credential, and then no view offers the confirmation again. A later failed or malformed read still shows on
   Service Health with Retry, without the milestones of the earlier answer.
 - The Service Health refresh control reads progress and diagnostics together. A failed health refresh withdraws the
   model roles and the Hermes receipt of the earlier answer.
@@ -402,9 +402,8 @@ The strip and the progress list follow these rules:
   a sign-in that stores nothing opens the prompt again. Several refusals at once share one prompt.
 - A 403 for the page's address or origin says that the core refused the address, on every card, on Service Health and
   after a confirmation. It never blames the owner token.
-- The refusal of a confirmation is not shown once its credential has been refused or replaced, also by another tab, or
-  once the page knows of the completion. After any other newer read, the page says only that the confirmation may not
-  have been recorded.
+- A failed confirmation is shown beside the setup steps, worded about the past: the core did not accept it, or it may
+  not have been recorded. The words go with completion, a new confirmation, or a refused or replaced credential.
 - A sign-in in another tab answers the prompt that is open here, and the waiting requests go on with it. Every
   credential change there also retires the reads and confirmations that are out here and reads again. A confirmation
   that hangs holds its button only under the credential it was sent with.
