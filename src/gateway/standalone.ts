@@ -927,7 +927,8 @@ export function createStandaloneGateway(
   return {
     status,
     authorized,
-    /** The credential the adapter uses. Agents quote hashes are HMACs under it. */
+    /** The loaded credential the adapter uses. Agents quote hashes are HMACs under it. It must differ from the owner
+     *  and link credentials. */
     gatewayToken: token,
     agentsStatus,
     agentsHeld,

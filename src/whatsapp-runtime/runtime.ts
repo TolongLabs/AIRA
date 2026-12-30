@@ -51,6 +51,8 @@ interface Attempt {
 }
 
 interface Running extends Attempt {
+  /** Its own id: what one bridge showed says nothing about the next. */
+  run: number
   key: string
   mode: BridgeMode
   bridge?: Bridge
@@ -64,6 +66,7 @@ interface Running extends Attempt {
 
 /** An account a bridge showed, with the attempt and generation of that bridge. */
 interface Observation {
+  run: number
   id: string
   attemptId: string | null
   generation: number
@@ -91,6 +94,10 @@ export function createRuntime(options: RuntimeOptions) {
   /** Observations that the core has not answered yet. */
   const unreported: Observation[] = []
   let running: Running | undefined
+  let runs = 0
+  let syncs = 0
+  /** The attempt whose code was scanned. A lost connection does not take that back. */
+  let scanned: string | null = null
   /** Settles when the last stopped child has gone, so that two bridges never overlap. */
   let stopping: Promise<void> = Promise.resolve()
   let isStopping = false
@@ -161,6 +168,7 @@ export function createRuntime(options: RuntimeOptions) {
   function onEvent(current: Running, event: Record<string, unknown>): void {
     if (running !== current) return
     if (event['event'] === 'qr') {
+      if (current.mode === 'pair' && scanned === current.attemptId) return
       if (current.mode === 'run') {
         abandon(current, 'logged_out')
         return
@@ -184,13 +192,14 @@ export function createRuntime(options: RuntimeOptions) {
       current.connected = true
       if (current.mode !== 'run') {
         // The code was scanned: the core takes it back at once.
+        scanned = current.attemptId
         dropCodes()
         reportNow()
         return
       }
-      const { attemptId, generation } = current
-      if (!unreported.some((seen) => seen.id === account && seen.attemptId === attemptId)) {
-        unreported.push({ id: account, attemptId, generation })
+      const { run, attemptId, generation } = current
+      if (!unreported.some((seen) => seen.id === account && seen.run === run)) {
+        unreported.push({ run, id: account, attemptId, generation })
         if (unreported.length > MAX_OUTBOX) unreported.shift()
       }
       // A second account is never the bound one: stop without waiting for the core.
@@ -237,7 +246,12 @@ export function createRuntime(options: RuntimeOptions) {
       }
       checkSession(options.sessionDir)
       if (mode === 'pair') markSession(options.sessionDir, answer.attemptId!)
-    } catch {
+    } catch (error) {
+      // A disk that fails ends nothing: it is tried again on the next answer. Only what the directory holds does.
+      if (typeof (error as NodeJS.ErrnoException).code === 'string') {
+        options.log('session.busy')
+        return
+      }
       options.log('session.refused')
       return fail(attempt, 'bridge_exited')
     }
@@ -254,7 +268,7 @@ export function createRuntime(options: RuntimeOptions) {
       }
       return false
     }
-    const current: Running = { ...attempt, mode, connected: false, codes: 0, reported: false }
+    const current: Running = { ...attempt, run: ++runs, mode, connected: false, codes: 0, reported: false }
     running = current
     try {
       current.bridge = await spawnBridge(
@@ -283,9 +297,13 @@ export function createRuntime(options: RuntimeOptions) {
     if (desired === 'pair' || desired === 'run') {
       if (running?.key === key || finished?.key === key) return
       await stopBridge()
+      // What an earlier bridge saw is judged before the next one starts.
+      if (unreported.length) return reportNow()
       await start(desired, answer)
       return
     }
+    // A pairing bridge that has to stop is over, and its attempt with it.
+    if (desired === 'idle' && running?.mode === 'pair') fail(running, 'interrupted')
     await stopBridge()
     if (desired !== 'unlink' || outbox.some((event) => event.type === 'unlinked')) return
     // Deleting cannot be undone, and stopping the bridge took time.
@@ -333,17 +351,24 @@ export function createRuntime(options: RuntimeOptions) {
     // What a `run` bridge has shown stays reported, connected or not.
     const shown =
       running?.mode === 'run' && running.account
-        ? { id: running.account, attemptId: running.attemptId, generation: running.generation }
+        ? { run: running.run, id: running.account, attemptId: running.attemptId, generation: running.generation }
         : null
+    const sending = seen ?? shown
+    // `connected` speaks of the bridge that the account came from, and in a pairing of the scan.
+    const connected =
+      running?.mode === 'pair'
+        ? scanned === running.attemptId
+        : (running?.connected ?? false) && (!sending || sending.run === running!.run)
     const answer = await options.client.sync({
       schemaVersion: 3,
       runtimeId,
+      seq: ++syncs,
       bundleId: options.bundleId,
       buildSha: options.buildSha,
       phase: phase(),
       session: session(),
-      account: seen ?? shown,
-      connected: running?.connected ?? false,
+      account: sending && { id: sending.id, attemptId: sending.attemptId, generation: sending.generation },
+      connected,
       attemptId: about?.attemptId ?? null,
       generation: about?.generation ?? null
     })
@@ -363,7 +388,9 @@ export function createRuntime(options: RuntimeOptions) {
       // The core takes a code only of a bridge it has heard of.
       if (next.type === 'code' && !running?.reported) return
       // What a bridge of this attempt saw is judged before the attempt ends.
-      const unjudged = (seen: Observation) => seen.attemptId === next.attemptId && seen.generation === next.generation
+      // An unlink deletes the whole attempt, so every observation of it goes first.
+      const unjudged = (seen: Observation) =>
+        seen.attemptId === next.attemptId && (next.type === 'unlinked' || seen.generation === next.generation)
       if (next.type !== 'code' && unreported.some(unjudged)) return
       const { until, ...body } = next
       // A code is sent with what is left of it at this moment, and not at all once nothing is.

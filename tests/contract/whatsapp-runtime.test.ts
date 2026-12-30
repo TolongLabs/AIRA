@@ -25,7 +25,13 @@ import { syntheticCreds } from '../fixtures/whatsapp-runtime/creds.mjs'
 import { tmpDir } from '../support/tmp.js'
 
 // A session directory that cannot be synced: the files are gone, their removal is not durable.
-const disk = vi.hoisted(() => ({ failSessionSync: false, onSessionList: undefined as (() => void) | undefined }))
+const disk = vi.hoisted(() => ({
+  failSessionSync: false,
+  onSessionList: undefined as (() => void) | undefined,
+  /** How many removals of session files succeed before one fails. */
+  removals: undefined as number | undefined
+}))
+const failure = () => Object.assign(new Error('EIO'), { code: 'EIO' })
 vi.mock('node:fs', async (load) => {
   const fs = await load<typeof import('node:fs')>()
   const sessions = new Set<number>()
@@ -36,14 +42,21 @@ vi.mock('node:fs', async (load) => {
     return fd
   }) as typeof fs.openSync
   const fsyncSync = (fd: number) => {
-    if (disk.failSessionSync && sessions.has(fd)) throw new Error('EIO')
+    if (disk.failSessionSync && sessions.has(fd)) throw failure()
     fs.fsyncSync(fd)
   }
   const readdirSync = ((path: string, options?: { withFileTypes?: boolean }) => {
     if (options?.withFileTypes && String(path).endsWith('/session')) disk.onSessionList?.()
     return fs.readdirSync(path, options as never)
   }) as typeof fs.readdirSync
-  return { ...fs, openSync, fsyncSync, readdirSync }
+  const rmSync: typeof fs.rmSync = (path, options) => {
+    if (disk.removals !== undefined && String(path).includes('/session/') && disk.removals-- === 0) {
+      disk.removals = undefined
+      throw failure()
+    }
+    fs.rmSync(path, options)
+  }
+  return { ...fs, openSync, fsyncSync, readdirSync, rmSync }
 })
 
 const ENV_KEYS = [
@@ -65,6 +78,7 @@ afterEach(async () => {
   vi.unstubAllEnvs()
   disk.failSessionSync = false
   disk.onSessionList = undefined
+  disk.removals = undefined
 })
 
 const until = (check: () => unknown) => vi.waitFor(check, { timeout: 8000, interval: 20 })
@@ -84,8 +98,12 @@ async function setup() {
     slowMs: 0,
     dropCodes: 0,
     hold: undefined as Promise<unknown> | undefined,
-    pause: undefined as Promise<unknown> | undefined
+    pause: undefined as Promise<unknown> | undefined,
+    /** The next answer says `idle`. */
+    idleOnce: false
   }
+  /** Everything sent, in the order it left. */
+  const wire: { type: string; connected?: boolean; account?: string }[] = []
   let held = 0
   const bundleCheck = { slowMs: 0 }
   const sessionCheck = { slowMs: 0 }
@@ -94,6 +112,8 @@ async function setup() {
   const client: LinkClient = {
     async sync(body) {
       if (net.down) return undefined
+      const { connected, account } = body as { connected: boolean; account: { id: string } | null }
+      wire.push({ type: 'sync', connected, ...(account ? { account: account.id } : {}) })
       const answer = await real.sync(body)
       const pause = net.pause
       if (pause) {
@@ -116,10 +136,15 @@ async function setup() {
         net.slowMs = 0
         net.down = true
       }
+      if (net.idleOnce && answer?.desired === 'pair') {
+        net.idleOnce = false
+        return { ...answer, desired: 'idle' }
+      }
       return answer
     },
     async event(body) {
       if (net.down) return false
+      wire.push({ type: (body as { type: string }).type })
       sent.push(body as Record<string, unknown>)
       if ((body as { type: string }).type === 'code' && net.dropCodes > 0) {
         net.dropCodes--
@@ -128,7 +153,7 @@ async function setup() {
       return real.event(body)
     }
   }
-  const start = (lossMs = 500) => {
+  const start = (lossMs = 500, syncMs = 20) => {
     const runtime = createRuntime({
       client,
       bridgeDir: bundle.dir,
@@ -147,7 +172,7 @@ async function setup() {
         sessionCheck.slowMs = 0
       },
       log: (event, reason) => events.push(reason ? `${event} ${reason}` : event),
-      syncMs: 20,
+      syncMs,
       lossMs,
       killMs: 300
     })
@@ -193,6 +218,7 @@ async function setup() {
     control,
     events,
     sent,
+    wire,
     net,
     bundleCheck,
     sessionCheck,
@@ -383,6 +409,88 @@ describe('managed WhatsApp runtime', () => {
     f.trigger('scanned')
     await until(async () => expect((await f.core.owner('/code', { attemptId })).status).toBe(409))
     expect(gone(f.bridge().pid)).toBe(false)
+  })
+
+  it('says connected only of the bridge that saw the account it sends', async () => {
+    const f = await setup()
+    f.start(1500, 300)
+    await f.ready()
+    const { pid } = f.bridge()
+    f.net.down = true
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    let release = () => {}
+    f.net.pause = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    f.net.down = false
+    await until(() => expect(f.held()).toBe(1))
+    // The bridge is back before the watchdog stops it, and the slow answer still allows a new one.
+    f.trigger('reconnect')
+    await until(() => expect(gone(pid)).toBe(true))
+    writeFileSync(join(f.control, 'account'), '123456789')
+    const from = f.wire.length
+    release()
+    await f.state('failed', 'wrong_account')
+    const other = f.wire.slice(from).filter((call) => call.connected && call.account === '1234567890')
+    expect(other).toEqual([])
+  })
+
+  it('remembers a scan although the connection is gone before it could report it', async () => {
+    const f = await setup()
+    f.start(5000)
+    const { attemptId } = await f.pair()
+    await until(async () => expect((await f.core.owner('/code', { attemptId })).status).toBe(200))
+    f.trigger('scanned-and-gone')
+    await until(async () => expect((await f.core.owner('/code', { attemptId })).status).toBe(409))
+    expect(f.wire.filter((call) => call.type === 'sync').at(-1)?.connected).toBe(true)
+  })
+
+  it('repeats an interrupted deletion before a pairing and does not end the attempt', async () => {
+    for (const interrupt of [() => (disk.removals = 1), () => (disk.failSessionSync = true)]) {
+      const f = await setup()
+      writeFileSync(join(f.session, 'a.json'), '{}')
+      writeFileSync(join(f.session, 'b.json'), '{}')
+      interrupt()
+      const runtime = f.start()
+      await until(async () => expect((await f.core.view()).state).toBe('prepared'))
+      await f.core.owner('/pair', { expectedGeneration: 0 })
+      await until(() => expect(f.events).toContain('session.busy'))
+      disk.failSessionSync = false
+      await until(() => expect(f.events).toContain('bridge.started'))
+      expect(f.sent.map((event) => event['type'])).not.toContain('failed')
+      await runtime.stop()
+    }
+  })
+
+  it('ends the attempt of a pairing bridge that it stopped on an idle answer', async () => {
+    const f = await setup()
+    f.start()
+    const { attemptId } = await f.pair()
+    await until(async () => expect((await f.core.owner('/code', { attemptId })).status).toBe(200))
+    f.net.idleOnce = true
+    await f.state('failed', 'interrupted')
+  })
+
+  it('sends no unlink confirmation while an observation of that attempt is open', async () => {
+    const f = await setup()
+    f.start(5000)
+    await f.ready()
+    await f.core.owner('/unlink', { expectedGeneration: (await f.core.view()).generation })
+    let release = () => {}
+    f.net.pause = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await until(() => expect(f.held()).toBe(1))
+    writeFileSync(join(f.control, 'account'), '123456789')
+    f.trigger('reconnect')
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    release()
+    await until(() => expect(f.wire.map((call) => call.type)).toContain('unlinked'))
+    const types = f.wire.slice(
+      0,
+      f.wire.findIndex((call) => call.type === 'unlinked')
+    )
+    expect(types.some((call) => call.account === '123456789')).toBe(true)
   })
 
   it('stops deleting as soon as its answer is stale, and finishes on a fresh one', async () => {

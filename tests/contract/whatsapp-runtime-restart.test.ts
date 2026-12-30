@@ -261,6 +261,22 @@ describe('two runtimes and a restarted core', () => {
     }
   })
 
+  it('takes only a positive answer as an acceptance', async () => {
+    for (const [status, body] of [
+      [200, '{}'],
+      [200, '{"accepted":false}'],
+      [200, '{"error":{"code":"gateway_failed"}}'],
+      [204, ''],
+      [200, 'not json']
+    ] as const) {
+      const server = createServer((_request, response) => response.writeHead(status).end(body))
+      servers.push(server)
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const client = createLinkClient(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, 'a'.repeat(64))
+      expect(await client.event({}), `${status} ${body}`).toBe(false)
+    }
+  })
+
   it('takes a 503 as no answer', async () => {
     const server = createServer((_request, response) => response.writeHead(503).end('{}'))
     servers.push(server)
