@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import (
     __version__, backup, compose, configure, diagnostics, hermes, hermes_versions,
-    install, launcher, login, operations, pack, update,
+    install, launcher, login, operations, pack, update, whatsapp,
 )
 from .result import CommandError, args_error, conflict_error, emit, error_envelope, ok_envelope, operational_error
 
@@ -115,6 +115,18 @@ def build_parser():
     action.add_argument("--apply",action="store_true")
     photos.add_argument("--disable",action="store_true")
     photos.add_argument("--yes",action="store_true")
+    wa = sub.add_parser("whatsapp", help="Manage the dedicated WhatsApp runtime.")
+    _globals(wa, True)
+    wa_sub = wa.add_subparsers(dest="whatsapp_command", required=True)
+    for name, text in (("prepare", "Prepare and start the runtime."), ("status", "Read-only runtime state."),
+                       ("remove", "Remove the runtime and its session.")):
+        entry = wa_sub.add_parser(name, help=text)
+        _globals(entry, True)
+        if name != "status":
+            mode = entry.add_mutually_exclusive_group(required=True)
+            mode.add_argument("--dry-run", action="store_true")
+            mode.add_argument("--apply", action="store_true")
+            entry.add_argument("--yes", action="store_true")
     update_parser = sub.add_parser("update", help="Verify and switch a standalone stable release.")
     _globals(update_parser, True)
     update_parser.add_argument("--image", help="Explicit loaded compatible fixture image.")
@@ -324,6 +336,8 @@ def main(argv=None, repo_root=None):
         elif command == "attach-web-photos":
             from . import standalone_photo
             result = standalone_photo.run_attach(args,op)
+        elif command == "whatsapp":
+            result = whatsapp.run_whatsapp(args, op)
         elif command == "update":
             home, _ = install.resolve_home(args.home)
             result = update.update_command(args, home, install.read_manifest(home), op)

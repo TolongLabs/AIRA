@@ -75,6 +75,7 @@ def install_runtime(repo_root):
     for source_path, name in (
         (Path(repo_root) / "deploy" / "standalone.compose.yml", "standalone.compose.yml"),
         (Path(repo_root) / "config.yml", "config.template.yml"),
+        (Path(repo_root) / "deploy" / "whatsapp.compose.yml", "whatsapp.compose.yml"),
         (Path(repo_root) / "deploy" / "gateway" / "standalone_adapter.py", "standalone_adapter.py"),
         (Path(repo_root) / "deploy" / "gateway" / "standalone_typed_adapter.py", "standalone_typed_adapter.py"),
         (Path(repo_root) / "deploy" / "gateway" / "standalone_document_adapter.py", "standalone_document_adapter.py"),

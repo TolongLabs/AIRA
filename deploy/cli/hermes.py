@@ -162,6 +162,9 @@ def _plan(args):
     home, manifest = selection["home"], selection["manifest"]
     if not manifest or manifest.mode != "standalone" or manifest.stage != "installed":
         _refuse("capability_unavailable", "Attach requires an installed standalone service.")
+    if os.path.lexists(home / "whatsapp" / "runtime.json"):
+        _refuse("whatsapp_runtime_active", "A managed WhatsApp runtime exists for this installation.",
+                "Run aira whatsapp remove --apply before attaching Hermes.")
     if set(selection["bindings"]) != {9881, 9890} or any(
         selection["bindings"][key][1] != value for key, value in ((9881, manifest.corePort), (9890, manifest.sitePort))
     ):

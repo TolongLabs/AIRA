@@ -363,6 +363,19 @@ def _recover_and_report(op: str, err: CommandError, home: Path, manifest, journa
     return result
 
 
+def _move_whatsapp_runtime(args, home: Path, manifest, warnings: list) -> None:
+    """Follow a committed update (docs/trd/whatsapp-runtime.md#host-commands). Never fails the update."""
+    if not os.path.lexists(home / "whatsapp" / "runtime.json"):
+        return
+    from . import whatsapp  # whatsapp imports this module
+
+    try:
+        whatsapp.apply(home, manifest, whatsapp.plan(args, home, manifest))
+    except (CommandError, OSError, ValueError, RuntimeError, compose.RunError, KeyboardInterrupt) as exc:
+        code = exc.code if isinstance(exc, CommandError) else "whatsapp_move_failed"
+        warnings.append(f"{code}: the WhatsApp runtime was not moved; run aira whatsapp prepare --apply.")
+
+
 def update_command(args, home, manifest, op) -> dict:
     """Run the standalone stable update; return the result envelope.
 
@@ -449,6 +462,7 @@ def update_command(args, home, manifest, op) -> dict:
                             _remove_journal(home)
                             warnings.append("Completed the journalled update before starting.")
                             manifest = install.read_manifest(home)
+                            _move_whatsapp_runtime(args, home, manifest, warnings)
                             pending = None
                 if pending is not None:
                     return _recover_and_report(op, operational_error("operation_interrupted", "An earlier update was interrupted.", "recover"),
@@ -590,6 +604,7 @@ def update_command(args, home, manifest, op) -> dict:
             except OSError:
                 # Committed; the candidate-match branch of the next run completes this safely.
                 warnings.append("Journal cleanup failed; the next update completes it safely.")
+            _move_whatsapp_runtime(args, home, manifest, warnings)
 
             report = install.observe(home, manifest)
             result = ok_envelope("update", op, report["state"], checks + report["checks"],
