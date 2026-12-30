@@ -471,11 +471,12 @@ it('keeps the shared Overview and one setup strip from first run until the owner
     // The owner follows the words of the page, on an installation that has only the example pack.
     const words = progress.locator('p').filter({ hasText: 'To let AIRA answer in a chat' })
     expect(await words.textContent()).toBe(
-      'To let AIRA answer in a chat, open the chat in Chats. ' +
+      'To let AIRA answer in a chat, open the chat in Chats and go to Access. ' +
         'Choose its character (Example on a new installation), check the preview and press Turn replies on.'
     )
     await words.getByRole('link', { name: 'Chats', exact: true }).click()
     await page.locator('tbody').getByRole('link').first().click()
+    await page.getByRole('tab', { name: 'Access', exact: true }).click()
     const block = page.getByRole('region', { name: 'Activate with a Character' })
     await block.getByRole('button', { name: /^Character, / }).click()
     await page.getByRole('option').filter({ hasText: 'Example · starter' }).click()

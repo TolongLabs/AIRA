@@ -144,8 +144,8 @@ function SetupList({ setup, refresh }: { setup: ReturnType<typeof useSetup>; ref
             ))}
           </ol>
           <p className="m-0">
-            To let AIRA answer in a chat, open the chat in <a href={dashboardHref('chats')}>Chats</a>. Choose its
-            character (Example on a new installation), check the preview and press Turn replies on.
+            To let AIRA answer in a chat, open the chat in <a href={dashboardHref('chats')}>Chats</a> and go to Access.
+            Choose its character (Example on a new installation), check the preview and press Turn replies on.
           </p>
           {setup.progress.next && (
             <div className="flex flex-wrap items-center gap-2">

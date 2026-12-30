@@ -584,8 +584,8 @@ The strip and the progress list follow these rules:
 - Standalone has no send form: `/chats/<id>/send` and its `settings#send` form show the capability notice.
 
 The example pack is the only character of a new installation, and [every picker offers it](#starter-selection). Service
-Health sends the owner to the Chats directory for this step: open the chat, choose its character, check the preview,
-then **Turn replies on**.
+Health sends the owner to the Chats directory for this step: open the chat, go to its **Access** tab, choose its
+character, check the preview, then **Turn replies on**.
 
 The model step links to the
 [shared model editor](dashboard-state.md#shared-model-editor), where the typed
