@@ -128,14 +128,19 @@ it('fits every sign-in view in any window without scrolling', async () => {
       const all = [...seen].join(' ')
       for (const part of [
         'cannot open your session',
-        'explain this',
+        'own words and shortens long messages',
+        'AI provider gets a message only when you reply “explain this”',
+        'names, projects, computers, apps, status and times',
+        'seven silent days',
+        '30 more days',
+        'stay for a year',
         'WhatsApp keeps',
         'backups after you delete',
         'history',
         'strongest protection'
       ])
         expect(all, at).toContain(part)
-      expect(seen.size, at).toBe(summarized ? 6 : 9)
+      expect(seen.size, at).toBe(summarized ? 7 : 10)
       while (await back.isVisible()) await back.click()
       await expect(page.getByRole('button', { name: 'Privacy Details' })).toBeFocused()
     }
@@ -236,7 +241,8 @@ it('recovers from faults, stops at the deadline and stays quiet between changes'
     state.status = 'waiting'
     state.left = 4
     await page.goto(url + 'waiting')
-    await expect(page.locator('#clock')).toContainText('0:0')
+    await expect(page.locator('#clock')).toHaveText(/^Expires in 0:0[1-4]$/)
+    await expect(page.locator('#clock')).toHaveText(/^Expires in 0:0[12]$/)
     state.http = 503
     await expect(page.locator('#expired')).toBeVisible({ timeout: 15000 })
 
@@ -248,6 +254,52 @@ it('recovers from faults, stops at the deadline and stays quiet between changes'
     await page.goBack()
     await expect(page.getByRole('checkbox')).not.toBeChecked()
     expect(errors).toEqual([])
+  } finally {
+    await browser.close()
+  }
+})
+
+it('never outlives the server deadline and leaves the copy button alone', async () => {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    await page.addInitScript(`Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => {} } })`)
+    const state = await open(page)
+    let polls = 0
+    // Each answer spends two seconds on its way back.
+    await page.route(url + 'oauth/connect/status*', async (route) => {
+      polls++
+      const left = state.left
+      await new Promise((done) => setTimeout(done, 2000))
+      await route.fulfill({ json: { status: state.status, left } })
+    })
+    state.left = 5
+    const started = Date.now()
+    await page.goto(url + 'waiting')
+    await expect(page.locator('#expired')).toBeVisible({ timeout: 8000 })
+    expect(Date.now() - started).toBeLessThan(6500)
+    const before = polls
+    await page.waitForTimeout(1500)
+    expect(polls).toBe(before)
+
+    // A claim without a copy changes nothing live. A late reset must not clear a newer confirmation.
+    await page.unroute(url + 'oauth/connect/status*')
+    state.left = 600
+    await page.goto(url + 'waiting')
+    const copy = page.locator('#approval .copy')
+    await expect(page.locator('#approval code')).toHaveText('link K7M4')
+    await page.evaluate(
+      `new MutationObserver((list) => (window.writes = (window.writes ?? 0) + list.length)).observe(document.querySelector('#approval .copy'), { childList: true, characterData: true, subtree: true })`
+    )
+    state.status = 'claimed'
+    await expect(page.locator('#approval code')).toHaveText('yes K7M4')
+    expect(await page.evaluate('window.writes ?? 0')).toBe(0)
+    await copy.click()
+    await page.waitForTimeout(1500)
+    await copy.click()
+    await page.waitForTimeout(1000)
+    await expect(copy).toHaveText('Copied', { timeout: 1 })
+    await expect(copy).toHaveText('Copy')
   } finally {
     await browser.close()
   }

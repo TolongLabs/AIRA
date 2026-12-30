@@ -459,3 +459,18 @@ test('an empty DM label uses the display name of the current identity only', asy
   assert.equal(status.status, 'approved')
   assert.equal(status.name, 'Display fixture')
 })
+
+test('an internal fault can be tried again and a bad request cannot', async () => {
+  const f = await fixture()
+  const flow = await f.start()
+  const read = f.runtime.storage.read
+  f.runtime.storage.read = () => {
+    throw new Error('disk fault')
+  }
+  const failed = await flow.poll()
+  f.runtime.storage.read = read
+  assert.equal(failed.status, 503)
+  assert.deepEqual(failed.data(), { error: 'temporarily_unavailable' })
+  assert.equal((await flow.poll()).status, 200)
+  assert.equal((await flow.poll(flow.page.cookie + 'x')).status, 400)
+})
