@@ -133,7 +133,7 @@ describe('docker lifecycle', () => {
       'docker unpause abc',
       'docker kill --signal SIGKILL abc',
       'docker rm -f abc',
-      'docker compose -f <install>/compose.yml create --pull never aira',
+      'docker compose -f <install>/compose.yml create --pull never --no-recreate aira',
       'docker start abc'
     ])
   })

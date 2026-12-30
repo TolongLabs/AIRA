@@ -4,7 +4,7 @@ import { writeFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PREVIOUS_START_MS } from '../../scripts/deploy-host.js'
 import type { Core } from '../../scripts/updater/host-ops.js'
-import { readJournal, type SwitchJournal, settle } from '../../scripts/updater/journal.js'
+import { readJournal, type SwitchJournal, settle, writeJournal } from '../../scripts/updater/journal.js'
 import { createFake, type Fake, PREVIOUS, PREVIOUS_IMAGE, TARGET, TARGET_IMAGE } from '../support/host-fake.js'
 
 beforeEach(() => {
@@ -311,5 +311,148 @@ describe('a start after a failed one', () => {
     }
     answers(fake, () => true)
     expect(await fake.run()).toMatchObject({ action: 'rollback_failed' })
+  })
+})
+
+describe('a start without a clear answer', () => {
+  /** The daemon starts the container and the answer is lost. Listings then fail for `blindMs`. */
+  function lost(fake: Fake, blindMs: number) {
+    let from = Number.POSITIVE_INFINITY
+    const start = fake.ops.start
+    fake.ops.start = async (id, ms) => {
+      await start(id, ms)
+      if (from === Number.POSITIVE_INFINITY && find(fake, TARGET_IMAGE)?.id === id) {
+        from = fake.now()
+        throw new Error('docker start timed out')
+      }
+    }
+    const containers = fake.ops.containers
+    fake.ops.containers = async (ms) => {
+      if (fake.now() >= from && fake.now() < from + blindMs) {
+        fake.advance(100)
+        throw new Error('inspect timed out')
+      }
+      return containers(ms)
+    }
+  }
+
+  it.each([
+    ['the next listing works', 0],
+    ['the listings fail for a while', 800]
+  ])('keeps a container that runs and gives it its window when %s', async (_name, blindMs) => {
+    const fake = createFake({ newReadyMs: 3000, rehearsalMs: 900 })
+    lost(fake, blindMs)
+    expect(await fake.run()).toMatchObject({ action: 'deployed' })
+    expect(count(fake, `create:${TARGET}`)).toBe(1)
+  })
+
+  it('removes nothing while no listing succeeds', async () => {
+    const fake = createFake({ newReadyMs: 1000 })
+    lost(fake, 4000)
+    let blindRemoves = 0
+    let startedAt = 0
+    fake.hooks.set(`start:${TARGET}`, () => {
+      startedAt = fake.now()
+    })
+    fake.hooks.set('remove', () => {
+      if (startedAt && fake.now() < startedAt + 4000) blindRemoves++
+    })
+    await fake.run()
+    expect(blindRemoves).toBe(0)
+  })
+})
+
+describe('retries of the public start', () => {
+  const portHeld = (fake: Fake, times: number, then: () => void = () => {}) => {
+    const start = fake.ops.start
+    fake.ops.start = async (id, ms) => {
+      if (find(fake, TARGET_IMAGE)?.id !== id || times-- <= 0) return start(id, ms)
+      then()
+      throw new Error('port is already allocated')
+    }
+  }
+
+  it('reads the head of main again in the first switch too', async () => {
+    const fake = createFake()
+    let moved = false
+    const current = fake.ops.targetCurrent
+    fake.ops.targetCurrent = async (commit, ms) => (await current(commit, ms)) && !moved
+    let starts = 0
+    portHeld(fake, 1, () => {
+      moved = true
+    })
+    fake.hooks.set(`start:${TARGET}`, () => {
+      starts++
+    })
+    expect(await fake.run()).toMatchObject({ action: 'rolled_back', reason: 'superseded' })
+    expect(starts).toBe(0)
+  })
+
+  it('begins none after the deadline', async () => {
+    const fake = createFake()
+    let killedAt = 0
+    const attempts: number[] = []
+    fake.hooks.set('kill', () => {
+      killedAt = fake.now()
+    })
+    portHeld(fake, 999, () => attempts.push(fake.now() - killedAt))
+    // A slow removal and create.
+    fake.hooks.set('remove', () => fake.advance(350))
+    expect(await fake.run()).toMatchObject({ action: 'rolled_back' })
+    expect(Math.max(...attempts)).toBeLessThanOrEqual(5500)
+  })
+
+  it('removes no unrelated container that appears during the create', async () => {
+    const fake = createFake()
+    const create = fake.ops.create
+    fake.ops.create = async (ms) => {
+      await create(ms)
+      if (find(fake, TARGET_IMAGE)) fake.world.cores = [...fake.world.cores, alien('exited')]
+      fake.ops.create = create
+    }
+    expect(await fake.run()).toMatchObject({ action: 'rollback_failed' })
+    expect(fake.world.cores.map((core) => core.id)).toContain('alien')
+  })
+})
+
+describe('a restart that fails', () => {
+  /** The first start of each listed container finds the port taken. A second one would run it without the port. */
+  function failing(fake: Fake, id: () => string) {
+    const starts: string[] = []
+    const start = fake.ops.start
+    fake.ops.start = async (target, ms) => {
+      starts.push(target)
+      if (target === id() && starts.filter((item) => item === target).length === 1) throw new Error('port is taken')
+      return start(target, ms)
+    }
+    return starts
+  }
+
+  it('is not repeated: recovery makes a fresh container of the same image', async () => {
+    const fake = await diedWithCandidate({ newReadyMs: 1000 })
+    const journal = await journalOf(fake)
+    await settle(fake.ops, fake.installDir, journal, 5000)
+    const id = find(fake, TARGET_IMAGE)!.id
+    find(fake, TARGET_IMAGE)!.status = 'exited'
+    const starts = failing(fake, () => id)
+    expect(await settle(fake.ops, fake.installDir, await journalOf(fake), 5000)).toBe(true)
+    expect(starts.filter((item) => item === id)).toHaveLength(1)
+    expect(fake.world.cores).toHaveLength(1)
+    expect(find(fake, TARGET_IMAGE)!.id).not.toBe(id)
+    expect(find(fake, TARGET_IMAGE)!.status).toBe('running')
+  })
+
+  it('is not repeated by the recovery of a first provisioning', async () => {
+    const fake = createFake({ state: 'absent', dbBytes: 0 })
+    await fake.dieAt(`start:${TARGET}`)
+    const journal = (await readJournal(fake.installDir))!
+    const id = find(fake, TARGET_IMAGE)!.id
+    await writeJournal(fake.installDir, { ...journal, live: id, liveImage: TARGET_IMAGE })
+    find(fake, TARGET_IMAGE)!.status = 'exited'
+    const starts = failing(fake, () => id)
+    expect(await fake.run()).toMatchObject({ action: 'recovered' })
+    expect(starts.filter((item) => item === id)).toHaveLength(1)
+    expect(find(fake, TARGET_IMAGE)!.id).not.toBe(id)
+    expect(find(fake, TARGET_IMAGE)!.status).toBe('running')
   })
 })

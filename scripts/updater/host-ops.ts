@@ -326,7 +326,7 @@ export async function createHostOps(options: HostOpsOptions): Promise<HostOps> {
     },
 
     async create(timeoutMs = LIFECYCLE_TIMEOUT_MS) {
-      await compose(['create', '--pull', 'never', 'aira'], timeoutMs)
+      await compose(['create', '--pull', 'never', '--no-recreate', 'aira'], timeoutMs)
     },
 
     async start(id, timeoutMs = LIFECYCLE_TIMEOUT_MS) {

@@ -41,8 +41,12 @@ const common = {
   targetImageId: image,
   /** Every container this deploy created, written before its start. No other new container is ever acted on. */
   created: z.array(z.string().min(1)).default([]),
-  /** The first container that answered ready. No step replaces it. */
+  /** The container that first answered ready, or a fresh one of the same image in its place. */
   live: z.string().min(1).optional(),
+  /** Its image. No step starts another one instead. */
+  liveImage: image.optional(),
+  /** A live container that recovery started once. It is never started a second time. */
+  restarted: z.string().min(1).optional(),
   /** Exactly the install files, each once and in the order they are written. Names, never paths. */
   files: z.tuple([entry('compose.yml'), entry('config.yml'), entry('.env')])
 }
@@ -197,8 +201,9 @@ const same = (a: string[], b: string[]) => a.join('\n') === b.join('\n')
  * Create, look, start (docs/trd/deployment.md#create-look-start). Every command is awaited and nothing is retried
  * beside the caller. A container that does not match is removed and never started. Its id is written to the journal
  * before its start. A start that failed is not repeated on the same container: Docker would then run it without its
- * port. `started` is false when no start succeeded by the deadline; the id is then the only one a late start can still
- * reach. `current` is asked before each start.
+ * port. After a start without a clear answer nothing is removed until a listing succeeded, and a container that runs
+ * with its port counts as started. No retry begins after the deadline. `started` is false when no start succeeded by
+ * then; the id is then the only one a late start can still reach. `current` is asked before each start.
  */
 export async function launch(
   ops: HostOps,
@@ -206,29 +211,37 @@ export async function launch(
   journal: Journal,
   want: Expected,
   deadline: number,
-  current?: () => Promise<boolean>
+  current?: (timeoutMs: number) => Promise<boolean>
 ): Promise<{ id: string; started: boolean }> {
   const left = () => Math.max(MIN_COMMAND_MS, deadline - ops.now().getTime())
-  while (true) {
-    const id = await create(ops, installDir, journal, want, left)
-    if (current && !(await current())) {
+  const over = () => ops.now().getTime() >= deadline
+  const wait = () => ops.sleep(Math.max(0, Math.min(MIN_COMMAND_MS / 5, deadline - ops.now().getTime())))
+  let id = await create(ops, installDir, journal, want, left)
+  for (let retry = false; ; retry = true) {
+    if (current && !(await current(left()))) {
       await ops.remove(id, left())
       throw new Superseded('The head of main moved')
     }
+    if (retry && over()) return { id, started: false }
     try {
       await ops.start(id, left())
       return { id, started: true }
     } catch {
-      // A start that failed may have landed. Then readiness judges it.
-      const made = await ops.containers(left()).catch(() => undefined)
-      const now = made?.find((item) => item.id === id)
-      if (now && runs(now) && !now.unbound) return { id, started: false }
+      // The daemon may have started it all the same, so only a listing says what there is.
     }
+    let listed = await ops.containers(left()).catch(() => undefined)
+    while (!listed) {
+      if (over()) return { id, started: false }
+      await wait()
+      listed = await ops.containers(left()).catch(() => undefined)
+    }
+    const now = listed.find((item) => item.id === id)
+    if (now && runs(now) && !now.unbound) return { id, started: true }
     // Docker may not have released the port yet.
-    const rest = deadline - ops.now().getTime()
-    if (rest <= 0) return { id, started: false }
-    await ops.sleep(Math.min(MIN_COMMAND_MS / 5, rest))
+    await wait()
+    if (over()) return { id, started: false }
     await ops.remove(id, left())
+    id = await create(ops, installDir, journal, want, left)
   }
 }
 
@@ -246,6 +259,7 @@ async function create(
   for (const old of cores) await ops.remove(old.id, left())
   await ops.create(left())
   const made = await ops.containers(left())
+  refuseForeign(journal, made)
   const [core] = made
   const good =
     made.length === 1 &&
@@ -254,12 +268,42 @@ async function create(
     same(core!.mounts, want.mounts) &&
     same(core!.ports, want.ports)
   if (!good) {
-    for (const item of made) if (!runs(item)) await ops.remove(item.id, left())
+    for (const item of made) if (item.status === 'created') await ops.remove(item.id, left())
     throw new SafeError('The created container does not match the files')
   }
   journal.created.push(core!.id)
   await writeJournal(installDir, journal)
   return core!.id
+}
+
+/**
+ * Brings back the live core, which answered once. Its container is started once. A container whose start failed is
+ * never started again: Docker would run it without its port. A fresh one of the same image then takes its place.
+ */
+export async function revive(
+  ops: HostOps,
+  installDir: string,
+  journal: Journal,
+  cores: Core[],
+  previous: Expected | undefined
+): Promise<void> {
+  const kept = cores.find((core) => core.id === journal.live)
+  if (kept && journal.restarted !== kept.id) {
+    journal.restarted = kept.id
+    await writeJournal(installDir, journal)
+    try {
+      return await ops.start(kept.id, RECOVERY_LAUNCH_MS)
+    } catch {
+      // A start that landed all the same is left to run.
+      const now = (await ops.containers()).find((core) => core.id === kept.id)
+      if (now && runs(now) && !now.unbound) return
+    }
+  }
+  const want = journal.liveImage === journal.targetImageId ? await ops.installed() : previous
+  if (!want || want.imageId !== journal.liveImage) throw new SafeError('The files no longer select the live image')
+  const made = await launch(ops, installDir, journal, want, ops.now().getTime() + RECOVERY_LAUNCH_MS)
+  journal.live = made.id
+  await writeJournal(installDir, journal)
 }
 
 /**
@@ -285,17 +329,16 @@ async function reconcile(ops: HostOps, installDir: string, journal: SwitchJourna
   }
   refuseForeign(journal, cores)
   const running = cores.find(runs)
-  const live = cores.find((core) => core.id === journal.live)
   // The files follow the core that runs, or the one that once answered. Else the previous version is to start.
-  const wanted = journal.phase === 'committed' ? followed : ((running ?? live)?.imageId ?? previous.imageId)
+  const wanted = journal.phase === 'committed' ? followed : (running?.imageId ?? journal.liveImage ?? previous.imageId)
   if (wanted !== followed && wanted === previous.imageId) await restorePrevious(ops, installDir, journal)
   else if (wanted !== followed && wanted === journal.targetImageId) {
     await installFiles(installDir, journal)
     await ops.tag(journal.targetImageId, ops.ref(journal.target))
   }
   if (!running) {
-    // A core that answered once is started again, never replaced.
-    if (live) await ops.start(live.id, RECOVERY_LAUNCH_MS)
+    // A core that answered once is brought back, never replaced by another image.
+    if (journal.live) await revive(ops, installDir, journal, cores, previous)
     else {
       const want = journal.phase === 'committed' ? await ops.installed() : previous
       await launch(ops, installDir, journal, want, ops.now().getTime() + RECOVERY_LAUNCH_MS)
@@ -348,6 +391,7 @@ export async function settle(
   }
   const commit = async (core: Core) => {
     journal.live = core.id
+    journal.liveImage = core.imageId
     // The files already follow a new core only when this look reconciled them.
     if (reconciled && core.imageId === journal.targetImageId && core.id !== journal.previous.container)
       journal.phase = 'committed'
