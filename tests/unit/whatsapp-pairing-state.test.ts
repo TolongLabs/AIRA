@@ -170,6 +170,10 @@ describe('WhatsApp pairing answers', () => {
       view({ ...open, attemptId: null }),
       view({ ...open, expiresAt: null }),
       view({ ...open, expiresAt: 'soon' }),
+      view({ ...open, expiresAt: '2099' }),
+      view({ ...open, expiresAt: '2030-01-01T00:03:00' }),
+      view({ attemptId: 'fixture-attempt' }),
+      view({ state: 'absent', attemptId: 'fixture-attempt' }),
       view({ ...open, account: '1234567890' }),
       view({ account: '1234567890' }),
       view({ ...linked, account: null }),
@@ -194,7 +198,8 @@ describe('WhatsApp pairing answers', () => {
       { modules: code.modules.replace('1', '2') },
       { size: 22, modules: '1'.repeat(484) },
       { size: 17, modules: '1'.repeat(289) },
-      { expiresAt: undefined }
+      { expiresAt: undefined },
+      { expiresAt: '2099' }
     ]) {
       answers({ ...code, ...patch })
       await expect(core.whatsAppCode('fixture-attempt')).rejects.toMatchObject(failed)
@@ -214,5 +219,17 @@ describe('WhatsApp pairing answers', () => {
       expect((await core.whatsAppCode('fixture-attempt')).deadline).toBeLessThanOrEqual(performance.now())
       vi.useRealTimers()
     }
+  })
+
+  it('counts from the start of the request, so an answer that arrives after its expiry is already spent', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance'], now: Date.parse('2030-01-01T00:00:00.000Z') })
+    const code = { size: 21, modules: '1'.repeat(441), expiresAt: '2030-01-01T00:00:03.000Z' }
+    useCoreTransport(async () => {
+      vi.advanceTimersByTime(4000)
+      return new Response(JSON.stringify(code), { headers: { date: 'Tue, 01 Jan 2030 00:00:00 GMT' } })
+    })
+    const { deadline } = await core.whatsAppCode('fixture-attempt')
+    expect(deadline).toBeLessThanOrEqual(performance.now())
+    expect(codeExpired(deadline, performance.now())).toBe(true)
   })
 })

@@ -128,7 +128,7 @@ function StatusList({
 function SetupList({ setup, refresh }: { setup: ReturnType<typeof useSetup>; refresh: () => void }) {
   const chats = useCoreRead(core.checkedChats, setup.tick)
   return (
-    <section className="dashboard-pane">
+    <section className="dashboard-pane health-setup">
       <h2 className="dashboard-pane-title">Setup Progress</h2>
       {setup.progress ? (
         <>
@@ -178,9 +178,9 @@ export function StandaloneHealth() {
     media: 'Vision'
   }
   return (
-    <div className="system-health">
+    <div className="system-health standalone-health">
       <SetupList setup={setup} refresh={refresh} />
-      <WhatsAppPairing onChange={setup.reload} />
+      <WhatsAppPairing />
       <section className="dashboard-pane health-diagnostics">
         <h2 className="dashboard-pane-title">Core Diagnostics</h2>
         {!health && !healthError ? (
@@ -221,7 +221,7 @@ export function StandaloneHealth() {
           </ul>
         </section>
       )}
-      <section className="dashboard-pane">
+      <section className="dashboard-pane health-hermes">
         <h2 className="dashboard-pane-title">Hermes Route</h2>
         {!health && !healthError ? (
           <Loading>Loading Hermes status…</Loading>

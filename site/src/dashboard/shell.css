@@ -1187,6 +1187,25 @@ body:has(.dashboard-shell) {
     grid-column: 1 / -1;
     grid-row: 3;
   }
+  /* Standalone keeps the advanced Hermes path straight under pairing; the readbacks take the other column. */
+  .standalone-health {
+    grid-template-rows: auto auto auto;
+  }
+  .standalone-health > .health-setup {
+    grid-area: 1 / 1;
+  }
+  .standalone-health > .health-pairing {
+    grid-area: 2 / 1;
+  }
+  .standalone-health > .health-hermes {
+    grid-area: 3 / 1;
+  }
+  .standalone-health > .health-diagnostics {
+    grid-area: 1 / 2;
+  }
+  .standalone-health > .health-roles {
+    grid-area: 2 / 2;
+  }
   .dashboard-view .lib-dash-cols,
   .dashboard-view .automations-layout,
   .dashboard-view .mkd-grid {

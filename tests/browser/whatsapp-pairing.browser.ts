@@ -311,6 +311,21 @@ it('pairs, confirms and unlinks by keyboard, and keeps the code inside its drawi
     .waitFor()
   expect(await code(page).count()).toBe(0)
   expect(await spoken(page).textContent()).toBe('')
+  const downloads: string[] = []
+  page.on('download', (download) => downloads.push(download.url()))
+  const leaked = async () => {
+    const places = JSON.stringify([
+      page.url(),
+      await page.title(),
+      await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }])),
+      await page.evaluate('navigator.clipboard.readText()'),
+      console,
+      core.logs,
+      downloads
+    ])
+    return [ACCOUNT, OTHER].filter((account) => places.includes(account))
+  }
+  expect(await leaked()).toEqual([])
   await capture(page, 'pairing-linked')
   await press(page, 'Confirm +' + ACCOUNT)
   await title(page, 'Account Linked')
@@ -325,6 +340,7 @@ it('pairs, confirms and unlinks by keyboard, and keeps the code inside its drawi
   await runtime.connected()
   await refocus(page)
   await pane(page).getByText('Online', { exact: true }).waitFor()
+  expect(await leaked()).toEqual([])
   await capture(page, 'pairing-ready')
   for (const width of [396, 320]) {
     await page.setViewportSize({ width, height: 704 })
@@ -365,6 +381,8 @@ it('pairs, confirms and unlinks by keyboard, and keeps the code inside its drawi
   await pane(page)
     .getByText('You unlinked the account. Remove the device under Linked devices on the phone.', { exact: true })
     .waitFor()
+  expect(await leaked()).toEqual([])
+  expect(downloads).toEqual([])
   await capture(page, 'pairing-unlinked')
   for (const sentinel of [FIRST, SECOND]) expect(await exposed()).not.toContain(sentinel)
   expect(hostRequests).toEqual([])
@@ -461,6 +479,7 @@ it('shows the current state after a stale action, a damaged record and a stopped
   )
   await press(first.page, 'Show Code')
   await pane(first.page).getByText('A Hermes profile is attached. Disconnect it first.', { exact: false }).waitFor()
+  await pane(first.page).getByText('This changed elsewhere. The current state is shown.', { exact: true }).waitFor()
   await title(first.page, 'Link a Dedicated Account')
   await first.page.unroute('**/owner-api/core/whatsapp/pair')
 
@@ -468,6 +487,7 @@ it('shows the current state after a stale action, a damaged record and a stopped
   await title(first.page, 'Scan This Code with the Bot Phone')
   await press(second.page, 'Show Code')
   await changed(second.page)
+  await pane(second.page).getByText('The WhatsApp connection changed in another session.', { exact: false }).waitFor()
   await title(second.page, 'Scan This Code with the Bot Phone')
   expect(pairs).toBe(1)
   expect((await core.view()).generation).toBe(1)
@@ -703,6 +723,11 @@ it('treats an action that is never answered as unknown, and refuses an unlink th
     .getByText(/The result of that action is unknown\./)
     .waitFor({ timeout: 25_000 })
   await first.page.unroute('**/owner-api/core/whatsapp/pair')
+  await first.page.route('**/owner-api/core/whatsapp', () => undefined)
+  await refocus(first.page)
+  await pane(first.page).getByRole('button', { name: 'Retry', exact: true }).waitFor({ timeout: 25_000 })
+  await first.page.unroute('**/owner-api/core/whatsapp')
+  await press(first.page, 'Retry')
 
   await press(first.page, 'Show Code')
   await title(first.page, 'Scan This Code with the Bot Phone')
@@ -711,6 +736,19 @@ it('treats an action that is never answered as unknown, and refuses an unlink th
   await title(first.page, 'Account Linked')
   const second = await open(core, await first.page.context().newPage())
   await title(second.page, 'Account Linked')
+
+  // An Unlink with an unknown result leaves the keyboard somewhere in the pane.
+  await first.page.route('**/owner-api/core/whatsapp/unlink', (route) => route.fulfill({ status: 500, json: {} }))
+  await press(first.page, 'Unlink')
+  await press(first.page, 'Unlink', unlinkDialog(first.page))
+  await unlinkDialog(first.page).waitFor({ state: 'hidden' })
+  await pane(first.page)
+    .getByText(/This is the state now\./)
+    .waitFor()
+  await expect
+    .poll(() => pane(first.page).evaluate((element) => element.contains(element.ownerDocument.activeElement)))
+    .toBe(true)
+  await first.page.unroute('**/owner-api/core/whatsapp/unlink')
 
   const unlink = async (page: Page) => {
     await press(page, 'Unlink')
@@ -724,6 +762,185 @@ it('treats an action that is never answered as unknown, and refuses an unlink th
   await pane(second.page).getByText('This changed elsewhere. The current state is shown.', { exact: true }).waitFor()
   expect((await core.view()).generation).toBe(generation)
 }, 90_000)
+
+const unlinkDialog = (page: Page) => page.getByRole('dialog', { name: 'Unlink This WhatsApp Account?' })
+
+/** A standalone page with a pairing under way, and the runtime behind it. */
+async function scanning() {
+  const core = await installation()
+  const runtime = fakeRuntime(core)
+  await runtime.run()
+  const opened = await open(core)
+  await signIn(opened.page, core.token)
+  await press(opened.page, 'Show Code')
+  await title(opened.page, 'Scan This Code with the Bot Phone')
+  return { core, runtime, page: opened.page }
+}
+
+/** Another owner client. */
+async function owner(core: Installation, path: string, body: unknown) {
+  const response = await fetch(core.origin + '/owner-api/core/whatsapp/' + path, {
+    method: 'POST',
+    headers: { 'x-tolongai-token': core.token, 'content-type': 'application/json' },
+    body: JSON.stringify(body)
+  })
+  expect(response.ok).toBe(true)
+}
+
+it('never draws a code whose answer arrived after its expiry', async () => {
+  const { runtime, page } = await scanning()
+  let late = 0
+  await page.route('**/owner-api/core/whatsapp/code', async (route) => {
+    const response = await route.fetch()
+    if (response.ok()) await new Promise((done) => setTimeout(done, 4000))
+    await route.fulfill({ response })
+    if (response.ok()) late++
+  })
+  await runtime.code(FIRST, 3000)
+  await expect.poll(() => late, { timeout: 10_000 }).toBe(1)
+  for (let look = 0; look < 10; look++) {
+    expect(await code(page).count()).toBe(0)
+    await page.waitForTimeout(100)
+  }
+}, 60_000)
+
+it('turns to the damaged view from a code request or an action, and setup reads again', async () => {
+  for (const through of ['code', 'unlink'] as const) {
+    const { core, runtime, page } = await scanning()
+    if (through === 'unlink') {
+      await runtime.linked()
+      await press(page, 'Confirm +' + ACCOUNT)
+      await title(page, 'Account Linked')
+      await page.getByRole('listitem').filter({ hasText: 'WhatsApp Route: Done' }).waitFor()
+    } else await runtime.code(FIRST, 2000)
+    // The state read stalls, so only the refused request can tell.
+    const reads = await hold(page, 'whatsapp')
+    runtime.silence()
+    writeFileSync(join(core.root, 'standalone', 'whatsapp.json'), '{ not json')
+    if (through === 'unlink') {
+      await press(page, 'Unlink')
+      await press(page, 'Unlink', unlinkDialog(page))
+    } else {
+      // The request after the shown code has expired is refused.
+      await page.route('**/owner-api/core/whatsapp/code', (route) =>
+        route.fulfill({ status: 503, json: { error: 'whatsapp_unavailable' } })
+      )
+    }
+    await pane(page)
+      .getByRole('alert')
+      .getByText('The private WhatsApp state is damaged or was replaced.', { exact: false })
+      .waitFor({ timeout: 8000 })
+    expect(await buttons(page).count()).toBe(0)
+    expect(await number(page, ACCOUNT).count()).toBe(0)
+    expect(await code(page).count()).toBe(0)
+    if (through === 'unlink')
+      await page.getByRole('listitem').filter({ hasText: 'WhatsApp Route: Not Done' }).waitFor({ timeout: 5000 })
+    await reads.release()
+  }
+}, 90_000)
+
+it('tells every view when an action settles, also after the pane has gone', async () => {
+  const { runtime, page } = await scanning()
+  await runtime.linked()
+  let release: () => void = () => {}
+  const released = new Promise<void>((done) => (release = done))
+  await page.route('**/owner-api/core/whatsapp/confirm', async (route) => {
+    await released
+    await route.continue()
+  })
+  await press(page, 'Confirm +' + ACCOUNT)
+  // While it is out, no other action is offered as usable.
+  for (const button of await buttons(page).all())
+    await expect.poll(() => button.getAttribute('aria-disabled')).toBe('true')
+  await page.getByRole('link', { name: 'Overview', exact: true }).click()
+  const strip = page.getByRole('region', { name: 'Setup', exact: true })
+  await strip.getByText('0 of 5 Steps Done', { exact: true }).waitFor()
+  release()
+  await strip.getByText('1 of 5 Steps Done', { exact: true }).waitFor({ timeout: 8000 })
+}, 60_000)
+
+it('announces a new attempt anew, and closes the Unlink question when another client removes the link', async () => {
+  const { core, runtime, page } = await scanning()
+  const first = await core.view()
+  await owner(core, 'cancel', { attemptId: first.attemptId })
+  core.clock.offset = -148_000
+  await runtime.sync()
+  await refocus(page)
+  await press(page, 'New Code')
+  await expect.poll(() => spoken(page).textContent(), { timeout: 10_000 }).toBe('30 seconds left to scan.')
+  const hidden = (state: 'hidden' | 'visible') =>
+    page.evaluate(
+      state === 'hidden'
+        ? `Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+           document.dispatchEvent(new Event('visibilitychange'))`
+        : `delete document.visibilityState
+           document.dispatchEvent(new Event('visibilitychange'))`
+    )
+  await hidden('hidden')
+  const short = await core.view()
+  await owner(core, 'cancel', { attemptId: short.attemptId })
+  core.clock.offset = 0
+  await runtime.sync()
+  await owner(core, 'pair', { expectedGeneration: short.generation })
+  await hidden('visible')
+  await expect.poll(() => spoken(page).textContent()).toMatch(/^(3 minutes|2 minutes \d+ seconds) left to scan\.$/)
+
+  await runtime.linked()
+  await press(page, 'Confirm +' + ACCOUNT)
+  await title(page, 'Account Linked')
+  await press(page, 'Unlink')
+  await unlinkDialog(page).waitFor()
+  await owner(core, 'unlink', { expectedGeneration: (await core.view()).generation })
+  await refocus(page)
+  await unlinkDialog(page).waitFor({ state: 'hidden' })
+  await title(page, 'Account Unlinked')
+  await focused(page)
+}, 90_000)
+
+/** The measured boxes of the panes named by their headings. */
+async function boxes(page: Page, names: string[]) {
+  await page.locator('.system-health .workspace-loading').first().waitFor({ state: 'detached' })
+  return Promise.all(
+    names.map(async (name) => {
+      const section = page.locator('.system-health > section').filter({
+        has: page.getByRole('heading', { level: 2, name, exact: true })
+      })
+      return (await section.boundingBox())!
+    })
+  )
+}
+type Box = Awaited<ReturnType<typeof boxes>>[number]
+const below = (upper: Box, lower: Box) => {
+  expect(lower.y).toBeGreaterThanOrEqual(upper.y + upper.height)
+  expect(Math.abs(lower.x - upper.x)).toBeLessThanOrEqual(1)
+  expect(Math.abs(lower.width - upper.width)).toBeLessThanOrEqual(1)
+}
+
+it('keeps the Hermes route below the pairing pane at every width', async () => {
+  const core = await installation()
+  const { page } = await open(core)
+  await signIn(page, core.token)
+  await title(page, 'Prepare the WhatsApp Runtime')
+  for (const [width, height] of [
+    [1440, 810],
+    [761, 704],
+    [396, 704],
+    [320, 704]
+  ] as const) {
+    await page.setViewportSize({ width, height })
+    const [setup, pairing, hermes, diagnostics] = (await boxes(page, [
+      'Setup Progress',
+      'WhatsApp Connection',
+      'Hermes Route',
+      'Core Diagnostics'
+    ])) as [Box, Box, Box, Box]
+    below(setup, pairing)
+    // The wide layout puts Hermes straight under pairing. The phone stack keeps it under, after the rest.
+    if (width > 760) below(pairing, hermes)
+    else expect(hermes.y).toBeGreaterThanOrEqual(pairing.y + pairing.height)
+    if (width > 760) expect(diagnostics.x).toBeGreaterThanOrEqual(setup.x + setup.width)
+  }
+}, 60_000)
 
 it('keeps a valid code and drops an expired one whatever the browser clock says', async () => {
   const core = await installation()
@@ -755,8 +972,9 @@ it('keeps a valid code and drops an expired one whatever the browser clock says'
 }, 90_000)
 
 it('shows no pane and requests no runtime route on a legacy installation', async () => {
-  const host = createServer((_request, response) => {
-    response.writeHead(200, { 'content-type': 'application/json' }).end('{}')
+  const host = createServer((request, response) => {
+    const body = request.url === '/api/dashboard' ? { services: { 'AIRA Core': 'active' }, brain: {} } : {}
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body))
   })
   await new Promise<void>((done) => host.listen(0, '127.0.0.1', done))
   closers.push(() => host.close())
@@ -770,6 +988,12 @@ it('shows no pane and requests no runtime route on a legacy installation', async
   const page = await context.newPage()
   const requests: string[] = []
   page.on('request', (request) => requests.push(request.url()))
+  // One model role, so that the host layout's full-width row is on the page too.
+  await page.route('**/owner-api/core/health', (route) =>
+    route.fulfill({
+      json: { status: 'ready', activeTurns: 0, roles: { main: { configured: true, breakerOpen: false } } }
+    })
+  )
   await page.goto(origin + '/app/preview/system/health')
   await page.getByPlaceholder('owner token').fill('fixture-owner')
   await page.getByRole('button', { name: 'Sign in' }).click()
@@ -778,6 +1002,19 @@ it('shows no pane and requests no runtime route on a legacy installation', async
   await page.waitForTimeout(1500)
   expect(await paneHeading(page).count()).toBe(0)
   expect(await page.getByRole('heading', { name: 'Hermes Route' }).count()).toBe(0)
+  const names = ['Service Health', 'Core Diagnostics', 'Model Roles', 'Deployment Configuration']
+  const [services, diagnostics, roles, config] = (await boxes(page, names)) as [Box, Box, Box, Box]
+  expect(diagnostics.x).toBeGreaterThanOrEqual(services.x + services.width)
+  expect(Math.abs(diagnostics.y - services.y)).toBeLessThanOrEqual(1)
+  below(diagnostics, config)
+  expect(roles.y).toBeGreaterThanOrEqual(Math.max(services.y + services.height, config.y + config.height))
+  expect(Math.abs(roles.x - services.x)).toBeLessThanOrEqual(1)
+  expect(Math.abs(roles.x + roles.width - (config.x + config.width))).toBeLessThanOrEqual(1)
+  await page.setViewportSize({ width: 396, height: 704 })
+  const stacked = (await boxes(page, names)) as [Box, Box, Box, Box]
+  below(stacked[0], stacked[1])
+  below(stacked[1], stacked[2])
+  below(stacked[2], stacked[3])
   await refocus(page)
   await page.goto(origin + '/app/preview/overview')
   await page.locator('.operations-board').waitFor()
