@@ -1091,6 +1091,8 @@ for (const action of ['save', 'apply'] as const)
       }
       const before = revisionOf(fixture)
       const other = await page.context().newPage()
+      // It only stores a credential. A request of its own would be refused and clear the one that this page sends.
+      await other.route('**/owner-api/**', (route) => route.abort())
       await other.goto(fixture.origin + '/app/preview/system/appearance')
       let release = () => {}
       let sends = 0
