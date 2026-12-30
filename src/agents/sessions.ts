@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { Db } from '../storage/database.js'
 import { type DeliverySettings, mayDeliver } from '../turn/deliver.js'
 import { allowedDm } from './membership.js'
+import { quietAfter } from './render.js'
 import { requireTextSlot } from './spool.js'
 import {
   type Actor,
@@ -92,6 +93,15 @@ export function createSessions(runtime: AgentRuntime, options: Options) {
       )
       return { statusOnly: session.statusOnly, maxWait: cap(actor) }
     })
+
+  /** The caller proves nothing, so this only ages the row, and the next tool call undoes it. */
+  const leave: AgentsService['leave'] = (clientSessionId) => {
+    const key = createHash('sha256').update(clientSessionId).digest('hex')
+    const quiet = new Date(+runtime.now() - quietAfter * 60_000).toISOString()
+    storage.tx((db) =>
+      db.prepare('UPDATE agent_session SET last_seen_at=? WHERE client_key=? AND last_seen_at>?').run(quiet, key, quiet)
+    )
+  }
 
   function note(
     actor: Actor,
@@ -216,5 +226,5 @@ export function createSessions(runtime: AgentRuntime, options: Options) {
     if ('question_id' in result) return result
     return { delivery: result.delivery, repeated: true }
   }
-  return { inspect, checkIn, report, ask }
+  return { inspect, checkIn, leave, report, ask }
 }

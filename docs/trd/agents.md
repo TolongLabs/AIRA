@@ -5,15 +5,16 @@ change native permissions or answer a permission prompt. It runs on the legacy g
 standalone install with an attached Hermes profile. See [Standalone Transport](#standalone-transport).
 
 1. [Connection](#connection)
-2. [Authority](#authority)
-3. [Commands](#commands)
-4. [Gateway](#gateway)
-5. [Delivery](#delivery)
-6. [Privacy](#privacy)
-7. [Operator Controls](#operator-controls)
-8. [Activation](#activation)
-9. [Standalone Transport](#standalone-transport)
-10. [Guided Setup](#guided-setup)
+2. [Leaving](#leaving)
+3. [Authority](#authority)
+4. [Commands](#commands)
+5. [Gateway](#gateway)
+6. [Delivery](#delivery)
+7. [Privacy](#privacy)
+8. [Operator Controls](#operator-controls)
+9. [Activation](#activation)
+10. [Standalone Transport](#standalone-transport)
+11. [Guided Setup](#guided-setup)
 
 ## Connection
 
@@ -35,6 +36,7 @@ and any Origin. Reject unknown paths, sessions and arbitrary metadata URLs. Acce
 | `POST /oauth/token` and `/oauth/revoke`                                                                           | 8 KiB, 30 per minute                                                               |
 | `POST /mcp`                                                                                                       | Bearer key, 64 KiB, 60 per minute per key. GET and DELETE return 405               |
 | `PUT /files/:token`                                                                                               | One use, at most `agents.maxFileBytes` (5 MiB)                                     |
+| `POST /sessions/leave`                                                                                            | No login, always 204, 1 KiB, 10 per minute per address and 60 in total             |
 
 Use OAuth authorization code with S256, resource equal to the MCP URL, scope `sessions`, and an exact registered
 loopback redirect except the port. Fetch client documents only for the known Claude Code, Codex and OpenCode URLs.
@@ -68,6 +70,29 @@ Keep only hashes of 32-byte secrets. Access lasts one hour. Refresh lasts 60 day
 with HMAC under a private key so concurrent refreshes within 120 seconds agree. Later reuse ends the connection.
 Revoke immediately and check the current resource on each call. Limit each person to ten active connections and each
 connection to 30 sessions. Replace only a session idle for a day.
+
+## Leaving
+
+A client hook can say that its session ended with `POST {publicUrl}/sessions/leave` and the body
+`{"client_session_id": "..."}`. The id is the one the session checked in with. In Claude Code, the `session_id` that a
+command hook reads on standard input is `$CLAUDE_CODE_SESSION_ID`, also after `/clear` and resume.
+
+The route needs no login. Every POST that passes the listener checks gets the same empty 204: a known or unknown id, a
+malformed or oversized body, or a call over the limit. It reads at most 1 KiB. A call over 1 KiB or over a rate limit
+changes nothing. Without `agents.clientIpHeader`, all clients share one address bucket. AIRA compares the string as
+given, with no trimming or case folding, and logs neither the id nor the body. The Host and Origin checks and a lapsed
+or revoked standalone route refuse this route like every other. The TLS proxy must allow the path.
+
+Leaving only moves the last-seen time of each session that checked in with that id back to 30 minutes ago, never
+forward. The list then puts it under “Not Active” as “Seen 30m”. It deletes nothing, cancels nothing and sends no
+message: open questions, waiting messages, shares and numbers stay. The session's next tool call makes it active
+again.
+
+A person with a leaked id can show that session as not active until its next call, which also replaces its “Needs You”
+or “Stopped” label, and nothing else. They cannot read it or learn whether the id exists. The seven-day expiry and the
+replacement of a session idle for a day can come at most 30 minutes sooner, and a confirmation card can warn that the
+session was last seen 30 minutes ago. A stranger who fills the total limit can stop real exit signals. Those sessions
+then move after 30 quiet minutes.
 
 ## Authority
 

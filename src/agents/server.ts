@@ -9,6 +9,40 @@ export function createAgentServer(runtime: AgentRuntime, login: Login, service: 
   if (url.protocol !== 'https:' || url.origin !== publicUrl) throw new Error('Invalid agents public URL')
   const limits = new AgentLimits()
 
+  /** No login (docs/trd/agents.md#leaving). Every call the listener accepts gets the same empty 204. */
+  async function leave(req: IncomingMessage, res: ServerResponse) {
+    // The request belongs to the route that admitted it, whatever arrives while its body is read.
+    const admittedOn = runtime.route?.()
+    const { clientIpHeader } = runtime.config
+    const header = req.headers[clientIpHeader.toLowerCase()]
+    const address = clientIpHeader && typeof header === 'string' ? header : ''
+    const chunks: Buffer[] = []
+    let size = limits.admitLeave(address, runtime.now().getTime()) ? 0 : Number.POSITIVE_INFINITY
+    if (size === 0)
+      for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+        size += chunk.length
+        if (size > 1024) break
+        chunks.push(chunk)
+      }
+    if (runtime.held?.() === false || runtime.route?.() !== admittedOn)
+      return res.writeHead(503, { Connection: 'close' }).end()
+    // Answered before the lookup, so the time taken says nothing about the id. An unread body is never drained.
+    res.writeHead(204, req.complete ? {} : { Connection: 'close' }).end()
+    if (size > 1024) return
+    let id: unknown
+    try {
+      id = JSON.parse(Buffer.concat(chunks).toString())?.client_session_id
+    } catch {
+      return
+    }
+    if (typeof id !== 'string') return
+    try {
+      service.leave(id)
+    } catch {
+      runtime.log('agents.leave_failed', {})
+    }
+  }
+
   async function route(req: IncomingMessage, res: ServerResponse) {
     // The listener closes after a revoke. Refuse what arrives before it has.
     if (runtime.held?.() === false) return res.writeHead(503, { Connection: 'close' }).end()
@@ -33,6 +67,8 @@ export function createAgentServer(runtime: AgentRuntime, login: Login, service: 
       if (retry) return res.writeHead(429, { 'Retry-After': retry }).end()
       return handleMcp(req, res, runtime, service, actor, limits)
     }
+
+    if (path === '/sessions/leave' && req.method === 'POST') return leave(req, res)
 
     const token = /^\/files\/([A-Za-z0-9_-]+)$/.exec(path)?.[1]
     if (token && req.method === 'PUT') {

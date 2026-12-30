@@ -11,6 +11,15 @@ export class AgentLimits {
   private readonly waits = new Map<string, Map<string, { legacy?: LegacyWait }>>()
   private total = 0
   private sweepAt = 0
+  private left: { address: string; at: number }[] = []
+
+  /** For the route without a login: 10 a minute for each address and 60 in total. Only an admitted call counts. */
+  admitLeave(address: string, now: number): boolean {
+    this.left = this.left.filter(({ at }) => at > now - 60_000)
+    if (this.left.length >= 60 || this.left.filter((call) => call.address === address).length >= 10) return false
+    this.left.push({ address, at: now })
+    return true
+  }
 
   retryAfter(key: string, now: number): number {
     const cutoff = now - 60_000

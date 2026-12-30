@@ -360,7 +360,11 @@ async function start({
       { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }
     )
 
+  const heldLeave = (id: string) =>
+    held(port, '/sessions/leave', 'POST', { host: 'fixture.invalid' }, { client_session_id: id })
+
   return {
+    heldLeave,
     authorize,
     heldList,
     heldMethod,
@@ -696,6 +700,33 @@ describe('standalone agents revocation', () => {
     const sent = { id: delivery!.id, chat: owner, outcome: 'confirmed', nativeIds: ['fixture-native'] }
     expect((await core.agents('ack', next, sent)).body).toEqual({ accepted: true })
     expect(core.value('SELECT count(*) FROM agent_native')).toBe(1)
+  }, 20_000)
+})
+
+describe('standalone agents leave', () => {
+  it('lets a session leave on a held route and refuses it once the route is revoked', async () => {
+    const core = await start()
+    const { parentRouteId, routeId } = await core.connect()
+    const { subject } = core.allowOwner()
+    core.grant(subject)
+    await vi.waitFor(async () => expect(await core.listening()).toBe(true), { timeout: 5000 })
+    const caller = await core.checkIn()
+    const seen = () => Date.parse(core.value('SELECT last_seen_at FROM agent_session') as string)
+    const leave = await core.heldLeave(caller.client_session_id)
+    expect(await leave()).toEqual({ status: 204, data: '' })
+    expect(Date.now() - seen()).toBeGreaterThanOrEqual(30 * 60_000)
+
+    await core.checkIn()
+    const before = seen()
+    const late = await core.heldLeave(caller.client_session_id)
+    await core.post('/v1/aira/agents/attach', core.attachment(parentRouteId, { action: 'disconnect', routeId }))
+    // The listener refuses the call or has already dropped its socket.
+    await late().then(
+      (answer) => expect(answer.status).toBe(503),
+      () => {}
+    )
+    expect(seen()).toBe(before)
+    await vi.waitFor(async () => expect(await core.listening()).toBe(false), { timeout: 5000 })
   }, 20_000)
 })
 

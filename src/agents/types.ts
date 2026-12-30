@@ -196,6 +196,8 @@ export interface Caller {
 export interface AgentsService {
   /** Validate a caller even for a read or a wait. No other connection may inspect the handle. */
   inspect(a: Actor, i: Caller): { maxWait: number; statusOnly: boolean }
+  /** No caller to check: it moves the sessions with this client id to Not Active and does nothing else. */
+  leave(clientSessionId: string): void
   // MCP door. Errors are thrown as AgentError, and the door builds the envelope.
   checkIn(
     a: Actor,
