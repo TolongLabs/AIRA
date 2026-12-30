@@ -312,12 +312,12 @@ Each card shows exactly one state:
 | `unsupported` | This installation has no such source. The card names the reason      | Library; Routines without a host scheduler |
 
 Standalone Service Health counts three units and no others: AIRA Core, Reply Model and WhatsApp Route. A unit is
-online only when the authenticated health answer proves it: `status: ready`, `configuration: configured`, and
-`hermes.state: connected`. With `configuration: pending_activation` the Reply Model reads **Changes Pending**: it is
-not counted as online, and not called inactive either, because the earlier revision can still run. Chatbot readiness
-follows from these and is not a fourth unit. An unsupported integration is never counted as offline. The destination of
-an unsupported card, reached from the card, the navigation or a direct URL, shows the capability notice and makes no
-host request.
+online only when the authenticated health answer proves it: `status: ready`; `configuration: configured` with
+`roles.main.configured: true`, which says that a model runs; and `hermes.state: connected`. With `pending_activation`
+the Reply Model reads **Changes Pending**, and with `invalid` **Invalid Configuration**. Neither counts as online, and
+neither is called inactive, because an earlier revision can still run. Chatbot readiness follows from these and is not a
+fourth unit. An unsupported integration is never counted as offline. The destination of an unsupported card, reached
+from the card, the navigation or a direct URL, shows the capability notice and makes no host request.
 
 ### Setup Progress
 

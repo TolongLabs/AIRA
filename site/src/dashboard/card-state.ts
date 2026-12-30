@@ -46,14 +46,20 @@ export function hostSummary<T extends { services?: unknown; brain?: unknown }>(v
   return valid ? value : undefined
 }
 
+/** The stored configuration and the model that runs are two facts: files can be repaired, changed or damaged while an
+ *  earlier revision answers, or while nothing does. Only both together make the model online. */
+function replyModel({ configuration, roles }: CoreHealth): string {
+  if (configuration === 'pending_activation') return 'changes_pending'
+  if (configuration === 'invalid') return 'invalid_configuration'
+  return configuration === 'configured' && roles.main?.configured ? 'active' : 'inactive'
+}
+
 /** Standalone Service Health: three units, online only when the authenticated answer proves it. */
 export function standaloneUnits(health: CoreHealth): Record<string, string> {
   const unit = (online: boolean) => (online ? 'active' : 'inactive')
   return {
     'AIRA Core': unit(health.status === 'ready'),
-    // Saved but not applied: the earlier revision can still run, so this is no outage.
-    'Reply Model':
-      health.configuration === 'pending_activation' ? 'changes_pending' : unit(health.configuration === 'configured'),
+    'Reply Model': replyModel(health),
     'WhatsApp Route': unit(health.hermes?.state === 'connected')
   }
 }
