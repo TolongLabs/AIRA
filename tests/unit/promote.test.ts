@@ -396,16 +396,17 @@ describe('interrupted and uncertain writes', () => {
     expect(w.snapshot()).toEqual(end)
   })
 
-  it.each(ALL.filter((dest) => !dest.startsWith('record:')))('retries an absent %s write only once', (dest) => {
-    const once = world()
-    once.state.failBefore.set(dest, 1)
-    once.run()
-    expect(once.state.writes).toEqual(ALL)
-    const twice = world()
-    twice.state.failBefore.set(dest, 2)
-    expect(() => twice.run()).toThrow(/not written after 2 attempts/)
-    expect(twice.state.writes).toEqual(ALL.slice(0, ALL.indexOf(dest)))
-  })
+  it.each(ALL.filter((dest) => !dest.startsWith('record:')))(
+    'never repeats a refused %s write; a rerun does',
+    (dest) => {
+      const w = world()
+      w.state.failBefore.set(dest, 1)
+      expect(() => w.run()).toThrow(/was refused; run the promotion again/)
+      expect(w.state.writes).toEqual(ALL.slice(0, ALL.indexOf(dest)))
+      w.run()
+      expect(w.state.writes).toEqual(ALL)
+    }
+  )
 
   it('stops when a failed write left a different value', () => {
     const w = world()
@@ -628,8 +629,8 @@ describe('release pull request label', () => {
 
   it('is the only thing left to a rerun that stopped before it', () => {
     const w = world()
-    w.state.failBefore.set('tagged:9', 2)
-    expect(() => w.run()).toThrow(/not written after 2 attempts/)
+    w.state.failBefore.set('tagged:9', 1)
+    expect(() => w.run()).toThrow(/was refused; run the promotion again/)
     const published = [...w.state.writes]
     expect(published).toEqual(ALL.slice(0, -2))
     w.state.head = sha('d')
@@ -912,7 +913,7 @@ describe('release notes', () => {
 
 describe('time budget', () => {
   it('fits every wait inside the deadline', () => {
-    const writes = BUDGET.writes * BUDGET.attempts * BUDGET.writeTimeoutMs
+    const writes = BUDGET.writes * BUDGET.writeTimeoutMs
     const waits = BUDGET.records * BUDGET.recordWaitMs + BUDGET.settleMs
     const attest = BUDGET.records * BUDGET.attestStepMinutes * 60_000
     expect(writes + waits + attest).toBeLessThanOrEqual(BUDGET.deadlineMs)
@@ -1369,44 +1370,29 @@ describe('real adapter', () => {
     expect(() => ops.ciJobs(7)).toThrow(/incomplete/)
   })
 
-  it('tells a refused write from an unknown one', () => {
-    const tag = (stderr: string, extra = {}) =>
-      adapter(() => {
-        throw Object.assign(new Error('Command failed'), { stderr, ...extra })
-      }).ops.tagImage('stable', INDEX)
-    const url = 'https://ghcr.io/v2/tolonglabs/aira/manifests/stable'
-    const answered = (status: string) => `ERROR: unexpected status from PUT request to ${url}: ${status}\n`
-    for (const status of ['401 Unauthorized', '403 Forbidden'])
-      expect(() => tag(answered(status))).toThrow(WriteRejected)
-    const unknown = [
-      'denied: permission_denied',
-      answered('502 Bad Gateway: denied'),
-      answered('409 Conflict'),
-      'ERROR: i/o timeout',
-      `ERROR: unexpected status: 502 Bad Gateway\n${answered('403 Forbidden')}`,
-      `ERROR: i/o timeout\n${answered('403 Forbidden')}`,
-      answered('502 Bad Gateway: 403 Forbidden'),
-      answered('403 Forbidden').replace('manifests/stable', 'manifests/v1.8'),
-      'ERROR: unexpected status from GET request to https://ghcr.io/token: 403 Forbidden'
-    ]
-    for (const stderr of unknown) expect(() => tag(stderr)).not.toThrow(WriteRejected)
-    expect(() => tag(answered('403 Forbidden'), { code: 'ETIMEDOUT' })).not.toThrow(WriteRejected)
-    const label = (stderr: string) => () => adapter(failing(stderr)).ops.addLabel(9, TAGGED)
+  it('sends each write once, whatever the answer says', () => {
     for (const stderr of [
       'gh: Forbidden (HTTP 403)',
-      'HTTP 401: Bad credentials (https://api.github.com/issues/634/labels)'
-    ])
-      expect(label(stderr)).toThrow(WriteRejected)
-    for (const stderr of [
-      'gh: Validation Failed (HTTP 422)',
-      'gh: Server Error: denied (HTTP 502)',
-      'HTTP 408',
-      'gh: Bad Gateway (HTTP 502)\ngh: Forbidden (HTTP 403)',
-      'gh: upstream said HTTP 502 (HTTP 403)',
-      'gh: upstream said HTTP/2 502 (HTTP 403)',
-      'gh: status=502 (HTTP 403)'
-    ])
-      expect(label(stderr)).not.toThrow(WriteRejected)
+      'gh: POST "https://api.github.com/x":502 Bad Gateway (HTTP 403)',
+      'gh: Server Error (HTTP 502)'
+    ]) {
+      const { ops, calls } = adapter(failing(stderr))
+      expect(() => ops.addLabel(9, TAGGED)).toThrow()
+      expect(calls).toHaveLength(1)
+    }
+  })
+
+  it('stops early on an answer that speaks of a refusal, never on a timeout', () => {
+    const label = (stderr: string) => () => adapter(failing(stderr)).ops.addLabel(9, TAGGED)
+    expect(label('gh: Forbidden (HTTP 403)')).toThrow(WriteRejected)
+    expect(label('ERROR: unexpected status from PUT request to https://ghcr.io/v2/x: 401 Unauthorized')).toThrow(
+      WriteRejected
+    )
+    expect(label('gh: Server Error (HTTP 502)')).not.toThrow(WriteRejected)
+    const late = adapter(() => {
+      throw Object.assign(new Error('Command failed'), { stderr: 'HTTP 403', code: 'ETIMEDOUT' })
+    })
+    expect(() => late.ops.addLabel(9, TAGGED)).not.toThrow(WriteRejected)
   })
 
   it('creates the tag ref, then a release only for that existing tag', () => {

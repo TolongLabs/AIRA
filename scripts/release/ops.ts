@@ -23,26 +23,13 @@ const failure = (error: unknown) =>
 
 const stderrOf = (error: unknown) => String((error as { stderr?: unknown }).stderr ?? '').trim()
 
-/** The whole answer of `gh` for a 401 or a 403. Its one request is the destination. */
-const GH_REFUSAL = /^(gh: .*\(HTTP (401|403)\)|HTTP (401|403): .*)$/
-
-/** The whole answer of `docker buildx` for a 401 or a 403 on the manifest of one tag. */
-const pushRefusal = (tag: string) => {
-  const url = `https://ghcr.io/v2/${IMAGE.slice('ghcr.io/'.length)}/manifests/${tag}`.replace(/\./g, '\\.')
-  return new RegExp(`^ERROR: .*unexpected status from PUT request to ${url}: (401 Unauthorized|403 Forbidden)$`)
-}
-
 /**
- * A write was refused only when the answer is one line with one status, a 401 or a 403 for that destination.
- * Anything else, or anything more, has an unknown result, which a read resolves.
+ * Whether the answer of a failed write speaks of a refusal, so that the job stops instead of waiting for the value until
+ * the deadline. A wrong guess is harmless: no write is ever repeated.
  */
-function refused(refusal: RegExp, error: unknown) {
+function refused(error: unknown) {
   const { code, signal } = error as { code?: unknown; signal?: unknown }
-  if (code === 'ETIMEDOUT' || signal) return false
-  const stderr = stderrOf(error)
-  // Any second number outside a URL that could be a status makes it unknown, however it is written.
-  const statuses = stderr.replace(/https?:\S+/g, '').match(/(?<!\d)[1-5]\d\d(?!\d)/g)
-  return !stderr.includes('\n') && statuses?.length === 1 && refusal.test(stderr)
+  return code !== 'ETIMEDOUT' && !signal && /\b(401|403)\b/.test(stderrOf(error))
 }
 
 /** `gh` accepts no higher `--limit`. A list this long may be cut short. */
@@ -149,11 +136,11 @@ export function realOps(deadline: number, exec: Exec = run, now: () => number = 
       throw Object.assign(new TransportError(message), { stderr, code, signal })
     }
   }
-  const write = (file: string, args: string[], refusal = GH_REFUSAL, input?: string) => {
+  const write = (file: string, args: string[], input?: string) => {
     try {
       call(file, args, BUDGET.writeTimeoutMs, input)
     } catch (error) {
-      if (refused(refusal, error)) throw new WriteRejected(failure(error))
+      if (refused(error)) throw new WriteRejected(failure(error))
       throw error
     }
   }
@@ -267,7 +254,7 @@ export function realOps(deadline: number, exec: Exec = run, now: () => number = 
     createRelease({ tag, commit, notes }) {
       const at = ['--latest', '--target', commit, '--verify-tag']
       const args = ['release', 'create', tag, '--repo', REPO, '--title', tag, '--notes-file', '-', ...at]
-      write('gh', args, GH_REFUSAL, notes)
+      write('gh', args, notes)
     },
     readAsset: (tag) => call('gh', ['release', 'download', tag, '--repo', REPO, '--pattern', ASSET, '--output', '-']),
     uploadAsset(tag, content) {
@@ -294,7 +281,7 @@ export function realOps(deadline: number, exec: Exec = run, now: () => number = 
     imageIndex: (digest) => imageIndexShape.parse(JSON.parse(inspect(`${IMAGE}@${digest}`, '--raw'))),
     tagImage(tag, digest) {
       const args = ['buildx', 'imagetools', 'create', '--prefer-index=false', '-t', `${IMAGE}:${tag}`]
-      write('docker', [...args, `${IMAGE}@${digest}`], pushRefusal(tag))
+      write('docker', [...args, `${IMAGE}@${digest}`])
     },
     verifyProvenance(digest, commit) {
       attestationCount('https://slsa.dev/provenance/v1', digest)

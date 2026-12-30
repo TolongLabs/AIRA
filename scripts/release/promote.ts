@@ -26,8 +26,7 @@ export const BUDGET = {
   settleMs: 30_000,
   records: 2,
   /** Version tag, git tag, release, minor tag, stable, the release asset and the two label changes. */
-  writes: 8,
-  attempts: 2
+  writes: 8
 }
 
 const PLATFORMS = ['linux/amd64', 'linux/arm64'] as const
@@ -144,7 +143,7 @@ export interface Ready extends Candidate {
 
 export class PromotionError extends Error {}
 
-/** A write that the destination positively refused. Any other failed write has an unknown result. */
+/** A write whose answer speaks of a refusal. Any other failed write has an unknown result. */
 export class WriteRejected extends Error {}
 
 /** A command that did not answer: it failed, timed out or could not start. An answer it did give is never one. */
@@ -450,8 +449,8 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
   }
 
   /**
-   * Compare, write, read back. A write without a clear refusal is unknown until the destination shows the value:
-   * it is read until the deadline and nothing else is written. Only a refused, unchanged write is tried again.
+   * Compare, write once, read back. A failed write is unknown until the destination shows the value: it is read until
+   * the deadline and nothing else is written. A refused one that left no trace stops the job; the next run resumes.
    * Only a read that got no answer is repeated; an answer that cannot be parsed stops the job.
    */
   function effect(name: string, { before, read, expected, write }: Effect) {
@@ -460,34 +459,31 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
         if (read() !== expected) fail(`${name} no longer holds what this run verified`)
       })
     }
+    inTime()
+    const current = before()
+    if (current === expected) return done()
+    let refused = false
     let reason = ''
-    for (let attempt = 0; attempt < BUDGET.attempts; attempt++) {
-      inTime()
-      const current = before()
-      if (current === expected) return done()
-      let refused = false
-      try {
-        write()
-      } catch (error) {
-        if (error instanceof PromotionError) throw error
-        refused = error instanceof WriteRejected
-        reason = error instanceof Error ? `: ${error.message}` : ''
-      }
-      for (;;) {
-        let after: string | null | undefined
-        try {
-          after = read()
-        } catch (error) {
-          if (!(error instanceof TransportError)) throw error
-        }
-        if (after === expected) return done()
-        if (after !== undefined && after !== current) fail(`${name} holds an unexpected value after the write`)
-        if (refused && after === current) break
-        if (ops.now() >= deadline) fail(`The state of ${name} is unknown after the write${reason}`)
-        ops.sleep(BUDGET.recordPollMs)
-      }
+    try {
+      write()
+    } catch (error) {
+      if (error instanceof PromotionError) throw error
+      refused = error instanceof WriteRejected
+      reason = error instanceof Error ? `: ${error.message}` : ''
     }
-    fail(`${name} was not written after ${BUDGET.attempts} attempts${reason}`)
+    for (;;) {
+      let after: string | null | undefined
+      try {
+        after = read()
+      } catch (error) {
+        if (!(error instanceof TransportError)) throw error
+      }
+      if (after === expected) return done()
+      if (after !== undefined && after !== current) fail(`${name} holds an unexpected value after the write`)
+      if (refused && after === current) fail(`${name} was refused; run the promotion again${reason}`)
+      if (ops.now() >= deadline) fail(`The state of ${name} is unknown after the write${reason}`)
+      ops.sleep(BUDGET.recordPollMs)
+    }
   }
 
   const releaseCommit = () => (ops.releases().some((release) => release.tag === tag) ? ops.tagCommit(tag) : null)
