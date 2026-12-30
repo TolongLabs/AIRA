@@ -1,13 +1,23 @@
 import { createHash } from 'node:crypto'
-import { lstatSync, readdirSync, readFileSync, readlinkSync, rmSync } from 'node:fs'
+import {
+  closeSync,
+  constants,
+  fsyncSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import {
   assertPrivateDirectory,
   ensurePrivateDirectory,
   readPrivateText,
-  syncDirectory,
-  writePrivateText
+  syncDirectory
 } from '../config/private-store.js'
 import type { BundleRegistry } from '../whatsapp/protocol.js'
 
@@ -136,8 +146,28 @@ function hasCredentials(sessionDir: string, beingWritten: boolean): boolean {
 const ATTEMPT_FILE = 'aira-attempt.json'
 const attemptSchema = z.strictObject({ attemptId: z.uuid() })
 
-export function markSession(sessionDir: string, attemptId: string): void {
-  writePrivateText(join(sessionDir, ATTEMPT_FILE), JSON.stringify({ attemptId }) + '\n', true)
+/**
+ * Creates the marker only if there is none, so that a runtime which stood still never replaces its successor's. It asks
+ * `allowed` right before. False: the answer went stale, or a marker is there already.
+ */
+export function markSession(sessionDir: string, attemptId: string, allowed: () => boolean = () => true): boolean {
+  const path = join(sessionDir, ATTEMPT_FILE)
+  if (!allowed()) return false
+  let fd: number
+  try {
+    fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
+    throw error
+  }
+  try {
+    writeFileSync(fd, JSON.stringify({ attemptId }) + '\n', 'utf8')
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+  syncDirectory(sessionDir)
+  return true
 }
 
 /** The attempt that created the usable session, or null. */
@@ -151,7 +181,7 @@ export function sessionAttempt(sessionDir: string, beingWritten: boolean): strin
   }
 }
 
-/** The staging name that a marker write leaves behind when the process dies before its rename. */
+/** The staging name that an earlier marker write left behind when its process died before the rename. */
 const STAGING_FILE = /^\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/
 
 const ownStaging = (path: string, name: string): boolean =>

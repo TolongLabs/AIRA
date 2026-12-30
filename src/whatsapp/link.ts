@@ -71,9 +71,6 @@ const recordSchema = z.strictObject({
   cleanup: z.boolean()
 })
 const isLinked = (state: string): boolean => state === 'linked_unapproved' || state === 'ready'
-/** A record whose binding can be contradicted: linked, or an ended run that kept it. */
-const holdsBinding = (record: { state: string; binding: Binding | null }): boolean =>
-  record.binding !== null && record.state !== 'awaiting_scan'
 /** The fields each state allows. A record that breaks this is damaged and is never replaced. */
 const storedSchema = recordSchema.refine((value) => {
   const { state, attemptId, bundleId, binding, expiresAt, cleanup } = value
@@ -82,7 +79,9 @@ const storedSchema = recordSchema.refine((value) => {
   // No binding is younger than the record, and none is both live and still to end.
   if (own.some((each) => each.generation < 1 || each.generation > value.generation)) return false
   if (unique(own).length !== own.length) return false
-  if (state === 'awaiting_scan' && binding && binding.generation >= value.generation) return false
+  if (attemptId !== null && value.generation < 1) return false
+  if (state === 'awaiting_scan' && own.some((each) => each.generation >= value.generation)) return false
+  if (value.reason === 'wrong_account' && binding) return false
   const ended = state === 'expired' || state === 'failed' || state === 'cancelled' || state === 'unlinked'
   if ((value.reason !== null) !== ended || (expiresAt !== null) !== (state === 'awaiting_scan')) return false
   if (cleanup && !ended) return false
@@ -148,6 +147,8 @@ interface Runtime {
   session: string | null
   account: Sync['account']
   connected: boolean
+  attemptId: string | null
+  generation: number | null
 }
 
 type Sync = z.infer<typeof syncSchema>
@@ -205,11 +206,11 @@ export function createWhatsAppLink(options: LinkOptions) {
   const endedGrants = new Set<string>()
   /** A file was damaged. Events and a new attempt wait for a newly judged synchronization. */
   let suspect = false
-  // Contradictions, by generation. They are noted before anything that can fail, and only a new pairing moves past.
-  /** A bridge showed another account. */
-  let refused: number | undefined
-  /** The runtime has no session of the linked attempt. */
-  let lost: number | undefined
+  // Contradictions, by binding. They are noted before anything that can fail, and follow the binding wherever it is.
+  /** Bindings that a bridge showed another account for, with the generation of that bridge. */
+  const refused = new Map<string, number>()
+  /** Bindings of which the runtime has no session. */
+  const lost = new Set<string>()
   /** The monotonic end of the open attempt, so that a changed wall clock never extends it. */
   let deadline = Number.POSITIVE_INFINITY
   let runtime: Runtime | undefined
@@ -219,27 +220,38 @@ export function createWhatsAppLink(options: LinkOptions) {
   /** The last word on the pairing bridge of an attempt: when it was reported, and whether it is past showing codes. */
   let pairing: { attemptId: string; at: number; gone: boolean } | undefined
 
+  const contradicted = (binding: Binding | null): boolean =>
+    binding !== null && (lost.has(keyOf(binding)) || refused.has(keyOf(binding)))
+
   /**
-   * The same result, unless a noted contradiction has overtaken it: that ends the linked binding, stored or pending, so
-   * that no state is published which is already known to be wrong. A missing session outranks a wrong account.
+   * The same result, unless a noted contradiction has overtaken its binding: that ends the binding, so that no result is
+   * published with one that is already known to be wrong. A missing session outranks a wrong account.
    */
   function overtaken(plan: Plan): Plan {
     const { next } = plan
-    const linked = holdsBinding(next)
-      ? next
-      : holdsBinding(record) && next.generation === record.generation
-        ? record
-        : undefined
-    if (!linked || (lost !== linked.generation && refused !== linked.generation)) return plan
-    const ends = unique([...plan.ends, linked.binding!])
-    const end = { ...next, expiresAt: null, binding: null }
+    // A wrong account that is still to be stored has removed its binding already: a missing session outranks it too.
+    const removed = next.reason === 'wrong_account' && next.generation === record.generation ? record.binding : null
+    const binding = next.binding ?? removed
+    if (!contradicted(binding)) return plan
+    const key = keyOf(binding!)
+    if (!next.binding && !lost.has(key)) return plan
+    const ends = unique([...plan.ends, binding!])
+    const end = { ...next, binding: null }
+    // A later attempt that only kept the binding goes on, or keeps its own outcome, without it.
+    const own = isLinked(next.state) || (next.state !== 'awaiting_scan' && refused.get(key) === next.generation)
+    if (next.state !== 'awaiting_scan' && lost.has(key))
+      return {
+        ends,
+        next: storedSchema.parse({
+          ...end,
+          state: 'unlinked',
+          reason: 'session_missing',
+          generation: next.generation + 1
+        })
+      }
     return {
       ends,
-      next: storedSchema.parse(
-        lost === linked.generation
-          ? { ...end, state: 'unlinked', reason: 'session_missing', generation: linked.generation + 1 }
-          : { ...end, state: 'failed', reason: 'wrong_account' }
-      )
+      next: storedSchema.parse(own ? { ...end, state: 'failed', reason: 'wrong_account' } : end)
     }
   }
 
@@ -325,8 +337,7 @@ export function createWhatsAppLink(options: LinkOptions) {
       current.judged &&
       current.compatible &&
       record.state === 'ready' &&
-      refused !== record.generation &&
-      lost !== record.generation &&
+      !contradicted(record.binding) &&
       current.session === record.attemptId &&
       (about(current.account, record) ?? record.binding?.account) === record.binding?.account &&
       !options.hermesActive?.()
@@ -359,7 +370,7 @@ export function createWhatsAppLink(options: LinkOptions) {
 
   /** A contradiction noted against the stored binding ends it, through the same path as a recovery. */
   function settleContradictions(): void {
-    if (!holdsBinding(record) || (lost !== record.generation && refused !== record.generation)) return
+    if (!contradicted(record.binding)) return
     pending = { next: record, ends: [] }
     recover()
   }
@@ -410,6 +421,8 @@ export function createWhatsAppLink(options: LinkOptions) {
         alive() &&
         runtime.phase === 'running' &&
         runtime.connected &&
+        runtime.attemptId === record.attemptId &&
+        runtime.generation === record.generation &&
         about(runtime.account, record) === account &&
         open(runtime),
       account: isLinked(state) ? account : null
@@ -510,7 +523,9 @@ export function createWhatsAppLink(options: LinkOptions) {
         phase: 'idle',
         session: null,
         account: null,
-        connected: false
+        connected: false,
+        attemptId: null,
+        generation: null
       }
     return runtime
   }
@@ -529,14 +544,24 @@ export function createWhatsAppLink(options: LinkOptions) {
     if (!current.compatible && record.state === 'awaiting_scan') endAttempt('failed', 'bundle_mismatch')
   }
 
+  /**
+   * Whether this bridge ran for the binding that `held` keeps. A linked binding takes only its own attempt. One that no
+   * later scan has confirmed also takes an earlier run, back to the generation at which the binding was made.
+   */
+  const ranFor = (seen: NonNullable<Sync['account']>, held: LinkRecord): boolean =>
+    (seen.attemptId === held.attemptId && seen.generation === held.generation) ||
+    (!isLinked(held.state) && seen.generation >= held.binding!.generation && seen.generation < held.generation)
+
   /** A restored backup holds the binding but never the session, and may be older than the session on disk. */
   function noteContradictions(data: Sync): void {
-    const linked = pending && holdsBinding(pending.next) ? pending.next : record
-    if (!holdsBinding(linked)) return
-    const { account } = linked.binding!
-    // An ended run keeps no session, so only a linked binding can miss one.
-    if (isLinked(linked.state) && data.session !== linked.attemptId) lost = linked.generation
-    if ((about(data.account, linked) ?? account) !== account) refused = linked.generation
+    // A result still to be stored says more about the session than the record that it replaces.
+    const current = pending?.next.binding ? pending.next : record
+    if (current.binding && isLinked(current.state) && data.session !== current.attemptId)
+      lost.add(keyOf(current.binding))
+    for (const held of [pending?.next, record]) {
+      if (!held?.binding || !data.account || data.account.id === held.binding.account) continue
+      if (ranFor(data.account, held)) refused.set(keyOf(held.binding), data.account.generation)
+    }
   }
 
   function desired(current: Runtime): LinkAnswer['desired'] {
@@ -550,10 +575,12 @@ export function createWhatsAppLink(options: LinkOptions) {
   function reportPairing(data: Sync): void {
     // Scanned or gone is a fact about the attempt: no later report takes it back.
     const past = pairing?.attemptId === record.attemptId && pairing.gone
-    const ours = data.attemptId === record.attemptId && data.generation === record.generation
-    if (data.phase === 'pairing' && data.attemptId !== null && ours)
+    if (data.phase === 'pairing') {
+      // A pairing report of another attempt or generation says nothing about this bridge.
+      if (data.attemptId === null || data.attemptId !== record.attemptId || data.generation !== record.generation)
+        return
       pairing = { attemptId: data.attemptId, at: monotonic(), gone: past || data.connected }
-    else if (pairing) pairing.gone = true
+    } else if (pairing) pairing.gone = true
     if (pairing?.gone && code !== 'expired') code = undefined
   }
 
@@ -607,7 +634,9 @@ export function createWhatsAppLink(options: LinkOptions) {
       phase: data.phase,
       session: data.session,
       account: data.account,
-      connected: data.connected
+      connected: data.connected,
+      attemptId: data.attemptId,
+      generation: data.generation
     })
     reportPairing(data)
     requireIntact()

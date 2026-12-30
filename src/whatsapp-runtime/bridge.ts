@@ -61,7 +61,7 @@ export function lineReader(onLine: (line: string) => void, limit = MAX_LINE): (c
 
 export interface BridgeHandlers {
   event(event: Record<string, unknown>): void
-  /** The process ended on its own. `code` is null after a signal or a failed spawn. */
+  /** The process ended on its own. `code` is null after a signal. */
   exit(code: number | null): void
 }
 
@@ -79,6 +79,11 @@ export async function startBridge(
     env: bridgeEnv(),
     stdio: ['ignore', 'pipe', 'ignore']
   })
+  // No process was created, as with EAGAIN or ENOMEM. That is no exit: it is thrown, like any failure before it.
+  if (child.pid === undefined) {
+    child.on('error', () => {})
+    throw new Error('the bridge process was not created')
+  }
   let stopping = false
   const read = lineReader((line) => {
     if (stopping) return
@@ -96,7 +101,7 @@ export async function startBridge(
       resolve()
       if (!stopping) handlers.exit(code)
     })
-    // A failed spawn still closes. The listener keeps the error from ending the runtime.
+    // A failed signal is reported here. The listener keeps it from ending the runtime.
     child.on('error', () => {})
   })
   return {
