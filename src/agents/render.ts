@@ -186,11 +186,15 @@ function minutesQuiet(row: SessionRow, now: Date): number {
 /** Minutes without a call before a session counts as not active. */
 export const quietAfter = 30
 
-function state(row: SessionRow, now: Date): string {
+function state(row: SessionRow, now: Date, bare: boolean): string {
   const minutes = minutesQuiet(row, now)
   // No longer than the labels the list had before, so the text limit keeps the same rows.
   const seen = `Seen ${age(minutes)}`
-  if (minutes >= quietAfter) return seen
+  if (minutes >= quietAfter) {
+    // A session that just left read "Working" or "Idle 0m" before. The bare layout must not be longer than that.
+    const grew = seen.length > 'Working'.length && (row.state === 'working' || row.state === 'idle')
+    return bare && grew ? age(minutes) : seen
+  }
   switch (row.state) {
     case 'working':
       return 'Working'
@@ -225,7 +229,7 @@ function layout(input: ListInput, split: boolean): string {
   const group = groupId !== undefined
   const rows = sessions.flatMap((row) => {
     const name = group ? row.shares.find((s) => s.chatId === groupId)?.shownName : row.name
-    return name === undefined ? [] : [{ row, name: plain(name), label: state(row, now) }]
+    return name === undefined ? [] : [{ row, name: plain(name), label: state(row, now, !split) }]
   })
   const updates = missed.length
     ? section(
