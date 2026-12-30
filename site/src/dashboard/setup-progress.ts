@@ -14,11 +14,6 @@ export function setupSteps({ state, completedBy, milestones }: SetupProgress) {
   ]
 }
 
-/** A later readback replaces the earlier one. Completion is permanent, so an older open answer never returns. */
-export function latestProgress(previous: SetupProgress | undefined, next: SetupProgress): SetupProgress {
-  return previous?.state === 'complete' && next.state !== 'complete' ? previous : next
-}
-
 export function setupAction(progress: SetupProgress, noChats = false): string {
   switch (progress.next) {
     case 'model':

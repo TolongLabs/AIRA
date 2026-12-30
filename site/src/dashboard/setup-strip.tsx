@@ -1,39 +1,35 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Button } from '@/components/ui'
-import { core, reasonText, type SetupProgress } from '@/lib/core'
+import { core, type CoreChat, reasonText } from '@/lib/core'
 import { toast } from '@/lib/hooks'
 import { isDenied } from './card-state'
 import { useCoreRead, useRecheck } from './core-read'
 import { dashboardHref } from './navigation'
-import { latestProgress, setupAction, setupSteps } from './setup-progress'
+import { setupAction, setupSteps } from './setup-progress'
+
+// Completion is permanent, so once seen it outlives a later failed read. Nothing else from an old answer does.
+let completionSeen = false
 
 export function useSetup() {
   const [tick, reload] = useRecheck()
-  const read = useCoreRead(core.setup, tick)
-  const chats = useCoreRead(core.chats, tick)
-  const [answer, setAnswer] = useState<SetupProgress>()
+  const { data: progress, error, write } = useCoreRead(core.setup, tick)
   const [busy, setBusy] = useState(false)
-  useEffect(() => {
-    const next = read.data
-    if (next) setAnswer((previous) => latestProgress(previous, next))
-  }, [read.data])
+  if (progress?.state === 'complete') completionSeen = true
   async function confirm() {
     setBusy(true)
+    const written = write()
     try {
-      const next = await core.confirmSetup()
-      setAnswer((previous) => latestProgress(previous, next))
-    } catch (error) {
-      toast(reasonText(error), false)
-      reload()
+      written(await core.confirmSetup())
+    } catch (failure) {
+      written()
+      toast(reasonText(failure), false)
     } finally {
+      // Whatever the answer, the current state is read again.
+      reload()
       setBusy(false)
     }
   }
-  const complete = answer?.state === 'complete'
-  const error = complete ? undefined : read.error
-  const progress = error ? undefined : answer
-  const action = progress ? setupAction(progress, chats.data?.chats.length === 0) : ''
-  return { progress, error, action, reload, confirm, busy }
+  return { progress, error, completed: completionSeen, tick, reload, confirm, busy }
 }
 
 export function SetupUnavailable({ error, reload }: { error: unknown; reload: () => void }) {
@@ -68,10 +64,10 @@ export function SetupControl({ setup }: { setup: ReturnType<typeof useSetup> }) 
 }
 
 /** The only setup element on Overview. It leaves once the owner confirms a reply. */
-export function SetupStrip() {
+export function SetupStrip({ chats }: { chats: CoreChat[] | undefined }) {
   const setup = useSetup()
   const { progress, error } = setup
-  if (progress?.state === 'complete' || (!progress && !error)) return null
+  if (setup.completed || (!progress && !error)) return null
   const steps = progress ? setupSteps(progress) : []
   return (
     <section className="setup-strip" aria-label="Setup">
@@ -80,7 +76,7 @@ export function SetupStrip() {
           <strong>
             {steps.filter((step) => step.done).length} of {steps.length} Steps Done
           </strong>
-          <p>{setup.action}</p>
+          <p>{setupAction(progress, !chats?.length)}</p>
           <SetupControl setup={setup} />
         </>
       ) : (

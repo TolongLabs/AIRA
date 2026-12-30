@@ -17,6 +17,7 @@ import {
   Sun
 } from 'lucide-react'
 import { DashboardContext, InstallationContext } from './context'
+import { CREDENTIAL_REFUSED, CREDENTIAL_RENEWED } from './core-read'
 import { CapabilityUnavailable, StandaloneHealth, StandaloneSettings } from './standalone-setup'
 import { SidebarLinks } from './sidebar-links'
 import { WorkspaceToolsContext, WorkspaceTabs } from './workspace-tools'
@@ -31,13 +32,18 @@ import { Overview, StandaloneOverview } from './overview'
 import '@/styles.css'
 import './shell.css'
 
+// Non-secret mode hint from the static document, read once. Authenticated routes remain the authority.
+const standalone = document.documentElement.dataset.airaInstallMode === 'standalone'
+
 useCoreTransport(async (path, init) => {
   const url = path.replace(/^\/api\//, '/owner-api/core/')
   const load = () =>
     fetch(url, { ...init, headers: authHeaders(Object.fromEntries(new Headers(init.headers).entries())) })
   const result = await load()
   if (result.status !== 401) return result
+  if (standalone) window.dispatchEvent(new Event(CREDENTIAL_REFUSED))
   await requestToken()
+  if (standalone) window.dispatchEvent(new Event(CREDENTIAL_RENEWED))
   return load()
 })
 
@@ -102,9 +108,6 @@ function applyLegacyBookmark(): boolean {
 applyLegacyBookmark()
 
 type ListPosition = { address: string; top: number; href: string; index: number }
-
-// Non-secret mode hint from the static document, read once. Authenticated routes remain the authority.
-const standalone = document.documentElement.dataset.airaInstallMode === 'standalone'
 
 function Dashboard() {
   const [address, setAddress] = useState(() => location.pathname + location.search)

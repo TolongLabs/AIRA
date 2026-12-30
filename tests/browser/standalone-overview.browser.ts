@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join, resolve } from 'node:path'
-import { chromium, type Page } from 'playwright'
+import { type Browser, chromium, type Page } from 'playwright'
 import { expect, it } from 'vitest'
 import { type App, createApp } from '../../src/app.js'
 import { createStandaloneModelStore } from '../../src/config/standalone-models.js'
@@ -385,3 +385,283 @@ it('keeps the setup views truthful and the cards still while the installation ch
     await app.close()
   }
 }, 120_000)
+
+/** A standalone installation with an applied model and a connected route, signed in on one page. */
+async function installation(browser: Browser, height = 900) {
+  const root = tmpDir('aira-browser-step-')
+  const config = testConfig((value) => {
+    value.storage.path = root
+    value.storage.minFreeMb = 2
+    value.storage.criticalFreeMb = 1
+    value.gateway.hostDataDir = root
+    value.memory.enabled = 'off'
+    value.turn.batchMs = 20
+  })
+  const store = createStandaloneModelStore(root, config)
+  const saved = store.save({
+    expectedRevision: null,
+    main: {
+      provider: 'openai-compatible',
+      model: 'fixture-model',
+      baseUrl: 'http://127.0.0.1:12345/v1',
+      effort: '',
+      deepEffort: '',
+      usdPerMTokIn: 0,
+      usdPerMTokOut: 0,
+      usdPerMTokCached: 0,
+      apiKey: 'synthetic-step-key'
+    },
+    fallback: null
+  })
+  store.requestActivation({ expectedRevision: saved.savedRevision })
+  const app = await createApp({
+    config,
+    env: { AIRA_INSTALL_MODE: 'standalone' },
+    siteDir: resolve('site/dist'),
+    clients: { main: queueModel([{ text: 'fixture reply' }]) },
+    logger: createLogger({ level: 'error', module: 'test', sink: () => undefined })
+  })
+  const gatewayPort = (await app.listen(0, '127.0.0.1')).port
+  const origin = `http://127.0.0.1:${(await app.listenSite(0, '127.0.0.1')).port}`
+  app.completeStartup()
+  const token = readFileSync(join(root, 'standalone', 'owner.token'), 'utf8').trim()
+  const gatewayToken = readFileSync(join(root, 'standalone', 'gateway.token'), 'utf8').trim()
+  async function send(path: string, body: unknown) {
+    const response = await fetch(`http://127.0.0.1:${gatewayPort}/v1/aira/${path}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${gatewayToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    })
+    expect(response.status).toBe(200)
+  }
+  const route = (action: 'connect' | 'disconnect') =>
+    send('attach-check', { schemaVersion: 1, adapterVersion: 'hermes-v0.23.4', profile: 'fixture', action })
+  const turn = (mid: string) =>
+    send('turn', {
+      schemaVersion: 1,
+      profile: 'fixture',
+      platform: 'whatsapp',
+      kind: 'dm',
+      chat: 'fixture-step',
+      sender: 'fixture-step',
+      mid,
+      text: 'hello'
+    })
+  await route('connect')
+  const context = await browser.newContext({ viewport: { width: 1440, height }, reducedMotion: 'reduce' })
+  const page = await context.newPage()
+  const faults: string[] = []
+  page.on('pageerror', (error) => faults.push(error.message))
+  await page.goto(origin + '/app/preview/overview')
+  await page.getByPlaceholder('owner token').fill(token)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  const strip = page.getByRole('region', { name: 'Setup', exact: true })
+  await strip.waitFor()
+  return {
+    app,
+    page,
+    token,
+    route,
+    turn,
+    faults,
+    strip,
+    board: page.locator('.operations-board'),
+    progress: page.locator('section').filter({ has: page.getByRole('heading', { name: 'Setup Progress' }) }),
+    listed: (text: string) => page.getByRole('listitem').filter({ hasText: text }),
+    refocus: () => page.evaluate("window.dispatchEvent(new Event('focus'))"),
+    nav: (name: string) => page.locator('aside nav').getByRole('link', { name, exact: true }).click(),
+    /** Up to the one step that only the owner can finish. */
+    async reply() {
+      await turn('m1')
+      setSetting(app.storage, { level: 'global', scope: '', key: 'character', value: 'example', actor: 'test' })
+      setChatStatus(app.storage, { chatId: listChats(app.storage)[0]!.chatId, status: 'active', actor: 'test' })
+      await turn('m2')
+      await page.reload()
+      await strip.getByRole('button', { name: 'I received the reply' }).waitFor()
+    },
+    record(state: 'open' | 'complete') {
+      writeFileSync(
+        join(root, 'standalone', 'setup.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          state,
+          completedBy: state === 'open' ? null : 'owner',
+          at: new Date().toISOString()
+        })
+      )
+    }
+  }
+}
+
+type Installation = Awaited<ReturnType<typeof installation>>
+
+function step(name: string, run: (core: Installation) => Promise<void>, options: { scrollbars?: boolean } = {}) {
+  it(
+    name,
+    async () => {
+      const browser = await chromium.launch(options.scrollbars ? { ignoreDefaultArgs: ['--hide-scrollbars'] } : {})
+      let core: Installation | undefined
+      try {
+        core = await installation(browser, options.scrollbars ? 1400 : 900)
+        await run(core)
+        expect(core.faults).toEqual([])
+      } finally {
+        await browser.close()
+        await core?.app.close()
+      }
+    },
+    120_000
+  )
+}
+
+const setupRoute = '**/owner-api/core/setup'
+
+step('shows a failed setup read after completion on Service Health only', async (core) => {
+  const { page, strip } = core
+  await core.reply()
+  await strip.getByRole('button', { name: 'I received the reply' }).click()
+  await strip.waitFor({ state: 'hidden' })
+  await core.nav('System')
+  await core.listed('Reply Received: Done').waitFor()
+  await page.route(setupRoute, (r) => r.fulfill({ status: 503, json: { error: 'setup_unavailable' } }))
+  await core.refocus()
+  await core.progress.getByText('Setup Progress Unavailable', { exact: true }).waitFor({ timeout: 5_000 })
+  await core.progress.getByRole('button', { name: 'Retry' }).waitFor()
+  expect(await core.listed('Reply Model: Done').count()).toBe(0)
+  await core.nav('Overview')
+  await core.board.getByText('3 of 3 Online', { exact: true }).waitFor()
+  expect(await strip.count()).toBe(0)
+  await core.nav('System')
+  await core.progress.getByText('Setup Progress Unavailable', { exact: true }).waitFor()
+  await page.unroute(setupRoute)
+  await core.progress.getByRole('button', { name: 'Retry' }).click()
+  await core.listed('Reply Received: Done').waitFor()
+})
+
+step('never lets a late confirm answer overwrite a newer readback', async (core) => {
+  const { page } = core
+  await core.reply()
+  await core.nav('System')
+  let release = () => {}
+  const gate = new Promise<void>((done) => (release = done))
+  let answered = () => {}
+  const stored = new Promise<void>((done) => (answered = done))
+  await page.route(setupRoute + '/confirm', async (r) => {
+    const response = await r.fetch()
+    answered()
+    await gate
+    await r.fulfill({ response })
+  })
+  await page.getByRole('button', { name: 'I received the reply' }).click()
+  // The core has answered the confirmation; only its delivery to the page is held back.
+  await stored
+  await core.route('disconnect')
+  const newer = page.waitForResponse(setupRoute)
+  await core.refocus()
+  await newer
+  release()
+  await core.listed('Reply Received: Done').waitFor()
+  await core.listed('WhatsApp Route: Not Done').waitFor({ timeout: 5_000 })
+})
+
+step('gives no wrong chat instruction from an unavailable or malformed chat list', async (core) => {
+  const { page, strip } = core
+  const first = 'Message the Bot First, Then Enable the Chat with a Character'
+  const chats = '**/owner-api/core/chats'
+  let reads = 0
+  page.on('request', (request) => {
+    if (request.url().endsWith('/owner-api/core/chats')) reads++
+  })
+  await page.reload()
+  await strip.getByText(first, { exact: true }).waitFor()
+  await core.board.getByText('No Chats Yet', { exact: true }).waitFor()
+  const once = reads
+  await core.turn('m1')
+  for (const body of ['{}', '{"chats":[{}]}', '{"chats":', 'null']) {
+    await page.route(chats, (r) => r.fulfill({ contentType: 'application/json', body }))
+    await page.reload()
+    await core.board.getByText('Chats Unavailable', { exact: true }).waitFor({ timeout: 5_000 })
+    await strip.getByText(first, { exact: true }).waitFor()
+    await page.unroute(chats)
+  }
+  // The strip and the card share one read.
+  expect(once).toBe(1)
+})
+
+step('withdraws what a refused credential had read before the sign-in prompt waits', async (core) => {
+  const { page, token } = core
+  await core.reply()
+  const refuse = () => page.evaluate((value) => localStorage.setItem('tolongai-token', value), 'a'.repeat(64))
+  async function signIn() {
+    await page.getByPlaceholder('owner token').fill(token)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+  }
+  await core.nav('System')
+  const roles = page.getByRole('heading', { name: 'Model Roles', exact: true })
+  const profile = page.getByRole('definition').getByText('fixture', { exact: true })
+  await roles.waitFor()
+  await profile.waitFor()
+  await core.listed('Reply Model: Done').waitFor()
+  await refuse()
+  await page.getByRole('button', { name: 'Refresh status' }).click()
+  await page.getByPlaceholder('owner token').waitFor()
+  await roles.waitFor({ state: 'hidden', timeout: 5_000 })
+  expect(await profile.count()).toBe(0)
+  expect(await core.listed('Reply Model: Done').count()).toBe(0)
+  await signIn()
+  await roles.waitFor()
+  await profile.waitFor()
+
+  await core.nav('Overview')
+  await core.board.getByText('3 of 3 Online', { exact: true }).waitFor()
+  await core.board.getByText('1 Active', { exact: true }).waitFor()
+  await refuse()
+  await core.refocus()
+  await page.getByPlaceholder('owner token').waitFor()
+  await core.board.getByText('The Core Refused the Owner Token', { exact: true }).first().waitFor({ timeout: 5_000 })
+  expect(await core.board.getByText('The Core Refused the Owner Token', { exact: true }).count()).toBe(3)
+  expect(await core.board.getByText('1 Active', { exact: true }).count()).toBe(0)
+  await signIn()
+  await core.board.getByText('3 of 3 Online', { exact: true }).waitFor()
+  await core.board.getByText('1 Active', { exact: true }).waitFor()
+})
+
+step(
+  'keeps the board columns when the strip leaves, on both sides of the container breakpoint',
+  async (core) => {
+    const { page, strip } = core
+    await core.reply()
+    /** The board's columns as laid out. */
+    async function layout(state: 'open' | 'complete') {
+      core.record(state)
+      await page.reload()
+      await core.board.getByText('3 of 3 Online', { exact: true }).waitFor()
+      if (state === 'open') await strip.waitFor()
+      else await expect.poll(() => strip.count()).toBe(0)
+      const columns = await core.board.evaluate(
+        (el) => el.ownerDocument.defaultView!.getComputedStyle(el).gridTemplateColumns.split(' ').length
+      )
+      return { columns }
+    }
+    // The container's own width: what the breakpoint is measured against.
+    const container = () =>
+      page.locator('#workspace').evaluate((el) => {
+        const style = el.ownerDocument.defaultView!.getComputedStyle(el)
+        const { clientWidth } = el as unknown as { clientWidth: number }
+        return clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      })
+    for (const target of [788, 772]) {
+      // The padding scales with the viewport, so the width is approached twice.
+      let width = 1200
+      for (let pass = 0; pass < 3; pass++) {
+        await page.setViewportSize({ width, height: 1400 })
+        width += Math.round(target - (await container()))
+      }
+      expect(Math.abs((await container()) - target)).toBeLessThanOrEqual(3)
+      const open = await layout('open')
+      expect(open.columns, `container ${target}`).toBe(target > 780 ? 6 : 2)
+      expect(open, `container ${target}`).toEqual(await layout('complete'))
+    }
+  },
+  { scrollbars: true }
+)
