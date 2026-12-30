@@ -312,12 +312,23 @@ Each card shows exactly one state:
 | `unsupported` | This installation has no such source. The card names the reason      | Library; Routines without a host scheduler |
 
 Standalone Service Health counts three units and no others: AIRA Core, Reply Model and WhatsApp Route. A unit is
-online only when the authenticated health answer proves it: `status: ready`; `configuration: configured` with
-`roles.main.configured: true`, which says that a model runs; and `hermes.state: connected`. With `pending_activation`
-the Reply Model reads **Changes Pending**, and with `invalid` **Invalid Configuration**. Neither counts as online, and
-neither is called inactive, because an earlier revision can still run. Chatbot readiness follows from these and is not a
-fourth unit. An unsupported integration is never counted as offline. The destination of an unsupported card, reached
-from the card, the navigation or a direct URL, shows the capability notice and makes no host request.
+online only when the authenticated health answer proves it: `status: ready` for the core, `hermes.state: connected` for
+the route, and the table below for the Reply Model. What is stored and what can answer are separate facts, so the first
+row that matches decides:
+
+| Reply Model               | When                                                                                      |
+| ------------------------- | ----------------------------------------------------------------------------------------- |
+| **Inactive**              | No main model is loaded, and the stored configuration is `configured` or `setup_required` |
+| **Changes Pending**       | `pending_activation`: an earlier revision can still run                                   |
+| **Invalid Configuration** | `invalid`: an earlier revision can still run                                              |
+| **Breaker Open**          | The main breaker is open, and no fallback is configured with a closed breaker             |
+| **Setup Required**        | `setup_required` while a main model is loaded: the stored files are gone                  |
+| **Active**                | Everything else: a stored and loaded main model that can answer, itself or by fallback    |
+
+Only **Active** counts as online, and only a model that is not loaded is called inactive. Chatbot readiness follows from
+the units and is not a fourth one. An unsupported integration is never counted as offline. The destination of an
+unsupported card, reached from the card, the navigation or a direct URL, shows the capability notice and makes no host
+request.
 
 ### Setup Progress
 

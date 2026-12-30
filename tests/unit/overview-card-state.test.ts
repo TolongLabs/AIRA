@@ -59,6 +59,38 @@ describe('standalone service units', () => {
 
   const main = (configured: boolean) => ({ roles: { main: { configured, breakerOpen: false } } })
 
+  it('names the reply model truly for every fact the core can report', () => {
+    const seen: Record<string, number> = {}
+    const flags = [true, false]
+    for (const configuration of ['setup_required', 'configured', 'invalid', 'pending_activation'] as const)
+      for (const loaded of flags)
+        for (const mainOpen of flags)
+          for (const spare of flags)
+            for (const spareOpen of flags) {
+              const roles = {
+                main: { configured: loaded, breakerOpen: mainOpen },
+                fallback: { configured: spare, breakerOpen: spareOpen }
+              }
+              const unit = standaloneUnits(health({ configuration, roles }))['Reply Model']!
+              const facts = JSON.stringify({ configuration, roles, unit })
+              const answers = loaded && (!mainOpen || (spare && !spareOpen))
+              // Online says that a model can answer now, and that the stored settings are the ones it runs.
+              expect(unit === 'active', facts).toBe(configuration === 'configured' && answers)
+              // Inactive says that nothing is loaded.
+              if (unit === 'inactive') expect(loaded, facts).toBe(false)
+              if (unit === 'breaker_open') expect(loaded && !answers, facts).toBe(true)
+              seen[unit] = (seen[unit] ?? 0) + 1
+            }
+    expect(seen).toEqual({
+      active: 5,
+      inactive: 16,
+      changes_pending: 16,
+      invalid_configuration: 16,
+      breaker_open: 6,
+      setup_required: 5
+    })
+  })
+
   it('counts three units, each online only when health proves it', () => {
     expect(
       standaloneUnits(health({ configuration: 'configured', ...main(true), hermes: hermes('connected') }))
@@ -72,17 +104,6 @@ describe('standalone service units', () => {
         health({ status: 'starting', configuration: 'pending_activation', hermes: hermes('disconnected') })
       )
     ).toEqual({ 'AIRA Core': 'inactive', 'Reply Model': 'changes_pending', 'WhatsApp Route': 'inactive' })
-    // What is stored and what runs are two facts. Online needs both.
-    for (const [configuration, runs, unit] of [
-      ['configured', true, 'active'],
-      ['configured', false, 'inactive'],
-      ['pending_activation', true, 'changes_pending'],
-      ['pending_activation', false, 'changes_pending'],
-      ['invalid', true, 'invalid_configuration'],
-      ['invalid', false, 'invalid_configuration'],
-      ['setup_required', false, 'inactive']
-    ] as const)
-      expect(standaloneUnits(health({ configuration, ...main(runs) }))['Reply Model']).toBe(unit)
     expect(Object.values(standaloneUnits(health({})))).toEqual(['active', 'inactive', 'inactive'])
   })
 })
