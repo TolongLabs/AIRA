@@ -27,8 +27,10 @@ export interface Storage {
   tx<T>(fn: (db: Db) => T): T
   /** Runs fn on the shared query_only connection. */
   read<T>(fn: (db: Db) => T): T
-  /** Whether the last write failed with an I/O error and none has changed a row since. */
+  /** Whether a write failed with an I/O error and no reply has been stored since. */
   writeFailing(): boolean
+  /** Called inside the transaction that stores a reply. Its commit is what proves that writes work again. */
+  replyStored(): void
   /** Opens a new query_only connection. The caller closes it. */
   openReader(): Db
   /** Copies the live database to dest with SQLite's online backup. */
@@ -81,16 +83,9 @@ export function openDatabase(file: string, options: OpenOptions = {}): Storage {
   }
 
   let sharedReader: Db | undefined
-  /** The rows changed on this connection when a write last failed with an I/O error. */
-  let failedAt: number | undefined
-  const changes = (): number => {
-    try {
-      return writer.prepare('SELECT total_changes()').pluck().get() as number
-    } catch {
-      // A count that cannot be read must hide neither the first fault nor a finished write.
-      return 0
-    }
-  }
+  let failing = false
+  /** A reply was stored in the transaction that is still open. */
+  let replyPending = false
 
   const wrap = (cause: unknown): unknown => {
     if (cause instanceof StorageError) return cause
@@ -102,8 +97,7 @@ export function openDatabase(file: string, options: OpenOptions = {}): Storage {
     } catch {
       // The hook reports the fault; it must never hide it.
     }
-    // Counted after the hook: a small alert row that still fits is no recovery.
-    failedAt = changes()
+    failing = true
     return error
   }
 
@@ -117,10 +111,12 @@ export function openDatabase(file: string, options: OpenOptions = {}): Storage {
     })
     try {
       const result = run.immediate()
-      // A transaction that changed nothing proves nothing about the disk.
-      if (failedAt !== undefined && changes() > failedAt) failedAt = undefined
+      // Only the outermost commit reaches the disk. Any other row that fits, such as the record of the failure
+      // itself, proves nothing about the next message.
+      if (replyPending && !writer.inTransaction) failing = replyPending = false
       return result
     } catch (cause) {
+      replyPending = false
       throw wrap(cause)
     }
   }
@@ -146,7 +142,10 @@ export function openDatabase(file: string, options: OpenOptions = {}): Storage {
     file,
     tx,
     read,
-    writeFailing: () => failedAt !== undefined,
+    writeFailing: () => failing,
+    replyStored: () => {
+      replyPending = true
+    },
     openReader: () => openReaderAt(file),
     backup: async (dest) => {
       await writer.backup(dest)

@@ -46,14 +46,19 @@ export function hostSummary<T extends { services?: unknown; brain?: unknown }>(v
   return valid ? value : undefined
 }
 
-/** What is stored and what can answer are separate facts, so the first match of the contract's table decides. */
-function replyModel({ configuration, repliesBlocked, roles: { main, fallback } }: CoreHealth): string {
+/** Whether open breakers stop the loaded main model and leave no fallback to answer. */
+function breakersStop({ main, fallback }: CoreHealth['roles']): boolean {
   const canAnswer = (role?: { configured: boolean; breakerOpen: boolean }) => !!role?.configured && !role.breakerOpen
+  return !!main?.configured && !canAnswer(main) && !canAnswer(fallback)
+}
+
+/** What is stored and what can answer are separate facts, so the first match of the contract's table decides. */
+function replyModel({ configuration, repliesBlocked, roles }: CoreHealth): string {
   if (configuration === 'pending_activation') return 'changes_pending'
   if (configuration === 'invalid') return 'invalid_configuration'
-  if (!main?.configured) return 'inactive'
+  if (!roles.main?.configured) return 'inactive'
   if (repliesBlocked === 'budget_reached') return repliesBlocked
-  if (!canAnswer(main) && !canAnswer(fallback)) return 'breaker_open'
+  if (breakersStop(roles)) return 'breaker_open'
   return configuration === 'configured' ? 'active' : 'setup_required'
 }
 
@@ -66,10 +71,10 @@ function core({ status, repliesBlocked }: CoreHealth): string {
 export const unitLabel = (state: string): string =>
   state === 'active' ? 'Online' : state.replace(/[-_]/g, ' ').replace(/\b\w/g, (first) => first.toUpperCase())
 
-/** The state of the unit that stops every reply of an attached chatbot, if one does. */
-export function replyStop(health: CoreHealth): string | undefined {
-  const stops = ['storage_failing', 'no_characters', 'budget_reached', 'breaker_open']
-  return Object.values(standaloneUnits(health)).find((state) => stops.includes(state))
+/** What stops every reply of an attached chatbot, if anything does, whatever is stored for the next model. */
+export function replyStop({ status, repliesBlocked, roles }: CoreHealth): string | undefined {
+  if (status !== 'ready') return undefined
+  return repliesBlocked ?? (breakersStop(roles) ? 'breaker_open' : undefined)
 }
 
 /** Standalone Service Health: three units, online only when the authenticated answer proves it. */
