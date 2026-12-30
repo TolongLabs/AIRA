@@ -52,6 +52,7 @@ async function load() {
     )
   )
   const seen = { setup: 0 }
+  const feed = credentialFeed
   credentialFeed.subscribe({
     refused() {},
     renewed() {},
@@ -68,7 +69,8 @@ async function load() {
     pairingStore.read()
     return reads().at(-1)!
   }
-  return { pairingStore, reducer, sent, reads, posts, read, seen, signIn: () => signIn() }
+  const notices = () => reducer.noticeLines(pairingStore.get())
+  return { pairingStore, reducer, sent, reads, posts, read, seen, feed, notices, signIn: () => signIn() }
 }
 
 const view = (state: string, generation = 3, patch: Record<string, unknown> = {}) => ({
@@ -171,5 +173,113 @@ describe('pairing store', () => {
     expect(world.pairingStore.get().codeError).toMatchObject({ error: { code: 'origin_refused' } })
     world.pairingStore.retryCode()
     expect(world.posts('code')).toHaveLength(3)
+  })
+
+  it.each([
+    ['answered', 200],
+    ['refused', 409]
+  ])('shows a newer read that was out when the action was %s', async (_name, status) => {
+    const world = await linked()
+    act(world, 'confirm')
+    const read = world.read()
+    await world.posts('confirm')[0]!.answer(status === 200 ? view('ready') : { error: 'not_linked' }, status)
+    await read.answer(view('unlinked', 4, { reason: 'logged_out' }))
+    expect(world.pairingStore.get().view).toMatchObject({ state: 'unlinked', generation: 4 })
+  })
+
+  it('keeps the action’s answer over a read of the same generation that was out with it', async () => {
+    const world = await linked()
+    act(world, 'confirm')
+    const read = world.read()
+    await world.posts('confirm')[0]!.answer(view('ready'))
+    await read.answer(view('linked_unapproved'))
+    expect(world.pairingStore.get().view).toMatchObject({ state: 'ready' })
+  })
+
+  it('says that an overtaken Cancel changed elsewhere, also when the next read shows the same', async () => {
+    const world = await linked()
+    const other = view('linked_unapproved', 4, { attemptId: 'second-attempt' })
+    act(world, 'cancel')
+    await world.read().answer(other)
+    await world.posts('cancel')[0]!.answer(other)
+    await world.reads().at(-1)!.answer(other)
+    expect(world.notices()).toEqual([world.reducer.changedElsewhere])
+  })
+
+  it('drops the not-sent notice at the next change of the credential', async () => {
+    const world = await linked()
+    act(world, 'confirm')
+    await world.posts('confirm')[0]!.answer({ error: 'unauthorized' }, 401)
+    expect(world.notices()).toEqual([world.reducer.actionNotSent])
+    world.feed.replaced()
+    expect(world.notices()).toEqual([])
+  })
+
+  it('does not bring a not-sent notice back for a 401 that arrives after another credential', async () => {
+    const world = await linked()
+    act(world, 'confirm')
+    world.feed.replaced()
+    await world.posts('confirm')[0]!.answer({ error: 'unauthorized' }, 401)
+    expect(world.notices()).toEqual([])
+  })
+
+  it('refreshes setup on the first good read after a failed one, with no state known before', async () => {
+    const world = await load()
+    await world.reads()[0]!.answer({ error: 'internal' }, 500)
+    expect(world.seen.setup).toBe(0)
+    await world.read().answer(view('ready', 3, { online: true }))
+    expect(world.seen.setup).toBe(1)
+    await world.read().answer(view('ready', 3, { online: true }))
+    expect(world.seen.setup).toBe(1)
+  })
+
+  it('does not take a Confirm answer for another account than the one shown', async () => {
+    const world = await linked()
+    act(world, 'confirm')
+    await world.posts('confirm')[0]!.answer(view('ready', 3, { account: '9999999999' }))
+    expect(world.notices()[0]).toContain('The result of that action is unknown.')
+  })
+
+  it('sends the code request once: a sign-in does not repeat it', async () => {
+    const world = await load()
+    await world.reads()[0]!.answer(view('awaiting_scan'))
+    const codes = () => world.posts('code')
+    expect(codes()[0]!.once).toBe(true)
+    await codes()[0]!.answer({ error: 'unauthorized' }, 401)
+    world.signIn()
+    await settle()
+    expect(codes()).toHaveLength(1)
+  })
+
+  it('takes a 403 with a reason it does not know for a refused address', async () => {
+    const world = await load()
+    await world.reads()[0]!.answer(view('prepared'))
+    act(world, 'pair')
+    await world.posts('pair')[0]!.answer({ error: 'forbidden' }, 403)
+    expect(world.notices()).toEqual(['The core refused this address.'])
+  })
+
+  it('looks by itself only while the last good state asks for it', async () => {
+    const world = await load()
+    const every = () => world.reducer.lookEvery(world.pairingStore.get(), performance.now())
+    const lose = () => world.read().answer({ error: 'internal' }, 500)
+    for (const [state, often] of [
+      ['awaiting_scan', 1000],
+      ['ready', 5000]
+    ] as const) {
+      await world.read().answer(view(state))
+      await lose()
+      expect(every(), state).toBe(often)
+      world.pairingStore.visibility(true)
+      world.pairingStore.visibility(false)
+      await lose()
+      expect(every(), 'hidden').toBeUndefined()
+      await world.read().answer(view(state))
+      await world.read().answer(damaged, 503)
+      expect(every(), 'damaged').toBeUndefined()
+      await world.read().answer(view(state))
+      world.feed.refused()
+      expect(every(), 'refused').toBeUndefined()
+    }
   })
 })

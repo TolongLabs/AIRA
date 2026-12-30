@@ -1,11 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Button, ConfirmAction } from '@/components/ui'
-import { CoreError, reasonText, type WhatsAppCode, type WhatsAppView } from '@/lib/core'
+import { CoreError, type WhatsAppCode, type WhatsAppView } from '@/lib/core'
 import { toast } from '@/lib/hooks'
-import { isAddressRefused, refusalText } from './card-state'
+import { failureText, isAddressRefused, refusalText } from './card-state'
 import { Loading } from './loading'
 import { dashboardHref } from './navigation'
-import { isDamage, isLocked, noticeLines } from './whatsapp-pairing-reducer'
+import { isDamage, isLocked, lookEvery, noticeLines } from './whatsapp-pairing-reducer'
 import {
   codePath,
   remainingText,
@@ -55,29 +55,28 @@ function usePairing() {
   const busy = Boolean(state.action)
   const held = isLocked(state) && !busy
   const scanning = view?.state === 'awaiting_scan'
-  const polling = state.mounted && !state.hidden && (scanning || held)
+  // A held action looks every second, a scan too, and an account that is not yet online every five.
+  const every = lookEvery(state, performance.now())
   useEffect(() => {
-    if (!polling) return
+    if (every === undefined) return
     const timer = window.setInterval(() => {
       pairingStore.tick()
       pairingStore.read()
-    }, 1000)
+    }, every)
     return () => window.clearInterval(timer)
-  }, [polling])
-
-  // Confirmed and not yet online: look again until it is, without waiting for the window.
-  const waiting = state.mounted && !state.hidden && view?.state === 'ready' && !view.online
-  useEffect(() => {
-    if (!waiting) return
-    const timer = window.setInterval(() => pairingStore.read(), 5000)
-    return () => window.clearInterval(timer)
-  }, [waiting])
+  }, [every])
 
   // The code leaves the state at the earlier of its own end and the attempt's.
   const expiry = state.end && Math.min(state.end.at, state.code?.deadline ?? state.end.at)
   useEffect(() => {
     if (expiry === undefined) return
-    const timer = window.setTimeout(() => pairingStore.tick(), Math.max(0, expiry - performance.now()))
+    let timer = 0
+    // Rounded up, and armed again when it is called early. A longer wait than a timer holds is cut into parts.
+    const arm = () => {
+      const wait = Math.min(2 ** 31 - 1, Math.max(0, Math.ceil(expiry - performance.now())))
+      timer = window.setTimeout(() => (performance.now() < expiry ? arm() : pairingStore.tick()), wait)
+    }
+    arm()
     return () => window.clearTimeout(timer)
   }, [expiry])
 
@@ -108,6 +107,8 @@ function usePairing() {
   const before = useRef<{ attemptId: string | null; seconds?: number }>({ attemptId: null })
   const [cue, setCue] = useState<{ attemptId: string | null; text: string }>({ attemptId: null, text: '' })
   useEffect(() => {
+    // A failed read says nothing about the attempt: what was announced for it stays marked.
+    if (!view) return
     const last = before.current
     before.current = { attemptId: scanned, seconds }
     if (seconds === undefined) {
@@ -119,7 +120,7 @@ function usePairing() {
     // Another attempt is announced from its own start.
     const next = timeCue(last.attemptId === scanned ? last.seconds : undefined, seconds)
     if (next) setCue({ attemptId: scanned, text: next })
-  }, [seconds, view?.state, scanned])
+  }, [seconds, view, scanned])
 
   function act(kind: Parameters<typeof pairingStore.act>[0], seen: WhatsAppView) {
     keepFocus.current = true
@@ -132,7 +133,9 @@ function usePairing() {
   }
 
   const notice = noticeLines(state)
-  const { code, codeError } = state
+  const { codeError } = state
+  // Never drawn past its deadline, also when the timer that drops it is late.
+  const code = state.code && expiry !== undefined && performance.now() < expiry ? state.code : undefined
   const retry = pairingStore.read
   return { view, failure, notice, busy, held, code, codeError, retryCode, seconds, cue, pane, heading, act, retry }
 }
@@ -204,7 +207,7 @@ function CodeUnavailable({ error, retry }: { error: unknown; retry: () => void }
     <div className="flex flex-col items-start gap-2">
       <div role="alert">
         <strong>Code Unavailable</strong>
-        <p className="m-0">{reasonText(error)}</p>
+        <p className="m-0">{failureText(error)}</p>
       </div>
       <Button size="sm" variant="outline" onClick={retry}>
         Retry
@@ -228,7 +231,7 @@ function Unavailable({ failure, retry }: { failure: unknown; retry: () => void }
               ? 'WhatsApp Status Unavailable'
               : 'The Core Did Not Answer'}
         </strong>
-        {failure instanceof CoreError && !refused && <p className="m-0">{reasonText(failure)}</p>}
+        {failure instanceof CoreError && !refused && <p className="m-0">{failureText(failure)}</p>}
         {damaged && (
           <p className="m-0">
             In the data folder, restore standalone/whatsapp.json and standalone/whatsapp-link.token from one backup, or

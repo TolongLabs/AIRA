@@ -547,7 +547,9 @@ function whatsAppView(value: unknown, sent: Sent): WhatsAppView {
     value.schemaVersion === 1 &&
     oneOf(state, linkStates) &&
     (reason === null ? !ended : ended && oneOf(reason, linkReasons)) &&
-    Number.isInteger(generation) &&
+    // Its successor has to be a number of its own, for the next action to be checked against.
+    Number.isSafeInteger((generation as number) + 1) &&
+    Number.isSafeInteger(generation) &&
     (generation as number) >= 0 &&
     (attemptId === null || (typeof attemptId === 'string' && attemptId !== '')) &&
     (state === 'awaiting_scan' ? isInstant(expiresAt) : expiresAt === null) &&
@@ -842,15 +844,20 @@ export const core = {
       (view) => view.state === 'awaiting_scan' && view.generation === expectedGeneration + 1
     ),
   /** A POST, so that no cache, prefetch or history entry holds the code. */
-  whatsAppCode: (attemptId: string) => dated(whatsAppCode, '/api/whatsapp/code', { attemptId }),
+  whatsAppCode: (attemptId: string) => dated(whatsAppCode, '/api/whatsapp/code', { attemptId }, true),
   cancelWhatsApp: (attemptId: string) =>
     ownerAction(
       'cancel',
       { attemptId },
       (view) => view.attemptId !== attemptId || !['awaiting_scan', 'linked_unapproved'].includes(view.state)
     ),
-  confirmWhatsApp: (attemptId: string) =>
-    ownerAction('confirm', { attemptId }, (view) => view.state === 'ready' && view.attemptId === attemptId),
+  /** `account` is the number the owner saw. It is checked against the answer and not sent. */
+  confirmWhatsApp: (attemptId: string, account: string) =>
+    ownerAction(
+      'confirm',
+      { attemptId },
+      (view) => view.state === 'ready' && view.attemptId === attemptId && view.account === account
+    ),
   unlinkWhatsApp: (expectedGeneration: number) =>
     ownerAction('unlink', { expectedGeneration }, ({ state, generation }) =>
       state === 'absent'

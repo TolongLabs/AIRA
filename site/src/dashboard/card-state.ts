@@ -1,4 +1,4 @@
-import { CoreError, type CoreHealth, type WhatsAppView } from '../lib/core.js'
+import { CoreError, type CoreHealth, reasonText, type WhatsAppView } from '../lib/core.js'
 
 /** The one state an Overview card shows (docs/trd/site.md#standalone-first-run). */
 export type CardState<T> =
@@ -13,9 +13,15 @@ export function isDenied(error: unknown): boolean {
   return error instanceof CoreError && (error.status === 401 || error.status === 403)
 }
 
-/** Only a 401 refuses the credential: a 403 without a readable reason (`http_403`) is the address too. */
+/** Only a 401 refuses the credential. Every 403 is the address, whatever reason it names. */
 export function isAddressRefused(error: unknown): boolean {
-  return error instanceof CoreError && ['origin_refused', 'host_refused', 'http_403'].includes(error.code)
+  return error instanceof CoreError && error.status === 403
+}
+
+/** The reason in words. A 403 with a reason this page does not know is still the address. */
+export function failureText(error: unknown): string {
+  const named = error instanceof CoreError && ['origin_refused', 'host_refused'].includes(error.code)
+  return reasonText(isAddressRefused(error) && !named ? new CoreError(403, 'http_403') : error)
 }
 
 export const refusalText = (address: boolean | undefined) =>

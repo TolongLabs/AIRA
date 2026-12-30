@@ -30,10 +30,21 @@ interface Node {
   damageAt?: number
   /** The number of the latest-started request whose answer was taken: a view, a failure or damage. */
   newest: number
+  /** A Cancel that answered for another attempt, until the next read that is shown has said so. */
+  elsewhere?: { since: number }
+  /** A read numbered up to this one was shut out by damage, a closed pane or another credential. */
+  barrier: number
+  /** Whether the latest change of the credential was a refusal. */
+  refusedLast?: boolean
   /** A refusal or an unknown result that no later read has settled. */
   open?: { since: number; refused: boolean }
   /** The last step applied an answer over the answer to a later request. */
   overtaken?: boolean
+  /** The last step threw away a read that proved itself newer. */
+  dropped?: boolean
+  /** The last step had to show that an overtaken Cancel changed elsewhere. */
+  due?: boolean
+  atOnce?: boolean
 }
 
 type Event = Omit<PairingEvent, 'now'> & Record<string, unknown>
@@ -90,7 +101,37 @@ function apply(node: Node, event: Event, now: number): Node {
   next.overtaken = (given || (failed && state.floor !== node.state.floor)) && asked < node.newest
   if (given || failed) next.newest = Math.max(node.newest, asked)
   if (damaging) next.newest = state.issued
+  // A refusal or a loss is the answer to the action's own request, though it shows no state.
+  if (current && type === 'actionFailed' && node.state.action?.id === event.id && !damaging)
+    next.newest = Math.max(node.newest, event.id as number)
   const applied = type === 'readAnswered' && state.view === event.view
+  if (damaging || type === 'unmount' || type === 'credential') next.barrier = state.issued
+  if (type === 'credential') next.refusedLast = event.refused as boolean
+
+  // A read that started after every answer taken so far, and carries a higher generation, is shown.
+  if (type === 'readAnswered' && current) {
+    const seq = event.seq as number
+    const answer = event.view as WhatsAppView
+    const newer = !node.state.view || answer.generation > node.state.view.generation
+    next.dropped = seq > node.barrier && seq > node.newest && newer && state.view !== answer
+  } else next.dropped = false
+
+  const cancel = type === 'actionAnswered' && node.state.action?.id === event.id ? node.state.action : undefined
+  if (cancel?.kind === 'cancel' && current) {
+    const answer = event.view as WhatsAppView
+    const own = answer.state === 'cancelled' && answer.attemptId === cancel.seen.attemptId
+    // Shown with the answer itself, or else owed to the next read that is shown.
+    next.atOnce = !own && state.view === answer
+    if (!own && !next.atOnce) next.elsewhere = { since: node.state.issued }
+  } else next.atOnce = false
+  const restarted = type === 'actionStarted' && state.action !== node.state.action
+  if (type === 'credential' || restarted) next.elsewhere = undefined
+  next.due = next.atOnce
+  const shownRead = applied && state.view && (event.seq as number) > (next.elsewhere?.since ?? Infinity)
+  if (shownRead) {
+    next.due = true
+    next.elsewhere = undefined
+  }
   if (applied && node.open && (event.seq as number) > node.open.since) next.open = undefined
   return next
 }
@@ -125,23 +166,32 @@ function events(node: Node, now: number): [string, Event, number?][] {
   // The click carries what was on screen, and once what was on screen before another tab moved on.
   if (state.view) {
     const { state: name, attemptId, generation } = state.view
+    const { account } = state.view
     for (const kind of ['confirm', 'cancel'] as const) {
-      list.push([kind, { type: 'actionStarted', kind, seen: { state: name, attemptId, generation } }])
+      list.push([kind, { type: 'actionStarted', kind, seen: { state: name, attemptId, generation, account } }])
       list.push([
         `stale ${kind}`,
-        { type: 'actionStarted', kind, seen: { state: name, attemptId: 'gone', generation } }
+        { type: 'actionStarted', kind, seen: { state: name, attemptId: 'gone', generation, account } }
       ])
     }
   }
   for (const { id, credential } of ends(node.actions)) {
-    list.push([`action ${id} answered`, { type: 'actionAnswered', id, credential, view: view('ready', 'a', 1, now) }])
+    for (const [name, attempt, generation] of [
+      ['ready', 'a', 1],
+      ['linked_unapproved', 'b', 2],
+      ['cancelled', 'a', 1]
+    ] as const)
+      list.push([
+        `action ${id} answers ${name} ${attempt}`,
+        { type: 'actionAnswered', id, credential, view: view(name, attempt, generation, now) }
+      ])
     for (const [name, error] of [
       ['refused', refusal],
       ['lost', lost],
       ['damaged', damage]
     ] as const)
       list.push([`action ${id} ${name}`, { type: 'actionFailed', id, credential, error }])
-    list.push([`action ${id} not sent`, { type: 'actionUnsent', id }])
+    list.push([`action ${id} not sent`, { type: 'actionUnsent', id, sent: credential }])
   }
   for (const { id, credential } of ends(node.codes)) {
     const code = { size: 21, modules: '1'.repeat(441), expiresAt: '2030-01-01T00:00:00.000Z', deadline: now + 50 }
@@ -160,6 +210,13 @@ function check(before: Node, after: Node, event: Event, fail: (rule: string) => 
   const { state } = after
   const notice = noticeLines(state)
   if (after.overtaken) fail('an answer is never applied over the answer to a later request')
+  if (after.dropped) fail('a read that is newer by number and generation is shown')
+  if (after.due && !notice.includes(changedElsewhere)) fail('an overtaken Cancel says that this changed elsewhere')
+  if (event.type === 'credential' && notice.length) fail('every notice goes with a later credential change')
+  if (event.type === 'actionUnsent' && state.unsent && !before.state.unsent) {
+    const since = state.credential - (event.sent as number)
+    if (since > 1 || (since === 1 && !before.refusedLast)) fail('a not-sent notice belongs to its own refusal')
+  }
   if (after.damageAt !== undefined && (!state.damage || state.view || state.code || state.asking))
     fail('known damage withdraws number, code and controls until a later read')
 
@@ -192,8 +249,7 @@ function check(before: Node, after: Node, event: Event, fail: (rule: string) => 
     fail('a code request that failed for another reason is shown')
   if (state.codeError && (asking || wantsCode(state))) fail('nothing is asked again until the owner retries')
 
-  const told = notice.length && !state.unsent
-  if (event.type === 'credential' && (shown || code || asking || state.outcome || state.action || told))
+  if (event.type === 'credential' && (shown || code || asking || state.outcome || state.action))
     fail('a refused or replaced credential clears number, code, outcome and lock')
 
   // No lock is for ever: the action settles, the owner looks, and a read is answered.
@@ -235,7 +291,7 @@ const after = (node: Node, ...steps: ((node: Node) => Event)[]) =>
   steps.reduce((at, step) => apply(at, step(at), at.state.now + 1), node)
 
 const fresh = after(
-  { state: initialPairing, reads: [], actions: [], codes: [], newest: 0 },
+  { state: initialPairing, reads: [], actions: [], codes: [], newest: 0, barrier: 0 },
   () => ({ type: 'mount', hidden: false }),
   () => ({ type: 'readStarted' })
 )
@@ -253,12 +309,15 @@ const acting = after(linked, (node) => ({
   seen: node.state.view!
 }))
 
+const cancelling = after(linked, (node) => ({ type: 'actionStarted', kind: 'cancel', seen: node.state.view! }))
+
 describe('pairing pane state in every order of events', () => {
   it.each([
     ['a first read', fresh],
     ['a number to confirm', linked],
     ['a code requested', scanning],
-    ['an action out', acting]
+    ['an action out', acting],
+    ['a Cancel out', cancelling]
   ])(
     'keeps its rules from %s',
     (_name, start) => {
@@ -271,5 +330,6 @@ describe('pairing pane state in every order of events', () => {
     expect(linked.state.view?.state).toBe('linked_unapproved')
     expect(scanning.state.asking).toBeDefined()
     expect(acting.state.action?.kind).toBe('confirm')
+    expect(cancelling.state.action?.kind).toBe('cancel')
   })
 })

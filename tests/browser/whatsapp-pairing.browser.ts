@@ -1408,3 +1408,93 @@ it('shows no pane and requests no runtime route on a legacy installation', async
   await page.waitForTimeout(1500)
   expect(requests.filter((url) => url.includes('whatsapp'))).toEqual([])
 }, 60_000)
+
+/** Fails the next state read, once. */
+async function loseOneRead(page: Page) {
+  let lost = false
+  await page.route('**/owner-api/core/whatsapp', (route) => {
+    if (lost) return route.fallback()
+    lost = true
+    return route.fulfill({ status: 500, json: { error: 'internal' } })
+  })
+  return () => expect.poll(() => lost, { timeout: 8000 }).toBe(true)
+}
+
+it('keeps looking for an online runtime across one failed read', async () => {
+  const { runtime, page } = await scanning()
+  await runtime.linked()
+  await press(page, 'Confirm +' + ACCOUNT)
+  await pane(page).getByText('Offline', { exact: true }).waitFor()
+  const failed = await loseOneRead(page)
+  await failed()
+  await runtime.connected()
+  // No focus change and no action.
+  await pane(page).getByText('Online', { exact: true }).waitFor({ timeout: 12_000 })
+}, 60_000)
+
+it('keeps reading a scan across one failed read', async () => {
+  const { runtime, page } = await scanning()
+  await runtime.code(FIRST)
+  await code(page).waitFor()
+  const failed = await loseOneRead(page)
+  await failed()
+  await page.waitForTimeout(500)
+  await code(page).waitFor({ timeout: 8000 })
+}, 60_000)
+
+it('drops the code at its expiry also when the timer fires early', async () => {
+  const core = await installation()
+  const runtime = fakeRuntime(core)
+  await runtime.run()
+  const context = await browser.newContext({ viewport: desktop, reducedMotion: 'reduce' })
+  closers.push(() => context.close())
+  const early = await context.newPage()
+  // Timers of a few seconds fire early, and the one-second look can be stopped, so that only the expiry timer is left.
+  await early.addInitScript(`
+    const later = window.setTimeout.bind(window)
+    const every = window.setInterval.bind(window)
+    window.setTimeout = (run, ms, ...rest) => later(run, ms > 1500 && ms < 20000 ? ms - 400 : ms, ...rest)
+    window.setInterval = (run, ms, ...rest) => every(() => window.still || run(), ms, ...rest)
+  `)
+  const { page } = await open(core, early)
+  await signIn(page, core.token)
+  await press(page, 'Show Code')
+  await title(page, 'Scan This Code with the Bot Phone')
+  await runtime.code(FIRST, 8000)
+  await code(page).waitFor()
+  await page.evaluate('window.still = true')
+  await expect.poll(() => code(page).count(), { timeout: 10_000 }).toBe(0)
+}, 60_000)
+
+it('does not announce an attempt again after a failed read', async () => {
+  const core = await installation()
+  const { page } = await open(core)
+  await signIn(page, core.token)
+  await title(page, 'Prepare the WhatsApp Runtime')
+  await page.route('**/owner-api/core/whatsapp/code', (route) =>
+    route.fulfill({ status: 409, json: { error: 'code_pending' } })
+  )
+  await scanningFor(page, 100)
+  await refocus(page)
+  await expect.poll(() => spoken(page).textContent()).toBe('1 minute 40 seconds left to scan.')
+  await spoken(page).evaluate((element) => {
+    const view = globalThis as unknown as {
+      MutationObserver: new (seen: () => void) => { observe(of: unknown, what: object): void }
+      spokenChanges: number
+    }
+    view.spokenChanges = 0
+    new view.MutationObserver(() => view.spokenChanges++).observe(element, {
+      childList: true,
+      characterData: true,
+      subtree: true
+    })
+  })
+  const failed = await loseOneRead(page)
+  await refocus(page)
+  await failed()
+  await pane(page).getByRole('button', { name: 'Retry', exact: true }).waitFor()
+  await refocus(page)
+  await title(page, 'Scan This Code with the Bot Phone')
+  await page.waitForTimeout(1500)
+  expect(await page.evaluate('globalThis.spokenChanges')).toBe(0)
+}, 60_000)

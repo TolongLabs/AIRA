@@ -472,7 +472,7 @@ Each card shows exactly one state:
 | `ready`       | Data from an authenticated answer                                    | Chats, Activity                            |
 | `empty`       | The source answered and holds nothing                                | No chats yet                               |
 | `offline`     | The source exists and did not answer. A standalone card offers Retry | The core stopped                           |
-| `denied`      | The source refused the owner credential (401 or 403)                 | A replaced owner token                     |
+| `denied`      | The source refused the credential (401) or the page's address (403)  | A replaced owner token                     |
 | `unsupported` | This installation has no such source. The card names the reason      | Library; Routines without a host scheduler |
 
 Standalone Service Health counts three units and no others: AIRA Core, Reply Model and WhatsApp Route. A unit is
@@ -604,8 +604,8 @@ The strip and the progress list follow these rules:
 - A request marked to be sent once is never sent again. Its 401 is returned to the caller as a refusal, whether the
   credential was replaced or is refused. A refusal of the current one still withdraws the readbacks and asks for the
   sign-in, without holding the caller. Model writes and the live status refresh use this.
-- A 403 for the page's address or origin says that the core refused the address, on every card, on Service Health and
-  after a confirmation. It never blames the owner token.
+- Every 403 is a refused address, whatever reason it names or fails to name. It says that the core refused the address,
+  on every card, on Service Health and after a confirmation. It never blames the owner token.
 - A failed confirmation is shown beside the setup steps, worded about the past: the core did not accept it, or it may
   not have been recorded. That stays true whatever is read later and under whichever credential, so the words go only
   with completion or a new confirmation. They also show while the progress itself is loading or unavailable, and only
@@ -643,27 +643,36 @@ advanced path. A legacy installation shows neither pane and requests no such rou
   refused or replaced credential clears the number, the code, the notice of an earlier result and the lock.
 - **Reading the state:** the pane reads the state on load, on focus and after each action. It reads once a second only
   in `awaiting_scan` or while a settled action waits for a read, and only while the page is visible. In `ready` and
-  offline it reads again every five seconds until the runtime is online, the page is hidden or the pane closes.
-- **Order:** an answer is never applied over the answer to a request that started later, and an action counts from when
-  the owner asked for it. An action that such an answer overtook still settles and reports its result, but its state is
-  not shown. An older generation is dropped only when its request was out together with the one shown: a read that
-  started afterwards is taken whatever its generation, as after a restored or replaced record.
+  offline it reads again every five seconds until the runtime is online, the page is hidden or the pane closes. Both
+  looks follow the last good state and go on across a failed read, in `awaiting_scan` until that attempt's expiry.
+  Damage, a refused or replaced credential, a hidden page and a closed pane end them.
+- **Order:** requests are numbered as they start. An action and its answer count by the action's own number and the
+  credential it was sent with. An answer is never applied over the answer to a request that started later. A read that
+  started after an action and is still out when the action's answer is shown is taken only with a higher generation. A
+  refused or lost action shuts out only reads that started before it. An action that a later answer overtook still
+  settles and reports its result, but its state is not shown. A Cancel that answers with anything but its own attempt
+  cancelled always says that the state changed elsewhere, also when the next read shows the same state. An older
+  generation is dropped only when its request was out together with the one shown: a read that started afterwards is
+  taken whatever its generation, as after a restored or replaced record.
 - **Checked answers:** a state or code answer that is malformed, truncated or inconsistent is a failed read, never a
   state. It has no field outside its schema. A time is a full ISO 8601 instant in UTC on a real calendar day. An open
-  attempt has an id and an expiry; `absent` and `prepared` have neither an attempt nor an account; `account` appears in
-  `linked_unapproved` and `ready` only; only an ended state has a reason; and `modules` has `size` times `size` bits.
-  An action's answer must also fit what was asked: Show Code gives `awaiting_scan` with the next generation, Confirm
-  gives `ready` for that attempt, Cancel leaves that attempt neither open nor waiting, and Unlink gives `unlinked` with
-  the next generation, or `absent` unchanged. Any other answer is malformed.
+  attempt has an id and an expiry; a generation is a safe integer whose successor is one too; `absent` and `prepared`
+  have neither an attempt nor an account; `account` appears in `linked_unapproved` and `ready` only; only an ended state
+  has a reason; and `modules` has `size` times `size` bits. An action's answer must also fit what was asked: Show Code
+  gives `awaiting_scan` with the next generation, Confirm gives `ready` for that attempt and the account that was shown,
+  Cancel leaves that attempt neither open nor waiting, and Unlink gives `unlinked` with the next generation, or `absent`
+  unchanged. Any other answer is malformed.
 - **Code:** the pane requests it for the open attempt, again after its own expiry, and draws it as inline SVG with dark
   modules on white and a four-module border in both themes. The accessible name is `WhatsApp Pairing Code`. The pane
   discards the code when the state changes, the attempt ends, the code or the attempt expires, the page is hidden or the
   pane closes. At the attempt's expiry it starts no request and drops an answer that is still out. An answer that
   arrives after its own expiry is never drawn. The code never enters the URL, storage, a title, a log, the clipboard or
-  a download. `code_pending` and `code_expired` are quiet. Any other failure of the code request shows its reason where
+  a download. The code request is sent once: a sign-in does not repeat it, and the next state read decides whether to
+  ask again. `code_pending` and `code_expired` are quiet. Any other failure of the code request shows its reason where
   the code would be, with Retry, and the pane does not ask again until then.
 - **Time:** the time left is the server's expiry minus the `Date` header of the same answer, counted on the browser's
-  monotonic clock from the moment the request started. Neither a slow answer nor a wrong browser clock extends it.
+  monotonic clock from the moment the request started. Neither a slow answer nor a wrong browser clock extends it. The
+  expiry timer is rounded up and is armed again after an early call, and the deadline is checked before a code is drawn.
 - **Actions:** each action sends the generation or attempt the owner saw. The pane never confirms an attempt or account
   other than the one shown, and the Confirm control names the number. A control is replaced when its attempt changes.
 - **Refused and unknown results:** a 4xx refusal shows its own reason at once. The reason stays until a state read that
@@ -672,29 +681,32 @@ advanced path. A legacy installation shows neither pane and requests no such rou
   an action is an unknown result, and the pane says so. After either, no action is allowed until that later read
   succeeds. A request with no answer in 15 seconds is lost. One action is out at a time, also across leaving and coming
   back. The pane never repeats an action itself, also not after sign-in: an action answered 401 is not sent again, and
-  the pane says that the action was not sent and asks the owner to sign in and try again.
+  the pane says that the action was not sent and asks the owner to sign in and try again. That notice belongs to the
+  refusal that caused it: it goes with any later refused or replaced credential, and an older 401 does not bring it
+  back.
 - **Two tabs:** the rules above hold when another tab cancels, confirms, unlinks or starts an attempt.
 - **Unlink:** it asks once in the shared confirmation dialog. Afterwards the pane tells the owner to remove the device
   under **Linked devices** on the phone. When another tab removes the link while the dialog is open, the dialog closes
   and focus moves to the pane heading.
 - **Setup:** when an action settles, also after the pane has closed, every view of the pairing state and of setup
   progress reads again. Setup progress also reads again when the pane finds the state damaged, when the damage is
-  lifted, and when the state differs from the last one it knew, also across a failed read.
+  lifted, when the state differs from the last one it knew, also across a failed read, and on the first successful read
+  after a failed one, also when no state was known before.
 - **Errors:** `whatsapp_unavailable` from any of these requests replaces the pane at once, whatever else is out: the
   number, the code and every control go, and only a read that started afterwards brings them back. It says that the
   private WhatsApp state is damaged or was replaced and that AIRA changed no file. It tells the owner to restore
   `standalone/whatsapp.json` and `standalone/whatsapp-link.token` from one backup, or to move both aside to link again,
   then to restart AIRA and run `aira whatsapp prepare --apply`. An unreachable core offers Retry. Only a 401 refuses
-  the credential. A refused address, also a 403 without a readable reason, says so as Setup Progress does, and never
-  blames the owner token. A refused credential withdraws the state, the number and the code at once, then follows the
-  shared sign-in. A pending answer restores nothing.
+  the credential. Every 403 is a refused address: the pane says so as Setup Progress does, for reads, the code and
+  actions, and never blames the owner token. A refused credential withdraws the state, the number and the code at once,
+  then follows the shared sign-in. A pending answer restores nothing.
 
 The phone steps are one ordered list: open WhatsApp on the bot phone, open **Settings**, then **Linked devices**, then
 **Link a device**, and scan. The warning says that WhatsApp can restrict automated accounts and advises a dedicated
 number. The remaining time is text, updates each second, and is announced only at the start, at 30 seconds and at the
-end, once each. Each attempt is announced anew, also when the words are the same. Focus moves to the pane heading when a
-state replaces the focused control, the damaged state included. At every width the Hermes Route pane is below the
-WhatsApp Connection pane, in the same column.
+end, once each. Each attempt is announced anew, also when the words are the same, and a failed read does not announce an
+attempt again. Focus moves to the pane heading when a state replaces the focused control, the damaged state included. At
+every width the Hermes Route pane is below the WhatsApp Connection pane, in the same column.
 
 The WhatsApp Route unit in Service Health is online when the Hermes route is connected or the managed runtime is `ready`
 and online. Chatbot readiness does not change with the managed runtime until chats can be admitted through it.

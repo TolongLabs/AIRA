@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Button } from '@/components/ui'
-import { type CoreChat, CoreError, reasonText } from '@/lib/core'
-import { isAddressRefused, isDenied, refusalText } from './card-state'
+import { type CoreChat, CoreError } from '@/lib/core'
+import { failureText, isAddressRefused, isDenied, refusalText } from './card-state'
 import { credentialFeed } from './credential'
 import { useRecheck } from './core-read'
 import { Loading } from './loading'
@@ -35,7 +35,7 @@ export function SetupUnavailable({ error, reload }: { error: unknown; reload: ()
     <>
       <div role="alert">
         <strong>{isDenied(error) ? refusalText(address) : 'Setup Progress Unavailable'}</strong>
-        {(address || !isDenied(error)) && <p>{reasonText(error)}</p>}
+        {(address || !isDenied(error)) && <p>{failureText(error)}</p>}
       </div>
       <Button size="sm" variant="outline" onClick={reload}>
         Retry
