@@ -91,7 +91,7 @@ export function assertMayActivate(db: Db, chatId: string): void {
 export function closeScope(db: Db, scope: { id: string; epoch: number }, actor: ChangeActor, at: Date): void {
   db.prepare(
     `UPDATE access_scope SET state = 'revoked', epoch = epoch + 1, cutoff = NULL, allowance_ms = NULL,
-       nonce = NULL, nonce_expires_at = NULL, expires_at = ? WHERE id = ?`
+       nonce = NULL, nonce_expires_at = NULL, reason = NULL, expires_at = ? WHERE id = ?`
   ).run(new Date(at.getTime() + REQUEST_KEPT_MS).toISOString(), scope.id)
   recordChange(db, scope.id, 'revoked', actor, scope.epoch + 1, at)
 }

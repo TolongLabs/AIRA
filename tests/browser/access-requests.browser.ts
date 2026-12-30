@@ -403,3 +403,83 @@ it('fits narrow phones in both themes, with the review and a confirmation open',
     expect(audit.violations.map((violation) => violation.id)).toEqual([])
   }
 }, 120_000)
+
+it('reviews a group for mentions only, and offers nothing while groups are unsupported', async () => {
+  const core = await site()
+  const GROUP = '123456789012345@g.us'
+  core.join({ address: GROUP, name: NAME })
+  const { page, requests, messages } = await open(core)
+  await signIn(page, core)
+  const article = page.getByRole('article', { name: 'Group …012345', exact: true })
+  await article.getByText('Name on WhatsApp: “Sample Person”').waitFor()
+  for (const term of ['First Seen', 'Last Seen', 'Expires', 'State'])
+    await article.getByText(term, { exact: true }).waitFor()
+  await article.getByText('Decline keeps AIRA silent in this group for 24 hours and does not leave it.').waitFor()
+  await listen(page)
+
+  await press(page, button(article, 'Approve Mentions'))
+  const review = article.getByRole('group', { name: 'Approve Mentions in This Group' })
+  await review.waitFor()
+  expect(await focusedText(page)).toBe('Approve Mentions in This Group')
+  const effect = (name: string) =>
+    `${name} will answer in this group. Every current and future member can ask by mentioning AIRA. ` +
+    'Everyone in the group can read the replies. No private chat is approved. Nothing is sent now, and earlier ' +
+    'messages stay unanswered.'
+  await review.getByText(effect('The character you choose'), { exact: true }).waitFor()
+  await choose(page, review)
+  const name = (await review.locator('dl dd').first().textContent())!
+  await review.getByText(effect(name), { exact: true }).waitFor()
+  await capture(page, 'requests-group-review')
+  const audit = await new AxeBuilder({ page })
+    .include('#workspace')
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze()
+  expect(audit.violations.map((violation) => violation.id)).toEqual([])
+  await press(page, button(review, 'Approve Mentions'))
+  const approved = section(page, 'Approved Chats').getByRole('article', { name: 'Group …012345', exact: true })
+  await approved.getByText('Active', { exact: true }).waitFor()
+  await approved.getByText(/Ask a member to mention AIRA in a new message/).waitFor()
+  expect(await said(page)).toEqual(['Approved. Ask a member to mention AIRA in a new message.'])
+
+  core.groups(false)
+  await refocus(page)
+  await article.getByText('The WhatsApp runtime does not support groups now.').waitFor()
+  await article.getByText('Unavailable', { exact: true }).waitFor()
+  expect(await article.getByText('Active', { exact: true }).count()).toBe(0)
+  expect(await article.getByText(/Ask a member to mention AIRA/).count()).toBe(0)
+  expect(await article.getByRole('button').count()).toBe(0)
+
+  core.groups(true)
+  core.unverified(GROUP)
+  await refocus(page)
+  const ended = section(page, 'Approved Chats').getByRole('article', { name: 'Group …012345', exact: true })
+  await ended.getByText(/AIRA could not confirm that it is still in this group/).waitFor()
+  await ended.getByText('Revoked', { exact: true }).waitFor()
+  expect(await ended.getByRole('button').count()).toBe(0)
+
+  const exposed = JSON.stringify([page.url(), await page.title(), requests, messages, core.logs])
+  for (const secret of ['123456789012345', 'Sample Person']) expect(exposed, secret).not.toContain(secret)
+}, 120_000)
+
+it('fits a narrow phone with a group review and the group block confirmation', async () => {
+  const core = await site()
+  core.join({ address: '123456789012345@g.us', name: 'w'.repeat(80) })
+  core.join({ address: '1234567890123456@g.us', name: LONG })
+  const { page } = await open(core)
+  await signIn(page, core)
+  await page.setViewportSize({ width: 320, height: 704 })
+  const first = page.getByRole('article', { name: 'Group …012345', exact: true })
+  const second = page.getByRole('article', { name: 'Group …123456', exact: true })
+  await press(page, button(first, 'Approve Mentions'))
+  await choose(page, first)
+  await press(page, button(second, 'Block'))
+  await second.getByRole('group', { name: 'Block This Group?' }).waitFor()
+  const overflow = await page.evaluate(
+    `[...document.querySelectorAll('html, #workspace, #workspace article, #workspace article *')]
+      .filter((element) => !element.closest('.sr-only'))
+      .map((element) => element.getBoundingClientRect().right)
+      .reduce((most, right) => Math.max(most, right), document.documentElement.scrollWidth)`
+  )
+  expect(overflow).toBeLessThanOrEqual(320)
+  await capture(page, 'requests-group-320')
+}, 120_000)

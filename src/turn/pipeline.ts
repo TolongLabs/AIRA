@@ -63,6 +63,7 @@ import {
 import type { Alerter } from './alerts.js'
 import { type DeliveryKind, deliverySettings, mayDeliver } from './deliver.js'
 import { chainingOn, readChain } from './group-context.js'
+import { isManagedGroup, managedSettings } from './managed-group.js'
 import { type PhotoBriefOutcome, photoOfferSentence, photoOutcomeBrief, splitNotSentLine } from './photo-brief.js'
 import { isPhotoCancellation } from './photo-cancel.js'
 import { hasPhotoCueWord, photoCue } from './photo-cue.js'
@@ -96,8 +97,8 @@ import type {
   WindowMessage
 } from './types.js'
 import {
+  claimOwn,
   claimPending,
-  claimPortableReminder,
   pendingOf,
   quoteChainTexts,
   readPortableReminderWindow,
@@ -306,6 +307,8 @@ interface Waiter {
   agentPerson?: TurnContext['agentPerson']
   mid: string
   senderId: string
+  /** The subject that `allowedSenders` admits, when it is not the sender's own. */
+  allowedAs?: string
   scheduled?: DeliveryKind
   /** The text starts with a slash command. Such a message is never merged with another one. */
   command?: boolean
@@ -465,7 +468,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
 
     // 2. Resolve: the chat, its settings and its character pack. A broken binding stops the turn.
     stage('resolve')
-    const settings = resolveSettings(storage, chat)
+    const settings = managedSettings(resolveSettings(storage, chat), chat, newest.typedRouteId)
     const characterId = settings['character']?.value
     const packs = deps.packs()
     const pack = typeof characterId === 'string' ? packs.packs.get(characterId) : undefined
@@ -558,7 +561,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     // 3. Admit: the sender, mute and quiet for a scheduled turn, the spend cap.
     stage('admit')
     const allowed = settings['allowedSenders']?.value
-    if (!newest.scheduled && allowed !== 'all' && !(Array.isArray(allowed) && allowed.includes(newest.senderId))) {
+    const permitted = newest.allowedAs ?? newest.senderId
+    if (!newest.scheduled && allowed !== 'all' && !(Array.isArray(allowed) && allowed.includes(permitted))) {
       return decline('declined')
     }
     const decision = mayDeliver(deliverySettings(settings), delivery, now())
@@ -599,6 +603,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     const rawSince = settings['context.since']?.value
     const since =
       typeof rawSince === 'string' && rawSince !== '' && !Number.isNaN(Date.parse(rawSince)) ? rawSince : undefined
+    const ownGroupMessage = isManagedGroup(chat, newest.typedRouteId)
     const readLimit = !contextOn || maxMessages === 0 ? Math.max(batch.length, 100) : maxMessages
     const window = newest.portableReminder
       ? readPortableReminderWindow(storage, chat.chatId, turnId, newest.mid)
@@ -610,7 +615,10 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
             maxMessages: readLimit,
             excludeAbandonedPortable: deps.mayRunPortableReminder !== undefined,
             ...(since ? { since, turnId } : {}),
-            ...(newest.photoBinding ? { throughMid: newest.mid } : {})
+            // A managed group's window ends at its own message before the limit applies, and holds another
+            // message only when that one was answered.
+            ...(newest.photoBinding || ownGroupMessage ? { throughMid: newest.mid } : {}),
+            ...(ownGroupMessage ? { answeredOr: turnId } : {})
           },
           now
         )
@@ -1830,13 +1838,16 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
               if (!claimPhotoAttempt(db, newest.photoAttempt, turnId, newest.photoAttempt.fence, now))
                 throw new Error('owned photo event is unavailable')
             } else if (newest.portableReminder) {
-              if (claimPortableReminder(db, chat.chatId, turnId, newest.mid) !== 1)
+              if (claimOwn(db, chat.chatId, turnId, newest.mid) !== 1)
                 throw new Error('portable reminder occurrence is unavailable')
             } else if (newest.scheduled?.kind === 'media_notice') {
               // A notice answers its own stored row only, never a member's earlier or interrupted message.
               db.prepare(
                 "UPDATE session_message SET turn_id = ? WHERE chat_id = ? AND role = 'user' AND mid = ? AND turn_id IS NULL"
               ).run(turnId, chat.chatId, newest.mid)
+            } else if (isManagedGroup(chat, newest.typedRouteId)) {
+              // Never another member's message, also one that an interrupted turn left.
+              claimOwn(db, chat.chatId, turnId, newest.mid)
             } else {
               claimPending(db, chat.chatId, turnId, newest.mid, deps.mayRunPortableReminder !== undefined)
             }
@@ -2379,6 +2390,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     // Identity comes from code: the scope marker's ids are mapped to internal ids here, once.
     let chat = ensureChat(storage, { waId: request.marker.chat, type: request.marker.kind }, now)
     const senderId = ensureSubject(storage, request.marker.sender, now)
+    const allowedAs = request.allowedAs ? ensureSubject(storage, request.allowedAs, now) : undefined
     if (request.senderName) {
       setDisplayName(storage, request.marker.sender, request.senderName)
       if (chat.type === 'dm' && !chat.label) {
@@ -2435,9 +2447,15 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       {
         agentPerson: deps.agentPerson ? () => deps.agentPerson!(request.marker.sender) : undefined,
         attachments: request.attachments,
-        command: COMMAND_TEXT.test(request.text) || offerAnswer(request.text) !== undefined,
+        // A turn that runs alone: a command, and every message of a managed group, so that no sender's message
+        // carries another one's.
+        command:
+          COMMAND_TEXT.test(request.text) ||
+          offerAnswer(request.text) !== undefined ||
+          isManagedGroup(chat, request.typedRouteId),
         typedRouteId: request.typedRouteId,
-        grantEpoch: request.grantEpoch
+        grantEpoch: request.grantEpoch,
+        allowedAs
       }
     )
   }
@@ -2459,7 +2477,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       typedRouteId,
       grantEpoch,
       portableReminder,
-      photoBinding
+      photoBinding,
+      allowedAs
     }: {
       afterNew?: () => void
       agentPerson?: TurnContext['agentPerson']
@@ -2469,6 +2488,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       grantEpoch?: number | undefined
       portableReminder?: ReminderScope
       photoBinding?: PhotoBinding
+      allowedAs?: string | undefined
     } = {}
   ): Promise<TurnReply> {
     for (let round = 0; round < 3; round++) {
@@ -2510,6 +2530,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         ...(command ? { command } : {}),
         ...(typedRouteId ? { typedRouteId } : {}),
         ...(grantEpoch !== undefined ? { grantEpoch } : {}),
+        ...(allowedAs ? { allowedAs } : {}),
         ...(portableReminder ? { portableReminder } : {}),
         ...(photoBinding ? { photoBinding } : {}),
         ...(admittedAttachments && admittedAttachments.length > 0 ? { attachments: admittedAttachments } : {})

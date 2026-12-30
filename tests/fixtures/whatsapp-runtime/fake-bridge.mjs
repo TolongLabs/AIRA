@@ -52,6 +52,12 @@ if (!pairOnly) {
     request.on('end', () => {
       const allowed = request.headers.authorization === 'Bearer ' + process.env.HERMES_WHATSAPP_BRIDGE_TOKEN
       if (!allowed) return response.writeHead(401).end('{}')
+      // The pinned bridge's group metadata: what `group.json` holds, or no participant.
+      if (request.method === 'GET' && request.url.startsWith('/chat/')) {
+        const path = join(home, 'group.json')
+        const known = existsSync(path) ? readFileSync(path, 'utf8') : '{"participants":[]}'
+        return response.writeHead(200).end(known)
+      }
       appendFileSync(join(home, 'sent.log'), body + '\n')
       // `send` names a fault: no answer at all, or an error after the message may have left.
       const fault = existsSync(join(home, 'send')) ? readFileSync(join(home, 'send'), 'utf8') : ''

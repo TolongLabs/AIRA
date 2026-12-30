@@ -48,6 +48,7 @@ describe('a bridge that replaced the one a synchronization showed', () => {
       return {
         post: (message) => void bridge.posted.push(message),
         send: async () => 'confirmed',
+        group: async () => undefined,
         stop: async () => {
           bridge.stopped = true
         }

@@ -85,8 +85,8 @@ export function claimPending(
     ).changes
 }
 
-/** A portable reminder may claim only its own newly stored occurrence. */
-export function claimPortableReminder(db: Db, chatId: string, turnId: string, mid: string): number {
+/** A portable reminder, and a turn of a managed group, claims only its own newly stored message. */
+export function claimOwn(db: Db, chatId: string, turnId: string, mid: string): number {
   return db
     .prepare("UPDATE session_message SET turn_id=? WHERE chat_id=? AND role='user' AND mid=? AND turn_id IS NULL")
     .run(turnId, chatId, mid).changes
@@ -121,6 +121,8 @@ export function readWindow(
     since?: string
     /** The turn being built: its own messages are never left out by `since`. */
     turnId?: string
+    /** Of the user messages, only those of this turn and those that were answered. */
+    answeredOr?: string
   },
   now: () => Date = () => new Date()
 ): WindowMessage[] {
@@ -159,6 +161,8 @@ export function readWindow(
              AND NOT (message.role = 'user' AND message.mid LIKE 'notice-%' AND NOT EXISTS (
                SELECT 1 FROM turn t WHERE t.turn_id = message.turn_id AND t.state IN ('running', 'delivered')))
              AND (? IS NULL OR position <= (SELECT id FROM session_message WHERE chat_id=message.chat_id AND mid=? AND role='user'))
+             AND (? IS NULL OR message.role <> 'user' OR message.turn_id = ? OR EXISTS (SELECT 1
+               FROM session_message AS reply WHERE reply.turn_id = message.turn_id AND reply.role = 'assistant'))
            ORDER BY position DESC LIMIT ?`
         )
         .all(
@@ -169,6 +173,8 @@ export function readWindow(
           ...portableHistoryArgs(limits.excludeAbandonedPortable ?? false),
           limits.throughMid ?? null,
           limits.throughMid ?? null,
+          limits.answeredOr ?? null,
+          limits.answeredOr ?? null,
           limits.maxMessages
         ) as Row[]
   )

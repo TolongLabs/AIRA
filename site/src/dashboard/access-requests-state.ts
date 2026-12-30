@@ -73,7 +73,7 @@ export function expired(row: AccessRow, now: number): boolean {
 export function allowed(state: RequestsState, row: AccessRow, now: number): ReadonlySet<AccessAction> {
   const card = state.cards[row.requestId]
   if (!state.list || state.failed || card?.sending !== undefined || card?.waiting) return none
-  if (row.kind !== 'dm' || expired(row, now)) return none
+  if (row.unavailable || expired(row, now)) return none
   if (row.state === 'requested')
     return new Set<AccessAction>(row.identity.verified ? ['approve', 'decline', 'block'] : ['decline', 'block'])
   if (row.state === 'active') return new Set<AccessAction>(['revoke'])
@@ -151,6 +151,11 @@ const done: Record<AccessAction, string> = {
   revoke: 'Approval revoked.'
 }
 
+const doneText = (action: AccessAction, row: AccessRow | undefined) =>
+  action === 'approve' && row?.kind === 'group'
+    ? 'Approved. Ask a member to mention AIRA in a new message.'
+    : done[action]
+
 const characterRefusals = [
   'missing_character',
   'unknown_character',
@@ -174,7 +179,8 @@ export function refusalText(code: string): string {
     invalid_state: 'This request is no longer in that state.',
     ambiguous_identity: 'WhatsApp has not confirmed which number this chat belongs to.',
     grant_limit: 'The limit of approved chats is reached.',
-    group_unavailable: 'Group chats cannot be approved yet.',
+    group_unavailable: 'The WhatsApp runtime does not support groups now.',
+    membership_unverified: 'The runtime could not confirm that the account is in this group. Nothing was approved.',
     binding_unavailable: 'The WhatsApp account is not connected.',
     owner_token_required: 'The owner sign-in was refused, so the decision was not sent.',
     changed: 'Something changed during the approval. Nothing was approved.',
@@ -220,8 +226,10 @@ export function reduce(state: RequestsState, event: RequestsEvent): RequestsStat
       const answered = { ...state, floor: Math.max(state.floor, state.started) }
       const { action, open, address, choice } = card
       if (card.void) return put(answered, event.id, { action, waiting: 'unknown' })
-      if (event.result === 'ok')
-        return { ...put(answered, event.id, { action, waiting: 'done' }), said: say(state, done[action]) }
+      if (event.result === 'ok') {
+        const row = state.list?.requests.find((candidate) => candidate.requestId === event.id)
+        return { ...put(answered, event.id, { action, waiting: 'done' }), said: say(state, doneText(action, row)) }
+      }
       if (event.result === 'unknown')
         return {
           ...put(answered, event.id, { action, waiting: 'unknown' }),
@@ -277,7 +285,12 @@ export function sections(rows: readonly AccessRow[]): { title: string; empty: st
   const of = (...states: AccessState[]) => rows.filter((row) => states.includes(row.state))
   return [
     { title: 'Waiting for Your Decision', empty: 'No chat is waiting.', rows: of('requested', 'activating') },
-    { title: 'Approved Chats', empty: 'No chat is approved.', rows: of('active') },
+    {
+      title: 'Approved Chats',
+      empty: 'No chat is approved.',
+      // A revoked row is listed only when the owner has to be told why its approval ended.
+      rows: rows.filter((row) => row.state === 'active' || (row.state === 'revoked' && row.reason !== undefined))
+    },
     {
       title: 'Declined and Blocked',
       empty: 'No chat is declined or blocked.',
@@ -286,12 +299,27 @@ export function sections(rows: readonly AccessRow[]): { title: string; empty: st
   ]
 }
 
+/** The effective state: nothing about a group is Active while groups are unsupported. */
+export function stateText(row: AccessRow, now: number): string {
+  if (row.unavailable) return 'Unavailable'
+  if (expired(row, now)) return 'Expired'
+  if (row.state === 'requested') return 'Waiting for Your Decision'
+  return row.state[0]!.toUpperCase() + row.state.slice(1)
+}
+
 /** The number first. A LID is not a number and a name never stands in for one. */
 export function numberText({ identity }: AccessRow): string {
   if (!identity.address) return 'Number No Longer Stored'
   const phone = /^(\d+)@s\.whatsapp\.net$/.exec(identity.address)
   if (!phone) return 'Number Not Verified'
   return '+' + phone[1] + (identity.verified ? '' : ' (Not Verified)')
+}
+
+/** What names a row: the number, or the end of a group's id. A name never stands in for either. */
+export function headingText(row: AccessRow): string {
+  if (row.kind !== 'group') return numberText(row)
+  const id = row.identity.address?.split('@')[0]
+  return id ? `Group …${id.slice(-6)}` : 'Group No Longer Stored'
 }
 
 /** Untrusted text on one line, without the characters that reorder what surrounds them. */

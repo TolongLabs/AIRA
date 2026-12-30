@@ -10,6 +10,7 @@ const DEADLINE_MS = 30_000
 interface Waiting {
   command: Command
   settle(answer: unknown): void
+  refuse(code: string): void
 }
 
 export type CommandChannel = ReturnType<typeof createCommandChannel>
@@ -31,6 +32,11 @@ export function createCommandChannel(deadlineMs = DEADLINE_MS) {
         settle: (answer) => {
           clearTimeout(timer)
           resolve(answer as T)
+        },
+        refuse: (code) => {
+          clearTimeout(timer)
+          activations.delete(command.requestId)
+          reject(new AccessError(409, code))
         }
       })
     })
@@ -38,7 +44,7 @@ export function createCommandChannel(deadlineMs = DEADLINE_MS) {
 
   const runtime: AccessRuntime = {
     load: ({ requestId, epoch, kind, address, lid }) =>
-      ask<LoadAnswer>({ type: 'load', requestId, epoch, kind: kind as 'dm', address, lid }),
+      ask<LoadAnswer>({ type: 'load', requestId, epoch, kind, address, lid } as Command),
     open: async ({ requestId, epoch, cutoff }) => {
       await ask({ type: 'open', requestId, epoch, cutoff })
       activations.delete(requestId)
@@ -54,10 +60,14 @@ export function createCommandChannel(deadlineMs = DEADLINE_MS) {
       return []
     },
     /** True when a waiting step of exactly this epoch took the answer. */
-    answer(answer: { type: 'loaded' | 'opened'; requestId: string; epoch: number }): boolean {
+    answer(answer: { type: 'loaded' | 'opened' | 'unverified'; requestId: string; epoch: number }): boolean {
       const waiting = activations.get(answer.requestId)
-      const type = answer.type === 'loaded' ? 'load' : 'open'
+      const type = answer.type === 'opened' ? 'open' : 'load'
       if (waiting?.command.type !== type || waiting.command.epoch !== answer.epoch) return false
+      if (answer.type === 'unverified') {
+        waiting.refuse('membership_unverified')
+        return true
+      }
       activations.set(answer.requestId, null)
       waiting.settle(answer)
       return true

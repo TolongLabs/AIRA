@@ -5,16 +5,19 @@ import {
   type Command,
   claimedSchema,
   deliveriesSchema,
+  type GateAnswer,
   MAX_REPORTS
 } from '../access/wire.js'
-import type { SendOutcome } from './bridge.js'
+import type { GroupInfo, SendOutcome } from './bridge.js'
 import { type Closures, createClosures } from './closures.js'
+import { createMembership } from './membership.js'
 
 // One running bridge's side of admission: the grant list to its gate, what the gate hands back to the core, and the
 // one send of each reply (docs/trd/access-requests.md#turns-and-delivery). Nothing here is written anywhere.
 
 const MAX_WAITING = 20
 const MAX_CHATS = 4
+const MAX_NAME = 80
 /** A turn may queue behind the model deadline; any other route answers at once. */
 const TURN_TIMEOUT_MS = 5 * 60_000
 /** A reply whose claim was asked for longer ago than this is not sent: the grant may have ended since. */
@@ -28,16 +31,42 @@ export interface AccessRelayOptions {
   send: (chat: string, text: string) => Promise<SendOutcome>
   /** The core saw this runtime recently enough to act on what it said. */
   fresh: () => boolean
+  /** The bridge's metadata of a group, and the linked account's own addresses. Without both, no group is verified. */
+  group?: (address: string) => Promise<GroupInfo | undefined>
+  self?: () => string[]
   monotonic?: () => number
   /** Shared by every bridge of one runtime, so that a replaced one loses no closure. */
   closures?: Closures<Closing>
 }
 
 type Message = Extract<FromGate, { type: 'message' }>
-type Report = Omit<Extract<FromGate, { type: 'report' }>, 'type' | 'closes'>
+type Reported = Extract<FromGate, { type: 'report' }>
+type DirectReport = Omit<Extract<Reported, { kind: 'dm' }>, 'type' | 'closes'>
+type GroupReport = Omit<Extract<Reported, { kind: 'group' }>, 'type'>
+type Report = DirectReport | GroupReport
 
-/** What the core has to be told of a closed scope: its newest report, and `earlier` ones that it has not taken. */
-export type Closing = Report & { scope: string; earlier?: Report[] }
+/** What the core has to be told of a closed group. Its address is the scope of the closure. */
+export interface GroupClosing {
+  kind: 'group'
+  address: string
+  event: 'join' | 'removed' | 'unverified'
+  mid: string
+  sentAt: number
+  name?: string
+}
+
+/**
+ * What the core has to be told of a closed scope. For private chats: the newest report, and `earlier` ones that it has
+ * not taken. For a group: the newest notice.
+ */
+export type Closing = (DirectReport & { scope: string; earlier?: DirectReport[] }) | GroupClosing
+
+/** The reports that one closure owes the core, oldest first. */
+function owedReports(closing: Closing): (DirectReport | GroupClosing)[] {
+  if (closing.kind === 'group') return [closing]
+  const { scope: _scope, earlier = [], ...newest } = closing
+  return [...earlier, newest]
+}
 
 export type AccessRelay = ReturnType<typeof createAccessRelay>
 
@@ -47,12 +76,15 @@ export function createAccessRelay(options: AccessRelayOptions) {
   let generation: number | undefined
   let grants: AccessAnswer['grants'] = []
   /** Commands given to the gate, with its answer once there is one. */
-  const commands = new Map<string, FromGate | undefined>()
+  const commands = new Map<string, GateAnswer | undefined>()
   /** The grants that the gate was told to load, until it has opened them. */
   const prepared = new Map<string, AccessAnswer['grants'][number]>()
+  const membership = createMembership(options)
   const closures = options.closures ?? createClosures<Closing>()
   const monotonic = options.monotonic ?? (() => performance.now())
-  /** A lost one returns with the sender's next message. */
+  /** Notices whose lookup has no result yet. Their reports wait for it. */
+  const checking = new Set<number>()
+  /** Private chats and mentions. A lost one returns with the sender's next message. */
   const reports: Report[] = []
   let reporting = false
   /** Waiting messages by chat, and the chats whose turn runs. */
@@ -62,9 +94,9 @@ export function createAccessRelay(options: AccessRelayOptions) {
   const call = (action: AccessAction, body: Record<string, unknown>, timeoutMs?: number) =>
     options.request(action, { schemaVersion: 3, runtimeId: options.runtimeId, generation, ...body }, timeoutMs)
 
-  const grantOf = (chat: string, epoch: number) =>
-    !closed && options.fresh()
-      ? grants.find((g) => g.epoch === epoch && (g.address === chat || g.lid === chat))
+  const grantOf = (chat: string, epoch: number, kind?: 'dm' | 'group') =>
+    !closed && options.fresh() && closures.allows(chat, epoch)
+      ? grants.find((g) => (!kind || g.kind === kind) && g.epoch === epoch && (g.address === chat || g.lid === chat))
       : undefined
   const granted = (chat: string, epoch: number): boolean => grantOf(chat, epoch) !== undefined
 
@@ -72,15 +104,15 @@ export function createAccessRelay(options: AccessRelayOptions) {
 
   async function flushReports(): Promise<void> {
     if (closed || reporting || generation === undefined) return
-    const batch: Report[] = []
+    const batch: (Report | GroupClosing)[] = []
     /** One event may close two chats; the core hears of it once. */
     const sent = new Set<string>()
     const taken: number[] = []
     /** Closures of which only a part fits. The rest stays owed. */
-    const partly: { number: number; scope: string; left: Report[] }[] = []
+    const partly: { number: number; scope: string; left: DirectReport[] }[] = []
     for (const { number, report } of closures.owed()) {
-      const { scope, earlier = [], ...newest } = report
-      const all = [...earlier, newest]
+      if (checking.has(number)) continue
+      const all = owedReports(report)
       const left = all.filter((each) => {
         const key = JSON.stringify(each)
         if (sent.has(key)) return false
@@ -90,7 +122,8 @@ export function createAccessRelay(options: AccessRelayOptions) {
         return false
       })
       if (left.length === 0) taken.push(number)
-      else if (left.length < all.length) partly.push({ number, scope, left })
+      else if (left.length < all.length && report.kind === 'dm')
+        partly.push({ number, scope: report.scope, left: left as DirectReport[] })
     }
     batch.push(...reports.splice(0, MAX_REPORTS - batch.length))
     if (batch.length === 0) return
@@ -107,11 +140,12 @@ export function createAccessRelay(options: AccessRelayOptions) {
   }
 
   /** The grant leaves at once, here and at the gate. The report is owed until the core has taken it. */
-  function close(scope: string, report: Report): void {
+  function close(scope: string, report: DirectReport): void {
     const earlier = closures
       .owed()
-      .filter((each) => each.report.scope === scope)
-      .flatMap(({ report: { scope: _scope, earlier: before = [], ...newest } }) => [...before, newest])
+      .flatMap((each) =>
+        each.report.kind === 'dm' && each.report.scope === scope ? (owedReports(each.report) as DirectReport[]) : []
+      )
     // One of each pair is enough, and the newest one is sent anyway.
     const pairs = new Map(earlier.map((each) => [`${each.address} ${each.twin}`, each]))
     pairs.delete(`${report.address} ${report.twin}`)
@@ -142,7 +176,7 @@ export function createAccessRelay(options: AccessRelayOptions) {
   }
 
   /** Evidence that the gate found against the grants in `closes`. */
-  function closeFor(closes: { address: string; epoch: number }[], report: Report): void {
+  function closeFor(closes: { address: string; epoch: number }[], report: DirectReport): void {
     for (const { address, epoch } of closes) {
       const listed = grants.find((grant) => grant.address === address)
       // About an epoch that the core has replaced since: told all the same, and it closes nothing newer.
@@ -162,25 +196,103 @@ export function createAccessRelay(options: AccessRelayOptions) {
     // Not while the core has a closure of this scope to take: it would open what was closed.
     if (next.type === 'load' && closures.owes(next.address)) return
     if (next.type === 'load') {
-      closures.epoch(next.address, next.epoch)
-      const { kind, address, lid, epoch } = next
-      prepared.set(next.requestId, { kind, address, lid, epoch, cutoff: 0 })
+      // A group's epoch is known once its membership is verified.
+      if (next.kind === 'dm') closures.epoch(next.address, next.epoch)
+      const { type: _type, requestId, ...grant } = next
+      prepared.set(requestId, { ...grant, cutoff: 0 })
     } else {
       const loaded = prepared.get(next.requestId)
       if (loaded?.epoch === next.epoch) loaded.cutoff = next.cutoff
     }
     if (!commands.has(key)) {
       commands.set(key, undefined)
-      options.post(next)
+      if (next.type === 'load' && next.kind === 'group') void load(key, next)
+      else options.post(next)
       return
     }
     const answer = commands.get(key)
     if (answer) void call('answer', { answer })
   }
 
+  /** A group is loaded only while the account is verifiably in it. */
+  async function load(key: string, next: Extract<Command, { type: 'load' }>): Promise<void> {
+    const notice = closures.latest(next.address)
+    const found = await membership.verify(next.address, { fresh: true })
+    if (closed) return
+    // A notice since then: not carried out. The core asks again, if it still wants to.
+    if (closures.latest(next.address) !== notice) return void commands.delete(key)
+    if (found) {
+      closures.epoch(next.address, next.epoch)
+      return options.post(next)
+    }
+    const answer: GateAnswer = { type: 'unverified', requestId: next.requestId, epoch: next.epoch }
+    commands.set(key, answer)
+    await call('answer', { answer })
+  }
+
+  const named = <T extends GroupClosing | GroupReport>(report: T, group: GroupInfo): T => {
+    const name = [...group.name].slice(0, MAX_NAME).join('')
+    return name ? { ...report, name } : report
+  }
+
+  /** A notice overtakes every mention of its group that still waits, and its grant leaves the gate at once. */
+  function noticed(report: GroupClosing): number {
+    membership.forget(report.address)
+    for (let i = reports.length - 1; i >= 0; i--) {
+      const each = reports[i]!
+      if (each.kind === 'group' && each.address === report.address) reports.splice(i, 1)
+    }
+    const number = closures.close(report.address, report)
+    if (grants.some((grant) => grant.address === report.address)) {
+      grants = grants.filter((grant) => grant.address !== report.address)
+      prune()
+      postGrants()
+    }
+    return number
+  }
+
+  /** A join or a removal closes at once. A join or a mention is told only for a group that the account is in now. */
+  async function groupEvent(report: GroupReport): Promise<void> {
+    const { address, event } = report
+    if (event === 'mention') {
+      const notice = closures.latest(address)
+      const found = await membership.verify(address, {})
+      if (!closed && found && closures.latest(address) === notice) queueReport(named(report, found))
+      return
+    }
+    // Until its lookup ends, and for good if this bridge stops first, a join is told as a removal.
+    const notice = noticed({ ...report, event: 'removed' })
+    if (event === 'removed') return flushReports()
+    checking.add(notice)
+    const found = await membership.verify(address, { fresh: true })
+    checking.delete(notice)
+    if (!closed && found) closures.amend(address, notice, named({ ...report, event: 'join' }, found))
+    await flushReports()
+  }
+
+  function queueReport(report: Report): void {
+    reports.push(report)
+    if (reports.length > MAX_REPORTS) reports.shift()
+  }
+
+  /** True for a sender who is in the group with the account. An account that is out closes the group. */
+  async function present(message: Extract<Message, { kind: 'group' }>): Promise<boolean> {
+    const { chat, mid, sentAt } = message
+    const notice = closures.latest(chat)
+    const sender = [message.sender, ...(message.twin ? [message.twin] : [])]
+    if (await membership.verify(chat, { sender })) return true
+    const out = await membership.left(chat)
+    if (out && !closed && closures.latest(chat) === notice) {
+      noticed({ kind: 'group', address: chat, event: 'unverified', mid, sentAt })
+      void flushReports()
+    }
+    return false
+  }
+
   async function turn(message: Message): Promise<void> {
     const { type: _type, ...body } = message
     if (!granted(body.chat, body.epoch)) return
+    if (message.kind === 'group' && (!(await present(message)) || !granted(body.chat, body.epoch))) return
     // Asked once. A lost answer drops the reply; it is never asked for again.
     const answered = deliveriesSchema.safeParse(await call('turn', body, TURN_TIMEOUT_MS))
     if (!answered.success) return
@@ -224,8 +336,10 @@ export function createAccessRelay(options: AccessRelayOptions) {
       generation = access?.generation
       if (generation !== undefined) closures.binding(generation)
       const listed = access?.grants ?? []
-      // Listed while its closure is still owed, an epoch may be the one that answers it: it is not counted as closed.
-      for (const each of listed) if (!closures.owes(each.address)) closures.epoch(each.address, each.epoch)
+      // Listed while its closure is still owed, a private epoch may be the one that answers it: it is not counted as
+      // closed. A group's is, as no new form of an address can open it again.
+      for (const each of listed)
+        if (each.kind === 'group' || !closures.owes(each.address)) closures.epoch(each.address, each.epoch)
       const open = outstanding(access?.commands ?? [])
       const kept = listed.filter((each) => !open.some((grant) => grant.address === each.address))
       // A closed epoch never returns to the gate, whatever an older list of the core still says.
@@ -242,11 +356,12 @@ export function createAccessRelay(options: AccessRelayOptions) {
       if (closed || !parsed.success) return
       const message = parsed.data
       if (message.type === 'report') {
-        const { type: _type, closes, ...report } = message
-        if (closes) closeFor(closes, report)
+        const { type: _type, ...body } = message
+        if (body.kind === 'group') void groupEvent(body)
         else {
-          reports.push(report)
-          if (reports.length > MAX_REPORTS) reports.shift()
+          const { closes, ...report } = body
+          if (closes) closeFor(closes, report)
+          else queueReport(report)
         }
       } else if (message.type === 'loaded' || message.type === 'opened') {
         commands.set(keyOf(message.type === 'loaded' ? 'load' : 'open', message), message)
@@ -258,7 +373,7 @@ export function createAccessRelay(options: AccessRelayOptions) {
             grants = [...grants.filter((each) => each.address !== grant.address), grant]
         }
       } else if (message.type === 'message') {
-        const grant = grantOf(message.chat, message.epoch)
+        const grant = grantOf(message.chat, message.epoch, message.kind)
         if (!grant) return
         // One person by phone or by LID is one chat.
         const queue = waiting.get(grant.address) ?? []

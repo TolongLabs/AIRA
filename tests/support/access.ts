@@ -53,7 +53,7 @@ export function harness(overrides: Partial<AccessOptions> = {}, dir = tmpDir()) 
       mid: `mid-${++mids}`,
       sentAt: Math.floor(time / 1000),
       ...input
-    })
+    } as Parameters<typeof access.report>[0])
   const scope = (index = 0) => access.list().requests[index]!
   const decision = (index = 0) => {
     const list = access.list()

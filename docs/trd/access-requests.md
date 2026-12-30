@@ -69,31 +69,37 @@ push name. It checks in this order:
    link preview and every other field stay behind.
 6. Otherwise, if the scope has no open grant, report the metadata to the runtime for the core.
 
-The report holds the address kind, the conversation address, its phone or LID twin when WhatsApp supplied one, the
-message id, the server timestamp, and a push name cut to 80 characters. It holds no text,
-caption, media, quote or mention. A gate without a current grant list, or with one older than ten seconds, drops
-everything and reports nothing.
+The report of a direct chat holds the address kind, the conversation address, its phone or LID twin when WhatsApp
+supplied one, the message id, the server timestamp, and a push name cut to 80 characters. It holds no text, caption,
+media, quote or mention. Group traffic follows [Group Requests](#group-requests) instead of steps 1 to 5. A gate
+without a current grant list, or with one older than ten seconds, drops everything and reports nothing.
 
 The runtime and the gate talk over Node's process channel. Each message has exactly these fields. The runtime sends
-the full list every second. `address` in a grant or a load is the phone address, `lid` is the LID or null, and `kind`
-is `dm` until groups are offered. `sentAt`, `cutoff` and `serverTime` are whole seconds; `clock` and `localAt` are
-milliseconds of the runtime's clock. `text` is at most 32 768 characters, the gateway's limit for one turn.
+the full list every second. `address` in a grant or a load is the phone address of a person or the group address, `lid`
+is the person's LID or null, and `kind` is `dm` or `group`. For a group, `lid` is null. `sentAt`, `cutoff` and
+`serverTime` are whole seconds; `clock` and `localAt` are milliseconds of the runtime's clock. `text` is at most
+32 768 characters, the gateway's limit for one turn.
 
-| Direction | `type`    | Fields                                                                  |
-| --------- | --------- | ----------------------------------------------------------------------- |
-| To gate   | `grants`  | `seq`, `grants` of `kind`, `address`, `lid`, `epoch`, `cutoff`          |
-| To gate   | `load`    | `requestId`, `epoch`, `kind`, `address`, `lid`                          |
-| To gate   | `open`    | `requestId`, `epoch`, `cutoff`                                          |
-| From gate | `report`  | `kind`, `address`, `mid`, `sentAt`, optional `twin`, `name`, `closes`   |
-| From gate | `message` | `kind`, `chat`, `sender`, `mid`, `sentAt`, `epoch`, `text`              |
-| From gate | `seen`    | `serverTime`, `localAt`, at most one a second                           |
-| From gate | `loaded`  | `requestId`, `epoch`, `clock`, `seen` (`serverTime`, `localAt`) or null |
-| From gate | `opened`  | `requestId`, `epoch`                                                    |
+| Direction | `type`    | Fields                                                                               |
+| --------- | --------- | ------------------------------------------------------------------------------------ |
+| To gate   | `grants`  | `seq`, `grants` of `kind`, `address`, `lid`, `epoch`, `cutoff`                       |
+| To gate   | `load`    | `requestId`, `epoch`, `kind`, `address`, `lid`                                       |
+| To gate   | `open`    | `requestId`, `epoch`, `cutoff`                                                       |
+| From gate | `report`  | `kind` `dm`, `address`, `mid`, `sentAt`, optional `twin`, `name`, `closes`           |
+| From gate | `report`  | `kind` `group`, `address`, `event` (`join`, `mention` or `removed`), `mid`, `sentAt` |
+| From gate | `message` | `kind`, `chat`, `sender`, optional `twin`, `mid`, `sentAt`, `epoch`, `text`          |
+| From gate | `seen`    | `serverTime`, `localAt`, at most one a second                                        |
+| From gate | `loaded`  | `requestId`, `epoch`, `clock`, `seen` (`serverTime`, `localAt`) or null              |
+| From gate | `opened`  | `requestId`, `epoch`                                                                 |
 
-A list with a `seq` that is not higher than the last one changes nothing. A message of any other shape closes the gate
-until the next valid list. A closed channel closes it for the life of the process. The gate reports a chat at most once
-every ten seconds, evidence about a grant apart, and remembers at most 1 000 chats for that. It loads only with
+`twin` of a message exists only for a group and holds the sender's other form. A list with a `seq` that is not higher
+than the last one changes nothing. A message of any other shape closes the gate until the next valid list. A closed
+channel closes it for the life of the process. The gate reports a direct chat, and the mentions of one group, at most
+once every ten seconds, evidence about a grant apart, and remembers at most 1 000 of them for that. It loads only with
 `bridge.js` as the process's entry.
+
+The account's own identities, and every participant and sender, are read without their agent and device parts, as the
+link reads an account: `<number>[_agent][:device]@<server>`.
 
 ## Runtime Connection
 
@@ -105,8 +111,9 @@ connected and has shown the bound account, with the current attempt and generati
 `access`, and every route below answers 409 `stale_binding`. So a bridge that has just started gets no grant before the
 core knows its account.
 
-A synchronization names `capabilities`, exactly `["admission"]` for this version. The core answers `run` to no other
-list. With `run`, and only then, its answer holds `access`:
+A synchronization names `capabilities`: exactly `["admission","groups"]` for a runtime that supports groups, or
+exactly `["admission"]`, which serves direct chats only. The core answers `run` to no other list. With `run`, and only
+then, its answer holds `access`:
 
 | Field        | Holds                                                                                      |
 | ------------ | ------------------------------------------------------------------------------------------ |
@@ -125,21 +132,40 @@ that list still repeats exactly this `open`: the core has not had the answer, so
 The runtime gives the `access` of an answer only to the bridge that was running and connected when that synchronization
 was sent, while it still is. A bridge that replaced it gets an empty list until its own confirmed synchronization.
 
+A runtime verifies a group with the bridge's own `GET /chat/<group address>` on loopback, with that bridge's token.
+The linked account's phone or LID, as the session's credentials name them, must be among the participants. An empty
+list or a failed request verifies nothing. It verifies the account before it reports a `join` or a `mention` and before
+it passes a `load` to the gate, and the account and the sender before it sends a turn to the core. It reuses one answer
+of a group for at most five seconds, never for a `join` or a `load`, and holds at most 1 000 answers. A failed check
+drops the mention or the message, and passes a `join` on as `removed`, because the gate has closed on it. For a `load`
+the runtime answers `unverified` with `requestId` and `epoch`, and the activation fails with `membership_unverified`.
+The group's name from that answer is added to the report, cut to 80 characters. A `removed` event is passed on without
+a check.
+
+A sender who is not listed loses that one message. A participant list that names others but not the linked account,
+while the account's own addresses can be read, means that the account is out: the runtime closes the group and reports
+`unverified`. An empty list, a failed request or unreadable own addresses prove nothing, so they close nothing: the
+pinned bridge answers with an empty list while it reconnects.
+
 | Route                    | Body after `schemaVersion`, `runtimeId` and `generation`                       |
 | ------------------------ | ------------------------------------------------------------------------------ |
-| `/v3/aira/access/report` | `reports`: 1 to 50 reports of the gate, without their `type`                   |
-| `/v3/aira/access/answer` | `answer`: one `loaded` or `opened` message of the gate                         |
+| `/v3/aira/access/report` | `reports`: 1 to 50 reports without their `type`; a group's may hold `name`     |
+| `/v3/aira/access/answer` | `answer`: one `loaded` or `opened` message of the gate, or `unverified`        |
 | `/v3/aira/access/turn`   | One message of the gate; see [Turns and Delivery](#turns-and-delivery)         |
 | `/v3/aira/access/claim`  | `epoch`, `mid` and `deliveryId`                                                |
 | `/v3/aira/access/ack`    | `epoch`, `mid`, `deliveryId` and `outcome`: `confirmed`, `failed` or `unknown` |
 
+A group's report may also be `unverified`. The core answers a report with 200 only when it has applied each `join`,
+`removed` and `unverified` in it, or knows it as already applied. When it cannot, for example while the private key
+cannot be read, it answers 503 `access_unavailable` and the runtime keeps them.
+
 All are `POST` with a strict body and `schemaVersion: 3` in the answer. A turn that admission refuses, also a repeat,
 gets 200 with `no_reply`; without an applied model it gets 503 `model_setup_required` before admission. `claim` returns
-the grant's phone address as `chat`. A claim or ack without an open grant for that epoch gets 409
-`delivery_unavailable`. The core hands the runtime one activation at a time, from `load` to `open`.
+the grant's address as `chat`, a person's phone address or a group address. A claim or ack without an open grant for
+that epoch gets 409 `delivery_unavailable`. The core hands the runtime one activation at a time, from `load` to `open`.
 
-A body that breaks its shape gets 400 `invalid_body`. A runtime that is not the
-current one gets 409 `runtime_conflict`, and a closed link or another generation gets 409 `stale_binding`. No refusal
+A body that breaks its shape gets 400 `invalid_body`. A runtime that is not the current one gets 409
+`runtime_conflict`, and a closed link or another generation gets 409 `stale_binding`. No refusal
 says whether a chat is known. A report that the core cannot judge because its access key cannot be read gets 503
 `access_unavailable`; a report that a limit or a policy drops is accepted. The runtime keeps at most 50 ordinary reports
 and drops the oldest; a lost report returns with the sender's next message. A report with `closes` is not one of them:
@@ -159,15 +185,16 @@ These tables hold this state. Their columns are defined in the migration, and no
 | `access_meta`   | A check value that detects a replaced key                                                             |
 
 The binding key is a keyed hash of the installation id, the linked account, the generation of the binding, the kind
-(`dm` or `group`) and the canonical address. The canonical address of a person is the phone address. A LID joins it only
-when WhatsApp supplied both forms in one event. A LID without a phone, or a pair that contradicts an earlier pair, marks
-the scope `ambiguous`. An ambiguous scope can be declined or blocked, never approved. Contradicting evidence on an open
-grant revokes it.
+(`dm` or `group`) and the canonical address. The canonical address of a group is its group address. A group has one
+scope for each binding, which counts its [membership generations](#group-requests). The canonical address of a person
+is the phone address. A LID joins it only when WhatsApp supplied both forms in one event. A LID without a phone, or a
+pair that contradicts an earlier pair, marks the scope `ambiguous`. An ambiguous scope can be declined or blocked,
+never approved. Contradicting evidence on an open grant revokes it.
 
 A scope is **intact** while its stored phone address and LID are the ones that its keyed hashes were made from, and,
-once it has a chat, that chat is a direct chat whose address is one of the two, with a valid history floor. One check
-decides this for publication, admission, claim, approval and every step of an activation. A grant also needs an active
-chat.
+once it has a chat, that chat is of the scope's kind, has one of those addresses and has a valid history floor. One
+check decides this for publication, admission, claim, approval and every step of an activation. A grant also needs an
+active chat.
 
 A new form for an open grant is judged before the grant is used again. A block on either form revokes it. Otherwise the
 core joins the form, raises the epoch of an active grant, which the next list holds, and cancels its running turn. The
@@ -206,8 +233,8 @@ requested -> activating -> active -> revoked
 - A second message from the same scope updates `last_seen` and nothing else. It never extends the expiry.
 - `requested` expires after seven days. `declined` ignores the scope for 24 hours. `blocked` stays until the owner
   unblocks it. `unblocked`, `expired` and `revoked` hold no permission; a new message makes a new request.
-- The address and the push name are stored for the owner's screen only. They are deleted when a scope expires, and the
-  keyed hash remains for a block. The forms that were approved for a managed chat stay with that chat.
+- The address, the push name and a group's name are stored for the owner's screen only. They are deleted when a scope
+  expires, and the keyed hash remains for a block. The forms that were approved for a managed chat stay with that chat.
 
 ## Owner Decisions
 
@@ -224,10 +251,13 @@ All routes follow the rules of [Owner Routes](whatsapp-runtime.md#owner-routes).
 | `POST /owner-api/core/access/:id/revoke`  | `nonce`, `policyRevision`                                   |
 
 The list returns, for each scope, `requestId`, `kind`, `identity` (`name`, `address`, `verified`), `firstSeen`,
-`lastSeen`, `expiresAt`, `state`, `nonce` and `chatId` when active, with one shared `policyRevision`: a hash of the
+`lastSeen`, `expiresAt`, `state`, `nonce`, `chatId` when active, `reason` `membership_unverified` for an approval that
+a failed membership check ended, with one shared `policyRevision`: a hash of the
 limits, the kinds that can be approved and the current binding. Each nonce works once and lives for ten minutes. A used,
-expired or foreign nonce gives 409 `stale_decision`. A changed policy gives 409 `stale_policy`. A missing or changed
-character gives the refusals of [Activation With a Character](site.md#activation-with-a-character).
+expired or foreign nonce gives 409 `stale_decision`. While the runtime does not report `groups`, the list marks each
+group with `unavailable` and a decision on one gives 409 `group_unavailable`. A changed policy gives 409
+`stale_policy`. A missing or changed character gives the refusals of
+[Activation With a Character](site.md#activation-with-a-character).
 
 A name is untrusted text. The page shows it as plain text next to the verified number, never alone.
 
@@ -243,8 +273,9 @@ request.
 
 - **Entry:** the Chat Directory shows a **Requests** link with the number of `requested` scopes, as text up to `99+`.
   The page reads the list on opening, on window focus and every 30 seconds while it is visible.
-- **Sections:** **Waiting for Your Decision**, **Approved Chats** and **Declined and Blocked**. `revoked` and `expired`
-  scopes are not listed. An empty section says so in one line, and a failed read is never shown as empty.
+- **Sections:** **Waiting for Your Decision**, **Approved Chats** and **Declined and Blocked**. `expired` scopes are
+  not listed, and `revoked` ones only with the reason `membership_unverified`, under **Approved Chats**. An empty
+  section says so in one line, and a failed read is never shown as empty.
 - **Row:** the verified number first, then the name in quotation marks with the words "Name on WhatsApp", the first and
   last message time, the expiry and the state. The page never shows message content, because none exists. It keeps
   numbers and names out of the URL, the document title, storage, notifications and errors.
@@ -253,6 +284,17 @@ request.
   is sent, and earlier messages stay unanswered." Its **Approve DM** button sends the one decision.
 - **After approval** the row says **Active** only when the core reports `active`, and asks the owner to have the contact
   send a new message. While the core reports `activating`, the row says so and offers nothing.
+- **Group Row:** **Group** with the shortened group id (its last six digits) as the heading, the group's name in
+  quotation marks with the words "Name on WhatsApp", the first and last time, the expiry and the state.
+  While groups are unsupported the state reads **Unavailable**, and the row offers and asks nothing. A group whose
+  approval a membership check ended says that AIRA could not confirm that it is still there, and that a new mention
+  makes a new request.
+- **Approve Mentions** opens a review inside the group's row and writes nothing. It offers the characters in the same
+  way and says: "The character you choose will answer in this group. Every current and future member can ask by
+  mentioning AIRA. Everyone in the group can read the replies. No private chat is approved. Nothing is sent now, and
+  earlier messages stay unanswered." After a choice the first sentence names the character. After approval the row asks
+  for a new message that mentions AIRA. A group has Decline, Block and Revoke like a direct chat. Decline and Block keep
+  AIRA silent and do not leave the group.
 - **Ambiguous identity:** Approve is disabled with the reason. Decline and Block stay available.
 - **Decline** acts at once and names the 24-hour pause. **Block** and **Revoke** ask once more inside the row and name
   their effect: a block lasts until it is lifted, also after a new link; a revoke stops new replies, and one reply that
@@ -295,11 +337,14 @@ The page then asks the owner to have the contact send a new message. A message f
 ## Turns and Delivery
 
 `POST /v3/aira/access/turn` carries the link credential and a strict body: `schemaVersion: 3`, `runtimeId`,
-`generation`, `epoch`, `kind`, `chat`, `sender`, `mid`, `sentAt` and `text`. Before `ensureChat`, any
+`generation`, `epoch`, `kind`, `chat`, `sender`, `mid`, `sentAt` and `text`, and for a group the sender's other form as
+an optional `twin`. Before `ensureChat`, any
 identity write and any other work, the core requires all of the following in one transaction:
 
 - the current runtime, generation and epoch, and an `active` scope whose binding key matches `chat` and `kind`;
 - `sentAt` later than the cutoff, not in the future beyond the allowance, and not more than ten minutes old;
+- for a group, a sender who is a person and not the linked account, and whom an `allowedSenders` restriction of the
+  chat admits by either address form;
 - a message id with no mark in `access_seen`. The same transaction writes the mark.
 - an intact scope, as [Request Record](#request-record) defines it.
 
@@ -315,6 +360,12 @@ turn, and a photo ingress, for an address that a request or grant holds is refus
 `managed_chat`. The capabilities of the route are exactly `['text']`: no document, photo, sticker, reaction or
 scheduled reminder is offered or promised in a managed chat, and the reply says so where a tool needs one.
 
+A group turn has kind `group`, the group as its chat and the real sender, by phone when WhatsApp supplied it, also
+when an `allowedSenders` restriction knows the sender by the other form. The sender's name is not sent. A group turn
+never joins another message in one turn: it claims its own message alone, also after an interrupted turn. Its window
+ends at that message before any size limit applies, and holds another member's message only when that message was
+answered. A group turn runs with media, autofetch, reminders and group context collection off.
+
 The turn's answer holds `disposition` and `deliveries`, a list of at most one `text` descriptor. The turn carries the
 admitted epoch. The core requires exactly that epoch again before model work, before each tool call, before a tool
 commits a change, when the turn is closed, when a delivery is issued and when it is claimed. Every committed change of a
@@ -328,15 +379,28 @@ at most 20 waiting messages; at most four chats run at once. What waits when the
 ## Closures
 
 The runtime can know that a grant may no longer stand before the core does. It then closes that epoch of the scope
-itself, at once: it takes the grant out of the gate's list, drops what waits, and claims and sends nothing for it. A
-closed epoch stays closed until the core lists a later one. While the core has not taken the closing report, every epoch
-of that scope is closed, and the runtime sends the report again with each synchronization. Such a report is not counted
-in the 50 and is never dropped by a limit, also when an answer is lost or the bridge is replaced. More than 50 go in
-several reports, and each is kept until the core has answered for it. Evidence about an epoch that the core has already
-replaced closes nothing newer, and is told in the same way. A new generation of the binding ends all closures.
+itself:
 
-The store is in memory alone. When the whole runtime process restarts before the core has taken a report, the report is
-lost, and the next event with the same evidence closes the grant again.
+- **At Once.** Contradicting evidence about a person, or a `join`, a `removed` or an `unverified` of a group, closes the
+  epoch before anything is awaited. The grant leaves the gate's list, what waits is dropped, and nothing is sent,
+  claimed or delivered for it. The gate suspends the epoch by itself too.
+- **For Good.** A closed epoch stays closed until the core lists a later one, whatever an older list still names.
+- **Until Taken.** While the core has not answered the closing report with 200, every epoch of that scope is closed, no
+  `load` is carried out for it, and the runtime sends the report again with each synchronization. Such a report is not
+  counted in the 50 ordinary ones and is never dropped by a limit, also when an answer is lost or the bridge is
+  replaced. More than 50 go in several reports, and each is kept until the core has answered for it. Evidence about an
+  epoch that the core has already replaced closes nothing newer, and is told in the same way. A new generation of the
+  binding ends all closures, because the core has then ended every grant.
+- **Groups in Order.** A group has one outstanding report, its newest notice. A notice removes the mentions of that
+  group that still wait, and the result of a membership lookup that started before it is discarded. A `join` whose
+  lookup has no result, also because its bridge stopped, is sent as `removed`.
+
+Closures are held in the runtime's memory alone, because the runtime writes no address to a file. If the runtime
+process itself ends before the core has taken one, it is lost and the core still lists the grant. For a person, the next
+event with the same evidence closes it again. For a group, an account that is out receives no message there and fails
+the membership check, and a notice that WhatsApp delivers again closes the group again. An account that was removed and
+added again, with neither notice delivered to the new process, is answered under the earlier approval. The owner can
+revoke it.
 
 ## Revocation
 
@@ -352,29 +416,46 @@ Unlinking and a different account end the binding, which revokes every grant. Li
 
 ## Group Requests
 
-A group is a separate scope kind. It is offered only while the runtime reports the capability `groups`.
+A group is a separate scope kind. It is offered only while the runtime reports the capability `groups`: without it no
+group is requested, approved or granted.
 
-- **Join:** a request needs a live `add` or `create` event that names the linked account, or a verified mention after a
-  missed event. The runtime then confirms membership with the group's own metadata. An invitation, a reconnect
-  snapshot, a rename and another person joining make no request.
-- **Membership generation:** each verified join raises it. Removal, leaving or a failed membership check closes the
-  grant. A new join needs a new approval.
-- **Mention:** the gate accepts a message only when WhatsApp's mention list names the linked account and the sender is a
-  current member. Text that looks like a mention does not count. Every other group message is dropped before it is
-  read, and is never stored as group context.
-- **Sender:** the grant names the group, not its members. Every current and future member can ask by mention. The
-  approval page says so, and says that everyone in the group can read the replies. A member gets no direct-message
-  grant. An existing `allowedSenders` restriction is kept.
+- **Events:** the gate reads WhatsApp's own group notices. A `join` is an `add` that names the linked account by phone
+  or LID, or a `create`. A `removed` is a `remove` or `leave` that names the account. The pinned library delivers live
+  and replayed notices alike, so their age decides: a `join` notice counts as a join only within 60 seconds of its
+  server time, and an older one is passed on as `removed`. So a replay can close and never open. An invitation, a
+  reconnect snapshot, history, a rename and another person joining make nothing. A notice about the account is reported
+  also while the gate has no current grant list. A notice's server time never counts as `seen` time.
+- **Mention:** the gate takes a group message only as `notify`, from a person who is not the account, whose mention
+  list (`contextInfo.mentionedJid` of a linked text, also a disappearing one) names the account's phone or LID. Text
+  that looks like a mention does not count. The message holds one kind and a text field, checked by the names of its
+  fields alone. The sender's group key may stand beside it, as in a member's first text, and is never read. Every other
+  group message is dropped before its text is read. A media caption, a quote and a link preview are never read, and
+  nothing is kept as group context.
+- **Without a Grant:** a verified mention after a missed join is reported as `mention`. A group report holds the kind,
+  the group address, the event, the message id and the server time, and no sender.
+- **With a Grant:** a verified mention later than the cutoff is handed over with the group, the sender and its other
+  form, the message id, the time and that one message's plain text. A `join` or `removed` notice closes the grant in
+  the gate at once, also while the gate's grant list is too old to serve anything.
+- **Membership Generation:** the scope counts it. A join, and a mention that reopens a closed scope, raise it, void the
+  row's nonce and make one new request. Removal or leaving closes the grant and ends a waiting request. A join while a
+  grant is open closes it first. A decision on the older row is stale, and a new membership needs a new approval. A
+  notice whose id the scope has seen opens nothing. It still ends an approval, because the gate has closed on it. A
+  declined or blocked group stays so. The core ends an approval before it checks a limit or a full mark table for the
+  new request; a request that those refuse is not made and does not count a membership.
+- **Time:** the gate's `seen` server time comes from messages, not from notices. Right after a new link an approval can
+  fail with `clock_unverified` until any message has arrived.
+- **Sender:** the grant names the group, not its members. A member gets no direct-message grant, no owner or
+  administration right and no identity merge. An existing `allowedSenders` restriction is kept.
 - **Decline** keeps AIRA silent and does not leave the group.
 
 ## Limits
 
-| Limit                          | Value                             |
-| ------------------------------ | --------------------------------- |
-| Open requests per installation | 100. More are counted, not stored |
-| New requests per hour          | 30                                |
-| Reports per scope              | 1 every 10 seconds                |
-| Push name                      | 80 characters                     |
-| Grants per installation        | 500                               |
+| Limit                          | Value                                        |
+| ------------------------------ | -------------------------------------------- |
+| Open requests per installation | 100. More are counted, not stored            |
+| New requests per hour          | 30                                           |
+| Reports per scope              | 1 every 10 seconds; no join or removal waits |
+| Push name                      | 80 characters                                |
+| Grants per installation        | 500                                          |
 
 A limit drops the report. It never opens a scope and never answers the sender.

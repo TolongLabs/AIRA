@@ -80,6 +80,8 @@ export async function accessFlow(
     lose: undefined as string | undefined,
     /** Runs before a synchronization leaves the runtime. */
     sync: undefined as (() => Promise<unknown>) | undefined,
+    /** Nothing reaches the core: no synchronization, event or access request. */
+    offline: false,
     /** Runs before a request reaches the core, or before its answer reaches the runtime. */
     before: undefined as ((action: string) => Promise<unknown>) | undefined,
     after: undefined as ((action: string) => Promise<unknown>) | undefined
@@ -89,15 +91,17 @@ export async function accessFlow(
   const answers: LinkAnswer[] = []
   const client: LinkClient = {
     async sync(body) {
+      if (faults.offline) return undefined
       await faults.sync?.()
       const answer = await real().sync(body)
       if (answer) answers.push(answer)
       return answer
     },
-    event: (body, refused) => real().event(body, refused),
+    event: async (body, refused) => !faults.offline && real().event(body, refused),
     async access(action, body, timeoutMs) {
       const entry: (typeof asked)[number] = { path: action, body: body as Record<string, unknown> }
       asked.push(entry)
+      if (faults.offline) return undefined
       await faults.before?.(action)
       const answer = await real().access!(action, body, timeoutMs)
       entry.answer = answer

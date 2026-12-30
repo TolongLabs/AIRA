@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import type { Db } from '../storage/database.js'
-import { type AccessKind, type Address, keyedHash } from './keys.js'
+import { type AccessKind, keyedHash } from './keys.js'
 
 // A block outlives the link: its key has no account and no generation
 // (docs/trd/access-requests.md#request-record).
@@ -15,7 +15,7 @@ export interface BlockOwner {
 }
 
 /** The block that holds any of these forms, or undefined. */
-export function findBlock(db: Db, owner: BlockOwner, forms: (Address | undefined)[]): string | undefined {
+export function findBlock(db: Db, owner: BlockOwner, forms: ({ value: string } | undefined)[]): string | undefined {
   const find = db.prepare('SELECT block_id FROM access_block WHERE block_key = ?').pluck()
   for (const form of forms) {
     const id = form && find.get(blockKey(owner.key, owner.installationId, owner.kind, form.value))

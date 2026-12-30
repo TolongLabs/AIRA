@@ -12,6 +12,13 @@ import type { ToGate } from '../access/gate-protocol.js'
 const MAX_LINE = 64 * 1024
 /** The bridge gives up on one send after 60 seconds and splits a long reply into several. */
 const SEND_TIMEOUT_MS = 180_000
+const LOOKUP_TIMEOUT_MS = 10_000
+
+export interface GroupInfo {
+  name: string
+  /** Participant addresses, by phone or LID as the group addresses its members. */
+  members: string[]
+}
 
 /** The gate that a `run` bridge is loaded with. A pairing bridge has none. */
 export const GATE_PATH = fileURLToPath(new URL('./gate/aira-gate.mjs', import.meta.url))
@@ -156,6 +163,23 @@ export async function startBridge(
         return 'unknown'
       }
     },
+    /** The bridge's own metadata of a group, or undefined. A failed lookup lists no participant. */
+    async group(address: string): Promise<GroupInfo | undefined> {
+      if (stopping || port === undefined) return undefined
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/chat/${encodeURIComponent(address)}`, {
+          redirect: 'error',
+          headers: { authorization: 'Bearer ' + env['HERMES_WHATSAPP_BRIDGE_TOKEN'] },
+          signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS)
+        })
+        const { name, participants } = (await response.json()) as { name?: unknown; participants?: unknown }
+        if (!response.ok || !Array.isArray(participants)) return undefined
+        const members = participants.filter((each): each is string => typeof each === 'string')
+        return { name: typeof name === 'string' ? name : '', members }
+      } catch {
+        return undefined
+      }
+    },
     /** Asks the child to end, and forces it after `forceAfterMs`, or at once when nothing is left of that. */
     async stop(forceAfterMs = options.killMs): Promise<void> {
       stopping = true
@@ -169,7 +193,7 @@ export async function startBridge(
 
 type Started = NonNullable<Awaited<ReturnType<typeof startBridge>>>
 /** A simulated bridge may stand in without the gate's channel and the send route. */
-export type Bridge = Pick<Started, 'stop'> & Partial<Pick<Started, 'post' | 'send'>>
+export type Bridge = Pick<Started, 'stop'> & Partial<Pick<Started, 'post' | 'send' | 'group'>>
 
 export interface DrawnCode {
   size: number

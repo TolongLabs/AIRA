@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { Db } from '../storage/database.js'
 import { type BlockOwner, blockForms, blockStands, findBlock } from './blocks.js'
 import type { AccessContext, Current, ScopeRow } from './context.js'
-import { type AccessKind, type Address, keyedHash, parseAddress } from './keys.js'
+import { type AccessKind, type Address, keyedHash, parseAddress, parseGroup } from './keys.js'
 import { pruneAccess, recordChange, recordForms } from './managed.js'
 
 // The request record: reports from the bridge gate and the owner's list
@@ -15,8 +15,19 @@ export const MARK_TTL_MS = 14 * DAY_MS
 const NONCE_TTL_MS = 10 * 60_000
 const HOUR_MS = 3_600_000
 
-const reportSchema = z.strictObject({
-  kind: z.enum(['dm', 'group']),
+const groupReportSchema = z.strictObject({
+  kind: z.literal('group'),
+  address: z.string().max(64),
+  event: z.enum(['join', 'mention', 'removed', 'unverified']),
+  mid: z.string().min(1).max(200),
+  sentAt: z.number().int().positive(),
+  /** The group's name, from the runtime's membership check. */
+  name: z.string().max(1000).optional()
+})
+type GroupReport = z.output<typeof groupReportSchema>
+
+const directReportSchema = z.strictObject({
+  kind: z.literal('dm'),
   address: z.string().max(64),
   /** The phone or LID form of the same person, when WhatsApp supplied one in this event. */
   twin: z.string().max(64).optional(),
@@ -25,6 +36,7 @@ const reportSchema = z.strictObject({
   sentAt: z.number().int().positive(),
   name: z.string().max(1000).optional()
 })
+const reportSchema = z.discriminatedUnion('kind', [directReportSchema, groupReportSchema])
 export type AccessReport = z.input<typeof reportSchema>
 /** `unapplied`: the core cannot read what it would have to judge. The runtime keeps what closed a grant. */
 export type ReportOutcome = 'stored' | 'ignored' | 'dropped' | 'unapplied'
@@ -38,6 +50,10 @@ export interface AccessRequest {
   expiresAt: string | null
   state: ScopeRow['state']
   nonce: string
+  /** A group while the runtime does not support groups: nothing about it can be decided. */
+  unavailable?: boolean
+  /** Why an approval ended, where the owner has to be told. */
+  reason?: 'membership_unverified'
   chatId?: string
 }
 
@@ -61,6 +77,22 @@ export function createRequestStore(context: AccessContext) {
       .pluck()
       .get(new Date(at.getTime() - HOUR_MS).toISOString()) as number
     return open < limits.open && recent < limits.newPerHour
+  }
+
+  /**
+   * The one order for both kinds: a report first ends what it ends, and only then is a request made, reopened or
+   * counted again, within the limits and with room for the mark of its message.
+   */
+  function mayRequest(db: Db, link: string, at: Date, scope: ScopeRow | undefined, midHash: string): boolean {
+    const full =
+      scope !== undefined &&
+      markCount(db, scope.id) >= limits.marks &&
+      !db.prepare('SELECT 1 FROM access_seen WHERE scope_id = ? AND mid_hash = ?').get(scope.id, midHash)
+    // A request that waits is counted among the open ones already.
+    if (!full && (scope?.state === 'requested' || underLimits(db, link, at))) return true
+    dropped++
+    context.options.logger?.warn('access.report_dropped', { reason: 'limit' })
+    return false
   }
 
   /** Contradicting evidence ends an open grant. Returns true when it did. */
@@ -93,7 +125,7 @@ export function createRequestStore(context: AccessContext) {
   function store(
     db: Db,
     current: Current,
-    input: AccessReport,
+    input: z.output<typeof directReportSchema>,
     chats: string[],
     phone?: Address,
     lid?: Address
@@ -217,27 +249,19 @@ export function createRequestStore(context: AccessContext) {
     }
 
     function newScope(): string {
-      const id = 'a_' + randomBytes(12).toString('hex')
-      db.prepare(
-        `INSERT INTO access_scope (id, binding_key, lid_key, link_key, kind, state, ambiguity, address, lid, name,
-           policy_revision, first_seen, last_seen, expires_at)
-         VALUES (?, ?, ?, ?, ?, 'requested', ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        id,
-        phoneKey ?? lidKey,
+      return insertScope(db, {
+        bindingKey: (phoneKey ?? lidKey)!,
         lidKey,
         link,
-        input.kind,
+        kind: input.kind,
         ambiguity,
         address,
-        lid?.value ?? null,
+        lid: lid?.value ?? null,
         name,
         revision,
-        iso,
-        iso,
+        at: iso,
         expires
-      )
-      return id
+      })
     }
 
     if (scope && isOpen(scope.state)) {
@@ -254,13 +278,7 @@ export function createRequestStore(context: AccessContext) {
         db.prepare('SELECT 1 FROM access_seen WHERE scope_id = ? AND mid_hash = ?').get(scope.id, midHash) !== undefined
       // A message that was seen reopens nothing: its report is a repeat.
       if (marked) return 'ignored'
-      // A request without room for the mark of its message is not made.
-      const full = scope !== undefined && markCount(db, scope.id) >= limits.marks
-      if (full || !underLimits(db, link, at)) {
-        dropped++
-        context.options.logger?.warn('access.report_dropped', { reason: 'limit' })
-        return 'dropped'
-      }
+      if (!mayRequest(db, link, at, scope, midHash)) return 'dropped'
       if (scope) {
         db.prepare(
           `UPDATE access_scope SET state = 'requested', first_seen = ?, last_seen = ?, expires_at = ?, address = ?,
@@ -273,11 +291,166 @@ export function createRequestStore(context: AccessContext) {
 
     // Seen after activation: a mark would say the opposite.
     if (scope?.state === 'active') return 'stored'
-    if (markCount(db, scopeId!) >= limits.marks) return 'dropped'
+    return markWithin(db, scopeId!, midHash, input.sentAt) ? 'stored' : 'dropped'
+  }
+
+  function insertScope(
+    db: Db,
+    row: {
+      bindingKey: string
+      lidKey: string | null
+      link: string
+      kind: AccessKind
+      ambiguity: ScopeRow['ambiguity']
+      address: string
+      lid: string | null
+      name: string | null
+      revision: string
+      at: string
+      expires: string
+    }
+  ): string {
+    const id = 'a_' + randomBytes(12).toString('hex')
     db.prepare(
-      `INSERT OR IGNORE INTO access_seen (scope_id, mid_hash, sent_at, accepted, expires_at) VALUES (?, ?, ?, 0, ?)`
-    ).run(scopeId, midHash, input.sentAt, new Date(at.getTime() + MARK_TTL_MS).toISOString())
-    return 'stored'
+      `INSERT INTO access_scope (id, binding_key, lid_key, link_key, kind, state, ambiguity, address, lid, name,
+         policy_revision, first_seen, last_seen, expires_at)
+       VALUES (?, ?, ?, ?, ?, 'requested', ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      row.bindingKey,
+      row.lidKey,
+      row.link,
+      row.kind,
+      row.ambiguity,
+      row.address,
+      row.lid,
+      row.name,
+      row.revision,
+      row.at,
+      row.at,
+      row.expires
+    )
+    return id
+  }
+
+  /** The replay mark of a reported message. False when the scope holds no room for it. */
+  function markWithin(db: Db, scopeId: string, midHash: string, sentAt: number): boolean {
+    if (markCount(db, scopeId) >= limits.marks) return false
+    mark(db, scopeId, midHash, sentAt)
+    return true
+  }
+
+  /**
+   * One event of a group's membership. An event whose id was seen opens nothing; a seen notice still ends
+   * an approval. A join or a mention that reopens a closed scope starts a new membership generation.
+   */
+  function storeGroup(db: Db, current: Current, input: GroupReport, chats: string[]): ReportOutcome {
+    const at = now()
+    const iso = at.toISOString()
+    const { key, link, binding } = current
+    const groupKey = keyedHash(
+      key,
+      'scope',
+      binding.installationId,
+      binding.account,
+      binding.generation,
+      'group',
+      input.address
+    )
+    const scope = db.prepare('SELECT * FROM access_scope WHERE binding_key = ?').get(groupKey) as ScopeRow | undefined
+    const midHash = keyedHash(key, 'mid', input.mid)
+    const open = scope !== undefined && isOpen(scope.state)
+    if (scope && db.prepare('SELECT 1 FROM access_seen WHERE scope_id = ? AND mid_hash = ?').get(scope.id, midHash)) {
+      // The gate closes on every notice, a redelivered one too. An approval it no longer serves ends here as well.
+      if (input.event === 'mention' || !open || scope.state === 'requested') return 'ignored'
+      chats.push(...context.revokeScope(db, scope, 'core'))
+      return 'stored'
+    }
+
+    if (input.event === 'removed' || input.event === 'unverified') {
+      if (!scope) return 'ignored'
+      // A waiting request ends too; a group without a chat has nothing else to close.
+      if (open) chats.push(...context.revokeScope(db, scope, 'core'))
+      if (input.event === 'unverified' && open && scope.state !== 'requested')
+        db.prepare("UPDATE access_scope SET reason = 'membership_unverified' WHERE id = ?").run(scope.id)
+      // What ended a grant is always marked, so that its repeat finds the mark.
+      if (open) mark(db, scope.id, midHash, input.sentAt)
+      else markWithin(db, scope.id, midHash, input.sentAt)
+      return 'stored'
+    }
+
+    const owner: BlockOwner = { key, installationId: binding.installationId, kind: 'group' }
+    const block = findBlock(db, owner, [{ value: input.address }])
+    if (!block && scope?.state === 'declined' && scope.declined_until! > iso) return 'ignored'
+    const name = input.name ? [...input.name].slice(0, limits.name).join('') : null
+    const expires = new Date(at.getTime() + REQUEST_TTL_MS).toISOString()
+    const fresh = {
+      bindingKey: groupKey,
+      lidKey: null,
+      link,
+      kind: 'group' as const,
+      ambiguity: null,
+      address: input.address,
+      lid: null,
+      name,
+      revision: context.policyRevision(link),
+      at: iso,
+      expires
+    }
+
+    if (block) {
+      // Revoked first: the grant ends also when an entry for this block is there already.
+      if (scope && open) {
+        chats.push(...context.revokeScope(db, scope, 'core'))
+        mark(db, scope.id, midHash, input.sentAt)
+      }
+      const listed = db
+        .prepare("SELECT 1 FROM access_scope WHERE block_id = ? AND link_key = ? AND state = 'blocked'")
+        .get(block, link)
+      if (listed) return 'ignored'
+      const id = scope?.id ?? insertScope(db, fresh)
+      db.prepare(
+        `UPDATE access_scope SET state = 'blocked', block_id = ?, declined_until = NULL, nonce = NULL,
+           nonce_expires_at = NULL, expires_at = ? WHERE id = ?`
+      ).run(block, expires, id)
+      recordChange(db, id, 'blocked', 'core', scope?.epoch ?? 0, at)
+      return 'ignored'
+    }
+
+    // A mention says nothing new about an open scope. A join says that the earlier membership has ended.
+    if (open && input.event === 'mention') {
+      // Marked even when nothing else changes, so that its replay reopens nothing later.
+      if (!markWithin(db, scope.id, midHash, input.sentAt)) return 'dropped'
+      if (at.getTime() - Date.parse(scope.last_seen) < limits.reportEveryMs) return 'dropped'
+      db.prepare('UPDATE access_scope SET last_seen = ?, name = coalesce(?, name) WHERE id = ?').run(
+        iso,
+        name,
+        scope.id
+      )
+      return 'stored'
+    }
+    // The revocation comes first and stands, whatever refuses the new request.
+    const ended = scope !== undefined && open && scope.state !== 'requested'
+    if (ended) chats.push(...context.revokeScope(db, scope, 'core'))
+    // `scope` still holds the state from before the revocation, so only a request that waited skips the limits.
+    if (!mayRequest(db, link, at, scope, midHash)) {
+      if (ended) mark(db, scope.id, midHash, input.sentAt)
+      return 'dropped'
+    }
+
+    let id = scope?.id
+    if (id === undefined) id = insertScope(db, fresh)
+    else {
+      db.prepare(
+        `UPDATE access_scope SET state = 'requested', first_seen = ?, last_seen = ?, expires_at = ?, address = ?,
+           name = coalesce(?, name), policy_revision = ?, declined_until = NULL, reason = NULL, character = NULL,
+           cutoff = NULL, allowance_ms = NULL, chat_id = NULL, block_id = NULL, nonce = NULL, nonce_expires_at = NULL
+         WHERE id = ?`
+      ).run(iso, iso, expires, input.address, name, fresh.revision, id)
+    }
+    db.prepare('UPDATE access_scope SET membership = membership + 1 WHERE id = ?').run(id)
+    if (scope?.state !== 'requested') recordChange(db, id, 'requested', 'sender', context.scopeById(db, id)!.epoch, at)
+    return markWithin(db, id, midHash, input.sentAt) ? 'stored' : 'dropped'
   }
 
   /** A report from the gate. It never answers the sender and never throws for what the sender controls. */
@@ -287,22 +460,35 @@ export function createRequestStore(context: AccessContext) {
     const parsed = reportSchema.safeParse(input)
     // What cannot be judged now is told apart, so that evidence against a grant is never taken for done.
     if (!key) return 'unapplied'
-    // Groups are offered from issue #610.
-    if (!current?.binding.ready || !parsed.success || parsed.data.kind !== 'dm') return 'dropped'
-    const address = parseAddress(parsed.data.address)
-    const twin = parsed.data.twin === undefined ? undefined : parseAddress(parsed.data.twin)
-    if (!address || (parsed.data.twin !== undefined && (!twin || twin.type === address.type))) return 'dropped'
+    // So is a closure of a group that cannot be applied now.
+    const closing = input.kind === 'group' && ['join', 'removed', 'unverified'].includes(input.event)
+    if (!current?.binding.ready || !parsed.success) return closing ? 'unapplied' : 'dropped'
+    const chats: string[] = []
+    const apply = (work: (db: Db) => ReportOutcome): ReportOutcome => {
+      const outcome = context.storage.tx((db) => {
+        chats.push(...context.closeOtherBindings(db, current.link))
+        pruneAccess(db, now())
+        return work(db)
+      })
+      context.cancel(chats)
+      return outcome
+    }
+    if (parsed.data.kind === 'group') {
+      const group = parsed.data
+      if (!parseGroup(group.address)) return 'dropped'
+      if (current.binding.groups) return apply((db) => storeGroup(db, current, group, chats))
+      // Without group support nothing is requested, and what a notice closes still closes.
+      if (closing) apply((db) => storeGroup(db, current, { ...group, event: 'removed' }, chats))
+      return 'dropped'
+    }
+    const direct = parsed.data
+    const address = parseAddress(direct.address)
+    const twin = direct.twin === undefined ? undefined : parseAddress(direct.twin)
+    if (!address || (direct.twin !== undefined && (!twin || twin.type === address.type))) return 'dropped'
     const phone = address.type === 'phone' ? address : twin
     const lid = address.type === 'lid' ? address : twin
 
-    const chats: string[] = []
-    const outcome = context.storage.tx((db) => {
-      chats.push(...context.closeOtherBindings(db, current.link))
-      pruneAccess(db, now())
-      return store(db, current, parsed.data, chats, phone, lid)
-    })
-    context.cancel(chats)
-    return outcome
+    return apply((db) => store(db, current, direct, chats, phone, lid))
   }
 
   function list(): { policyRevision: string; requests: AccessRequest[] } {
@@ -338,13 +524,17 @@ export function createRequestStore(context: AccessContext) {
         identity: {
           name: row.name,
           address: row.address,
-          verified: row.ambiguity === null && row.address?.endsWith('@s.whatsapp.net') === true
+          // A group is listed only after its membership was verified.
+          verified:
+            row.ambiguity === null && (row.kind === 'group' || row.address?.endsWith('@s.whatsapp.net') === true)
         },
         firstSeen: row.first_seen,
         lastSeen: row.last_seen,
         expiresAt: row.state === 'requested' || row.state === 'activating' ? row.expires_at : null,
         state: row.state,
         nonce: row.nonce!,
+        ...(row.state === 'revoked' && row.reason === 'membership_unverified' ? { reason: row.reason } : {}),
+        ...(row.kind === 'group' && !current?.binding.groups ? { unavailable: true } : {}),
         ...(row.state === 'active' && row.chat_id ? { chatId: row.chat_id } : {})
       }))
     }

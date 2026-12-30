@@ -164,6 +164,92 @@ describe.skipIf(!fixture)('pinned bridge behind the runtime (set AIRA_BRIDGE_FIX
       }
   }, 90_000)
 
+  it('answers one mention in an approved group, and nothing after the account is removed', async () => {
+    const model = queueModel([{ text: 'fixture reply' }])
+    const core = await startCore({ model })
+    const bundle = prepare('access-baileys.mjs')
+    const output = startEntry(core, bundle)
+    const group = '123456789012@g.us'
+    const member = '1234567@s.whatsapp.net'
+    const own = '1234567890@s.whatsapp.net'
+    const marker = 'marker-2b7e0d55'
+    const seconds = () => Math.floor(Date.now() / 1000)
+    writeFileSync(
+      join(bundle.control, 'group.json'),
+      JSON.stringify({ subject: 'Sample Group', members: [own, member] })
+    )
+    let ids = 0
+    const emit = async (type: string, ...messages: unknown[]) => {
+      const path = join(bundle.control, 'inbox.json')
+      writeFileSync(path + '.tmp', JSON.stringify({ type, messages }))
+      renameSync(path + '.tmp', path)
+      await until(() => expect(existsSync(path)).toBe(false))
+    }
+    const key = () => ({ remoteJid: group, participant: member, fromMe: false, id: `group-${++ids}` })
+    const message = (content: unknown) => ({ key: key(), message: content, messageTimestamp: seconds() })
+    const mention = (text: string) => message({ extendedTextMessage: { text, contextInfo: { mentionedJid: [own] } } })
+    /** As the pinned library hands a group notice over. */
+    const notice = (stub: number) =>
+      emit('append', {
+        key: key(),
+        messageTimestamp: seconds(),
+        messageStubType: stub,
+        messageStubParameters: [JSON.stringify({ id: own })]
+      })
+    const sent = () => bundle.read('sent.log').split('\n').filter(Boolean)
+    const pause = () => new Promise((done) => setTimeout(done, 1000))
+
+    await until(async () => expect((await core.view()).state).toBe('prepared'))
+    const attempt = (await core.owner('/pair', { expectedGeneration: 0 })).body
+    await until(async () => expect((await core.view()).state).toBe('linked_unapproved'))
+    await core.owner('/confirm', { attemptId: attempt.attemptId })
+    await until(async () => expect(await core.view()).toMatchObject({ state: 'ready', online: true }))
+
+    await notice(27)
+    await emit('notify', message({ conversation: marker }))
+    await until(async () => expect((await core.access()).body.requests).toHaveLength(1))
+    const listed = (await core.access()).body
+    const request = listed.requests[0]!
+    expect(request).toMatchObject({ kind: 'group', identity: { name: 'Sample Group', address: group } })
+    const pack = [...core.app.packs().packs.values()][0]!
+    const approved = await core.access(`/${request.requestId}/approve`, {
+      nonce: request.nonce,
+      policyRevision: listed.policyRevision,
+      character: pack.id,
+      characterRevision: activationRevision(pack)
+    })
+    expect(approved).toMatchObject({ status: 200, body: { state: 'active' } })
+    const cutoff = core.app.storage.read((db) => db.prepare('SELECT cutoff FROM access_scope').pluck().get()) as number
+    await until(() => expect(seconds()).toBeGreaterThan(cutoff))
+
+    await emit('notify', message({ conversation: marker }))
+    await pause()
+    expect(model.requests).toEqual([])
+    expect(sent()).toEqual([])
+
+    await emit('notify', mention('a new question'))
+    await until(() => expect(sent()).toHaveLength(1))
+    expect(JSON.parse(sent()[0]!)).toEqual({ chatId: group, message: 'Fixture reply' })
+
+    await notice(28)
+    await until(async () => expect((await core.access()).body.requests[0]!.state).toBe('revoked'))
+    await emit('notify', mention(marker))
+    await pause()
+    expect(sent()).toHaveLength(1)
+    expect(model.requests).toHaveLength(1)
+
+    // The membership was asked of the bridge's own route, and the bridge stayed closed otherwise.
+    expect(bundle.read('lookups.log')).toContain('group')
+    expect(bundle.read('calls.log')).toBe('')
+    for (const secret of [marker, group, 'Sample Group', 'a new question', 'Fixture reply'])
+      expect(output() + core.logs.join('\n')).not.toContain(secret)
+    for (const dir of [core.root, bundle.home, bundle.session, bundle.dir])
+      for (const name of readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
+        const path = join(dir, name)
+        if (statSync(path).isFile()) expect(readFileSync(path).includes(marker), path).toBe(false)
+      }
+  }, 90_000)
+
   it('pairs, then rejects unknown, group, status and self messages without a download or a send', async () => {
     const core = await startCore()
     const bundle = prepare()

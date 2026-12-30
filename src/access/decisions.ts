@@ -13,7 +13,7 @@ export interface Decision {
   policyRevision: string
 }
 
-/** The checks every decision shares: a known direct-message scope, its live nonce and the current policy. */
+/** The checks every decision shares: a known scope of an offered kind, its live nonce and the current policy. */
 export function decidable(
   context: AccessContext,
   db: Db,
@@ -23,7 +23,7 @@ export function decidable(
 ): ScopeRow {
   const scope = context.scopeById(db, id)
   if (!scope) throw new AccessError(404, 'not_found')
-  if (scope.kind !== 'dm') throw new AccessError(409, 'group_unavailable')
+  if (scope.kind === 'group' && !current?.binding.groups) throw new AccessError(409, 'group_unavailable')
   if (scope.nonce !== decision.nonce || scope.nonce_expires_at! <= context.now().toISOString())
     throw new AccessError(409, 'stale_decision')
   if (decision.policyRevision !== context.policyRevision(current?.link) || scope.link_key !== current?.link)

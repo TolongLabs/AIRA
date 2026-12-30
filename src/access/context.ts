@@ -11,10 +11,15 @@ export interface AccessBinding {
   generation: number
   /** The managed link is in `ready`. */
   ready: boolean
+  /** The runtime supports group requests. */
+  groups?: boolean
 }
 
+/** The kinds that can be requested and approved on this binding. */
+const kindsOf = (groups: boolean | undefined) => (groups ? ['dm', 'group'] : ['dm'])
+
 /** What grants belong to, without the state of the link. */
-export type BindingId = Omit<AccessBinding, 'ready'>
+export type BindingId = Omit<AccessBinding, 'ready' | 'groups'>
 
 export interface AccessLimits {
   /** Open requests per installation. */
@@ -90,11 +95,13 @@ export interface ScopeRow {
   lid: string | null
   name: string | null
   epoch: number
+  membership: number
   first_seen: string
   last_seen: string
   expires_at: string
   declined_until: string | null
   character: string | null
+  reason: string | null
   cutoff: number | null
   allowance_ms: number | null
   chat_id: string | null
@@ -130,7 +137,8 @@ export function createContext(options: AccessOptions) {
     return binding ? { key: secret, link: linkKey(secret, binding), binding } : undefined
   }
 
-  const policyRevision = (link: string | undefined) => plainHash([limits, ['dm'], link ?? null]).slice(0, 32)
+  const policyRevision = (link: string | undefined) =>
+    plainHash([limits, kindsOf(options.binding()?.groups), link ?? null]).slice(0, 32)
 
   const scopeById = (db: Db, id: string) =>
     db.prepare('SELECT * FROM access_scope WHERE id = ?').get(id) as ScopeRow | undefined

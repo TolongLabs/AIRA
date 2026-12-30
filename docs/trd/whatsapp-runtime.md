@@ -357,7 +357,8 @@ rises with each synchronization of one runtime; one that is not higher than the 
 refused with 409 `stale_event` and changes nothing. The answer is `desired` (`idle`, `pair`, `run` or `unlink`),
 `attemptId` and `generation`. A `pair` or `run` answer names an attempt and a positive generation. The runtime treats
 one that does not as no answer: it refreshes no contact and touches no session. The body may also name `capabilities`;
-`run` needs exactly `["admission"]`, and its answer then holds [`access`](access-requests.md#runtime-connection).
+`run` needs exactly `["admission","groups"]` or `["admission"]`, and its answer then holds
+[`access`](access-requests.md#runtime-connection).
 
 A synchronization that cannot be read, because its body is not JSON or breaks the schema, counts as far as its sender
 and `seq` can be read. When it names another runtime than the holder of the lease, or a `seq` that the holder has
