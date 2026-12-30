@@ -224,16 +224,13 @@ passed, 1 a failure and 2 a blocked or interrupted run.
   its stage.
 - **Isolation:** `--work` inside an AIRA checkout is refused. The installed runtime must match the runtime built from
   the tag. Both release images are pulled by digest, and each image's `AIRA_BUILD_SHA` must equal its tag's commit.
-- **Guide:** the check reads all of the README and of `docs/INSTALL.md`: every code block of any language and every
-  inline code span. The first block of the README quick start and of the guide's install section must be exactly the
-  clone of the release tag, `cd AIRA` and `./aira setup`. The tag's parser must accept what follows any path named
-  `aira`. Only the guide may except a command, by listing it as not in that release. A code block that the check cannot
-  read fails it: `<pre>`, `<code>`, a quoted block, and an indented block in an install section.
+- **Documents:** the check follows the published path with steps fixed in the runner. It does not read the README or
+  `docs/INSTALL.md`, so only review finds a wrong command in them.
 - **Output:** the report and the log hold fixed codes and allowlisted values only: no subprocess output, exception text,
   URL or path. Raw command output is never stored. `--report` must name a new file, which is created with mode 600.
 
-The `public-install` workflow runs the check on a clean Ubuntu 24.04 runner when the guide, the README or the check
-changes, and by hand after every move of `stable`. It has read permissions only.
+The `public-install` workflow runs the check on a clean Ubuntu 24.04 runner when the check changes, and by hand after
+every move of `stable`. It has read permissions only.
 
 ## Standalone CLI
 

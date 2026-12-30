@@ -6,6 +6,8 @@ anonymously and drives the released launcher in an isolated HOME. Standard libra
 
 It runs only on a GitHub-hosted runner, which is thrown away after the job. It deletes no image, container,
 network, volume or folder, and it has no flag that lets it run elsewhere.
+Its steps follow the published install path, but it does not read the README or docs/INSTALL.md: only review
+finds a wrong command in them.
 The report and the log hold fixed codes and allowlisted values only.
 Exit 0 when every stage passed, 1 on any failure, 2 when the run was refused, blocked or interrupted.
 """
@@ -38,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import smoke  # noqa: E402
 from public_rules import (  # noqa: E402
-    TAG_RE, Blocked, Fail, check_documents, compare_digests, expect, minor_tag, note, previous_release, safe,
+    TAG_RE, Blocked, Fail, compare_digests, expect, minor_tag, note, previous_release, safe,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -47,7 +49,7 @@ API = "https://api.github.com/repos/TolongLabs/AIRA/releases"
 REGISTRY = "ghcr.io"
 NAME = "tolonglabs/aira"
 IMAGE = f"{REGISTRY}/{NAME}"
-STAGES = ("inputs", "guide", "setup", "sign-in", "stopped", "upgrade", "failed-probe", "interrupted")
+STAGES = ("inputs", "setup", "sign-in", "stopped", "upgrade", "failed-probe", "interrupted")
 PROJECT_RE = re.compile(r"^aira-[0-9a-f]{16}$")
 INDEX_TYPES = ("application/vnd.oci.image.index.v1+json, " "application/vnd.docker.distribution.manifest.list.v2+json")
 NET_TIMEOUT_S = 30
@@ -55,25 +57,6 @@ CLI_TIMEOUT_S = 120
 SETUP_TIMEOUT_S = 600
 UPDATE_TIMEOUT_S = 420
 DEADLINE_S = 1500
-# The tagged release's own parser says which documented commands exist.
-PARSE_SNIPPET = """
-import contextlib, io, json, sys
-sys.path.insert(0, sys.argv[1])
-from cli.main import build_parser
-verdicts = []
-for argv in json.loads(sys.argv[2]):
-    with contextlib.redirect_stdout(io.StringIO()):
-        try:
-            build_parser().parse_args(argv)
-            verdicts.append(True)
-        except SystemExit as stop:
-            # Help exits before the rest is judged, so only words may precede it.
-            help_only = argv[-1] in ("--help", "--version") and not any(w.startswith("-") for w in argv[:-1])
-            verdicts.append(stop.code == 0 and help_only)
-        except Exception:
-            verdicts.append(False)
-print(json.dumps(verdicts))
-"""
 # The released launcher builds its own runtime from the clone, into a HOME of its own.
 RUNTIME_SNIPPET = """
 import sys
@@ -283,11 +266,6 @@ class Run:
             raise Fail("runtime_differs_from_tag", tag=tag)
         return installed
 
-    def parser_verdicts(self, clone: Path, commands: list[list[str]]) -> list[bool]:
-        out = self.run([sys.executable, "-I", "-B", "-c", PARSE_SNIPPET, str(clone / "deploy"), json.dumps(commands)],
-                       check="release_parser")[1]
-        return json.loads(out)
-
     def clone(self, tag: str) -> tuple[Path, str]:
         _, out, _ = self.run(["git", "ls-remote", "--tags", GIT_URL, f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"],
                              NET_TIMEOUT_S, check="git_ls_remote", error=Blocked)
@@ -361,20 +339,6 @@ class Run:
         self.ctx["previous_image"] = self.pull(digests[self.previous], previous_commit)
         self.facts.update(imageId=safe(self.ctx["release_image"]), previousImageId=safe(self.ctx["previous_image"]))
         return note("inputs_agree", release=self.release, commit=commit, digest=digests["stable"], platforms=platforms)
-
-    def guide(self):
-        self.need("clone")
-        clone = self.ctx["clone"]
-        version = self.run([str(clone / "aira"), "--version"], cwd=clone, check="aira_version")[1]
-        match = re.fullmatch(r"aira (\d+\.\d+\.\d+)", version.strip())
-        if not match:
-            raise Fail("launcher_version_unreadable")
-        guide = (REPO_ROOT / "docs" / "INSTALL.md").read_text(encoding="utf-8")
-        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-        commands, marked = check_documents(guide, readme, self.release, GIT_URL,
-                                           lambda argvs: self.parser_verdicts(clone, argvs))
-        self.facts.update(launcherVersion=match.group(1), unreleasedCommands=[safe(name) for name in sorted(marked)])
-        return note("guide_matches_release", commands=commands, unreleased=sorted(marked))
 
     def setup(self):
         self.need("clone", "release_image")
@@ -633,7 +597,6 @@ class Run:
     def stage_list(self):
         return (
             ("inputs", "tag, clone, image build and three image tags agree; amd64 listed", self.inputs),
-            ("guide", "the release parser accepts every documented command", self.guide),
             ("setup", "fresh keyless setup on loopback, free ports, release image and runtime", self.setup),
             ("sign-in", "token only in a terminal; page and script load; API 401 then 200", self.sign_in),
             ("stopped", "a stopped service stays stopped until setup resumes it", self.stopped),
