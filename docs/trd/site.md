@@ -211,6 +211,8 @@ workspaces on demand. The [site build instructions](../../site/README.md) cover 
 - The selected dashboard entry sends `/` and `/app/` to `/overview`. Known deep links load the dashboard
   document. Legacy HTML bookmarks map to their corresponding destinations. Selecting the classic entry restores
   the original site under `/app/`. The [route matrix](dashboard-routes.md) lists both sets of paths.
+- Standalone matches the resolved file, not the request's spelling, so no escaped or dotted path serves a classic
+  entry document. A known one redirects to its dashboard destination; any other returns 404.
 - Static files support GET and HEAD. Fingerprinted files under `/app/assets/` use an immutable year-long cache.
   Other static files use `no-cache`. Unknown assets and API paths keep their error status.
 - The browser stores the owner credential under `tolongai-token` and sends it in the `X-TolongAI-Token` header.
@@ -286,9 +288,10 @@ A legacy response without the new fields selects the existing dashboard behavior
 
 The standalone core marks its public static HTML document with a non-secret installation-mode
 attribute. This lets the shell select its initial views before any legacy host request; it grants
-no authorization and contains no capability or private state. Legacy static documents remain
-unchanged, so their existing initial render and credential prompt order are preserved. All actual
-readiness, capability and configuration data still requires the protected owner API.
+no authorization and contains no capability or private state. The shell reads it once, when its code
+loads. Legacy static documents remain unchanged, so their existing initial render and credential prompt
+order are preserved. All actual readiness, capability and configuration data still requires the
+protected owner API.
 
 Both installation modes render the same Overview and the same seven destinations. Service Health, Chats,
 Routines, Library and Activity keep their positions. One board component draws the cards; a host adapter and a
@@ -332,9 +335,11 @@ an interrupted step there. The dashboard does not run host commands.
 
 - `model` is true when an applied model revision runs. `whatsapp` is true when the route receipt is connected.
   `chat` is true when at least one chat is active with a loaded character.
-- `reply` is `none`, `generated` or `sent`. `generated` means that a turn in an active chat ended with an assistant
-  reply. `sent` means that the typed delivery ledger holds a `confirmed` row for such a turn. Neither value says that
-  a person received it.
+- `reply` is `none`, `generated` or `sent`. `generated` means that a turn in an active chat returned a reply: it
+  ended `delivered`, or `failed` with a fallback reply. A muted, declined or unanswered turn returns none. `sent`
+  means that the typed delivery ledger holds a `confirmed` row for such a turn. Neither value says that a person
+  received it. Both come from turn, inbound and delivery records, never from conversation rows, which are pruned
+  earlier ([retention](records.md#retention)).
 - `next` is the first unfinished item in the order `model`, `whatsapp`, `chat`, `reply`, then `confirm`. It is null
   when `state` is `complete`.
 - `POST /owner-api/core/setup/confirm` with body `{}` records the owner's statement that the reply arrived on
@@ -342,12 +347,27 @@ an interrupted step there. The dashboard does not run host commands.
 - A legacy installation answers 503 `capability_unavailable` on both routes, and its Overview never requests them.
 
 The core keeps the record in the private file `<data>/standalone/setup.json` with `schemaVersion`, `state`,
-`completedBy` (`owner` or `existing`) and `at`. The first start without a record creates it once. An installation that
-already runs a model revision, has a connected route and holds an active chat with an assistant reply starts as
-`complete` with `completedBy: existing`; every other installation starts as `open`. Later starts never re-evaluate
-it, so a restart cannot finish an open setup. Completion is permanent. A later outage shows on the Service Health card
-and in System, not as a new setup. A record that cannot be read or parsed is reported as 503 `setup_unavailable`; it is
-not replaced, and the strip offers Retry without blocking the cards.
+`completedBy` (`owner` or `existing`) and `at`. The first start without a record decides it once, after both
+listeners are bound and any requested model revision has committed
+([controlled activation](dashboard-state.md#controlled-activation)). A rolled-back activation decides nothing. An
+installation that then runs a model revision, has a connected route and holds an active chat with a returned reply
+starts as `complete` with `completedBy: existing`; every other installation starts as `open`. Later starts never
+re-evaluate it, so a restart cannot finish an open setup. Completion is permanent. A later outage shows on the Service
+Health card and in System, not as a new setup.
+
+A record that cannot be read or parsed is reported as 503 `setup_unavailable`; it is not replaced, and the strip
+offers Retry without blocking the cards. A first write that fails does not stop start-up. The core keeps that decision
+in memory, answers 503 `setup_unavailable`, and tries the write again on each later read or confirm. Only a missing
+file is written. If the decision could never be stored, the next start decides again.
+
+The strip and the progress list follow these rules:
+
+- With no chat yet, the `chat` step tells the owner to message the bot first, then enable the chat with a character.
+- `completedBy: existing` is not shown as a reply that the owner received. It reads as setup skipped because AIRA was
+  already in use.
+- The dashboard checks the shape of each setup answer. A malformed one is a failed read with Retry.
+- The Service Health refresh control reads progress and diagnostics together. A failed health refresh withdraws the
+  model roles and the Hermes receipt of the earlier answer.
 
 The example pack is available in Studio before activation. The model step links to System Settings, where the typed
 standalone model revision form replaces the legacy host editor. The form distinguishes saved, applied,

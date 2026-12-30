@@ -1,16 +1,23 @@
-import { chmodSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { type App, createApp } from '../../src/app.js'
+import type { PackSet } from '../../src/character/loader.js'
 import { createStandaloneModelStore } from '../../src/config/standalone-models.js'
+import { createStandaloneSetup } from '../../src/config/standalone-setup.js'
+import { createStandaloneDeliveryLedger } from '../../src/gateway/standalone-delivery.js'
 import { createLogger } from '../../src/records/logger.js'
+import { pruneRecords } from '../../src/records/retention.js'
+import { ensureChat, setChatStatus } from '../../src/settings/chats.js'
 import { setSetting } from '../../src/settings/settings.js'
+import type { Storage } from '../../src/storage/database.js'
+import { closeTurn, openTurn, receiveInbound } from '../../src/storage/turns.js'
 import { queueModel } from '../support/app.js'
 import { testConfig } from '../support/core.js'
-import { tmpDir } from '../support/tmp.js'
+import { tmpDir, tmpStorage } from '../support/tmp.js'
 
 const apps: App[] = []
 const servers: Server[] = []
@@ -238,6 +245,54 @@ describe('standalone setup progress', () => {
     expect(readFileSync(target, 'utf8')).toBe(bytes)
   })
 
+  it('keeps a confirmed delivery as sent after retention prunes the conversation rows', async () => {
+    const root = tmpDir('aira-setup-')
+    applyModel(root)
+    const core = await boot(root)
+    const connected = await core.send('/v2/aira/attach-check', attach(['text']))
+    const routeId = z.object({ hermes: z.object({ routeId: z.uuid() }) }).parse(connected).hermes.routeId
+    const typed = (mid: string) => ({ ...turn(mid), schemaVersion: 2, routeId })
+    await core.send('/v2/aira/turn', typed('m1'))
+    await enableChat(core)
+    const reply = await core.send('/v2/aira/turn', typed('m2'))
+    const id = z.object({ deliveries: z.array(z.object({ id: z.uuid() })) }).parse(reply).deliveries[0]!.id
+    const binding = { schemaVersion: 2, profile: 'fixture', routeId, chat: 'fixture-a', mid: 'm2', id }
+    await core.send('/v2/aira/delivery/claim', binding)
+    await core.send('/v2/aira/delivery/ack', { ...binding, outcome: 'confirmed' })
+    // Retention keeps the newest window row, so a later one lets the reply age out.
+    core.app.storage.tx((db) =>
+      db
+        .prepare("INSERT INTO session_message (chat_id, role, content, created_at) VALUES ('c_other', 'user', 'x', ?)")
+        .run(new Date().toISOString())
+    )
+    pruneRecords(
+      core.app.storage,
+      { retentionDays: 90, diagnosticsHours: 72, windowDays: 7 },
+      { now: () => new Date(Date.now() + 8 * 86_400_000) }
+    )
+    const replies = "SELECT count(*) FROM session_message WHERE role = 'assistant'"
+    expect(core.app.storage.read((db) => db.prepare(replies).pluck().get())).toBe(0)
+    expect((await core.setup()).body).toMatchObject({ milestones: { reply: 'sent' }, next: 'confirm' })
+    expect(await core.confirm()).toMatchObject({ status: 200, body: { state: 'complete' } })
+  })
+
+  it('leaves no permanent decision when an activation rolls back', async () => {
+    const root = tmpDir('aira-setup-')
+    applyModel(root)
+    const app = await createApp({
+      config: setupConfig(root),
+      env: { AIRA_INSTALL_MODE: 'standalone' },
+      clients: { main: queueModel([]) },
+      logger: createLogger({ level: 'error', module: 'test', sink: () => undefined })
+    })
+    await app.listenSite(0, '127.0.0.1')
+    app.failStartup()
+    await app.close()
+    expect(existsSync(record(root))).toBe(false)
+    const core = await boot(root)
+    expect((await core.setup()).body).toMatchObject({ state: 'open', milestones: { model: false } })
+  })
+
   it('applies the core prefix authentication, origin and method checks', async () => {
     const core = await boot(tmpDir('aira-setup-'))
     for (const path of ['setup', 'setup/confirm']) {
@@ -264,5 +319,81 @@ describe('standalone setup progress', () => {
     expect(await core.setup()).toEqual(unavailable)
     expect(await core.confirm()).toEqual(unavailable)
     expect(() => statSync(record(root))).toThrow()
+  })
+})
+
+/** The record owner alone over real storage, for states the running app cannot be steered into. */
+function bareSetup(root = tmpDir('aira-setup-bare-')) {
+  const storage = tmpStorage()
+  const chat = ensureChat(storage, { waId: 'fixture-a@lid', type: 'dm' })
+  setChatStatus(storage, { chatId: chat.chatId, status: 'active', actor: 'test' })
+  setSetting(storage, { level: 'global', scope: '', key: 'character', value: 'example', actor: 'test' })
+  const setup = createStandaloneSetup({
+    dataRoot: root,
+    storage,
+    packs: () => ({ packs: new Map([['example', {}]]) }) as unknown as PackSet,
+    modelRuns: () => true,
+    routeConnected: () => true,
+    logger: createLogger({ level: 'error', module: 'test', sink: () => undefined })
+  })
+  return { root, storage, chatId: chat.chatId, setup }
+}
+
+function finishTurn(
+  storage: Storage,
+  chatId: string,
+  mid: string,
+  state: 'delivered' | 'declined' | 'failed',
+  reply?: string
+) {
+  const turnId = 'turn-' + mid
+  receiveInbound(storage, { chatId, mid, senderId: 'synthetic-subject' })
+  openTurn(storage, { turnId, chatId, senderId: 'synthetic-subject', kind: 'reply', mids: [mid] })
+  closeTurn(storage, { turnId, state, replyMid: mid, ...(reply === undefined ? {} : { reply }) })
+  return turnId
+}
+
+describe('standalone setup evidence', () => {
+  it('counts a returned fallback reply, and nothing for a turn without a reply', () => {
+    const { storage, chatId, setup } = bareSetup()
+    setup.seed()
+    finishTurn(storage, chatId, 'muted', 'declined')
+    finishTurn(storage, chatId, 'silent', 'failed')
+    expect(setup.read().milestones.reply).toBe('none')
+    const turnId = finishTurn(storage, chatId, 'fallback', 'failed', 'fallback reply')
+    expect(setup.read().milestones.reply).toBe('generated')
+    const routeId = '00000000-0000-4000-8000-000000000001'
+    const ledger = createStandaloneDeliveryLedger(storage, { currentRoute: () => routeId })
+    const binding = { routeId, chatId, mid: 'fallback' }
+    const id = ledger.issue({ ...binding, turnId, replayed: false })[0]!.id
+    ledger.claim({ ...binding, id })
+    expect(ledger.ack({ ...binding, id, outcome: 'confirmed' })).toBe(true)
+    expect(setup.read().milestones.reply).toBe('sent')
+  })
+
+  it('keeps the first decision in memory until it can be stored', () => {
+    const root = tmpDir('aira-setup-bare-')
+    const directory = join(root, 'standalone')
+    mkdirSync(directory, { mode: 0o500 })
+    const { storage, chatId, setup } = bareSetup(root)
+    setup.seed()
+    finishTurn(storage, chatId, 'later', 'delivered', 'a reply during this run')
+    expect(() => setup.read()).toThrow('setup_unavailable')
+    expect(() => setup.confirm({})).toThrow('setup_unavailable')
+    chmodSync(directory, 0o700)
+    expect(setup.read()).toMatchObject({ state: 'open', completedBy: null, next: 'confirm' })
+    expect(stored(root)).toMatchObject({ state: 'open', completedBy: null })
+  })
+
+  it('never writes over a damaged file that appears before the decision is stored', () => {
+    const root = tmpDir('aira-setup-bare-')
+    const directory = join(root, 'standalone')
+    mkdirSync(directory, { mode: 0o500 })
+    const { setup } = bareSetup(root)
+    setup.seed()
+    chmodSync(directory, 0o700)
+    writeFileSync(record(root), '{ not json', { mode: 0o600 })
+    expect(() => setup.read()).toThrow('setup_unavailable')
+    expect(readFileSync(record(root), 'utf8')).toBe('{ not json')
   })
 })
