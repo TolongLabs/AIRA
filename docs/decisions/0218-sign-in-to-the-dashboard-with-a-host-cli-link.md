@@ -1,7 +1,7 @@
 # ADR-0218: Sign In to the Dashboard With a Host CLI Link
 
 - **Date:** 2026-12-17
-- **Status:** Accepted
+- **Status:** Accepted. The CLI install by the deploy job is held by [ADR-0239](0239-hold-merges-and-host-deploys.md)
 - **Group:** [Site](README.md#site)
 
 ## Decision

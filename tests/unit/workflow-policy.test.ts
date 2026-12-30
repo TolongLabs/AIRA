@@ -156,7 +156,9 @@ describe('workflow privilege policy', () => {
     const job = workflows['ci.yml']!.jobs['deploy']!
     expect(job.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/main'")
     expect(job.steps).toHaveLength(1)
-    expect(job.steps![0]!.run!.trim().split('\n').at(-1)).toBe('exit 1')
+    expect(Object.keys(job.steps![0]!).sort()).toEqual(['name', 'run'])
+    expect(spawnSync('bash', ['-e', '-c', job.steps![0]!.run!]).status).toBe(1)
+    expect(job.permissions).toEqual({})
     expect(usesSecrets(job)).toBe(false)
     expect(JSON.stringify(job)).not.toContain('continue-on-error')
   })
