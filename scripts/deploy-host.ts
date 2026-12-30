@@ -565,9 +565,13 @@ async function recoverProvision(run: Run, journal: Journal): Promise<DeployHostR
     // A core that answered once is brought back, never removed for another image.
     const cores = await ops.containers()
     refuseForeign(journal, cores)
-    const kept = cores.find((core) => core.id === journal.live)
-    if (journal.live && (!kept || STOPPED.includes(kept.status)))
-      await revive(ops, config.installDir, journal, cores, undefined)
+    // A run that died before it saved a replacement left it recorded: one that runs is the live core now.
+    const up = cores.find((core) => runs(core) && !core.unbound && mine(journal, core))
+    if (journal.live && up && up.id !== journal.live && up.imageId === journal.liveImage) {
+      journal.live = up.id
+      await writeJournal(config.installDir, journal)
+    }
+    if (journal.live && !cores.some(runs)) await revive(ops, config.installDir, journal, cores, undefined)
     if (journal.live || (await running())) {
       const deadline = ops.now().getTime() + (config.guardWindowMs ?? SETTLE_WINDOW_MS)
       const ready = async () => {

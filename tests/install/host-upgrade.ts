@@ -47,7 +47,7 @@ const GROUPS = [
   ['hung-start', 'blind-look', 'moved-after-tag'],
   ['epoch', 'foreign-project', 'storage-path', 'runner-env', 'empty-marker'],
   ['thawed', 'intruder', 'port-taken', 'port-late', 'ready-then-restarts'],
-  ['lost-start', 'moved-retry', 'late-create', 'restart-fails'],
+  ['lost-start', 'moved-retry', 'late-create', 'restart-fails', 'restart-blocked'],
   ['agents-on']
 ]
 
@@ -178,16 +178,17 @@ if (process.env.AIRA_STANDBY !== '1') {
   const SLOW = `if (process.argv[1]?.endsWith('index.js'))
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 7000)`
 
-  /** A public core that exits once, shortly after it first answered ready. Docker then restarts it. */
+  /** A public core that exits once, shortly after it first answered ready. Docker then restarts it. The mark is on the
+   * data volume: /tmp is empty again after a restart. */
   const DIES = `
 const fs = require('node:fs'), http = require('node:http')
-if (process.env.AIRA_STANDBY !== '1' && process.argv[1]?.endsWith('index.js') && !fs.existsSync('/tmp/died')) {
+if (process.env.AIRA_STANDBY !== '1' && process.argv[1]?.endsWith('index.js') && !fs.existsSync('/data/died-once')) {
   const emit = http.Server.prototype.emit
   let armed = false
   http.Server.prototype.emit = function (name, request, response) {
     if (name === 'request' && request.url === '/health' && !armed) {
       armed = true
-      setTimeout(() => { fs.writeFileSync('/tmp/died', ''); process.exit(1) }, 1500)
+      setTimeout(() => { fs.writeFileSync('/data/died-once', ''); process.exit(1) }, 1500)
     }
     return emit.apply(this, arguments)
   }
@@ -305,7 +306,7 @@ case " \${args[*]} " in *" ${install}/compose.yml create "*)
     rm ${root}/late-create; mkdir -p ${root}/loaded
     cp ${install}/compose.yml ${install}/config.yml ${install}/.env ${root}/loaded/
     setsid bash -c "sleep 6; ${realDocker} compose --project-directory ${install} --env-file ${root}/loaded/.env \\
-      -f ${root}/loaded/compose.yml \${args[*]:3} >${root}/landed-create 2>&1; touch ${root}/landed" >/dev/null 2>&1 &
+      -f ${root}/loaded/compose.yml \${args[*]:3} >${root}/landed-create 2>&1; echo \\$? >${root}/landed" >/dev/null 2>&1 &
     touch ${root}/creating; exec sleep 60
   fi
   if [ -e ${root}/move-at-create ]; then rm ${root}/move-at-create; touch ${root}/move-on-failed-start; fi
@@ -802,6 +803,40 @@ await app.close()
     expect(runsCurrent() && installState() === before && !journal(), `after recovery: ${running()}`)
   }
 
+  /** A new core that the guard committed, then stopped, with another listener on its port. */
+  async function stoppedBehindSquatter(tag: string) {
+    const made = candidate(tag)
+    const result = await deploy(made.version, made.image, {
+      killWhen: () => {
+        try {
+          return inspect('{{.Image}} {{.State.Status}}') === `${made.image} running`
+        } catch {
+          return false
+        }
+      }
+    })
+    expect(result.action === 'killed', result.out)
+    current = made.version
+    const committed = () => JSON.parse(readFileSync(join(install, 'deploy-journal.json'), 'utf8')).live
+    await until('the guard commits the new core', () => Boolean(committed()), 20_000)
+    await sleep(10_000)
+    const id = containerId()
+    compose('stop', 'aira')
+    const squat = `${project}-squat`
+    docker(
+      ...['run', '-d', '--name', squat, '--no-healthcheck', '--label', `rehearsal=${project}`],
+      ...['-p', `127.0.0.1:${core}:9881`, '--entrypoint', 'sleep', options.image!, '120']
+    )
+    return { made, id, squat }
+  }
+
+  /** The same image in another container, which holds its port. */
+  async function revived(made: { image: string }, id: string) {
+    expect(containerId() !== id && inspect('{{.Image}}') === made.image && !journal(), 'the same container was used')
+    expect(docker('port', containerId(), '9881/tcp') !== '', 'the core holds no port')
+    await coreReady()
+  }
+
   const cases: Record<string, () => Promise<string>> = {
     async busy() {
       const good = candidate('good')
@@ -1280,42 +1315,32 @@ await app.close()
       expect(!existsSync(join(root, 'landed')), 'the delayed command landed before the recovery')
       await until('the delayed create lands', () => existsSync(join(root, 'landed')), 20_000)
       const said = readFileSync(join(root, 'landed-create'), 'utf8')
+      await until('its exit status', () => readFileSync(join(root, 'landed'), 'utf8').endsWith('\n'), 5000)
+      expect(readFileSync(join(root, 'landed'), 'utf8') === '0\n', `compose failed: ${said}`)
       expect(containerId() === id && runsCurrent(), `the previous core was replaced: ${said}`)
       await coreReady()
       await recovers(before)
       return 'a create that landed after the recovery left the running previous core alone'
     },
     async 'restart-fails'() {
-      const made = candidate('restartfails')
-      const result = await deploy(made.version, made.image, {
-        killWhen: () => {
-          try {
-            return inspect('{{.Image}} {{.State.Status}}') === `${made.image} running`
-          } catch {
-            return false
-          }
-        }
-      })
-      expect(result.action === 'killed', result.out)
-      current = made.version
-      const committed = () => JSON.parse(readFileSync(join(install, 'deploy-journal.json'), 'utf8')).live
-      await until('the guard commits the new core', () => Boolean(committed()), 20_000)
-      await sleep(10_000)
-      const id = containerId()
-      compose('stop', 'aira')
-      const squat = `${project}-squat`
-      docker(
-        ...['run', '-d', '--name', squat, '--no-healthcheck', '--label', `rehearsal=${project}`],
-        ...['-p', `127.0.0.1:${core}:9881`, '--entrypoint', 'sleep', options.image!, '60']
-      )
+      const { made, id, squat } = await stoppedBehindSquatter('restartfails')
       const free = spawn('sh', ['-c', `sleep 6; ${realDocker} rm -f ${squat}`], { env: DOCKER_ENV, stdio: 'ignore' })
       const next = await deploy(made.version, made.image)
       await new Promise((done) => (free.exitCode === null ? free.on('close', done) : done(undefined)))
       outcome(next, 'recovered')
-      expect(containerId() !== id && inspect('{{.Image}}') === made.image && !journal(), 'the same container was used')
-      expect(docker('port', containerId(), '9881/tcp') !== '', 'the core holds no port')
-      await coreReady()
+      await revived(made, id)
       return 'a restart that found the port taken: a fresh container of the same image, with its port'
+    },
+    async 'restart-blocked'() {
+      const { made, id, squat } = await stoppedBehindSquatter('restartblocked')
+      const blocked = await deploy(made.version, made.image)
+      outcome(blocked, 'rollback_failed', 'recovery_failed')
+      expect(journal(), 'no journal')
+      docker('rm', '-f', squat)
+      const next = await deploy(made.version, made.image)
+      outcome(next, 'recovered')
+      await revived(made, id)
+      return 'the port stayed taken through a whole revival: no failed container was started again'
     },
     async 'ready-then-restarts'() {
       const made = candidate('dies', undefined, DIES)
@@ -1341,6 +1366,7 @@ await app.close()
       current = made.version
       outcome(next, 'deployed')
       expect(containerId() === id && !journal(), 'replaced by the next run')
+      expect(inspect('{{.RestartCount}}') === '1', `the core did not exit just once: ${inspect('{{.RestartCount}}')}`)
       return 'a core that answered once and then restarted was kept by the guard and the next run'
     },
     async upgrade() {
