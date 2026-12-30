@@ -28,6 +28,13 @@ One row in `turn`, opened at step 1 and closed at step 8.
 | Cleaning | Which cleaning steps changed the text                                                            |
 | Depth    | Coverage, reasoning, effort route and situation, each with its source; the format request        |
 
+**Reply length** (`reply_chars`) is the length of the reply returned by the core, and 0 when there is none. In a
+standalone installation the closing turn records the length of the text the standalone route would send: media
+directive lines removed and bubble breaks turned into line breaks. It is 0 for a reply that sends nothing, such as
+blank text, the no-reply sentinel, media directives alone or an over-long reply.
+[Setup Progress](site.md#setup-progress) reads it. Older rows keep the returned length, and so does a photo turn,
+whose delivery ledger row already proves what was sent.
+
 **Depth fields** (migration `0027_situational_depth.sql`). They are written in every `judge.situational` mode
 ([Reply Depth](prompt-engine.md#reply-depth)).
 

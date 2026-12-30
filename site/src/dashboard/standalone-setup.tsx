@@ -37,7 +37,7 @@ function formatTime(value: string | null): string {
 /** A failed read drops the earlier answer, and so does a refused credential. */
 function useStandaloneSnapshot() {
   const [tick, reload] = useRecheck()
-  const health = useCoreRead(core.health, tick)
+  const health = useCoreRead(core.checkedHealth, tick)
   const config = useCoreRead(core.standaloneConfig, tick)
   return {
     health: health.data ?? null,

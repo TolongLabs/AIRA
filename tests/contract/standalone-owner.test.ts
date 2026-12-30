@@ -136,6 +136,32 @@ describe('standalone owner authentication', () => {
       expect((await raw(legacy.url, path)).body, path).toContain('Classic fixture')
   })
 
+  it('caches and redirects by the resolved file, not by the spelling', async () => {
+    const site = tmpDir('aira-owner-site-')
+    mkdirSync(join(site, 'assets'))
+    writeFileSync(join(site, 'preview.html'), '<!doctype html><title>Fixture dashboard</title>')
+    writeFileSync(join(site, 'assets', 'app-fixture.js'), 'export {}')
+    const raw = (url: string, path: string) =>
+      new Promise<{ status: number; cache?: string; location?: string }>((done, fail) => {
+        get(url, { path }, (response) => {
+          response.resume()
+          done({
+            status: response.statusCode!,
+            cache: response.headers['cache-control'],
+            location: response.headers.location
+          })
+        }).on('error', fail)
+      })
+    const standalone = await start(tmpDir('aira-owner-'), { AIRA_INSTALL_MODE: 'standalone' }, site)
+    const legacy = await start(tmpDir('aira-owner-'), {}, site)
+    for (const { url } of [standalone, legacy]) {
+      expect((await raw(url, '/app/assets/app-fixture.js')).cache).toContain('immutable')
+      expect((await raw(url, '/app/assets/..%2Fpreview.html')).cache ?? '').not.toContain('immutable')
+    }
+    for (const path of ['/app/no%74ices.html', '/app/assets%2F..%2Fnotices.html', '/app/notices.html'])
+      expect(await raw(standalone.url, path), path).toMatchObject({ status: 302, location: '/automations/routines' })
+  })
+
   it('protects every core and host route using its private per-install credential', async () => {
     const root = tmpDir('aira-owner-')
     const site = tmpDir('aira-owner-site-')

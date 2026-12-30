@@ -24,6 +24,19 @@ export function cardState<T>(
   return retry ? { status: 'offline', retry } : { status: 'offline' }
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** The host summary Overview draws from. Without its service states it is a failed read; the library may be absent. */
+export function hostSummary<T extends { services?: unknown; brain?: unknown }>(value: T): T | undefined {
+  const services = isRecord(value) ? value.services : undefined
+  const valid =
+    isRecord(services) &&
+    Object.values(services).every((state) => typeof state === 'string') &&
+    (value.brain === undefined || isRecord(value.brain))
+  return valid ? value : undefined
+}
+
 /** Standalone Service Health: three units, online only when the authenticated answer proves it. */
 export function standaloneUnits(health: CoreHealth): Record<string, string> {
   const unit = (online: boolean) => (online ? 'active' : 'inactive')

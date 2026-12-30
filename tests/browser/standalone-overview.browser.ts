@@ -19,13 +19,15 @@ const headings = ['Service Health', 'Chats', 'Routines', 'Library', 'Activity']
 const phone = { width: 396, height: 704 }
 
 /** The host service a legacy core authorizes against, reporting the same three units and nothing stored. */
-async function fakeHost() {
+const summary = {
+  services: { 'AIRA Core': 'active', 'Reply Model': 'inactive', 'WhatsApp Route': 'inactive' },
+  brain: {},
+  recent: []
+}
+
+async function fakeHost(dashboard: object = summary) {
   const fixtures: Record<string, unknown> = {
-    '/api/dashboard': {
-      services: { 'AIRA Core': 'active', 'Reply Model': 'inactive', 'WhatsApp Route': 'inactive' },
-      brain: {},
-      recent: []
-    },
+    '/api/dashboard': dashboard,
     '/api/cron': { jobs: [] },
     '/api/settings': { markets: {} }
   }
@@ -479,6 +481,9 @@ async function installation(browser: Browser, height = 900) {
       await page.reload()
       await strip.getByRole('button', { name: 'I received the reply' }).waitFor()
     },
+    damageRecord() {
+      writeFileSync(join(root, 'standalone', 'setup.json'), '{ not json')
+    },
     record(state: 'open' | 'complete') {
       writeFileSync(
         join(root, 'standalone', 'setup.json'),
@@ -665,3 +670,211 @@ step(
   },
   { scrollbars: true }
 )
+
+/** A response the test holds back until it says so. */
+function held() {
+  let release = () => {}
+  const gate = new Promise<void>((done) => (release = done))
+  return { gate, release }
+}
+
+const prompt = (page: Page) => page.getByPlaceholder('owner token')
+
+step('keeps a verified completion for a new tab while the record is damaged', async (core) => {
+  const { page, strip } = core
+  await core.reply()
+  await strip.getByRole('button', { name: 'I received the reply' }).click()
+  await strip.waitFor({ state: 'hidden' })
+  core.damageRecord()
+  const tab = await page.context().newPage()
+  await tab.goto(page.url())
+  await tab.getByText('3 of 3 Online', { exact: true }).waitFor()
+  const failed = tab.getByText('Setup Progress Unavailable', { exact: true })
+  await tab.waitForTimeout(500)
+  expect(await failed.count()).toBe(0)
+  await tab.locator('aside nav').getByRole('link', { name: 'System', exact: true }).click()
+  await failed.waitFor({ timeout: 5_000 })
+})
+
+step('restores nothing from a confirmation that settles after a refusal', async (core) => {
+  const { page, token } = core
+  await core.reply()
+  await core.nav('System')
+  const answer = held()
+  const stored = held()
+  await page.route(setupRoute + '/confirm', async (r) => {
+    const response = await r.fetch()
+    stored.release()
+    await answer.gate
+    await r.fulfill({ response })
+  })
+  await page.getByRole('button', { name: 'I received the reply' }).click()
+  await stored.gate
+  await page.evaluate((value) => localStorage.setItem('tolongai-token', value), 'a'.repeat(64))
+  await page.getByRole('button', { name: 'Refresh status' }).click()
+  await prompt(page).waitFor()
+  // Any read the page starts from here is held, so only the confirmation's own answer could fill the list.
+  const reads = held()
+  await page.route(setupRoute, async (r) => {
+    await reads.gate
+    await r.continue()
+  })
+  // Anything the list shows from now on, however briefly, was restored.
+  await page.evaluate(`new MutationObserver(() => {
+    if (document.body.innerText.includes('Reply Received')) document.body.dataset.restored = 'true'
+  }).observe(document.body, { subtree: true, childList: true, characterData: true })`)
+  const settled = page.waitForResponse(setupRoute + '/confirm')
+  answer.release()
+  await settled
+  await page.waitForTimeout(500)
+  expect(await page.locator('body').getAttribute('data-restored')).toBeNull()
+  expect(await core.listed('Reply Received').count()).toBe(0)
+  expect(await prompt(page).count()).toBe(1)
+  reads.release()
+  await prompt(page).fill(token)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await core.listed('Reply Received: Done').waitFor()
+})
+
+step('asks nothing and withdraws nothing for a late refusal of a replaced credential', async (core) => {
+  const { page, token } = core
+  await core.reply()
+  await core.board.getByText('3 of 3 Online', { exact: true }).waitFor()
+  await page.evaluate((value) => localStorage.setItem('tolongai-token', value), 'a'.repeat(64))
+  const late = held()
+  let first = true
+  const activity = '**/owner-api/core/activity'
+  await page.route(activity, async (r) => {
+    if (first) {
+      first = false
+      await late.gate
+    }
+    await r.continue()
+  })
+  await core.refocus()
+  await prompt(page).waitFor()
+  await prompt(page).fill(token)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await core.board.getByText('3 of 3 Online', { exact: true }).waitFor()
+  await core.board.getByText('inbound messages · 13 weeks').waitFor()
+  // The request still out was sent under the refused credential: the core refuses it now.
+  const refused = page.waitForResponse((response) => response.url().endsWith('/activity') && response.status() === 401)
+  late.release()
+  await refused
+  await page.waitForTimeout(500)
+  expect(await prompt(page).count()).toBe(0)
+  expect(await core.board.getByText('The Core Refused the Owner Token', { exact: true }).count()).toBe(0)
+  expect(await core.board.getByText('3 of 3 Online', { exact: true }).count()).toBe(1)
+})
+
+step('refreshes every mounted setup view when a confirmation settles after its view was left', async (core) => {
+  const { page, strip } = core
+  await core.reply()
+  const sent = held()
+  await page.route(setupRoute + '/confirm', async (r) => {
+    await sent.gate
+    await r.continue()
+  })
+  await strip.getByRole('button', { name: 'I received the reply' }).click()
+  await core.nav('System')
+  await core.listed('Reply Received: Not Done').waitFor()
+  sent.release()
+  await core.listed('Reply Received: Done').waitFor({ timeout: 5_000 })
+})
+
+step('shows malformed health and activity answers as unavailable, never as zero', async (core) => {
+  const { page } = core
+  for (const body of ['{}', '{"status":']) {
+    const routes = /\/owner-api\/core\/(health|activity)$/
+    await page.route(routes, (r) => r.fulfill({ contentType: 'application/json', body }))
+    await page.reload()
+    await core.board.getByText('Traffic Unavailable', { exact: true }).waitFor({ timeout: 5_000 })
+    expect(await core.board.locator('.insight-health').textContent()).toContain('Unavailable')
+    expect(await core.board.getByText(/0\/3|0 of 3/).count()).toBe(0)
+    expect(await core.board.getByRole('button', { name: 'Retry' }).count()).toBe(2)
+    await page.unroute(routes)
+    await core.board.getByRole('button', { name: 'Retry' }).first().click()
+    await core.board.getByText('3 of 3 Online', { exact: true }).waitFor()
+  }
+})
+
+step('shows the capability notice for both spellings of the send form', async (core) => {
+  const { page } = core
+  await core.reply()
+  const chat = listChats(core.app.storage)[0]!.chatId
+  const base = new URL(page.url()).origin + '/app/preview/chats/' + chat
+  const notice = page.getByText(/Send Message is not available on this standalone installation/)
+  for (const path of ['/send', '/settings#send']) {
+    await page.goto(base + path)
+    await notice.waitFor({ timeout: 5_000 })
+  }
+  await page.goto(base + '/settings')
+  await page.getByRole('tab').first().waitFor()
+  expect(await notice.count()).toBe(0)
+  await page.evaluate("location.hash = 'send'")
+  await notice.waitFor({ timeout: 5_000 })
+})
+
+it('words a malformed host summary or activity answer as unavailable on a host-managed board', async () => {
+  const host = await fakeHost({})
+  const browser = await chromium.launch()
+  try {
+    const { app } = await startApp(queueModel([]), {
+      env: { AIRA_OWNER_API_ORIGIN: host.origin },
+      siteDir: resolve('site/dist')
+    })
+    const origin = `http://127.0.0.1:${(await app.listenSite(0, '127.0.0.1')).port}`
+    const page = await browser.newPage()
+    await page.route('**/owner-api/core/activity', (r) => r.fulfill({ contentType: 'application/json', body: '{}' }))
+    await page.goto(origin + '/app/preview/overview')
+    await page.getByPlaceholder('owner token').fill('fixture-owner')
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    const board = page.locator('.operations-board')
+    await board.getByText('Traffic Unavailable', { exact: true }).waitFor({ timeout: 5_000 })
+    for (const card of ['.insight-health', '.insight-library'])
+      await expect.poll(() => board.locator(card).textContent()).toContain('Unavailable')
+    expect(await board.getByText(/Saved Items|No services reported|inbound messages/).count()).toBe(0)
+  } finally {
+    await browser.close()
+    host.server.close()
+  }
+}, 120_000)
+
+step('keeps one prompt and current data through refusals that overlap navigation and confirmation', async (core) => {
+  const { page, token } = core
+  await core.reply()
+  const refuse = () => page.evaluate((value) => localStorage.setItem('tolongai-token', value), 'a'.repeat(64))
+  async function signIn(value: string) {
+    await prompt(page).fill(value)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+  }
+  // Navigation while the prompt waits, then a sign-in that is refused as well.
+  await core.board.getByText('3 of 3 Online', { exact: true }).waitFor()
+  await refuse()
+  await core.refocus()
+  await prompt(page).waitFor()
+  await core.nav('System')
+  await core.refocus()
+  expect(await prompt(page).count()).toBe(1)
+  expect(await core.listed('Reply Model').count()).toBe(0)
+  await signIn('b'.repeat(64))
+  await prompt(page).waitFor()
+  expect(await prompt(page).count()).toBe(1)
+  await signIn(token)
+  await core.listed('Reply Received: Not Done').waitFor()
+  await page.getByRole('heading', { name: 'Model Roles', exact: true }).waitFor()
+
+  // The confirmation is itself refused, beside another read, and is stored once after sign-in.
+  await refuse()
+  await page.getByRole('button', { name: 'I received the reply' }).click()
+  await core.refocus()
+  await prompt(page).waitFor()
+  expect(await prompt(page).count()).toBe(1)
+  expect(await core.listed('Reply Received').count()).toBe(0)
+  await signIn(token)
+  await core.listed('Reply Received: Done').waitFor()
+  expect(await prompt(page).count()).toBe(0)
+  await core.nav('Overview')
+  await core.board.getByText('3 of 3 Online', { exact: true }).waitFor()
+  expect(await core.strip.count()).toBe(0)
+})

@@ -74,6 +74,9 @@ export function standaloneReplyText(content: string): string | null {
   return text !== '' && text !== NO_REPLY && text.length <= 32_768 ? text : null
 }
 
+/** The length a standalone turn records: what the route would send, and 0 when it sends nothing. */
+export const standaloneReplyChars = (content: string): number => standaloneReplyText(content)?.length ?? 0
+
 function storedReply(db: Db, input: Binding & { turnId: string }): string | null {
   const value = db
     .prepare(

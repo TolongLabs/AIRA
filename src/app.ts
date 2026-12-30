@@ -29,6 +29,7 @@ import { discardInterruptedReminders } from './gateway/reminder-scope.js'
 import { writeScheduleFile } from './gateway/schedule.js'
 import { createGatewayServer } from './gateway/server.js'
 import { createStandaloneGateway } from './gateway/standalone.js'
+import { standaloneReplyChars } from './gateway/standalone-delivery.js'
 import { VERIFIED_STANDALONE_PHOTO_HELPERS } from './gateway/standalone-photo-pin.js'
 import { gatewayToken } from './gateway/token.js'
 import { createPhotoDelivery } from './gateway/web-photo-delivery.js'
@@ -914,6 +915,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       runner,
       prompt,
       cleaner,
+      ...(standalone ? { replyLength: standaloneReplyChars } : {}),
       nativePhotos: {
         delivery: photoDelivery,
         currentRoute: currentPhotoRoute,

@@ -1,11 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { CoreError } from '@/lib/core'
 import { createAnswerGuard } from './answer-guard'
-
-/* The standalone transport announces a refused owner credential before its sign-in prompt waits, and the renewed one
-   after it. A host-managed installation announces neither (docs/trd/site.md#setup-progress). */
-export const CREDENTIAL_REFUSED = 'aira:credential-refused'
-export const CREDENTIAL_RENEWED = 'aira:credential-renewed'
+import { credentialFeed } from './credential'
 
 /** One core readback. A later tick keeps the last answer on screen until the next one arrives. */
 export function useCoreRead<T>(read: () => Promise<T>, tick = 0) {
@@ -13,18 +9,18 @@ export function useCoreRead<T>(read: () => Promise<T>, tick = 0) {
   const [guard] = useState(createAnswerGuard)
   const [renewals, setRenewals] = useState(0)
   useEffect(() => {
-    function withdraw() {
-      guard.write()()
-      setResult({ error: new CoreError(401, 'owner_token_required') })
-    }
-    const renew = () => setRenewals((n) => n + 1)
-    window.addEventListener(CREDENTIAL_REFUSED, withdraw)
-    window.addEventListener(CREDENTIAL_RENEWED, renew)
-    return () => {
-      window.removeEventListener(CREDENTIAL_REFUSED, withdraw)
-      window.removeEventListener(CREDENTIAL_RENEWED, renew)
-    }
-  }, [guard])
+    const again = () => setRenewals((n) => n + 1)
+    return credentialFeed.subscribe({
+      refused() {
+        guard.write()()
+        setResult({ error: new CoreError(401, 'owner_token_required') })
+      },
+      renewed: again,
+      written(changed) {
+        if (changed === read) again()
+      }
+    })
+  }, [guard, read])
   useEffect(() => {
     const current = guard.read()
     read().then(
@@ -36,14 +32,17 @@ export function useCoreRead<T>(read: () => Promise<T>, tick = 0) {
       }
     )
   }, [read, tick, renewals, guard])
-  /** Holds back every read while a write is out. Its answer, if any, replaces the readback. */
+  /** Holds back every read while a write is out. Once it settles, every mounted view of this read reads again. */
   const write = useCallback(() => {
     const written = guard.write()
+    const refusals = credentialFeed.refusals()
     return (data?: T) => {
       written()
-      if (data !== undefined) setResult({ data })
+      // An answer that outlived a refusal restores nothing.
+      if (data !== undefined && refusals === credentialFeed.refusals()) setResult({ data })
+      credentialFeed.written(read)
     }
-  }, [guard])
+  }, [guard, read])
   return { ...result, write }
 }
 

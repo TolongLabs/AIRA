@@ -214,6 +214,7 @@ workspaces on demand. The [site build instructions](../../site/README.md) cover 
 - Standalone resolves a request to one file, once, and serves that file. The only HTML it serves is `preview.html`,
   so no spelling of a path serves a classic entry document. A known one redirects to its dashboard destination; any
   other returns 404.
+- The redirect of a known document and the immutable cache header follow the resolved file, not the spelling.
 - Static files support GET and HEAD. Fingerprinted files under `/app/assets/` use an immutable year-long cache.
   Other static files use `no-cache`. Unknown assets and API paths keep their error status.
 - The browser stores the owner credential under `tolongai-token` and sends it in the `X-TolongAI-Token` header.
@@ -343,8 +344,9 @@ an interrupted step there. The dashboard does not run host commands.
   inbound and delivery records, never from conversation rows, which are pruned earlier
   ([retention](records.md#retention)).
 - A ledger row proves that the reply passed the delivery filter. A route without receipts leaves none, and the turn
-  record keeps the reply's length but not its text. There a reply of exactly 8 characters, the sentinel's length, or
-  of no recorded length does not count. The next reply does.
+  record keeps the reply's [length](records.md#turn-record) but not its text. A length of 0 or none recorded does not
+  count. Neither does exactly 8, the sentinel's length, because an older row with the sentinel cannot be told from a
+  reply that long. The next reply does.
 - `next` is the first unfinished item in the order `model`, `whatsapp`, `chat`, `reply`, then `confirm`. It is null
   when `state` is `complete`.
 - `POST /owner-api/core/setup/confirm` with body `{}` records the owner's statement that the reply arrived on
@@ -366,6 +368,10 @@ in memory, answers 503 `setup_unavailable`, and tries the write again on each la
 file is written. A file that appears meanwhile must be a valid record before the kept decision is dropped. If the
 decision could never be stored, the next start decides again.
 
+The core keeps the last completion it verified while it runs. When the record can then no longer be read, the 503
+`setup_unavailable` answer also carries `completed: true`. Overview hides the strip on it, also in a new tab, and
+Service Health still shows the storage error. A restart with a damaged record knows nothing and says nothing.
+
 The strip and the progress list follow these rules:
 
 - With no chat known, the `chat` step tells the owner to message the bot first, then enable the chat with a
@@ -382,7 +388,13 @@ The strip and the progress list follow these rules:
 - The Service Health refresh control reads progress and diagnostics together. A failed health refresh withdraws the
   model roles and the Hermes receipt of the earlier answer.
 - A 401 withdraws the standalone readbacks that came with the refused credential before the sign-in prompt waits.
-  They are read again after sign-in.
+  They are read again after sign-in. A confirmation that settles after a refusal restores nothing.
+- Each request belongs to the credential it was sent with. A late 401 for a replaced credential withdraws nothing
+  and asks nothing: the request is sent once more with the current one. Several refusals at once share one prompt.
+- A settled confirmation makes every mounted view of setup progress read again, also when its own view was left.
+- The health and activity answers are checked like setup answers, and on a host-managed Overview the host's
+  services and library counts are too. A malformed or truncated success shows the unavailable state, never zero.
+- Standalone has no send form: `/chats/<id>/send` and its `settings#send` form show the capability notice.
 
 The example pack is available in Studio before activation. The model step links to System Settings, where the typed
 standalone model revision form replaces the legacy host editor. The form distinguishes saved, applied,
