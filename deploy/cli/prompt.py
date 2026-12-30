@@ -27,8 +27,10 @@ def wrap(text: str, indent: str = "") -> list[str]:
                          break_long_words=False, break_on_hyphens=False) or [""]
 
 
-def release_lost_terminal() -> None:
-    """A terminal that has closed takes no more output: what would go to it goes nowhere, so nothing fails on it."""
+def release_lost_terminal() -> bool:
+    """A terminal that has closed takes no more output: what would go to it goes nowhere, so nothing fails on it.
+    True when a stream was lost."""
+    lost = False
     for stream in (sys.stdout, sys.stderr):
         poll = select.poll()
         poll.register(stream.fileno(), select.POLLOUT)
@@ -36,6 +38,25 @@ def release_lost_terminal() -> None:
             null = os.open(os.devnull, os.O_WRONLY)
             os.dup2(null, stream.fileno())
             os.close(null)
+            lost = True
+    return lost
+
+
+def hold_hangup() -> None:
+    """For the last lines of a run: a terminal that closes from here on ends nothing."""
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+
+
+def final_report(write_report) -> None:
+    """Write and flush a run's last lines. A terminal that has closed, or closes now, takes none of them."""
+    release_lost_terminal()
+    try:
+        write_report()
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except OSError:
+        if not release_lost_terminal():
+            raise
 
 
 def _lost(error):

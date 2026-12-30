@@ -217,8 +217,12 @@ def _render_start(envelope: dict) -> None:
             done = ", ".join(START_TITLES[name] for name in view["completed"])
             if done:
                 write(sys.stdout, f"Done: {done}")
-        label = "Resume with" if view["paused"] and view["next"] == "aira start" else "Next"
-        write(sys.stdout, f"{label}: {view['next']}")
+        label = "Resume with" if view["paused"] and view["next"].startswith("aira start") else "Next"
+        if view["next"].startswith("aira start "):
+            # A command to copy stays in one piece, whatever its path holds.
+            sys.stdout.write(f"{label}: {view['next']}\n")
+        else:
+            write(sys.stdout, f"{label}: {view['next']}")
         if dashboard:
             write(sys.stdout, f"Dashboard: {dashboard}")
     for warning in envelope.get("warnings", []):
