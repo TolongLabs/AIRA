@@ -533,6 +533,79 @@ describe('a port that stays taken through a whole revival', () => {
   })
 })
 
+describe('a replacement that starts after its command timed out', () => {
+  /** The replacement's start gives no answer within the whole launch window, and lands afterwards. */
+  function landsLate(fake: Fake) {
+    const { start, containers } = fake.ops
+    let blindUntil = 0
+    fake.ops.start = async (id, ms) => {
+      fake.ops.start = start
+      await start(id, ms)
+      fake.advance(ms!)
+      // No look tells more until just after the window.
+      blindUntil = fake.now() + 1
+      throw new Error('docker start timed out')
+    }
+    fake.ops.containers = async (ms) => {
+      if (fake.now() < blindUntil) {
+        fake.advance(1)
+        throw new Error('docker ps timed out')
+      }
+      return containers(ms)
+    }
+  }
+  /** It answered, then exits while nothing can be created: only its own restart helps. */
+  function exits(fake: Fake) {
+    const core = find(fake, TARGET_IMAGE)!
+    core.status = 'exited'
+    fake.ops.create = async () => {
+      throw new Error('compose failed')
+    }
+    return core.id
+  }
+
+  it('is the live core once it answers', async () => {
+    const fake = await diedWithCandidate({ newReadyMs: 1000 })
+    await settle(fake.ops, fake.installDir, await journalOf(fake), 5000)
+    const journal = await journalOf(fake)
+    await writeJournal(fake.installDir, { ...journal, restarted: journal.live! })
+    find(fake, TARGET_IMAGE)!.status = 'exited'
+    landsLate(fake)
+    expect(await settle(fake.ops, fake.installDir, await journalOf(fake), 5000)).toBe(true)
+    const id = find(fake, TARGET_IMAGE)!.id
+    expect(id).not.toBe(journal.live)
+    expect((await journalOf(fake)).live).toBe(id)
+    expect(exits(fake)).toBe(id)
+    expect(await settle(fake.ops, fake.installDir, await journalOf(fake), 5000)).toBe(true)
+    expect(find(fake, TARGET_IMAGE)).toMatchObject({ id, status: 'running' })
+  })
+
+  it('is so in the recovery of a first provisioning', async () => {
+    const fake = await provisioned()
+    const live = await committedThenExited(fake)
+    const journal = (await readJournal(fake.installDir))!
+    await writeJournal(fake.installDir, { ...journal, restarted: live })
+    landsLate(fake)
+    // The files cannot be read, so the journal stays after the answer.
+    const installed = fake.ops.installed
+    let ready = false
+    const coreReady = fake.ops.coreReady
+    fake.ops.coreReady = async (ms) => (ready = await coreReady(ms))
+    fake.ops.installed = async () => {
+      const files = await installed()
+      return ready ? { ...files, imageId: 'other' } : files
+    }
+    expect(await fake.run()).toMatchObject({ action: 'rollback_failed' })
+    const id = find(fake, TARGET_IMAGE)!.id
+    expect(id).not.toBe(live)
+    expect((await readJournal(fake.installDir))!.live).toBe(id)
+    fake.ops.installed = installed
+    expect(exits(fake)).toBe(id)
+    expect(await fake.run()).toMatchObject({ action: 'recovered' })
+    expect(find(fake, TARGET_IMAGE)).toMatchObject({ id, status: 'running' })
+  })
+})
+
 /**
  * What a death can leave between two journal writes of a revival: the old live id is gone or stopped, and the
  * replacement is in one of these states.
