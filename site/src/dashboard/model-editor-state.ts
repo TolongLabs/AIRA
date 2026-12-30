@@ -75,7 +75,8 @@ export type EditorEvent =
   | { type: 'answered'; id: number; answer: StandaloneConfigState; now: number; replaced?: boolean }
   | { type: 'failed'; id: number; error: WriteFailure; now: number; text?: string }
   | { type: 'tick'; now: number }
-  | { type: 'refused' | 'renewed' | 'replaced' | 'discard' }
+  | { type: 'refused' | 'renewed' | 'replaced'; now: number }
+  | { type: 'discard' }
   /** `revision` is the saved revision that the pressed button was shown with. */
   | { type: 'rebase'; revision: string | null }
   | { type: 'edit'; role: ReplyRole; patch: Partial<RoleValues> }
@@ -199,7 +200,8 @@ function settle(state: EditorState, id: number, now: number): EditorState {
   if (operation.kind === 'save') return follow(state, operation.id, operation.deadline)
   if (next.activation !== 'idle') return { ...state, operation: { ...operation, accepted: true } }
   // A newer save replaced what was being activated: the readback speaks for itself.
-  if (next.savedRevision && next.savedRevision !== operation.revision) return { ...state, operation: null }
+  if ((next.savedRevision || isComplete(next)) && next.savedRevision !== operation.revision)
+    return { ...state, operation: null }
   const applied = next.appliedRevision === operation.revision
   if (!applied && !next.lastFailure && !operation.recovering) return state
   const done = { ...state, operation: null }

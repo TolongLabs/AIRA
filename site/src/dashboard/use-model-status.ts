@@ -32,6 +32,7 @@ export function useModelStatus({
       setLoading(true)
       // Only the standalone page reads under a credential that can change beneath it.
       const sent = reload ? credentialFeed.epoch() : null
+      const until = Date.now() + 60_000
       const stop = window.setTimeout(() => {
         if (id !== generation.current) return
         generation.current++
@@ -42,11 +43,12 @@ export function useModelStatus({
       try {
         const next = await read(refresh)
         if (id !== generation.current || (reload && credentialFeed.epoch() !== sent)) return
-        if (!isStatusAnswer(next)) throw new Error('invalid status answer')
+        // A suspended tab can handle the answer after the deadline and before its timer.
+        if (Date.now() >= until || !isStatusAnswer(next)) throw new Error('invalid status answer')
         setStatus(next as ModelStatus)
         setFailed(false)
       } catch (error) {
-        if (mine === asked.current && error instanceof CoreError && error.status === 401) setUnsent(true)
+        if (refresh && mine === asked.current && error instanceof CoreError && error.status === 401) setUnsent(true)
         // The last good answer stays.
         if (id === generation.current) setFailed(true)
       } finally {

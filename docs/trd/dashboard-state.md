@@ -316,9 +316,10 @@ successful Save counts. The page stops waiting for such an answer after 60 secon
 A successful host Save ends the earlier **Active**: the state is Unknown until its read succeeds. That read shares the
 Save's 60 seconds. At the deadline the controls return and the state stays Unknown until a read that started afterwards
 succeeds. The page compares the clock when an answer arrives, so a suspended tab accepts none after the deadline. A host
-Apply ends without credit or blame when the host shows a newer pending revision. When the host does not report that it
-is applying or has finished within 60 seconds, the controls return and the state is Unknown. While the host itself
-reports that it applies, the page follows it for as long as that lasts.
+Apply ends without credit or blame when the host shows another revision, pending or active. The host has 60 seconds for
+its first word and again after each answer that says it is applying, so the page follows it for as long as that lasts.
+When a minute passes without one, the controls return and the state is Unknown until a new read succeeds; no answer that
+arrives later ends the Apply. **Changes are active** stands only while the newest read shows the confirmed revision.
 
 On a standalone page the model status shows the last call only. The live check of
 [Model Status](site.md#model-status) runs when the owner presses **Refresh status**, never on opening the page or
