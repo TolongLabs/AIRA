@@ -338,7 +338,8 @@ null. The first match decides:
 | `budget_reached`  | The [monthly spend cap](models.md#spend) is reached, until the next month or a higher cap | Reply Model |
 
 A stored reply is the only proof that messages can be stored again: a smaller row, such as the record of the failure,
-can fit where a message does not. So after a repair the fault shows until AIRA next replies or restarts.
+can fit where a message does not. The words that a character sends at the cap or for a failed model are a stored reply
+too. So after a repair the fault shows until AIRA next replies or restarts.
 
 System, Service Health shows the same names: its chatbot reads **Not Replying** with the name while one of these, or
 breakers that leave no model to answer, stop replies. That holds also while the Reply Model unit shows **Changes

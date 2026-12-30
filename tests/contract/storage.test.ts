@@ -161,7 +161,11 @@ describe('storage connection rules', () => {
     ).toThrow(undone)
     insert(1)
     expect(storage.writeFailing()).toBe(true)
-    storage.tx(() => storage.tx(() => storage.replyStored()))
+    storage.tx(() => {
+      storage.tx(() => storage.replyStored())
+      // Only what is rolled back is lost, not the reply before it.
+      expect(() => storage.tx(undo)).toThrow(undone)
+    })
     expect(storage.writeFailing()).toBe(false)
   })
 

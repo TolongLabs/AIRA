@@ -109,6 +109,7 @@ export function openDatabase(file: string, options: OpenOptions = {}): Storage {
       }
       return result
     })
+    const before = replyPending
     try {
       const result = run.immediate()
       // Only the outermost commit reaches the disk. Any other row that fits, such as the record of the failure
@@ -116,7 +117,8 @@ export function openDatabase(file: string, options: OpenOptions = {}): Storage {
       if (replyPending && !writer.inTransaction) failing = replyPending = false
       return result
     } catch (cause) {
-      replyPending = false
+      // What this transaction stored is undone. A reply that the surrounding one stored before is not.
+      replyPending = before
       throw wrap(cause)
     }
   }

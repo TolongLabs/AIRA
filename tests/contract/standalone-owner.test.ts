@@ -168,8 +168,8 @@ describe('standalone dashboard readers', () => {
     app.storage.tx((db) => recordFailure(db, failure, createRedactor()))
     expect(await state()).toEqual(['ready', 'storage_failing', 'storage_failing'])
     app.storage.tx((db) => db.pragma('max_page_count = 1000000'))
-    const { chatId } = ensureChat(app.storage, { waId: '60000000001@s.whatsapp.net', type: 'dm' })
-    const turn = (turnId: string, close: { state: 'delivered' | 'declined'; reply?: string }) => {
+    const { chatId } = ensureChat(app.storage, { waId: 'fixture@lid', type: 'dm' })
+    const turn = (turnId: string, close: { state: 'delivered' | 'declined' | 'failed'; reply?: string }) => {
       const by = { chatId, senderId: 'fixture' }
       receiveInbound(app.storage, { ...by, mid: turnId })
       openTurn(app.storage, { ...by, turnId, kind: 'reply', mids: [turnId] })
@@ -178,6 +178,15 @@ describe('standalone dashboard readers', () => {
     turn('declined', { state: 'declined' })
     expect(await state()).toEqual(['ready', 'storage_failing', 'storage_failing'])
     turn('answered', { state: 'delivered', reply: 'A synthetic reply' })
+    expect(await state()).toEqual(['ready', null, 'active'])
+
+    // The character's own words for a reached cap or a failed model are a stored reply too.
+    app.storage.tx((db) => db.pragma('max_page_count = 1'))
+    expect(fill).toThrow('storage write failed')
+    app.storage.tx((db) => db.pragma('max_page_count = 1000000'))
+    turn('unanswered', { state: 'failed' })
+    expect(await state()).toEqual(['ready', 'storage_failing', 'storage_failing'])
+    turn('limited', { state: 'failed', reply: 'A synthetic limit reply' })
     expect(await state()).toEqual(['ready', null, 'active'])
 
     renameSync(join(characters, 'example'), join(root, 'aside'))
