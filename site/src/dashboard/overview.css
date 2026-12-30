@@ -293,6 +293,7 @@
     [data-state='inactive'],
     [data-state='changes_pending'],
     [data-state='invalid_configuration'],
+    [data-state='budget_reached'],
     [data-state='breaker_open'],
     [data-state='setup_required']
   )
@@ -456,6 +457,7 @@
     [data-state='inactive'],
     [data-state='changes_pending'],
     [data-state='invalid_configuration'],
+    [data-state='budget_reached'],
     [data-state='breaker_open'],
     [data-state='setup_required']
   ) {

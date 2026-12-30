@@ -34,6 +34,8 @@ export interface SiteApiDeps {
   installationMode?: InstallationMode
   standaloneReadiness?: () => StandaloneReadiness
   outboundPhotosReady?: () => boolean
+  /** Standalone only: false once the monthly spend cap stops replies. */
+  repliesAllowed?: () => boolean
   registry: ToolRegistry
   extractorAvailable?: boolean
   socialMirrors?: SocialMirrorSettings
@@ -116,6 +118,7 @@ function handleHealth(deps: SiteApiDeps): RouteResult {
     chatbot: 'inactive',
     chatbotReason: 'model_setup_required',
     ...readiness,
+    repliesAllowed: deps.repliesAllowed?.() === true,
     capabilities: {
       hostOwnerService: false,
       subscriptionRunner: false,

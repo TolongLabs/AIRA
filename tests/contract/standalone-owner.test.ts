@@ -7,6 +7,7 @@ import { standaloneUnits } from '../../site/src/dashboard/card-state.js'
 import { core, useCoreTransport } from '../../site/src/lib/core.js'
 import { type App, createApp } from '../../src/app.js'
 import { createStandaloneModelStore } from '../../src/config/standalone-models.js'
+import { addSpend } from '../../src/models/spend.js'
 import { createLogger } from '../../src/records/logger.js'
 import { queueModel } from '../support/app.js'
 import { testConfig } from '../support/core.js'
@@ -32,8 +33,13 @@ function options(root: string, env: NodeJS.ProcessEnv = { AIRA_INSTALL_MODE: 'st
   }
 }
 
-async function start(root: string, env?: NodeJS.ProcessEnv, siteDir?: string) {
-  const app = await createApp({ ...options(root, env), siteDir, clients: { main: queueModel([]) } })
+async function start(root: string, env?: NodeJS.ProcessEnv, siteDir?: string, now?: () => Date) {
+  const app = await createApp({
+    ...options(root, env),
+    siteDir,
+    clients: { main: queueModel([]) },
+    ...(now ? { now } : {})
+  })
   apps.push(app)
   const address = await app.listenSite(0, '127.0.0.1')
   return { app, url: `http://127.0.0.1:${address.port}` }
@@ -136,6 +142,47 @@ describe('standalone dashboard readers', () => {
     expect(await model()).toEqual(['invalid', false, 'invalid_configuration'])
     chmodSync(file(third), 0o600)
     expect(await model()).toEqual(['configured', false, 'inactive'])
+  })
+
+  it('stop calling the reply model online at the monthly cap, until the next month', async () => {
+    const root = tmpDir('aira-owner-')
+    let month = '2026-12'
+    const base = options(root)
+    const store = createStandaloneModelStore(root, base.config)
+    const role = { provider: 'openai-compatible', model: 'fixture', baseUrl: 'http://127.0.0.1:12345/v1' }
+    const { savedRevision } = store.save({
+      expectedRevision: null,
+      main: {
+        ...role,
+        effort: '',
+        deepEffort: '',
+        usdPerMTokIn: 1,
+        usdPerMTokOut: 1,
+        usdPerMTokCached: 0,
+        apiKey: 'synthetic-model-key'
+      },
+      fallback: null
+    })
+    store.requestActivation({ expectedRevision: savedRevision! })
+    const now = () => new Date(`${month}-15T00:00:00Z`)
+    const { app, url } = await start(root, undefined, undefined, now)
+    app.completeStartup()
+    useCoreTransport((path, init) =>
+      fetch(url + path.replace(/^\/api\//, '/owner-api/core/'), { ...init, headers: auth(localToken(root)) })
+    )
+    const model = async () => standaloneUnits(await core.checkedHealth())['Reply Model']
+    const spend = (costUsd: number) =>
+      app.storage.tx((db) =>
+        addSpend(db, { role: 'main', counted: true, costUsd, inputTokens: 1, outputTokens: 1 }, now)
+      )
+    const cap = base.config.llm.monthlyBudgetUsd
+    expect(cap).toBeGreaterThan(1)
+    spend(cap - 1)
+    expect(await model()).toBe('active')
+    spend(1)
+    expect(await model()).toBe('budget_reached')
+    month = '2027-01'
+    expect(await model()).toBe('active')
   })
 })
 

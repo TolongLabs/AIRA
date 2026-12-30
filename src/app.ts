@@ -1353,7 +1353,8 @@ export async function createApp(options: AppOptions): Promise<App> {
         ? {
             standaloneModels,
             standaloneReadiness,
-            outboundPhotosReady: () => chatbotReadyNow() && !!standaloneGateway?.photoStatus()
+            outboundPhotosReady: () => chatbotReadyNow() && !!standaloneGateway?.photoStatus(),
+            repliesAllowed: () => spendState(storage, config.llm.monthlyBudgetUsd, now).repliesAllowed
           }
         : {}),
       ...(options.onActivationRequested ? { onActivationRequested: options.onActivationRequested } : {}),
