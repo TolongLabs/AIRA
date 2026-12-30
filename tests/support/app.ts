@@ -61,6 +61,8 @@ export async function startApp(
     mediaWatcher?: MediaWatcher
     env?: NodeJS.ProcessEnv
     siteDir?: string
+    /** `false` leaves the core as one that listens but has not finished starting. */
+    completeStartup?: false
   } = {}
 ) {
   const dataDir = options.dataDir ?? tmpDir('aira-app-')
@@ -108,6 +110,7 @@ export async function startApp(
   })
   const chat = ensureChat(app.storage, { waId: CHAT, type: 'group' })
   setChatStatus(app.storage, { chatId: chat.chatId, status: 'active', actor: 'test' })
+  if (options.completeStartup !== false) app.completeStartup()
   return { app, baseUrl, gateway: new FakeGateway({ baseUrl }), chatId: chat.chatId, dataDir, logs, config }
 }
 

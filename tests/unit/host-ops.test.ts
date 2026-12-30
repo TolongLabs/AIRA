@@ -370,7 +370,7 @@ describe('the rehearsal', () => {
         projects.add(env?.['COMPOSE_PROJECT_NAME'])
         const out = (stdout: string) => ({ code: 0, stdout, stderr: '' })
         if (args.includes('config')) return out(JSON.stringify(resolved))
-        if (args.includes('up')) {
+        if (args.includes('create')) {
           const folder = join(installed, 'deploy-rehearsal')
           // Compose loads the .env beside the file: it must name no project.
           expect(readFileSync(join(folder, '.env'), 'utf8')).toBe('AIRA_DASHBOARD_ENTRY=dashboard\n')
@@ -384,6 +384,7 @@ describe('the rehearsal', () => {
         }
         if (args[0] === 'port') return out('127.0.0.1:41000\n')
         if (args[0] === 'ps' && seen) return out('abc\n')
+        if (args[0] === 'inspect') return out(args.includes('{{json .Mounts}}') ? '[]' : 'created\n')
         return out('')
       }
     })

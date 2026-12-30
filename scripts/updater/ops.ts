@@ -62,14 +62,48 @@ interface HealthBody {
   }
 }
 
-/** `group` gives each command a process group of its own, and ends the whole group at the limit. */
-export function createSpawnRun(spawnFn: SpawnFn = spawn, options_: { group?: boolean } = {}): RunFn {
+/** What docker, git and compose.yml interpolation may take from this process. A runner's other variables would win
+ * over the install's .env. */
+const COMMAND_ENV = [
+  'PATH',
+  'HOME',
+  'XDG_RUNTIME_DIR',
+  'DOCKER_HOST',
+  'DOCKER_CONTEXT',
+  'DOCKER_CONFIG',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'AIRA_PORT'
+]
+
+export function commandEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const key of COMMAND_ENV) if (source[key] !== undefined) env[key] = source[key]
+  return env
+}
+
+/** Its own supervisor, because `timeout` does not end the whole group in every coreutils. */
+const LIMIT = fileURLToPath(new URL('./limit.py', import.meta.url))
+
+/**
+ * `group` gives each command a process group of its own. At the limit the whole group gets SIGKILL, and limit.py holds
+ * the limit also when this process has died.
+ */
+export function createSpawnRun(
+  spawnFn: SpawnFn = spawn,
+  options_: { group?: boolean; env?: NodeJS.ProcessEnv } = {}
+): RunFn {
   return (command, args, env, options) =>
     new Promise((resolve) => {
       let child: ChildProcess
+      const limit = options_.group ? options?.timeoutMs : undefined
+      const [program, argv] =
+        limit === undefined ? [command, args] : ['python3', ['-I', '-S', LIMIT, `${limit / 1000}`, command, ...args]]
+      const base = options_.env ?? process.env
       try {
-        child = spawnFn(command, args, {
-          env: env ? { ...process.env, ...env } : process.env,
+        child = spawnFn(program, argv, {
+          env: env ? { ...base, ...env } : base,
           shell: false,
           detached: options_.group === true,
           stdio: ['ignore', 'pipe', 'pipe']
@@ -106,6 +140,8 @@ export function createSpawnRun(spawnFn: SpawnFn = spawn, options_: { group?: boo
 
       const onAbort = () => {
         if (settled) return
+        // A group gets no grace: a member that ignores TERM would outlive its leader and the timer.
+        if (options_.group) return void signalChild('SIGKILL')
         signalChild('SIGTERM')
         if (settled) return
         killTimer = setTimeout(() => {

@@ -45,6 +45,7 @@ esac
     kind: 'switch',
     id: ID,
     phase: 'armed',
+    created: [],
     target: 'sha-2',
     targetImageId: `sha256:${'2'.repeat(64)}`,
     previous: { container: 'core', imageId: IMAGE_ID, ref: 'aira:sha-1', mounts: [], ports: [] },

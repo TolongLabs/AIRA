@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
+import { commandEnv } from '../../scripts/updater/ops.js'
 
 const { values: options } = parseArgs({
   options: {
@@ -32,6 +33,9 @@ if (!options.image) {
 }
 
 const REPO = resolve(import.meta.dirname, '../..')
+/** Every docker command of the harness gets this and no more: an exported AIRA_DATA_DIR, AIRA_VERSION or AIRA_PORT
+ * would win over the fixture's .env and start a test core on the host's own data. */
+const { AIRA_PORT: _port, ...DOCKER_ENV } = commandEnv(process.env)
 /** Cases of one group run one after another on one install. */
 const GROUPS = [
   ['busy', 'stale', 'stopped', 'install-drift', 'low-disk', 'bad-candidate', 'slow-start'],
@@ -41,7 +45,8 @@ const GROUPS = [
   ['inspect-fails', 'late-kill'],
   ['killed-hung', 'slow-alert'],
   ['hung-start', 'blind-look', 'moved-after-tag'],
-  ['epoch', 'foreign-project'],
+  ['epoch', 'foreign-project', 'storage-path', 'runner-env', 'empty-marker'],
+  ['thawed', 'intruder', 'port-taken', 'port-late', 'ready-then-restarts'],
   ['agents-on']
 ]
 
@@ -90,6 +95,7 @@ async function orchestrate(): Promise<void> {
     )
     if (options.report) {
       const from = execFileSync('docker', ['image', 'inspect', '--format', '{{.Id}}', options.image!], {
+        env: DOCKER_ENV,
         encoding: 'utf8'
       }).trim()
       writeFileSync(options.report, `${JSON.stringify({ schemaVersion: 1, from, rows }, null, 2)}\n`)
@@ -123,7 +129,7 @@ async function group(names: string[], dist: string): Promise<void> {
   const rehearsalProject = `aira-rehearsal-${createHash('sha256').update(install).digest('hex').slice(0, 10)}`
 
   const docker = (...args: string[]) =>
-    execFileSync(realDocker, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+    execFileSync(realDocker, args, { env: DOCKER_ENV, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
   const compose = (...args: string[]) => docker('compose', '-p', project, '-f', join(install, 'compose.yml'), ...args)
   const containerId = () => compose('ps', '-a', '-q', '--no-trunc', 'aira')
   const inspect = (format: string) => docker('inspect', '--format', format, containerId())
@@ -170,6 +176,22 @@ if (process.env.AIRA_STANDBY !== '1') {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6500)`
   const SLOW = `if (process.argv[1]?.endsWith('index.js'))
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 7000)`
+
+  /** A public core that exits once, shortly after it first answered ready. Docker then restarts it. */
+  const DIES = `
+const fs = require('node:fs'), http = require('node:http')
+if (process.env.AIRA_STANDBY !== '1' && process.argv[1]?.endsWith('index.js') && !fs.existsSync('/tmp/died')) {
+  const emit = http.Server.prototype.emit
+  let armed = false
+  http.Server.prototype.emit = function (name, request, response) {
+    if (name === 'request' && request.url === '/health' && !armed) {
+      armed = true
+      setTimeout(() => { fs.writeFileSync('/tmp/died', ''); process.exit(1) }, 1500)
+    }
+    return emit.apply(this, arguments)
+  }
+}
+`
 
   const candidates = new Map<string, { version: string; image: string }>()
 
@@ -248,6 +270,10 @@ if [ "\${args[0]}" = kill ] && [ -e ${root}/late-kill ]; then
   setsid bash -c "sleep $delay; ${realDocker} kill --signal SIGKILL \${args[3]}; touch ${root}/landed" >/dev/null 2>&1 &
   exec sleep 60
 fi
+# A rehearsal starts its own core. The faults below are for the switch.
+if [ "\${args[0]}" = start ] && [ -n "$(${realDocker} inspect --format '{{index .Config.Labels "aira.rehearsal.run"}}' "\${args[1]}")" ]; then
+  exec ${realDocker} "\${args[@]}"
+fi
 # The first start never answers.
 if [ "\${args[0]}" = start ] && [ -e ${root}/hang-start ]; then rm ${root}/hang-start; exec sleep 60; fi
 # After the new core was started, nothing about containers can be read.
@@ -265,10 +291,40 @@ if [ "\${args[0]}" = pause ] && [ -e ${root}/slow-pause ]; then
   delay=$(cat ${root}/slow-pause); rm ${root}/slow-pause; touch ${root}/pausing; sleep "$delay"
   ${realDocker} "\${args[@]}" >/dev/null && touch ${root}/paused; exit 0
 fi
+# Something else appears just as the way is free for the new core.
+case " \${args[*]} " in *" ${install}/compose.yml create "*)
+  if [ -e ${root}/intrude ]; then
+    rm ${root}/intrude
+    ${realDocker} run -d --name ${project}-intruder --network none --no-healthcheck --label rehearsal=${project} \\
+      --label com.docker.compose.service=aira --label com.docker.compose.oneoff=False \\
+      --label com.docker.compose.project.working_dir=${install} --entrypoint sleep ${options.image!} 600 >/dev/null
+  fi
+  if [ -e ${root}/squat ] || [ -e ${root}/squat-brief ]; then
+    brief=; [ -e ${root}/squat-brief ] && brief=1
+    rm -f ${root}/squat ${root}/squat-brief
+    ${realDocker} run -d --name ${project}-squat --no-healthcheck --label rehearsal=${project} \\
+      -p 127.0.0.1:${core}:9881 --entrypoint node ${options.image!} \\
+      -e 'require("http").createServer((q,r)=>r.end(JSON.stringify({status:"ready"}))).listen(9881)' >/dev/null
+    # Docker releases the port late.
+    if [ -n "$brief" ]; then setsid bash -c "sleep 1; ${realDocker} rm -f ${project}-squat" >/dev/null 2>&1 & fi
+  fi ;;
+esac
 exec ${realDocker} "\${args[@]}"
 `
     )
-    script('git', `printf '%s\\trefs/heads/main\\n' "$(cat ${root}/head)"\n`)
+    // With `thaw`, someone unpauses the core during the second head read of the frozen core: the last one.
+    script(
+      'git',
+      `if [ -e ${root}/thaw ]; then
+  frozen=$(${realDocker} ps -q --filter status=paused --filter label=com.docker.compose.project=${project})
+  if [ -n "$frozen" ]; then
+    if [ -e ${root}/thaw-seen ]; then rm ${root}/thaw ${root}/thaw-seen; ${realDocker} unpause $frozen >/dev/null
+    else touch ${root}/thaw-seen; fi
+  fi
+fi
+printf '%s\\trefs/heads/main\\n' "$(cat ${root}/head)"
+`
+    )
     script(
       'systemctl',
       `s=${root}/units; mkdir -p $s; shift; verb=$1; shift
@@ -368,7 +424,11 @@ await app.close()
     const mounts = ['-v', `${install}/data:/data`, '-v', `${install}/config.yml:/app/config.yml:ro`]
     const seed = ['-v', `${root}/seed.mjs:/app/seed.mjs:ro`, '--entrypoint', 'node', options.image!, 'seed.mjs']
     docker('run', '--rm', '--network', 'none', '--label', `rehearsal=${project}`, ...mounts, ...seed)
-    compose('up', '-d', 'aira')
+    compose('create', 'aira')
+    // What Docker resolved, before anything starts: every host folder is one of this run's.
+    for (const mount of JSON.parse(inspect('{{json .Mounts}}')) as { Type: string; Source: string }[])
+      expect(mount.Type !== 'bind' || mount.Source.startsWith(`${root}/`), `a mount outside the run: ${mount.Source}`)
+    compose('start', 'aira')
     docker(
       ...['run', '-d', '--name', `${project}-model`, '--network', `${project}_default`],
       ...['--network-alias', 'fixture-model', '-p', `127.0.0.1:${model}:18555`, '-v', `${root}/model.mjs:/m.mjs:ro`],
@@ -442,7 +502,7 @@ await app.close()
       sent.attempts++
       try {
         const answer = await post(mid, chat, stream)
-        sent.trail.push(`${Date.now() - started}ms ${answer.status} ${answer.body.slice(0, 100)}`)
+        sent.trail.push(`${Date.now() - started}ms ${answer.status} ${answer.body.slice(0, 700)}`)
         if (answer.status === 200) {
           const text = answerText(answer.body, stream)
           sent.replied = text.includes('Synthetic reply')
@@ -972,8 +1032,9 @@ await app.close()
       const sent = await stop()
       expect(life() === kept && inspect('{{.Image}}') === made.image, `the new core was touched: ${running()}`)
       current = made.version
+      // The guard saw the late core answer and committed it, so the next run only closes the journal.
       const next = await deploy(made.version, made.image)
-      outcome(next, 'recovered')
+      outcome(next, 'deployed')
       expect(life() === kept && !journal(), 'recovery touched the core')
       return `the last look failed, nothing was killed and the late core served; ${sent.summary}`
     },
@@ -1080,6 +1141,115 @@ await app.close()
       expect(runsCurrent() && !journal(), running())
       expect(sent.silent <= 12_000, `the port was unanswered for ${sent.silent} ms`)
       return `${posts} hung notifications changed nothing; ${sent.summary}`
+    },
+    'storage-path': async () => {
+      const file = join(install, 'config.yml')
+      const text = readFileSync(file, 'utf8')
+      // The running core has read its own already. The deploy reads the installed one.
+      writeFileSync(file, text.replace("path: '/data'", "path: '/data/current'"))
+      try {
+        return await refused('good', 'failed', 'unsafe_install')
+      } finally {
+        writeFileSync(file, text)
+      }
+    },
+    async 'runner-env'() {
+      const made = candidate('env')
+      const canary = join(root, 'canary')
+      const env = { AIRA_DATA_DIR: canary, AIRA_VERSION: 'sha-9999999', COMPOSE_PROJECT_NAME: 'other' }
+      const result = await deploy(made.version, made.image, { env })
+      current = made.version
+      outcome(result, 'deployed')
+      const data = inspect('{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}')
+      expect(runsCurrent() && data === join(install, 'data') && !existsSync(canary), `data is ${data}`)
+      return 'variables of the runner changed nothing the containers were made from'
+    },
+    async 'empty-marker'() {
+      const made = candidate('marker')
+      mkdirSync(join(install, 'deploy-rehearsal'), { mode: 0o700 })
+      writeFileSync(join(install, 'deploy-rehearsal', '.aira-rehearsal'), '')
+      const result = await deploy(made.version, made.image)
+      current = made.version
+      outcome(result, 'deployed')
+      expect(!existsSync(join(install, 'deploy-rehearsal')), 'the folder is still there')
+      return 'the folder of a run that died while marking it was removed, then deployed'
+    },
+    async thawed() {
+      const made = candidate('thaw')
+      const before = state()
+      const stop = traffic()
+      writeFileSync(join(root, 'thaw'), '')
+      const result = await deploy(made.version, made.image)
+      const sent = await stop()
+      outcome(result, 'deferred', 'container_changed')
+      expect(!existsSync(join(root, 'thaw')), 'the core was never thawed')
+      expect(state() === before && !journal(), 'something changed')
+      return `thawed during the last head read: deferred, the same core serves; ${sent.summary}`
+    },
+    async intruder() {
+      const made = candidate('intruder')
+      const before = installState()
+      writeFileSync(join(root, 'intrude'), '')
+      const result = await deploy(made.version, made.image)
+      outcome(result, 'rollback_failed', 'unhealthy')
+      expect(docker('inspect', '--format', '{{.State.Status}}', `${project}-intruder`) === 'running', 'it was touched')
+      expect(journal(), 'no journal')
+      docker('rm', '-f', `${project}-intruder`)
+      await recovers(before)
+      return 'an unknown container was neither success nor removed; the next run recovered'
+    },
+    async 'port-taken'() {
+      const made = candidate('squat')
+      const before = installState()
+      writeFileSync(join(root, 'squat'), '')
+      const result = await deploy(made.version, made.image)
+      const seen = docker(
+        'ps',
+        '-a',
+        '--filter',
+        `label=rehearsal=${project}`,
+        '--format',
+        '{{.Names}} {{.Status}} {{.Ports}}'
+      )
+      expect(result.action === 'rollback_failed' && journal(), `${seen}\n${result.out.slice(-2000)}`)
+      docker('rm', '-f', `${project}-squat`)
+      await recovers(before)
+      return `a ready answer from another listener was no success (${result.reason}); the next run recovered`
+    },
+    async 'port-late'() {
+      const made = candidate('portlate')
+      writeFileSync(join(root, 'squat-brief'), '')
+      const result = await deploy(made.version, made.image)
+      current = made.version
+      outcome(result, 'deployed')
+      expect(runsCurrent() && docker('port', containerId(), '9881/tcp') !== '', 'the new core holds no port')
+      return 'the port was held at the first start; a fresh container came up with its port'
+    },
+    async 'ready-then-restarts'() {
+      const made = candidate('dies', undefined, DIES)
+      const isNew = () => inspect('{{.Image}} {{.State.Status}}') === `${made.image} running`
+      const result = await deploy(made.version, made.image, {
+        killWhen: () => {
+          try {
+            return isNew()
+          } catch {
+            return false
+          }
+        }
+      })
+      expect(result.action === 'killed', result.out)
+      const id = containerId()
+      await until('the core exits and is restarted', () => inspect('{{.RestartCount}}') === '1' && isNew(), 30_000)
+      // Past the guard's window.
+      await sleep(12_000)
+      expect(containerId() === id && isNew(), `replaced: ${running()}`)
+      const phase = JSON.parse(readFileSync(join(install, 'deploy-journal.json'), 'utf8')).phase
+      expect(phase === 'committed', `the journal says ${phase}`)
+      const next = await deploy(made.version, made.image)
+      current = made.version
+      outcome(next, 'deployed')
+      expect(containerId() === id && !journal(), 'replaced by the next run')
+      return 'a core that answered once and then restarted was kept by the guard and the next run'
     },
     async upgrade() {
       const good = candidate('good')

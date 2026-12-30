@@ -661,13 +661,20 @@ Nothing here changes production. Any failure removes what the deploy made and le
    folder.
 
    Each run has a random id. Its Compose project name holds that id, its containers and network carry it in the label
-   `aira.rehearsal.run`, and the folder's marker file lists it. A deploy removes only a container or network whose label
-   names an id in that marker, and only a folder that has the marker or is empty. It removes what a dead run left before
-   the disk check of step 4. All scratch files, `.env` copies included, stay inside the folder. No configured host path
-   may be inside the folder or hold it, else the rehearsal fails.
+   `aira.rehearsal.run`, and the folder's marker file lists it. A deploy removes only a container or network whose
+   label names an id in that marker, and only a folder that has the marker or holds nothing but an unfinished one. It
+   removes what a dead run left before the disk check of step 4. All scratch files, `.env` copies included, stay
+   inside the folder. No configured host path may be inside the folder or hold it, else the rehearsal fails.
 
 6. **Speed.** A new version that took more than 5 seconds to be ready defers as `slow_start`, because it could not
    switch inside the [outage budget](#outage-budget).
+
+**Storage path.** The core must use `/data`. A `storage.path` in `config.yml` that resolves elsewhere, in the installed
+file or the new one, ends the run as `unsafe_install` before anything stops: the checks would read another database than
+the core does.
+
+**Workers start last.** A core starts its research and memory workers only after both ports are open. So a new version
+that never became ready has used no attempt of a job.
 
 ### Switch
 
@@ -681,12 +688,14 @@ Nothing here changes production. Any failure removes what the deploy made and le
 10. **Files.** Install the new `compose.yml` and `config.yml`, and select the version in `.env`, each with its original
     in the journal. The files must then resolve to the target image with the same data folder. The other host files
     wait until step 13.
-11. **Replace.** Write the journal's `killing` phase. Kill the frozen container and wait until it is dead. Then
+11. **Replace.** Write the journal's `killing` phase. Inspect the container once more: the same id and start time, still
+    paused. Else go back to `switched` and defer as `container_changed`. Someone who thaws it between this look and the
+    kill is not seen: nothing on this host can close that gap. Kill the frozen container and wait until it is dead. Then
     [create, look and start](#create-look-start) the new version on the public port. It has 5.5 seconds from the kill to
     answer ready.
-12. **Commit.** The first ready answer makes the new core live. Only the verified container can give it, because no other
-    runs. From then on no failed inspection, timeout or write leads to a kill. The repair, provisioning, recovery and a
-    rollback's start use the same rule.
+12. **Commit.** The first ready answer of the started container makes it live, and is written to the journal before
+    anything else. From then on no path replaces it, in this run, the guard or a later one. The repair, provisioning,
+    recovery and a rollback's start use the same rule. See [Identity](#identity).
 13. **Host files.** Install the units, launcher and bridge. A failure restores these files and is reported as
     `deployed_host_files_failed`; the new core stays. Each unit gets back the exact state word of `is-enabled`, so a
     runtime enablement stays a runtime one. The restore is read back: if a file or unit still differs, the reason is
@@ -696,35 +705,53 @@ Nothing here changes production. Any failure removes what the deploy made and le
 
 **If the new core is not ready in step 11,** list the containers and probe the port in the same look. A ready answer
 commits it. If the listing fails, keep the journal and end as `rollback_failed`: an unknown core is never given up. Only
-a look that succeeded and a probe that failed give it up. An answer while no new container runs is somebody else's and
-commits nothing. Then remove that exact container, confirm that it is gone, restore the files of step 10, and create,
-look and start the previous version. The previous version is left running even when it is slow. `AIRA_HEALTH_TIMEOUT_MS`
-from the kill covers the rollback and its start; after it the outcome is `rollback_failed`. A kill that has not taken
-effect is sent again by the rollback. The frozen core is never thawed after the `killing` phase. No data is restored: a
-migration keeps the previous release working. See [Persistence](storage.md#migrations).
+a look that succeeded and a probe that failed give it up. Then remove that exact container, confirm that it is gone,
+restore the files of step 10, and create, look and start the previous version. It counts only when that container
+answers. The previous version is left running even when it is slow. `AIRA_HEALTH_TIMEOUT_MS` from the kill covers the
+rollback and its start; after it the outcome is `rollback_failed`. A kill that has not taken effect is sent again by the
+rollback. The frozen core is never thawed after the `killing` phase. No data is restored: a migration keeps the previous
+release working. See [Persistence](storage.md#migrations).
+
+### Identity
+
+The script acts only on the previous container and on containers that it created and wrote to the journal before their
+start.
+
+- Any other container of the service that runs, or has run, is never success and never removed or thawed. The journal
+  stays, and the run ends as `rollback_failed`. One that was only created holds nothing and is removed: a killed create
+  leaves it.
+- A ready answer on the port counts only when the container that was started is running with its published ports after
+  the answer. When that
+  cannot be read, a start that Docker confirmed stands for it. In the guard and recovery the container must be read.
+- Only `exited`, `created` and `dead` mean that a container does not run. `restarting` is unresolved: no second version
+  is started beside it, and a kill that leaves it has not landed.
 
 ### Create, Look, Start
 
 Every start of a core in the switch, the rollback, the repair, provisioning and recovery is these three steps:
 
-1. Remove every container of the service that does not run. Run `docker compose create`.
+1. Refuse an unknown container and one that runs. Remove the rest, then run `docker compose create`.
 2. Inspect it. It must be the only one, not running, with the expected image, mounts and published ports. Else remove
-   it; it is never started.
-3. `docker start <id>`, again while the port is not yet free.
+   it; it is never started. Write its id to the journal.
+3. `docker start <id>`. A failed start is not repeated on that container, because Docker then runs it without its
+   published port. It is removed, and steps 1 to 3 run again while the port is not yet free. Where the head of `main`
+   matters, it is read before each start, not only the first.
 
 The previous version's expected mounts and ports are those of the container that was running, kept in the journal.
-Every Docker command is awaited. At its limit its whole process group is killed and awaited before anything else touches
-containers, and nothing is retried in the background. The daemon can still finish a request that the killed command had
-sent. A late create is harmless, because it starts nothing, and step 1 removes it next time. A late start can start only
-the one container this run verified, so the way back first removes that exact id and confirms that it is gone.
+Every Docker command is awaited, with an environment of its own that holds no variable that `compose.yml` reads from
+the runner, except `AIRA_PORT`. At its limit its whole process group gets `SIGKILL`, and `limit.py` holds that limit
+also when the deploy has died. Nothing is retried in the background. The daemon can still finish a request that the
+killed command had sent. A late create is harmless, because it starts nothing, and step 1 removes it next time. A late
+start can start only the one container this run verified, so the way back first removes that exact id and confirms that
+it is gone.
 
 ### Outage Budget
 
 The port is closed from the kill to the first ready answer. The budget is 12 seconds: 5.5 for the new version, 1.5 for
 giving it up and creating the previous one, and 5 for the previous version's start.
 
-- **Guaranteed:** the new version is given no more than its 5.5 seconds, plus one probe of half a second, before the
-  way back starts. A version that rehearsed slower than 5 seconds is not tried.
+- **Guaranteed:** no wait or probe of the new version passes the end of its 5.5 seconds. A version that rehearsed
+  slower than 5 seconds is not tried.
 - **Not guaranteed:** the 12 seconds, when Docker itself is slow, when the previous version takes more than 5 seconds to
   start, when the listing fails after the window, or when the deploy dies and the guard or the next deploy recovers.
   Nothing is killed to keep the budget.
@@ -784,11 +811,13 @@ joins that network, and a deploy never touches that project or takes the core's 
   paused one is killed again, and a version starts only when it is dead. One that runs unpaused was thawed by someone
   else and is left alone.
 - If no core runs, it restores the files of step 10 when the journal is not committed, and starts the version that
-  `.env` then selects. If a core runs, it brings the files of step 10 in line with that core's image.
-- Recovery succeeds only when a core answers ready. A running container is not enough. It removes the journal only when
+  `.env` then selects. If a core runs, it brings the files of step 10 in line with that core's image. A core that once
+  answered is only started again, never replaced.
+- Recovery succeeds only when a recorded core answers ready. A running container is not enough. The first such answer
+  is written to the journal at once. It removes the journal only when
   its last look at the files succeeded and the files select the image that answers. The guard never removes it.
 - A target container may be replaced by the previous version only after this. It ran, under one id and start time, in
-  every look of a whole window, and never answered ready. A failed look restarts the window; after two windows without a
+  every look of a whole window, and never answered ready. A failed look, of either kind, restarts the window; after two windows without a
   complete one the journal is kept. Recovery then pauses it and reads its whole log. Without a `core.accepting` or
   `core.ready` line, the journal names it as condemned and it is killed while paused. With a line, or a log that cannot
   be read, it is unpaused and the journal is kept. A condemned container is never unpaused. The core writes
@@ -807,7 +836,8 @@ joins that network, and a deploy never touches that project or takes the core's 
 ### First Provisioning
 
 With no container and no database, there is nothing to protect. Install the files, check the head of `main`, start the
-version and check it. If the process dies, the next run adopts a running container of the recorded image once it
+version and check it. The data folder that Compose resolves must hold no database, else the run ends as
+`unsafe_install`, and the image it resolves must be the staged one. If the process dies, the next run adopts a running container of the recorded image once it
 answers ready. One that never answers is left, as `rollback_failed`. It is never killed. A dead run that left no running
 container is cleaned up: its containers and files are removed, and nothing is started.
 

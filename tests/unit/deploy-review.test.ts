@@ -196,6 +196,62 @@ describe('a command at its limit', () => {
   })
 })
 
+const gone = (pid: number) => {
+  try {
+    // A zombie still answers a signal, so read its state.
+    return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1]!.startsWith('Z')
+  } catch {
+    return true
+  }
+}
+/** Ignores TERM and holds no pipe, so nothing but a KILL to its group ends it. */
+const stubborn = (file: string) => `sh -c 'trap "" TERM; echo $$ > ${file}; sleep 30' </dev/null >/dev/null 2>&1 &`
+
+describe('a command group at its limit', () => {
+  it('ends a descendant that ignores TERM after its leader has gone', async () => {
+    const file = join(tmpDir(), 'pid')
+    const run = createSpawnRun(undefined, { group: true })
+    await expect(execChecked(run, 'sh', ['-c', `${stubborn(file)} wait`], undefined, 500, 1000)).rejects.toThrow()
+    await vi.waitFor(() => expect(gone(Number(readFileSync(file, 'utf8')))).toBe(true), { timeout: 3000 })
+  })
+
+  it('ends at its limit although the process that started it has died', async () => {
+    const dir = tmpDir()
+    const file = join(dir, 'pid')
+    const script = join(dir, 'parent.ts')
+    writeFileSync(
+      script,
+      `import { createSpawnRun, execChecked } from ${JSON.stringify(join(process.cwd(), 'scripts/updater/ops.ts'))}
+       void execChecked(createSpawnRun(undefined, { group: true }), 'sh', ['-c', ${JSON.stringify(`${stubborn(file)} wait`)}], undefined, 1500, 0)
+       setTimeout(() => process.kill(process.pid, 'SIGKILL'), 700)`
+    )
+    await new Promise((done) => spawn('bun', [script], { stdio: 'ignore' }).once('close', done))
+    await vi.waitFor(() => expect(gone(Number(readFileSync(file, 'utf8')))).toBe(true), { timeout: 4000 })
+  })
+})
+
+describe('the environment of a docker command', () => {
+  it('holds nothing that compose.yml could take from the runner', async () => {
+    const dir = tmpDir()
+    writeFileSync(join(dir, 'docker'), '#!/bin/sh\nenv > "$HOME/seen"\n', { mode: 0o755 })
+    writeFileSync(join(dir, 'compose.yml'), '')
+    vi.stubEnv('AIRA_DATA_DIR', '/srv/other')
+    vi.stubEnv('PATH', `${dir}:${process.env['PATH']}`)
+    vi.stubEnv('HOME', dir)
+    const ops = await createHostOps({
+      image: 'ghcr.io/tolonglabs/aira',
+      repository: 'TolongLabs/AIRA',
+      installDir: dir,
+      hostFiles: createFake().ops.hostFiles
+    })
+    await ops.pause('x')
+    vi.unstubAllEnvs()
+    const seen = readFileSync(join(dir, 'seen'), 'utf8')
+    expect(seen).toContain(`HOME=${dir}`)
+    expect(seen).not.toContain('AIRA_DATA_DIR')
+  })
+})
+
 describe('a linked recovery folder', () => {
   it('is refused, and nothing behind the link is touched', async () => {
     const root = database('')
@@ -225,7 +281,11 @@ describe('partial backups', () => {
         writeFileSync(join(folder, name), 'x')
     }
     leave()
-    const killed = await hostOps(async () => ({ code: 1, stdout: '', stderr: '' }))
+    // The backup dies and leaves its file. The removal of it is the real script.
+    const real = createSpawnRun()
+    const killed = await hostOps(async (command, args) =>
+      args.includes('--sweep') ? real(command, args) : { code: 1, stdout: '', stderr: '' }
+    )
     await expect(killed.ops.backup(root, 100)).rejects.toThrow()
     expect(readdirSync(folder)).toEqual(['other.partial'])
 
@@ -238,7 +298,11 @@ describe('partial backups', () => {
 })
 
 /** A rehearsal whose new version never becomes ready, over a scripted docker. */
-async function rehearse(source: (install: string) => string, prepare: (folder: string) => void = () => {}) {
+async function rehearse(
+  source: (install: string) => string,
+  prepare: (folder: string) => void = () => {},
+  mounted = (install: string) => join(install, 'deploy-rehearsal', 'data')
+) {
   const dataRoot = database('')
   const made: string[] = []
   const projects = new Set<string>()
@@ -256,7 +320,7 @@ async function rehearse(source: (install: string) => string, prepare: (folder: s
           services: { aira: { volumes: [{ type: 'bind', source: source(install), target: '/owner/config' }] } }
         })
       )
-    if (args.includes('up')) {
+    if (args.includes('create')) {
       const folder = join(install, 'deploy-rehearsal')
       const file = JSON.parse(readFileSync(join(folder, 'compose.json'), 'utf8'))
       seen = {
@@ -269,6 +333,8 @@ async function rehearse(source: (install: string) => string, prepare: (folder: s
     if (args[0] === 'ps' && args.some((arg) => arg.startsWith('label=aira.rehearsal.run='))) return out('own\n')
     if (args[0] === 'ps' && args.some((arg) => arg.startsWith('label=com.docker.compose.project='))) return out('x\n')
     if (args[0] === 'port') return out('127.0.0.1:1\n')
+    if (args[0] === 'inspect' && args.includes('{{json .Mounts}}'))
+      return out(JSON.stringify([{ Type: 'bind', Source: mounted(install), Destination: '/data' }]))
     if (args[0] === 'inspect') return out('exited\n')
     return out('')
   }
@@ -337,7 +403,39 @@ describe('rehearsal ownership', () => {
   it('refuses a planned mount inside it', async () => {
     const { message, made } = await rehearse((install) => join(install, 'deploy-rehearsal', 'data'))
     expect(message).toContain('overlaps')
-    expect(made.filter((call) => call.includes(' up '))).toEqual([])
+    expect(made.filter((call) => call.includes(' create '))).toEqual([])
+  })
+
+  it('starts no container that would mount a folder of the host', async () => {
+    const { message, made } = await rehearse(
+      () => '/srv/owner',
+      () => {},
+      () => '/srv/data'
+    )
+    expect(message).toContain('mounts a folder of the host')
+    expect(made.filter((call) => call.startsWith('start '))).toEqual([])
+  })
+
+  it.each([
+    ['an empty marker', (path: string) => writeFileSync(join(path, '.aira-rehearsal'), '')],
+    ['a half-written one', (path: string) => writeFileSync(join(path, '.aira-rehearsal'), 'dead')]
+  ])('removes the folder of a run that died at %s', async (_name, leave) => {
+    const { ops, dir, folder } = await rehearse(() => '/srv/owner')
+    mkdirSync(folder)
+    leave(folder)
+    await ops.sweepRehearsal(dir, ['/srv/data'])
+    expect(existsSync(folder)).toBe(false)
+  })
+
+  it('reads no marker through a linked folder', async () => {
+    const { ops, dir, folder, made } = await rehearse(() => '/srv/owner')
+    const elsewhere = join(tmpDir(), 'other')
+    marked(elsewhere, 'deadbeef')
+    symlinkSync(elsewhere, folder)
+    made.length = 0
+    await expect(ops.sweepRehearsal(dir, ['/srv/data'])).rejects.toThrow('not one of a rehearsal')
+    expect(made).toEqual([])
+    expect(existsSync(elsewhere)).toBe(true)
   })
 
   it('removes no folder that lacks its marker', async () => {
@@ -395,5 +493,27 @@ describe('the start log', () => {
     vi.unstubAllEnvs()
     vi.restoreAllMocks()
     expect(entry.beforeListen).toContain('core.accepting')
+  })
+})
+
+describe('a running container without its port', () => {
+  it.each([
+    ['says so', {}, true],
+    ['is whole', { '9881/tcp': [{ HostIp: '127.0.0.1', HostPort: '9881' }] }, undefined]
+  ])('%s', async (_name, published, unbound) => {
+    const inspected = {
+      Id: 'a',
+      Image: IMAGE_ID,
+      State: { Status: 'running', StartedAt: 't' },
+      Mounts: [],
+      HostConfig: { PortBindings: { '9881/tcp': [{ HostIp: '127.0.0.1', HostPort: '9881' }] } },
+      NetworkSettings: { Ports: published }
+    }
+    const { ops } = await hostOps(async (_command, args) => ({
+      code: 0,
+      stdout: args[0] === 'ps' ? 'a\n' : JSON.stringify([inspected]),
+      stderr: ''
+    }))
+    expect((await ops.containers())[0]!.unbound).toBe(unbound)
   })
 })

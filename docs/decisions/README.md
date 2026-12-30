@@ -542,7 +542,7 @@ The owner site: its front end, write protection, hosting and footer editing. 13 
 
 ## Deployment
 
-Images, deploys, repository process, records of failures and retention checks. 26 records, in ID order.
+Images, deploys, repository process, records of failures and retention checks. 25 records, in ID order.
 
 | ID       | Date       | Decision                                                               | Status                   |
 | -------- | ---------- | ---------------------------------------------------------------------- | ------------------------ |
@@ -569,7 +569,6 @@ Images, deploys, repository process, records of failures and retention checks. 2
 | ADR-0210 | 2026-12-09 | [Test Native Images in Parallel Shards and Auto-Merge][ADR-0210]       | Accepted                 |
 | ADR-0239 | 2026-12-30 | [Hold Merges and Host Deploys][ADR-0239]                               | Accepted                 |
 | ADR-0242 | 2026-12-30 | [Batch Graph Refreshes and Prove the QA Exception][ADR-0242]           | Accepted                 |
-| ADR-0250 | 2026-12-30 | [Rehearse on a Copy, Then Switch the Host][ADR-0250]                   | Accepted                 |
 | ADR-0252 | 2026-12-30 | [Rehearse on a Copy, Then Switch the Host][ADR-0252]                   | Accepted                 |
 | ADR-0251 | 2026-12-30 | [Install the Published Tag][ADR-0251]                                  | Accepted                 |
 
@@ -596,7 +595,6 @@ Images, deploys, repository process, records of failures and retention checks. 2
 [ADR-0210]: 0210-test-native-images-in-parallel-shards-and-auto-merge.md
 [ADR-0239]: 0239-hold-merges-and-host-deploys.md
 [ADR-0242]: 0242-batch-graph-refreshes-and-prove-the-qa-exception.md
-[ADR-0250]: 0250-rehearse-on-a-copy-then-switch-the-host.md
 [ADR-0252]: 0252-rehearse-on-a-copy-then-switch-the-host.md
 [ADR-0251]: 0251-install-the-published-tag.md
 

@@ -53,7 +53,6 @@ function restored(fake: Fake) {
 
 /** The dead run's `create` and `start` that still land. */
 async function startTarget(fake: Fake) {
-  await fake.ops.create()
   await fake.ops.start(fake.world.cores[0]!.id)
 }
 
