@@ -36,6 +36,8 @@ directly. Edit this file, never `CLAUDE.md` or `GEMINI.md`, which are symlinks t
 
 These documents are too large to import into every session. Open each one when its task comes up.
 
+- [`docs/MAINTAINING.md`](docs/MAINTAINING.md) — how to do each maintenance task. Before you edit, read the matching
+  task and its prevention note; `bun scripts/lessons.ts find <path or words>` lists the notes.
 - [`docs/PRD.md`](docs/PRD.md) — the product requirements: what AIRA must do, for whom, and how far each requirement
   stands. Read it before you change a requirement or its status.
 - [`docs/decisions/README.md`](docs/decisions/README.md) — the index of architecture and design decisions. Read it
