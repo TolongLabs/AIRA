@@ -79,6 +79,45 @@ describe('host deployment settings', () => {
     expect(next.snapshot(down).state).toBe('restored')
     expect(readFileSync(join(root, 'config.yml'), 'utf8')).toBe(original)
   })
+  it('never puts earlier files over a repair that was made while the service was down', async () => {
+    const { root, store } = setup()
+    const path = join(root, 'config.yml')
+    store.save({ revision: store.snapshot(down).revision, group: 'memory', changes: { recallTokenBudget: 373 } }, down)
+    let calls = 0
+    let interrupted = () => {}
+    const reached = new Promise<void>((done) => (interrupted = done))
+    void store.apply(store.snapshot(down).revision, () => {
+      if (calls++ === 0) return Promise.reject(Error())
+      interrupted()
+      return new Promise(() => {})
+    })
+    await reached
+    const repair = readFileSync(path, 'utf8') + '# repaired by hand\n'
+    writeFileSync(path, repair)
+    const next = new DashboardSettingsStore(root, Buffer.from('synthetic-owner-token'))
+    let recreated = 0
+    await expect(next.resume(async () => void recreated++)).rejects.toThrow(/attention/)
+    expect(readFileSync(path, 'utf8')).toBe(repair)
+    expect(recreated).toBe(0)
+    expect(next.interrupted()).toBe(false)
+    expect(next.snapshot(down).state).toBe('failed')
+  })
+  it('never puts earlier files over a repair that was made while the new settings started', async () => {
+    const { root, store } = setup()
+    const path = join(root, 'config.yml')
+    store.save({ revision: store.snapshot(down).revision, group: 'memory', changes: { recallTokenBudget: 373 } }, down)
+    const repair = readFileSync(path, 'utf8') + '# repaired by hand\n'
+    let calls = 0
+    const apply = store.apply(store.snapshot(down).revision, async () => {
+      calls++
+      writeFileSync(path, repair)
+      throw Error()
+    })
+    await expect(apply).rejects.toThrow(/attention/)
+    expect(calls).toBe(1)
+    expect(readFileSync(path, 'utf8')).toBe(repair)
+    expect(store.snapshot(down).state).toBe('failed')
+  })
   it('resumes an Apply that a restart interrupted, and nothing else', async () => {
     const { root, store } = setup()
     let recreated = 0

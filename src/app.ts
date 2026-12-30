@@ -1346,7 +1346,9 @@ export async function createApp(options: AppOptions): Promise<App> {
       config,
       env: () => env,
       storage,
-      ...(standalone ? { liveOnRefreshOnly: true, revision: modelBoot?.revision ?? null } : {})
+      ...(standalone
+        ? { liveOnRefreshOnly: true, revision: modelBoot?.revision ?? null }
+        : { appliedAt: configStatusHolder.appliedAt })
     })
     const siteServer = createSiteApiServer({
       agents: agents?.admin,

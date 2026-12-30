@@ -11,12 +11,15 @@ export function useModelStatus({
   read,
   active,
   applied,
-  reload = false
+  reload = false,
+  outdated
 }: {
   read: (refresh: boolean) => Promise<unknown>
   active: boolean
   applied?: string
   reload?: boolean
+  /** Host-managed only: a status answer came from other running settings than the shown ones. */
+  outdated?: () => void
 }) {
   const [status, setStatus] = useState<ModelStatus | null>(null)
   const [failed, setFailed] = useState(false)
@@ -26,6 +29,8 @@ export function useModelStatus({
   const generation = useRef(0)
   /** The newest refresh the owner asked for. Only its refusal is still worth telling. */
   const asked = useRef(0)
+  const shown = useRef(applied)
+  shown.current = applied
   const load = useCallback(
     async (refresh: boolean) => {
       const id = ++generation.current
@@ -46,6 +51,11 @@ export function useModelStatus({
         if (id !== generation.current || (reload && credentialFeed.epoch() !== sent)) return
         // A suspended tab can handle the answer after the deadline and before its timer.
         if (Date.now() >= until || !isStatusAnswer(next, reload)) throw new Error('invalid status answer')
+        if (!reload && (next as ModelStatus).appliedAt !== shown.current) {
+          setStatus({ roles: [] })
+          setFailed(false)
+          return outdated?.()
+        }
         setStatus(next as ModelStatus)
         setFailed(false)
       } catch (error) {
@@ -57,7 +67,7 @@ export function useModelStatus({
         if (id === generation.current) setLoading(false)
       }
     },
-    [read, reload]
+    [read, reload, outdated]
   )
   const discard = useCallback((next: ModelStatus | null) => {
     generation.current++

@@ -127,22 +127,26 @@ describe('contradictory answers', () => {
 describe('status answers', () => {
   const role = { role: 'main', model: 'fixture-model', check: { state: 'ok', checkedAt: '' }, lastCall: null }
   it('refuses anything the cards could not draw', () => {
-    expect(isStatusAnswer({ roles: [role] })).toBe(true)
+    // A host answer that does not say which running settings it is about fits no card.
+    const appliedAt = '2026-12-30T00:00:00.000Z'
+    expect(isStatusAnswer({ appliedAt, roles: [role] })).toBe(true)
+    expect(isStatusAnswer({ roles: [role] })).toBe(false)
     expect(isStatusAnswer({ roles: [role] }, true)).toBe(false)
     expect(isStatusAnswer({ revision: null, roles: [] }, true)).toBe(true)
-    expect(isStatusAnswer({ revision: null, roles: [] })).toBe(true)
-    expect(isStatusAnswer({ revision: ONE, roles: [] })).toBe(true)
+    expect(isStatusAnswer({ revision: ONE, roles: [] }, true)).toBe(true)
+    expect(isStatusAnswer({ revision: 1, roles: [] }, true)).toBe(false)
+    expect(isStatusAnswer({ revision: 'one', roles: [] }, true)).toBe(false)
     for (const value of [
       {},
-      { revision: 'one' },
       { roles: {} },
-      { revision: 1, roles: [] },
       { roles: [null] },
       { roles: [without(role, 'check')] },
       { roles: [without(role, 'lastCall')] },
       { roles: [{ ...role, check: { state: 'fine', checkedAt: '' } }] },
       { roles: [{ ...role, balance: { remainingUsd: '1' } }] }
-    ])
-      expect(isStatusAnswer(value), JSON.stringify(value)).toBe(false)
+    ]) {
+      expect(isStatusAnswer({ appliedAt, ...value }), JSON.stringify(value)).toBe(false)
+      expect(isStatusAnswer({ revision: ONE, ...value }, true), JSON.stringify(value)).toBe(false)
+    }
   })
 })

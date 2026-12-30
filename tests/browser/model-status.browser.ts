@@ -52,7 +52,9 @@ it('never leaves a missing role checking, and keeps the earlier status under a f
         if (refresh) refreshes += 1
         // The first forced refresh fails: the status shown before it must stay.
         if (refresh) return route.fulfill({ status: 500, body: '{}' })
-        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer) })
+        const response = await route.fetch()
+        const { appliedAt } = await response.json()
+        return route.fulfill({ response, json: { ...answer, appliedAt } })
       })
       await page.goto(origin + '/app/#token=fixture-owner')
       await page.waitForFunction(() => localStorage.getItem('tolongai-token') === 'fixture-owner')
@@ -107,15 +109,19 @@ it('shows a host status only for the model on the card, and drops it after an ap
     const now = new Date().toISOString()
     let model = 'another-model'
     let requests = 0
-    await page.route('**/owner-api/core/model-status**', (route) => {
+    await page.route('**/owner-api/core/model-status**', async (route) => {
       requests++
       const role = { role: 'main', model, check: { state: 'ok', checkedAt: now }, lastCall: null }
-      return route.fulfill({ json: { roles: [role] } })
+      const response = await route.fetch()
+      const { appliedAt: started } = await response.json()
+      return route.fulfill({ response, json: { appliedAt: appliedAt ?? started, roles: [role] } })
     })
     let appliedAt: string | undefined
+    let reads = 0
     let unread = true
     await page.route('**/owner-api/core/deployment-settings', async (route) => {
       if (unread) return route.fulfill({ status: 503, json: { error: 'fixture' } })
+      reads++
       const response = await route.fetch()
       const body = await response.json()
       if (appliedAt) body.appliedAt = appliedAt
@@ -145,6 +151,16 @@ it('shows a host status only for the model on the card, and drops it after an ap
     await primary.getByText('Working', { exact: true }).waitFor({ state: 'detached' })
     // Dropping the old status asks the host for nothing new.
     expect(requests).toBe(asked)
+
+    // Another tab applies an endpoint with the same model ID. Its status is not shown on the card of the old one.
+    appliedAt = '2028-01-01T00:00:00.000Z'
+    const before = reads
+    await page.getByRole('button', { name: 'Refresh status' }).click()
+    await expect.poll(() => reads).toBeGreaterThan(before)
+    await page.getByText('Applied ' + new Date(appliedAt).toLocaleString()).waitFor()
+    expect(await primary.getByText('Working', { exact: true }).count()).toBe(0)
+    await page.getByRole('button', { name: 'Refresh status' }).click()
+    await primary.getByText('Working', { exact: true }).waitFor()
   } finally {
     await browser.close()
     host.closeAllConnections()

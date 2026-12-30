@@ -16,6 +16,8 @@ export interface ModelStatusDeps {
   liveOnRefreshOnly?: boolean
   /** The standalone model revision this process runs, named in every answer. */
   revision?: string | null
+  /** When a host-managed process applied its configuration, named in every answer. */
+  appliedAt?: string
 }
 
 type Role = 'main' | 'fallback'
@@ -254,7 +256,11 @@ export function createModelStatus(deps: ModelStatusDeps): { get(refresh: boolean
             }
           })
       )
-      return { ...(deps.revision !== undefined ? { revision: deps.revision } : {}), roles }
+      return {
+        ...(deps.revision !== undefined ? { revision: deps.revision } : {}),
+        ...(deps.appliedAt !== undefined ? { appliedAt: deps.appliedAt } : {}),
+        roles
+      }
     }
   }
 }

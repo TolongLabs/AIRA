@@ -166,6 +166,18 @@ describe('standalone draft', () => {
     expect(differences(seedDraft(state()), next)).toEqual([{ role: 'Primary Model', fields: ['Saved key'] }])
   })
 
+  it('tells what changed beneath a role that this draft switches off', () => {
+    const fallback = { ...target, model: 'backup' }
+    const both = state({ saved: { main: target, fallback, media: null } })
+    const next = state({
+      savedRevision: 'revision-two',
+      saved: { main: target, fallback: { ...fallback, baseUrl: 'http://127.0.0.1:9/v1', usdPerMTokIn: 9 }, media: null }
+    })
+    const [entry] = differences(editRole(seedDraft(both), 'fallback', { enabled: false }), next)
+    expect(entry?.fields).toHaveLength(3)
+    expect(entry?.fields).toEqual(expect.arrayContaining(['On or off', 'API endpoint']))
+  })
+
   it('keeps an explicit image choice for a new target that equals the old one', () => {
     let mine = editRole(seedDraft(state()), 'main', { model: 'other' })
     mine = editRole(mine, 'main', { imageInput: true })
