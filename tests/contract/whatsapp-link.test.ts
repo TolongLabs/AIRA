@@ -1529,6 +1529,7 @@ describe('the built bundle registry', () => {
   it('is copied byte for byte to where the host CLI reads it, and its hash is the bundle id', () => {
     const root = tmpDir('aira-wa-build-')
     for (const path of [
+      'site/public/dashboard/fonts',
       'src/storage/migrations',
       'scripts/updater/offline-snapshot.py',
       'src/whatsapp-runtime/bundle.json'

@@ -520,6 +520,8 @@ def update_command(args, home, manifest, op) -> dict:
                                         "compatibility", "Use a compatible stable release.")
             install.verify_native_image(candidate_id)
             if candidate_id == old_id:
+                # An earlier update may have been killed between its commit and the move.
+                _move_whatsapp_runtime(args, home, manifest, warnings)
                 report = install.observe(home, manifest)
                 result = ok_envelope("update", op, report["state"], checks + report["checks"],
                                      warnings + report["warnings"], report["dashboard"])
