@@ -39,7 +39,7 @@ const brand = `<div class="brand" role="img" aria-label="AIRA">
 const summary = [
   ['monitor', 'What AIRA Gets', 'Session name, project folder name, status and short messages.'],
   ['send', 'Where It Goes', 'Your own DM. A group only when you confirm it.'],
-  ['clock', 'How Long It Stays', 'Messages: up to 24 hours. Names and status: while connected.']
+  ['clock', 'How Long It Stays', 'Messages: 24 hours. The rest: 30 days after you disconnect.']
 ] as const
 
 function escapeHtml(value: string) {
@@ -57,7 +57,7 @@ function steps(step: number, label: string) {
 }
 
 function heading(title: string, text: string) {
-  return `<div><h1 tabindex="-1">${title}</h1><p>${text}</p></div>`
+  return `<div aria-live="polite"><h1 tabindex="-1">${title}</h1><p>${text}</p></div>`
 }
 
 function codeBox(value: string, extra = '') {
@@ -66,6 +66,10 @@ function codeBox(value: string, extra = '') {
 
 function note(text: string) {
   return `<p class="note">${icon('alert', 'amber')}<span>${text}</span></p>`
+}
+
+export function pagePolicy(nonce: string) {
+  return `default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' http://localhost:* http://127.0.0.1:* http://[::1]:* https://localhost:* https://127.0.0.1:* https://[::1]:*; connect-src 'self'; font-src data:; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'`
 }
 
 function page(nonce: string, body: string) {
@@ -78,7 +82,8 @@ function page(nonce: string, body: string) {
 export function errorPage(nonce: string) {
   return page(
     nonce,
-    `<section>${icon('alert', 'big down')}${heading('Cannot Connect', 'Start a new login in your agent.')}</section>`
+    `<section>${icon('alert', 'big down')}${heading('Cannot Connect', 'Start a new login in your agent.')}</section>
+<script nonce="${nonce}">${script}</script>`
   )
 }
 
@@ -96,6 +101,7 @@ export function consentPage(
     nonce,
     `<section id="consent">${steps(1, 'Review')}<div class="split"><div class="stack">
 ${heading(`Connect ${names[client.app]} to AIRA`, 'Get its results and questions in your WhatsApp DM.')}
+<p class="brief">AIRA gets names, status and short messages, and sends them to your DM. It keeps messages for up to 24 hours, and names for up to 30 days after you disconnect.</p>
 ${client.source === 'registered' ? '<span class="badge">App Not Verified</span>' : ''}
 <ul class="summary">${summary.map(([name, title, text]) => `<li><span class="icon-box">${icon(name)}</span><div><b>${title}</b><span>${text}</span></div></li>`).join('')}</ul></div>
 <form method="post" action="/oauth/connect">
@@ -105,15 +111,15 @@ ${client.source === 'registered' ? '<span class="badge">App Not Verified</span>'
 ${note(`Your agent writes these messages and could include something sensitive. AIRA’s operator${carrier} could read them in transit.`)}
 <button type="button" class="toggle" id="open-details">Privacy Details${icon('next')}</button>
 <label class="field">Computer Name<input type="text" name="machine" maxlength="64" autocomplete="off" required><small>Suggested by your browser. You can change it.</small></label>
-<label class="consent"><input type="checkbox" name="consent" required>I understand and want to connect this agent.</label>
-<button type="submit">Connect</button><p role="alert" id="error"></p></form></div></section>
+<label class="consent"><input type="checkbox" name="consent" autocomplete="off" required>I understand and want to connect this agent.</label>
+<button type="submit">Connect</button></form></div></section>
 <section id="details" hidden>${steps(1, 'Review')}
 <div><h1 tabindex="-1">Privacy Details</h1><p id="details-page">What happens to your messages.</p></div>
 <ul class="details">${summary.map(([, title, text]) => `<li data-summary><b>${title}</b>${text}</li>`).join('')}
-<li>AIRA cannot open your session, transcript or files. It gets a file only when you ask for one.</li>
-<li>AIRA’s AI reads a message only when you reply “explain this”. If you ask about a session in plain words, its name and status go to AIRA’s AI provider, whose rules apply. Commands such as /dev avoid this.</li>
+<li>AIRA cannot open your session, transcript or files. It gets a file only when you ask for one. It sends your agent’s own words and shortens long messages.</li>
+<li>AIRA’s AI provider gets a message only when you reply “explain this”. If you ask about sessions in plain words, it gets their names, projects, computers, apps, status and times. Its rules apply. Commands such as /dev avoid this.</li>
 <li>WhatsApp keeps its own copy of the chat. AIRA’s WhatsApp link can hold recent messages in memory for more than a day.</li>
-<li>If AIRA is off when a message is due for deletion, it is deleted at the next start. Names, projects and status can stay in backups.</li>
+<li>If AIRA is off when a message is due for deletion, it is deleted at the next start. Names, projects and status can stay in backups after you delete them.</li>
 <li>A session name used in normal chat stays in that chat’s history, even after you stop sharing it.</li>
 <li>${escapeHtml(scopes[client.app]).replace(/&quot;.+?&quot;/, '<span class="whole">$&</span>')} Leaving sensitive projects out is the strongest protection.</li></ul>
 <div class="pair"><button type="button" id="back">Back</button><button type="button" id="next" hidden>Next</button></div></section>
@@ -134,8 +140,8 @@ ${heading('Send This to AIRA', 'Paste it into your own WhatsApp DM with AIRA.')}
 ${codeBox('link ' + code)}
 <p class="live"><i></i><span id="status" aria-live="polite">Waiting for your message</span><time id="clock"></time></p></section>
 <section id="finish" hidden>${steps(3, 'Finish')}
-${heading('Is This You?', 'Finish only if this is your WhatsApp name.')}
-<dl><div><dt>WhatsApp</dt><dd id="name"></dd></div><div><dt>App</dt><dd>${names[app]}</dd></div>
+${heading('Is This You?', 'Finish only if you approved this in WhatsApp.')}
+<dl><div><dt>Approved By</dt><dd id="name"></dd></div><div><dt>App</dt><dd>${names[app]}</dd></div>
 <div><dt>Computer</dt><dd id="machine"></dd></div></dl>
 <form method="post" action="/oauth/finish"><input type="hidden" name="login_id" value="${escapeHtml(id)}">
 <input type="hidden" name="csrf"><button type="submit">Finish</button></form>
@@ -144,7 +150,8 @@ ${heading('Is This You?', 'Finish only if this is your WhatsApp name.')}
 ${heading('This Sign-In Expired', `Codes last ten minutes. Start again from your ${login ? 'terminal' : 'app'}.`)}
 ${login ? codeBox(login, 'command') : ''}<p class="hint">Nothing was connected.</p></section>
 <section id="denied" hidden>${icon('alert', 'big down')}
-${heading('Connection Declined', 'You replied “no” in WhatsApp, so nothing was connected.')}
+${heading('Connection Declined', 'This request was not approved, so nothing was connected.')}
 ${note('If you did not start this sign-in, you can safely close this page.')}</section>
+<p role="alert" id="error"></p>
 <script nonce="${nonce}">${script}</script>`
 }

@@ -142,6 +142,7 @@ async function fixture() {
       const approved = await poll()
       assert.equal(approved.data().status, 'approved')
       assert.equal(approved.data().name, '<Example>')
+      assert.equal(approved.data().machine, 'test-box')
       const fields = { login_id, csrf: approved.data().csrf! }
       assert.equal((await call('/oauth/finish', fields, '')).status, 400)
       const done = await call('/oauth/finish', fields, page.cookie)
@@ -210,7 +211,7 @@ test('loopback flow binds approval, redirect, client, PKCE and resource and dete
   const flow = await f.start()
   assert.match(flow.page.text, /Connect OpenCode to AIRA[\s\S]*App Not Verified/)
   assert.equal((await flow.poll(flow.page.cookie + 'x')).status, 400)
-  assert.equal((await flow.poll()).data().status, 'waiting')
+  assert.deepEqual((await flow.poll()).data(), { status: 'waiting', left: 600 })
   assert.equal((await flow.poll()).status, 429)
   assert.equal((await f.call('/oauth/connect', flow.form, flow.page.cookie)).status, 400)
   assert(f.login.link('test_a', flow.code))
