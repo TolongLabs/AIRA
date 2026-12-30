@@ -356,7 +356,7 @@ No host Node.js, Bun, model key, Hermes or registry login is needed for setup.
 ### Quick Setup
 
 ```sh
-git clone https://github.com/TolongLabs/AIRA.git
+git clone --branch v1.8.0 https://github.com/TolongLabs/AIRA.git
 cd AIRA
 ./aira setup
 ```
@@ -371,23 +371,25 @@ resumes with Docker unless deliberately stopped. Use `./aira` or the printed own
 
 ### Open The Owner Dashboard
 
-1. Run `./aira login` in an interactive owner terminal. On SSH, run the tunnel command it prints on your laptop and
-   keep it open.
-2. Open the sign-in link it prints. The link holds your owner token, so do not share it. `./aira login --new` makes a
-   new token.
+1. Run `./aira dashboard` and open the URL it prints. On SSH, copy the forwarding command it prints, put your own login
+   in place of `<user>@<host>`, brackets included, and run it on your laptop. Keep it open, and open
+   `http://127.0.0.1:9890/overview` there instead of the printed URL. If laptop port 9890 is busy, change the first
+   port in the command and use the same port in the URL.
+2. Run `./aira dashboard --show-token` in an interactive owner terminal. Paste the token into the sign-in form and
+   select **Save token**. Do not share it.
 3. Follow the Overview tasks: save and apply a main model in **System Settings**. The fictional **Example** pack
    is ready in Character Studio. Dashboard readiness does not mean chatbot readiness.
 4. With exact supported [Hermes v0.23.4](https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.4)
    and an independent profile, review `./aira attach-hermes --profile default --dry-run` before `--apply`.
    Substitute the selected profile if needed.
 
-| Need                         | Command                         |
-| ---------------------------- | ------------------------------- |
-| Discover URL or verify state | `aira dashboard`, `aira status` |
-| Diagnose a failure           | `aira doctor`, `aira logs`      |
-| Manage saved settings        | `aira config get`               |
-| Resume or update             | `aira setup`, `aira update`     |
-| Restore a verified copy      | `aira restore --help`           |
+| Need                         | Command                            |
+| ---------------------------- | ---------------------------------- |
+| Discover URL or verify state | `aira dashboard`, `aira status`    |
+| Diagnose a failure           | `aira doctor`, `aira logs`         |
+| Manage saved settings        | `aira config get`                  |
+| Resume or update             | `aira setup`, `aira update --json` |
+| Restore a verified copy      | `aira restore --help`              |
 
 The [installation and troubleshooting guide](docs/INSTALL.md) covers attachment, CLI flags, recovery and
 capability evidence. Synthetic verification did not test real pairing or delivery. Legacy discovery commands

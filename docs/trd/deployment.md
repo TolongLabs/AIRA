@@ -139,6 +139,21 @@ Standalone uses only the API model transport. Core service readiness is not evid
 see [Models](models.md#standalone-model-readiness) and [System](system.md#standalone-service-readiness).
 The legacy installation instructions below remain valid for existing host-managed installations.
 
+### Public Installation Path
+
+The advertised quick start clones the tag of the latest published release, never the default branch. The launcher comes
+from that tag. The guide inside the tag is frozen; the guide on the default branch is the corrected one. A fresh
+setup and `aira update` pull `stable`, not the tag. `stable` points to the most recently promoted release, so it can
+differ from both the tag and the latest published release.
+
+- **Commands:** the README quick start and `docs/INSTALL.md` use only what the named release has. The guide lists every
+  other command in a sentence of the form ``**Not in vX.Y.Z:** `name`.``
+- **Each release** changes the version in both documents.
+- **The development checkout** is for contributors and may document commands the release lacks.
+- **Upgrading:** `aira update` changes the core and never the host launcher. To upgrade the launcher, check out the newer
+  tag and run its `./aira setup`, which keeps the installed image and never attaches, updates or restarts Hermes. It does
+  start a stopped AIRA service.
+
 ## Standalone CLI
 
 The portable host launcher is a root executable `aira` backed by standard-library Python 3 modules.
