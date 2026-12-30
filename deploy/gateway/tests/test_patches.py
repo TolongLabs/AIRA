@@ -1,6 +1,7 @@
 """Tests for deploy/gateway/patches.py on invented trees. The real gateway tree is never touched here."""
 
 import asyncio
+import hashlib
 import importlib.util
 import io
 import json
@@ -154,6 +155,7 @@ class AgentOverlayTests(unittest.IsolatedAsyncioTestCase):
             message("canary", "retired", quotedMessageId="card"),
             message("send K7 @bot", mentionedIds=["bot@lid"]), message("cancel A1"),
             *(message(word + " Q3XZ", "direct") for word in ("link", "yes", "no")),
+            *(message(text, "direct") for text in ("*link Q3XZ*", "yes `ab2d`", "no\xa01234", "\ufefflink\u3000Q3XZ\u2028")),
         ]
         ordinary = [
             message("@bot explain /dev share 1 to A @peer", mentionedIds=["bot@lid", "peer@lid"]),
@@ -162,12 +164,19 @@ class AgentOverlayTests(unittest.IsolatedAsyncioTestCase):
             message("fixture"), message("/help /dev"), message("link Q3XZ"),
             message("no ABCD", "direct"), message("yes Q3XZ extra", "direct"),
             message("send K7 @bot"), message("/dev", "retired"), message("/dev", "unknown"),
+            message("link\x85Q3XZ", "direct"), message("link Q3XZ", "retired"),
             message("fixture", quotedMessageId="other", quotedParticipant="peer@lid"),
         ]
         batch = held + ordinary
         with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, HERMES_HOME=home):
             path = Path(home) / "aira-agents-chats.json"
-            self.assertEqual(adapter._aira_offline(batch), batch)
+            # No poll has been answered: only sign-in codes are held, from any DM.
+            codes = [message("link Q3XZ", "direct"), dict(message("*yes\xa0ab2d*", "stranger"), isGroup=False)]
+            talk = [message("hello", "direct"), message("/dev", "direct"), message("link Q3XZ")]
+            with self.assertLogs(namespace["__name__"], "WARNING"):
+                self.assertEqual(adapter._aira_offline([*codes, *talk]), talk)
+            path.write_text("[]")
+            self.assertEqual(adapter._aira_offline(codes), codes)
             path.write_text("invalid")
             with self.assertLogs(namespace["__name__"], "WARNING"):
                 self.assertEqual(adapter._aira_offline([held[0], ordinary[0]]), ordinary[:1])
@@ -203,6 +212,34 @@ class AgentOverlayTests(unittest.IsolatedAsyncioTestCase):
             for data, expected in (({}, False), ({"airaMentions": "true"}, False), ({"airaMentions": True}, True)):
                 exec(edit.splitlines()[1].strip(), dict(self=adapter, data=data))
                 self.assertIs(adapter._aira_bridge_mentions, expected)
+
+    def test_the_released_agents_overlay_is_upgraded_in_place(self):
+        overlay = next(p for p in patches.patches() if p["name"] == "agents-first")
+        previous = overlay["previous"]
+        released = "".join(before + after for before, after in previous["edits"])
+        self.assertEqual(hashlib.sha256(released.encode()).hexdigest(), "4f7f0227a7ab83bae681334476f50f1f1143d825b9616118532a729ce69cde75")
+        source = "".join(before + "\n" for before, _ in previous["edits"])
+        old = source
+        for before, after in previous["edits"]:
+            old = old.replace(before, after, 1)
+        files = {rel: b"" for rel in patches.PHOTO_FILES}
+        files[patches.ADAPTER] = old.encode()
+        self.assertEqual(patches.photo_originals(files)[patches.ADAPTER], source.encode())
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()) as out, mock.patch.object(
+            patches, "_agent_source_supported", return_value=True
+        ):
+            target = Path(directory) / patches.ADAPTER
+            target.parent.mkdir(parents=True)
+            target.write_text(old, encoding="utf-8")
+            trial = dict(overlay, syntax=["{python}", "-c", "pass"])
+            self.assertFalse(patches.apply_patch(trial, Path(directory), check_only=True, python=sys.executable))
+            self.assertEqual(target.read_text(encoding="utf-8"), old)
+            self.assertTrue(patches.apply_patch(trial, Path(directory), check_only=False, python=sys.executable))
+            upgraded = target.read_text(encoding="utf-8")
+            self.assertTrue(patches.apply_patch(trial, Path(directory), check_only=True, python=sys.executable))
+        for before, after in overlay["edits"]:
+            self.assertEqual(upgraded.count(after), 1)
+        self.assertIn("already applied", out.getvalue())
 
     def test_bridge_preserves_payload_and_options_without_mentions(self):
         overlay = next(p for p in patches.patches() if p["name"] == "bridge-mentions")

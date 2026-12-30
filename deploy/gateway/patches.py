@@ -669,6 +669,7 @@ AGENTS_FALLBACK = r'''    @staticmethod
     def _aira_offline(messages):
         import json
 
+        unpolled = False
         try:
             path = Path(os.environ.get("HERMES_HOME", "~/.hermes")).expanduser() / "aira-agents-chats.json"
             rows = json.loads(path.read_text("utf-8"))
@@ -681,13 +682,17 @@ AGENTS_FALLBACK = r'''    @staticmethod
                     raise ValueError
                 marks[row["id"]] = row["on"]
         except FileNotFoundError:
-            return messages
+            marks, unpolled = {}, True  # No poll has been answered: hold sign-in codes from any DM.
         except Exception:
             marks = None
 
         _COMMAND = re.compile(r"/dev(?=$|\s|[.,!?;:](?=\s|$))", re.I)
         login = re.compile(r"(?:link|yes|no)\s+(?=[a-z0-9]*[0-9])[a-z0-9]{4}", re.I | re.ASCII)
         confirm = re.compile(r"(?:send|cancel)\s+[a-z][0-9]", re.I | re.ASCII)
+        # What JavaScript calls white space. The core's login parser also ignores the style marks.
+        spaces = dict.fromkeys(map(ord, "\t\n\x0b\x0c\r \xa0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff"
+                                   + "".join(map(chr, range(0x2000, 0x200b)))), " ")
+        style = str.maketrans("", "", "`*_~")
 
         def identities(values):
             ids = set()
@@ -701,13 +706,17 @@ AGENTS_FALLBACK = r'''    @staticmethod
 
         def _aira_maybe_agent(m):
             chat = m.get("chatId") if isinstance(m, dict) else None
-            if not isinstance(chat, str) or (marks is not None and chat not in marks):
+            if not isinstance(chat, str):
                 return False
+            body = m.get("body")
+            code = (m.get("isGroup") is False and isinstance(body, str)
+                    and bool(login.fullmatch(body.translate(style).translate(spaces).strip(" "))))
+            if marks is not None and chat not in marks:
+                return code and unpolled
             bots = identities(m.get("botIds"))
             participant = m.get("quotedParticipant")
             if m.get("quotedMessageId") and (not participant or bots & identities([participant])):
                 return True
-            body = m.get("body")
             if not isinstance(body, str) or (marks is not None and not marks[chat]):
                 return False
             text = body.strip()
@@ -725,8 +734,7 @@ AGENTS_FALLBACK = r'''    @staticmethod
                         cleaned = re.sub(rf"(?<!\S)@{bare}(?=$|\s|[,.!?;，。！？；]|[:\-](?=\s|$))[,:\-]*\s*", "", cleaned)
                 if cleaned.strip() and "@" not in cleaned and cleaned.strip() == stock.strip():
                     text = cleaned.strip()
-            return bool(_COMMAND.match(text) or confirm.fullmatch(text)
-                        or (m.get("isGroup") is False and login.fullmatch(text)))
+            return bool(_COMMAND.match(text) or confirm.fullmatch(text) or code)
 
         ordinary = [m for m in messages if not _aira_maybe_agent(m)]
         if len(ordinary) != len(messages):
@@ -735,11 +743,65 @@ AGENTS_FALLBACK = r'''    @staticmethod
 
 '''
 
+# The offline filter's lines that changed, as (released, current), to upgrade an attached gateway in place.
+AGENTS_CODE_LINES = (
+    (r'''        import json
+
+        try:
+''',
+     r'''        import json
+
+        unpolled = False
+        try:
+'''),
+    (r'''        except FileNotFoundError:
+            return messages
+        except Exception:
+            marks = None
+''',
+     r'''        except FileNotFoundError:
+            marks, unpolled = {}, True  # No poll has been answered: hold sign-in codes from any DM.
+        except Exception:
+            marks = None
+'''),
+    (r'''        confirm = re.compile(r"(?:send|cancel)\s+[a-z][0-9]", re.I | re.ASCII)
+
+        def identities''',
+     r'''        confirm = re.compile(r"(?:send|cancel)\s+[a-z][0-9]", re.I | re.ASCII)
+        # What JavaScript calls white space. The core's login parser also ignores the style marks.
+        spaces = dict.fromkeys(map(ord, "\t\n\x0b\x0c\r \xa0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff"
+                                   + "".join(map(chr, range(0x2000, 0x200b)))), " ")
+        style = str.maketrans("", "", "`*_~")
+
+        def identities'''),
+    (r'''            if not isinstance(chat, str) or (marks is not None and chat not in marks):
+                return False
+            bots''',
+     r'''            if not isinstance(chat, str):
+                return False
+            body = m.get("body")
+            code = (m.get("isGroup") is False and isinstance(body, str)
+                    and bool(login.fullmatch(body.translate(style).translate(spaces).strip(" "))))
+            if marks is not None and chat not in marks:
+                return code and unpolled
+            bots'''),
+    (r'''                return True
+            body = m.get("body")
+            if not isinstance(body, str)''',
+     r'''                return True
+            if not isinstance(body, str)'''),
+    (r'''            return bool(_COMMAND.match(text) or confirm.fullmatch(text)
+                        or (m.get("isGroup") is False and login.fullmatch(text)))
+''',
+     r'''            return bool(_COMMAND.match(text) or confirm.fullmatch(text) or code)
+'''),
+)
+
 AGENTS_FETCH = '''                        messages = await resp.json()
                         for msg_data in messages:
 '''
 AGENTS_FIRST = '''                        messages = await resp.json()
-                        # [aira] agents-first: before context, autofetch, batching and Hermes.
+                        # [aira] agents-first v2: before context, autofetch, batching and Hermes.
                         try:
                             from gateway import aira_agents as _agents
                             messages = await _agents.before_hermes(self, messages)
@@ -770,6 +832,18 @@ def _health_edit(indent, preceding):
     start = prefix + "self._poll_task = asyncio.create_task(self._poll_messages())"
     anchor = prefix + preceding + "\n"
     return (anchor + start, anchor + prefix + 'self._aira_bridge_mentions = data.get("airaMentions") is True\n' + start)
+
+
+def _code_revision(agents):
+    """The released agents-first overlay, whose offline filter let formatted sign-in codes through."""
+    edits = []
+    for before, after in agents["edits"]:
+        after = after.replace("[aira] agents-first v2:", "[aira] agents-first:")
+        for released, current in AGENTS_CODE_LINES:
+            after = after.replace(current, released)
+        edits.append((before, after))
+    agents["previous"] = dict(agents, present="[aira] agents-first:", edits=tuple(edits),
+                              targets=[ADAPTER] * len(edits))
 
 
 def patches() -> list[dict]:
@@ -1401,7 +1475,7 @@ async def test_reply_prefix_still_injected_when_text_in_history():
         {
             "name": "agents-first",
             "target": ADAPTER,
-            "present": "[aira] agents-first:",
+            "present": "[aira] agents-first v2:",
             "edits": ((AGENTS_FETCH, AGENTS_FIRST),
                       (AGENTS_STOP, AGENTS_CANCEL),
                       ('    async def disconnect(self) -> None:\n',
@@ -1464,6 +1538,7 @@ async def test_reply_prefix_still_injected_when_text_in_history():
         },
     ]
     _ordinary_revision(registry[-1])
+    _code_revision(next(p for p in registry if p["name"] == "agents-first"))
     return registry
 
 
@@ -1482,6 +1557,7 @@ def photo_originals(files, photo=None):
     originals = files.copy()
     names = ("context-from-core", "autofetch-addressed", "agents-first", "bridge-mentions")
     overlays = [p for p in patches() if p["name"] in names]
+    overlays += [p["previous"] for p in overlays if p["name"] == "agents-first"]
     if photo is not None:
         overlays.append(photo)
     for overlay in overlays:

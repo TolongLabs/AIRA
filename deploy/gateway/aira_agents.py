@@ -31,6 +31,9 @@ _LOG = logging.getLogger(__name__)
 _COMMAND = re.compile(r"/dev(?=$|\s|[.,!?;:](?=\s|$))", re.I)
 _LOGIN = re.compile(r"(?:link|yes|no)\s+(?=[a-z0-9]*[0-9])[a-z0-9]{4}", re.I | re.ASCII)
 _STYLE = str.maketrans("", "", "`*_~")  # A copied code keeps its WhatsApp style marks.
+# What JavaScript, and so the core's login parser, calls white space. Python's set differs.
+_SPACES = dict.fromkeys(map(ord, "\t\n\x0b\x0c\r \xa0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff"
+                            + "".join(map(chr, range(0x2000, 0x200b)))), " ")
 _CONFIRM = re.compile(r"(?:send|cancel)\s+[a-z][0-9]", re.I | re.ASCII)
 _PERSON = re.compile(r"[A-Za-z0-9._+-]+(?::[0-9]+)?@(?:lid|s\.whatsapp\.net)")
 _GROUP = re.compile(r"[A-Za-z0-9._+-]+@g\.us")
@@ -68,6 +71,12 @@ def _quote(m):
                                 _photo._mention_ids({"ids": [participant]}, "ids")))
 
 
+def _login(m):
+    body = m.get("body")
+    return (m.get("isGroup") is False and isinstance(body, str)
+            and bool(_LOGIN.fullmatch(body.translate(_STYLE).translate(_SPACES).strip(" "))))
+
+
 def _command(m):
     body = m.get("body")
     if not isinstance(body, str):
@@ -82,8 +91,7 @@ def _command(m):
                 if _COMMAND.match(re.sub(rf"^@{bare}(?:[,:-]+\s*|\s+)", "", text)):
                     return True
         text = authored or text
-    return bool(_COMMAND.match(text) or _CONFIRM.fullmatch(text)
-                or (m.get("isGroup") is False and _LOGIN.fullmatch(text.translate(_STYLE).strip())))
+    return bool(_COMMAND.match(text) or _CONFIRM.fullmatch(text) or _login(m))
 
 
 def maybe_agent(message, marks=None):
@@ -95,8 +103,11 @@ def maybe_agent(message, marks=None):
     if isinstance(marks, list):
         marks = _index(marks)
     chat = message.get("chatId")
-    if not isinstance(chat, str) or (marks is not None and chat not in marks):
+    if not isinstance(chat, str):
         return False
+    if marks is not None and chat not in marks:
+        # Until a first poll has been answered, any DM may be one where a code signs someone in.
+        return _login(message) and not (_home() / "aira-agents-chats.json").exists()
     mark = marks.get(chat) if isinstance(marks, dict) else None
     return _quote(message) or (mark is not False and
                                (not isinstance(mark, dict) or mark.get("on") is not False) and _command(message))
@@ -195,7 +206,9 @@ async def _take(adapter, item):
     try:
         if item.event is None:
             event = _event(adapter, m)
-            if _quote(m):
+            # A code is judged by its content alone, unless the chat is known to have agents off.
+            code = _login(m) and (mark is None or mark["on"])
+            if _quote(m) and not code:
                 answer = await asyncio.wait_for(_post(adapter, "quote", {
                     "chat": chat, "quotedMid": m["quotedMessageId"], "preview": m.get("quotedText") or "",
                 }), 1)
@@ -211,6 +224,9 @@ async def _take(adapter, item):
                     # Unknown quotedMid must produce gone, never execute a bare command.
                     event["text"] = ""
             elif event is None or event["provenance"] != "authored":
+                if code:
+                    _LOG.warning("Dropped 1 held agent event")
+                    return True
                 # Never release an ambiguous addressed group command to ordinary intake.
                 return bool(event and event["kind"] == "group" and event["provenance"] == "unknown"
                             and (event["mentionsBot"] or _COMMAND.match(m["body"].strip())))
@@ -510,8 +526,9 @@ async def poll_once(adapter):
         }})
         marks = _index(poll["chats"])
         state.requests = frozenset(chat for chat in poll.get("requests") or [] if isinstance(chat, str))
-        if marks != _marks():
-            _save(_home() / "aira-agents-chats.json", poll["chats"])
+        saved = _home() / "aira-agents-chats.json"
+        if marks != _marks() or not saved.exists():  # The file also records that a poll has been answered.
+            _save(saved, poll["chats"])
         groups = {due.get("group") for due in poll["deliveries"]}
         for chat in poll["members"]:
             if chat in groups:
