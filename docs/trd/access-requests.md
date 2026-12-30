@@ -14,11 +14,12 @@ Contents:
 2. [Bridge Gate](#bridge-gate)
 3. [Request Record](#request-record)
 4. [Owner Decisions](#owner-decisions)
-5. [Activation](#activation)
-6. [Turns and Delivery](#turns-and-delivery)
-7. [Revocation](#revocation)
-8. [Group Requests](#group-requests)
-9. [Limits](#limits)
+5. [Requests Page](#requests-page)
+6. [Activation](#activation)
+7. [Turns and Delivery](#turns-and-delivery)
+8. [Revocation](#revocation)
+9. [Group Requests](#group-requests)
+10. [Limits](#limits)
 
 ## Access Rules
 
@@ -147,6 +148,32 @@ A name is untrusted text. The page shows it as plain text next to the verified n
 Every other write that could open a managed chat follows this module. `PUT /api/chats/:id/status`, the Replies switch,
 bulk Activate and imports refuse `active` for a managed scope without an open grant, with 409 `approval_required`.
 Setting a managed chat to `pending` revokes its grant.
+
+## Requests Page
+
+`/chats/requests` belongs to the Chats destination. It exists only in a standalone installation with the managed runtime.
+Elsewhere the direct URL shows the capability notice of [Site](site.md), no link leads to it and it sends no request.
+
+- **Entry:** the Chat Directory shows a **Requests** link with the number of `requested` scopes, as text up to `99+`.
+  The page reads the list on opening, on window focus and every 30 seconds while it is visible.
+- **Sections:** **Waiting for Your Decision**, **Approved Chats** and **Declined and Blocked**. `revoked` and `expired`
+  scopes are not listed. An empty section says so in one line, and a failed read is never shown as empty.
+- **Row:** the verified number first, then the name in quotation marks with the words "Name on WhatsApp", the first and
+  last message time, the expiry and the state. The page never shows message content, because none exists. It keeps
+  numbers and names out of the URL, the document title, storage, notifications and errors.
+- **Approve DM** opens a review inside the row and writes nothing. The review names the number, offers the characters of
+  [Starter Selection](site.md#starter-selection) with a preview, and says: "Only this private chat is approved. Nothing
+  is sent, and earlier messages stay unanswered." Its **Approve DM** button sends the one decision.
+- **After approval** the row says **Active** only when the core reports `active`, and asks the owner to have the contact
+  send a new message. While the core reports `activating`, the row says so and offers nothing.
+- **Ambiguous identity:** Approve is disabled with the reason. Decline and Block stay available.
+- **Decline** acts at once and names the 24-hour pause. **Block** and **Revoke** ask once more inside the row and name
+  their effect: a block lasts until it is lifted, also after a new link; a revoke stops replies that are not sent yet.
+  **Unblock** says that it approves nothing.
+- **Decisions:** every action uses the `nonce` and `policyRevision` of the row the owner sees. `stale_decision`,
+  `stale_policy` and the character refusals keep the choice visible, read the list again and ask for a new decision. The
+  page never repeats a decision by itself. A 5xx answer or a lost response is an unknown result: the row allows no
+  action until a read that started afterwards succeeds. An older read never replaces a newer one.
 
 ## Activation
 
