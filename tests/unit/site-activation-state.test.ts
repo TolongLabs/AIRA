@@ -1,0 +1,335 @@
+import { describe, expect, it } from 'vitest'
+import {
+  type Activation,
+  type ActivationEvent,
+  type Answer,
+  type ChatFacts,
+  canActivate,
+  gated,
+  initialActivation,
+  isRefusal,
+  notice,
+  type Preview,
+  reduce,
+  type SourceName
+} from '../../site/src/dashboard/activation-state.js'
+import type { CoreCharacter } from '../../site/src/lib/core.js'
+
+const DEPTH = 7
+
+/** The walks start here and after each of these, so the states that take many steps are walked from as well. */
+const STARTS: Record<string, string[]> = {
+  'a fresh pending chat': [],
+  'a refusal': ['preselect', 'activate', 'other tab activates b', 'core handles', 'answer'],
+  'a lost answer': ['preselect', 'activate', 'core handles', 'answer lost'],
+  'a finished activation, then replies off': [
+    'preselect',
+    'activate',
+    'core handles',
+    'answer',
+    'chats 0 succeeds',
+    'other tab turns off'
+  ]
+}
+
+const pack = (id: string, revision: string): CoreCharacter => ({
+  id,
+  displayName: id,
+  revision,
+  source: 'data',
+  languages: ['en']
+})
+
+/** The core: one chat, the newest status change, its settings and one pack that can change on disk. */
+interface Server {
+  status: 'pending' | 'active'
+  character: 'a' | 'b'
+  settings: number
+  history: number
+  packA: number
+}
+
+const facts = (server: Server): ChatFacts => ({
+  status: server.status,
+  activationRevision: `${server.settings}.${server.history}`,
+  character: server.character
+})
+const packs = (server: Server) => [pack('a', `a${server.packA}`), pack('b', 'b0')]
+
+interface Read {
+  n: number
+  server: Server
+}
+
+interface World {
+  server: Server
+  page: Activation
+  reads: Record<SourceName, { started: number; open: Read[] }>
+  /** The write on its way: what was sent, and the core's answer once it has handled it. */
+  write?: { sent: Preview; answer?: Answer }
+  /** The chats reads that had started when the last answer arrived, while it is not read back. */
+  unreadSince?: number
+  /** A refusal the owner has not been through: what to show, and the reads Reload asked for. */
+  refusal?: { sent: Preview; chosen: boolean; after?: Record<SourceName, number> }
+}
+
+const SOURCES = ['chats', 'characters'] as const
+
+function start(): World {
+  const server: Server = { status: 'pending', character: 'a', settings: 0, history: 0, packA: 0 }
+  const events: ActivationEvent[] = [
+    { type: 'started', source: 'chats', n: 1 },
+    { type: 'started', source: 'characters', n: 1 },
+    { type: 'succeeded', source: 'chats', n: 1, chat: facts(server) },
+    { type: 'succeeded', source: 'characters', n: 1, packs: packs(server) }
+  ]
+  return {
+    server,
+    page: events.reduce(reduce, initialActivation(facts(server))),
+    reads: { chats: { started: 1, open: [] }, characters: { started: 1, open: [] } }
+  }
+}
+
+const send = (world: World, event: ActivationEvent): World => ({ ...world, page: reduce(world.page, event) })
+
+/** A read captures the core when it starts: the oldest thing its answer can say. */
+function startRead(world: World, source: SourceName): World {
+  const reads = world.reads[source]
+  const n = reads.started + 1
+  const open = [...reads.open, { n, server: world.server }]
+  return send({ ...world, reads: { ...world.reads, [source]: { started: n, open } } }, { type: 'started', source, n })
+}
+
+function settleRead(world: World, source: SourceName, at: number, ok: boolean): World {
+  const reads = world.reads[source]
+  const read = reads.open[at]!
+  const open = reads.open.filter((_, index) => index !== at)
+  const next = { ...world, reads: { ...world.reads, [source]: { ...reads, open } } }
+  if (!ok) return send(next, { type: 'failed', source, n: read.n, error: 'down' })
+  return send(
+    next,
+    source === 'chats'
+      ? { type: 'succeeded', source, n: read.n, chat: facts(read.server) }
+      : { type: 'succeeded', source, n: read.n, packs: packs(read.server) }
+  )
+}
+
+/** The core's activation rules (src/api/chat-activation.ts), in its order. */
+function handle(world: World): World {
+  const { sent } = world.write!
+  const { server } = world
+  const refuse = (code: string): World => ({
+    ...world,
+    write: { sent, answer: { kind: 'refused', code, text: 'refused: ' + code } }
+  })
+  if (sent.pack.id === 'a' && sent.pack.revision !== `a${server.packA}`) return refuse('stale_character')
+  if (server.status !== 'pending') return refuse('chat_not_pending')
+  if (sent.revision !== facts(server).activationRevision) return refuse('stale_revision')
+  const character = sent.pack.id as 'a' | 'b'
+  return {
+    ...world,
+    server: { ...server, status: 'active', character, history: server.history + 1 },
+    write: { sent, answer: { kind: 'accepted' } }
+  }
+}
+
+/** What the hook does with an answer, or with none. */
+function arrive(world: World, answer: Answer): World {
+  const { sent } = world.write!
+  let next: World = { ...world, write: undefined }
+  next = send(next, { type: 'answered', answer })
+  if (answer.kind === 'refused') return { ...next, refusal: { sent, chosen: false } }
+  next = { ...next, unreadSince: next.reads.chats.started }
+  return startRead(next, 'chats')
+}
+
+interface Step {
+  name: string
+  run: (world: World) => World | undefined
+}
+
+const steps: Step[] = [
+  ...(['a', 'b'] as const).map((id) => ({
+    name: 'choose ' + id,
+    run: (world: World) => {
+      const next = send(world, { type: 'choose', id })
+      if (next.page === world.page) return undefined
+      return next.refusal ? { ...next, refusal: { ...next.refusal, chosen: true } } : next
+    }
+  })),
+  { name: 'preselect', run: (world) => changed(world, send(world, { type: 'preselect' })) },
+  {
+    name: 'activate',
+    run: (world) => {
+      const next = send(world, { type: 'activate' })
+      if (next.page === world.page) return undefined
+      // One click, one write: nothing is on its way, and a second click in the same frame changes nothing.
+      expect(world.write, 'a second write').toBeUndefined()
+      expect(next.page.preview, 'sent what was not shown').toBe(world.page.preview)
+      expect(reduce(next.page, { type: 'activate' }), 'a second click').toBe(next.page)
+      return { ...next, write: { sent: next.page.preview! } }
+    }
+  },
+  { name: 'core handles', run: (world) => (world.write && !world.write.answer ? handle(world) : undefined) },
+  { name: 'answer', run: (world) => (world.write?.answer ? arrive(world, world.write.answer) : undefined) },
+  // A 5xx, a truncated body or a dropped connection, whether or not the core wrote.
+  { name: 'answer lost', run: (world) => (world.write ? arrive(world, { kind: 'unknown' }) : undefined) },
+  {
+    name: 'reload',
+    run: (world) => {
+      if (world.page.phase.name !== 'refused' || SOURCES.some((source) => world.reads[source].open.length > 1))
+        return undefined
+      let next = send(world, { type: 'reload' })
+      const after = { chats: next.reads.chats.started, characters: next.reads.characters.started }
+      next = { ...next, refusal: { ...next.refusal!, after } }
+      return startRead(startRead(next, 'characters'), 'chats')
+    }
+  },
+  ...SOURCES.flatMap((source): Step[] => [
+    {
+      name: 'read ' + source,
+      run: (world) => (world.reads[source].open.length < 2 ? startRead(world, source) : undefined)
+    },
+    ...[0, 1].flatMap((at) =>
+      [true, false].map((ok) => ({
+        name: `${source} ${at} ${ok ? 'succeeds' : 'fails'}`,
+        run: (world: World) => (world.reads[source].open[at] ? settleRead(world, source, at, ok) : undefined)
+      }))
+    )
+  ]),
+  { name: 'other tab turns off', run: (world) => other(world, 'active', { status: 'pending' }) },
+  { name: 'other tab activates b', run: (world) => other(world, 'pending', { status: 'active', character: 'b' }) },
+  {
+    name: 'settings change',
+    run: (world) => (world.server.settings < 1 ? { ...world, server: { ...world.server, settings: 1 } } : undefined)
+  },
+  {
+    name: 'pack changes',
+    run: (world) => (world.server.packA < 1 ? { ...world, server: { ...world.server, packA: 1 } } : undefined)
+  }
+]
+
+const changed = (before: World, after: World) => (after.page === before.page ? undefined : after)
+
+function other(world: World, from: Server['status'], patch: Partial<Server>): World | undefined {
+  const { server } = world
+  if (server.status !== from || server.history > 2) return undefined
+  return { ...world, server: { ...server, ...patch, history: server.history + 1 } }
+}
+
+/** Checks one step and returns the world with its ledgers brought up to date. */
+function check(before: World, after: World): World {
+  let world = after
+  const { page } = world
+  const enabled = canActivate(page)
+
+  if (world.unreadSince !== undefined && page.chats.read > world.unreadSince)
+    world = { ...world, unreadSince: undefined }
+  if (before.unreadSince !== undefined && world.unreadSince === undefined)
+    expect(page.phase.name, 'read back, still unread').not.toBe('unread')
+
+  if (world.write || world.unreadSince !== undefined) expect(enabled, 'enabled while unknown or unread').toBe(false)
+  if (world.unreadSince !== undefined) expect(gated(page), 'block gone while unread').toBe(true)
+
+  // "Replies are on" is the done state: only a later read that shows the chat active reaches it.
+  if (page.phase.name === 'done' && before.page.phase.name !== 'done') {
+    expect(before.unreadSince, 'done without an answer').toBeDefined()
+    expect(page.chats.read, 'done without a later read').toBeGreaterThan(before.unreadSince!)
+    expect(page.chat.status, 'done on a chat read as pending').toBe('active')
+    expect(page.preview, 'a finished activation kept its preview').toBeNull()
+  }
+  expect(notice(page)?.text ?? '').not.toContain('Replies are on')
+
+  const { refusal } = world
+  if (refusal) {
+    const read =
+      refusal.after !== undefined &&
+      page.chats.read > refusal.after.chats &&
+      page.characters.read > refusal.after.characters
+    const left = read && (page.chat.status === 'active' || (refusal.chosen && page.phase.name !== 'refused'))
+    if (left) world = { ...world, refusal: undefined }
+    else {
+      expect(page.phase.name, 'a refusal was lost').toBe('refused')
+      expect(notice(page)?.text, 'a refusal is not shown').toContain('refused: ')
+      expect(gated(page), 'the block of a refusal is gone').toBe(true)
+      expect(enabled, 'enabled over a refusal').toBe(false)
+      if (!refusal.chosen) expect(page.preview, 'the refused preview changed').toBe(refusal.sent)
+    }
+  }
+
+  if (enabled) {
+    expect(page.chat.status).toBe('pending')
+    expect(page.preview!.revision, 'enabled with an outdated preview').toBe(page.chat.activationRevision)
+    expect(page.chats.settled, 'enabled while reading').toBe(page.chats.started)
+    expect(page.chats.error ?? page.characters.error, 'enabled after a failed read').toBeUndefined()
+  }
+  return world
+}
+
+/** One named step and its checks; nothing when it cannot happen there. */
+function take(world: World, { run }: Step) {
+  const result = run(world)
+  return result && check(world, result)
+}
+
+function after(names: string[]): World {
+  return names.reduce((world, name) => {
+    const result = take(
+      world,
+      steps.find((step) => step.name === name)!
+    )
+    expect(result, 'the start cannot take ' + name).toBeDefined()
+    return result!
+  }, start())
+}
+
+/** Every order of every enabled step up to `depth`. Worlds that are alike are walked once and counted as many. */
+function explore(from: string[], depth: number, reached: Set<string>) {
+  let layer = new Map<string, { world: World; paths: number; trail: string[] }>([
+    ['', { world: after(from), paths: 1, trail: from }]
+  ])
+  let sequences = 0
+  let worlds = 0
+  for (let level = 0; level < depth; level++) {
+    const next: typeof layer = new Map()
+    for (const { world, paths, trail } of layer.values()) {
+      for (const step of steps) {
+        let result: World | undefined
+        try {
+          result = take(world, step)
+        } catch (error) {
+          throw new Error(`${(error as Error).message}\nafter: ${[...trail, step.name].join(' > ')}`)
+        }
+        if (!result) continue
+        sequences += paths
+        reached.add(result.page.phase.name + ':' + result.page.chat.status)
+        const key = JSON.stringify(result)
+        const known = next.get(key)
+        if (known) known.paths += paths
+        else next.set(key, { world: result, paths, trail: [...trail, step.name] })
+      }
+    }
+    worlds += next.size
+    layer = next
+  }
+  return { sequences, worlds }
+}
+
+describe('activation state', () => {
+  it('counts only 400 to 499 as a refusal', () => {
+    expect([200, 300, 399, 400, 409, 499, 500, 502, undefined].filter(isRefusal)).toEqual([400, 409, 499])
+  })
+
+  const reached = new Set<string>()
+  for (const [name, from] of Object.entries(STARTS))
+    it(`holds its invariants after every step of every order, ${DEPTH} steps on from ${name}`, () => {
+      const { sequences, worlds } = explore(from, DEPTH, reached)
+      console.log(`activation state from ${name}: ${sequences} sequences of up to ${DEPTH}, ${worlds} worlds`)
+    }, 240_000)
+
+  // The walks are only worth their invariants if they get to the states these guard.
+  it('reached every state the invariants guard', () => {
+    for (const state of ['sending:active', 'refused:pending', 'refused:active', 'unread:active', 'done:active'])
+      expect(reached).toContain(state)
+  })
+})

@@ -218,6 +218,36 @@ function chatList(value: unknown): { chats: CoreChat[] } {
   return answer as { chats: CoreChat[] }
 }
 
+type CharacterList = {
+  characters: CoreCharacter[]
+  faults: { id: string; reason: string }[]
+  footerKinds: FooterKindInfo[]
+}
+
+/** Chats whose settings the Chat Settings page can draw. */
+function chatSettingsList(value: unknown): { chats: CoreChat[] } {
+  const answer = chatList(value)
+  if (!answer.chats.every((row) => isRecord(row.settings))) throw new CoreError(502, 'invalid_answer')
+  return answer
+}
+
+function characterList(value: unknown): CharacterList {
+  const answer = value as Partial<CharacterList> | null
+  const valid =
+    Array.isArray(answer?.characters) &&
+    Array.isArray(answer.faults) &&
+    Array.isArray(answer.footerKinds) &&
+    answer.characters.every(
+      (row: Partial<CoreCharacter> | null) =>
+        typeof row?.id === 'string' &&
+        typeof row.displayName === 'string' &&
+        ['repository', 'data'].includes(row.source!) &&
+        Array.isArray(row.languages)
+    )
+  if (!valid) throw new CoreError(502, 'invalid_answer')
+  return answer as CharacterList
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 const oneOf = (value: unknown, allowed: readonly string[]) => typeof value === 'string' && allowed.includes(value)
@@ -458,6 +488,8 @@ export const core = {
   tools: () => call<CoreToolCatalog>('/api/tools'),
   chats: () => call<{ chats: CoreChat[] }>('/api/chats'),
   checkedChats: () => call<unknown>('/api/chats').then(chatList),
+  settingsChats: () => call<unknown>('/api/chats').then(chatSettingsList),
+  checkedCharacters: () => call<unknown>('/api/characters').then(characterList),
   characters: () =>
     call<{ characters: CoreCharacter[]; faults: { id: string; reason: string }[]; footerKinds: FooterKindInfo[] }>(
       '/api/characters'
@@ -465,8 +497,16 @@ export const core = {
   setStatus: (chatId: string, status: CoreChat['status']) =>
     put<{ changed: boolean }>(`/api/chats/${encodeURIComponent(chatId)}/status`, { status }),
   /** Binds the previewed character and turns replies on in one write. */
-  activateChat: (chatId: string, choice: { character: string; characterRevision: string; expectedRevision: string }) =>
-    put<{ changed: boolean }>(`/api/chats/${encodeURIComponent(chatId)}/status`, { status: 'active', ...choice }),
+  activateChat: async (
+    chatId: string,
+    choice: { character: string; characterRevision: string; expectedRevision: string }
+  ) => {
+    const path = `/api/chats/${encodeURIComponent(chatId)}/status`
+    const answer = await put<unknown>(path, { status: 'active', ...choice })
+    // Anything but the receipt for this chat leaves the result unknown.
+    if (!isRecord(answer) || answer.chatId !== chatId || answer.status !== 'active')
+      throw new CoreError(502, 'invalid_answer')
+  },
   setLabel: (chatId: string, label: string) =>
     put<{ changed: boolean }>('/api/chats/' + encodeURIComponent(chatId) + '/label', { label }),
   /** `value: null` clears the row at that level, so the level above applies again. */

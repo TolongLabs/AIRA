@@ -33,9 +33,13 @@ export function personaChoices(
   return characters.filter((c) => !isStarter(c) || c.id === current)
 }
 
+/** The option a long list keeps in view: the standalone starter. */
+export const pinnedStarter = (pack: CoreCharacter, installation: StandaloneInstallationMode) =>
+  installation === 'standalone' && isStarter(pack)
+
 /** The option text of one persona. The pack's own name does not change. */
 export function personaLabel(pack: CoreCharacter, installation: StandaloneInstallationMode): string {
-  return installation === 'standalone' && isStarter(pack) ? `${pack.displayName} · starter` : pack.displayName
+  return pinnedStarter(pack, installation) ? `${pack.displayName} · starter` : pack.displayName
 }
 
 /** Settings edited elsewhere or managed by commands, never cleared from the Chats tab. */
