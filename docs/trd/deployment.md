@@ -20,7 +20,7 @@ one night.
 | `image-index`   | Assembles the exact proved manifests as `sha-<7>`, and moves `edge` if the commit is the head   | Push to `main` only                   |
 | `image`         | Requires every native job and, on `main`, the index                                             | After the native jobs                 |
 | `images-ok`     | Re-reports the image result, so a skipped or failed build still fails the gate                  | After `image`, always                 |
-| `deploy`        | [Held](#deploy-hold): reports that nothing was deployed, and fails                              | Push to `main` only                   |
+| `deploy`        | [Deploys](#deploy) the pushed image on the host, through the self-hosted runner                 | Push to `main` only                   |
 | `release`       | Version and changelog pull request from commit messages                                         | Push to `main`                        |
 | `promote`       | Tags the image the host runs `vX.Y.Z`, `vX.Y` and `stable`, after the exact commit's CI passes  | Published release or retry            |
 | `refresh`       | Rebuilds the knowledge graph and opens or updates its pull request; it never merges             | Daily, or manual                      |
@@ -630,56 +630,110 @@ Run by the operator on the host, with each step that changes the host confirmed 
 
 ## Deploy
 
-### Deploy Hold
+A push to `main` runs the `deploy` job on the host's own runner, labelled `aira-dev2`, after every image job passed.
+Deploys run one at a time under the host's `deploy.lock`, through `scripts/deploy-host.ts`. A deploy that defers or
+fails exits non-zero, so that commit is not green and cannot be promoted.
 
-Since 30 Dec 2026 no workflow deploys to the maintained host, and the host keeps the version it runs. A merge to `main`
-still builds, proves and publishes the `sha-<7>` and `edge` images. The `deploy` job then fails without reaching the
-host, a secret or the self-hosted runner, so CI on `main` is red and `promote` refuses the commit.
+The rule behind every step: **the running core serves until its successor has proved itself on a copy, and the switch
+is one short step.** The gateway sends a request again for 14 seconds, so the port may be closed for at most 12.
 
-**Runs from before the hold are not covered.** A workflow run keeps the files of its own commit. Rerunning a `ci` run
-from before this change still deploys, and rerunning a `graph` run can still merge a pull request. Never rerun one.
-Only a platform setting can prevent it, such as a required approval on the `production` environment or removing the
-runner.
+### Prepare
 
-The steps below can replace a core that is busy or in an unknown state, and they change host files first. See
-[ADR-0239](../decisions/0239-hold-merges-and-host-deploys.md). A reviewed pull request that replaces them ends the hold.
-An owner can still run `scripts/deploy-host.ts` on the host and accepts that risk. Standalone installs are not affected.
+Nothing here changes production. Any failure removes what the deploy made and leaves the running core alone.
 
-### Deploy Steps
+1. **Target.** The full commit must be the head of `main`, else `superseded`. The check repeats just before the freeze
+   and again while the core is frozen. The install folder and every file and folder the deploy writes must be this
+   user's own and not links (`unsafe_install`).
+2. **Running core.** Exactly one running container, named by its id and start time from here on. Its image, `/data`,
+   configuration and port mounts must equal what the installed Compose files resolve to, else defer as
+   `install_drift`. No container at all is [first provisioning](#first-provisioning). Any other state defers.
+3. **Image.** Pull by the digest from `image-index`, under one 20-minute budget. `AIRA_BUILD_SHA` must be the commit.
+   Tag the running image `rollback-<hex>`, so nothing can remove it. Containers are always checked by image id, never
+   by tag.
+4. **Room.** Free disk must cover two database copies plus twice the core's own stop threshold, else defer as
+   `low_disk`.
+5. **Rehearsal.** Take a verified online backup of the database into a private folder, with the character packs, and
+   the new `config.yml`. Start the new version there in [standby](#standby), on a private port and its own network,
+   with none of production's folders writable. Require health, the built page, the chat list, the owner dashboard and
+   the synthetic turn. Measure the time from its start to its first ready answer. Then remove it and the folder.
+6. **Speed.** A new version that took more than 5 seconds to be ready defers as `slow_start`, because it could not
+   switch inside the limit.
 
-What `scripts/deploy-host.ts` does when an owner runs it. Before the hold, the `deploy` job ran it on the host's own
-runner after every push to `main`, and first installed the host units and the host CLI in `~/.local/share/aira/cli/`.
-Nothing installs those now.
+### Switch
 
-![How a merge became a running container before the hold](../diagrams/release-deploy.svg)
+7. **Idle.** Wait up to `AIRA_WAIT_FOR_IDLE_MS` (default 120000) for zero active turns. An unknown count is not zero.
+8. **Arm the guard.** Write the journal, then start the [guard](#guard-and-recovery), before the first command that
+   affects the running core.
+9. **Freeze and look.** Pause the exact container. Read its database for open work: a running or batched turn, a leased
+   job, a claimed agent or photo delivery, an agent file upload, a reserved agent message. Any of them, or a failed
+   read, thaws the core and returns to step 7. Otherwise take a verified backup of the frozen database, at most 5
+   seconds, else thaw and defer. The port still accepts connections while the core is frozen; the clock below starts at
+   the kill.
+10. **Files.** Install the new `compose.yml` and `config.yml`, and select the version in `.env`, each with its original
+    in the journal. The other host files wait until step 13.
+11. **Replace.** Kill the frozen container and start the new version on the public port. Watch the port itself, not the
+    kill command's answer. The new core must be ready within 7 seconds of the kill.
+12. **Commit.** The first ready answer makes the new core live, and the journal says so. From here on it is an ordinary
+    running core, and nothing kills it without steps 7 to 9.
+13. **Host files.** Install the units, launcher and bridge. A failure restores these files and is reported as
+    `deployed_host_files_failed`; the new core stays.
+14. **Finish.** Check the site. Keep the previous image, remove older ones, append one line to `deploys.jsonl` and
+    report to ntfy. A site that does not answer is `deployed_site_failed`: an alert for the owner, not a rollback.
 
-1. If a turn is in flight, wait up to `AIRA_WAIT_FOR_IDLE_MS` (default 120000).
-2. Take a verified snapshot of the database. When no image runs yet, this step is skipped. The updater signals the core
-   and waits for the health endpoint's `snapshot` field to show a newer verified row. That field reports the newest
-   local snapshot (`deploy`, `timer` or `migration`), never an off-site copy or a check, which follow a snapshot at once
-   and would hide it.
-3. Pull `sha-<7>` under one 20-minute budget across up to 3 attempts. The first attempt gets 3 minutes, so a stalled
-   first connection retries quickly; each later attempt gets the time left. When the budget runs out or all 3 attempts
-   fail, the deploy fails as `pull_failed` before `.env` is touched. Otherwise
-   atomically replace `AIRA_VERSION` and `AIRA_IMAGE` in the install's `.env` (every other line kept; a missing key is
-   appended), and recreate the container. Start-up runs migrations inside a transaction.
-4. Poll the health endpoint until ready, up to `AIRA_HEALTH_TIMEOUT_MS` (default 60000), and verify the built page, core chat list and
-   authenticated owner dashboard. Inside the running container, start an isolated gateway with a temporary database,
-   the example pack and a deterministic model. Send a tool-bearing, scope-marked DM fixture over HTTP. Require both
-   the expected answer and a delivered turn row. The probe never sends a WhatsApp message.
-5. On success: keep the previous image for rollback and remove older ones, append one JSON line (`from`, `to`,
-   `outcome`, `reason`) to `deploys.jsonl` in the install folder, then post the result to the host's ntfy. When
-   `AIRA_NTFY_URL` is unset no post is made, and the same text also goes to stderr.
-6. On failure: start the previous image, append the record, post the failure, and fail the job. No data is
-   restored, because a migration keeps the previous release working. See [Persistence](storage.md#migrations).
+**If the new core is not ready in step 11,** kill it, restore the files of step 10 and start the previous image. That
+is safe because the new core never answered, and it leaves 5 seconds of the 12 for the previous version. The previous
+version is left running even when it is slow, and the outcome is `rollback_failed` if it is not ready after
+`AIRA_HEALTH_TIMEOUT_MS`. No data is restored: a migration keeps the previous release working. See
+[Persistence](storage.md#migrations).
 
-- **The repository is public.** No workflow file on `main` selects the self-hosted runner or the `production`
-  environment while the hold lasts. Workflows from forks and outside contributors need the owner's approval before they
-  run.
-- The script deploys main-branch SHA images. The user timer follows release tags. They share a host
-  `flock` for the full deployment, including rollback. A mutable running tag is pinned to its image ID before
-  a pull. With a stopped core, take a fresh verified SQLite backup from the host volume. A failed restore or
-  an unhealthy previous version is recorded as `rollback_failed`.
+### Standby
+
+`AIRA_STANDBY=1` starts a core that serves the gateway and the site but no background work: no research, memory or
+feedback worker, no scheduled snapshot, off-host copy or retention pass, no agents listener or sweep, and no gateway
+file. Only the rehearsal uses it, on its copy. A core on the public port that reports `standby` is a failure.
+
+The agents proxy is a separate Compose project that finds the core by name on the core's network. The rehearsal never
+joins that network, and a deploy never touches that project or takes the core's project down.
+
+### Guard and Recovery
+
+- The guard is a small process that outlives the deploy. It holds no lock while the deploy lives. When the deploy ends
+  without closing the journal, it takes the deploy lock and then keeps looking for two minutes, because a Docker
+  command that was already sent can still land. It thaws the recorded container if it is paused. If no core runs, it
+  restores the files of step 10 when the journal is not committed, and starts the version that `.env` then selects.
+- The next deploy finds an open journal before it does anything else. A committed one is closed. Otherwise it finishes
+  what the guard does, and stops as `recovered`. It never kills a running core.
+- A journal is private, holds a hash for each file it covers, and is opened without following links. One that is
+  incomplete or names an unexpected path is refused, and deploys stop until an owner looks.
+- A file that an owner changed after the deploy wrote it keeps the owner's content. Only the two version lines of
+  `.env` go back.
+- `--recover`, run by the owner on the host, deploys when the core is stopped. It refuses a core that is running,
+  restarting, paused or unreadable.
+
+### First Provisioning
+
+With no container and no database, there is nothing to protect. Install the files, start the version and check it. If
+the process dies, the next run adopts a running container whose image is the recorded one, and never kills it.
+
+### Deploy Limits
+
+- A core that hangs in a turn, or a host without a working Docker, defers every deploy until an owner acts.
+- If Docker takes longer than the budget to release the port or start a container, a message in that time can fail after
+  the gateway's last retry. The sender then sees the gateway's failure line. Nothing on this host can hold the port
+  before Docker releases it.
+- An agent command is held by the gateway for up to 30 seconds, longer than the switch. A waiting agent client connects
+  again.
+- While the legacy photo route is on, defer as `photo_route_active`: that adapter gives up after 5 seconds. The owner
+  can accept that loss with `AIRA_DEPLOY_ACCEPT_PHOTO_LOSS=1` in the install's `.env`.
+- Never rerun an old deploy job. A run from before this contract executes its own old script.
+- Logs name a failed command and its exit code, or a fixed category, never its output.
+- **The repository is public.** The runner takes only the `deploy` job, only on a push to `main`, inside the
+  `production` environment and the `aira-deploy` concurrency group. Outside workflows need the owner's approval to run.
+- The user timer follows release tags and shares the `flock`.
+
+**The rehearsal command** is `bun tests/install/host-upgrade.ts --image <running image>`. It runs the real script
+against disposable containers under constant synthetic traffic, kills it at the worst points, and fails when a message
+is lost, repeated or answered twice. The model, the owner service, `systemctl` and the head of `main` are fakes.
 
 ### Standalone stable update
 
