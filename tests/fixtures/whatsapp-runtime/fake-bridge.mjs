@@ -24,7 +24,7 @@ emit({ event: 'ignored', reason: 'allowlist_mismatch', chatId: '1234567@s.whatsa
 process.stdout.write('x'.repeat(70_000) + '\n')
 emit({ event: 'started', session })
 if (pairOnly) emit({ event: 'qr', qr: 'placeholder-pairing-payload' })
-else {
+else if (!existsSync(join(home, 'mute'))) {
   connected()
   // The connection is gone again before the runtime can report it.
   if (existsSync(join(home, 'flap'))) emit({ event: 'disconnected', reason: 408 })
@@ -39,6 +39,14 @@ setInterval(() => {
     writeFileSync(join(session, 'creds.json'), JSON.stringify({ ...syntheticCreds(), sentinel: 'sentinel-secret' }))
     connected()
     process.exit(0)
+  }
+  if (trigger === 'scanned') {
+    writeFileSync(join(session, 'creds.json'), JSON.stringify(syntheticCreds()))
+    connected()
+  }
+  if (trigger === 'connect-and-die') {
+    connected()
+    setTimeout(() => process.exit(1), 100)
   }
   if (trigger === 'crash') process.exit(1)
   if (trigger === 'passkey') process.exit(78)

@@ -90,7 +90,8 @@ describe('two runtimes and a restarted core', () => {
         async sync(body) {
           if (net.down) return undefined
           const answer = await real.sync(body)
-          reports.push({ account: (body as { account: string | null }).account, answered: answer !== undefined })
+          const { account } = body as { account: { id: string } | null }
+          reports.push({ account: account?.id ?? null, answered: answer !== undefined })
           return answer
         },
         event: async (body) => !net.down && real.event(body)
@@ -242,7 +243,13 @@ describe('two runtimes and a restarted core', () => {
       [503, 'starting', false],
       [409, 'stale_event', true],
       [409, 'bundle_mismatch', true],
-      [400, 'invalid_body', true]
+      [400, 'invalid_body', true],
+      [503, 'whatsapp_unavailable', true],
+      [401, 'gateway_auth_required', true],
+      [400, 'gateway_malformed', true],
+      [503, 'service_unavailable', false],
+      [500, 'gateway_failed', false],
+      [409, 'some_other_code', false]
     ] as const) {
       const server = createServer((_request, response) =>
         response.writeHead(status).end(JSON.stringify({ error: { code } }))
