@@ -258,6 +258,20 @@ export function StandaloneHealth() {
 
 /** A direct link to a host-only destination in standalone: a clear
  *  capability-unavailable message that makes no host request. */
+/** Agents is on in the configuration, but nothing carries it: `agentsReason` in docs/trd/agents.md. */
+export function AgentsTransportMissing() {
+  return (
+    <Section title="Agents">
+      <Empty>
+        Agents is on, but no connected Hermes profile offers it right now. Nobody can use it until one does.
+      </Empty>
+      <p className="m-0">
+        <a href={dashboardHref('system/health')}>Check the Hermes Route</a>
+      </p>
+    </Section>
+  )
+}
+
 export function CapabilityUnavailable({ label }: { label: string }) {
   return (
     <Section title={label}>

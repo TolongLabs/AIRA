@@ -5,7 +5,8 @@ import {
   ChatSettingsViewModel,
   personaChoices,
   personaLabel,
-  READ_ONLY_SETTINGS
+  READ_ONLY_SETTINGS,
+  standaloneChatFeature
 } from '../../site/src/lib/chat-view-model.js'
 import { type CoreCharacter, type CoreChat, CoreError, reasonText } from '../../site/src/lib/core.js'
 import { ACTIVATION_REFUSALS } from '../../src/api/chat-activation.js'
@@ -193,6 +194,23 @@ describe('ChatSettingsViewModel wakeNames', () => {
   it('returns empty when no boundPack or nameCall names exist', () => {
     const vm = new ChatSettingsViewModel(makeChat(), [])
     expect(vm.wakeNames()).toEqual([])
+  })
+})
+
+describe('standaloneChatFeature', () => {
+  const none = { reportDocuments: false, inboundMedia: false, outboundPhotos: false, scheduler: false, agents: false }
+
+  it('offers Agents only while the core holds the capability, and never for groups', () => {
+    expect(standaloneChatFeature('features.agents', none)).toBe(false)
+    expect(standaloneChatFeature('features.agents', { ...none, agents: true })).toBe(true)
+    expect(standaloneChatFeature('features.agents', { ...none, agents: true }, 'dm')).toBe(true)
+    expect(standaloneChatFeature('features.agents', { ...none, agents: true }, 'group')).toBe(false)
+  })
+
+  it('lets the Agents capability open no other switch', () => {
+    const open = (agents: boolean) =>
+      CHAT_FEATURE_DEFINITIONS.filter((f) => standaloneChatFeature(f.key, { ...none, agents })).map((f) => f.key)
+    expect(open(true).filter((key) => !open(false).includes(key))).toEqual(['features.agents'])
   })
 })
 

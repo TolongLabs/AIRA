@@ -83,10 +83,12 @@ export interface StandaloneCapabilities {
   inboundMedia?: boolean
   /** Absent on older cores; only explicit true enables Send Web Photos. */
   outboundPhotos?: boolean
+  /** Absent on older cores; only explicit true shows Agents. */
+  agents?: boolean
 }
 
 export type StandaloneControls = Required<
-  Pick<StandaloneCapabilities, 'reportDocuments' | 'inboundMedia' | 'outboundPhotos' | 'scheduler'>
+  Pick<StandaloneCapabilities, 'reportDocuments' | 'inboundMedia' | 'outboundPhotos' | 'scheduler' | 'agents'>
 >
 
 export interface CoreHealth {
@@ -104,6 +106,8 @@ export interface CoreHealth {
   /** What stops every ordinary reply although the core answers. */
   repliesBlocked?: 'storage_failing' | 'no_characters' | 'budget_reached' | null
   capabilities?: StandaloneCapabilities
+  /** Present only while Agents is on and the attached profile does not offer it. */
+  agentsReason?: 'agents_transport_missing'
   hermes?: StandaloneHermes
 }
 

@@ -76,12 +76,14 @@ export const CHAT_FEATURE_DEFINITIONS: readonly ChatFeatureDefinition[] = [
 ]
 
 // Standalone enables text features and explicitly negotiated portable operations.
-export const standaloneChatFeature = (key: string, controls: StandaloneControls) =>
+export const standaloneChatFeature = (key: string, controls: StandaloneControls, scope?: 'global' | 'dm' | 'group') =>
   ['features.search', 'features.social', 'features.autoEffort'].includes(key) ||
   (key === 'features.reports' && controls.reportDocuments) ||
   (key === 'features.media' && controls.inboundMedia) ||
   (key === 'features.photos' && controls.outboundPhotos) ||
-  (key === 'features.reminders' && controls.scheduler)
+  (key === 'features.reminders' && controls.scheduler) ||
+  // Standalone runs Agents in direct messages only (docs/trd/agents.md#standalone-limits).
+  (key === 'features.agents' && controls.agents && scope !== 'group')
 
 /** Presentation and validation helpers for one chat's resolved settings row. */
 export class ChatSettingsViewModel {
