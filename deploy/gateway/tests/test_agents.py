@@ -253,8 +253,8 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         rest = [e for e in events if e["text"] not in codes]
         self.assertEqual([e["text"] for e in rest], [short["body"], *queued, "fixture"])
         self.assertEqual([e["text"] for e in events if e["text"] in codes], codes)
-        self.assertIs(events[0]["approvalOnly"], True)
-        self.assertTrue(all("approvalOnly" not in e for e in events[1:]))
+        self.assertIs(rest[0]["approvalOnly"], True)
+        self.assertEqual(sum("approvalOnly" in e for e in events), 1)
         self.assertEqual(rest[-1]["quotedMid"], "card")
 
     async def test_approval_requires_enabled_chat_and_boolean_flag(self):
@@ -488,33 +488,55 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             await self.stop()
         self.assertEqual(self.adapter._aira_agents.notices, set())
 
-    async def test_shutdown_also_ends_a_notice_made_while_it_stops(self):
-        post, trying, ended = agents._post, asyncio.Event(), []
+    async def ending(self, stop):
+        """Runs ``stop`` while one notice is being sent and a queue makes another as it is cancelled."""
+        drop, notice, taking, sent = agents._drop, agents._notice, asyncio.Event(), []
 
-        async def answered_anyway(adapter, route, body):
-            if route != "ingress":
-                return await post(adapter, route, body)
-            trying.set()
+        async def take(adapter, item):
+            if item.message["messageId"] == "first":
+                await drop(adapter, MARKS[0], item.message)
+                return True
+            taking.set()
             try:
                 await asyncio.sleep(30)
-            except asyncio.CancelledError:
-                pass  # the refusal arrived in the same turn as the shutdown
-            return {"accepted": False}
+            except asyncio.CancelledError:  # core's refusal arrived in the same turn as the shutdown
+                await drop(adapter, MARKS[0], item.message)
+            return True
+
+        def counted(adapter, chat, text):
+            sent.append(chat)
+            return notice(adapter, chat, text)
 
         async def slow(adapter, route, body=None):
-            try:
-                await asyncio.sleep(30)
-            finally:
-                ended.append(route)
+            await asyncio.sleep(30)
 
-        with patch.object(agents, "_post", answered_anyway), patch.object(agents, "_bridge", slow):
-            self.assertEqual(await self.before(message("link 7K4P")), [])
-            await asyncio.wait_for(trying.wait(), 2)
+        with patch.object(agents, "_take", take), patch.object(agents, "_notice", counted), \
+                patch.object(agents, "_bridge", slow):
             before = asyncio.all_tasks()
-            await self.stop()
-            left = asyncio.all_tasks() - before
-        self.assertEqual(left, set())
+            await self.before(message("link 7K4P", mid="first"), message("no 1234", mid="second"))
+            await asyncio.wait_for(taking.wait(), 2)
+            await stop(self.adapter._aira_agents.worker)
+            self.assertEqual(asyncio.all_tasks() - before, set())
+        self.assertEqual(len(sent), 2)
         self.assertEqual(self.adapter._aira_agents.notices, set())
+
+    async def test_shutdown_also_ends_a_notice_made_while_it_stops(self):
+        await self.ending(lambda worker: self.stop())
+
+    async def test_a_cancel_during_the_cleanup_leaves_no_notice(self):
+        async def stop(worker):
+            # The loop ends by itself first, and the cancel then meets the cleanup at every possible step.
+            self.adapter._shutting_down = True
+            self.adapter._aira_agents.wake.set()
+            for _ in range(self.turns):
+                await asyncio.sleep(0)
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
+        for self.turns in range(12):
+            with self.subTest(turns=self.turns):
+                self.adapter._shutting_down, self.adapter._aira_agents = False, None
+                await self.ending(stop)
 
     async def test_a_cancelled_worker_leaves_no_queue_without_a_consumer(self):
         self.answers["ingress"] = OSError()
