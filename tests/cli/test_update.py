@@ -5,6 +5,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+import uuid
 from contextlib import ExitStack, closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -371,14 +372,15 @@ class UpdateTests(unittest.TestCase):
     def test_runtime_failure_is_a_warning_and_keeps_the_update(self):
         self.runtime_receipt()
         for failure, code in ((prereq_error("disk_space", "Full.", "test"), "disk_space"),
-                              (OSError("fixture"), "whatsapp_move_failed")):
+                              (OSError("fixture"), "whatsapp_move_failed"),
+                              (KeyError("fixture"), "whatsapp_move_failed")):
             with self.subTest(code=code):
                 self.active, self.manifest.imageId = self.OLD, self.OLD
                 install.write_manifest(self.home, self.manifest)
                 private(self.home / ".env", "AIRA_IMAGE='fixture'\nAIRA_VERSION='old'\n")
                 with patch.object(whatsapp, "plan", side_effect=failure):
                     result = update.update_command(SimpleNamespace(image=None), self.home, self.manifest,
-                                                   ("6" if code == "disk_space" else "7") * 32)
+                                                   uuid.uuid4().hex)
                 self.assertEqual(result["outcome"], "ok", result)
                 self.assertEqual(result["warnings"], [
                     f"{code}: the WhatsApp runtime was not moved; run aira whatsapp prepare --apply."])

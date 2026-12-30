@@ -18,12 +18,16 @@ services:
     security_opt:
       - no-new-privileges
     mem_limit: 512m
+    # The image's own check asks for the core's port.
+    healthcheck:
+      disable: true
     environment:
       AIRA_LINK_URL: http://aira:9881
       AIRA_LINK_TOKEN_FILE: /run/aira/whatsapp-link.token
       AIRA_BRIDGE_DIR: /bridge
       AIRA_SESSION_DIR: /session
       AIRA_BUNDLE_ID: '@BUNDLE_ID@'
+      AIRA_TREE_ID: '@TREE_ID@'
     volumes:
       - type: bind
         source: '@BUNDLE@'
