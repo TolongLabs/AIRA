@@ -102,35 +102,45 @@ jobs:
       - name: Scan repository history
         run: '"$RUNNER_TEMP/gitleaks" git --redact --no-banner .'
 
-  # A pull request that changes only documents and the committed graph skips the native `qa-*` jobs.
-  # The build and every required check still run, so the ruleset stays satisfied. A push to `main` always runs the
-  # full gate, because `deploy` needs the image this job publishes.
+  # Every pull request runs the native `qa-*` jobs, except a graph refresh that the base commit's copy of
+  # `scripts/ci/pr_scope.py` rebuilds and finds equal (docs/trd/deployment.md#reproduced-graph-refresh).
+  # Keep the default checkout path: graph.yml builds there, and Graphify puts the path into some node ids.
   image-scope:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: read
-      pull-requests: read
     outputs:
-      docs_only: ${{ steps.scope.outputs.docs_only }}
+      graph_only: ${{ steps.scope.outputs.graph_only }}
     steps:
-      - name: Decide whether the pull request changes only documents
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          clean: true
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Decide which native jobs may skip
         id: scope
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          EVENT: ${{ github.event_name }}
-          PR: ${{ github.event.number }}
-          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          REPOSITORY: ${{ github.repository }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
-          docs_only=false
-          if [ "$EVENT" = pull_request ]; then
-            gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename' > "$RUNNER_TEMP/files.txt"
-            test -s "$RUNNER_TEMP/files.txt"
-            non_docs="$(grep -Evc '^(docs/|graphify-out/)|\.md$' "$RUNNER_TEMP/files.txt" || true)"
-            if [ "${non_docs:-1}" -eq 0 ]; then docs_only=true; fi
+          if [ "$EVENT_NAME" != pull_request ] || [ ! -f scripts/ci/pr_scope.py ]; then
+            echo 'graph_only=false' >> "$GITHUB_OUTPUT"
+            echo 'Full native QA: no job may skip.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          echo "Document-only pull request: $docs_only"
+          # Objects only: nothing from the head is checked out. Without them the script answers full QA.
+          git fetch --no-tags origin "$HEAD_SHA" || echo '::warning::Cannot fetch the head commit.'
+          python3 -I scripts/ci/pr_scope.py
 
   image-build:
     needs: [image-scope]
@@ -271,7 +281,7 @@ jobs:
 
   qa-install:
     needs: [image-scope, image-build]
-    if: needs.image-scope.outputs.docs_only != 'true'
+    if: needs.image-scope.outputs.graph_only != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -379,7 +389,7 @@ jobs:
 
   qa-attachments:
     needs: [image-scope, image-build]
-    if: needs.image-scope.outputs.docs_only != 'true'
+    if: needs.image-scope.outputs.graph_only != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -470,7 +480,7 @@ jobs:
 
   qa-rollback:
     needs: [image-scope]
-    if: needs.image-scope.outputs.docs_only != 'true'
+    if: needs.image-scope.outputs.graph_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -735,7 +745,8 @@ jobs:
     steps:
       - name: Require every native image job
         env:
-          DOCS_ONLY: ${{ needs.image-scope.outputs.docs_only }}
+          GRAPH_ONLY: ${{ needs.image-scope.outputs.graph_only }}
+          IMAGE_SCOPE_RESULT: ${{ needs.image-scope.result }}
           IMAGE_BUILD_RESULT: ${{ needs.image-build.result }}
           QA_INSTALL_RESULT: ${{ needs.qa-install.result }}
           QA_ATTACHMENTS_RESULT: ${{ needs.qa-attachments.result }}
@@ -752,9 +763,13 @@ jobs:
             fi
           }
           require_qa() {
-            if [ "$DOCS_ONLY" = true ] && [ "$2" = skipped ]; then return 0; fi
+            # Only a pull request, where nothing is published, may skip.
+            if [ "$GRAPH_ONLY" = true ] && [ "$EXPECTED_PUBLISH_RESULT" = skipped ] && [ "$2" = skipped ]; then
+              return 0
+            fi
             require_result "$1" "$2" success
           }
+          require_result image-scope "$IMAGE_SCOPE_RESULT" success
           require_result image-build "$IMAGE_BUILD_RESULT" success
           require_qa qa-install "$QA_INSTALL_RESULT"
           require_qa qa-attachments "$QA_ATTACHMENTS_RESULT"

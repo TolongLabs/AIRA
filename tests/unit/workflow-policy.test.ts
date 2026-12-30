@@ -12,6 +12,7 @@ interface Step {
   if?: string
   uses?: string
   run?: string
+  with?: Record<string, unknown>
 }
 
 interface Job {
@@ -278,7 +279,8 @@ esac
 describe('image gate', () => {
   const gate = (overrides: Record<string, string>) =>
     runStep('image', 'Require every native image job', {
-      DOCS_ONLY: 'false',
+      GRAPH_ONLY: 'false',
+      IMAGE_SCOPE_RESULT: 'success',
       IMAGE_BUILD_RESULT: 'success',
       QA_INSTALL_RESULT: 'success',
       QA_ATTACHMENTS_RESULT: 'success',
@@ -292,6 +294,29 @@ describe('image gate', () => {
   it('passes a pull request with publish and index skipped', () => {
     const skipped = { IMAGE_PUBLISH_RESULT: 'skipped', IMAGE_INDEX_RESULT: 'skipped' }
     expect(gate({ ...skipped, EXPECTED_PUBLISH_RESULT: 'skipped' }).exit).toBe(0)
+  })
+
+  const prOnly = { IMAGE_PUBLISH_RESULT: 'skipped', IMAGE_INDEX_RESULT: 'skipped', EXPECTED_PUBLISH_RESULT: 'skipped' }
+  const shards = ['QA_INSTALL_RESULT', 'QA_ATTACHMENTS_RESULT', 'QA_ROLLBACK_RESULT']
+
+  it.each(shards)('accepts a skipped %s on a pull request only with the graph decision', (shard) => {
+    const skipped = { ...prOnly, [shard]: 'skipped' }
+    expect(gate(skipped).exit).not.toBe(0)
+    expect(gate({ ...skipped, GRAPH_ONLY: '' }).exit).not.toBe(0)
+    expect(gate({ ...skipped, GRAPH_ONLY: 'true' }).exit).toBe(0)
+    expect(gate({ ...prOnly, GRAPH_ONLY: 'true', [shard]: 'cancelled' }).exit).not.toBe(0)
+    expect(gate({ ...prOnly, GRAPH_ONLY: 'true', [shard]: 'failure' }).exit).not.toBe(0)
+  })
+
+  it.each(['failure', 'cancelled', 'skipped'])('fails when image-scope finished as %s', (result) => {
+    const outcome = gate({ ...prOnly, GRAPH_ONLY: 'true', IMAGE_SCOPE_RESULT: result })
+    expect(outcome.exit).not.toBe(0)
+    expect(outcome.stdout).toContain(`image-scope finished as ${result}`)
+  })
+
+  it.each(shards)('never accepts a skipped %s on a push to main', (shard) => {
+    expect(gate({ [shard]: 'skipped' }).exit).not.toBe(0)
+    expect(gate({ [shard]: 'skipped', GRAPH_ONLY: 'true' }).exit).not.toBe(0)
   })
 
   it('requires the index on a push to main', () => {
@@ -352,6 +377,49 @@ else echo '${JSON.stringify({ 'linux/amd64': child, 'linux/arm64': child })}'; f
     writeFileSync(file('output'), '')
     expect(run().status).not.toBe(0)
     expect(readFileSync(file('output'), 'utf8')).toBe('')
+  })
+})
+
+describe('graph refresh exception', () => {
+  const scope = ci.jobs['image-scope']!
+  const checkouts = (job: Job) => job.steps!.filter((step) => step.uses?.startsWith('actions/checkout@'))
+  const decide = scope.steps!.find((step) => step.name === 'Decide which native jobs may skip')!
+
+  it('rebuilds at the default checkout path in both workflows', () => {
+    for (const job of [scope, workflows['graph.yml']!.jobs['refresh']!]) {
+      expect(checkouts(job)).toHaveLength(1)
+      expect(Object.keys(checkouts(job)[0]!.with!)).not.toContain('path')
+      expect(Object.keys(checkouts(job)[0]!.with!)).not.toContain('repository')
+    }
+  })
+
+  it('takes the Graphify version from one file', () => {
+    const file = 'scripts/ci/graphify-requirement.txt'
+    expect(files['graph.yml']).toContain(`pipx install "$(cat ${file})"`)
+    expect(readFileSync('scripts/ci/pr_scope.py', 'utf8')).toContain(`REQUIREMENT = "${file}"`)
+    expect(`${files['graph.yml']}${files['ci.yml']}`).not.toContain('graphifyy')
+  })
+
+  it("runs the base commit's copy of the script", () => {
+    expect(checkouts(scope)[0]).toMatchObject({
+      if: "github.event_name == 'pull_request'",
+      with: {
+        ref: expect.stringContaining('github.event.pull_request.base.sha'),
+        'fetch-depth': 0,
+        'persist-credentials': false
+      }
+    })
+    expect(decide.run).toContain('python3 -I scripts/ci/pr_scope.py')
+    expect(decide.run).not.toMatch(/\$\{\{|git (checkout|switch|reset|merge)/)
+  })
+
+  it.each(['push', 'pull_request'])('grants no skip on %s without a script in the checkout', (event) => {
+    const dir = tmpDir('aira-scope-test-')
+    const output = join(dir, 'output')
+    const env = { ...process.env, EVENT_NAME: event, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: '/dev/null' }
+    const result = spawnSync('bash', ['-euo', 'pipefail', '-c', decide.run!], { cwd: dir, env, timeout: 5000 })
+    expect(result.status).toBe(0)
+    expect(readFileSync(output, 'utf8')).toBe('graph_only=false\n')
   })
 })
 
