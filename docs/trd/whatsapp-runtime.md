@@ -67,9 +67,10 @@ loopback address with a random per-start token.
 
 Preparation never reads, adopts, patches, updates or stops another Hermes installation, profile or container.
 
-A record that is larger than its reader takes, holds more than 64 opening brackets, names a field twice or has a
-`schemaVersion` that is not an integer is damage. The host receipt, the attachment records and the update record are
-then `whatsapp_state_conflict`, also while the core reports a connected route, on every Python version.
+A record that is larger than its reader takes, holds more than 64 opening brackets, names a field twice, has a
+`schemaVersion` that is not an integer or is no valid JSON is damage. The host receipt, the attachment records and the
+update record are then `whatsapp_state_conflict`, also while the core reports a connected route, on every Python
+version.
 
 The host account that owns the installation is trusted: it can read the session and replace any file. These rules stop
 other accounts, containers, remote parties, mistakes, damage, restored backups and interrupted work. They do not claim
@@ -101,8 +102,11 @@ directory, which its owner can delete. `status` checks this before it looks at a
 does not list is not this installation's either: no authenticated request is made for it, not even one under the
 manifest's project name, and `status` and `remove` right before each such request, also before a repeated one, prove
 three things again: the project lists exactly that file, the container that was observed is still `running`, and it
-still publishes the same loopback mapping. Anything else sends nothing. The `aira whatsapp` commands are for a
-standalone installation only: on any other they answer `standalone_required` before they observe or ask anything.
+still publishes the same loopback mapping. One answer of `docker inspect` about exactly that container decides the last
+two, and it is the last call before the request: the mapping that Docker saved for a stopped container never counts.
+Anything else sends nothing. The `aira whatsapp` commands are for a standalone installation only: on any other they
+answer `standalone_required` before they observe or ask anything, and check it again on the manifest that they read
+under the lock.
 
 The Compose project must have exactly the rendered file, without an override. That file is generated: preparation
 overwrites it and removal deletes it, with any edit in it. Compose always gets exactly that path, never a file that it
@@ -119,12 +123,14 @@ exempt, as the identities recorded when they were made. Otherwise it publishes n
 proves that the stored file is still the one it wrote last, and so is the Compose file. An earlier bundle is pruned only
 while it is the directory that the plan found and, as asked again right then, no container mounts it. A container that
 is not the runtime's and mounts it, or a parent of it inside `<home>/whatsapp`, is a refusal: the bundle and its receipt
-entry stay. A change found then stops the preparation, which deletes and writes nothing more. Staging takes minutes, so
-three checks are made three times, in the plan, after publication and right before the container starts: that the
-directory is still ours, that it holds no host mount, and that no container reaches the session. After the last of them
-preparation checks the core's three private credentials again, and that the Compose file is still what it renders from
-what is there, and nothing but the start follows. A foreign mount or a credential that changed since the plan stops it,
-and nothing starts. A finished preparation leaves one bundle.
+entry stay. A publication that fails puts the earlier receipt back only when the new bundle is proved gone from its
+published path. Taking a runtime down removes only the containers that were approved, or without an approval proved
+under the lock: another one in the last proof stops it. A change found then stops the preparation, which deletes and
+writes nothing more. Staging takes minutes, so three checks are made three times, in the plan, after publication and
+right before the container starts: that the directory is still ours, that it holds no host mount, and that no container
+reaches the session. After the last of them preparation checks the core's three private credentials again, and that the
+Compose file is still what it renders from what is there, and nothing but the start follows. A foreign mount or a
+credential that changed since the plan stops it, and nothing starts. A finished preparation leaves one bundle.
 
 When the state has changed between the shown plan and the lock, an attended command stops with
 `whatsapp_state_conflict` and asks the owner to repeat it. A confirmation covers exactly the containers, files,
@@ -139,8 +145,9 @@ two containers, preparation takes both down once the new bundle is published and
 Removal deletes only the entries of the directory that it proved under the lock. An entry that has appeared or was
 replaced since then is `whatsapp_state_conflict`, and nothing more is deleted. The session goes first. Before anything
 goes, the last inventory must show no container of the runtime at all, and everything that is left must be what was
-approved, or without an approval what was there once nothing wrote any more, whether a container existed or not. A
-bundle that another container mounts stops a removal before its first deletion.
+approved, or without an approval what was there once nothing wrote any more, read once and compared with that one
+reading from then on, whether a container existed or not. A bundle that another container mounts stops a removal before
+its first deletion.
 
 Only a file that does not exist is absent. A receipt or runtime directory that cannot be looked up stops `prepare`,
 `remove`, `status` and `attach-hermes` with `whatsapp_state_conflict`, and gives `aira update` a warning. An attachment
@@ -158,19 +165,22 @@ registry is `image_unsupported`. The native platform gate, which setup shares, k
 that Docker does not define, an invalid published port, an empty bind source, more than one answer where one is
 expected, and a restart policy that cannot be inspected are such answers too. A published host is checked as Docker
 wrote it, only a mount of a type that Docker defines, other than `bind`, may lack a source, and a container count that
-fails or is no number is refused at once: only a valid count that differs is asked again. So are a repeated JSON field,
-a blank project listing, more than one core container, a port binding field that is not text, a port that is not plain
-decimal digits and a bind source that is not an absolute path. A host without `systemctl` is not: whether Docker starts
-at boot is then unknown, as for every other command. `aira status` and `aira doctor` are not held to these checks.
+fails or is no number is refused at once: only a valid count that differs is asked again, and a failed inspection is
+refused. Of a published port only the line ending is removed before the whole answer is matched. So are a repeated JSON
+field, a blank project listing, more than one core container, a port binding field that is not text, a port that is not
+plain decimal digits and a bind source that is not an absolute path. A host without `systemctl` is not: whether Docker
+starts at boot is then unknown, as for every other command. `aira status` and `aira doctor` are not held to these
+checks.
 
-Staging directories carry the installation id in their name. The command deletes nothing below a mount point and
-nothing that it cannot prove to be its own. One final proof stands before every deletion below `<home>/whatsapp`,
-before the receipt goes, before a runtime is taken down and before it starts, with or without a container. After the
-last question to Docker it compares everything that is left: the directory is ours and holds no host mount, every entry
-has the device and inode it had, and while no bridge can write the session, the session holds the same content. No other
-container may mount the session, or what is about to be deleted, or a parent of it inside `<home>/whatsapp`. When the
-proof fails, the command changes nothing more and answers `whatsapp_state_conflict`. In the clean-up after a failure,
-the staged files then stay, and the command reports that first failure.
+Staging directories carry the installation id in their name. The command deletes nothing below a mount point and nothing
+that it cannot prove to be its own. One final proof stands before every deletion below `<home>/whatsapp`, before the
+receipt goes, before a runtime is taken down and before it starts, with or without a container. After the last question
+to Docker it compares everything that is left: the directory is ours and holds no host mount, every entry has the device
+and inode it had, and while no bridge can write the session, the session holds the same content. No other container may
+mount the session, or what is about to be deleted, file or directory, anything below it, by device and inode, or a
+parent of it inside `<home>/whatsapp`. Everything that one command is about to delete is checked before the first of it
+goes. When the proof fails, the command changes nothing more and answers `whatsapp_state_conflict`. In the clean-up
+after a failure, the staged files then stay, and the command reports that first failure.
 
 Results follow [CLI Results and Commands](deployment.md#cli-results-and-commands). The plan refuses, before any write:
 

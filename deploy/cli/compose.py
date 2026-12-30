@@ -292,8 +292,9 @@ def published_bindings(home, project, strict=False):
         for target in (9881, 9890):
             code, out, _ = compose_run(home, project, ["port", "aira", str(target)], timeout_s=20)
             binding = _binding(out) if code == 0 else None
-            host, _, port = out.strip().rpartition(":")
-            if binding and (not strict or _exact(host, port, bracketed=True)):
+            # Only the line ending goes; the whole rest must be one binding.
+            answer = re.fullmatch(r"(\[[^\[\]]*\]|[^\[\]:\s]*):([0-9]+)", out.removesuffix("\n"))
+            if binding and (not strict or answer and _exact(answer[1], answer[2], bracketed=True)):
                 result[target] = binding
             elif strict:
                 raise RunError("invalid_output")
@@ -322,6 +323,31 @@ def published_bindings(home, project, strict=False):
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
             if strict:
                 raise RunError("invalid_output") from exc
+    return result
+
+
+def live_bindings(container):
+    """State and published mappings of exactly this container, in one answer. None when it does not run. The mapping
+    that Docker saved for a stopped container is never read here."""
+    code, out, _ = run(["docker", "inspect", "--format",
+                        '{"state":{{json .State.Status}},"ports":{{json .NetworkSettings.Ports}}}', container], 20)
+    try:
+        value = json.loads(out, object_pairs_hook=unique_fields)
+        if code != 0 or value["state"] not in CONTAINER_STATES:
+            raise ValueError()
+        if value["state"] != "running":
+            return None
+        result = {}
+        for target in (9881, 9890):
+            candidates = value["ports"].get(f"{target}/tcp")
+            if candidates is None:
+                continue
+            if not isinstance(candidates, list) or len(candidates) != 1 or not _exact(
+                    candidates[0]["HostIp"], candidates[0]["HostPort"]):
+                raise ValueError()
+            result[target] = (candidates[0]["HostIp"], int(candidates[0]["HostPort"]))
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
+        raise RunError("invalid_output") from exc
     return result
 
 
