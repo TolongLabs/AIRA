@@ -255,8 +255,10 @@ sign-in is not sent again. An activation that times out shows Unknown, also afte
 A timeout, a refused or lost write and a replaced credential leave the state Unknown until a valid readback that started
 afterwards. A new Save does not end that. After a timeout the readback must also show no activation, and no later
 failure, refusal or sign-in weakens that: the activation that timed out can still be on its way. The page shows
-**Applying** only while an answer or a readback shows the activation accepted. While an accepted activation is pending
-the fields can be edited, and Save and Apply wait.
+**Applying** only while an answer or a readback shows the activation accepted. The answer to Apply never ends it, also
+when it names the revision as applied already: only a readback that started afterwards reports success or failure. While
+an accepted activation is pending the fields can be edited, and Save and Apply wait. Every event is handled after the
+clock has been checked.
 
 A claim never outlasts what supports it:
 
@@ -319,7 +321,9 @@ succeeds. The page compares the clock when an answer arrives, so a suspended tab
 Apply ends without credit or blame when the host shows another revision, pending or active. The host has 60 seconds for
 its first word and again after each answer that says it is applying, so the page follows it for as long as that lasts.
 When a minute passes without one, the controls return and the state is Unknown until a new read succeeds; no answer that
-arrives later ends the Apply. **Changes are active** stands only while the newest read shows the confirmed revision.
+arrives later ends the Apply. **Changes are active** stands only while the newest read shows the confirmed revision. A
+host read that no longer counts is not shown at all, so no control acts on its revision. The host's fields are disabled
+while its Save is out.
 
 On a standalone page the model status shows the last call only. The live check of
 [Model Status](site.md#model-status) runs when the owner presses **Refresh status**, never on opening the page or

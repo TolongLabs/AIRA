@@ -283,6 +283,7 @@ export function ModelEditor({
               <ModelRoleFields
                 key={role}
                 role={role}
+                disabled={disabled}
                 route={{
                   value: legacy ? 'aira-router' : get(route),
                   options,

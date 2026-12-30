@@ -44,7 +44,7 @@ export function useModelStatus({
         const next = await read(refresh)
         if (id !== generation.current || (reload && credentialFeed.epoch() !== sent)) return
         // A suspended tab can handle the answer after the deadline and before its timer.
-        if (Date.now() >= until || !isStatusAnswer(next)) throw new Error('invalid status answer')
+        if (Date.now() >= until || !isStatusAnswer(next, reload)) throw new Error('invalid status answer')
         setStatus(next as ModelStatus)
         setFailed(false)
       } catch (error) {

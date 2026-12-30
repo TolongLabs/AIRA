@@ -67,21 +67,23 @@ export interface EditorState {
 }
 
 export type WriteFailure = 'unsent' | 'invalid' | 'stale' | 'lost'
-export type EditorEvent =
-  | { type: 'read'; id: number; now: number }
-  | { type: 'save'; id: number; now: number }
+export type EditorInput =
+  | { type: 'read'; id: number }
+  | { type: 'save'; id: number }
   /** `revision` is the saved revision that the pressed button was shown with. */
-  | { type: 'apply'; id: number; now: number; revision: string | null }
-  | { type: 'answered'; id: number; answer: StandaloneConfigState; now: number; replaced?: boolean }
-  | { type: 'failed'; id: number; error: WriteFailure; now: number; text?: string }
-  | { type: 'tick'; now: number }
-  | { type: 'refused' | 'renewed' | 'replaced'; now: number }
+  | { type: 'apply'; id: number; revision: string | null }
+  | { type: 'answered'; id: number; answer: StandaloneConfigState; replaced?: boolean }
+  | { type: 'failed'; id: number; error: WriteFailure; text?: string }
+  | { type: 'tick' }
+  | { type: 'refused' | 'renewed' | 'replaced' }
   | { type: 'discard' }
   /** `revision` is the saved revision that the pressed button was shown with. */
   | { type: 'rebase'; revision: string | null }
   | { type: 'edit'; role: ReplyRole; patch: Partial<RoleValues> }
   | { type: 'media'; patch: Partial<MediaValues> }
   | { type: 'key'; role: KeyRole; entered: boolean }
+/** Every event says when it is handled, so a deadline that has passed is always seen first. */
+export type EditorEvent = EditorInput & { now: number }
 
 export const initialEditor: EditorState = {
   snapshot: null,
@@ -225,7 +227,8 @@ function answered(state: EditorState, event: Extract<EditorEvent, { type: 'answe
       return { ...doubted, operation: { ...after, recovering: true } }
     }
     const shown = { ...accept(state, answer, true), floor: state.issued }
-    if (operation.kind === 'apply') return settle({ ...shown, operation: { ...after, accepted: true } }, id, now)
+    // Also an answer that names the revision as applied already is no readback: a later save may have overtaken it.
+    if (operation.kind === 'apply') return { ...shown, operation: { ...after, accepted: true } }
     // A core that lost an offered role does not become the baseline.
     const draft = lostCapability(shown.offered, answer) ? shown.draft : seedDraft(answer)
     return announce({ ...shown, draft, operation: null, typed: {}, cleared: {} }, id, 'Saved. Apply to activate it.')
@@ -357,4 +360,4 @@ function bindKeys(state: EditorState): EditorState {
 }
 
 export const reduce = (state: EditorState, event: EditorEvent): EditorState =>
-  bindKeys(step('now' in event ? expire(state, event.now) : state, event))
+  bindKeys(step(expire(state, event.now), event))

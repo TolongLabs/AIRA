@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   boundKeys,
-  type EditorEvent,
+  type EditorInput,
   type EditorState,
   editable,
   editorView,
@@ -66,7 +66,16 @@ interface World {
   ids: number
   /** Reads that are out, with what the server said when they started. */
   reads: { id: number; step: number; answer: StandaloneConfigState }[]
-  write: { id: number; step: number; kind: 'save' | 'apply'; replaced: boolean } | null
+  write: {
+    id: number
+    step: number
+    kind: 'save' | 'apply'
+    replaced: boolean
+    /** The saved revision that the request names. */
+    expected: string | null
+    /** What the store answered, from when it took the write until that answer arrives. */
+    landed: StandaloneConfigState | null
+  } | null
   /** When the shown state last became doubtful, and when the request behind the shown readback started. */
   doubtAt: number
   shownFrom: number
@@ -84,11 +93,11 @@ const commit = (server: Server, kind: 'save' | 'apply'): Server => {
   return { ...server, saved, ends: { ...server.ends, [saved]: server.ends[server.saved]! } }
 }
 
-function send(world: World, event: EditorEvent, shownFrom?: number): World {
+function send(world: World, input: EditorInput & { now?: number }, shownFrom?: number): World {
   const before = world.state
-  const state = reduce(before, event)
+  const now = input.now ?? world.now
+  const state = reduce(before, { ...input, now })
   const next = { ...world, state }
-  const now = 'now' in event ? event.now : world.now
   // An operation that its deadline ended leaves the state doubtful from this step.
   if (before.operation && now >= before.operation.deadline && state.operation?.id !== before.operation.id)
     // Before the event itself: a read that this very step starts is already a later one.
@@ -126,11 +135,11 @@ const start =
   (kind: 'save' | 'apply'): Step =>
   (world) => {
     if (world.write) return null
-    const request = { id: world.ids + 1, step: world.step, kind, replaced: false }
+    const sent = { id: world.ids + 1, step: world.step, kind, replaced: false, landed: null }
     // A press names the revision that its button was drawn with, which may no longer be the newest one.
     const revision = world.button ?? world.state.snapshot?.savedRevision ?? null
-    const next = send({ ...world, ids: request.id }, { type: kind, id: request.id, now: world.now, revision })
-    if (next.state.operation?.id !== request.id) return next
+    const next = send({ ...world, ids: sent.id }, { type: kind, id: sent.id, now: world.now, revision })
+    if (next.state.operation?.id !== sent.id) return next
     if (kind === 'apply') {
       const { draft, snapshot, typed } = world.state
       expect(next.state.operation.revision).toBe(revision)
@@ -144,17 +153,25 @@ const start =
       const key = body.main && 'apiKey' in body.main ? body.main.apiKey : undefined
       if (key) expect(key).toBe('key for ' + body.main!.baseUrl)
     }
-    return { ...next, write: request }
+    const expected = kind === 'apply' ? next.state.operation.revision : next.state.draft!.revision
+    return { ...next, write: { ...sent, expected } }
   }
-// The store refuses every write while an activation is pending.
+// The store refuses every write while an activation is pending, and one that names another saved revision.
+const takes = (world: World): boolean =>
+  world.server.activation === 'idle' && world.write?.expected === id(world.server.saved)
+const land: Step = (world) => {
+  if (!world.write || world.write.landed || !takes(world)) return null
+  const server = commit(world.server, world.write.kind)
+  return { ...world, server, write: { ...world.write, landed: answerOf(server) } }
+}
 const answer: Step = (world) => {
-  const request = world.write
-  if (!request || world.server.activation !== 'idle') return null
-  const server = commit(world.server, request.kind)
+  const taken = world.write?.landed ? world : land(world)
+  if (!taken) return null
+  const request = taken.write!
   const live = world.state.operation?.id === request.id && world.now < world.state.operation.deadline
   const next = send(
-    { ...world, server, write: null },
-    { type: 'answered', id: request.id, answer: answerOf(server), replaced: request.replaced, now: world.now },
+    { ...taken, write: null },
+    { type: 'answered', id: request.id, answer: request.landed!, replaced: request.replaced, now: world.now },
     request.step
   )
   if (!live) return next
@@ -162,13 +179,14 @@ const answer: Step = (world) => {
   return request.replaced ? { ...next, doubtAt: world.step } : { ...next, expired: false }
 }
 const fail =
-  (error: 'lost' | 'unsent', committed: boolean): Step =>
+  (error: 'lost' | 'unsent' | 'stale', committed: boolean): Step =>
   (world) => {
-    const request = world.write
-    if (!request || (committed && world.server.activation !== 'idle')) return null
-    const server = committed ? commit(world.server, request.kind) : world.server
+    const taken = committed && !world.write?.landed ? land(world) : world
+    const request = taken?.write
+    if (!taken || !request || committed !== Boolean(request.landed)) return null
+    if (error === 'stale' && request.expected === id(world.server.saved)) return null
     const live = world.state.operation?.id === request.id && world.now < world.state.operation.deadline
-    const next = send({ ...world, server, write: null }, { type: 'failed', id: request.id, error, now: world.now })
+    const next = send({ ...taken, write: null }, { type: 'failed', id: request.id, error, now: world.now })
     return live ? { ...next, doubtAt: world.step } : next
   }
 
@@ -179,10 +197,12 @@ const steps: Record<string, Step> = {
   failRead: deliver('oldest', true),
   save: start('save'),
   apply: start('apply'),
+  land,
   answer,
   loseCommitted: fail('lost', true),
   loseUncommitted: fail('lost', false),
   refuseWrite: fail('unsent', false),
+  refuseStale: fail('stale', false),
   activated: (world) =>
     world.server.activation === 'idle'
       ? null
@@ -425,6 +445,33 @@ describe('what an operation may claim', () => {
     }
   )
 
+  it('claims nothing from an Apply answer alone, also when the revision was applied already', () => {
+    const world = worldAfter('apply')
+    const { state } = world
+    const revision = state.operation!.revision
+    const applied = { ...answerOf(world.server), appliedRevision: revision, activation: 'idle' as const }
+    const answer = { ...applied, applied: applied.saved, configuration: 'configured' as const }
+    const told = reduce(state, { type: 'answered', id: state.operation!.id, answer, now: 0 })
+    expect(told.notice).toBeNull()
+    expect(editorView(told)?.word).toBe('Applying')
+    expect(polls(told)).toBe(true)
+    // The read after it decides.
+    const asked = reduce(told, { type: 'read', id: 99, now: 0 })
+    const read = reduce(asked, { type: 'answered', id: 99, answer, now: 0 })
+    expect([read.notice?.text, editorView(read)?.word]).toEqual(['Model revision applied.', 'Active'])
+  })
+
+  it.each(['editMain', 'typeKey', 'discard'])('ends an expired operation before %s is handled', (name) => {
+    const late = worldAfter('apply', 'answer', 'lateTimer')
+    const event: EditorInput =
+      name === 'editMain'
+        ? { type: 'edit', role: 'main', patch: {} }
+        : name === 'typeKey'
+          ? { type: 'key', role: 'main', entered: true }
+          : { type: 'discard' }
+    expect(editorView(send(late, event).state)?.word).toBe('Unknown')
+  })
+
   it('ends an activation when the store turns out to be empty', () => {
     const world = worldAfter('apply', 'answer', 'read')
     const empty = { savedRevision: null, appliedRevision: null, saved: null, applied: null, lastFailure: null }
@@ -444,8 +491,8 @@ describe('what an operation may claim', () => {
     const newer = ['otherMoves', 'read', 'deliverOldest'].reduce((w, name) => steps[name]!(w)!, offered)
     // The button on screen still shows the older revision, and the newer one conflicts anyway.
     for (const revision of [offered.button, newer.state.snapshot!.savedRevision])
-      expect(reduce(newer.state, { type: 'rebase', revision }).draft).toBe(newer.state.draft)
-    const moved = reduce(offered.state, { type: 'rebase', revision: offered.button })
+      expect(reduce(newer.state, { type: 'rebase', revision, now: 0 }).draft).toBe(newer.state.draft)
+    const moved = reduce(offered.state, { type: 'rebase', revision: offered.button, now: 0 })
     expect(moved.draft?.revision).toBe(offered.button)
   })
 

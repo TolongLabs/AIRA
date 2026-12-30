@@ -30,6 +30,8 @@ function answered<T>(request: Promise<T>, until = Date.now() + 60_000): Promise<
   return Promise.race([inTime, silent]).finally(() => window.clearTimeout(timer))
 }
 
+const silentHost = 'The host did not report the result in 60 seconds. Refresh to read it again.'
+
 export type CoreSettingsTab = 'models' | 'core-config' | 'credentials'
 const titles: Record<string, string> = {
   llm: 'Reply models',
@@ -167,8 +169,11 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
   const readHost = useCallback(
     async (until = Date.now() + 60_000) => {
       const counts = guard.read()
-      const next = await reload()
-      if (next && counts() && Date.now() < until) setUnconfirmed(false)
+      // One that does not count is never shown: the page would offer to apply its revision.
+      const next = await reload(() => counts() && Date.now() < until)
+      if (!next) return null
+      setUnconfirmed(false)
+      setFailure((text) => (text === silentHost ? '' : text))
       return next
     },
     [guard, reload]
@@ -200,7 +205,7 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
       if (now === 'failed') setFailure('Recovery needs attention on the host.')
       if (now !== 'silent') return void result.reload()
       setUnconfirmed(true)
-      setFailure('The host did not report the result in 60 seconds. Refresh to read it again.')
+      setFailure(silentHost)
     }
     timer = setTimeout(() => void poll(applied), 1500)
     return () => {
