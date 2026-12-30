@@ -175,7 +175,7 @@ it('decides every request by keyboard and keeps numbers and names on the screen 
   // Revoke asks once more and names its effect.
   await press(page, button(approved, 'Revoke'))
   const revoke = approved.getByRole('group', { name: 'Revoke This Approval?' })
-  await revoke.getByText(/Replies that are not sent yet are stopped/).waitFor()
+  await revoke.getByText(/New replies stop. One reply that was already on its way can still arrive/).waitFor()
   expect(await focusedText(page)).toBe('Cancel')
   await page.keyboard.press('Enter')
   await revoke.waitFor({ state: 'detached' })

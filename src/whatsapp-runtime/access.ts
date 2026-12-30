@@ -8,6 +8,7 @@ import {
   MAX_REPORTS
 } from '../access/wire.js'
 import type { SendOutcome } from './bridge.js'
+import { type Closures, createClosures } from './closures.js'
 
 // One running bridge's side of admission: the grant list to its gate, what the gate hands back to the core, and the
 // one send of each reply (docs/trd/access-requests.md#turns-and-delivery). Nothing here is written anywhere.
@@ -16,6 +17,8 @@ const MAX_WAITING = 20
 const MAX_CHATS = 4
 /** A turn may queue behind the model deadline; any other route answers at once. */
 const TURN_TIMEOUT_MS = 5 * 60_000
+/** A reply whose claim was asked for longer ago than this is not sent: the grant may have ended since. */
+const CLAIM_MS = 2000
 
 export interface AccessRelayOptions {
   runtimeId: string
@@ -25,10 +28,16 @@ export interface AccessRelayOptions {
   send: (chat: string, text: string) => Promise<SendOutcome>
   /** The core saw this runtime recently enough to act on what it said. */
   fresh: () => boolean
+  monotonic?: () => number
+  /** Shared by every bridge of one runtime, so that a replaced one loses no closure. */
+  closures?: Closures<Closing>
 }
 
 type Message = Extract<FromGate, { type: 'message' }>
-type Report = Omit<Extract<FromGate, { type: 'report' }>, 'type'>
+type Report = Omit<Extract<FromGate, { type: 'report' }>, 'type' | 'closes'>
+
+/** What the core has to be told of a closed scope: its newest report, and `earlier` ones that it has not taken. */
+export type Closing = Report & { scope: string; earlier?: Report[] }
 
 export type AccessRelay = ReturnType<typeof createAccessRelay>
 
@@ -39,6 +48,11 @@ export function createAccessRelay(options: AccessRelayOptions) {
   let grants: AccessAnswer['grants'] = []
   /** Commands given to the gate, with its answer once there is one. */
   const commands = new Map<string, FromGate | undefined>()
+  /** The grants that the gate was told to load, until it has opened them. */
+  const prepared = new Map<string, AccessAnswer['grants'][number]>()
+  const closures = options.closures ?? createClosures<Closing>()
+  const monotonic = options.monotonic ?? (() => performance.now())
+  /** A lost one returns with the sender's next message. */
   const reports: Report[] = []
   let reporting = false
   /** Waiting messages by chat, and the chats whose turn runs. */
@@ -54,15 +68,54 @@ export function createAccessRelay(options: AccessRelayOptions) {
       : undefined
   const granted = (chat: string, epoch: number): boolean => grantOf(chat, epoch) !== undefined
 
+  const postGrants = () => options.post({ type: 'grants', seq: ++seq, grants })
+
   async function flushReports(): Promise<void> {
-    if (reporting || generation === undefined || reports.length === 0) return
+    if (closed || reporting || generation === undefined) return
+    const taken: number[] = []
+    const owed: Report[] = []
+    for (const { number, report } of closures.owed()) {
+      const { scope: _scope, earlier = [], ...newest } = report
+      if (owed.length + earlier.length >= MAX_REPORTS) break
+      owed.push(...earlier, newest)
+      taken.push(number)
+    }
+    const batch = [...owed, ...reports.splice(0, MAX_REPORTS - owed.length)]
+    if (batch.length === 0) return
     reporting = true
     try {
-      // A lost report returns with the sender's next message.
-      await call('report', { reports: reports.splice(0, MAX_REPORTS) })
+      // What closed a scope goes first, and stays owed until the core answers that it has taken it.
+      if ((await call('report', { reports: batch })) !== undefined) closures.taken(taken)
     } finally {
       reporting = false
     }
+  }
+
+  /** The grant leaves at once, here and at the gate. The report is owed until the core has taken it. */
+  function close(scope: string, report: Report): void {
+    const earlier = closures
+      .owed()
+      .filter((each) => each.report.scope === scope)
+      .flatMap(({ report: { scope: _scope, earlier: before = [], ...newest } }) => [...before, newest])
+    // One of each pair is enough, and the newest one is sent anyway.
+    const pairs = new Map(earlier.map((each) => [`${each.address} ${each.twin}`, each]))
+    pairs.delete(`${report.address} ${report.twin}`)
+    const kept = [...pairs.values()].slice(1 - MAX_REPORTS)
+    closures.close(scope, { ...report, scope, ...(kept.length ? { earlier: kept } : {}) })
+    grants = grants.filter((grant) => grant.address !== scope)
+  }
+
+  /** Evidence that the gate found against the grants in `closes`. */
+  function closeFor(closes: { address: string; epoch: number }[], report: Report): void {
+    for (const { address, epoch } of closes) {
+      const listed = grants.find((grant) => grant.address === address)
+      // About an epoch that the core has replaced since: told all the same, and it closes nothing newer.
+      const stale = `${address} ${report.address} ${report.twin}`
+      if (listed && listed.epoch > epoch) closures.close(stale, { ...report, scope: stale })
+      else close(address, report)
+    }
+    postGrants()
+    void flushReports()
   }
 
   const keyOf = (type: 'load' | 'open', m: { requestId: string; epoch: number }) => `${type}:${m.requestId}:${m.epoch}`
@@ -70,6 +123,16 @@ export function createAccessRelay(options: AccessRelayOptions) {
   /** Each command reaches the gate once. A repeat means that the core has not had the answer. */
   function command(next: Command): void {
     const key = keyOf(next.type, next)
+    // Not while the core has a closure of this scope to take: it would open what was closed.
+    if (next.type === 'load' && closures.owes(next.address)) return
+    if (next.type === 'load') {
+      closures.epoch(next.address, next.epoch)
+      const { kind, address, lid, epoch } = next
+      prepared.set(next.requestId, { kind, address, lid, epoch, cutoff: 0 })
+    } else {
+      const loaded = prepared.get(next.requestId)
+      if (loaded?.epoch === next.epoch) loaded.cutoff = next.cutoff
+    }
     if (!commands.has(key)) {
       commands.set(key, undefined)
       options.post(next)
@@ -88,11 +151,13 @@ export function createAccessRelay(options: AccessRelayOptions) {
     for (const { id } of answered.data.deliveries) {
       const key = { epoch: body.epoch, mid: body.mid, deliveryId: id }
       if (closed) return
+      const askedAt = monotonic()
       const claim = claimedSchema.safeParse(await call('claim', key))
       if (!claim.success) return
       const { chat, epoch, text } = claim.data.delivery
-      // The newest list, immediately before the send.
-      const outcome = epoch === body.epoch && granted(chat, epoch) ? await options.send(chat, text) : 'failed'
+      // The newest list and the age of the claim, immediately before the send.
+      const current = monotonic() - askedAt <= CLAIM_MS && epoch === body.epoch && granted(chat, epoch)
+      const outcome = current ? await options.send(chat, text) : 'failed'
       await call('ack', { ...key, outcome })
     }
   }
@@ -120,8 +185,13 @@ export function createAccessRelay(options: AccessRelayOptions) {
     apply(access: AccessAnswer | undefined): void {
       if (closed) return
       generation = access?.generation
-      grants = access?.grants ?? []
-      options.post({ type: 'grants', seq: ++seq, grants })
+      if (generation !== undefined) closures.binding(generation)
+      const listed = access?.grants ?? []
+      // Listed while its closure is still owed, an epoch may be the one that answers it: it is not counted as closed.
+      for (const each of listed) if (!closures.owes(each.address)) closures.epoch(each.address, each.epoch)
+      // A closed epoch never returns to the gate, whatever an older list of the core still says.
+      grants = listed.filter((each) => closures.allows(each.address, each.epoch))
+      postGrants()
       for (const next of access?.commands ?? []) command(next)
       void flushReports()
     },
@@ -131,12 +201,22 @@ export function createAccessRelay(options: AccessRelayOptions) {
       if (closed || !parsed.success) return
       const message = parsed.data
       if (message.type === 'report') {
-        const { type: _type, ...report } = message
-        reports.push(report)
-        if (reports.length > MAX_REPORTS) reports.shift()
+        const { type: _type, closes, ...report } = message
+        if (closes) closeFor(closes, report)
+        else {
+          reports.push(report)
+          if (reports.length > MAX_REPORTS) reports.shift()
+        }
       } else if (message.type === 'loaded' || message.type === 'opened') {
         commands.set(keyOf(message.type === 'loaded' ? 'load' : 'open', message), message)
         void call('answer', { answer: message })
+        const grant = message.type === 'opened' ? prepared.get(message.requestId) : undefined
+        // The gate is open: the first message does not wait for the next list, which replaces this.
+        if (grant?.epoch === message.epoch && grant.cutoff > 0) {
+          prepared.delete(message.requestId)
+          if (closures.allows(grant.address, grant.epoch))
+            grants = [...grants.filter((each) => each.address !== grant.address), grant]
+        }
       } else if (message.type === 'message') {
         const grant = grantOf(message.chat, message.epoch)
         if (!grant) return

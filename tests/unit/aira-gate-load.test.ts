@@ -83,5 +83,6 @@ describe('gate loading', () => {
     const bundle = JSON.parse(readFileSync('src/whatsapp-runtime/bundle.json', 'utf8'))
     expect(gate.source).toBe(bundle.files.find((file: { path: string }) => file.path === 'bridge.js').sha256)
     expect(gate.result).toBe('9be8bc7b7bc70c980bb3ad1e1dc69def9a85d1142d1f8d62a728c85eea0b0343')
+    expect(gate.module).toBe(sha(readFileSync(join(GATE_DIR, 'aira-gate.mjs'), 'utf8')))
   })
 })

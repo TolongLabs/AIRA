@@ -17,7 +17,12 @@ export function fakeGate(source: string) {
   cpSync('src/whatsapp-runtime/gate/aira-gate.mjs', join(dir, 'aira-gate.mjs'))
   writeFileSync(
     join(dir, 'registry.json'),
-    JSON.stringify({ schemaVersion: 1, source: sha(source), result: sha(source.replace(ANCHOR, LINE + ANCHOR)) })
+    JSON.stringify({
+      schemaVersion: 1,
+      source: sha(source),
+      result: sha(source.replace(ANCHOR, LINE + ANCHOR)),
+      module: sha(readFileSync(join(dir, 'aira-gate.mjs'), 'utf8'))
+    })
   )
   return join(dir, 'aira-gate.mjs')
 }

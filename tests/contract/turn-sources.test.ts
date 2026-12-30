@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 import { loadPack } from '../../src/character/loader.js'
 import { fourthWallBreak } from '../../src/format/fourth-wall.js'
 import { createLogger } from '../../src/records/logger.js'
@@ -673,5 +674,54 @@ describe('untrusted research withdraws state changes for the rest of the turn', 
       expect(fourthWallBreak(payload, toolNames), payload).toBeUndefined()
       expect(fourthWallBreak(outcome, toolNames), outcome).toBeUndefined()
     }
+  })
+})
+
+// docs/trd/access-requests.md#turns-and-delivery
+describe('a setter of a chat whose approval ends while it waits', () => {
+  const muted = (storage: Storage, context: TurnContext) => resolveSettings(storage, context.chat)['muted']?.value
+
+  it('changes nothing after the read that it waited for', async () => {
+    let fail = () => {}
+    const page: PagePort = {
+      read: () => new Promise((_done, reject) => (fail = () => reject(new Error('cancelled')))),
+      async download() {
+        return { data: Buffer.from(''), contentType: 'text/plain' }
+      }
+    }
+    const { registry, makeCtx, storage } = setup({ page })
+    let approved = true
+    const ctx: TurnContext = { ...makeCtx(), mayAct: () => approved }
+    ctx.sources.addText('look at https://example.com/article', 'message')
+    const read = call(registry, 'read_page', { url: 'https://example.com/article' }, ctx, 'r1')
+    const set = call(registry, 'set_mute', { muted: true }, ctx, 'm1')
+    await new Promise((done) => setTimeout(done, 20))
+    approved = false
+    fail()
+    await read
+    expect(await set).toMatchObject({ ok: false, kind: 'refused' })
+    expect(muted(storage, ctx)).toBe(false)
+    expect(storage.read((db) => db.prepare('SELECT * FROM receipt').all())).toEqual([])
+  })
+
+  it('commits nothing when the approval ends inside the handler', async () => {
+    const { registry, makeCtx, storage } = setup()
+    let approved = true
+    registry.register({
+      name: 'late_write',
+      description: 'A fixture that waits before it commits.',
+      schema: z.object({}),
+      mode: 'implicit',
+      mutates: true,
+      async handler(_args, context) {
+        await Promise.resolve()
+        approved = false
+        context.commit(() => ({ data: {}, receipt: { kind: 'mute.on', target: 'x', state: {} } }))
+        return { ok: true, data: {} }
+      }
+    })
+    const ctx: TurnContext = { ...makeCtx(), mayAct: () => approved }
+    expect(await call(registry, 'late_write', {}, ctx, 'w1')).toMatchObject({ ok: false })
+    expect(storage.read((db) => db.prepare('SELECT * FROM receipt').all())).toEqual([])
   })
 })

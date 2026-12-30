@@ -39,7 +39,17 @@ function linked(access: LinkOptions['access'] = () => ({ grants: [GRANT], comman
   link.event({ schemaVersion: 3, runtimeId, attemptId, generation, type: 'linked', account: ACCOUNT })
   link.confirm({ attemptId })
   session = attemptId
-  return { link, sync, runtimeId, generation, advance: (ms: number) => (at += ms) }
+  /** A synchronization of a `run` bridge that is connected and has shown the bound account. */
+  const running = (over: Record<string, unknown> = {}) =>
+    sync({
+      phase: 'running',
+      account: { id: ACCOUNT, attemptId, generation },
+      connected: true,
+      attemptId,
+      generation,
+      ...over
+    })
+  return { link, sync, running, runtimeId, attemptId, generation, advance: (ms: number) => (at += ms) }
 }
 
 describe('link and admission', () => {
@@ -50,34 +60,56 @@ describe('link and admission', () => {
       expect(answer.desired, String(capabilities)).toBe('idle')
       expect(answer).not.toHaveProperty('access')
     }
-    expect(f.sync()).toMatchObject({
+    expect(f.running()).toMatchObject({
       desired: 'run',
       access: { generation: f.generation, grants: [GRANT], commands: [] }
     })
+  })
+
+  it('names no grant and admits nothing until this bridge has shown the bound account', () => {
+    const f = linked()
+    const { attemptId, generation } = f
+    const account = { id: ACCOUNT, attemptId, generation }
+    for (const [name, over] of [
+      ['no bridge', { phase: 'idle' }],
+      ['no account yet', { account: null }],
+      ['not connected', { connected: false }],
+      ['an account of an earlier generation', { account: { ...account, generation: generation - 1 } }],
+      ['another generation', { generation: generation - 1 }],
+      ['another attempt', { attemptId: randomUUID() }]
+    ] as const) {
+      // The bridge may start: only what it could answer is withheld.
+      const answer = f.running(over)
+      expect(answer.desired, name).toBe('run')
+      expect(answer, name).not.toHaveProperty('access')
+      expect(f.link.admits(f.runtimeId, f.generation), name).toBe('stale_binding')
+    }
+    expect(f.running()).toHaveProperty('access')
+    expect(f.link.admits(f.runtimeId, f.generation)).toBe('ok')
   })
 
   it('keeps running without access when the core cannot name the grants', () => {
     const f = linked(() => {
       throw new Error('store')
     })
-    expect(f.sync()).toMatchObject({ desired: 'run' })
-    expect(f.sync()).not.toHaveProperty('access')
+    expect(f.running()).toMatchObject({ desired: 'run' })
+    expect(f.running()).not.toHaveProperty('access')
   })
 
   it('admits only the current, fresh and judged runtime with the generation of the binding', () => {
     const f = linked()
-    f.sync()
+    f.running()
     expect(f.link.admits(f.runtimeId, f.generation)).toBe('ok')
     expect(f.link.admits(randomUUID(), f.generation)).toBe('runtime_conflict')
     expect(f.link.admits(f.runtimeId, f.generation + 1)).toBe('stale_binding')
     f.advance(10_000)
     expect(f.link.admits(f.runtimeId, f.generation)).toBe('runtime_conflict')
-    f.sync()
+    f.running()
     expect(f.link.admits(f.runtimeId, f.generation)).toBe('ok')
     // A synchronization that cannot be read overtakes the judged one.
-    expect(() => f.sync({ extra: true })).toThrow()
+    expect(() => f.running({ extra: true })).toThrow()
     expect(f.link.admits(f.runtimeId, f.generation)).toBe('stale_binding')
-    f.sync()
+    f.running()
     f.link.unlink({ expectedGeneration: f.generation })
     expect(f.link.admits(f.runtimeId, f.generation)).toBe('stale_binding')
   })

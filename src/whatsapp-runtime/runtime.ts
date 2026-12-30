@@ -8,9 +8,10 @@ import {
   type RuntimePhase,
   STOP_AFTER_MS
 } from '../whatsapp/protocol.js'
-import { type AccessRelay, createAccessRelay } from './access.js'
+import { type AccessRelay, type Closing, createAccessRelay } from './access.js'
 import { type Bridge, type BridgeMode, type DrawnCode, drawCode, GATE_PATH, startBridge } from './bridge.js'
 import type { LinkClient } from './client.js'
+import { createClosures } from './closures.js'
 import {
   bundleMatches,
   checkSession,
@@ -106,6 +107,8 @@ export function createRuntime(options: RuntimeOptions) {
   const encode = options.encode ?? ((payload: string) => drawCode(options.bridgeDir, payload))
   const outbox: Outgoing[] = []
   const spawnBridge = options.startBridge ?? startBridge
+  /** What was closed outlives the bridge that saw the evidence. */
+  const closures = createClosures<Closing>()
   /** Observations that the core has not answered yet. */
   const unreported: Observation[] = []
   let running: Running | undefined
@@ -225,6 +228,8 @@ export function createRuntime(options: RuntimeOptions) {
         reportNow()
         return
       }
+      // Grants come only once the core has this account.
+      reportNow()
       const { run, attemptId, generation } = current
       if (!unreported.some((seen) => seen.id === account && seen.run === run)) {
         unreported.push({ run, id: account, attemptId, generation })
@@ -316,7 +321,9 @@ export function createRuntime(options: RuntimeOptions) {
         request: async (action, body, timeoutMs) => options.client.access?.(action, body, timeoutMs),
         post: (message) => current.bridge?.post?.(message),
         send: async (chat, text) => (await current.bridge?.send?.(chat, text)) ?? 'failed',
-        fresh: () => running === current && fresh()
+        fresh: () => running === current && fresh(),
+        monotonic,
+        closures
       })
     try {
       current.bridge = await spawnBridge(

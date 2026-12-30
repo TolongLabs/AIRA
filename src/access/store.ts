@@ -26,7 +26,8 @@ const reportSchema = z.strictObject({
   name: z.string().max(1000).optional()
 })
 export type AccessReport = z.input<typeof reportSchema>
-export type ReportOutcome = 'stored' | 'ignored' | 'dropped'
+/** `unapplied`: the core cannot read what it would have to judge. The runtime keeps what closed a grant. */
+export type ReportOutcome = 'stored' | 'ignored' | 'dropped' | 'unapplied'
 
 export interface AccessRequest {
   requestId: string
@@ -127,8 +128,12 @@ export function createRequestStore(context: AccessContext) {
 
     // The owner sees the revocation. A later message makes the new request.
     if (scope && revoked.has(scope.id)) return 'stored'
-    if (!block && scope && isOpen(scope.state) && at.getTime() - Date.parse(scope.last_seen) < limits.reportEveryMs)
-      return 'dropped'
+    // A form that an open grant or activation does not hold. It is joined or ends the grant, and no limit drops it.
+    const teaches = Boolean(
+      lid && !contradiction && byPhone && !byPhone.lid && (byPhone.state === 'active' || byPhone.state === 'activating')
+    )
+    const recent = scope && at.getTime() - Date.parse(scope.last_seen) < limits.reportEveryMs
+    if (!block && !teaches && recent && isOpen(scope!.state)) return 'dropped'
 
     if (phoneKey && lidKey && lidOnly && !(contradiction && byPhone)) {
       if (byPhone) merge(db, byPhone, lidOnly)
@@ -144,7 +149,8 @@ export function createRequestStore(context: AccessContext) {
       // The owner has not seen the joined address, so a page that is already open cannot decide on it.
       db.prepare('UPDATE access_scope SET nonce = NULL, nonce_expires_at = NULL WHERE id = ?').run(scope.id)
     }
-    if (scope && lid && !contradiction && !scope.lid_key) {
+    // Also a LID whose hash was kept when the address itself was deleted.
+    if (scope && lid && !contradiction && (!scope.lid_key || (!scope.lid && scope.lid_key === lidKey))) {
       db.prepare('UPDATE access_scope SET lid_key = ?, lid = ? WHERE id = ?').run(lidKey, lid.value, scope.id)
     }
 
@@ -166,13 +172,16 @@ export function createRequestStore(context: AccessContext) {
     if (block) {
       // A blocked sender makes no request. The current link lists it, so that the owner can unblock.
       const blockId = contradiction ? block : blockForms(db, owner, [phone?.value, lid?.value], at, block)
+      // Revoked first: the grant ends also when an entry for this block is there already.
+      if (scope && isOpen(scope.state) && scope.state !== 'requested') {
+        chats.push(...context.revokeScope(db, scope, 'core'))
+        scope.state = 'revoked'
+      }
       // One entry for each block, whichever form of the address this event named.
       const listed = db
         .prepare("SELECT 1 FROM access_scope WHERE block_id = ? AND link_key = ? AND state = 'blocked'")
         .get(blockId, link)
       if (listed) return 'ignored'
-      if (scope && isOpen(scope.state) && scope.state !== 'requested')
-        chats.push(...context.revokeScope(db, scope, 'core'))
       scopeId ??= newScope()
       db.prepare(
         `UPDATE access_scope SET state = 'blocked', block_id = ?, declined_until = NULL, nonce = NULL,
@@ -180,6 +189,18 @@ export function createRequestStore(context: AccessContext) {
       ).run(blockId, expires, scopeId)
       recordChange(db, scopeId, 'blocked', 'core', scope?.epoch ?? 0, at)
       return 'ignored'
+    }
+
+    // The next list holds the new epoch, which is what lets the runtime use the grant again. An activation was
+    // prepared without this form, so the owner approves again.
+    if (teaches && scope?.state === 'active') {
+      db.prepare('UPDATE access_scope SET epoch = epoch + 1 WHERE id = ?').run(scope.id)
+    } else if (teaches && scope?.state === 'activating') {
+      chats.push(...context.revokeScope(db, scope, 'core'))
+      db.prepare(
+        "UPDATE access_scope SET state = 'requested', reason = 'changed', character = NULL, chat_id = NULL WHERE id = ?"
+      ).run(scope.id)
+      scope.state = 'requested'
     }
 
     function newScope(): string {
@@ -215,7 +236,13 @@ export function createRequestStore(context: AccessContext) {
         )
       }
     } else {
-      if (!underLimits(db, link, at)) {
+      const mid = keyedHash(key, 'mid', input.mid)
+      // A request without room for the mark of its message is not made.
+      const full =
+        scope !== undefined &&
+        markCount(db, scope.id) >= limits.marks &&
+        !db.prepare('SELECT 1 FROM access_seen WHERE scope_id = ? AND mid_hash = ?').get(scope.id, mid)
+      if (full || !underLimits(db, link, at)) {
         dropped++
         context.options.logger?.warn('access.report_dropped', { reason: 'limit' })
         return 'dropped'
@@ -230,6 +257,8 @@ export function createRequestStore(context: AccessContext) {
       recordChange(db, scopeId!, 'requested', 'sender', scope?.epoch ?? 0, at)
     }
 
+    // Seen after activation: a mark would say the opposite.
+    if (scope?.state === 'active') return 'stored'
     if (markCount(db, scopeId!) >= limits.marks) return 'dropped'
     db.prepare(
       `INSERT OR IGNORE INTO access_seen (scope_id, mid_hash, sent_at, accepted, expires_at) VALUES (?, ?, ?, 0, ?)`
@@ -242,6 +271,8 @@ export function createRequestStore(context: AccessContext) {
     const key = context.key()
     const current = key && context.current(key)
     const parsed = reportSchema.safeParse(input)
+    // What cannot be judged now is told apart, so that evidence against a grant is never taken for done.
+    if (!key) return 'unapplied'
     // Groups are offered from issue #610.
     if (!current?.binding.ready || !parsed.success || parsed.data.kind !== 'dm') return 'dropped'
     const address = parseAddress(parsed.data.address)

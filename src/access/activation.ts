@@ -119,17 +119,21 @@ export function createActivation(context: AccessContext) {
   }
 
   /** Back to `requested` with a reason. A scope that was revoked or prepared again meanwhile is left alone. */
-  function rollback(db: Db, id: string, epoch: number, reason: Reason): void {
+  function rollback(db: Db, id: string, epoch: number, reason: Reason): string[] {
     const scope = context.scopeById(db, id)
-    if (scope?.state !== 'activating' || scope.epoch !== epoch) return
+    if (scope?.state !== 'activating' || scope.epoch !== epoch) return []
+    const chats: string[] = []
     db.prepare(
       `UPDATE access_scope SET state = 'requested', epoch = epoch + 1, cutoff = NULL, allowance_ms = NULL,
          chat_id = NULL, character = NULL, reason = ? WHERE id = ?`
     ).run(reason, id)
-    if (scope.chat_id && getChat(context.storage, scope.chat_id))
+    if (scope.chat_id && getChat(context.storage, scope.chat_id)) {
       setChatStatus(context.storage, { chatId: scope.chat_id, status: 'pending', actor: 'access' }, now)
+      chats.push(scope.chat_id)
+    }
     recordChange(db, id, 'failed', 'core', epoch + 1, now())
     options.logger?.warn('access.activation_failed', { reason })
+    return chats
   }
 
   /** Waits for the runtime for what is left of the thirty seconds. */
@@ -176,8 +180,10 @@ export function createActivation(context: AccessContext) {
       return { state: 'active', chatId }
     } catch (error) {
       const refusal = error instanceof AccessError ? error : new AccessError(409, step)
-      context.storage.tx((db) =>
-        rollback(db, id, grant.epoch, refusal.code === 'activation_timeout' ? 'timeout' : step)
+      context.cancel(
+        context.storage.tx((db) =>
+          rollback(db, id, grant.epoch, refusal.code === 'activation_timeout' ? 'timeout' : step)
+        )
       )
       throw refusal
     }

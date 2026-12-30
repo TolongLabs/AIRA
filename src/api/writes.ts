@@ -223,6 +223,8 @@ export function dispatchWrite(deps: SiteApiDeps, method: string, path: string, b
     if (error instanceof AccessError) return { status: error.status, body: { error: error.code } }
     throw error
   }
+  // After the commit, and also when the status was pending already.
+  if (parsed.data.status === 'pending') deps.onPending?.(parsed.chatId)
   if (changed) deps.onWrite?.()
   return { status: 200, body: { chatId: parsed.chatId, status: parsed.data.status, changed } }
 }

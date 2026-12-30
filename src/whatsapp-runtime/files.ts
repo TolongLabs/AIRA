@@ -54,14 +54,19 @@ export function bundleMatches(bridgeDir: string, bundleId: string, registry: Bun
   }
 }
 
-const gateSchema = z.object({ source: z.string() })
+const gateSchema = z.object({ source: z.string(), module: z.string() })
 
-/** The gate is present and was reviewed for exactly this bridge. It checks the patched bytes itself. */
+/**
+ * The gate is the reviewed module, and was reviewed for exactly this bridge. It checks the patched bytes itself, but
+ * only a module whose own bytes are proven here does that.
+ */
 export function gateMatches(gate: string, registry: BundleRegistry): boolean {
   try {
     if (!lstatSync(gate).isFile()) return false
     const raw = readFileSync(join(dirname(gate), 'registry.json'), 'utf8')
-    return gateSchema.parse(JSON.parse(raw)).source === registry.files['bridge.js']
+    const reviewed = gateSchema.parse(JSON.parse(raw))
+    const own = createHash('sha256').update(readFileSync(gate)).digest('hex')
+    return reviewed.source === registry.files['bridge.js'] && reviewed.module === own
   } catch (error) {
     // Absent or not a registry is proof. A read that failed proves nothing, and the caller reads again.
     const code = (error as NodeJS.ErrnoException).code

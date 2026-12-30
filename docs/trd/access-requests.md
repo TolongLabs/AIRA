@@ -18,9 +18,10 @@ Contents:
 6. [Requests Page](#requests-page)
 7. [Activation](#activation)
 8. [Turns and Delivery](#turns-and-delivery)
-9. [Revocation](#revocation)
-10. [Group Requests](#group-requests)
-11. [Limits](#limits)
+9. [Closures](#closures)
+10. [Revocation](#revocation)
+11. [Group Requests](#group-requests)
+12. [Limits](#limits)
 
 ## Access Rules
 
@@ -40,9 +41,11 @@ The runtime loads one AIRA module, `aira-gate.mjs`, into the bridge's process be
 line in the inbound loop of `bridge.js` calls it as an observer. The files on the host stay the original ones. The
 module is part of the image. While Node loads `bridge.js`, the module checks the SHA-256 of the original source, inserts
 the line at its one place in memory and checks the SHA-256 of the result. A small registry beside the module,
-`gate/registry.json`, holds both; the bundle registry stays as it is, because its bytes are the bundle id. Any other
-bytes, no place or more than one, or a missing module or registry end the process before the bridge runs. The runtime
-starts no `run` bridge unless the gate registry names the bridge of the bundle. A pairing bridge loads no gate.
+`gate/registry.json`, holds both, and the SHA-256 of the module itself; the bundle registry stays as it is, because its
+bytes are the bundle id. Any other bytes, no place or more than one, or a missing module or registry end the process
+before the bridge runs. The runtime starts no `run` bridge unless the gate registry names the bridge of the bundle and
+the module file has the registered hash, which the runtime checks itself, outside the module. A pairing bridge loads no
+gate.
 
 The pinned bridge itself stays [closed](whatsapp-runtime.md#closed-by-default), also for an approved chat: its own code
 drops every inbound message. The gate alone hands an approved message to the runtime, over a private process channel. So
@@ -53,12 +56,18 @@ For each inbound event, the gate reads the message key, the server timestamp, th
 push name. It checks in this order:
 
 1. Drop an event that is not `notify`. History sync, offline backlog and retries arrive as another type.
-2. Drop an event from the account itself, and any status, broadcast, channel or unknown address kind.
+2. Drop an event from the account itself, and any status, broadcast, channel or unknown address kind. The account is
+   read with the identity grammar of the [link protocol](whatsapp-runtime.md#link-protocol),
+   `<number>[_agent][:device]@<server>`.
 3. Drop an event with no message id, or with a server timestamp that is missing or not a whole second.
-4. If the scope has an open grant for the current epoch and the timestamp is later than its cutoff, hand over the chat,
+4. **Evidence about a grant:** an event that names a form of an open or loaded grant, and whose forms that grant does
+   not all hold, or that names two grants, hands over no text. The gate suspends every grant that the event names,
+   before anything else, and reports the metadata with `closes`, their addresses and epochs. The ten second limit does
+   not apply. A suspended epoch hands over nothing for the life of the process. See [Closures](#closures).
+5. If the scope has an open grant for the current epoch and the timestamp is later than its cutoff, hand over the chat,
    the sender, the message id, the timestamp and the plain text. Any other message kind is dropped. A quoted message, a
    link preview and every other field stay behind.
-5. Otherwise, if the scope has no open grant, report the metadata to the runtime for the core.
+6. Otherwise, if the scope has no open grant, report the metadata to the runtime for the core.
 
 The report holds the address kind, the conversation address, its phone or LID twin when WhatsApp supplied one, the
 message id, the server timestamp, and a push name cut to 80 characters. It holds no text,
@@ -75,7 +84,7 @@ milliseconds of the runtime's clock. `text` is at most 32 768 characters, the ga
 | To gate   | `grants`  | `seq`, `grants` of `kind`, `address`, `lid`, `epoch`, `cutoff`          |
 | To gate   | `load`    | `requestId`, `epoch`, `kind`, `address`, `lid`                          |
 | To gate   | `open`    | `requestId`, `epoch`, `cutoff`                                          |
-| From gate | `report`  | `kind`, `address`, optional `twin`, `mid`, `sentAt`, optional `name`    |
+| From gate | `report`  | `kind`, `address`, `mid`, `sentAt`, optional `twin`, `name`, `closes`   |
 | From gate | `message` | `kind`, `chat`, `sender`, `mid`, `sentAt`, `epoch`, `text`              |
 | From gate | `seen`    | `serverTime`, `localAt`, at most one a second                           |
 | From gate | `loaded`  | `requestId`, `epoch`, `clock`, `seen` (`serverTime`, `localAt`) or null |
@@ -83,13 +92,18 @@ milliseconds of the runtime's clock. `text` is at most 32 768 characters, the ga
 
 A list with a `seq` that is not higher than the last one changes nothing. A message of any other shape closes the gate
 until the next valid list. A closed channel closes it for the life of the process. The gate reports a chat at most once
-every ten seconds and remembers at most 1 000 chats for that. It loads only with `bridge.js` as the process's entry.
+every ten seconds, evidence about a grant apart, and remembers at most 1 000 chats for that. It loads only with
+`bridge.js` as the process's entry.
 
 ## Runtime Connection
 
 The runtime and the core exchange access data over the [link protocol](whatsapp-runtime.md#link-protocol), with the
 link credential. The link stays the only authority: nothing here is exchanged unless the core answers `run`, and every
 route below needs the current runtime id and a synchronization that is less than ten seconds old and was judged whole.
+The same synchronization must also show a [confirmed bridge](whatsapp-runtime.md#link-protocol): one that runs now, is
+connected and has shown the bound account, with the current attempt and generation. Without it the `run` answer holds no
+`access`, and every route below answers 409 `stale_binding`. So a bridge that has just started gets no grant before the
+core knows its account.
 
 A synchronization names `capabilities`, exactly `["admission"]` for this version. The core answers `run` to no other
 list. With `run`, and only then, its answer holds `access`:
@@ -100,9 +114,12 @@ list. With `run`, and only then, its answer holds `access`:
 | `grants`     | Every open grant as the gate needs it: `kind`, `address`, `lid`, `epoch`, `cutoff`         |
 | `commands`   | The `load` and `open` steps that wait for an answer, each with its `requestId` and `epoch` |
 
-A grant is in `grants` only while its scope is `active`. The runtime passes the list to the gate after each
-answer; an answer without `access` passes an empty one. The core repeats a command until it is answered or its
-activation ends, and the runtime carries out each command once.
+A grant is in `grants` only while its scope is `active`, its chat holds a valid history floor, and the stored phone
+address and LID are the ones that the scope's keyed hashes were made from. An inconsistent record is never published,
+admitted or claimed. The runtime passes the list to the gate after each answer; an answer without `access` passes an
+empty one. The core repeats a command until it is answered or its activation ends, and the runtime carries out each
+command once. When the gate acknowledges `open`, the runtime takes that prepared grant over at once, with its epoch and
+cutoff, so the first message does not wait for the next synchronization. The next list of the core replaces it.
 
 | Route                    | Body after `schemaVersion`, `runtimeId` and `generation`                       |
 | ------------------------ | ------------------------------------------------------------------------------ |
@@ -119,8 +136,10 @@ the grant's phone address as `chat`. A claim or ack without an open grant for th
 
 A body that breaks its shape gets 400 `invalid_body`. A runtime that is not the
 current one gets 409 `runtime_conflict`, and a closed link or another generation gets 409 `stale_binding`. No refusal
-says whether a chat is known. The runtime keeps at most 50 reports and drops the oldest; a lost report returns with the
-sender's next message. It writes no address, name, message id or text to its log or to a file.
+says whether a chat is known. A report that the core cannot judge because its access key cannot be read gets 503
+`access_unavailable`; a report that a limit or a policy drops is accepted. The runtime keeps at most 50 ordinary reports
+and drops the oldest; a lost report returns with the sender's next message. A report with `closes` is not one of them:
+see [Closures](#closures). The runtime writes no address, name, message id or text to its log or to a file.
 
 ## Request Record
 
@@ -135,11 +154,21 @@ These tables hold this state. Their columns are defined in the migration, and no
 | `access_chat`   | Marks a chat as managed and holds its `history_floor`                                                 |
 | `access_meta`   | A check value that detects a replaced key                                                             |
 
-The binding key is a keyed hash of the installation id, the linked account, the generation of the binding, the kind (`dm` or
-`group`) and the canonical address. The canonical address of a person is the phone address. A LID joins it only when
-WhatsApp supplied both forms in one event. A LID without a phone, or a pair that contradicts an earlier pair, marks the
-scope `ambiguous`. An ambiguous scope can be declined or blocked, never approved. Contradicting evidence on an open
+The binding key is a keyed hash of the installation id, the linked account, the generation of the binding, the kind
+(`dm` or `group`) and the canonical address. The canonical address of a person is the phone address. A LID joins it only
+when WhatsApp supplied both forms in one event. A LID without a phone, or a pair that contradicts an earlier pair, marks
+the scope `ambiguous`. An ambiguous scope can be declined or blocked, never approved. Contradicting evidence on an open
 grant revokes it.
+
+A new form for an open grant is judged before the grant is used again. A block on either form revokes it. Otherwise the
+core joins the form and raises the epoch of an active grant, which the next list holds. The ten second limit does not
+apply to this report. A running turn of the earlier epoch ends without a reply. An `activating` scope returns to
+`requested`, and the owner approves again. The message that taught the pair is not answered, and neither is another one
+that arrives before the runtime holds the new epoch, normally within two seconds. Such a report about an active grant
+writes no replay mark.
+
+The core ends what a report must end first. Only then does it check the limits and the room for a replay mark, and only
+with both does it create or reopen a request.
 
 A block outlives the link: its key is a keyed hash of the installation id, the kind and the canonical address alone. A
 new link, a new account or a new generation does not lift it. Every known form of the address is blocked together. An
@@ -197,8 +226,9 @@ Setting a managed chat to `pending` revokes its grant.
 
 ## Requests Page
 
-`/chats/requests` belongs to the Chats destination. It exists only in a standalone installation with the managed runtime.
-Elsewhere the direct URL shows the capability notice of [Site](site.md), no link leads to it and it sends no request.
+`/chats/requests` belongs to the Chats destination. It exists only in a standalone installation with the managed
+runtime. Elsewhere the direct URL shows the capability notice of [Site](site.md), no link leads to it and it sends no
+request.
 
 - **Entry:** the Chat Directory shows a **Requests** link with the number of `requested` scopes, as text up to `99+`.
   The page reads the list on opening, on window focus and every 30 seconds while it is visible.
@@ -214,8 +244,8 @@ Elsewhere the direct URL shows the capability notice of [Site](site.md), no link
   send a new message. While the core reports `activating`, the row says so and offers nothing.
 - **Ambiguous identity:** Approve is disabled with the reason. Decline and Block stay available.
 - **Decline** acts at once and names the 24-hour pause. **Block** and **Revoke** ask once more inside the row and name
-  their effect: a block lasts until it is lifted, also after a new link; a revoke stops replies that are not sent yet.
-  **Unblock** says that it approves nothing.
+  their effect: a block lasts until it is lifted, also after a new link; a revoke stops new replies, and one reply that
+  was already on its way can still arrive. **Unblock** says that it approves nothing.
 - **Decisions:** every action uses the `nonce` and `policyRevision` of the row the owner sees. `stale_decision`,
   `stale_policy` and the character refusals keep the choice visible, read the list again and ask for a new decision. The
   page never repeats a decision by itself, also not after a sign-in. A 5xx answer or a lost response is an unknown
@@ -260,6 +290,7 @@ identity write and any other work, the core requires all of the following in one
 - the current runtime, generation and epoch, and an `active` scope whose binding key matches `chat` and `kind`;
 - `sentAt` later than the cutoff, not in the future beyond the allowance, and not more than ten minutes old;
 - a message id with no mark in `access_seen`. The same transaction writes the mark.
+- a valid history floor, and a stored phone address and LID that fit the scope's keyed hashes.
 
 A repeat of an accepted id returns the stored result of the first turn under the replay rules of
 [Standalone Typed Delivery](system.md#standalone-typed-delivery). It never starts a second turn. An id first seen
@@ -273,19 +304,38 @@ turn, and a photo ingress, for an address that a request or grant holds is refus
 `managed_chat`. The capabilities of the route are exactly `['text']`: no document, photo, sticker, reaction or
 scheduled reminder is offered or promised in a managed chat, and the reply says so where a tool needs one.
 
-The turn's answer holds `disposition` and `deliveries`, a list of at most one `text` descriptor. The core checks the
-grant again when model or tool work starts, when a delivery is issued and when it is claimed. The claim returns `epoch`,
-`chat` and `text`. The runtime compares the epoch with its newest list immediately before the send, does not send on a
-difference, and sends only through the bridge's own `/send` on loopback with that bridge's private token. It never
+The turn's answer holds `disposition` and `deliveries`, a list of at most one `text` descriptor. The turn carries the
+admitted epoch. The core requires exactly that epoch again before model work, before each tool call, before a tool
+commits a change, when the turn is closed, when a delivery is issued and when it is claimed. Every committed change of a
+managed chat to `pending` also cancels its running turn. The claim returns `epoch`, `chat` and `text`. The runtime does
+not send when the epoch differs from its newest list, when that grant is closed, or when more than two seconds passed
+since it asked for the claim. It checks this immediately before the send, and sends only through the bridge's own
+`/send` on loopback with that bridge's private token. It never
 repeats a send: no answer from the bridge is `unknown`. One chat has one turn at a time, in the order of arrival, with
 at most 20 waiting messages; at most four chats run at once. What waits when the bridge stops is dropped.
+
+## Closures
+
+The runtime can know that a grant may no longer stand before the core does. It then closes that epoch of the scope
+itself, at once: it takes the grant out of the gate's list, drops what waits, and claims and sends nothing for it. A
+closed epoch stays closed until the core lists a later one. While the core has not taken the closing report, every epoch
+of that scope is closed, and the runtime sends the report again with each synchronization. Such a report is not counted
+in the 50 and is never dropped by a limit, also when an answer is lost or the bridge is replaced. Evidence about an
+epoch that the core has already replaced closes nothing newer, and is told in the same way. A new generation of the
+binding ends all closures.
+
+The store is in memory alone. When the whole runtime process restarts before the core has taken a report, the report is
+lost, and the next event with the same evidence closes the grant again.
 
 ## Revocation
 
 The core closes the scope first: one transaction raises the epoch, sets `revoked`, sets the chat to `pending`, and ends
 every pending delivery and reminder of that chat. It then cancels a running turn. The runtime closes its gate at the
-next synchronization, within ten seconds at the latest, and no claim succeeds in the meantime. A send that already left
-the runtime cannot be recalled; the page says so.
+next synchronization, within ten seconds at the latest, and no claim succeeds in the meantime.
+
+A send that is under way cannot be recalled. So one reply that the runtime had already claimed when the owner revoked
+can still go out. The send starts at most two seconds after the runtime asked for that claim. A long reply that the
+bridge splits may arrive whole. No later reply is claimed. The page says so.
 
 Unlinking and a different account end the binding, which revokes every grant. Linking the same account again keeps it.
 

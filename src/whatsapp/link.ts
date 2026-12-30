@@ -389,6 +389,21 @@ export function createWhatsAppLink(options: LinkOptions) {
     )
   }
 
+  /**
+   * A bridge that runs now has shown the bound account, for this attempt and generation. Without one, `run` lets a
+   * bridge start, and no grant is published and no turn, claim or acknowledgement admitted.
+   */
+  function confirmed(current: Runtime): boolean {
+    return (
+      current.phase === 'running' &&
+      current.connected &&
+      current.attemptId === record.attemptId &&
+      current.generation === record.generation &&
+      about(current.account, record) === record.binding?.account &&
+      open(current)
+    )
+  }
+
   /** Both files are still the loaded ones. An own publication of unknown durability is not damage. */
   function filesIntact(): boolean {
     try {
@@ -468,15 +483,7 @@ export function createWhatsAppLink(options: LinkOptions) {
       generation,
       attemptId,
       expiresAt,
-      online:
-        runtime !== undefined &&
-        alive() &&
-        runtime.phase === 'running' &&
-        runtime.connected &&
-        runtime.attemptId === record.attemptId &&
-        runtime.generation === record.generation &&
-        about(runtime.account, record) === account &&
-        open(runtime),
+      online: runtime !== undefined && alive() && confirmed(runtime),
       account: isLinked(state) ? account : null
     }
   }
@@ -594,7 +601,7 @@ export function createWhatsAppLink(options: LinkOptions) {
   }
 
   const answer = (desired: LinkAnswer['desired']): LinkAnswer => {
-    const access = desired === 'run' ? grantedAccess() : undefined
+    const access = desired === 'run' && runtime && confirmed(runtime) ? grantedAccess() : undefined
     return { desired, attemptId: record.attemptId, generation: record.generation, ...(access ? { access } : {}) }
   }
 
@@ -817,7 +824,7 @@ export function createWhatsAppLink(options: LinkOptions) {
       return 'stale_binding'
     }
     quietRefresh()
-    return open(runtime) && record.binding!.generation === generation ? 'ok' : 'stale_binding'
+    return confirmed(runtime) && record.binding!.generation === generation ? 'ok' : 'stale_binding'
   }
 
   return {
