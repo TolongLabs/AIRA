@@ -80,7 +80,7 @@ Where the record came from.
 ## Architecture
 
 Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and
-social readers. 174 records, in ID order.
+social readers. 175 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -550,7 +550,7 @@ The owner site: its front end, write protection, hosting and footer editing. 14 
 
 ## Deployment
 
-Images, deploys, repository process, records of failures and retention checks. 26 records, in ID order.
+Images, deploys, repository process, records of failures and retention checks. 28 records, in ID order.
 
 | ID       | Date       | Decision                                                               | Status                   |
 | -------- | ---------- | ---------------------------------------------------------------------- | ------------------------ |
