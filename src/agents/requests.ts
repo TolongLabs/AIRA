@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { ensureSubject } from '../settings/chats.js'
 import type { Db } from '../storage/database.js'
+import { allowedDm } from './membership.js'
 import { renderSlash } from './render.js'
 import { type AgentRuntime, type InboundEvent, type Outbox, TEXT_TTL_MS } from './types.js'
 
@@ -16,34 +17,41 @@ export interface AccessRequest {
   requested_at: string
 }
 
-/** The live request. An unanswered one lapses after seven days, and a declined one after a day. */
+/**
+ * The live request. An unanswered one lapses after seven days, and a declined one after a day. One from a DM that is
+ * no longer active is hidden, so the owner never decides on a chat that cannot be opened.
+ */
 export function accessRequest(db: Db, subject: string, now: Date) {
   return db
     .prepare<[string, string, string], AccessRequest>(
       `SELECT dm_chat_id,state,requested_at FROM agent_request WHERE subject_id=?
-      AND (state='blocked' OR (state='pending' AND requested_at>?) OR (state='declined' AND decided_at>?))`
+      AND (state='blocked' OR (state='pending' AND requested_at>?
+        AND EXISTS (SELECT 1 FROM chat WHERE chat_id=dm_chat_id AND status='active')) OR (state='declined' AND decided_at>?))`
     )
     .get(subject, before(now, 7), before(now, 1))
 }
 
 /**
  * Whether an outbox row is the fixed answer to a request, and still true. Null for every other row. Agents is off in
- * that DM, so this is the only text that may leave it. A decision makes an unsent answer false.
+ * that DM, so this is the only text that may leave it. A decision makes an unsent answer false, also for a later request.
  */
-export function requestAnswer(db: Db, reason: string | null, subject: string, now: Date): boolean | null {
-  if (reason !== answers.pending && reason !== answers.refused) return null
+export function requestAnswer(
+  db: Db,
+  row: { reason: string | null; created_at: string },
+  subject: string,
+  now: Date
+): boolean | null {
+  if (row.reason !== answers.pending && row.reason !== answers.refused) return null
   const open = accessRequest(db, subject, now)
-  return !!open && (open.state === 'pending') === (reason === answers.pending)
+  return (
+    !!open && row.created_at >= open.requested_at && (open.state === 'pending') === (row.reason === answers.pending)
+  )
 }
 
-/** Nobody in this DM has agent access, in it or through another active DM. */
-export function mayRequest(db: Db, waId: string) {
-  return !db
-    .prepare(
-      `SELECT 1 FROM identity i JOIN agent_person p USING(subject_id) JOIN chat d ON d.chat_id=p.dm_chat_id
-      WHERE i.wa_id=? AND p.state='allowed' AND d.status='active'`
-    )
-    .get(waId)
+/** The person has no working agent access, in this DM or in another one. */
+export function mayRequest(runtime: AgentRuntime, db: Db, waId: string) {
+  const subject = db.prepare<[string], string>('SELECT subject_id FROM identity WHERE wa_id=?').pluck().get(waId)
+  return !subject || !allowedDm(runtime, db, subject)
 }
 
 /** The bridge has tied this id to somebody else, or to two people. */
@@ -60,14 +68,13 @@ export function requestAccess(
   event: InboundEvent
 ): boolean {
   if (event.kind !== 'dm' || event.quotedMid || event.approvalOnly || event.provenance !== 'authored') return false
-  if (!/^\s*\/dev(?=$|\s|[.,!?;:](?=\s|$))/i.test(event.text) || !mayRequest(db, event.chat)) return false
+  if (!/^\s*\/dev(?=$|\s|[.,!?;:](?=\s|$))/i.test(event.text) || !mayRequest(runtime, db, event.chat)) return false
   const now = runtime.now()
   const at = now.toISOString()
   const subject = ensureSubject(runtime.storage, event.chat, runtime.now)
   // The sender must be the person this DM belongs to.
   const sender = db.prepare('SELECT subject_id FROM identity WHERE wa_id=?').pluck().get(event.sender)
   if (event.sender !== event.chat && (sender !== subject || contested(db, event.sender, subject))) return false
-  if (db.prepare('SELECT 1 FROM agent_inbound WHERE chat_id=? AND mid=?').get(chat, event.mid)) return true
   const open = accessRequest(db, subject, now)
   if (!open)
     db.prepare(

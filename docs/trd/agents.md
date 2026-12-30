@@ -111,16 +111,23 @@ While Agents is on, the poll lists each active, unmuted DM without agent access 
 marks. The adapter keeps that list in memory only and forwards a leading `/dev` from it. Sign-in codes, questions and
 every other message stay ordinary chat, also after access ends. If the core refuses the request or stays unreachable
 for five seconds, `/dev` becomes ordinary chat too. An older adapter ignores the list. Quotes, forwards and groups
-never create a request. Check mute again at admission, and require the sender to be the person the DM belongs to.
+never create a request. Someone with working access in one DM needs none, so another DM of theirs is not listed. Check
+mute again at admission, and require the sender to be the person the DM belongs to.
 
 Keep one `agent_request` row per person with the DM, state and times, never the text. A waiting request lapses after
 seven days. A declined person can ask again after a day. A block lasts until the owner clears it. Repeating `/dev`
 keeps the first request time. Reply with fixed text and no model call. A decline and a block give the same later
 answer. Mark these replies in the outbox with the reason `access_pending` or `access_refused`. They are the only agent
-text that can leave a DM where Agents is off, and a decision cancels one that no longer holds.
+text that can leave a DM where Agents is off, and a decision cancels one that no longer holds. While one waits, the DM
+also carries an `off` chat mark, because the adapter sends only to marked chats.
+
+A receipt is checked before anything else, so a retry never gets a second answer. After five seconds without a usable
+answer the adapter cannot know whether the core kept the request. It prefers a possible second reply to a lost message.
 
 Approval enables Agents in the DM that asked and sends one DM that says to use `/dev`. Refuse it with
-`identity_conflict` when the bridge ties that DM to another person. Declining, blocking and
+`identity_conflict` when the bridge ties that DM to another person. The list shows the same conflict, and
+`clear_conflict` removes that tie until the bridge reports it again. A request from a DM that is no longer active is
+hidden. A blocked person must be unblocked before they can be allowed. Declining, blocking and
 unblocking send nothing. A restore removes waiting and declined requests and keeps blocks.
 
 DM `/dev help` uses the grouped bullets of `/help`. Bold commands and put kebab-case argument labels in inline code.

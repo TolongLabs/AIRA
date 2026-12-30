@@ -76,7 +76,8 @@ function bridge(runtime: AgentRuntime, options: Options, outbox: Outbox) {
           `SELECT chat_id,wa_id,type,status,g.checked_at,
        c.chat_id IN (SELECT chat_id FROM agent_draft WHERE state='open' AND expires_at>?) approval,
        (EXISTS(SELECT 1 FROM agent_native n WHERE n.chat_id=c.chat_id)
-       OR EXISTS(SELECT 1 FROM agent_outbox o WHERE o.chat_id=c.chat_id AND o.state IN ('unknown','claimed'))) marked
+       OR EXISTS(SELECT 1 FROM agent_outbox o WHERE o.chat_id=c.chat_id AND (o.state IN ('unknown','claimed')
+         OR (o.state='pending' AND o.reason IN ('access_pending','access_refused'))))) marked
        FROM chat c LEFT JOIN agent_group g USING(chat_id)
        WHERE status='active' OR marked`
         )
@@ -85,7 +86,10 @@ function bridge(runtime: AgentRuntime, options: Options, outbox: Outbox) {
     for (const row of rows) {
       // Without access, this DM is ordinary chat apart from a request.
       const asks =
-        on && row.type === 'dm' && row.status === 'active' && runtime.storage.read((db) => mayRequest(db, row.wa_id))
+        on &&
+        row.type === 'dm' &&
+        row.status === 'active' &&
+        runtime.storage.read((db) => mayRequest(runtime, db, row.wa_id))
       if (asks && !options.settings(row.chat_id).muted) requests.push(row.wa_id)
       const enabled = on && !asks && row.status === 'active' && runtime.enabledHere(row.chat_id)
       if (!enabled && !row.marked) continue

@@ -2,7 +2,6 @@
 import asyncio
 import hashlib
 import hmac
-import itertools
 import json
 import os
 import tempfile
@@ -157,19 +156,55 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.before(ask), [ask])
         self.assertEqual(len(self.bodies("ingress")), count)
 
+    async def offer(self, chat, **row):
+        self.answers["poll"].update(requests=[chat], chats=MARKS + ([dict(MARKS[0], id=chat, **row)] if row else []))
+        await agents.poll_once(self.adapter)
+
     async def test_access_request_survives_an_unreachable_core(self):
         chat = "fixture-asks@lid"
-        self.answers["poll"]["requests"] = [chat]
-        await agents.poll_once(self.adapter)
+        await self.offer(chat)
         self.answers["ingress"] = OSError()
         ask = message("/dev", chat=chat)
-        with patch.object(agents.time, "monotonic", side_effect=itertools.count(0, 2)):
-            released = await self.before(ask)
-            for _ in range(20):
-                await asyncio.sleep(0.05)
-        released += await self.before()
-        self.assertEqual(released, [ask])
+        clock = SimpleNamespace(monotonic=lambda: self.now, time=agents.time.time)
+        self.now = 100.0
+        with patch.object(agents, "time", clock):
+            self.assertEqual(await self.before(ask), [])
+            self.assertEqual(len(self.bodies("ingress")), 1)
+            self.now += 4.99
+            await asyncio.sleep(1.1)
+            self.assertEqual(await self.before(), [])
+            self.assertGreater(len(self.bodies("ingress")), 1)
+            self.now += 1
+            await asyncio.sleep(1.1)
+            self.assertEqual(await self.before(), [ask])
         self.assertEqual(self.bodies("send"), [])
+
+    async def test_access_request_is_not_held_by_an_older_quote(self):
+        chat = "fixture-asks@lid"
+        await self.offer(chat, on=False)
+        self.answers["quote"] = OSError()
+        quote, ask = message("hi", "fixture-quote", chat=chat), message("/dev", chat=chat, mid="fixture-ask")
+        clock = SimpleNamespace(monotonic=lambda: self.now, time=agents.time.time)
+        self.now = 100.0
+        with patch.object(agents, "time", clock):
+            self.assertEqual(await self.before(quote, ask), [])
+            self.now += 6
+            await asyncio.sleep(1.1)
+            self.assertEqual(await self.before(), [ask])
+
+    async def test_access_answer_reaches_a_new_chat(self):
+        chat = "fixture-asks@lid"
+        self.answers["claim"] = {"id": DELIVERY, "chat": chat, "text": "fixture answer", "goodForMs": 5000}
+        self.answers["poll"]["deliveries"] = [{"id": DELIVERY}]
+        await self.offer(chat, on=False)
+        self.assertEqual([body["chatId"] for body in self.bodies("send")], [chat])
+        self.assertEqual(self.bodies("ack")[-1]["outcome"], "confirmed")
+
+    async def test_malformed_chat_costs_nothing(self):
+        await self.offer("fixture-asks@lid")
+        good, bad = message("hello"), dict(message("hello"), chatId=[])
+        self.assertEqual(await self.before(good, bad), [good, bad])
+        self.assertEqual(await self.before(), [])
 
     async def enable_approval(self):
         self.answers["poll"]["chats"] = [dict(row, approval=True) for row in MARKS]

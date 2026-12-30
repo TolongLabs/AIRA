@@ -276,6 +276,15 @@ async def _drain(adapter, state, chat, first):
         item = queue[0]
         taken = await _take(adapter, item)
         if taken is None:
+            # An older quote can wait for longer than a request may.
+            now = time.monotonic()
+            late = [other for other in queue if other is not item and other.request and now >= other.deadline]
+            for other in late:
+                state.ready.append(other.message)
+            if late:
+                keep = [other for other in queue if not any(other is gone for gone in late)]
+                queue.clear()
+                queue.extend(keep)
             first.set()
             await asyncio.sleep(max(0, min(1, item.deadline - time.monotonic())))
             continue
@@ -299,7 +308,7 @@ async def before_hermes(adapter, messages):
         chat = m.get("chatId") if isinstance(m, dict) else None
         mark = marks.get(chat) if marks and isinstance(chat, str) else None
         approval_only = not maybe_agent(m, marks if marks is not None else {chat})
-        request = approval_only and chat in state.requests and _request(m)
+        request = approval_only and isinstance(chat, str) and chat in state.requests and _request(m)
         if approval_only and not request and not _approval_candidate(m, mark):
             state.ready.append(m)
             continue

@@ -99,6 +99,8 @@ export function createIngress(runtime: AgentRuntime, options: Options): AgentsSe
         .pluck()
         .get(event.chat, event.kind)
       if (!chat) return false
+      // A retry after a lost answer must be consumed, whatever changed since.
+      if (db.prepare('SELECT 1 FROM agent_inbound WHERE chat_id=? AND mid=?').get(chat, event.mid)) return true
       // The adapter's list can be a second old, so check mute again here.
       if (!options.muted(chat) && requestAccess(runtime, options.outbox, db, chat, event)) return true
       if (!runtime.enabledHere(chat)) return false
@@ -119,8 +121,7 @@ export function createIngress(runtime: AgentRuntime, options: Options): AgentsSe
         provenance: event.provenance
       }
       const at = runtime.now().toISOString()
-      // A poll mark can outlive a draft. Consume retries before releasing ordinary text.
-      if (db.prepare('SELECT 1 FROM agent_inbound WHERE chat_id=? AND mid=?').get(chat, event.mid)) return true
+      // A poll mark can outlive a draft.
       if (event.approvalOnly && (event.kind !== 'dm' || event.quotedMid || event.provenance !== 'authored' || !subject))
         return false
       let response: Response
