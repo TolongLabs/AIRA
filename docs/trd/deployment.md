@@ -61,6 +61,8 @@ request. All of this must hold:
 4. A rebuild from the base commit, with the pinned Graphify version, gives the same graph. Only `built_at_commit` may
    differ.
 
+- **The rebuild runs in the base checkout, at the path `refresh` builds at.** Graphify puts the checkout path into some
+  node ids. A checkout at another path, or one that is not clean, grants nothing.
 - **Anything else runs full QA.** A missing answer, a failed command or an unexpected value is never an exception.
 - **A lone graph change that does not reproduce fails `image-scope`,** and so `image` and `images-ok`. A graph nobody can
   rebuild must not merge.
