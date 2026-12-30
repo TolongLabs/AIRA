@@ -94,6 +94,10 @@ export function createAccessRelay(options: AccessRelayOptions) {
   /** How often the core has not taken a report. */
   const failed = new WeakMap<Report, number>()
   let reporting = false
+  /** Ordinary reports whose request has no answer yet. */
+  let underWay: Report[] = []
+  /** Reports that are not sent again. */
+  const spent = new WeakSet<Report>()
   /** Waiting messages by chat, and the chats whose turn runs. */
   const waiting = new Map<string, Message[]>()
   const busy = new Set<string>()
@@ -109,7 +113,8 @@ export function createAccessRelay(options: AccessRelayOptions) {
 
   const postGrants = () => options.post({ type: 'grants', seq: ++seq, grants })
 
-  async function flushReports(): Promise<void> {
+  /** Ordinary reports go with a synchronization only, so that a burst of closures cannot use up their tries. */
+  async function flushReports({ synced = false } = {}): Promise<void> {
     if (closed || reporting || generation === undefined) return
     const batch: (Report | GroupClosing)[] = []
     /** One event may close two chats; the core hears of it once. */
@@ -132,10 +137,11 @@ export function createAccessRelay(options: AccessRelayOptions) {
       else if (left.length < all.length && report.kind === 'dm')
         partly.push({ number, scope: report.scope, left: left as DirectReport[] })
     }
-    const ordinary = reports.splice(0, MAX_REPORTS - batch.length)
+    const ordinary = synced ? reports.splice(0, MAX_REPORTS - batch.length) : []
     batch.push(...ordinary)
     if (batch.length === 0) return
     reporting = true
+    underWay = ordinary
     try {
       // What closed a scope goes first, and stays owed until the core answers that it has taken it.
       if ((await call('report', { reports: batch })) === undefined) return keep(ordinary)
@@ -144,7 +150,36 @@ export function createAccessRelay(options: AccessRelayOptions) {
         closures.amend(scope, number, { ...left.at(-1)!, scope, earlier: left.slice(0, -1) })
     } finally {
       reporting = false
+      underWay = []
     }
+  }
+
+  /** A report that can end a grant. No approval covers it, and the fifty drop it only for another such one. */
+  const evidence = (report: Report) => report.kind === 'dm' && report.conflict === true
+
+  /** Drops down to fifty queued reports, the oldest first, and evidence last. */
+  function trim(): void {
+    while (reports.length > MAX_REPORTS)
+      reports.splice(
+        Math.max(
+          0,
+          reports.findIndex((each) => !evidence(each))
+        ),
+        1
+      )
+  }
+
+  /**
+   * A repeat about an approved chat could only ask again after a revocation. Only a grant that holds every form of the
+   * report covers it: another form can be evidence against the grant.
+   */
+  function cover(listed: AccessAnswer['grants']): void {
+    for (const report of [...reports, ...underWay]) {
+      if (report.kind !== 'dm' || evidence(report)) continue
+      const forms = report.twin ? [report.address, report.twin] : [report.address]
+      if (listed.some((grant) => forms.every((form) => form === grant.address || form === grant.lid))) spent.add(report)
+    }
+    for (let i = reports.length - 1; i >= 0; i--) if (spent.has(reports[i]!)) reports.splice(i, 1)
   }
 
   /**
@@ -156,10 +191,10 @@ export function createAccessRelay(options: AccessRelayOptions) {
     const again = untaken.filter((report) => {
       const count = (failed.get(report) ?? 0) + 1
       failed.set(report, count)
-      return report.kind === 'dm' && count < REPORT_TRIES
+      return report.kind === 'dm' && count < REPORT_TRIES && !spent.has(report)
     })
     reports.unshift(...again)
-    reports.splice(0, Math.max(0, reports.length - MAX_REPORTS))
+    trim()
   }
 
   /** The grant leaves at once, here and at the gate. The report is owed until the core has taken it. */
@@ -299,7 +334,14 @@ export function createAccessRelay(options: AccessRelayOptions) {
 
   function queueReport(report: Report): void {
     reports.push(report)
-    if (reports.length > MAX_REPORTS) reports.shift()
+    const repeatable = underWay.filter((each) => each.kind === 'dm' && !spent.has(each))
+    if (reports.length + repeatable.length <= MAX_REPORTS) return
+    // The limit holds also for what is under way: that is the oldest, and it is not sent again.
+    const plain = repeatable.find((each) => !evidence(each))
+    if (plain) return void spent.add(plain)
+    const queued = reports.findIndex((each) => !evidence(each))
+    if (queued >= 0) reports.splice(queued, 1)
+    else trim()
   }
 
   /** A lookup found the account out: the group closes at once, unless a notice has overtaken that lookup. */
@@ -384,7 +426,8 @@ export function createAccessRelay(options: AccessRelayOptions) {
       if (access) prune()
       postGrants()
       for (const next of access?.commands ?? []) command(next)
-      void flushReports()
+      cover(listed)
+      void flushReports({ synced: true })
     },
     /** A message from the gate. */
     receive(value: unknown): void {

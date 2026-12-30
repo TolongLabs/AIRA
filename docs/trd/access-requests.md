@@ -194,14 +194,16 @@ gets 200 with `no_reply`; without an applied model it gets 503 `model_setup_requ
 the grant's address as `chat`, a person's phone address or a group address. A claim or ack without an open grant for
 that epoch gets 409 `delivery_unavailable`. The core hands the runtime one activation at a time, from `load` to `open`.
 
-A body that breaks its shape gets 400 `invalid_body`. A runtime that is not the current one gets 409
-`runtime_conflict`, and a closed link or another generation gets 409 `stale_binding`. No refusal
-says whether a chat is known. A report that the core cannot judge because its access key cannot be read gets 503
-`access_unavailable`; a report that a limit or a policy drops is accepted. The runtime keeps at most 50 ordinary reports
-and drops the oldest. It sends a private report that the core did not take again with the next synchronization, at most
-ten times in all. A mention is sent once, because its group may have closed since. A lost report returns with the
-sender's next message. A report with `closes` is not one of them: see [Closures](#closures). The runtime writes no
-address, name, message id or text to its log or to a file.
+A body that breaks its shape gets 400 `invalid_body`. A runtime that is not the current one gets 409 `runtime_conflict`,
+and a closed link or another generation gets 409 `stale_binding`. No refusal says whether a chat is known. A report that
+the core cannot judge because its access key cannot be read gets 503 `access_unavailable`; a report that a limit or a
+policy drops is accepted. The runtime keeps at most 50 ordinary reports and drops the oldest. They go with a
+synchronization only. It sends a private report that the core did not take again with the next synchronization, at most
+ten times in all. It drops a private report once a listed grant holds every address form of it, also while its request
+is under way. A report with `conflict` is never dropped for that, and the limit of 50 drops other reports before it. A
+mention is sent once, because its group may have closed since. A lost report returns with the sender's next message. A
+report with `closes` is not one of them: see [Closures](#closures). The runtime writes no address, name, message id or
+text to its log or to a file.
 
 ## Request Record
 
@@ -247,8 +249,15 @@ answered, and neither is another one that arrives before the runtime holds the n
 Such a report about an active grant writes no replay mark.
 
 The core ends what a report must end first. Only then does it check the limits and the room for a replay mark, and only
-with both does it create or reopen a request. A report that ends a grant marks its message id, and a marked id never
-reopens a closed scope, so a repeat of that report changes nothing.
+with both does it create or reopen a request. A report that ends a grant marks its message id.
+
+The runtime may send a private report again whose answer was lost. The core knows a repeat by the mark of its message,
+and by a keyed hash of the message id and every address form, which it keeps in memory for the last 5 000 private
+reports. A repeat still ends a grant, teaches an open grant a new form and blocks a new form of a blocked person.
+Otherwise it changes nothing, whatever the owner has decided in between: it opens no scope, restores or replaces no
+address and does not count for the ten second limit. After a restart of the core only the marks are left, so a repeat
+of a message that was ignored or dropped before can then count as a new one. One report that fails stops no other one
+in its request; the core then answers 500 or 503 for all, and the repeats change nothing.
 
 A block outlives the link: its key is a keyed hash of the installation id, the kind and the canonical address alone. A
 new link, a new account or a new generation does not lift it. Every known form of the address is blocked together. An
