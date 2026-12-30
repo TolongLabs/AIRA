@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Db } from '../storage/database.js'
 import { allowedDm } from './membership.js'
 import { renderSlash } from './render.js'
-import { requestAccess } from './requests.js'
+import { isRequest, requestAccess } from './requests.js'
 import {
   type Actor,
   AgentError,
@@ -92,6 +92,13 @@ function decide(
 export function createIngress(runtime: AgentRuntime, options: Options): AgentsService['ingress'] {
   const { storage } = runtime
   return async (event) => {
+    // A retry after a lost answer must be consumed, whatever changed since.
+    const seen = storage.read((db) =>
+      db
+        .prepare('SELECT 1 FROM agent_inbound JOIN chat USING(chat_id) WHERE wa_id=? AND type=? AND mid=?')
+        .get(event.chat, event.kind, event.mid)
+    )
+    if (seen) return true
     if (runtime.config.enabled !== 'on') return false
     const job = storage.tx((db) => {
       const chat = db
@@ -99,10 +106,9 @@ export function createIngress(runtime: AgentRuntime, options: Options): AgentsSe
         .pluck()
         .get(event.chat, event.kind)
       if (!chat) return false
-      // A retry after a lost answer must be consumed, whatever changed since.
-      if (db.prepare('SELECT 1 FROM agent_inbound WHERE chat_id=? AND mid=?').get(chat, event.mid)) return true
       // The adapter's list can be a second old, so check mute again here.
-      if (!options.muted(chat) && requestAccess(runtime, options.outbox, db, chat, event)) return true
+      if (isRequest(runtime, db, event))
+        return !options.muted(chat) && requestAccess(runtime, options.outbox, db, chat, event)
       if (!runtime.enabledHere(chat)) return false
       const subject = options.authority.person(db, event.sender)
       if (

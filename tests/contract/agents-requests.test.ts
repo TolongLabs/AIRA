@@ -321,6 +321,8 @@ it('consumes a retry after a lost answer, even once muted', async () => {
   f.mute()
   expect(await f.send('/dev', { mid: 'same' })).toBe(true)
   expect(await f.send('/dev', { mid: 'other' })).toBe(false)
+  f.runtime.config.enabled = 'off'
+  expect(await f.send('/dev', { mid: 'same' })).toBe(true)
 })
 
 it('hides a request while its DM is inactive', async () => {
@@ -377,4 +379,43 @@ it('never sends an answer to an earlier request', async () => {
   await f.send('/dev')
   f.advance(10_000)
   expect(f.delivered()).toEqual([sent])
+})
+
+it('ends access that stopped working when the person is blocked', async () => {
+  const f = fixture()
+  await f.send('/dev')
+  f.decide('allow')
+  const feature = (on: boolean) =>
+    f.storage.tx((db) => db.prepare("UPDATE setting SET value=? WHERE key='features.agents'").run(String(on)))
+  feature(false)
+  await f.send('/dev')
+  f.decide('block')
+  feature(true)
+  expect(f.person()).toMatchObject({ allowed: false, request: { state: 'blocked' } })
+  f.delivered()
+  await f.send('/dev')
+  expect(f.delivered()).toEqual(['*Not Available To You Yet*\nAsk The Person Who Runs This Bot'])
+  f.decide('unblock')
+  expect(f.person().allowed).toBe(false)
+})
+
+it('approves only a waiting request', async () => {
+  const f = fixture()
+  expect(() => f.agents.admin.setPerson('peer', 'allow', 'site')).toThrow('This request has changed')
+  await f.send('/dev')
+  f.decide('decline')
+  expect(() => f.agents.admin.setPerson('peer', 'allow', 'site')).toThrow('This request has changed')
+  expect(f.person().allowed).toBe(false)
+})
+
+it('returns /dev to ordinary chat in a muted DM whose access was removed', async () => {
+  const f = fixture()
+  await f.send('/dev')
+  f.decide('allow')
+  f.agents.admin.setPerson('peer', 'remove', 'site')
+  // The approval was not sent yet, and it is no longer true.
+  expect(f.delivered()).toEqual([expect.stringContaining('All Your Agents Were Disconnected')])
+  f.mute()
+  expect(await f.send('/dev')).toBe(false)
+  expect(f.delivered()).toEqual([])
 })

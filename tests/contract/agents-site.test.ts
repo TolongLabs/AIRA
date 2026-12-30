@@ -38,11 +38,19 @@ async function dashboard() {
   setChatStatus(storage, { chatId: chat.chatId, status: 'active', actor: 'fixture' })
   const id = ensureSubject(storage, chat.waId)
   const route = '/owner-api/core/agents'
-  return { ...f, base, storage, call, route, person: route + '/people/' + id, id, dm: chat.chatId }
+  /** A waiting request, as the dashboard sees it. */
+  const ask = () => {
+    const requestedAt = new Date().toISOString()
+    storage.tx((db) =>
+      db.prepare("INSERT INTO agent_request VALUES (?,?,'pending',?,NULL)").run(id, chat.chatId, requestedAt)
+    )
+    return { change: 'allow', requestedAt }
+  }
+  return { ...f, base, storage, call, route, ask, person: route + '/people/' + id, id, dm: chat.chatId }
 }
 
 it('reserves agent reads and writes for the owner prefix and records only each requested change', async () => {
-  const { call, route, person, id, storage, logs } = await dashboard()
+  const { call, route, person, id, storage, logs, ask } = await dashboard()
   for (const token of ['', 'wrong']) {
     expect((await call(route, undefined, token)).status).toBe(401)
     expect((await call(person, { change: 'allow' }, token)).status).toBe(401)
@@ -56,8 +64,10 @@ it('reserves agent reads and writes for the owner prefix and records only each r
     db.prepare("INSERT INTO agent_client VALUES ('app','registered','codex','[]',?,?)").run(at, at)
   })
   expect((await call(route)).status).toBe(200)
+  // Nobody gets access without asking first.
+  expect((await call(person, { change: 'allow' })).status).toBe(409)
   for (const change of ['allow', 'clear_conflict', 'disconnect', 'remove']) {
-    const result = await call(person, { change })
+    const result = await call(person, change === 'allow' ? ask() : { change })
     expect(result.status).toBe(200)
     const body = await result.json()
     expect(body).toMatchObject({
@@ -90,7 +100,7 @@ it('reserves agent reads and writes for the owner prefix and records only each r
   expect(JSON.stringify(logs)).not.toContain(person)
 })
 it('checks default, override, activation and person pack lines transactionally', async () => {
-  const { call, person, storage, dm, dataDir, chatId } = await dashboard()
+  const { call, person, storage, dm, dataDir, chatId, ask } = await dashboard()
   addPack(dataDir, 'old')
   const path = join(dataDir, 'characters', 'old', 'lines.yml')
   writeFileSync(path, readFileSync(path, 'utf8').split('\nagents:')[0] + '\n')
@@ -102,7 +112,7 @@ it('checks default, override, activation and person pack lines transactionally',
     expect(await response.json()).toEqual({ error: 'pack_lines_missing' })
   }
   expect((await change('chat', dm, 'character', 'old')).status).toBe(200)
-  await missing(call(person, { change: 'allow' }))
+  await missing(call(person, ask()))
   await missing(change('chat', dm, 'features.agents', true))
   await missing(change('global', '', 'features.agents', true))
   expect(

@@ -160,7 +160,10 @@ export default function AgentsPage() {
             <ConfirmAction
               label="Block"
               question={'Block agent requests from ' + name + '?'}
-              warning="They can still chat with AIRA. You can unblock them here later."
+              warning={
+                (allowed ? 'This also removes their agent access. ' : '') +
+                'They can still chat with AIRA. You can unblock them here later.'
+              }
               disabled={pending}
               failureText={error}
               onConfirm={() => changeAccess(person, 'block')}
@@ -196,7 +199,7 @@ export default function AgentsPage() {
         {!data && pending && <Loading>Loading people…</Loading>}
         {data && (
           <>
-            {listed.length > 0 && (
+            {(listed.length > 0 || query) && (
               <Field label="Search people">
                 <Input
                   type="search"

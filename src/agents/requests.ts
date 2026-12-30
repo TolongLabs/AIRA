@@ -9,6 +9,7 @@ const day = 86_400_000
 const before = (now: Date, days: number) => new Date(+now - days * day).toISOString()
 
 /** Marks the fixed answer to a request in the outbox. Nothing else may use these reasons. */
+export const ACCESS_APPROVED = 'access_approved'
 const answers = { pending: 'access_pending', refused: 'access_refused' }
 
 export interface AccessRequest {
@@ -36,11 +37,14 @@ export function accessRequest(db: Db, subject: string, now: Date) {
  * that DM, so this is the only text that may leave it. A decision makes an unsent answer false, also for a later request.
  */
 export function requestAnswer(
+  runtime: AgentRuntime,
   db: Db,
   row: { reason: string | null; created_at: string },
   subject: string,
   now: Date
 ): boolean | null {
+  // Access can end before its approval is sent.
+  if (row.reason === ACCESS_APPROVED) return !!allowedDm(runtime, db, subject)
   if (row.reason !== answers.pending && row.reason !== answers.refused) return null
   const open = accessRequest(db, subject, now)
   return (
@@ -59,6 +63,18 @@ export function contested(db: Db, waId: string, subject: string) {
   return !!db.prepare('SELECT 1 FROM agent_alias WHERE wa_id=? AND (conflicted=1 OR subject_id<>?)').get(waId, subject)
 }
 
+/** A plain /dev in a DM whose person has no working access. */
+export function isRequest(runtime: AgentRuntime, db: Db, event: InboundEvent) {
+  return (
+    event.kind === 'dm' &&
+    !event.quotedMid &&
+    !event.approvalOnly &&
+    event.provenance === 'authored' &&
+    /^\s*\/dev(?=$|\s|[.,!?;:](?=\s|$))/i.test(event.text) &&
+    mayRequest(runtime, db, event.chat)
+  )
+}
+
 /** Records one request from a DM without access. It grants nothing. False leaves the event to the normal path. */
 export function requestAccess(
   runtime: AgentRuntime,
@@ -67,8 +83,6 @@ export function requestAccess(
   chat: string,
   event: InboundEvent
 ): boolean {
-  if (event.kind !== 'dm' || event.quotedMid || event.approvalOnly || event.provenance !== 'authored') return false
-  if (!/^\s*\/dev(?=$|\s|[.,!?;:](?=\s|$))/i.test(event.text) || !mayRequest(runtime, db, event.chat)) return false
   const now = runtime.now()
   const at = now.toISOString()
   const subject = ensureSubject(runtime.storage, event.chat, runtime.now)
