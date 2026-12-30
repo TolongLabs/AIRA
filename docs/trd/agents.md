@@ -44,7 +44,8 @@ Use same-origin fetch requests in CORS mode for both browser forms. This preserv
 link code at Connect and the checked loopback destination at Finish. Navigate only after the second user click.
 For ordinary form clients keep the HTML and HTTP 303 responses.
 Require a machine name and consent. Show a four-character random code containing a digit. The allowed person must
-type `link CODE` and `yes CODE` in their DM within ten minutes. Bind the claim to that person. Five wrong claims in
+type `link CODE` and `yes CODE` in their DM within ten minutes. The gateway helper and the core both ignore WhatsApp
+code, bold, italic and strikethrough marks around a login reply. Bind the claim to that person. Five wrong claims in
 an hour block further claims for an hour. Show the approver before Finish. Issue a one-use 60-second grant, bound to
 client, redirect, verifier and resource. A reused grant ends its connection. Each login creates a fresh connection,
 adding a suffix for duplicate machine and app names. Nothing is inherited. Use the DM label or a verified

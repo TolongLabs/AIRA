@@ -191,6 +191,23 @@ it('warns about a twin and unverified app before approval and rejects replay', (
   expect(f.last().reason).toBeNull()
 })
 
+it.each(['`%`', '```%```', '*%*', '_%_', '~%~', '*_%_*'])('accepts login replies formatted as %s', (style) => {
+  const f = fixture()
+  f.pending()
+  expect(f.dmReply(style.replace('%', 'link 7K4P'))).toContain('`yes 7K4P`')
+  expect(f.dmReply(style.replace('%', 'yes 7K4P'))).toContain('Connected')
+  expect(f.value('SELECT state FROM agent_login')).toBe('approved')
+})
+
+it('accepts a login reply with only the code formatted', () => {
+  const f = fixture()
+  f.pending()
+  f.dmReply('link `7K4P`')
+  expect(f.dmReply('no *7K4P*')).toContain('Not Connected')
+  expect(f.send('`yes please`')).toBe(false)
+  expect(f.send('`yes 7K4P` is what I sent')).toBe(false)
+})
+
 it('denies a claimed login and rolls back a claim if queuing fails', () => {
   const f = fixture()
   f.pending()
