@@ -52,7 +52,10 @@ function bridge(runtime: AgentRuntime, options: Options, outbox: Outbox) {
   const poll: AgentsService['poll'] = (available) => {
     const now = runtime.now()
     seen = now
-    capabilities = { ...available }
+    // Standalone serves direct messages only, whatever the adapter claims.
+    capabilities = runtime.held
+      ? { send: available.send, mentions: false, groups: false, resolveLid: false }
+      : { ...available }
     const on = runtime.config.enabled === 'on'
     if (on) sweepDeliveries(runtime, now)
     const deliveries = on ? outbox.due(now) : []
@@ -227,5 +230,5 @@ export function createAgents(runtime: AgentRuntime, options: Options) {
     })
   })
   const gateway = createAgentsGateway(service, outbox, membership, runtime.now)
-  return { service, authority, admin, gateway, listener, membership, outbox }
+  return { service, authority, admin, gateway, listener, membership, outbox, endAccess, refuse: handoff.refuse }
 }

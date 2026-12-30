@@ -280,6 +280,36 @@ esac
   return { exit: result.status, stdout: result.stdout, calls: readFileSync(calls, 'utf8') }
 }
 
+/** Run a step's whole script with every command it calls stubbed, and return the fixture runners it reached. */
+function reachedFixtures(run: string): string[] {
+  const dir = tmpDir('aira-workflow-test-')
+  const calls = join(dir, 'calls')
+  writeFileSync(calls, '')
+  mkdirSync(join(dir, '.venv/bin'), { recursive: true })
+  writeFileSync(join(dir, '.venv/bin/pytest'), '#!/bin/sh\n', { mode: 0o700 })
+  const stubs = 'cp() { :; }; cd() { :; }; python3() { echo "$1" >> "$CALLS"; }\n'
+  const result = spawnSync('bash', ['-euo', 'pipefail', '-c', stubs + run], {
+    cwd: dir,
+    env: { PATH: process.env['PATH'], CALLS: calls, RUNNER_TEMP: dir, GITHUB_WORKSPACE: dir },
+    encoding: 'utf8'
+  })
+  expect(result.status, result.stderr).toBe(0)
+  return readFileSync(calls, 'utf8').split('\n').filter(Boolean)
+}
+
+describe('pinned Hermes fixtures', () => {
+  const steps = Object.values(ci.jobs).flatMap((job) => job.steps ?? [])
+
+  it.each(['photo', 'agents'])('reaches the standalone %s fixture through its loop and condition', (kind) => {
+    const runner = `tests/install/run_hermes_standalone_${kind}_fixture.py`
+    const calling = steps.filter((step) => step.run?.includes(runner))
+    const reaching = calling.filter((step) => reachedFixtures(step.run!).includes(runner))
+    expect(reaching).not.toHaveLength(0)
+    // The photo runner is also written into the older-version loop, where it never runs. main has it that way.
+    if (kind === 'agents') expect(reaching).toHaveLength(calling.length)
+  })
+})
+
 describe('image gate', () => {
   const gate = (overrides: Record<string, string>) =>
     runStep('image', 'Require every native image job', {

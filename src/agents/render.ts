@@ -137,16 +137,23 @@ function section(title: string, rows: string[]): string {
   return `*${title}*\n${tree(rows)}`
 }
 
-export function renderHelp(): string {
+/** `dmOnly` leaves out the group commands. */
+export function renderHelp(dmOnly = false): string {
   return [
     '*Your Agent Commands*',
-    '- */dev* — Find session numbers and group letters in our DM.',
+    dmOnly
+      ? '- */dev* — Find session numbers in our DM.'
+      : '- */dev* — Find session numbers and group letters in our DM.',
     '- */dev page* `page-number` — Change pages.',
     '',
-    '*Sharing*',
-    '- */dev share* `session-number` to `group-letter` — Share the name and status.',
-    '- */dev unshare* `session-number` from `group-letter` — Stop sharing.',
-    '',
+    ...(dmOnly
+      ? []
+      : [
+          '*Sharing*',
+          '- */dev share* `session-number` to `group-letter` — Share the name and status.',
+          '- */dev unshare* `session-number` from `group-letter` — Stop sharing.',
+          ''
+        ]),
     '*Updates*',
     '- */dev status-only* `session-number` — Keep status updates. Skip sending and saving text from new reports and questions.',
     '- */dev status-only* `session-number` *off* — Restore text updates.',

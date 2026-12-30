@@ -1,7 +1,8 @@
 # Agents MCP
 
 AIRA carries short messages between people and their own open coding sessions. It cannot start a session, wake it,
-change native permissions or answer a permission prompt. This contract applies to the legacy gateway only.
+change native permissions or answer a permission prompt. It runs on the legacy gateway, and in direct messages on a
+standalone install with an attached Hermes profile. See [Standalone Transport](#standalone-transport).
 
 1. [Connection](#connection)
 2. [Authority](#authority)
@@ -11,11 +12,14 @@ change native permissions or answer a permission prompt. This contract applies t
 6. [Privacy](#privacy)
 7. [Operator Controls](#operator-controls)
 8. [Activation](#activation)
+9. [Standalone Transport](#standalone-transport)
+10. [Guided Setup](#guided-setup)
 
 ## Connection
 
 `agents.enabled` defaults to `off`. Off means no listener, note, tools or claims. The core still sweeps old files.
-When on, require a bare HTTPS `agents.publicUrl`, a readable gateway key, strict gateway authentication and legacy mode.
+When on, require a bare HTTPS `agents.publicUrl`, a readable gateway key, strict gateway authentication, and legacy
+mode or a [standalone install](#standalone-transport) ([ADR-0249](../decisions/0249-run-agents-on-an-attached-hermes-profile.md)).
 Publish container `agents.port` (9884) only on loopback. The TLS proxy replaces `agents.clientIpHeader`, never appends.
 An empty setting shares one address bucket. Disable access logs for paths, bodies and query strings. Validate Host
 and any Origin. Reject unknown paths, sessions and arbitrary metadata URLs. Accept only the following routes.
@@ -54,8 +58,7 @@ link code at Connect and the checked loopback destination at Finish. Navigate on
 For ordinary form clients keep the HTML and HTTP 303 responses.
 Require a machine name and consent. Show a four-character random code containing a digit, with a copy button and
 the time left. The allowed person must
-type `link CODE` and `yes CODE` in their DM within ten minutes. The gateway helper and the core both ignore WhatsApp
-code, bold, italic and strikethrough marks around a login reply. Bind the claim to that person. Five wrong claims in
+type `link CODE` and `yes CODE` in their DM within ten minutes. [Gateway](#gateway) says which messages count. Bind the claim to that person. Five wrong claims in
 an hour block further claims for an hour. Show the approver before Finish. Issue a one-use 60-second grant, bound to
 client, redirect, verifier and resource. A reused grant ends its connection. Each login creates a fresh connection,
 adding a suffix for duplicate machine and app names. Nothing is inherited. Use the DM label or a verified
@@ -258,8 +261,10 @@ The apply run upgrades it in place.
 Save the native id of a confirmed group-post request for a quoted reply when native mentions are unavailable.
 Use one outbox. `agent_reply` bypasses mute and quiet hours. `agent_update` is suppressed on mute and held during
 quiet hours. Acknowledging a card or DM list clears the outcomes it showed. Keep missed outcomes for 30 days,
-including after session deletion. A claim can still arrive for five seconds after revocation. Retry definite failures
-after 5, 30, 120, 600 and 1800 seconds. After two minutes a lost claim is unknown and cannot be retried.
+including after session deletion. A claim is a five-second lease, so a send that was already claimed can still reach
+the bridge for that long after access ends. Retry definite failures after 5, 30, 120, 600 and 1800 seconds. After two
+minutes a lost claim is unknown and cannot be retried. A standalone install also follows
+[Route Revocation and Liveness](#route-revocation-and-liveness).
 
 Reserve messages transactionally and mark pickup only on a complete response write. A closed connection or restart
 returns reservations. Resend includes only the last ten minutes, with the same ids. Limit pickups to ten in that
@@ -330,3 +335,211 @@ A separate rollback ended an open wait and cancelled a pending card and partial 
 5. On a wrong recipient or escaped text, switch off and restart immediately. Cancel all unsent work, keep the
    sweep and quote filter active and verify no listener. Before an older image, remove unsupported config and
    pack keys and empty the spool securely. Keep the gateway quote filter installed.
+
+## Standalone Transport
+
+A standalone core runs this service only while its attached Hermes profile holds the `agents` capability. Every rule
+above applies unless this section changes it.
+
+| Transport                                        | Agents                                      |
+| ------------------------------------------------ | ------------------------------------------- |
+| Hermes v0.23.4 with typed v2 and the photo files | Direct messages                             |
+| Hermes v0.23.2 or v0.23.3, or a v1 attachment    | Refused with `agents_transport_unsupported` |
+| The managed WhatsApp runtime                     | Refused with `agents_transport_unsupported` |
+
+### Agents Adapter Generation
+
+- The generation adds the reviewed `aira_agents.py`, byte for byte, and one wrapper, `aira_agents_transport.py`. It
+  patches only the native adapter: the message fetch, the bridge attach and the disconnect.
+- It builds on the exact installed [photo files](deployment.md#separate-web-photo-activation), whose bridge patch proves
+  who wrote a message. The photo route itself may be active or revoked.
+- The wrapper takes the profile home, core port and gateway credential from the verified typed marker, never from the
+  environment. It calls the core on its own HTTP session, because the adapter's session carries the bridge credential.
+- `before_hermes` runs on each fetched batch before Hermes builds an event. If a helper is missing or fails, a built-in
+  filter still keeps possible agent messages from Hermes and drops them.
+- With the helper missing, the built-in filter also drops a direct message that looks like an agent command, WhatsApp
+  style marks included, in every chat, with one log notice. It drops codes by the [Gateway](#gateway) rule.
+- The adapter sends nothing to a group.
+- Ordinary messages that wait in the helper are handed to Hermes before a shutdown.
+- Sender checks, authorship proof, the journal and native ids work as on the legacy gateway.
+
+### Held Messages
+
+The [Gateway](#gateway) rules hold here through the same helper. A shared example list checks the core's parser, the
+wrapper and the built-in filter. A standalone install adds these rules.
+
+- **Trusted marks.** A saved file from an earlier process proves nothing. The adapter trusts its marks once a poll of
+  this process has saved them. A failed save makes them untrusted, with or without a route, until a later poll saves,
+  and the built-in filter then treats every chat as marked.
+- **Before the first poll.** Until the marks are trusted, `/dev` and possible card quotes wait with no core call, for up
+  to 30 seconds. A card quote is then dropped. An unquoted `/dev` or send code in a chat with no saved mark becomes
+  ordinary chat, also when a shutdown follows. A route change or a shutdown within the 30 seconds, before a poll has
+  judged it, drops it.
+- **Judged once.** The first successful poll of a message's own route judges it, by that poll's marks and requests. That
+  verdict holds through a shutdown, a route change or a later failed save. An expired card quote is not judged. A card
+  quote that was judged and still waits gets its own `quote` lookup.
+- **Request window.** A request that a poll finds has its five seconds from the moment its queue reaches it, within the
+  30 seconds from its arrival.
+- **Pasted commands.** `/dev` and access requests are read with JavaScript white space around them, so a leading byte
+  order mark does not hide them.
+- **Approval answers.** A complete decision by the core's grammar, whatever the draft offers, that was offered to the
+  core is never released on a timeout, a lost response, a route change or a shutdown. It is dropped, with the outage
+  notice only on an unchanged route. Unrelated text such as `2 pm works` is released.
+- **Old group cards.** In a marked group, a reply that quotes a bot message is checked with the read-only `quote` route
+  only. `other` releases it. An agent card, a lost card or no clear answer by the deadline drops it. It is never sent
+  to `ingress`, and nothing goes to the group. Without an active route, the saved marks decide: such a reply in a marked
+  group is dropped. All other group messages are ordinary chat.
+
+### Agents Capability Negotiation
+
+`POST /v1/aira/agents/attach` takes the gateway credential and a strict body: `schemaVersion: 1`, `adapterVersion`,
+`profile`, `parentRouteId`, `action`, `deadlineMs` at most ten seconds ahead, `helperSha256` for the exact file pair,
+and `routeId` on `disconnect`. `connect` needs the connected typed v2 parent with that route and profile, and a digest
+from the release's list. It writes the private receipt `standalone/hermes-agents.json` and returns a new `routeId`.
+Every attach call, for the parent or for agents, first reads the route state as described under
+[Route Revocation and Liveness](#route-revocation-and-liveness). While that state cannot be read, it gets `503` and
+changes nothing.
+
+The six agent routes then need the gateway credential and the header `x-aira-agents-route` with the current `routeId`.
+Check both before reading a body, and again after it. A missing, old or revoked route gets `403 agents_route_refused`.
+A valid route without its lease, or a route state that cannot be read, gets `503 agents_route_waiting`.
+
+A `403 agents_route_refused` is final for the adapter. It ends that route generation in memory, drops its waiting
+agent events without a retry or a message to the chat, and releases ordinary text and access requests. Every other
+failure keeps the outage behavior.
+`connect` for the route that is already current returns it unchanged.
+
+### Route Revocation and Liveness
+
+**Revocation.** A route is revoked by a `disconnect`, by a new `connect`, by any change of the typed parent, and when
+the core sees a mismatch. A revoked route never authorizes again.
+
+A mismatch that is seen is final. The gateway door, the status, a poll and the sweep read the route state through one
+function. When the row or the activation names a route and the row, the activation and the receipts no longer agree,
+because a file is missing, different or malformed, that read revokes the route: row, activation, work and listener.
+A file that cannot be read because of an I/O error only refuses, and revokes nothing. Each decision opens each file
+once.
+
+Once a revocation has taken effect, waiting calls and the listener end, also when a later write fails. The unfinished
+cleanup is retried by the minute sweep, and is owed again after a restart. It is owed only once the route's row is gone,
+so a later route is never its target. A disconnect whose receipt could not be written is finished by the sweep after the
+cleanup, so that the adapter's own retry can still finish both.
+
+1. A route authorizes only while its receipt, the activation file `hermes-agents-activation.json` and the single row of
+   `agent_route` all name it. Only a `connect` writes the row. The activation file is outside the backed-up trees, so a
+   restored backup stays dormant. A revocation deletes the row, then invalidates the file, and only then changes a
+   receipt. A stop at any step leaves nothing authorized.
+2. A restored receipt, a restored parent receipt or a restored activation file, in any order, authorizes nothing without
+   a new `connect`. A copy of the whole data volume, database included, is outside this promise.
+3. The web photo route invalidates its activation before it changes its receipt in the same way.
+
+**Liveness.** The route authorizes new work only while its helper polls. The helper polls about once a second, and one
+bridge request can hold a poll back for 30 seconds. The capability therefore lapses 30 seconds after the last
+authenticated, valid `poll` on the current route. A `connect` or a core restart alone holds nothing until the first
+poll. A poll on the same valid route after a lapse reopens it, and its work is still there. The core decides a lapse by
+the clock. A poll that arrives after it first ends everything that waited, then opens a new lease. An invalid poll body
+renews nothing.
+
+**After a revocation or a lapse**, every request checks for itself. New requests on the agent routes and on the public
+listener are refused at once. The listener closes with its open connections. A waiting MCP call ends with `unavailable`
+and no messages. The minute sweep is only a backstop. Two routes stay open: `poll`, which ends a lapse, and `ack` on the
+current route, which only records what the bridge already did.
+
+The lease ends at 30 seconds, also for calls that already wait.
+
+A public request belongs to the route that admitted it. MCP and sign-in handlers compare that route after each wait and
+before each write or answer, and refuse once it changed. MCP does so after reading the body, before any method. The owner
+route checks readiness and the route id again after the body, with no wait before the change.
+
+**Work in flight.** Work belongs to the route it arrived on. A revocation cancels it: unsent cards and replies, waiting
+and handed-over messages, open drafts, file requests, open questions and unfinished sign-ins. A later route never resends
+it, and nothing more goes to the chat. The one exception is a message the bridge already accepted. Its acknowledgement
+can still be recorded on a later route, so that a quote of it stays known. Connections and sessions remain.
+
+**What remains unavoidable.** The core and the adapter check authority last just before the bridge request. A revocation
+in that window, or during the five-second lease of a claimed card, cannot take back what the bridge accepted.
+
+### Standalone Limits
+
+- **Direct messages only.** The core reports groups as unavailable, refuses sharing and sends no group card, whatever
+  the adapter claims. `/dev help` and the agent's own instructions leave out the group commands.
+- **Own messages only.** Pickup, resend and file requests read only what the connected person sent from their own allowed
+  DM. At start, the core cancels group work that a database from a legacy host still holds, records each cancelled
+  message as an outcome and logs `agents.group_work_cancelled` with counts.
+- **Off without the capability.** With `agents.enabled: on` and no capability, the core starts, opens no listener and
+  reports `agents_transport_missing`. It must not fail startup, or an owner who detaches Hermes loses the whole core.
+- **Same privacy.** `/data/agents` keeps its layout and stays out of backups. A restore revokes every connection.
+- **Visibility.** `features.agents` and the Agents tab appear only while the capability is held.
+- **Health fields.** On a standalone install, `GET /owner-api/core/health` always has the boolean
+  `capabilities.agents`. It is true only while the service is on and the capability is held. `agentsReason` is present
+  only while the service is on without the capability, and its one value is `agents_transport_missing`. A core from
+  before this feature has neither field, and a reader treats a missing capability as false.
+
+## Guided Setup
+
+**Not built yet at this commit:** the three commands below. The core and the Hermes adapter are.
+
+`aira agents setup` gives a standalone install a public address and turns the service on. `aira agents status` reads.
+`aira agents remove` undoes it. All three follow the [CLI rules](deployment.md#cli-results-and-commands).
+
+### Address Choices
+
+| Choice                        | Needs                                        | Who Can Read Messages in Transit |
+| ----------------------------- | -------------------------------------------- | -------------------------------- |
+| Tailscale Funnel, recommended | A free Tailscale account with admin rights   | Nobody else                      |
+| My own HTTPS address          | A domain and a TLS proxy that the owner runs | Whoever runs the proxy           |
+
+Cloudflare is not offered yet. It needs a Worker in the owner's account, and its private-service feature is in beta.
+
+**Spike:** prove on the pinned Tailscale image that Funnel keeps the host name, replaces the client address header and
+passes a 35-second wait.
+
+### Setup Steps
+
+1. **Check, read only.** A healthy standalone core that is running, the capability or an attachment that can gain it,
+   complete pack lines, Docker, and free names for the project and network. Report every missing item with its fix,
+   then stop.
+2. **Choose and plan.** Show the choices with the table above. Then show the provider account, address, containers,
+   config changes and restart. `--dry-run`, Esc or a refusal here leaves nothing created or changed.
+3. **Attach.** Add the agents generation to the stopped profile. A running gateway is refused with the command to stop
+   it.
+4. **Connect.** Start the connector project. The provider sign-in opens in the owner's browser. The credential stays in
+   the project's private directory, never in an argument, a log or output.
+5. **Turn on.** Write `agents.enabled`, `agents.publicUrl` and `agents.clientIpHeader` as one config change and
+   restart the core once.
+6. **Test from the public address with nobody allowed.** The metadata route answers. The dashboard, the gateway, an
+   unknown path, a foreign Origin and plain HTTP are refused, and a forged client address changes nothing. Retry for
+   up to five minutes, because a new address takes time to settle.
+7. **Hand over.** Tell the owner to send `/dev` in their DM, then to approve that request under
+   **Automations → Agents**. Access starts only from a [request](#access-requests).
+
+With `--non-interactive`, `--address funnel|own` and `--yes` are required, and a needed sign-in is an error.
+
+### Connector Project
+
+- It is a separate Compose project, `<core project>-agents`, under `<home>/agents`, with no published port.
+- The connector reaches only a forwarder, and the forwarder only port 9884 of the core. The connector never joins the
+  core's network. Images are pinned by digest, run read-only without capabilities and restart with Docker.
+- The standalone template sets `AIRA_AGENTS_CONTAINER: '1'`, so the core listens inside its container. Port 9884 is not
+  published on the host, except on loopback for the **own** choice.
+- A core update replaces only the core. The forwarder finds the new one by name.
+- Funnel is granted to this one device, not to every member of the owner's network.
+
+### Setup Journal and Removal
+
+Each step is written to a private journal before it runs. On a failure or the next run after a crash, undo in reverse:
+close the address, restore the config, restart the core once, then remove what this run created. If an undo step fails,
+exit 5 and name what remains. A second run on a finished setup changes nothing.
+
+`remove` closes the address first, then turns the service off, ends every connection, removes the project, network,
+credential and provider device, and takes the adapter generation out of the stopped profile. It keeps the owner's
+allowed people and chats. Changing the address signs everyone out, so both commands say so before they ask.
+
+While the generation is installed, `attach-hermes` and `attach-web-photos` refuse changes with `agents_attached`.
+
+### Worker Acceptance Test
+
+`bun run test:agents-setup` runs the whole path unattended on a disposable install, with a fake provider on local TLS,
+a synthetic WhatsApp transport and a real MCP client. It uses no account, tunnel, phone or model. It reports each case
+with the revision, expected and actual result, and a skipped case is not a pass. It then scans output, logs and
+artifacts for the synthetic credentials.

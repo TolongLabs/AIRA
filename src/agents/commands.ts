@@ -105,19 +105,25 @@ function listBody(
   return { body, about }
 }
 
+/** The leading /dev or a whole sign-in code. The gateway adapter must hold the same texts. */
+export function readCommand(text: string) {
+  // The adapter already removes verified group addresses. Never execute an example in prose.
+  const command = /^\s*\/dev(?=$|\s|[.,!?;:](?=\s|$))/i.exec(text)
+  // A copied code keeps its WhatsApp style marks. A code has a digit.
+  const auth = /^(link|yes|no)\s+([a-z0-9]{4})$/i.exec(text.replace(/[`*_~]/g, '').trim())
+  return { command, login: auth && /[0-9]/.test(auth[2]!) ? auth : null }
+}
+
 export function createCommands(runtime: AgentRuntime, options: Options) {
   const { store, outbox, authority, membership, login, endAccess } = options
 
   function run(db: Db, actor: Speaker, event: InboundEvent): boolean {
     const { chatId, subjectId, chatType } = actor
     const group = chatType === 'group'
-    // The adapter already removes verified group addresses. Never execute an example in prose.
-    const command = /^\s*\/dev(?=$|\s|[.,!?;:](?=\s|$))/i.exec(event.text)
-    // A copied code keeps its WhatsApp style marks.
-    const auth = !group && /^(link|yes|no)\s+([a-z0-9]{4})$/i.exec(event.text.replace(/[`*_~]/g, '').trim())
+    const { command, login: typed } = readCommand(event.text)
+    const auth = group ? null : typed
     const code = auth && auth[2]!.toUpperCase()
-    const isLogin = code && /[0-9]/.test(code)
-    if (!isLogin && !command) return false
+    if (!auth && !command) return false
     const now = runtime.now()
     const base = { class: 'reply', chatId, forSubject: subjectId, replyTo: event.mid } as const
     const text = (body: string) => ({ body, deadline: new Date(+now + TEXT_TTL_MS) })
@@ -147,7 +153,7 @@ export function createCommands(runtime: AgentRuntime, options: Options) {
       return true
     }
 
-    if (auth && code && isLogin) {
+    if (auth && code) {
       if (!allowed({ do: 'link' })) {
         outbox.queue(db, { ...base, moment: 'notAllowed' })
         return true
@@ -195,7 +201,7 @@ export function createCommands(runtime: AgentRuntime, options: Options) {
       return true
     }
     if (/^(help|page|share|unshare|status-only|forget|disconnect)$/i.test(args) || /^[?？]|[?？]$/.test(args))
-      return slash(renderHelp())
+      return slash(renderHelp(!!runtime.held))
     const disconnect = /^disconnect\s+(.+)$/i.exec(args)
     if (disconnect || /^data$/i.test(args)) {
       const connections = machines(db, subjectId)

@@ -28,10 +28,12 @@ interface Dependencies {
   packs: () => PackSet
   gatewayToken?: string
   api?: { client: ModelClient; model: string }
+  /** Standalone only: the negotiated capability. It also limits the service to direct messages. */
+  transport?: { held(): boolean; route(): string | null; heal(): void }
 }
 
 export function integrateAgents(deps: Dependencies) {
-  const { storage, root, config, now, api, logger, alerter } = deps
+  const { storage, root, config, now, api, logger, alerter, transport } = deps
   const on = config.agents.enabled === 'on'
   const settings = (id: string) => {
     const chat = getChat(storage, id)
@@ -52,6 +54,8 @@ export function integrateAgents(deps: Dependencies) {
     }
     return cached.packs
   }
+  const held = () => transport?.held() !== false
+  const group = (id: string) => getChat(storage, id)?.type === 'group'
   let neutralAt = -Infinity
   const runtime: AgentRuntime = {
     root,
@@ -61,7 +65,8 @@ export function integrateAgents(deps: Dependencies) {
     timeZone: config.format.timeZone,
     diskOk: deps.diskOk,
     standby: deps.standby,
-    enabledHere: (id) => settings(id)['features.agents']?.value === true,
+    enabledHere: (id) => settings(id)['features.agents']?.value === true && !(transport && group(id)),
+    ...(transport ? { held: () => transport.held(), route: () => transport.route() } : {}),
     alert: (kind) => alerter.raise(kind, {}),
     log: (event, fields) => logger.info(event, fields)
   }
@@ -126,9 +131,10 @@ export function integrateAgents(deps: Dependencies) {
     explain,
     spendAllows: () => spendState(storage, config.llm.monthlyBudgetUsd, now).backgroundAllowed
   })
-  const { authority, service, listener } = agents
+  const { authority, service, listener, endAccess, refuse } = agents
+  const available = (context: TurnContext) => held() && !(transport && context.chat.type === 'group')
   function actor(context: TurnContext): Actor | null {
-    if (!on || context.kind === 'scheduled') return null
+    if (!on || context.kind === 'scheduled' || !available(context)) return null
     return {
       door: 'turn',
       chatType: context.chat.type,
@@ -148,7 +154,49 @@ export function integrateAgents(deps: Dependencies) {
       }
     : undefined
   if (!on) logger.info('agents.disabled', {})
+  // The listener follows the capability. One change runs at a time.
+  let host: string | undefined
+  let changing: Promise<void> = Promise.resolve()
+  let deadline = 0
+  async function apply(open: boolean) {
+    if (!listener || host === undefined || deadline) return
+    if (open && held() && !listener.listening) {
+      await new Promise<void>((resolve, reject) => {
+        const fail = (error: Error) => reject(error)
+        listener.once('error', fail)
+        listener.listen(config.agents.port, host, () => {
+          listener.off('error', fail)
+          resolve()
+        })
+      })
+    } else if ((!open || !held()) && listener.listening) {
+      const closed = new Promise<void>((resolve) => listener.close(() => resolve()))
+      // One moment for the refused waits to be written, then every socket goes.
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      listener.closeAllConnections()
+      await closed
+    }
+  }
+  function reconcile() {
+    // What was seen now: a lapse closes the listener even when the next lease opens it straight after.
+    const open = held()
+    changing = changing.catch(() => {}).then(() => apply(open))
+    return changing
+  }
+  function sync() {
+    if (deadline) return
+    try {
+      transport?.heal()
+    } catch {
+      logger.error('agents.revoke_failed', {})
+    }
+    if (!held()) refuse()
+    reconcile().catch(() => logger.error('agents.listen_failed', {}))
+  }
+  /** The route ended: cancel what arrived on it. A failure stops the change of receipt. */
+  const revoked = () => endAccess('route', 'disabled')
   const sweep = () => {
+    if (transport) sync()
     try {
       service.sweep(now())
     } catch {
@@ -158,7 +206,6 @@ export function integrateAgents(deps: Dependencies) {
   }
   const timer = deps.standby ? undefined : setInterval(sweep, 60000)
   timer?.unref()
-  let deadline = 0
   let inFlightAcks = 0
   let drained: (() => void) | undefined
   function checkClaims() {
@@ -173,9 +220,10 @@ export function integrateAgents(deps: Dependencies) {
     service.shutdown()
     if (!on) return
     deadline = until
+    if (transport) await changing.catch(() => {})
     const claims = new Promise<void>((resolve) => {
-      // Startup cleanup has no drain window.
-      if (performance.now() >= deadline) return resolve()
+      // Startup cleanup has no drain window. Without the capability no acknowledgement can arrive.
+      if (performance.now() >= deadline || (transport && !transport.route())) return resolve()
       drained = resolve
       checkClaims()
     })
@@ -219,23 +267,20 @@ export function integrateAgents(deps: Dependencies) {
     },
     tools,
     person: on ? (id: string) => storage.read((db) => authority.person(db, id)) : undefined,
+    /** Absent answer: the block and its rules stay out of this prompt. */
     prompt: on
       ? (input: TurnInput) => {
+          if (!available(input.context)) return undefined
           const a = actor(input.context)
           return a ? service.factsLine(a, input.context.settings['features.agents']?.value === true) : ''
         }
       : undefined,
-    async listen(container: boolean) {
-      if (!listener) return
-      await new Promise<void>((resolve, reject) => {
-        const fail = (error: Error) => reject(error)
-        listener.once('error', fail)
-        listener.listen(config.agents.port, container ? '0.0.0.0' : '127.0.0.1', () => {
-          listener.off('error', fail)
-          resolve()
-        })
-      })
+    listen(container: boolean) {
+      host = container ? '0.0.0.0' : '127.0.0.1'
+      return reconcile()
     },
+    sync,
+    revoked,
     close
   }
 }

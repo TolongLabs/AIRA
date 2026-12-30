@@ -450,6 +450,8 @@ export function createOutbox(
       return due
     },
     claim(id, now) {
+      // A revoked capability sends nothing. The delivery stays pending.
+      if (runtime.held?.() === false) return null
       const removed: Row[] = []
       const result = storage.tx((db) => {
         const at = now.toISOString()

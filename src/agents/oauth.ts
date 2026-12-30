@@ -264,8 +264,9 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
     })
   }
 
-  async function authorize(params: URLSearchParams, res: ServerResponse, nonce: string) {
+  async function authorize(params: URLSearchParams, res: ServerResponse, nonce: string, admitted: () => void) {
     const client = await clients.get(params.get('client_id') ?? '')
+    admitted()
     const redirect = params.get('redirect_uri')
     const challenge = params.get('code_challenge')
     requireValid(redirect && matches(client, redirect))
@@ -517,6 +518,17 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
     const address = hash(config.clientIpHeader && typeof header === 'string' ? header : '')
     const now = runtime.now().getTime()
     const isPage = ['GET /oauth/authorize', 'POST /oauth/connect', 'POST /oauth/finish'].includes(route)
+    // A request admitted before a revocation does nothing after it, on this route or a later one.
+    const admittedOn = runtime.route?.()
+    function admitted() {
+      if (runtime.held?.() === false || runtime.route?.() !== admittedOn)
+        throw new OAuthError('temporarily_unavailable', 503)
+    }
+    async function read(limit: number, json = false) {
+      const input = await body(req, limit, json)
+      admitted()
+      return input
+    }
     try {
       switch (route) {
         case 'GET /.well-known/oauth-authorization-server':
@@ -526,21 +538,21 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
           return send(200, discovery(config.publicUrl, route.endsWith('-server')))
         case 'POST /oauth/register': {
           limit('register' + address, now, 10, hour)
-          const input = await body(req, 8192, true)
+          const input = await read(8192, true)
           return send(201, clients.register(json(input)))
         }
         case 'GET /oauth/authorize':
           limit('authorize' + address, now, 60, hour)
-          return send(200, await authorize(paramsFromQuery(), res, nonce), true)
+          return send(200, await authorize(paramsFromQuery(), res, nonce, admitted), true)
         case 'POST /oauth/connect': {
-          const { id, code, app } = connect(req, unique(new URLSearchParams(await body(req, 4096))), address)
+          const { id, code, app } = connect(req, unique(new URLSearchParams(await read(4096))), address)
           if (req.headers.accept === 'application/json') return send(200, { code })
           return send(200, waitingPage(nonce, id, code, app), true)
         }
         case 'GET /oauth/connect/status':
           return send(200, status(req, paramsFromQuery()))
         case 'POST /oauth/finish': {
-          const location = finish(req, unique(new URLSearchParams(await body(req, 4096))))
+          const location = finish(req, unique(new URLSearchParams(await read(4096))))
           if (req.headers.accept === 'application/json') return send(200, { location })
           runtime.log('agents.login', { route, status: 303 })
           res.writeHead(303, { ...headers, Location: location })
@@ -550,7 +562,7 @@ export function createLogin(runtime: AgentRuntime, endAccess: EndAccess): Login 
         case 'POST /oauth/token':
         case 'POST /oauth/revoke': {
           limit('token' + address, now, 30, minute)
-          const params = unique(new URLSearchParams(await body(req, 8192)))
+          const params = unique(new URLSearchParams(await read(8192)))
           if (route.endsWith('/token')) return send(200, exchange(params))
           revoke(params)
           return send(200, {})

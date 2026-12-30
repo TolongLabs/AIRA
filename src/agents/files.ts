@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { Db } from '../storage/database.js'
+import { allowedDm } from './membership.js'
 import { agentPath, checkSpoolCapacity, syncDirectory, unlinkIfPresent } from './spool.js'
 import { AgentError, type AgentRuntime, type AgentsService, type Authority, FILE_TYPES, type Outbox } from './types.js'
 
@@ -50,7 +52,9 @@ export function createFiles(
   const directory = join(runtime.root, 'agents', 'files')
   const reject = () => refused(config.maxFileBytes)
   const available = (target: string) =>
-    runtime.config.enabled === 'on' && runtime.enabledHere(target) && runtime.diskOk()
+    runtime.config.enabled === 'on' && runtime.held?.() !== false && runtime.enabledHere(target) && runtime.diskOk()
+  // Standalone takes a file only for a request from this person's own allowed DM.
+  const dm = (db: Db, actor: { subjectId: string }) => (runtime.held ? allowedDm(runtime, db, actor.subjectId) : null)
   return {
     startFile(actor, input) {
       return storage.tx((db) => {
@@ -66,9 +70,10 @@ export function createFiles(
             `SELECT f.target_chat_id, f.expires_at FROM agent_file f
       JOIN agent_message m USING(message_id)
       WHERE file_id=? AND f.connection_id=? AND m.session_id=? AND m.state='picked_up'
-      AND f.tries<3 AND f.expires_at>? AND (f.state='requested' OR (f.state='issued' AND f.upload_expires_at<=?))`
+      AND f.tries<3 AND f.expires_at>? AND (f.state='requested' OR (f.state='issued' AND f.upload_expires_at<=?))
+      AND (? IS NULL OR m.origin_chat_id=?)`
           )
-          .get(input.requestId, actor.connectionId, input.session, at, at) as
+          .get(input.requestId, actor.connectionId, input.session, at, at, dm(db, actor), dm(db, actor)) as
           Pick<Upload, 'target_chat_id' | 'expires_at'> | undefined
         if (!row || !available(row.target_chat_id)) throw missing()
         const bytes = db
