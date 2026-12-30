@@ -59,6 +59,16 @@ function abandonable<T>(controller: AbortController, request: Promise<T>): Promi
   return Promise.race([request, ended])
 }
 
+const unsent = (error: unknown) => error instanceof CoreError && error.status === 401
+const notSent = 'The change was not sent. Sign in and try again.'
+const replacedMidway = 'The owner token changed before the answer. Check the saved state before trying again.'
+
+/** One Save or Apply: its request and every read that recovers from it share this deadline. */
+interface Operation {
+  controller: AbortController
+  deadline: number
+}
+
 function PairSummary({ pair, title }: { pair: StandaloneModelPair | null; title: string }) {
   if (!pair || (!pair.main && !pair.fallback && pair.media === undefined)) return null
   const rows = [
@@ -293,16 +303,23 @@ export function StandaloneModels() {
   const [draft, setDraft] = useState<ModelDraft | null>(null)
   const [offline, setOffline] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [activation, setActivation] = useState<{ revision: string; deadline: number; accepted: boolean } | null>(null)
+  /** An activation in hand. `recovering` follows a lost answer: the first settled readback ends it. */
+  const [activation, setActivation] = useState<{ revision: string; accepted: boolean; recovering?: boolean } | null>(
+    null
+  )
+  const [deadline, setDeadline] = useState<number | null>(null)
+  const running = useRef<Operation | null>(null)
+  /** Health's word that an unreadable store still has a running primary model. */
+  const [runs, setRuns] = useState(false)
   /** A refused or lost write leaves the shown state unconfirmed until the next readback. */
   const [doubted, setDoubted] = useState(false)
   const [timedOut, setTimedOut] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [typed, setTyped] = useState<Typed>({})
   const [offered, setOffered] = useState({ media: false, images: false })
+  const seen = useRef(offered)
   const [cleared, setCleared] = useState<Typed>({})
   const [refused, setRefused] = useState(false)
-  const write = useRef<AbortController | null>(null)
   const [guard] = useState(createAnswerGuard)
   const mainKey = useRef<HTMLInputElement>(null)
   const fallbackKey = useRef<HTMLInputElement>(null)
@@ -331,49 +348,100 @@ export function StandaloneModels() {
     setOffline(false)
     setDoubted(false)
     const now = capabilities(next)
-    setOffered((seen) => ({ media: seen.media || now.media, images: seen.images || now.images }))
+    const all = { media: seen.current.media || now.media, images: seen.current.images || now.images }
+    seen.current = all
+    setOffered(all)
     // A settled readback ends the doubt an expired deadline left.
     if (next.activation === 'idle') setTimedOut(false)
     // Only a complete valid readback becomes a baseline.
-    setDraft((current) => (current ? followDraft(current, next) : isComplete(next) ? seedDraft(next) : null))
+    setDraft((current) => {
+      if (current) return followDraft(current, next, all)
+      return isComplete(next) && !lostCapability(all, next) ? seedDraft(next) : null
+    })
   }, [])
   /** The readback, or null when it failed, came too late or a newer answer is already shown. */
   const load = useCallback(
-    async (deadline = Infinity) => {
-      const current = guard.read()
-      try {
-        const next = await core.standaloneConfig()
-        if (!current() || Date.now() >= deadline) return null
-        accept(next)
-        return next
-      } catch {
-        if (current() && Date.now() < deadline) setOffline(true)
-        return null
+    async (until = Infinity) => {
+      for (;;) {
+        const current = guard.read()
+        const sent = credentialFeed.epoch()
+        try {
+          const next = await core.standaloneConfig()
+          if (!current() || Date.now() >= until) return null
+          // Read under a credential that has been replaced since: read again under the new one.
+          if (credentialFeed.epoch() !== sent) continue
+          accept(next)
+          return next
+        } catch {
+          if (current() && Date.now() < until) setOffline(true)
+          return null
+        }
       }
     },
     [guard, accept]
   )
+
+  const begin = useCallback((): Operation => {
+    const operation = { controller: new AbortController(), deadline: Date.now() + 60_000 }
+    running.current = operation
+    setDeadline(operation.deadline)
+    setTimedOut(false)
+    return operation
+  }, [])
+  /** Releases the controls. Whatever the operation still hears no longer counts. */
+  const finish = useCallback(() => {
+    running.current = null
+    setDeadline(null)
+    setSaving(false)
+    setActivation(null)
+  }, [])
+  useEffect(() => {
+    if (deadline === null) return
+    const timer = window.setTimeout(
+      () => {
+        running.current?.controller.abort()
+        guard.withdraw()
+        finish()
+        setTimedOut(true)
+      },
+      Math.max(0, deadline - Date.now())
+    )
+    return () => window.clearTimeout(timer)
+  }, [deadline, guard, finish])
+  useEffect(
+    () => () => {
+      running.current = null
+    },
+    []
+  )
+
   useEffect(
     () =>
       credentialFeed.subscribe({
         refused() {
           // Nothing started under this credential counts any more. The draft stays in memory.
           guard.withdraw()
-          write.current?.abort()
+          setSaveError(running.current ? 'The last change is unconfirmed. Check the saved state.' : '')
+          finish()
           setRefused(true)
           setSnapshot(null)
           setOffline(false)
-          setActivation(null)
           setTimedOut(false)
-          setSaveError('')
         },
         renewed() {
           setRefused(false)
           void load()
         },
+        replaced() {
+          // Answers that are out belong to the old credential.
+          guard.withdraw()
+          setRefused(false)
+          setDoubted(true)
+          void load()
+        },
         written: () => {}
       }),
-    [guard, load]
+    [guard, load, finish]
   )
 
   useEffect(() => {
@@ -387,119 +455,134 @@ export function StandaloneModels() {
   }, [load, activation])
   // An activation that another tab or an earlier visit started is followed too.
   useEffect(() => {
-    if (activation || timedOut || !snapshot?.savedRevision || snapshot.activation === 'idle') return
-    setActivation({ revision: snapshot.savedRevision, deadline: Date.now() + 60_000, accepted: true })
-  }, [activation, timedOut, snapshot])
+    if (running.current || timedOut || !snapshot?.savedRevision || snapshot.activation === 'idle') return
+    begin()
+    setActivation({ revision: snapshot.savedRevision, accepted: true })
+  }, [timedOut, snapshot, begin])
   useEffect(() => {
-    if (!activation) return
+    const operation = running.current
+    if (!activation?.accepted || !operation) return
     let live = true
     let timer = 0
-    const limit = window.setTimeout(
-      () => {
-        // Reads that began before the deadline are dropped.
-        guard.write()()
-        setActivation(null)
-        setTimedOut(true)
-      },
-      Math.max(0, activation.deadline - Date.now())
-    )
     async function poll() {
       // A failed read is not a failed activation. Keep polling until the deadline.
-      const next = await load(activation!.deadline)
-      if (!live) return
+      const next = await load(operation!.deadline)
+      if (!live || running.current !== operation) return
       if (next && next.activation === 'idle') {
-        if (next.appliedRevision === activation!.revision) {
-          setActivation(null)
-          if (!next.lastFailure)
+        const applied = next.appliedRevision === activation!.revision
+        if (applied || next.lastFailure || activation!.recovering) {
+          finish()
+          if (next.lastFailure) toast('Activation failed. The previous applied revision is unchanged.', false)
+          else if (applied)
             toast(next.configuration === 'configured' ? 'Model revision applied.' : 'Setup still required.')
-          return
-        }
-        if (next.lastFailure) {
-          setActivation(null)
-          toast('Activation failed. The previous applied revision is unchanged.', false)
           return
         }
       }
       timer = window.setTimeout(() => void poll(), 2000)
     }
-    if (activation.accepted) void poll()
+    void poll()
     return () => {
       live = false
       window.clearTimeout(timer)
-      window.clearTimeout(limit)
     }
-  }, [activation, load, guard])
+  }, [activation, load, finish])
+
+  // Only health can say that an unreadable store still has a running model.
+  useEffect(() => {
+    setRuns(false)
+    if (snapshot?.configuration !== 'invalid' || !snapshot.appliedRevision) return
+    let live = true
+    core.checkedHealth().then(
+      (health) => {
+        if (live) setRuns(health.roles.main?.configured === true && health.appliedRevision === snapshot.appliedRevision)
+      },
+      () => {}
+    )
+    return () => {
+      live = false
+    }
+  }, [snapshot])
+
+  // A call, so that the compiler does not take the operation in hand for gone for good.
+  const inHand = () => running.current !== null
 
   async function save(from: ModelDraft) {
-    if (!snapshot || saving || activation || offline || snapshot.activation !== 'idle') return
+    if (!snapshot || inHand() || offline || snapshot.activation !== 'idle') return
     const problem = saveProblem(from, snapshot, { offered, typed })
     // A lost capability is already said above the buttons.
     if (problem) return setSaveError(lostCapability(offered, snapshot) ? '' : problem)
     setSaveError('')
     setSaving(true)
+    const operation = begin()
     const answered = guard.write()
-    const controller = (write.current = new AbortController())
-    const timer = window.setTimeout(() => controller.abort(), 60_000)
-    const refusals = credentialFeed.refusals()
+    const sent = credentialFeed.epoch()
     try {
       const body = saveBody(from, snapshot, keys())
-      const next = await abandonable(controller, core.saveStandaloneConfig(body, controller.signal))
+      const request = core.saveStandaloneConfig(body, operation.controller.signal)
+      const next = await abandonable(operation.controller, request)
       answered()
+      if (running.current !== operation) return
+      if (credentialFeed.epoch() !== sent) {
+        setDoubted(true)
+        setSaveError(replacedMidway)
+        await abandonable(operation.controller, load(operation.deadline)).catch(() => {})
+        return
+      }
       accept(next)
-      setDraft(seedDraft(next))
-      setTimedOut(false)
+      // A core that lost an offered role does not become the baseline.
+      if (!lostCapability(seen.current, next)) setDraft(seedDraft(next))
       clearKeys()
       toast('Saved. Apply to activate it.')
     } catch (error) {
       answered()
-      // The refused page has said why. Renewal reads again.
-      if (refusals !== credentialFeed.refusals()) return
+      if (unsent(error)) setSaveError(notSent)
+      if (running.current !== operation) return
       // Refused or lost, the write is unconfirmed until read again.
       setDoubted(true)
       if (error instanceof CoreError && error.code === 'model_config_invalid')
         setSaveError('The core refused the model setup (model_config_invalid). Check the fields and save again.')
-      else if (!(error instanceof CoreError && (error.code === 'stale_revision' || error.code === 'revision_required')))
+      else if (
+        !unsent(error) &&
+        !(error instanceof CoreError && (error.code === 'stale_revision' || error.code === 'revision_required'))
+      )
         toast(reasonText(error), false)
-      await load()
+      await abandonable(operation.controller, load(operation.deadline)).catch(() => {})
     } finally {
-      window.clearTimeout(timer)
-      setSaving(false)
+      if (running.current === operation) finish()
     }
   }
 
   async function applyRevision() {
     const revision = snapshot?.savedRevision
-    if (!revision || saving || activation || offline || snapshot.activation !== 'idle') return
+    if (!revision || inHand() || offline || snapshot.activation !== 'idle') return
     if (lostCapability(offered, snapshot)) return
-    const deadline = Date.now() + 60_000
-    setTimedOut(false)
-    setActivation({ revision, deadline, accepted: false })
+    setSaveError('')
+    const operation = begin()
+    setActivation({ revision, accepted: false })
     const answered = guard.write()
-    const controller = (write.current = new AbortController())
-    const timer = window.setTimeout(() => controller.abort(), 60_000)
-    const refusals = credentialFeed.refusals()
+    const sent = credentialFeed.epoch()
     try {
-      const next = await abandonable(controller, core.activateStandaloneConfig(revision, controller.signal))
+      const request = core.activateStandaloneConfig(revision, operation.controller.signal)
+      const next = await abandonable(operation.controller, request)
       answered()
-      if (Date.now() >= deadline) return expire()
+      if (running.current !== operation) return
+      if (credentialFeed.epoch() !== sent) {
+        setDoubted(true)
+        setSaveError(replacedMidway)
+        return setActivation({ revision, accepted: true, recovering: true })
+      }
       accept(next)
-      setActivation({ revision, deadline, accepted: true })
+      setActivation({ revision, accepted: true })
     } catch (error) {
       answered()
-      if (refusals !== credentialFeed.refusals()) return
-      if (controller.signal.aborted || Date.now() >= deadline) return expire()
-      setActivation(null)
+      if (unsent(error)) setSaveError(notSent)
+      if (running.current !== operation) return
       setDoubted(true)
+      if (unsent(error)) return finish()
       toast(reasonText(error), false)
-      await load()
-    } finally {
-      window.clearTimeout(timer)
+      // Recovery reads until one settles, under the same deadline.
+      setActivation({ revision, accepted: true, recovering: true })
     }
-  }
-
-  function expire() {
-    setActivation(null)
-    setTimedOut(true)
   }
 
   if (refused)
@@ -524,11 +607,12 @@ export function StandaloneModels() {
   const shown = draft ?? seedDraft(snapshot)
   const complete = isComplete(snapshot)
   const stale = complete && shown.revision !== snapshot.savedRevision
-  const blocked = stale && conflicts(shown, snapshot, typed).length > 0
   const applying = Boolean(activation)
   const lost = lostCapability(offered, snapshot)
+  // With a role unknown there is nothing to compare, and nothing to move onto.
+  const blocked = stale && !lost && conflicts(shown, snapshot, typed).length > 0
   const locked = saving || applying || offline || !complete || snapshot.activation !== 'idle'
-  const view = saveState(snapshot, { applying, timedOut, unconfirmed: doubted || offline })
+  const view = saveState(snapshot, { applying, timedOut, unconfirmed: doubted || offline, runs })
   const media = formMedia(shown)
   const offersMedia = snapshot.optionalRoles?.includes('media')
   const watcherEnabled = Boolean(
@@ -537,7 +621,8 @@ export function StandaloneModels() {
   const discard = () => {
     clearKeys()
     setSaveError('')
-    setDraft(seedDraft(snapshot))
+    // While a role is unknown, only the owner's changes go: the kept baseline stays.
+    setDraft(lost && draft ? { ...draft, main: {}, fallback: {}, media: {} } : seedDraft(snapshot))
   }
   return (
     <div className="core-settings">
@@ -568,7 +653,7 @@ export function StandaloneModels() {
           <div>
             <p>Settings changed in another session. Your draft is kept.</p>
             <ul className="core-compare">
-              {differences(shown, snapshot, typed).map((difference) => (
+              {(lost ? [] : differences(shown, snapshot, typed)).map((difference) => (
                 <li key={difference.role}>
                   {difference.role} differs: {difference.fields.join(', ')}
                 </li>
@@ -577,7 +662,7 @@ export function StandaloneModels() {
           </div>
           {blocked && <p>Both sessions changed the same role. Copy what you need, then discard this draft.</p>}
           <div className="core-actions">
-            {!blocked && (
+            {!blocked && !lost && (
               <Button
                 size="sm"
                 disabled={locked}

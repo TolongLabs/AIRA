@@ -237,18 +237,27 @@ adapter keeps its own save and apply behaviour. A failed host settings read show
 control and reports the read error separately.
 
 One validator judges every standalone configuration answer, read or write: the required properties of every role, the
-credential flags, the prices and the agreement of revisions, configuration and activation. A write answer must also
-name the revision that write produced or asked for. Anything else is a failed answer. It changes no baseline, clears no
-draft and no typed key, and the page shows Unknown until a new readback. A status answer has its own validator; one that
-fails it counts as an unavailable status and leaves the editor as it is.
+credential flags, the prices and the agreement of revisions, configuration and activation. Equal revision ids carry
+equal values, and `configured` needs a primary model with a key. A save answer must also hold the values that were
+submitted, and an activation answer must name the requested revision as pending or applied. Anything else is a failed
+answer. It changes no baseline, clears no draft and no typed key, and the page shows Unknown until a new readback. A
+status answer has its own validator; one that fails it counts as an unavailable status and leaves the editor as it is.
 
-The 60 seconds cover the write requests too. After them the page ignores their answers and every read that began
-before the deadline, and a request that was waiting for sign-in is not sent again. A timeout outranks what was read
-before it, until a new readback. An activation that times out shows Unknown, also after an earlier failure. So does
-every refused or lost write until it has been read again.
+Save and Apply each have one deadline, 60 seconds after they start. It covers the request and every read that recovers
+from it. At the deadline the controls return, the page shows Unknown, and no later answer of that operation counts. A
+status refresh stops waiting after 60 seconds too. A request that was waiting for sign-in is not sent again. A timeout
+outranks what was read before it, until a new readback. An activation that times out shows Unknown, also after an
+earlier failure. So does every refused or lost write until it has been read again.
 
-A refused owner credential withdraws the configuration, status and balance from the page. It ends the writes and reads
-in flight: none is sent again and no answer of theirs counts. The draft stays in memory and returns after sign-in.
+On a standalone page a model write and a live status refresh are [sent once](site.md#setup-progress): a 401 is not
+answered by sending them again. The page says that the change was not sent and asks the owner to sign in and try again.
+The host page keeps its own request transport. A refused owner
+credential withdraws the configuration, status and balance from the page. It ends the writes and reads in flight: no
+answer of theirs counts. A credential that another tab replaces does the same to the answers that are out, and the page
+reads again with the new one. The draft stays in memory.
+
+While the store is invalid, the applied revision is named as the last recorded one. The page says that it still runs
+only when health reports a running primary model for that revision.
 
 A standalone draft moves onto a newer revision only when the other session changed no role that the owner changed,
 where a typed key counts as a change. Then the page offers **Save my draft over the new revision**. When both changed
@@ -265,12 +274,17 @@ role, and a role without a model and an endpoint is not sent. On a role without 
 the untouched recommended endpoint.
 
 The draft keeps the last complete valid readback. The page refuses to save while the newest readback is invalid or
-incomplete. It refuses every write, Save and Apply, while a capability that any accepted answer offered earlier in the
-same visit (image input or the media role) is missing, because an older writer could drop those settings. A card is
-**Configured** only when the core runs that model: without a primary key neither role runs. A card shows a model status
-only when the status answer names the applied revision and the card's model. A host card too shows a status only for its
-own model, and drops it when the applied settings change. The host page shows Unknown whenever the settings read fails,
-on the first load and while applying.
+incomplete. A capability that any accepted answer offered earlier in the same visit (image input or the media role) can
+be missing from a later one. The page then keeps the baseline it read with that capability and refuses every write:
+Save, Apply and saving a draft over a newer revision. When support returns, changes are compared with that kept
+baseline. An enabled media model without a model ID is not sent.
+
+A card is **Configured** only when the core runs that model: without a primary key neither role runs. A card shows a
+model status only when the status answer names the applied revision and the card's model. A host card too shows a status
+only for its own model, and drops it when the applied settings change. The host page shows Unknown whenever the settings
+read fails, on the first load and while applying. A Save or Apply whose answer is lost or refused shows Unknown, without
+an Active or success line, until another settings read succeeds. The page stops waiting for such
+an answer after 60 seconds.
 
 On a standalone page the model status shows the last call only. The live check of
 [Model Status](site.md#model-status) runs when the owner presses **Refresh status**, never on opening the page or

@@ -3,7 +3,7 @@
  * The server binds to a private loopback or Tailscale address and enforces Host
  * and Origin checks on writes, so calls need no bearer token. */
 
-import { isConfigAnswer } from './model-answers.js'
+import { confirmsSave, isConfigAnswer } from './model-answers.js'
 
 export type SettingLevel = 'global' | 'type' | 'chat'
 export type SourceLevel = SettingLevel | 'default' | 'unset'
@@ -349,14 +349,16 @@ export class CoreError extends Error {
   }
 }
 
-type CoreTransport = (path: string, init: RequestInit) => Promise<Response>
+/** `once` marks a request that a 401 must not send again (dashboard/credential.ts). */
+type CoreInit = RequestInit & { once?: boolean }
+type CoreTransport = (path: string, init: CoreInit) => Promise<Response>
 let transport: CoreTransport = (path, init) => fetch(path, init)
 
 export function useCoreTransport(next: CoreTransport) {
   transport = next
 }
 
-async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function call<T>(path: string, init: CoreInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   headers.set('accept', 'application/json')
   const res = await transport(path, { ...init, headers })
@@ -377,18 +379,18 @@ function configAnswer(value: unknown, confirms: (state: StandaloneConfigState) =
   return value as StandaloneConfigState
 }
 
-function put<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+function put<T>(path: string, body: unknown, init?: CoreInit): Promise<T> {
   return call<T>(path, {
-    signal,
+    ...init,
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body)
   })
 }
 
-function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+function post<T>(path: string, body: unknown, init?: CoreInit): Promise<T> {
   return call<T>(path, {
-    signal,
+    ...init,
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body)
@@ -497,22 +499,30 @@ export const core = {
     },
     signal?: AbortSignal
   ) =>
-    put<unknown>('/api/standalone-config', body, signal).then((value) =>
+    put<unknown>('/api/standalone-config', body, { signal, once: true }).then((value) =>
       configAnswer(
         value,
         (state) =>
           state.configuration !== 'invalid' &&
           state.savedRevision !== null &&
-          state.savedRevision !== body.expectedRevision
+          state.savedRevision !== body.expectedRevision &&
+          confirmsSave(body, state)
       )
     ),
   /** Request activation of the saved revision. 202 means accepted, not applied: poll the readback. */
   activateStandaloneConfig: (expectedRevision: string | null, signal?: AbortSignal) =>
-    post<unknown>('/api/standalone-config/activate', { expectedRevision }, signal).then((value) =>
-      configAnswer(value, (state) => state.configuration !== 'invalid' && state.savedRevision === expectedRevision)
+    post<unknown>('/api/standalone-config/activate', { expectedRevision }, { signal, once: true }).then((value) =>
+      configAnswer(
+        value,
+        (state) =>
+          state.configuration !== 'invalid' &&
+          state.savedRevision === expectedRevision &&
+          (state.activation !== 'idle' || state.appliedRevision === expectedRevision)
+      )
     ),
   /** Without `refresh` this address only reads the last check, so no core takes it for a live one. */
-  modelStatus: (refresh: boolean) => call<unknown>(refresh ? '/api/model-status?refresh=1' : '/api/model-status/cached')
+  modelStatus: (refresh: boolean) =>
+    refresh ? call<unknown>('/api/model-status?refresh=1', { once: true }) : call<unknown>('/api/model-status/cached')
 }
 
 /** A reason code in plain words, for a toast. */

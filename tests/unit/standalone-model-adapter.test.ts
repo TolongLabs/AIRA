@@ -216,6 +216,34 @@ describe('standalone draft', () => {
     expect(saveProblem(off, state())).toMatch(/model ID and an endpoint for the fallback/)
   })
 
+  it('refuses an enabled media model without a model ID', () => {
+    const draft = editMedia(seedDraft(state()), { enabled: true })
+    expect(saveProblem(draft, state(), { typed: { media: true } })).toBe(
+      'Enter a model ID for the media model before saving.'
+    )
+  })
+
+  it('keeps the complete baseline while an offered role is missing, and judges conflicts against it', () => {
+    const read = state({ saved: both, applied: both })
+    const mine = editMedia(seedDraft(read), { enabled: false })
+    const offered = capabilities(read)
+    const older = state({
+      optionalRoles: undefined,
+      saved: { main: target, fallback: both.fallback },
+      applied: { main: target, fallback: both.fallback }
+    })
+    const kept = followDraft(mine, older, offered)
+    expect(kept).toBe(mine)
+    const next = state({
+      savedRevision: 'revision-two',
+      saved: { ...both, fallback: { ...target, model: 'their-backup' } }
+    })
+    expect(conflicts(kept, next)).toEqual([])
+    expect(saveBody(rebaseDraft(kept, next), next).media).toBeNull()
+    const theirs = state({ savedRevision: 'revision-two', saved: { ...both, media: { ...media, model: 'theirs' } } })
+    expect(conflicts(kept, theirs)).toEqual(['Media Model'])
+  })
+
   it('clears the untouched recommended endpoint when the owner leaves Anthropic', () => {
     const draft = editRole(seedDraft(empty), 'main', { provider: 'openai-compatible' })
     expect(formRole(draft, 'main').baseUrl).toBe('')
@@ -231,6 +259,15 @@ describe('standalone draft', () => {
 
 describe('standalone save state', () => {
   const idle = { applying: false, timedOut: false }
+  it('names an invalid store revision as recorded, running only when health says so', () => {
+    const invalid = state({ configuration: 'invalid', saved: null, applied: null })
+    expect(saveState(invalid, idle)?.running).toBe(
+      'Last recorded applied revision revision-one. The core has not confirmed that it runs.'
+    )
+    expect(saveState(invalid, { ...idle, runs: true })?.running).toBe(
+      'Last recorded applied revision revision-one. The core confirms that it still runs.'
+    )
+  })
   it('puts an expired deadline above a cached success', () => {
     expect(saveState(state(), { ...idle, timedOut: true })?.word).toBe('Unknown')
   })

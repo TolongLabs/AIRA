@@ -443,6 +443,9 @@ The strip and the progress list follow these rules:
   and asks nothing: the request is sent again with the current one. A request asks for a sign-in once; when the new
   credential is refused too, its readbacks are withdrawn and the request fails. No request is sent again without one:
   a sign-in that stores nothing opens the prompt again. Several refusals at once share one prompt.
+- A request marked to be sent once is never sent again. Its 401 is returned to the caller as a refusal, whether the
+  credential was replaced or is refused. A refusal of the current one still withdraws the readbacks and asks for the
+  sign-in, without holding the caller. Model writes and the live status refresh use this.
 - A 403 for the page's address or origin says that the core refused the address, on every card, on Service Health and
   after a confirmation. It never blames the owner token.
 - A failed confirmation is shown beside the setup steps, worded about the past: the core did not accept it, or it may

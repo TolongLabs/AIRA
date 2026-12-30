@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ModelStatus } from '../../../src/config/dashboard-types'
+import { CoreError } from '@/lib/core'
 import { isStatusAnswer } from '@/lib/model-answers'
 import { credentialFeed } from './credential'
 
@@ -19,25 +20,37 @@ export function useModelStatus({
   const [status, setStatus] = useState<ModelStatus | null>(null)
   const [failed, setFailed] = useState(false)
   const [loading, setLoading] = useState(false)
+  /** A refresh that met a refused credential was not sent again. */
+  const [unsent, setUnsent] = useState(false)
   const generation = useRef(0)
   const load = useCallback(
     async (refresh: boolean) => {
       const id = ++generation.current
       setLoading(true)
+      // Only the standalone page reads under a credential that can change beneath it.
+      const sent = reload ? credentialFeed.epoch() : null
+      const stop = window.setTimeout(() => {
+        if (id !== generation.current) return
+        generation.current++
+        setFailed(true)
+        setLoading(false)
+      }, 60_000)
       try {
         const next = await read(refresh)
-        if (id !== generation.current) return
+        if (id !== generation.current || (reload && credentialFeed.epoch() !== sent)) return
         if (!isStatusAnswer(next)) throw new Error('invalid status answer')
         setStatus(next as ModelStatus)
         setFailed(false)
-      } catch {
+      } catch (error) {
+        if (refresh && error instanceof CoreError && error.status === 401) setUnsent(true)
         // The last good answer stays.
         if (id === generation.current) setFailed(true)
       } finally {
+        window.clearTimeout(stop)
         if (id === generation.current) setLoading(false)
       }
     },
-    [read]
+    [read, reload]
   )
   const discard = useCallback((next: ModelStatus | null) => {
     generation.current++
@@ -69,9 +82,18 @@ export function useModelStatus({
         renewed: () => {
           if (active) void load(false)
         },
+        replaced() {
+          generation.current++
+          setLoading(false)
+          if (active) void load(false)
+        },
         written: () => {}
       }),
     [active, load, discard]
   )
-  return { status, failed, loading, refresh: () => void load(true) }
+  const refresh = () => {
+    setUnsent(false)
+    void load(true)
+  }
+  return { status, failed, loading, unsent, refresh }
 }

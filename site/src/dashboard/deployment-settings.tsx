@@ -13,6 +13,15 @@ import './deployment-settings.css'
 
 const readStatus = (refresh: boolean) => get('/api/core/model-status' + (refresh ? '?refresh=1' : ''))
 
+/** A host write that is never answered is a lost one: the controls come back and the state is Unknown. */
+function answered<T>(request: Promise<T>): Promise<T> {
+  let timer = 0
+  const silent = new Promise<never>((_, reject) => {
+    timer = window.setTimeout(() => reject(new Error('The host did not answer in 60 seconds.')), 60_000)
+  })
+  return Promise.race([request, silent]).finally(() => window.clearTimeout(timer))
+}
+
 export type CoreSettingsTab = 'models' | 'core-config' | 'credentials'
 const titles: Record<string, string> = {
   llm: 'Reply models',
@@ -137,6 +146,8 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
   const [applying, setApplying] = useState(false)
   const [notice, setNotice] = useState('')
   const [failure, setFailure] = useState('')
+  /** A Save or Apply that was refused or lost: the last read no longer speaks for the host. */
+  const [unconfirmed, setUnconfirmed] = useState(false)
   const data = result.data
   const modelStatus = useModelStatus({ read: readStatus, active: tab === 'models', applied: data?.appliedAt })
   const busy = saving || applying || host?.state === 'applying'
@@ -147,6 +158,7 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
     async function poll() {
       const next = await file.reload()
       if (!live) return
+      if (next) setUnconfirmed(false)
       if (next && ['current', 'restored', 'failed'].includes(next.state)) {
         setApplying(false)
         setNotice(next.state === 'current' ? 'Changes are active.' : '')
@@ -171,11 +183,12 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
     setFailure('')
     setNotice('')
     try {
-      await post('/api/settings/core_save', { revision: host.revision, ...payload })
+      await answered(post('/api/settings/core_save', { revision: host.revision, ...payload }))
       await file.reload()
       setNotice('Saved on the host.')
       return true
     } catch (e) {
+      setUnconfirmed(true)
       setFailure(e instanceof Error ? e.message : 'Save failed')
       return false
     } finally {
@@ -188,9 +201,10 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
     setFailure('')
     setNotice('')
     try {
-      await post('/api/settings/core_apply', { revision: host.revision })
+      await answered(post('/api/settings/core_apply', { revision: host.revision }))
       setApplying(true)
     } catch (e) {
+      setUnconfirmed(true)
       setFailure(e instanceof Error ? e.message : 'Could not apply settings')
     } finally {
       setSaving(false)
@@ -218,13 +232,13 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
         disabled={result.loading || busy}
         onRefresh={() => {
           void result.reload()
-          void file.reload()
+          void file.reload().then((next) => next && setUnconfirmed(false))
         }}
       />
       {(host || file.error) && (
         <SaveState
           state={
-            file.error
+            file.error || unconfirmed
               ? 'Unknown'
               : applying || host?.state === 'applying'
                 ? 'Applying'
@@ -250,11 +264,13 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
                 ? 'Saved changes are waiting. Applying restarts the core.'
                 : file.error
                   ? 'The last settings read failed.'
-                  : host?.state === 'current'
-                    ? 'The core runs the saved settings.'
-                    : host?.state === 'restored'
-                      ? 'The previous settings still run.'
-                      : 'The running settings are not confirmed.'}
+                  : unconfirmed
+                    ? 'The last change is unconfirmed. Refresh to read the host again.'
+                    : host?.state === 'current'
+                      ? 'The core runs the saved settings.'
+                      : host?.state === 'restored'
+                        ? 'The previous settings still run.'
+                        : 'The running settings are not confirmed.'}
           </span>
         </SaveState>
       )}
