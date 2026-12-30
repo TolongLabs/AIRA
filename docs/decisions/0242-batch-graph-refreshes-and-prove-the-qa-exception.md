@@ -9,7 +9,7 @@
 ## Decision
 
 The graph refreshes once a day and by hand. Every pull request runs full native QA, except a graph refresh from the
-release App that CI rebuilt from the base commit and found equal.
+release App that CI rebuilt from the base commit and found equal byte for byte.
 
 ## Rationale
 
@@ -20,7 +20,9 @@ rule skipped QA by file name. It accepted any `.md` file, and `prompts/agents.md
 ## Consequences
 
 - Document pull requests take as long as code. That is the price of a rule that does not guess.
-- The graph can be a day behind `main`, plus the time its pull request waits for a verdict.
+- The graph aims to be at most a day behind `main`, plus the time its pull request waits for a verdict. Schedules are
+  best-effort, so this is a target.
+- A pull request that edits `ci.yml` can still change its own gate. Independent review is what catches that.
 - The rebuild costs a few minutes on each graph pull request and depends on the Graphify package being available.
 
 ## Source

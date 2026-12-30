@@ -112,6 +112,7 @@ jobs:
       contents: read
     outputs:
       graph_only: ${{ steps.scope.outputs.graph_only }}
+      graph_refused: ${{ steps.scope.outputs.graph_refused }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'pull_request'
@@ -134,7 +135,7 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           if [ "$EVENT_NAME" != pull_request ] || [ ! -f scripts/ci/pr_scope.py ]; then
-            echo 'graph_only=false' >> "$GITHUB_OUTPUT"
+            printf 'graph_only=false\ngraph_refused=false\n' >> "$GITHUB_OUTPUT"
             echo 'Full native QA: no job may skip.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -746,6 +747,7 @@ jobs:
       - name: Require every native image job
         env:
           GRAPH_ONLY: ${{ needs.image-scope.outputs.graph_only }}
+          GRAPH_REFUSED: ${{ needs.image-scope.outputs.graph_refused }}
           IMAGE_SCOPE_RESULT: ${{ needs.image-scope.result }}
           IMAGE_BUILD_RESULT: ${{ needs.image-build.result }}
           QA_INSTALL_RESULT: ${{ needs.qa-install.result }}
@@ -770,6 +772,17 @@ jobs:
             require_result "$1" "$2" success
           }
           require_result image-scope "$IMAGE_SCOPE_RESULT" success
+          case "$GRAPH_ONLY/$GRAPH_REFUSED" in
+            true/false | false/false) ;;
+            */true)
+              echo '::error::The graph was not proved, or the change could not be read. See image-scope, then rerun.'
+              exit 1
+              ;;
+            *)
+              echo "::error::image-scope gave no usable decision: '$GRAPH_ONLY' and '$GRAPH_REFUSED'"
+              exit 1
+              ;;
+          esac
           require_result image-build "$IMAGE_BUILD_RESULT" success
           require_qa qa-install "$QA_INSTALL_RESULT"
           require_qa qa-attachments "$QA_ATTACHMENTS_RESULT"

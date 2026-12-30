@@ -280,6 +280,7 @@ describe('image gate', () => {
   const gate = (overrides: Record<string, string>) =>
     runStep('image', 'Require every native image job', {
       GRAPH_ONLY: 'false',
+      GRAPH_REFUSED: 'false',
       IMAGE_SCOPE_RESULT: 'success',
       IMAGE_BUILD_RESULT: 'success',
       QA_INSTALL_RESULT: 'success',
@@ -307,6 +308,40 @@ describe('image gate', () => {
     expect(gate({ ...prOnly, GRAPH_ONLY: 'true', [shard]: 'cancelled' }).exit).not.toBe(0)
     expect(gate({ ...prOnly, GRAPH_ONLY: 'true', [shard]: 'failure' }).exit).not.toBe(0)
   })
+
+  it('fails a refused graph change after every native job ran', () => {
+    const outcome = gate({ ...prOnly, GRAPH_REFUSED: 'true' })
+    expect(outcome.exit).not.toBe(0)
+    expect(outcome.stdout).toContain('The graph was not proved')
+  })
+
+  it('passes only the known decisions, over every combination', () => {
+    const flags = ['true', 'false', '', 'other']
+    const results = ['success', 'skipped', 'failure', 'cancelled']
+    const cases = ['skipped', 'success'].flatMap((publish) =>
+      flags.flatMap((only) =>
+        flags.flatMap((refused) =>
+          results.flatMap((a) => results.flatMap((b) => results.map((c) => ({ publish, only, refused, a, b, c }))))
+        )
+      )
+    )
+    const expected = cases.map(({ publish, only, refused, a, b, c }) => {
+      const skippable = only === 'true' && publish === 'skipped'
+      const passed = [a, b, c].every((result) => result === 'success' || (skippable && result === 'skipped'))
+      return refused === 'false' && (only === 'true' || only === 'false') && passed ? 0 : 1
+    })
+    const step = ci.jobs['image']!.steps!.find((entry) => entry.name === 'Require every native image job')!
+    const lines = cases.map(
+      ({ publish, only, refused, a, b, c }) =>
+        `(GRAPH_ONLY='${only}' GRAPH_REFUSED='${refused}' QA_INSTALL_RESULT=${a} QA_ATTACHMENTS_RESULT=${b} ` +
+        `QA_ROLLBACK_RESULT=${c} IMAGE_PUBLISH_RESULT=${publish} IMAGE_INDEX_RESULT=${publish} ` +
+        `EXPECTED_PUBLISH_RESULT=${publish}; gate) > /dev/null; echo $?`
+    )
+    const script = `gate() {\n${step.run}\n}\nIMAGE_SCOPE_RESULT=success IMAGE_BUILD_RESULT=success\n${lines.join('\n')}\n`
+    const run = spawnSync('bash', ['-uo', 'pipefail'], { input: script, encoding: 'utf8', timeout: 30_000 })
+    expect(run.status).toBe(0)
+    expect(run.stdout.trim().split('\n').map(Number)).toEqual(expected)
+  }, 30_000)
 
   it.each(['failure', 'cancelled', 'skipped'])('fails when image-scope finished as %s', (result) => {
     const outcome = gate({ ...prOnly, GRAPH_ONLY: 'true', IMAGE_SCOPE_RESULT: result })
@@ -400,6 +435,13 @@ describe('graph refresh exception', () => {
     expect(`${files['graph.yml']}${files['ci.yml']}`).not.toContain('graphifyy')
   })
 
+  it('hands both outputs of the decision to the gate', () => {
+    expect(Object.keys(scope.outputs!).sort()).toEqual(['graph_only', 'graph_refused'])
+    for (const shard of ['qa-install', 'qa-attachments', 'qa-rollback']) {
+      expect(ci.jobs[shard]!.if).toBe("needs.image-scope.outputs.graph_only != 'true'")
+    }
+  })
+
   it("runs the base commit's copy of the script", () => {
     expect(checkouts(scope)[0]).toMatchObject({
       if: "github.event_name == 'pull_request'",
@@ -419,7 +461,7 @@ describe('graph refresh exception', () => {
     const env = { ...process.env, EVENT_NAME: event, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: '/dev/null' }
     const result = spawnSync('bash', ['-euo', 'pipefail', '-c', decide.run!], { cwd: dir, env, timeout: 5000 })
     expect(result.status).toBe(0)
-    expect(readFileSync(output, 'utf8')).toBe('graph_only=false\n')
+    expect(readFileSync(output, 'utf8')).toBe('graph_only=false\ngraph_refused=false\n')
   })
 })
 

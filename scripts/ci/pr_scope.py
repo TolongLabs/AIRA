@@ -3,7 +3,8 @@
 
 Run the base commit's copy from a clean, full-history checkout of the base commit at GITHUB_WORKSPACE, the path
 graph.yml builds at: Graphify puts the checkout path into some node ids. The event's values arrive in the environment.
-It writes `graph_only` and the decision, and exits non-zero only for a lone graph change that it cannot accept.
+It writes `graph_only`, `graph_refused` and the decision. A refused lone graph change, or one that cannot be
+read, still exits 0, so that full native QA runs; the `image` job fails on `graph_refused`.
 """
 
 import argparse
@@ -58,22 +59,6 @@ def only_graph_changed(base, head):
     return len(meta) == 5 and meta[0] == b":100644" and meta[1] == b"100644" and meta[4] == b"M"
 
 
-def unique_keys(pairs):
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("duplicate key")
-    return result
-
-
-def without_stamp(data):
-    graph = json.loads(data.decode("utf-8"), object_pairs_hook=unique_keys)
-    if not isinstance(graph, dict):
-        raise ValueError("not a graph")
-    graph.pop("built_at_commit", None)
-    # Text, not ==, so that 1, 1.0 and true stay different.
-    return json.dumps(graph, sort_keys=True)
-
-
 def check_identity(env):
     if env.get("PR_AUTHOR") != RELEASE_AUTHOR:
         raise Refused("the author is not the release App")
@@ -89,6 +74,14 @@ def check_parent(env, base, head):
         raise Refused("the base is no longer the head of its branch")
     if run(["git", "rev-list", "--parents", "-n", "1", head]).decode().split() != [head, base]:
         raise Refused("the head is not one commit on the current base")
+
+
+def check_remote_tip(env, base):
+    """The base branch may have moved while the graph was rebuilt, so ask the remote and not the checkout."""
+    ref = f"refs/heads/{env.get('BASE_REF', '')}"
+    lines = run(["git", "ls-remote", "--exit-code", "--refs", "origin", ref]).decode().splitlines()
+    if f"{base}\t{ref}" not in lines:
+        raise Refused("the base is no longer the head of its branch on the remote")
 
 
 def check_workspace(env, base):
@@ -123,16 +116,18 @@ def check_rebuild(env, base, head, timeout):
         run(["git", "checkout", "--quiet", "HEAD", "--", "graphify-out"], cwd=top)
         run(["git", "clean", "-fdxq", "--", "graphify-out"], cwd=top)
     proposed = run(["git", "cat-file", "blob", f"{head}:{GRAPH}"])
-    if without_stamp(content) != without_stamp(proposed):
+    # Byte for byte, build stamp included: both are built from the base, and any parsing can lose a difference.
+    if content != proposed:
         raise Refused("the rebuild does not give the same graph")
 
 
 def decide(env, timeout):
-    """Return (may skip, reason, must fail)."""
+    """Return (may skip, reason, refused)."""
     if env.get("EVENT_NAME") != "pull_request":
         return False, "not a pull request", False
     base, head = env.get("BASE_SHA", ""), env.get("HEAD_SHA", "")
-    lone = False
+    # Until the comparison is read, the change may be a lone graph: an unread one must not pass as ordinary.
+    lone = True
     try:
         if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
             raise Refused("the base or head is not a commit id")
@@ -142,6 +137,7 @@ def decide(env, timeout):
         check_identity(env)
         check_parent(env, base, head)
         check_rebuild(env, base, head, timeout)
+        check_remote_tip(env, base)
     except Exception as error:  # Any missing answer or unexpected value refuses the exception.
         return False, str(error) or type(error).__name__, lone
     return True, "reproduced graph refresh", False
@@ -151,7 +147,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rebuild-timeout", type=float, default=600)
     args = parser.parse_args()
-    allowed, reason, fail = decide(os.environ, args.rebuild_timeout)
+    allowed, reason, refused = decide(os.environ, args.rebuild_timeout)
     decision = json.dumps(
         {
             "ruleVersion": RULE_VERSION,
@@ -163,13 +159,13 @@ def main():
     )
     print(decision)
     for variable, line in (
-        ("GITHUB_OUTPUT", f"graph_only={'true' if allowed else 'false'}"),
+        ("GITHUB_OUTPUT", f"graph_only={str(allowed).lower()}\ngraph_refused={str(refused).lower()}"),
         ("GITHUB_STEP_SUMMARY", f"```json\n{decision}\n```"),
     ):
         if os.environ.get(variable):
             with open(os.environ[variable], "a", encoding="utf-8") as file:
                 file.write(line + "\n")
-    return 1 if fail else 0
+    return 0
 
 
 if __name__ == "__main__":
