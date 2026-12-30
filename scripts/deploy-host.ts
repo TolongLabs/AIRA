@@ -20,6 +20,7 @@ import {
   removeJournal,
   restoreFiles,
   restorePrevious,
+  revive,
   runs,
   SETTLE_WINDOW_MS,
   STOPPED,
@@ -229,7 +230,8 @@ async function afterCommit(run: Run, keep: string | undefined): Promise<DeployHo
 async function commit(run: Run, journal: Journal, live: string, disarm: () => Promise<void>, keep?: string) {
   const { ops, config } = run
   say('committed')
-  await writeJournal(config.installDir, { ...journal, phase: 'committed', live }).catch(() =>
+  const committed: Journal = { ...journal, phase: 'committed', live, liveImage: journal.targetImageId }
+  await writeJournal(config.installDir, committed).catch(() =>
     ops.alert('The deploy journal could not be marked committed')
   )
   try {
@@ -415,7 +417,10 @@ async function switchCore(run: Run, core: Core, journal: SwitchJournal, keep: st
   }
   if (!planned) return abandon('deferred', 'install_drift')
   if (!(await unchanged(run, core, recover ? 'stopped' : 'paused'))) return abandon('deferred', 'container_changed')
-  const current = () => ops.targetCurrent(config.commit, FROZEN_HEAD_MS)
+  const current = (timeoutMs = FROZEN_HEAD_MS) => ops.targetCurrent(config.commit, Math.min(timeoutMs, FROZEN_HEAD_MS))
+  // Before every start of the new version. The switch has just read the head, so its first start needs no second read.
+  let asked = recover ? 1 : 0
+  const fresh = async (timeoutMs: number) => asked++ === 0 || current(timeoutMs)
   const killing: SwitchJournal = { ...switched, phase: 'killing' }
   if (!recover) {
     // The last step before the kill.
@@ -444,7 +449,7 @@ async function switchCore(run: Run, core: Core, journal: SwitchJournal, keep: st
   const next = recover ? switched : killing
   try {
     live = await step(ops, 'start', async () => {
-      const made = await launch(ops, installDir, next, planned, window, recover ? current : undefined)
+      const made = await launch(ops, installDir, next, planned, window, fresh)
       return made.started && (await readyFrom(ops, made.id, true, window)) ? made.id : undefined
     })
   } catch (err) {
@@ -528,7 +533,7 @@ async function provision(run: Run): Promise<DeployHostResult> {
     }
     const deadline = ops.now().getTime() + config.healthTimeoutMs
     live = await step(ops, 'start', async () => {
-      const current = () => ops.targetCurrent(config.commit, FROZEN_HEAD_MS)
+      const current = (timeoutMs: number) => ops.targetCurrent(config.commit, Math.min(timeoutMs, FROZEN_HEAD_MS))
       const made = await launch(ops, config.installDir, switched, planned, deadline, current)
       return (await readyFrom(ops, made.id, made.started, deadline)) ? made.id : undefined
     })
@@ -557,16 +562,20 @@ async function recoverProvision(run: Run, journal: Journal): Promise<DeployHostR
     return cores.find((core) => core.status === 'running' && mine(journal, core))
   }
   try {
-    // A core that answered once is started again, never removed.
-    const kept = (await ops.containers()).find((core) => core.id === journal.live)
-    if (kept && STOPPED.includes(kept.status)) await ops.start(kept.id)
-    if (kept || (await running())) {
+    // A core that answered once is brought back, never removed for another image.
+    const cores = await ops.containers()
+    refuseForeign(journal, cores)
+    const kept = cores.find((core) => core.id === journal.live)
+    if (journal.live && (!kept || STOPPED.includes(kept.status)))
+      await revive(ops, config.installDir, journal, cores, undefined)
+    if (journal.live || (await running())) {
       const deadline = ops.now().getTime() + (config.guardWindowMs ?? SETTLE_WINDOW_MS)
       const ready = async () => {
         const core = await running()
         if (!core || !(await answersAs(ops, core.id, false, 1000))) return false
         if (!journal.live) {
           journal.live = core.id
+          journal.liveImage = core.imageId
           await writeJournal(config.installDir, journal)
         }
         return (await ops.installed()).imageId === journal.targetImageId

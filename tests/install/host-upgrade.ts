@@ -47,6 +47,7 @@ const GROUPS = [
   ['hung-start', 'blind-look', 'moved-after-tag'],
   ['epoch', 'foreign-project', 'storage-path', 'runner-env', 'empty-marker'],
   ['thawed', 'intruder', 'port-taken', 'port-late', 'ready-then-restarts'],
+  ['lost-start', 'moved-retry', 'late-create', 'restart-fails'],
   ['agents-on']
 ]
 
@@ -274,6 +275,12 @@ fi
 if [ "\${args[0]}" = start ] && [ -n "$(${realDocker} inspect --format '{{index .Config.Labels "aira.rehearsal.run"}}' "\${args[1]}")" ]; then
   exec ${realDocker} "\${args[@]}"
 fi
+# The daemon starts the core, the answer is lost and the next listing fails.
+if [ "\${args[0]}" = start ] && [ -e ${root}/lost-start ]; then
+  rm ${root}/lost-start; printf '%s' "\${args[1]}" >${root}/started-id; touch ${root}/blind-once
+  ${realDocker} "\${args[@]}" >/dev/null; exit 1
+fi
+if [ "\${args[0]}" = ps ] && [ -e ${root}/blind-once ]; then rm ${root}/blind-once; exit 1; fi
 # The first start never answers.
 if [ "\${args[0]}" = start ] && [ -e ${root}/hang-start ]; then rm ${root}/hang-start; exec sleep 60; fi
 # After the new core was started, nothing about containers can be read.
@@ -293,6 +300,15 @@ if [ "\${args[0]}" = pause ] && [ -e ${root}/slow-pause ]; then
 fi
 # Something else appears just as the way is free for the new core.
 case " \${args[*]} " in *" ${install}/compose.yml create "*)
+  # Compose read the new files and has not acted yet: the same command lands after the deploy has died.
+  if [ -e ${root}/late-create ]; then
+    rm ${root}/late-create; mkdir -p ${root}/loaded
+    cp ${install}/compose.yml ${install}/config.yml ${install}/.env ${root}/loaded/
+    setsid bash -c "sleep 6; ${realDocker} compose --project-directory ${install} --env-file ${root}/loaded/.env \\
+      -f ${root}/loaded/compose.yml \${args[*]:3} >${root}/landed-create 2>&1; touch ${root}/landed" >/dev/null 2>&1 &
+    touch ${root}/creating; exec sleep 60
+  fi
+  if [ -e ${root}/move-at-create ]; then rm ${root}/move-at-create; touch ${root}/move-on-failed-start; fi
   if [ -e ${root}/intrude ]; then
     rm ${root}/intrude
     ${realDocker} run -d --name ${project}-intruder --network none --no-healthcheck --label rehearsal=${project} \\
@@ -309,6 +325,10 @@ case " \${args[*]} " in *" ${install}/compose.yml create "*)
     if [ -n "$brief" ]; then setsid bash -c "sleep 1; ${realDocker} rm -f ${project}-squat" >/dev/null 2>&1 & fi
   fi ;;
 esac
+if [ "\${args[0]}" = start ] && [ -e ${root}/move-on-failed-start ]; then
+  ${realDocker} "\${args[@]}" && exit 0
+  rm ${root}/move-on-failed-start; printf '%s' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb >${root}/head; exit 1
+fi
 exec ${realDocker} "\${args[@]}"
 `
     )
@@ -424,7 +444,7 @@ await app.close()
     const mounts = ['-v', `${install}/data:/data`, '-v', `${install}/config.yml:/app/config.yml:ro`]
     const seed = ['-v', `${root}/seed.mjs:/app/seed.mjs:ro`, '--entrypoint', 'node', options.image!, 'seed.mjs']
     docker('run', '--rm', '--network', 'none', '--label', `rehearsal=${project}`, ...mounts, ...seed)
-    compose('create', 'aira')
+    compose('create', '--no-recreate', 'aira')
     // What Docker resolved, before anything starts: every host folder is one of this run's.
     for (const mount of JSON.parse(inspect('{{json .Mounts}}')) as { Type: string; Source: string }[])
       expect(mount.Type !== 'bind' || mount.Source.startsWith(`${root}/`), `a mount outside the run: ${mount.Source}`)
@@ -1224,6 +1244,78 @@ await app.close()
       outcome(result, 'deployed')
       expect(runsCurrent() && docker('port', containerId(), '9881/tcp') !== '', 'the new core holds no port')
       return 'the port was held at the first start; a fresh container came up with its port'
+    },
+    async 'lost-start'() {
+      const made = candidate('loststart')
+      writeFileSync(join(root, 'lost-start'), '')
+      const result = await deploy(made.version, made.image)
+      current = made.version
+      outcome(result, 'deployed')
+      const started = readFileSync(join(root, 'started-id'), 'utf8')
+      expect(containerId() === started && runsCurrent(), 'the started container was replaced')
+      return 'a start with a lost answer and a failed listing: the same container was kept and committed'
+    },
+    async 'moved-retry'() {
+      const made = candidate('movedretry')
+      const before = installState()
+      writeFileSync(join(root, 'squat-brief'), '')
+      writeFileSync(join(root, 'move-at-create'), '')
+      const result = await deploy(made.version, made.image)
+      writeFileSync(join(root, 'head'), HEAD)
+      outcome(result, 'rolled_back', 'superseded')
+      expect(runsCurrent() && installState() === before && !journal(), running())
+      await coreReady()
+      return 'main moved between two starts of the first switch: the previous version came back'
+    },
+    async 'late-create'() {
+      const made = candidate('latecreate')
+      const before = installState()
+      writeFileSync(join(root, 'late-create'), '')
+      const result = await deploy(made.version, made.image, {
+        killWhen: () => existsSync(join(root, 'creating'))
+      })
+      expect(result.action === 'killed', result.out)
+      await until('the guard starts the previous core', runsCurrent, 5500)
+      const id = containerId()
+      expect(!existsSync(join(root, 'landed')), 'the delayed command landed before the recovery')
+      await until('the delayed create lands', () => existsSync(join(root, 'landed')), 20_000)
+      const said = readFileSync(join(root, 'landed-create'), 'utf8')
+      expect(containerId() === id && runsCurrent(), `the previous core was replaced: ${said}`)
+      await coreReady()
+      await recovers(before)
+      return 'a create that landed after the recovery left the running previous core alone'
+    },
+    async 'restart-fails'() {
+      const made = candidate('restartfails')
+      const result = await deploy(made.version, made.image, {
+        killWhen: () => {
+          try {
+            return inspect('{{.Image}} {{.State.Status}}') === `${made.image} running`
+          } catch {
+            return false
+          }
+        }
+      })
+      expect(result.action === 'killed', result.out)
+      current = made.version
+      const committed = () => JSON.parse(readFileSync(join(install, 'deploy-journal.json'), 'utf8')).live
+      await until('the guard commits the new core', () => Boolean(committed()), 20_000)
+      await sleep(10_000)
+      const id = containerId()
+      compose('stop', 'aira')
+      const squat = `${project}-squat`
+      docker(
+        ...['run', '-d', '--name', squat, '--no-healthcheck', '--label', `rehearsal=${project}`],
+        ...['-p', `127.0.0.1:${core}:9881`, '--entrypoint', 'sleep', options.image!, '60']
+      )
+      const free = spawn('sh', ['-c', `sleep 6; ${realDocker} rm -f ${squat}`], { env: DOCKER_ENV, stdio: 'ignore' })
+      const next = await deploy(made.version, made.image)
+      await new Promise((done) => (free.exitCode === null ? free.on('close', done) : done(undefined)))
+      outcome(next, 'recovered')
+      expect(containerId() !== id && inspect('{{.Image}}') === made.image && !journal(), 'the same container was used')
+      expect(docker('port', containerId(), '9881/tcp') !== '', 'the core holds no port')
+      await coreReady()
+      return 'a restart that found the port taken: a fresh container of the same image, with its port'
     },
     async 'ready-then-restarts'() {
       const made = candidate('dies', undefined, DIES)

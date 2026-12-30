@@ -1,6 +1,7 @@
 // The new version on a private copy, while the running core serves (docs/trd/deployment.md#deploy, steps 5 and 6).
 import { createHash, randomBytes } from 'node:crypto'
-import { cp, lstat, mkdir, readdir, readFile, realpath, rm, rmdir, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { cp, lstat, mkdir, open, readdir, realpath, rm, rmdir, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRealOps, execChecked, installValue, type RunFn } from './ops.js'
@@ -59,6 +60,20 @@ async function apart(installDir: string, paths: string[]): Promise<void> {
   }
 }
 
+/** The marker's text, empty when there is none. A link in its place is not followed. */
+async function markerText(path: string): Promise<string> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') return undefined
+    throw new SafeError('The rehearsal folder is not one of a rehearsal')
+  })
+  if (!file) return ''
+  try {
+    return await file.readFile('utf8')
+  } finally {
+    await file.close()
+  }
+}
+
 /**
  * Removes what a rehearsal made: only containers and networks labelled with a run id that the marked folder holds, and
  * then the folder, scratch files included. A project that only has a similar name is not touched.
@@ -71,7 +86,7 @@ export async function sweepRehearsal(run: RunFn, installDir: string, hostPaths: 
   // A link would lead the reading of the marker and the removal somewhere else.
   if (!info.isDirectory() || info.uid !== process.getuid!()) throw unknown()
   await apart(installDir, hostPaths)
-  const marker = await readFile(join(dir, MARKER), 'utf8').catch(() => '')
+  const marker = await markerText(join(dir, MARKER))
   const id = /^([a-f0-9]{8})\n?$/.exec(marker)?.[1]
   // A run that died while it marked the folder leaves nothing but the marker, whole or not, and no container.
   if (!id) {
@@ -86,7 +101,11 @@ export async function sweepRehearsal(run: RunFn, installDir: string, hostPaths: 
   if (containers.length) await docker(['rm', '-f', '-v', ...containers])
   const networks = (await docker(['network', 'ls', '-q', '--filter', filter])).split(/\s+/).filter(Boolean)
   if (networks.length) await docker(['network', 'rm', ...networks])
-  await rm(dir, { recursive: true, force: true })
+  // The marker goes last: what an interrupted removal leaves can still be removed.
+  for (const name of await readdir(dir))
+    if (name !== MARKER) await rm(join(dir, name), { recursive: true, force: true })
+  await rm(join(dir, MARKER), { force: true })
+  await rmdir(dir)
 }
 
 /** Changes the resolved compose file so that nothing it can write or reach belongs to production. */
@@ -170,7 +189,7 @@ export async function rehearse(tools: RehearsalTools, input: RehearsalInput): Pr
   async function check(): Promise<number> {
     const compose = ['compose', '-f', composeFile]
     const started = Date.now()
-    await docker([...compose, 'create', '--pull', 'never', 'aira'])
+    await docker([...compose, 'create', '--pull', 'never', '--no-recreate', 'aira'])
     const id = (await docker([...compose, 'ps', '-a', '-q', 'aira'])).trim()
     // Before the start: what Docker resolved, not what the file asked for.
     const mounts = JSON.parse(await docker(['inspect', '--format', '{{json .Mounts}}', id])) as {

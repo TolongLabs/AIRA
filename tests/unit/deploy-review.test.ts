@@ -1,6 +1,15 @@
 // The findings of review 1 of the host deploy that live below the transaction.
 import { execFileSync, spawn } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it, vi } from 'vitest'
@@ -515,5 +524,58 @@ describe('a running container without its port', () => {
       stderr: ''
     }))
     expect((await ops.containers())[0]!.unbound).toBe(unbound)
+  })
+})
+
+describe('the create of the service', () => {
+  it('never recreates a container that is there, in production and in the rehearsal', async () => {
+    const made: string[][] = []
+    const { ops } = await hostOps(async (_command, args) => {
+      made.push(args)
+      return { code: 0, stdout: '', stderr: '' }
+    })
+    await ops.create()
+    const rehearsal = await rehearse(() => '/srv/owner')
+    for (const call of [made[0]!.join(' '), rehearsal.made.find((item) => item.includes(' create '))!])
+      expect(call).toContain('create --pull never --no-recreate aira')
+  })
+})
+
+describe('a leader that exits before its group', () => {
+  it('leaves no descendant past the limit', async () => {
+    const file = join(tmpDir(), 'pid')
+    const run = createSpawnRun(undefined, { group: true })
+    await execChecked(run, 'sh', ['-c', stubborn(file)], undefined, 1000).catch(() => {})
+    await vi.waitFor(() => expect(gone(Number(readFileSync(file, 'utf8')))).toBe(true), { timeout: 2000 })
+  })
+})
+
+describe('an interrupted cleanup of the rehearsal folder', () => {
+  it('keeps the marker while anything else is left', async () => {
+    const { ops, dir, folder } = await rehearse(() => '/srv/owner')
+    marked(folder, 'deadbeef')
+    const stuck: string[] = []
+    for (const name of ['a', 'data', 'empty', 'next.env', 'z']) {
+      mkdirSync(join(folder, name))
+      writeFileSync(join(folder, name, 'file'), 'x')
+      // Its file cannot be removed, so the removal fails part way.
+      chmodSync(join(folder, name), 0o500)
+      stuck.push(join(folder, name))
+    }
+    await expect(ops.sweepRehearsal(dir, ['/srv/data'])).rejects.toThrow()
+    const marker = existsSync(join(folder, '.aira-rehearsal'))
+    for (const path of stuck) if (existsSync(path)) chmodSync(path, 0o700)
+    expect(marker).toBe(true)
+  })
+
+  it('reads no marker through a link', async () => {
+    const { ops, dir, folder, made } = await rehearse(() => '/srv/owner')
+    mkdirSync(folder)
+    const elsewhere = join(tmpDir(), 'marker')
+    writeFileSync(elsewhere, 'deadbeef\n')
+    symlinkSync(elsewhere, join(folder, '.aira-rehearsal'))
+    made.length = 0
+    await expect(ops.sweepRehearsal(dir, ['/srv/data'])).rejects.toThrow('not one of a rehearsal')
+    expect(made).toEqual([])
   })
 })

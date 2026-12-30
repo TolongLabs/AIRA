@@ -694,7 +694,7 @@ that never became ready has used no attempt of a job.
     [create, look and start](#create-look-start) the new version on the public port. It has 5.5 seconds from the kill to
     answer ready.
 12. **Commit.** The first ready answer of the started container makes it live, and is written to the journal before
-    anything else. From then on no path replaces it, in this run, the guard or a later one. The repair, provisioning,
+    anything else. From then on no path replaces its image, in this run, the guard or a later one. The repair, provisioning,
     recovery and a rollback's start use the same rule. See [Identity](#identity).
 13. **Host files.** Install the units, launcher and bridge. A failure restores these files and is reported as
     `deployed_host_files_failed`; the new core stays. Each unit gets back the exact state word of `is-enabled`, so a
@@ -734,8 +734,13 @@ Every start of a core in the switch, the rollback, the repair, provisioning and 
 2. Inspect it. It must be the only one, not running, with the expected image, mounts and published ports. Else remove
    it; it is never started. Write its id to the journal.
 3. `docker start <id>`. A failed start is not repeated on that container, because Docker then runs it without its
-   published port. It is removed, and steps 1 to 3 run again while the port is not yet free. Where the head of `main`
-   matters, it is read before each start, not only the first.
+   published port. After a start without a clear answer nothing is removed until a listing succeeded, and a container
+   that runs with its port is treated as started: it keeps the rest of its window. Else it is removed, and steps 1 to 3
+   run again while the port is not yet free. No retry begins after the deadline. The head of `main` is read before every
+   retry of the public start, and before every start of the repair and of provisioning.
+
+`docker compose create` runs with `--no-recreate`, so a create that the daemon finishes late leaves a container that is
+already there, such as the previous core that recovery started meanwhile.
 
 The previous version's expected mounts and ports are those of the container that was running, kept in the journal.
 Every Docker command is awaited, with an environment of its own that holds no variable that `compose.yml` reads from
@@ -812,7 +817,8 @@ joins that network, and a deploy never touches that project or takes the core's 
   else and is left alone.
 - If no core runs, it restores the files of step 10 when the journal is not committed, and starts the version that
   `.env` then selects. If a core runs, it brings the files of step 10 in line with that core's image. A core that once
-  answered is only started again, never replaced.
+  answered is started once more. If that start fails, a fresh container of the same image takes its place, and no
+  other image ever does.
 - Recovery succeeds only when a recorded core answers ready. A running container is not enough. The first such answer
   is written to the journal at once. It removes the journal only when
   its last look at the files succeeded and the files select the image that answers. The guard never removes it.

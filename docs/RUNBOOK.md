@@ -67,8 +67,8 @@ and then switches in one short step. The [deploy contract](trd/deployment.md#dep
 `deploy` job does not say what runs: `deployed_host_files_failed` and `deployed_site_failed` are red with the new core
 live. Read the outcome and check the running image.
 
-Each run adds one line to `deploys.jsonl` in the install folder. The one exception is an `unsafe_install` run that
-found a link or another owner's file: it writes nothing there. The timer path writes `/var/lib/aira/deploys.jsonl`.
+Each run adds one line to `deploys.jsonl` in the install folder. The one exception is a run that the first check of the
+install folder refuses as `unsafe_install`: it writes nothing there. The timer path writes `/var/lib/aira/deploys.jsonl`.
 
 | Outcome                                              | What It Means                                         | What to Do                                                               |
 | ---------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------ |
