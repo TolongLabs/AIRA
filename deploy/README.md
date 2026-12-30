@@ -31,8 +31,9 @@ configuration below remain in use on legacy hosts.
 
 ## Main-branch deployment
 
-The self-hosted GitHub Actions runner deploys the SHA image after the main-branch checks pass.
-It installs the directory watcher and the owner, probe and settings sockets as systemd user units.
+Automatic deploys to the maintained host are [held](../docs/trd/deployment.md#deploy-hold). A push to `main` publishes
+the SHA image and changes nothing on the host. The host still runs what earlier deploys installed: the directory
+watcher and the owner, probe and settings sockets, as systemd user units.
 The settings socket runs the bundled `dashboard-settings.mjs` CLI. The CLI accepts `status`, `save` and `apply`.
 Pass save and apply JSON on stdin. The same handlers serve the authenticated dashboard. Replacement credentials
 are write-only. Save updates the installed files. Apply recreates the current image and restores the previous

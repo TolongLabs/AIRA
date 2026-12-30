@@ -7,8 +7,9 @@ For a new standalone installation, use the [installation and troubleshooting gui
 private dashboard, host CLI, compatible Hermes attachment and explicit stable-image updates. Standalone uses its
 own owner credential; do not copy the legacy owner-service configuration into it.
 
-The procedures below describe the existing legacy host, which deploys on every push to `main` through the
-self-hosted runner. See [`docs/trd/deployment.md`](trd/deployment.md).
+The procedures below describe the existing legacy host. Its automatic deploys are
+[held](trd/deployment.md#deploy-hold): a push to `main` no longer changes it. See
+[`docs/trd/deployment.md`](trd/deployment.md).
 
 ## Host Layout
 
@@ -62,18 +63,19 @@ and revision checks. After changing deployment configuration, use System Health 
 
 ## Deploy
 
-**Deploys are held.** A merge to `main` builds an image and then reports that nothing was deployed. See
-[Deploy Hold](trd/deployment.md#deploy-hold). The rest of this section describes a deploy that an owner starts by hand.
+**Deploys are held.** A merge to `main` builds an image and then reports that nothing was deployed. See [Deploy
+Hold](trd/deployment.md#deploy-hold). Do not take a merged fix for a deployed one: check the running image instead.
+Never rerun a CI run from before the hold, because it still deploys.
 
-The deploy waits for an idle turn, snapshots, pulls, rewrites
-`.env` in place, recreates the container, polls health and sends one synthetic turn. On failure it restarts the
+An owner can start `scripts/deploy-host.ts` by hand. It waits for an idle turn, snapshots, pulls, rewrites `.env` in
+place, recreates the container, polls health and sends one synthetic turn. On failure it restarts the
 previous image; it never restores data. The full sequence is in
 [`docs/trd/deployment.md`](trd/deployment.md#deploy).
 
-![How one merge to main becomes a running container](diagrams/release-deploy.svg)
+![How a merge became a running container before the hold](diagrams/release-deploy.svg)
 
 To recover from a failed or half-finished deploy, read the append-only record: `deploys.jsonl` in the install
-folder for the CI deploy, or `/var/lib/aira/deploys.jsonl` for the timer path. `failed_before_start` means nothing
+folder for this script, or `/var/lib/aira/deploys.jsonl` for the timer path. `failed_before_start` means nothing
 was started; `rolled_back` means a start, health or turn check failed and the previous image was restarted. When
 the rollback itself failed, start the previous image by hand with its `AIRA_VERSION`.
 
