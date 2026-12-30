@@ -15,6 +15,7 @@ import {
 } from '../../site/src/dashboard/access-requests-state.js'
 import type { AccessAction, AccessList, AccessRow, AccessState } from '../../site/src/lib/access-answers.js'
 import { accessAnswer, accessList } from '../../site/src/lib/access-answers.js'
+import { core, useCoreTransport } from '../../site/src/lib/core.js'
 
 // Invented values only.
 const NOW = Date.parse('2026-03-01T12:00:00.000Z')
@@ -448,5 +449,17 @@ describe('Requests page answers', () => {
     expect(accessAnswer('revoke', { state: 'revoked' })).toBeDefined()
     expect(accessAnswer('revoke', { state: 'active' })).toBeUndefined()
     expect(accessAnswer('decline', {})).toBeUndefined()
+  })
+
+  it('sends each decision once: a sign-in does not repeat it', async () => {
+    const sent: { path: string; once?: boolean }[] = []
+    useCoreTransport(async (path, { once }) => {
+      sent.push({ path, once })
+      return Response.json({ error: 'owner_token_required' }, { status: 401 })
+    })
+    for (const action of ['approve', 'decline', 'block', 'unblock', 'revoke'] as const)
+      await expect(core.decideAccess('a', action, { nonce: 'n' })).rejects.toMatchObject({ status: 401 })
+    expect(sent.map((request) => request.once)).toEqual([true, true, true, true, true])
+    expect(refusalText('owner_token_required')).toContain('was not sent')
   })
 })

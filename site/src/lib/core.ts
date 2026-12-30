@@ -789,7 +789,7 @@ export const core = {
   /** Silent chat requests of the managed runtime (docs/trd/access-requests.md#owner-decisions). */
   access: () => call<unknown>('/api/access').then((value) => checked(accessList(value))),
   decideAccess: (id: string, action: AccessAction, body: Record<string, string>) =>
-    post<unknown>(`/api/access/${encodeURIComponent(id)}/${action}`, body).then((value) =>
+    post<unknown>(`/api/access/${encodeURIComponent(id)}/${action}`, body, { once: true }).then((value) =>
       checked(accessAnswer(action, value))
     ),
   setStatus: (chatId: string, status: CoreChat['status']) =>
