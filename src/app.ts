@@ -112,7 +112,12 @@ import { type GroupContextInput, keepGroupMessage, pruneGroupContext } from './t
 import { currentPhotoHistoryLimits } from './turn/photo-window.js'
 import { createTurnService, type TurnService } from './turn/pipeline.js'
 import type { TurnRunner } from './turn/types.js'
-import { CredentialsNotSeparate, createWhatsAppLink, type WhatsAppLink } from './whatsapp/link.js'
+import {
+  CredentialsNotSeparate,
+  createWhatsAppLink,
+  unloadedStartExclusion,
+  type WhatsAppLink
+} from './whatsapp/link.js'
 import { loadBundleRegistry } from './whatsapp/protocol.js'
 
 // The service, put together (docs/trd/system.md). One function builds every part in the start-up order of
@@ -1275,6 +1280,7 @@ export async function createApp(options: AppOptions): Promise<App> {
         standaloneModels.failActivation(modelBoot.revision)
     }
     let whatsapp: WhatsAppLink | undefined
+    let whatsappUnloadedStart: (() => boolean) | undefined
     if (standalone) {
       try {
         whatsapp = createWhatsAppLink({
@@ -1289,6 +1295,7 @@ export async function createApp(options: AppOptions): Promise<App> {
         if (error instanceof CredentialsNotSeparate) throw new ConfigError(CREDENTIALS_EQUAL)
         // Damaged private state closes WhatsApp only. The error can quote the file, so it is not logged.
         logger.error('whatsapp.state_unavailable')
+        whatsappUnloadedStart = unloadedStartExclusion(paths.root, options.monotonic)
       }
       // The check above reads the files. This one compares what was loaded, before any listener opens.
       const loaded = [standaloneOwnerToken, standaloneGateway!.gatewayToken, ...(whatsapp ? [whatsapp.credential] : [])]
@@ -1400,6 +1407,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       ...(standalone ? { standaloneReadiness } : {}),
       ...(standaloneGateway ? { standaloneGateway } : {}),
       ...(whatsapp ? { whatsapp } : {}),
+      ...(whatsappUnloadedStart ? { whatsappUnloadedStart } : {}),
       now,
       autofetch,
       ...(standalone
