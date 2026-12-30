@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import type { Db } from '../storage/database.js'
-import { type BlockOwner, blockForms, findBlock } from './blocks.js'
+import { type BlockOwner, blockForms, blockStands, findBlock } from './blocks.js'
 import type { AccessContext, Current, ScopeRow } from './context.js'
 import { type AccessKind, type Address, keyedHash, parseAddress } from './keys.js'
 import { pruneAccess, recordChange } from './managed.js'
@@ -119,9 +119,12 @@ export function createRequestStore(context: AccessContext) {
         if (contradict(db, scope, chats)) revoked.add(scope.id)
     }
     const owner: BlockOwner = { key, installationId: binding.installationId, kind: input.kind }
-    const block = findBlock(db, owner, [phone, lid])
-
     let scope = phoneKey ? (byPhone ?? lidOnly) : (lidOnly ?? paired[0])
+    // An expired request lost its address, so a later block can miss a form that only the hashes of the scope still know.
+    const own =
+      scope?.state === 'blocked' && scope.block_id && blockStands(db, scope.block_id) ? scope.block_id : undefined
+    const block = own ?? findBlock(db, owner, [phone, lid])
+
     // The owner sees the revocation. A later message makes the new request.
     if (scope && revoked.has(scope.id)) return 'stored'
     if (!block && scope && isOpen(scope.state) && at.getTime() - Date.parse(scope.last_seen) < limits.reportEveryMs)
@@ -162,7 +165,7 @@ export function createRequestStore(context: AccessContext) {
 
     if (block) {
       // A blocked sender makes no request. The current link lists it, so that the owner can unblock.
-      const blockId = contradiction ? block : blockForms(db, owner, [phone?.value, lid?.value], at)
+      const blockId = contradiction ? block : blockForms(db, owner, [phone?.value, lid?.value], at, block)
       // One entry for each block, whichever form of the address this event named.
       const listed = db
         .prepare("SELECT 1 FROM access_scope WHERE block_id = ? AND link_key = ? AND state = 'blocked'")
