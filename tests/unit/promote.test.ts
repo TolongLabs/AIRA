@@ -42,6 +42,19 @@ const changelog = `# Changelog
 * before
 `
 const child = (architecture: string, digest: string) => ({ digest, platform: { os: 'linux', architecture } })
+const OUTPUT = '${{ needs.image-index.outputs.digest }}'
+const CI = '.github/workflows/ci.yml'
+/** A deploy job that pulls by the digest the same run's index job published, as the host deploy of issue 598 does. */
+const byDigest = (value = OUTPUT, needs = '[image-index]') => `jobs:
+  deploy:
+    needs: ${needs}
+    steps:
+      - env:
+          INDEX_DIGEST: ${value}
+        run: |
+          bun scripts/deploy-host.ts --version "sha-\${GITHUB_SHA::7}" \\
+            --digest "$INDEX_DIGEST" --install "$HOME/aira"
+`
 const index = {
   mediaType: 'application/vnd.oci.image.index.v1+json',
   manifests: [child('amd64', AMD), child('arm64', ARM)]
@@ -69,6 +82,8 @@ class Interrupted extends Error {}
 
 const job = (name: string, attempt: number, startedAt: number, completedAt: number, conclusion = 'success') => ({
   name,
+  run: 7,
+  headSha: COMMIT,
   attempt,
   conclusion: conclusion as string | null,
   startedAt: startedAt as number | null,
@@ -85,7 +100,8 @@ function world() {
     files: {
       'package.json': JSON.stringify({ version: '1.8.1' }),
       '.release-please-manifest.json': JSON.stringify({ '.': '1.8.1' }),
-      'CHANGELOG.md': changelog
+      'CHANGELOG.md': changelog,
+      [CI]: byDigest()
     } as Record<string, string>,
     tags: new Map([['v1.8.0', PRIOR]]),
     releases: [release('v1.8.0')],
@@ -103,7 +119,16 @@ function world() {
     assets: new Map<string, string>(),
     pulls: [pull()],
     runs: [
-      { id: 7, headSha: COMMIT, headBranch: 'main', event: 'push', status: 'completed', conclusion: 'success' }
+      {
+        id: 7,
+        attempt: 3,
+        path: CI,
+        headSha: COMMIT,
+        headBranch: 'main',
+        event: 'push',
+        status: 'completed',
+        conclusion: 'success'
+      }
     ] as ReturnType<Ops['ciRuns']>,
     jobs: new Map([[7, [job('image-index', 1, 10, 20), job('deploy', 1, 30, 40)]]]),
     writes: [] as string[],
@@ -424,7 +449,11 @@ describe('refusals before the first write', () => {
       change(w)
       w.state.runs.push({ ...w.state.runs[0]!, id: 8, headSha: PRIOR, status: 'completed', conclusion: 'success' })
       w.state.runs.at(-1)!.event = 'push'
-      w.state.jobs.set(8, [job('image-index', 1, 1, 2), job('deploy', 1, 3, 4)])
+      const neighbour = [job('image-index', 1, 1, 2), job('deploy', 1, 3, 4)]
+      w.state.jobs.set(
+        8,
+        neighbour.map((entry) => ({ ...entry, run: 8, headSha: PRIOR }))
+      )
     }, ci)
   })
 
@@ -704,15 +733,10 @@ describe('channel tags', () => {
     const w = world()
     w.run()
     const at = w.state.log.indexOf(`write image:${name}`)
-    expect(w.state.log.slice(at - 7, at)).toEqual([
-      'read release:v1.8.1',
-      'read asset:v1.8.1',
-      'read latest',
-      'read release:v1.8.1',
-      'read tag:v1.8.1',
-      'read image:v1.8.1',
-      `read image:${name}`
-    ])
+    const before = w.state.log.slice(0, at)
+    const since = before.slice(before.findLastIndex((entry) => entry.startsWith('write ')) + 1)
+    for (const read of ['read latest', 'read asset:v1.8.1', 'read tag:v1.8.1']) expect(since).toContain(read)
+    expect(since.slice(-2)).toEqual(['read image:v1.8.1', `read image:${name}`])
   })
 })
 
@@ -880,10 +904,170 @@ describe('release notes', () => {
 describe('time budget', () => {
   it('fits every wait inside the deadline', () => {
     const writes = BUDGET.writes * BUDGET.attempts * BUDGET.writeTimeoutMs
-    const waits = BUDGET.records * BUDGET.recordWaitMs
+    const waits = BUDGET.records * BUDGET.recordWaitMs + BUDGET.settleMs
     const attest = BUDGET.records * BUDGET.attestStepMinutes * 60_000
     expect(writes + waits + attest).toBeLessThanOrEqual(BUDGET.deadlineMs)
     expect(BUDGET.writes).toBe(ALL.filter((dest) => !dest.startsWith('record:')).length)
+  })
+})
+
+describe('a restart after an unresolved channel write', () => {
+  /** The first run loses its `stable` write; `land` makes it arrive later. */
+  const unresolved = () => {
+    const w = world()
+    const send = w.ops.tagImage
+    w.ops.tagImage = (tag, digest) => {
+      if (tag === 'stable') throw new Error('timed out')
+      send(tag, digest)
+    }
+    expect(() => w.run()).toThrow(/unknown/)
+    w.ops.tagImage = send
+    return { w, land: () => w.state.images.set('stable', INDEX) }
+  }
+
+  it('reads the channels again after 30 seconds and writes nothing when one moved', () => {
+    const { w, land } = unresolved()
+    const before = [...w.state.writes]
+    const sleep = w.ops.sleep
+    w.ops.sleep = (ms) => {
+      expect(ms).toBeGreaterThanOrEqual(30_000)
+      expect(w.state.writes).toEqual(before)
+      land()
+      sleep(ms)
+      w.ops.sleep = sleep
+    }
+    expect(() => w.run()).toThrow(/changed while settling/)
+    expect(w.state.writes).toEqual(before)
+    w.run()
+    expect(w.state.writes).toEqual(ALL.filter((dest) => dest !== 'image:stable'))
+  })
+
+  it('waits only when a candidate record has no ready record', () => {
+    const fresh = world()
+    fresh.run()
+    fresh.run()
+    expect(fresh.state.now).toBe(0)
+    const { w } = unresolved()
+    const start = w.state.now
+    w.run()
+    expect(w.state.now - start).toBe(BUDGET.settleMs)
+  })
+})
+
+describe('the deploy job at the release commit', () => {
+  const stops = (ci: string) => {
+    const w = world()
+    w.state.files[CI] = ci
+    expect(() => w.run()).toThrow(/deploy_not_by_digest/)
+    expect(w.state.writes).toEqual([])
+  }
+
+  it('refuses the held deploy job of this repository', () => {
+    const ci = readFileSync(CI, 'utf8')
+    expect(ci).toContain('Report the deploy hold')
+    stops(ci)
+  })
+
+  it.each([
+    ['another value', byDigest('${{ needs.image-build.outputs.digest }}')],
+    ['no dependency on the index job', byDigest(OUTPUT, '[check]')],
+    ['a tag only', byDigest().replace('--digest "$INDEX_DIGEST"', '')],
+    ['a commented command', byDigest().replace('bun scripts', '# bun scripts')],
+    ['no deploy job', 'jobs: {}']
+  ])('refuses %s', (_, ci) => stops(ci))
+
+  it('accepts the digest written inline', () => {
+    const w = world()
+    w.state.files[CI] = byDigest().replace('"$INDEX_DIGEST"', `"${OUTPUT}"`)
+    w.run()
+    expect(w.state.writes).toEqual(ALL)
+  })
+})
+
+describe('everything already written is checked before the next write', () => {
+  it.each([3, 4, 5])('stops when the version tag changes after write %i', (count) => {
+    const w = world()
+    w.state.afterWrite = (written) => {
+      if (written === count) w.state.images.set('v1.8.1', OTHER)
+    }
+    expect(() => w.run()).toThrow(/v1\.8\.1/)
+    expect(w.state.writes).toEqual(ALL.slice(0, count))
+  })
+
+  it.each([4, 5, 6])('stops when the git tag moves after write %i', (count) => {
+    const w = world()
+    w.state.afterWrite = (written) => {
+      if (written === count) w.state.tags.set('v1.8.1', PRIOR)
+    }
+    expect(() => w.run()).toThrow(/resolves to|unexpected value/)
+    expect(w.state.writes).toEqual(ALL.slice(0, count))
+  })
+
+  it('reads the version image and then the tag last before it creates the release', () => {
+    const w = world()
+    w.run()
+    const at = w.state.log.indexOf('write release:v1.8.1')
+    expect(w.state.log.slice(at - 3, at)).toEqual(['read image:v1.8.1', 'read release:v1.8.1', 'read tag:v1.8.1'])
+  })
+
+  it('stops when the minor tag changes before stable moves', () => {
+    const w = world()
+    // After the minor tag was read back, while the checks before `stable` run.
+    during(w, 5, 'latest', () => w.state.images.set('v1.8', OTHER))
+    expect(() => w.run()).toThrow(/v1\.8 no longer/)
+    expect(w.state.writes).toEqual(ALL.slice(0, 5))
+  })
+})
+
+describe('the CI evidence', () => {
+  const stops = (change: (w: World) => void, message: RegExp) => {
+    const w = world()
+    change(w)
+    expect(() => w.run()).toThrow(message)
+    expect(w.state.writes).toEqual([])
+  }
+  const jobs = (w: World) => w.state.jobs.get(7)!
+
+  it.each([
+    ['another run', (w: World) => (jobs(w)[1]!.run = 8)],
+    ['a neighbouring commit', (w: World) => (jobs(w)[1]!.headSha = PRIOR)],
+    ['a later attempt than the run has', (w: World) => (jobs(w)[1]!.attempt = 4)]
+  ])('stops on a job of %s', (_, change) => stops(change, /inconsistent/))
+
+  it('refuses a deploy job of an earlier attempt than the index job', () => {
+    stops(
+      (w) => w.state.jobs.set(7, [job('image-index', 2, 10, 20), job('deploy', 1, 30, 40)]),
+      /No successful main push CI run/
+    )
+  })
+
+  it('refuses a run of another workflow file', () => {
+    stops((w) => (w.state.runs[0]!.path = '.github/workflows/other.yml'), /No successful main push CI run/)
+  })
+})
+
+describe('signed records', () => {
+  it('accepts identical copies, and stops on a different one', () => {
+    const w = world()
+    w.run()
+    const key = `${CANDIDATE_TYPE} ${INDEX}`
+    const [record] = w.state.records.get(key)!
+    w.state.records.set(key, [record, structuredClone(record)])
+    w.run()
+    expect(w.state.writes).toEqual(ALL)
+    w.state.records.get(key)!.push({ ...(record as object), ciRun: 8 })
+    expect(() => w.run()).toThrow(/differs/)
+  })
+
+  it('signs again, harmlessly, when the first record is indexed late', () => {
+    const w = world()
+    const first = createPromotion(w.ops, inputs, BUDGET.deadlineMs).prepare()
+    const again = createPromotion(w.ops, inputs, BUDGET.deadlineMs).prepare()
+    expect([first.signed, again.signed]).toEqual([false, false])
+    w.attest(CANDIDATE_TYPE, first.candidate)
+    w.attest(CANDIDATE_TYPE, again.candidate)
+    w.run()
+    expect(w.state.writes).toEqual([`record:${CANDIDATE_TYPE}`, ...ALL])
   })
 })
 
@@ -909,21 +1093,24 @@ describe('real adapter', () => {
   const invocation = (id: string) => attested({ runDetails: { metadata: { invocationId: id } } })
   const provenance = invocation('https://github.com/TolongLabs/AIRA/actions/runs/7/attempts/2')
 
+  /** The attestation list holds one entry; `verify` gives the answer. */
+  const verifying = (answer: string) => adapter((args) => (args[0] === 'api' ? '[{"attestations":[{}]}]' : answer))
+
   it('binds provenance to the repository, signer workflow, ref and commit', () => {
-    const { ops, calls } = adapter(() => provenance)
+    const { ops, calls } = verifying(provenance)
     expect(ops.verifyProvenance(AMD, COMMIT)).toEqual([{ run: 7, attempt: 2 }])
-    expect(calls[0]!.args.join(' ')).toBe(
+    expect(calls[1]!.args.join(' ')).toBe(
       `attestation verify oci://ghcr.io/tolonglabs/aira@${AMD} --repo TolongLabs/AIRA ` +
         '--signer-workflow TolongLabs/AIRA/.github/workflows/ci.yml --source-ref refs/heads/main ' +
-        `--source-digest ${COMMIT} --format json`
+        `--source-digest ${COMMIT} --limit 1000 --format json`
     )
     const elsewhere = invocation('https://github.com/other/repo/actions/runs/7/attempts/2')
     for (const answer of ['[]', '', 'null', '{}', attestation, elsewhere])
-      expect(() => adapter(() => answer).ops.verifyProvenance(AMD, COMMIT)).toThrow()
+      expect(() => verifying(answer).ops.verifyProvenance(AMD, COMMIT)).toThrow()
   })
 
   it('verifies records against promote.yml, and tells absent from unreadable', () => {
-    const found = adapter((args) => (args[0] === 'api' ? '{"attestations":[{}]}' : attestation))
+    const found = adapter((args) => (args[0] === 'api' ? '[{"attestations":[{}]}]' : attestation))
     expect(found.ops.records(CANDIDATE_TYPE, INDEX)).toEqual([{ a: 1 }])
     expect(found.calls[1]!.args.join(' ')).toContain('.github/workflows/promote.yml')
     expect(found.calls[1]!.args).toContain(CANDIDATE_TYPE)
@@ -935,7 +1122,7 @@ describe('real adapter', () => {
     expect(() => adapter(failing('ERROR: unauthorized')).ops.imageDigest('v1')).toThrow()
   })
 
-  it.each(['', 'null', '{}', '{"attestations":null}', '[]'])('stops on the attestation list %j', (answer) => {
+  it.each(['', 'null', '{}', '[{"attestations":null}]', '[]'])('stops on the attestation list %j', (answer) => {
     expect(() => adapter(() => answer).ops.records(READY_TYPE, INDEX)).toThrow()
   })
 
@@ -962,6 +1149,32 @@ describe('real adapter', () => {
     if (answer !== '') expect(() => ops.tagCommit('v1.8.1')).toThrow()
   })
 
+  it('reads every record, or stops', () => {
+    const list = (length: number) => JSON.stringify([{ attestations: Array.from({ length }, () => ({})) }])
+    const answering = (length: number) => adapter((args) => (args[0] === 'api' ? list(length) : attestation))
+    const some = answering(31)
+    some.ops.records(CANDIDATE_TYPE, INDEX)
+    expect(some.calls[0]!.args).toEqual(expect.arrayContaining(['--paginate', '--slurp']))
+    expect(some.calls[0]!.args.at(-1)).toContain('per_page=100')
+    expect(some.calls[1]!.args.join(' ')).toContain('--limit 1000')
+    expect(() => answering(1000).ops.records(CANDIDATE_TYPE, INDEX)).toThrow(/records_truncated/)
+    expect(() => answering(1000).ops.verifyProvenance(AMD, COMMIT)).toThrow(/records_truncated/)
+  })
+
+  it('takes absence only from the exact answer for this reference', () => {
+    const ref = 'ghcr.io/tolonglabs/aira:v1'
+    expect(adapter(failing(`ERROR: ${ref}: manifest unknown\n`)).ops.imageDigest('v1')).toBeNull()
+    for (const stderr of [
+      `ERROR: ghcr.io/tolonglabs/aira@${OTHER}: manifest unknown`,
+      'ERROR: manifest unknown',
+      `ERROR: ${ref}0: not found`,
+      `ERROR: ${ref}: not found\nERROR: unexpected status: 502 Bad Gateway`
+    ])
+      expect(() => adapter(failing(stderr)).ops.imageDigest('v1'), stderr).toThrow()
+    const upstream = failing('gh: upstream said (HTTP 404) (HTTP 502)')
+    expect(() => adapter(upstream).ops.latestTag()).toThrow()
+  })
+
   it('stops on a job list that is shorter than its own count', () => {
     const { ops } = adapter(() => '[{"total_count":2,"jobs":[]}]')
     expect(() => ops.ciJobs(7)).toThrow(/incomplete/)
@@ -972,10 +1185,23 @@ describe('real adapter', () => {
       adapter(() => {
         throw Object.assign(new Error('Command failed'), { stderr, ...extra })
       }).ops.tagImage('stable', INDEX)
-    expect(() => tag('denied: permission_denied')).toThrow(WriteRejected)
-    expect(() => tag('gh: Validation Failed (HTTP 422)')).toThrow(WriteRejected)
-    for (const stderr of ['HTTP 502', 'HTTP 408', 'i/o timeout']) expect(() => tag(stderr)).not.toThrow(WriteRejected)
-    expect(() => tag('HTTP 422', { code: 'ETIMEDOUT' })).not.toThrow(WriteRejected)
+    const url = 'https://ghcr.io/v2/tolonglabs/aira/manifests/stable'
+    const answered = (status: string) => `ERROR: unexpected status from PUT request to ${url}: ${status}\n`
+    for (const status of ['401 Unauthorized', '403 Forbidden'])
+      expect(() => tag(answered(status))).toThrow(WriteRejected)
+    const unknown = [
+      'denied: permission_denied',
+      answered('502 Bad Gateway: denied'),
+      answered('409 Conflict'),
+      'ERROR: i/o timeout'
+    ]
+    for (const stderr of unknown) expect(() => tag(stderr)).not.toThrow(WriteRejected)
+    expect(() => tag(answered('403 Forbidden'), { code: 'ETIMEDOUT' })).not.toThrow(WriteRejected)
+    const label = (stderr: string) => () => adapter(failing(stderr)).ops.addLabel(9, TAGGED)
+    for (const stderr of ['gh: Forbidden (HTTP 403)', 'HTTP 401: Bad credentials (https://api.github.com/x)'])
+      expect(label(stderr)).toThrow(WriteRejected)
+    for (const stderr of ['gh: Validation Failed (HTTP 422)', 'gh: Server Error: denied (HTTP 502)', 'HTTP 408'])
+      expect(label(stderr)).not.toThrow(WriteRejected)
   })
 
   it('creates the tag ref, then a release only for that existing tag', () => {
@@ -991,7 +1217,7 @@ describe('real adapter', () => {
 
   it('reads the run and attempt from a real `gh attestation verify` answer', () => {
     const answer = readFileSync('tests/fixtures/release/attestation-verify.json', 'utf8')
-    expect(adapter(() => answer).ops.verifyProvenance(AMD, COMMIT)).toEqual([{ run: 7, attempt: 3 }])
+    expect(verifying(answer).ops.verifyProvenance(AMD, COMMIT)).toEqual([{ run: 7, attempt: 3 }])
   })
 
   it('re-tags by digest and never calls anything that builds or deploys', () => {

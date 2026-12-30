@@ -52,11 +52,31 @@ function prepare(tagCommit: string) {
   const files: Record<string, string> = {
     'package.json': '{"version":"1.6.1"}',
     '.release-please-manifest.json': '{".":"1.6.1"}',
-    'CHANGELOG.md': `${notes}\n`
+    'CHANGELOG.md': `${notes}\n`,
+    '.github/workflows/ci.yml': [
+      'jobs:',
+      '  deploy:',
+      '    needs: [image-index]',
+      '    steps:',
+      '      - run: bun scripts/deploy-host.ts --digest "${{ needs.image-index.outputs.digest }}"',
+      ''
+    ].join('\n')
   }
-  const run = { id: 7, head_sha: sha, head_branch: 'main', event: 'push', status: 'completed', conclusion: 'success' }
+  const path = '.github/workflows/ci.yml'
+  const run = {
+    id: 7,
+    run_attempt: 1,
+    path,
+    head_sha: sha,
+    head_branch: 'main',
+    event: 'push',
+    status: 'completed',
+    conclusion: 'success'
+  }
   const job = (name: string, start: string, end: string) => ({
     name,
+    run_id: 7,
+    head_sha: sha,
     run_attempt: 1,
     conclusion: 'success',
     started_at: `2026-11-26T${start}:00Z`,
@@ -84,7 +104,7 @@ function prepare(tagCommit: string) {
     ['/jobs?', [{ total_count: 2, jobs: [job('image-index', '10:00', '10:01'), job('deploy', '10:02', '10:03')] }]],
     ['workflows/ci.yml/runs', [{ total_count: 1, workflow_runs: [run] }]],
     ['commits/', [pull]],
-    ['attestations/', { attestations: [] }]
+    ['attestations/', [{ attestations: [] }]]
   ]
   const index = {
     mediaType: 'application/vnd.oci.image.index.v1+json',
@@ -203,6 +223,28 @@ describe('release promotion workflow', () => {
     expect(promote['timeout-minutes']).toBeGreaterThanOrEqual(deadline + 5)
     // An attest step already running at the deadline may overrun it by its own timeout.
     expect(deadline + BUDGET.attestStepMinutes).toBeLessThanOrEqual(promote['timeout-minutes'] - 5)
+  })
+
+  it('opens no release pull request without the release App', () => {
+    const steps = load('release.yml').jobs['release']!.steps
+    const at = steps.findIndex((step) => step.name === 'Require the release App')
+    const please = steps.findIndex((step) => step.id === 'rp')
+    expect(at).toBeGreaterThanOrEqual(0)
+    expect(at).toBeLessThan(please)
+    expect(steps[at]!.if).toBe(
+      "github.event_name == 'push' && (vars.RELEASE_APP_ID == '' || env.HAS_APP_KEY != 'true')"
+    )
+    const result = spawnSync('bash', ['-euo', 'pipefail', '-c', steps[at]!.run!], { encoding: 'utf8' })
+    expect(result.status).toBe(1)
+    expect(result.stdout).toContain('::error')
+    expect(steps[please]!.with?.['token']).toBe(expression('steps.app-token.outputs.token'))
+  })
+
+  it('installs the locked dependencies before the first script', () => {
+    const at = (test: (run: string) => boolean) => promote.steps.findIndex((step) => test(step.run ?? ''))
+    const install = at((run) => run === 'bun install --frozen-lockfile --production --ignore-scripts')
+    expect(install).toBeGreaterThanOrEqual(0)
+    expect(install).toBeLessThan(at((run) => run.includes('run.ts')))
   })
 
   it('no longer publishes from the release workflow', () => {

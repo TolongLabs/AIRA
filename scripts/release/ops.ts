@@ -21,12 +21,23 @@ const run: Exec = (file, args, { timeout, input }) =>
 const failure = (error: unknown) =>
   `${(error as { stderr?: unknown }).stderr ?? ''}\n${error instanceof Error ? error.message : error}`
 
-/** A write was refused only when the destination says so. A timeout, a killed call or a server error is unknown. */
-function refused(error: unknown) {
-  const { code, signal, stderr } = error as { code?: unknown; signal?: unknown; stderr?: unknown }
-  if (code === 'ETIMEDOUT' || signal) return false
-  return /\bHTTP 4(?!08)\d\d\b|\b(unauthorized|denied)\b/i.test(String(stderr ?? ''))
+const stderrOf = (error: unknown) => String((error as { stderr?: unknown }).stderr ?? '').trim()
+
+/** The last line that `gh` and `docker buildx` print for a 401 or a 403. */
+const REFUSALS: Record<string, RegExp> = {
+  gh: /^(gh: .*\(HTTP (401|403)\)|HTTP (401|403): .*)$/,
+  docker: /^ERROR: .*unexpected status.*: (401 Unauthorized|403 Forbidden)$/
 }
+
+/** A write was refused only by a 401 or a 403. Every other failure has an unknown result, which a read resolves. */
+function refused(file: string, error: unknown) {
+  const { code, signal } = error as { code?: unknown; signal?: unknown }
+  if (code === 'ETIMEDOUT' || signal) return false
+  return REFUSALS[file]!.test(stderrOf(error).split('\n').at(-1)!)
+}
+
+/** `gh` accepts no higher `--limit`. A list this long may be cut short. */
+const RECORD_LIMIT = 1000
 
 // The shapes of every answer that a decision rests on. Extra fields are ignored; anything missing or odd throws.
 const sha = z.string().regex(/^[0-9a-f]{40}$/)
@@ -52,6 +63,8 @@ const runPages = z
       workflow_runs: z.array(
         z.object({
           id: count,
+          run_attempt: count,
+          path: text,
           head_sha: sha,
           head_branch: z.string().nullable(),
           event: text,
@@ -70,6 +83,8 @@ const jobPages = z
       jobs: z.array(
         z.object({
           name: text,
+          run_id: count,
+          head_sha: sha,
           run_attempt: count,
           conclusion: z.string().nullable(),
           started_at: time,
@@ -79,7 +94,7 @@ const jobPages = z
     })
   )
   .min(1)
-const attestations = z.object({ attestations: z.array(z.record(z.string(), z.unknown())) })
+const attestationPages = z.array(z.object({ attestations: z.array(z.record(z.string(), z.unknown())) })).min(1)
 const verifications = z
   .array(z.object({ verificationResult: z.object({ statement: z.object({ predicate: z.looseObject({}) }) }) }))
   .min(1)
@@ -124,22 +139,31 @@ export function realOps(deadline: number, exec: Exec = run, now: () => number = 
     try {
       call(file, args, BUDGET.writeTimeoutMs, input)
     } catch (error) {
-      if (refused(error)) throw new WriteRejected(failure(error))
+      if (refused(file, error)) throw new WriteRejected(failure(error))
       throw error
     }
   }
   const api = (path: string, ...flags: string[]) => JSON.parse(call('gh', ['api', ...flags, `repos/${REPO}/${path}`]))
-  /** `undefined` only for a clear 404; every other failure is unreadable and throws. A `null` answer is not absent. */
-  const found = (path: string): unknown => {
+  /** `undefined` only for gh's own 404; every other failure is unreadable and throws. A `null` answer is not absent. */
+  const found = (path: string, ...flags: string[]): unknown => {
     try {
-      return api(path)
+      return api(path, ...flags)
     } catch (error) {
-      if (/\(HTTP 404\)/.test(failure(error))) return undefined
+      if (stderrOf(error) === 'gh: Not Found (HTTP 404)') return undefined
       throw error
     }
   }
   const inspect = (ref: string, ...flags: string[]) =>
     call('docker', ['buildx', 'imagetools', 'inspect', ref, ...flags])
+  /** How many attestations of one type exist, from every page of the list; it stops when `gh` could cut them off. */
+  const attestationCount = (type: string, digest: string) => {
+    const query = `predicate_type=${encodeURIComponent(type)}&per_page=100`
+    const listed = found(`attestations/${digest}?${query}`, '--paginate', '--slurp')
+    if (listed === undefined) return 0
+    const total = attestationPages.parse(listed).reduce((sum, page) => sum + page.attestations.length, 0)
+    if (total >= RECORD_LIMIT) throw new Error(`records_truncated: ${digest} has ${total} or more attestations`)
+    return total
+  }
   const verified = (digest: string, workflow: string, extra: string[]) => {
     const output = call('gh', [
       'attestation',
@@ -152,6 +176,8 @@ export function realOps(deadline: number, exec: Exec = run, now: () => number = 
       '--source-ref',
       'refs/heads/main',
       ...extra,
+      '--limit',
+      String(RECORD_LIMIT),
       '--format',
       'json'
     ])
@@ -197,6 +223,8 @@ export function realOps(deadline: number, exec: Exec = run, now: () => number = 
       const runs = pages.flatMap((page) => page.workflow_runs)
       return complete(pages[0]!.total_count, runs).map((entry) => ({
         id: entry.id,
+        attempt: entry.run_attempt,
+        path: entry.path,
         headSha: entry.head_sha,
         headBranch: entry.head_branch ?? '',
         event: entry.event,
@@ -210,6 +238,8 @@ export function realOps(deadline: number, exec: Exec = run, now: () => number = 
       const jobs = pages.flatMap((page) => page.jobs)
       return complete(pages[0]!.total_count, jobs).map((job) => ({
         name: job.name,
+        run: job.run_id,
+        headSha: job.head_sha,
         conclusion: job.conclusion,
         attempt: job.run_attempt,
         startedAt: millis(job.started_at),
@@ -241,8 +271,8 @@ export function realOps(deadline: number, exec: Exec = run, now: () => number = 
       try {
         output = inspect(ref, '--format', '{{json .Manifest.Digest}}')
       } catch (error) {
-        const stderr = String((error as { stderr?: unknown }).stderr ?? '').trim()
-        if (stderr === `ERROR: ${ref}: not found` || /^ERROR: .*manifest unknown$/.test(stderr)) return null
+        const stderr = stderrOf(error)
+        if (stderr === `ERROR: ${ref}: not found` || stderr === `ERROR: ${ref}: manifest unknown`) return null
         throw error
       }
       return digestShape.parse(JSON.parse(output))
@@ -253,6 +283,7 @@ export function realOps(deadline: number, exec: Exec = run, now: () => number = 
       write('docker', [...args, `${IMAGE}@${digest}`])
     },
     verifyProvenance(digest, commit) {
+      attestationCount('https://slsa.dev/provenance/v1', digest)
       return verified(digest, 'ci.yml', ['--source-digest', commit]).map((predicate) => {
         const id = provenance.parse(predicate).runDetails.metadata.invocationId.split('/')
         return { run: Number(id.at(-3)), attempt: Number(id.at(-1)) }
@@ -260,8 +291,7 @@ export function realOps(deadline: number, exec: Exec = run, now: () => number = 
     },
     records(type, digest) {
       // `gh attestation verify` cannot tell "none" from "unreadable", so the list is asked first.
-      const listed = found(`attestations/${digest}?predicate_type=${encodeURIComponent(type)}&per_page=30`)
-      if (listed === undefined || !attestations.parse(listed).attestations.length) return []
+      if (!attestationCount(type, digest)) return []
       return verified(digest, 'promote.yml', ['--predicate-type', type])
     },
     pulls: (commit) =>

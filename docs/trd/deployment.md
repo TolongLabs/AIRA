@@ -148,10 +148,14 @@ See [Exact Promotion](#exact-promotion) for how a release uses that image.
 `scripts/release/promote.ts`; the workflow only passes inputs. It never builds an image, starts a deploy or changes
 a published version. Merging a release pull request publishes nothing.
 
-- **Inputs:** the version tag, the full commit and the index digest. All three come from the
-  [release decision](../MAINTAINING.md). The job never picks "the latest".
+- **Inputs:** the version tag, the full commit and the index digest. All three come from the owner's release
+  decision. The job never picks "the latest".
 - **One run at a time.** Runs share the `aira-release-promote` group and are never cancelled. One 40-minute deadline
   covers every wait, inside a 50-minute job, so there is always time to report a failure.
+
+**Trust limit.** People and jobs that can write this repository's packages or refs are trusted: they could move
+`stable` directly. Promotion stops where it detects their interference, but cannot prevent it. That includes a
+`sha-<7>` tag substituted during a deploy, and a git tag moved after the last read.
 
 It verifies all of this before the first write of every run:
 
@@ -160,24 +164,38 @@ It verifies all of this before the first write of every run:
 2. For a new version, the commit is still the head of `main` and no equal or newer version is published. To resume a
    published version, it is still the latest release, and its body equals the notes at the commit byte for byte, with
    only line endings normalised.
-3. A `ci` run for a push of exactly that commit to `main` owns the newest successful `image-index` job. That run
-   succeeded, and its `deploy` job succeeded and started after that job completed. A green run of a neighbouring commit
-   proves nothing.
-4. The index holds exactly one Linux amd64 and one Linux arm64 child. The registry tag `sha-<7>` of the commit, which
-   `deploy` pulled, resolves to the named index. The index and both children carry provenance signed by this
-   repository's `ci.yml`, on `main`, for that commit, naming that run and the attempt that built the index. A re-run
-   copies a kept job into the new attempt with its old times, so that is the lowest attempt with the newest completion.
-   Workflow artifacts are not used: they expire.
+3. A run of `.github/workflows/ci.yml` for a push of exactly that commit to `main` owns the newest successful
+   `image-index` job. That run succeeded, and its `deploy` job succeeded and started after that job completed. A
+   green run of a neighbouring commit proves nothing. Every returned job names that run and commit, and no attempt
+   later than the run's; otherwise the job stops. Promotion requires a deploy that pulls by digest: in `ci.yml` at
+   the release commit, `deploy` needs `image-index` and passes its `digest` output to the `--digest` option of
+   `scripts/deploy-host.ts`, or the job stops with `deploy_not_by_digest`. The held `deploy` job does not, so every
+   promotion is refused now.
+4. The index holds exactly one Linux amd64 and one Linux arm64 child. The registry tag `sha-<7>` of the commit
+   resolves to the named index. The index and both children carry provenance signed by this repository's `ci.yml`,
+   on `main`, for that commit, naming that run and the attempt that built the index. A re-run copies a kept job into
+   the new attempt with its old times, so that is the lowest attempt with the newest completion. Workflow artifacts
+   are not used: they expire.
 5. Image tag `vX.Y.Z` is absent or holds the digest. Tags `vX.Y` and `stable` are each absent, hold the digest, or hold
    the version tag's digest of an older published release.
 6. The commit has one merged release pull request, labelled `autorelease: pending`, or `autorelease: tagged` once the
    release is published. Existing candidate records, ready records and the release asset equal what this run expects. A
    ready record without a published release is a conflict.
 
-Every `gh`, registry and attestation answer must match a strict shape. Absent means a positively identified not-found
-answer. Anything else unexpected, including an empty body or a malformed digest, stops the job.
+Every `gh`, registry and attestation answer must match a strict shape. Absent means the exact not-found answer for that
+reference. Anything else unexpected, including an empty body or a malformed digest, stops the job.
 
-Then it writes in this order. Before each write it reads the destination and checks points 1 and 2 again:
+**Records.** The job lists every attestation of a type, all pages, and verifies with `--limit 1000`, the most `gh`
+accepts. At 1000 it stops with `records_truncated`. Signed records with the same predicate count as one, and a
+different one stops the job. The job reads the records before it signs, so a second identical record, left by an
+interrupted signing, is harmless.
+
+**A restart.** When a candidate record exists without a ready record, the run reads `vX.Y` and `stable` twice, 30
+seconds apart, before it writes anything, and stops if they differ. A request that lands after a later release has
+finished can still move `stable` back; running that later promotion again repairs it.
+
+Then it writes in this order. Before each write it reads the destination, checks points 1 and 2 again, and reads back
+everything written so far:
 
 | Step | Write                                                                              | If It Is Already There                   |
 | ---- | ---------------------------------------------------------------------------------- | ---------------------------------------- |
@@ -189,21 +207,22 @@ Then it writes in this order. Before each write it reads the destination and che
 | 6    | Image tag `stable`                                                                 | Same digest: go on                       |
 | 7    | A signed ready record, also attached to the release as `release-record.json`       | It must match exactly                    |
 
-- **The tag comes first.** Just before, the job reads `main` and the version tag again. It creates the ref through the
+- **The tag comes first.** Just before, the job reads `main` and the version tag again. Just before the release, its
+  last reads are the version image digest and the tag commit. It creates the ref through the
   Git refs API, which fails when the ref exists, so no other commit can win in between. After a refusal or a lost answer
   it reads the ref back and goes on only if it names this commit. A tag at the commit without a release is a normal
   point to resume from. The release is then created for the existing tag with `--verify-tag`, and both are read back.
-- **Channel tags move only from a known older owner.** Immediately before writing `vX.Y` or `stable`, the job reads, in
-  this order: this version's published release (not a draft or prerelease, still the latest), its tag commit, the
-  version tag's digest, then the channel's digest. The write follows that last read with nothing between. No other
-  workflow writes these tags, and the concurrency group serialises runs. The registry has no compare-and-swap, so a
-  write by hand in that instant is not excluded.
+- **Channel tags move only from a known older owner.** Immediately before writing `vX.Y` or `stable`, the job reads
+  this version's published release (not a draft or prerelease, still the latest), its tag commit and everything
+  written so far, ending with the version tag's digest, then the channel's digest. The write follows that last read
+  with nothing between. No other workflow writes these tags, and the concurrency group serialises runs. The registry
+  has no compare-and-swap, so a write by hand in that instant is not excluded.
 - **Last, it relabels the merged release pull request** of that commit from `autorelease: pending` to
   `autorelease: tagged`. release-please opens no new release pull request while a merged one is still pending. The
   relabel publishes nothing, so a failure there fails the job, and running it again repeats only that.
 - **Read back every write.** A write that times out, or whose answer is lost, is unknown: the job reads the destination
   until the deadline and starts no other write meanwhile. It retries once, and only after the destination refused the
-  write and is unchanged.
+  write with a 401 or 403 and is unchanged.
 - `stable` moves last and never backwards. The ready record exists only when every destination was read back.
 - **A conflict stops the job:** a moved tag, a different digest under the version, a newer release, missing provenance or
   an unreadable destination. The job names it and repairs nothing. Before publication, abandon the candidate and

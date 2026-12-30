@@ -220,8 +220,8 @@ release-please opens and updates the release pull request. A pull request opened
 `GITHUB_TOKEN` starts no workflow, so its required checks never run and it cannot merge. `release.yml` therefore mints a
 token from the TolongLabs release GitHub App (`actions/create-github-app-token`) and gives it to release-please. The
 App's id is the repository variable `RELEASE_APP_ID`, and its private key is the secret `RELEASE_APP_PRIVATE_KEY`. With
-either unset, the workflow falls back to `GITHUB_TOKEN`, and a user must push one empty commit to the release branch to
-start the checks.
+either unset, the workflow stops with an error before it opens a pull request. There is no `GITHUB_TOKEN` fallback:
+[promotion](../trd/deployment.md#exact-promotion) accepts only a release pull request that the App opened.
 
 The App needs, on this repository only: contents read and write, pull requests read and write, issues read and write.
 
