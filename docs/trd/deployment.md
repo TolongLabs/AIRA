@@ -33,6 +33,8 @@ one night.
   `promote` can also be started by hand.
 - No workflow uses `pull_request_target`, and no privileged job follows a pull request through `workflow_run`.
 - Every action is pinned to a full commit SHA, with its version in a comment.
+- In `ci.yml` and `graph.yml`, every `run` step uses `bash` with `pipefail`, and takes a command substitution only
+  through an assignment. A failed command then stops the step instead of reading as an empty answer.
 - A test reads the workflows and fails when one of these rules is broken. It proves what the files ask for. It does not
   prove a platform setting, such as which workflows may reach a runner or an environment.
 
@@ -48,8 +50,8 @@ one night.
 - Before every successful end, one that generates nothing included, it checks that `main` did not move. After a move it
   starts again from the new head once. A second move fails the job. A changed Graphify pin on the new head also fails
   it, because the old version is already installed.
-- It reports the graph's source commit and the age of the oldest change that the graph does not hold yet. An age over
-  24 hours is a warning on the run. A change that was later undone does not count.
+- It reports the graph's source commit and how long `main` has differed from it without a break. More than 24 hours is
+  a warning on the run. A commit that brings `main` back to the source starts the count again. A partial undo does not.
 - A command that fails, or an answer that cannot be read, fails the job. A failed job opens no pull request.
 - GitHub starts schedules on a best-effort basis, and a graph pull request waits for a verdict. The 24 hours are a
   target with a warning, not a promise.

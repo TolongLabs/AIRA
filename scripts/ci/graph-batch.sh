@@ -59,42 +59,33 @@ find_source() {
 }
 
 report() {
-  local head history commit time now oldest='' age=0 line
+  local head history commit time now since='' age=0 line
   reported=true
   head=$(git rev-parse HEAD)
   if [[ -z "$source_commit" ]]; then
     if [[ "$holds_head" == true ]]; then
-      line="Graph source commit: unknown. The graph holds main at $head. Oldest unprocessed change: none."
+      line="Graph source commit: unknown. The graph holds main at $head. Behind main: none."
     else
-      line='Graph source commit: unknown. Oldest unprocessed change: unknown age.'
+      line='Graph source commit: unknown. Behind main: unknown.'
       echo "::warning::$line"
     fi
   else
-    if [[ "$holds_head" == true ]]; then
-      answer=yes
-    else
-      # A change that was later undone is not missing from the graph.
-      ask_unchanged "$source_commit" HEAD
-    fi
-    if [[ "$answer" == no ]]; then
+    if [[ "$holds_head" == false ]]; then
       history=$(git log --first-parent --reverse --format='%H %ct' "$source_commit..HEAD")
+      # Since when main has differed from the source without a break. A commit that matches it starts over.
       while read -r commit time; do
         [[ -n "$commit" ]] || continue
-        ask_unchanged "$commit^1" "$commit"
-        if [[ "$answer" == no ]]; then
-          oldest=$time
-          break
-        fi
+        ask_unchanged "$source_commit" "$commit"
+        if [[ "$answer" == yes ]]; then since=''; else since=${since:-$time}; fi
       done <<< "$history"
-      [[ "$oldest" =~ ^[0-9]+$ ]] || fail 'The history of main names no change, though the trees differ.'
     fi
-    if [[ -z "$oldest" ]]; then
-      line="Graph source commit: $source_commit. Oldest unprocessed change: none."
+    if [[ -z "$since" ]]; then
+      line="Graph source commit: $source_commit. Behind main: none."
     else
       now=${GRAPH_NOW:-}
       if [[ -z "$now" ]]; then now=$(date +%s); fi
-      age=$((now - oldest))
-      line="Graph source commit: $source_commit. Oldest unprocessed change: $((age / 3600)) h $((age % 3600 / 60)) min old."
+      age=$((now - since))
+      line="Graph source commit: $source_commit. Behind main: $((age / 3600)) h $((age % 3600 / 60)) min."
       if ((age > limit)); then echo "::warning::$line"; fi
     fi
   fi
@@ -145,7 +136,7 @@ rebuild() {
 }
 
 main() {
-  local attempt base latest generate
+  local attempt base refs latest generate
   trap finish EXIT
   for attempt in 1 2; do
     base=$(git rev-parse HEAD)
@@ -166,7 +157,9 @@ main() {
     fi
 
     # Every successful way out passes this check.
-    latest=$(git ls-remote --exit-code --refs origin refs/heads/main | cut -f1)
+    # Git also lists refs that only end like this one, so take the exact name.
+    refs=$(git ls-remote --exit-code --refs origin refs/heads/main)
+    latest=$(awk -F '\t' '$2 == "refs/heads/main" {print $1}' <<< "$refs")
     [[ "$latest" =~ ^[0-9a-f]{40}$ ]] || fail 'Cannot read the head of main.'
     if [[ "$latest" == "$base" ]]; then
       if [[ "$generate" == true && "$changed" == false ]]; then holds_head=true; fi

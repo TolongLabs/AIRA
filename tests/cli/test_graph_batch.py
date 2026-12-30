@@ -185,7 +185,7 @@ class GraphBatchTest(unittest.TestCase):
         self.assertEqual(output, "changed=true\n")
         self.assertEqual(self.git("rev-parse", "HEAD^"), head)
         self.assertEqual(self.git("diff", "--name-only", "HEAD^", "HEAD"), GRAPH)
-        self.assertIn(f"{self.built}. Oldest unprocessed change: 3 h 0 min old.", summary)
+        self.assertIn(f"{self.built}. Behind main: 3 h 0 min.", summary)
         self.assertNotIn("::warning::", result.stdout)
 
     def test_unchanged_day_generates_nothing(self):
@@ -194,7 +194,7 @@ class GraphBatchTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((calls, output), ([], ""))
         self.assertEqual(self.git("rev-parse", "HEAD"), head)
-        self.assertIn(f"{self.built}. Oldest unprocessed change: none.", summary)
+        self.assertIn(f"{self.built}. Behind main: none.", summary)
 
     def test_rebuild_that_only_moves_the_stamp_opens_nothing(self):
         self.graph(self.built)
@@ -203,7 +203,7 @@ class GraphBatchTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((len(calls), output), (1, ""))
         self.assertIn(f"Graph source commit: {self.built}.", summary)
-        self.assertIn("Oldest unprocessed change: none.", summary)
+        self.assertIn("Behind main: none.", summary)
 
     def test_unknown_built_commit_rebuilds(self):
         unrelated = self.git("commit-tree", "-m", "side", f"{self.built}^{{tree}}")
@@ -235,7 +235,7 @@ class GraphBatchTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((len(calls), output), (2, ""))
         self.assertIn("main moved twice", result.stdout)
-        self.assertIn("25 h 0 min old.", summary)
+        self.assertIn("25 h 0 min.", summary)
 
     def test_nothing_to_generate_still_sees_a_moved_main(self):
         self.graph(self.built)
@@ -291,8 +291,8 @@ class GraphBatchTest(unittest.TestCase):
             ("git", "merge-base --is-ancestor *", 1, product, {}),
             ("git", skip, 1, stamp_only, {}),
             ("git", skip, 1, nothing, {}),
-            ("git", skip, 2, product, {}),
-            ("git", "diff --quiet *^1 *", 1, product, {}),
+            # The second comparison is the first one of the report, commit by commit.
+            ("git", "diff --quiet --no-renames *", 2, product, {}),
             ("git", "log --first-parent*", 1, product, {}),
             ("date", "+%s", 1, product, {"GRAPH_NOW": ""}),
             ("jq", "-es *length == 1*", 1, product, {}),
@@ -340,7 +340,28 @@ class GraphBatchTest(unittest.TestCase):
         result, calls, _, summary = self.batch()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [])
-        self.assertIn(f"{self.built}. Oldest unprocessed change: none.", summary)
+        self.assertIn(f"{self.built}. Behind main: none.", summary)
+        self.assertNotIn("::warning::", result.stdout)
+
+    def test_other_refs_that_end_like_main_are_ignored(self):
+        self.graph(self.built)
+        head = self.commit("b.txt", "2", NOW - HOUR)
+        for ref in ("refs/heads/x/refs/heads/main", "refs/heads/main\u2028/refs/heads/main"):
+            self.git("push", "-q", "origin", f"{self.built}:{ref}")
+        result, calls, output, _ = self.batch()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((calls, output), ([head], "changed=true\n"))
+
+    def test_age_restarts_when_main_matched_the_graph_again(self):
+        self.graph(self.built)
+        self.commit("b.txt", "2", NOW - 30 * HOUR)
+        self.git("rm", "-q", "b.txt")
+        date = f"@{NOW - 28 * HOUR} +0000"
+        self.git("commit", "-qm", "undo", GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
+        self.commit("c.txt", "3", NOW - HOUR)
+        result, _, _, summary = self.batch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"{self.built}. Behind main: 1 h 0 min.", summary)
         self.assertNotIn("::warning::", result.stdout)
 
     def test_commits_exactly_the_rebuilt_bytes(self):
@@ -370,7 +391,7 @@ class GraphBatchTest(unittest.TestCase):
         result, _, output, summary = self.batch()
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(output, "")
-        self.assertIn("1 h 0 min old.", summary)
+        self.assertIn("1 h 0 min.", summary)
 
 
 if __name__ == "__main__":
