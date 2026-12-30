@@ -378,9 +378,11 @@ def containers(home, manifest, receipt):
         if receipt is None:
             raise _conflict()
         code, out, _ = _compose(home, project, ["ps", "--all", "--no-trunc", "--format", "json"])
-        # Compose prints nothing for a project whose containers have just gone. Then it is no longer listed either.
-        gone = code == 0 and not out.strip() and all(p["Name"] != project for p in listed())
+        # Compose names no container of a project that has just gone. Then it is no longer listed either.
+        gone = code == 0 and out.strip() in ("", "[]") and all(p["Name"] != project for p in listed())
         entries = [] if gone else _inventory(code, out, ("ID", "Service", "State"))
+        if not entries and not gone:
+            raise _unverified()
         if any(e["Service"] != "whatsapp" for e in entries):
             raise _conflict()
     if _mounting(home) - {e["ID"] for e in entries}:
@@ -420,8 +422,6 @@ def _mounted_bundles(home, entries, receipt):
         if not names:
             raise _conflict("The WhatsApp runtime container uses an unknown bridge bundle.")
         mounted.add(names[0])
-    if len(mounted) > 1:
-        raise _conflict()
     return mounted
 
 
@@ -533,6 +533,8 @@ def plan(args, home, manifest):
         and _container_current(entries, manifest.imageId))
     return {"report": report, "bundle": bundle, "treeId": tree, "bundles": bundles, "daemonId": daemon,
             "mounted": _mounted_bundles(home, entries, receipt),
+            # Compose was stopped while it replaced the container: the old and the new one both exist.
+            "halfReplaced": len(entries) > 1,
             "repoRoot": args.repo_root, "unchanged": unchanged}
 
 
@@ -654,8 +656,12 @@ def apply(home, manifest, planned):
             if entry.name.startswith(_stage_prefix(manifest)):
                 shutil.rmtree(entry)
 
+    mounted = planned["mounted"]
+    if planned["halfReplaced"]:
+        _take_down(home, manifest)
+        mounted = set()
     # Earlier failed preparations leave no pile: only the bundle that the container mounts and the new one stay.
-    bundles = _prune(manifest, root, planned["bundles"], planned["mounted"] | {bundle["id"]})
+    bundles = _prune(manifest, root, planned["bundles"], mounted | {bundle["id"]})
 
     def write_receipt(tree, stage):
         value = _receipt(manifest, bundle, planned["daemonId"], {**bundles, bundle["id"]: tree}, stage)
@@ -679,14 +685,17 @@ def apply(home, manifest, planned):
     write_receipt(tree, "installed")
 
 
+def _take_down(home, manifest):
+    code, _, _ = _compose(home, project_name(manifest), ["down"])
+    if code != 0 or containers(home, manifest, read_receipt(home, manifest)):
+        raise operational_error("service_stop_failed", "The WhatsApp runtime could not be removed.", "remove",
+                                "Run aira doctor, then repeat.", retryable=True)
+
+
 def remove(home, manifest, entries):
     root = home / "whatsapp"
-    project = project_name(manifest)
     if entries:
-        code, _, _ = _compose(home, project, ["down"])
-        if code != 0 or containers(home, manifest, read_receipt(home, manifest)):
-            raise operational_error("service_stop_failed", "The WhatsApp runtime could not be removed.", "remove",
-                                    "Run aira doctor, then repeat.", retryable=True)
+        _take_down(home, manifest)
     if not os.path.lexists(root):
         return
     # The receipt goes last, so an interrupted removal stays provably ours.
@@ -770,25 +779,28 @@ def _run(args, home, manifest):
     if not manifest or manifest.mode != "standalone":
         raise conflict_error("standalone_required", "This is not a standalone installation.")
 
+    root = home / "whatsapp"
+
     def inventory():
         # Another daemon would show no container, and the files of a running one would go.
         install.check_native_platform()
         receipt = scan(home, manifest)
         entries = containers(home, manifest, receipt)
-        root = home / "whatsapp"
-        return entries, {
+        # The same names can stand for a newer runtime. Approval covers exactly these containers and directories.
+        identity = (receipt, sorted(e["ID"] for e in entries),
+                    [p.lstat().st_ino for p in (root, root / "session") if os.path.lexists(p)])
+        return entries, identity, {
             "applied": False, "directory": str(root), "project": project_name(manifest) if entries else None,
             "paths": sorted(str(p) for p in root.iterdir()) if os.path.lexists(root) else [],
         }
 
-    entries, detail = inventory()
-    if args.apply and (entries or os.path.lexists(home / "whatsapp")):
+    entries, shown, detail = inventory()
+    if args.apply and (entries or os.path.lexists(root)):
         _confirm(args, "Remove the WhatsApp runtime and delete its session?", detail)
         with install.DeployLock(home):
             manifest = install.read_manifest(home)
-            shown = detail
-            entries, detail = inventory()
-            _still_approved(args, shown, detail)
+            entries, found, detail = inventory()
+            _still_approved(args, shown, found)
             remove(home, manifest, entries)
     detail["applied"] = bool(args.apply)
     return install.observe(home, manifest), detail
