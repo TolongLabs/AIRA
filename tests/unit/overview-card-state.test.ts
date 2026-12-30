@@ -57,8 +57,12 @@ describe('standalone service units', () => {
     verifiedAt: null
   })
 
+  const main = (configured: boolean) => ({ roles: { main: { configured, breakerOpen: false } } })
+
   it('counts three units, each online only when health proves it', () => {
-    expect(standaloneUnits(health({ configuration: 'configured', hermes: hermes('connected') }))).toEqual({
+    expect(
+      standaloneUnits(health({ configuration: 'configured', ...main(true), hermes: hermes('connected') }))
+    ).toEqual({
       'AIRA Core': 'active',
       'Reply Model': 'active',
       'WhatsApp Route': 'active'
@@ -68,9 +72,17 @@ describe('standalone service units', () => {
         health({ status: 'starting', configuration: 'pending_activation', hermes: hermes('disconnected') })
       )
     ).toEqual({ 'AIRA Core': 'inactive', 'Reply Model': 'changes_pending', 'WhatsApp Route': 'inactive' })
-    // The earlier revision can still run and answer, so this is neither online nor inactive.
-    for (const configuration of ['setup_required', 'invalid'] as const)
-      expect(standaloneUnits(health({ configuration }))['Reply Model']).toBe('inactive')
+    // What is stored and what runs are two facts. Online needs both.
+    for (const [configuration, runs, unit] of [
+      ['configured', true, 'active'],
+      ['configured', false, 'inactive'],
+      ['pending_activation', true, 'changes_pending'],
+      ['pending_activation', false, 'changes_pending'],
+      ['invalid', true, 'invalid_configuration'],
+      ['invalid', false, 'invalid_configuration'],
+      ['setup_required', false, 'inactive']
+    ] as const)
+      expect(standaloneUnits(health({ configuration, ...main(runs) }))['Reply Model']).toBe(unit)
     expect(Object.values(standaloneUnits(health({})))).toEqual(['active', 'inactive', 'inactive'])
   })
 })

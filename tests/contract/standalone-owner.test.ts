@@ -3,8 +3,10 @@ import { createServer, get } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { standaloneUnits } from '../../site/src/dashboard/card-state.js'
 import { core, useCoreTransport } from '../../site/src/lib/core.js'
 import { type App, createApp } from '../../src/app.js'
+import { createStandaloneModelStore } from '../../src/config/standalone-models.js'
 import { createLogger } from '../../src/records/logger.js'
 import { queueModel } from '../support/app.js'
 import { testConfig } from '../support/core.js'
@@ -77,6 +79,57 @@ describe('standalone dashboard readers', () => {
     await core.standaloneConfig()
     await core.checkedActivity()
     await core.checkedChats()
+  })
+
+  it('call the reply model what the running core proves, whatever its files say', async () => {
+    const root = tmpDir('aira-owner-')
+    const target = { provider: 'openai-compatible', baseUrl: 'http://127.0.0.1:12345/v1', effort: '', deepEffort: '' }
+    const prices = { usdPerMTokIn: 0, usdPerMTokOut: 0, usdPerMTokCached: 0 }
+    const store = () => createStandaloneModelStore(root, options(root).config)
+    const save = (expectedRevision: string | null, model: string) =>
+      store().save({
+        expectedRevision,
+        main: { ...target, ...prices, model, apiKey: 'synthetic-model-key' },
+        fallback: null
+      }).savedRevision!
+    const file = (revision: string) => join(root, 'standalone', 'revisions', revision + '.credentials.json')
+    async function boot() {
+      for (const app of apps.splice(0)) await app.close()
+      const { app, url } = await start(root)
+      app.completeStartup()
+      useCoreTransport((path, init) =>
+        fetch(url + path.replace(/^\/api\//, '/owner-api/core/'), { ...init, headers: auth(localToken(root)) })
+      )
+    }
+    const model = async () => {
+      const health = await core.checkedHealth()
+      return [health.roles.main?.configured, standaloneUnits(health)['Reply Model']]
+    }
+    await boot()
+    expect(await model()).toEqual([false, 'inactive'])
+    const first = save(null, 'first')
+    expect(await model()).toEqual([false, 'changes_pending'])
+    store().requestActivation({ expectedRevision: first })
+    await boot()
+    expect(await model()).toEqual([true, 'active'])
+    // Saved over a running one, and then requested but unreadable at the restart: the first still answers.
+    const second = save(first, 'second')
+    expect(await model()).toEqual([true, 'changes_pending'])
+    store().requestActivation({ expectedRevision: second })
+    chmodSync(file(second), 0o644)
+    await boot()
+    expect(await model()).toEqual([true, 'invalid_configuration'])
+    // Unreadable at the start and repaired later: the files are fine again, and still nothing runs.
+    chmodSync(file(second), 0o600)
+    const third = save(second, 'third')
+    store().requestActivation({ expectedRevision: third })
+    await boot()
+    expect(await model()).toEqual([true, 'active'])
+    chmodSync(file(third), 0o644)
+    await boot()
+    expect(await model()).toEqual([false, 'invalid_configuration'])
+    chmodSync(file(third), 0o600)
+    expect(await model()).toEqual([false, 'inactive'])
   })
 })
 
