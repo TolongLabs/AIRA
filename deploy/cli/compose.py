@@ -270,10 +270,18 @@ def _binding(text):
     return None
 
 
-def _exact(host, port):
-    """A binding as Docker writes it: text, with a port in plain digits."""
-    return (isinstance(host, str) and isinstance(port, str) and re.fullmatch(r"[0-9]+", port) is not None
-            and _binding(f"{host or '0.0.0.0'}:{port}") is not None)
+def _exact(host, port, bracketed=False):
+    """A binding as Docker writes it, checked before any normalising: text, a port in plain digits, and an address.
+    `docker compose port`, which is `bracketed`, encloses an IPv6 address in one pair; `docker inspect` writes it bare."""
+    if not (isinstance(host, str) and isinstance(port, str) and re.fullmatch(r"[0-9]+", port)):
+        return False
+    if bracketed and host.startswith("[") and host.endswith("]") and ":" in host:
+        host = host[1:-1]
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return 1 <= int(port) <= 65535
 
 
 def published_bindings(home, project, strict=False):
@@ -284,7 +292,8 @@ def published_bindings(home, project, strict=False):
         for target in (9881, 9890):
             code, out, _ = compose_run(home, project, ["port", "aira", str(target)], timeout_s=20)
             binding = _binding(out) if code == 0 else None
-            if binding and (not strict or _exact(binding[0], out.strip().rpartition(":")[2])):
+            host, _, port = out.strip().rpartition(":")
+            if binding and (not strict or _exact(host, port, bracketed=True)):
                 result[target] = binding
             elif strict:
                 raise RunError("invalid_output")
@@ -302,7 +311,7 @@ def published_bindings(home, project, strict=False):
                 if strict and candidates is not None:
                     # One binding a port. A blank host is Docker's own notation for every address.
                     if not isinstance(candidates, list) or len(candidates) > 1 or not all(
-                            _exact(e["HostIp"], e["HostPort"]) for e in candidates):
+                            _exact(e["HostIp"] if e["HostIp"] != "" else "0.0.0.0", e["HostPort"]) for e in candidates):
                         raise RunError("invalid_output")
                 candidates = candidates or []
                 if len(candidates) == 1:

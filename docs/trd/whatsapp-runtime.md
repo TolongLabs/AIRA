@@ -99,8 +99,10 @@ evidence while the original runs. `prepare`, `status` and `remove` check this be
 core, and all three answer `standalone_required` when the core's project lists other files. A copy is then only a
 directory, which its owner can delete. `status` checks this before it looks at anything else. A project that Compose
 does not list is not this installation's either: no authenticated request is made for it, not even one under the
-manifest's project name, and `status` and `remove` check the project again right before each such request, also before a
-repeated one.
+manifest's project name, and `status` and `remove` right before each such request, also before a repeated one, prove
+three things again: the project lists exactly that file, the container that was observed is still `running`, and it
+still publishes the same loopback mapping. Anything else sends nothing. The `aira whatsapp` commands are for a
+standalone installation only: on any other they answer `standalone_required` before they observe or ask anything.
 
 The Compose project must have exactly the rendered file, without an override. That file is generated: preparation
 overwrites it and removal deletes it, with any edit in it. Compose always gets exactly that path, never a file that it
@@ -115,13 +117,14 @@ directory again against what it planned with: the receipt is unchanged, and no e
 been replaced, by device and inode. Only the staging directory and a `runtime/` that this preparation created are
 exempt, as the identities recorded when they were made. Otherwise it publishes nothing. Every later receipt write first
 proves that the stored file is still the one it wrote last, and so is the Compose file. An earlier bundle is pruned only
-while it is the directory that the plan found and, as asked again right then, no container mounts it. A change found
-then stops the preparation, which deletes and writes nothing more. Staging takes minutes, so three checks are made three
-times, in the plan, after publication and right before the container starts: that the directory is still ours, that it
-holds no host mount, and that no container reaches the session. After the last of them preparation checks the core's
-three private credentials again, and that the Compose file is still what it renders from what is there, and nothing but
-the start follows. A foreign mount or a credential that changed since the plan stops it, and nothing starts. A finished
-preparation leaves one bundle.
+while it is the directory that the plan found and, as asked again right then, no container mounts it. A container that
+is not the runtime's and mounts it, or a parent of it inside `<home>/whatsapp`, is a refusal: the bundle and its receipt
+entry stay. A change found then stops the preparation, which deletes and writes nothing more. Staging takes minutes, so
+three checks are made three times, in the plan, after publication and right before the container starts: that the
+directory is still ours, that it holds no host mount, and that no container reaches the session. After the last of them
+preparation checks the core's three private credentials again, and that the Compose file is still what it renders from
+what is there, and nothing but the start follows. A foreign mount or a credential that changed since the plan stops it,
+and nothing starts. A finished preparation leaves one bundle.
 
 When the state has changed between the shown plan and the lock, an attended command stops with
 `whatsapp_state_conflict` and asks the owner to repeat it. A confirmation covers exactly the containers, files,
@@ -134,9 +137,10 @@ attended removal, and foreign content stops every removal, before anything is de
 two containers, preparation takes both down once the new bundle is published and starts one; the session stays.
 
 Removal deletes only the entries of the directory that it proved under the lock. An entry that has appeared or was
-replaced since then is `whatsapp_state_conflict`, and nothing more is deleted. The session goes first. Before each
-recursive delete, and before the receipt goes, the last inventory must show no container of the runtime at all, and what
-was proved must still be at its path: the same device and inode, and for the session also the same content.
+replaced since then is `whatsapp_state_conflict`, and nothing more is deleted. The session goes first. Before anything
+goes, the last inventory must show no container of the runtime at all, and everything that is left must be what was
+approved, or without an approval what was there once nothing wrote any more, whether a container existed or not. A
+bundle that another container mounts stops a removal before its first deletion.
 
 Only a file that does not exist is absent. A receipt or runtime directory that cannot be looked up stops `prepare`,
 `remove`, `status` and `attach-hermes` with `whatsapp_state_conflict`, and gives `aira update` a warning. An attachment
@@ -152,18 +156,21 @@ current" and never a successful status. So is a container that Docker could not 
 is read with `cat`, so any exit of that container but 0 or 1 is such a failure too. An image that ran and has no valid
 registry is `image_unsupported`. The native platform gate, which setup shares, keeps its own codes. A container state
 that Docker does not define, an invalid published port, an empty bind source, more than one answer where one is
-expected, and a restart policy that cannot be inspected are such answers too. So are a repeated JSON field, a blank
-project listing, more than one core container, a port binding field that is not text, a port that is not plain decimal
-digits and a bind source that is not an absolute path. A host without `systemctl` is not: whether Docker starts at boot
-is then unknown, as for every other command. `aira status` and `aira doctor` are not held to these checks.
+expected, and a restart policy that cannot be inspected are such answers too. A published host is checked as Docker
+wrote it, only a mount of a type that Docker defines, other than `bind`, may lack a source, and a container count that
+fails or is no number is refused at once: only a valid count that differs is asked again. So are a repeated JSON field,
+a blank project listing, more than one core container, a port binding field that is not text, a port that is not plain
+decimal digits and a bind source that is not an absolute path. A host without `systemctl` is not: whether Docker starts
+at boot is then unknown, as for every other command. `aira status` and `aira doctor` are not held to these checks.
 
-Staging directories carry the installation id in their name. The command deletes nothing below a mount point and nothing
-that it cannot prove to be its own. Right before every recursive delete below `<home>/whatsapp`, with or without a
-container, it proves again that the directory is ours and holds no host mount, and that no other container reaches the
-session. The last step before the deletion, after every question to Docker, compares the device and inode of the
-directory with the ones that were proved. When the proof fails, it deletes nothing and answers
-`whatsapp_state_conflict`. In the clean-up after a failure, the staged files then stay, and the command reports that
-first failure.
+Staging directories carry the installation id in their name. The command deletes nothing below a mount point and
+nothing that it cannot prove to be its own. One final proof stands before every deletion below `<home>/whatsapp`,
+before the receipt goes, before a runtime is taken down and before it starts, with or without a container. After the
+last question to Docker it compares everything that is left: the directory is ours and holds no host mount, every entry
+has the device and inode it had, and while no bridge can write the session, the session holds the same content. No other
+container may mount the session, or what is about to be deleted, or a parent of it inside `<home>/whatsapp`. When the
+proof fails, the command changes nothing more and answers `whatsapp_state_conflict`. In the clean-up after a failure,
+the staged files then stay, and the command reports that first failure.
 
 Results follow [CLI Results and Commands](deployment.md#cli-results-and-commands). The plan refuses, before any write:
 

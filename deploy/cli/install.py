@@ -465,6 +465,17 @@ def _owner_ready(home, mode, bindings, timeout=5):
     return compose.probe_owner_legacy(url_for(bindings[9890]), token)
 
 
+def same_core(home, manifest, project, container, bindings):
+    """Whether the core that was observed is still the one behind its port: a project that lists exactly our file, the
+    same container still running, and the same mapping. A RunError when Docker cannot say."""
+    if _project(home, manifest, strict=True) != project:
+        return False
+    entries = compose.ps_entries(home, project, strict=True)
+    if [(entry["ID"], entry["State"]) for entry in entries] != [(container, "running")]:
+        return False
+    return compose.published_bindings(home, project, strict=True) == bindings
+
+
 def observe(home, manifest, quick=True, strict=False):
     """With `strict`, any failed or malformed Docker answer is reported as `dockerUnverified`."""
     state = blank_state()
@@ -477,6 +488,7 @@ def observe(home, manifest, quick=True, strict=False):
     state["configuration"] = None
     state["chatbot"] = "inactive"
     project = None
+    container = None
     bindings = {}
     image = None
     route = None
@@ -487,6 +499,8 @@ def observe(home, manifest, quick=True, strict=False):
         project = _project(home, manifest, **asked)
         if project:
             entries = compose.ps_entries(home, project, **asked)
+            if strict and entries:
+                container = entries[0]["ID"]
             bindings = compose.published_bindings(home, project, **asked)
             image = compose.container_image_id(home, project, **asked)
             if compose.service_running(entries):
@@ -501,7 +515,7 @@ def observe(home, manifest, quick=True, strict=False):
                         if mode == "standalone":
                             def still_ours():
                                 # The calls before take time: ask again right before the credential goes.
-                                if _project(home, manifest, strict=True) != project:
+                                if not same_core(home, manifest, project, container, bindings):
                                     raise compose.RunError("invalid_output")
                             token = read_owner_token(home / "data" / "standalone" / "owner.token")
                             owner_ok, owner_body = compose.probe_owner_standalone(
@@ -587,7 +601,7 @@ def observe(home, manifest, quick=True, strict=False):
     return dict(state=state, checks=checks, warnings=warnings, dashboard=_dashboard(bindings),
                 manifest=manifest, project=project, mode=mode, bindings=bindings, imageId=image,
                 management=management, release=release, hermesRoute=route, chatbotReason=chatbot_reason,
-                dockerUnverified=docker_unverified)
+                dockerUnverified=docker_unverified, containerId=container)
 
 
 def port_free(port):
