@@ -13,7 +13,10 @@ import { z } from 'zod'
 export type Run = (command: 'gh' | 'git', args: string[]) => { code: number; stdout: string }
 
 const TIMEOUT_MS = 60_000
-const REQUIRED_CHECKS = ['check', 'site', 'scan', 'image', 'images-ok', 'PR header']
+const REQUIRED_CHECKS = [
+  { workflow: '.github/workflows/ci.yml', names: ['check', 'site', 'scan', 'image', 'images-ok'] },
+  { workflow: '.github/workflows/pr-header.yml', names: ['PR header'] }
+]
 const ACTIONS_APP_ID = 15368
 // The release and graph workflows open pull requests with the same GitHub App.
 const TRUSTED_APP = 'tolonglabs-release[bot]'
@@ -22,6 +25,7 @@ const POLICY_FILES = ['docs/references/git-workflow.md', 'scripts/review-gate.ts
 const WORKFLOWS = '.github/workflows'
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 const MAX_PAGES = 30
+const CHANGED_DURING = 'changed_during_check'
 
 const sha = z.string().regex(/^[0-9a-f]{40}$/)
 const text = z.string().trim().min(1)
@@ -44,7 +48,7 @@ export type Facts = z.infer<typeof factsSchema>
 
 const reviewerSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('person'), login: text }),
-  z.strictObject({ kind: z.literal('machine'), role: text, sessionId: text.optional(), jobId: text.optional() })
+  z.strictObject({ kind: z.literal('machine'), role: text, sessionId: text, jobId: text })
 ])
 
 const recordSchema = z.strictObject({
@@ -71,6 +75,7 @@ const pullSchema = z.strictObject({
         number: prNumber,
         state: z.enum(['OPEN', 'CLOSED', 'MERGED']),
         isDraft: z.boolean(),
+        mergeable: z.enum(['MERGEABLE', 'CONFLICTING', 'UNKNOWN']),
         authorAssociation: text,
         author: z.strictObject({ __typename: text, login: text }).nullable(),
         headRefOid: sha,
@@ -90,25 +95,43 @@ const pullSchema = z.strictObject({
 type Pull = z.infer<typeof pullSchema>['data']['repository']['pullRequest']
 
 const activitySchema = z.array(z.strictObject({ id: count, after: sha, activity_type: text, actor: text.nullable() }))
-const checkPageSchema = z.strictObject({
-  total_count: count,
-  check_runs: z.array(
-    z.strictObject({
-      id: count,
-      name: z.string(),
-      head_sha: sha,
-      status: z.string(),
-      conclusion: z.string().nullable(),
-      app_id: count.nullable()
-    })
-  )
+const checkRunSchema = z.strictObject({
+  id: count,
+  name: z.string(),
+  head_sha: sha,
+  status: z.string(),
+  conclusion: z.string().nullable(),
+  app_id: count.nullable(),
+  suite_id: count
+})
+const workflowRunSchema = z.strictObject({
+  id: count,
+  path: z.string(),
+  event: z.string(),
+  head_sha: sha,
+  head_branch: z.string().nullable(),
+  head_repository: z.string().nullable(),
+  run_number: count,
+  run_attempt: prNumber,
+  check_suite_id: count,
+  prs: z.array(prNumber)
+})
+type WorkflowRun = z.infer<typeof workflowRunSchema>
+const jobSchema = z.strictObject({
+  id: count,
+  run_id: count,
+  run_attempt: prNumber,
+  head_sha: sha,
+  name: z.string(),
+  status: z.string(),
+  conclusion: z.string().nullable()
 })
 const userSchema = z.strictObject({ login: text, type: text })
 
 const PULL_QUERY = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      number state isDraft authorAssociation author { __typename login }
+      number state isDraft mergeable authorAssociation author { __typename login }
       headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRef { target { ... on Commit { oid } } }
       reviewThreads(first: 100, after: $cursor) { totalCount pageInfo { hasNextPage endCursor } nodes { isResolved } }
     }
@@ -198,29 +221,37 @@ function policyDigest(run: Run, base: string): string | null {
   return createHash('sha256').update(lines.join('')).digest('hex')
 }
 
-/** Reads the pull request and every page of its review threads. */
-function readPull(run: Run, repository: string, pr: number): { pull: Pull; threads: string | null } {
+/** Everything on a pull request page that a decision rests on. */
+function identity({ reviewThreads, ...pull }: Pull): string {
+  return JSON.stringify([pull, reviewThreads.totalCount])
+}
+
+/** Reads the pull request and every page of its review threads. Every page must describe the same pull request. */
+function readPull(run: Run, repository: string, pr: number): { pull: Pull; reasons: string[] } {
   const [owner, name] = repository.split('/')
   let cursor: string | null = null
   let pull: Pull | undefined
   let seen = 0
   let open = false
+  let changed = false
+  let complete = false
   for (let page = 0; page < MAX_PAGES; page++) {
     const args = ['api', 'graphql', '-f', `query=${PULL_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`]
     args.push('-F', `number=${pr}`)
     if (cursor !== null) args.push('-f', `cursor=${cursor}`)
     const next: Pull = gh(run, pullSchema, args).data.repository.pullRequest
+    if (next.number !== pr) throw new Unavailable()
     pull ??= next
+    changed ||= identity(next) !== identity(pull)
     const { nodes, pageInfo, totalCount } = next.reviewThreads
     seen += nodes.length
     open ||= nodes.some((thread) => !thread.isResolved)
     cursor = pageInfo.endCursor
-    if (!pageInfo.hasNextPage) {
-      return { pull, threads: seen !== totalCount ? 'threads_incomplete' : open ? 'thread_open' : null }
-    }
-    if (cursor === null) break
+    if (!pageInfo.hasNextPage) complete = seen === totalCount
+    if (!pageInfo.hasNextPage || cursor === null) break
   }
-  return { pull: pull!, threads: 'threads_incomplete' }
+  const reasons = !complete ? ['threads_incomplete'] : open ? ['thread_open'] : []
+  return { pull: pull!, reasons: changed ? [...reasons, CHANGED_DURING] : reasons }
 }
 
 function latestPusher(run: Run, pull: Pull): string | null {
@@ -236,44 +267,125 @@ function latestPusher(run: Run, pull: Pull): string | null {
   return entries[0]?.after === pull.headRefOid ? entries[0].actor : null
 }
 
-function checkReasons(run: Run, repository: string, head: string): string[] {
-  const runs: z.infer<typeof checkPageSchema>['check_runs'] = []
-  let total = 0
+/** Reads every page of a counted list. Null when the pages do not add up to one complete list. */
+function readList<T extends { id: number }>(
+  run: Run,
+  item: z.ZodType<T>,
+  key: string,
+  path: string,
+  jq: string
+): T[] | null {
+  const schema = z.strictObject({ total_count: count, [key]: z.array(item) })
+  const items: T[] = []
+  let total: number | undefined
   for (let page = 1; page <= MAX_PAGES; page++) {
-    const body = gh(run, checkPageSchema, [
-      'api',
-      `repos/${repository}/commits/${head}/check-runs?filter=all&per_page=100&page=${page}`,
-      '--jq',
-      '{total_count, check_runs: [.check_runs[] | {id, name, head_sha, status, conclusion, app_id: .app.id}]}'
-    ])
-    total = body.total_count
-    runs.push(...body.check_runs)
-    if (runs.length >= total || body.check_runs.length === 0) break
+    const separator = path.includes('?') ? '&' : '?'
+    const url = `${path}${separator}per_page=100&page=${page}`
+    const body = gh(run, schema, ['api', url, '--jq', `{total_count, ${key}: [.${key}[] | ${jq}]}`])
+    total ??= body.total_count as number
+    if (body.total_count !== total) return null
+    const next = body[key] as T[]
+    items.push(...next)
+    if (items.length >= total || next.length === 0) break
   }
-  if (runs.length < total) return ['checks_incomplete']
-  return REQUIRED_CHECKS.flatMap((name) => {
-    const [newest] = runs.filter((r) => r.name === name).sort((a, b) => b.id - a.id)
-    const code = name.toLowerCase().replace(/ /g, '-')
-    if (!newest) return [`check_missing:${code}`]
-    if (newest.app_id !== ACTIONS_APP_ID) return [`check_wrong_app:${code}`]
-    const passed = newest.head_sha === head && newest.status === 'completed' && newest.conclusion === 'success'
-    return passed ? [] : [`check_not_successful:${code}`]
-  })
+  const complete = items.length === total && new Set(items.map((i) => i.id)).size === items.length
+  return complete ? items : null
+}
+
+/**
+ * A required check is a job of its own workflow: the newest `pull_request` run for the reviewed head, in that run's
+ * current attempt. The check run of the same id must agree with the job, and no other source may use the name.
+ */
+function checkReasons(run: Run, repository: string, pr: number, pull: Pull): string[] {
+  const head = pull.headRefOid
+  const api = `repos/${repository}`
+  const checks = readList(
+    run,
+    checkRunSchema,
+    'check_runs',
+    `${api}/commits/${head}/check-runs?filter=all`,
+    '{id, name, head_sha, status, conclusion, app_id: .app.id, suite_id: .check_suite.id}'
+  )
+  const runs = readList(
+    run,
+    workflowRunSchema,
+    'workflow_runs',
+    `${api}/actions/runs?head_sha=${head}`,
+    '{id, path, event, head_sha, head_branch, head_repository: .head_repository.full_name, run_number, ' +
+      'run_attempt, check_suite_id, prs: [.pull_requests[].number]}'
+  )
+  if (!checks || !runs || [...checks, ...runs].some((entry) => entry.head_sha !== head)) return ['checks_incomplete']
+
+  const reasons: string[] = []
+  for (const { workflow, names } of REQUIRED_CHECKS) {
+    const own = runs.filter(
+      (r: WorkflowRun) =>
+        r.path === workflow &&
+        r.event === 'pull_request' &&
+        r.head_branch === pull.headRefName &&
+        r.head_repository === pull.headRepository?.nameWithOwner
+    )
+    const suites = new Set(own.map((r) => r.check_suite_id))
+    const [newest, second] = [...own].sort((a, b) => b.run_number - a.run_number)
+    const tied = newest !== undefined && second?.run_number === newest.run_number
+    const jobs =
+      newest &&
+      readList(
+        run,
+        jobSchema,
+        'jobs',
+        `${api}/actions/runs/${newest.id}/attempts/${newest.run_attempt}/jobs`,
+        '{id, run_id, run_attempt, head_sha, name, status, conclusion}'
+      )
+    if (jobs === null) return ['checks_incomplete']
+    if (jobs?.some((j) => j.run_id !== newest!.id || j.run_attempt !== newest!.run_attempt || j.head_sha !== head)) {
+      return ['checks_incomplete']
+    }
+
+    for (const name of names) {
+      const code = name.toLowerCase().replace(/ /g, '-')
+      const named = checks.filter((c) => c.name === name)
+      if (named.some((c) => !suites.has(c.suite_id))) reasons.push(`check_wrong_source:${code}`)
+      if (newest?.prs.length && !newest.prs.includes(pr)) reasons.push(`check_other_pr:${code}`)
+      const [job, another] = jobs?.filter((j) => j.name === name) ?? []
+      if (!job) {
+        reasons.push(`check_missing:${code}`)
+        continue
+      }
+      // A check run newer than the job in the same suite is an attempt the job list did not show.
+      const later = named.some((c) => c.suite_id === newest!.check_suite_id && c.id > job.id)
+      if (tied || another || later) reasons.push(`check_ambiguous:${code}`)
+      const seen = named.find((c) => c.id === job.id)
+      const agrees =
+        seen?.app_id === ACTIONS_APP_ID &&
+        seen.suite_id === newest!.check_suite_id &&
+        seen.status === job.status &&
+        seen.conclusion === job.conclusion
+      if (!agrees) reasons.push(`check_inconsistent:${code}`)
+      if (job.status !== 'completed' || job.conclusion !== 'success') reasons.push(`check_not_successful:${code}`)
+    }
+  }
+  return reasons
 }
 
 type Live = {
   facts: Partial<Facts> & { pr: number }
   outsider: boolean
   reasons: string[]
+  pull: Pull
+  /** Reads the live state again. Call it immediately before the answer. */
+  confirm: () => string[]
 }
 
 function collect(run: Run, pr: number): Live {
   const repository = gh(run, repositorySchema, ['repo', 'view', '--json', 'nameWithOwner']).nameWithOwner
-  const { pull, threads } = readPull(run, repository, pr)
-  const reasons: string[] = threads ? [threads] : []
-  if (pull.number !== pr) throw new Unavailable()
+  const first = readPull(run, repository, pr)
+  const { pull } = first
+  const reasons = [...first.reasons]
   if (pull.state !== 'OPEN' || pull.isDraft) reasons.push('pr_not_open')
   if (pull.baseRefName !== 'main' || !pull.baseRef) reasons.push('base_not_main')
+  if (pull.mergeable === 'UNKNOWN') reasons.push('mergeability_unknown')
+  if (pull.mergeable === 'CONFLICTING') reasons.push('not_mergeable')
 
   const bot = pull.author?.__typename === 'Bot'
   const author = pull.author ? `${pull.author.login}${bot ? '[bot]' : ''}` : undefined
@@ -298,16 +410,24 @@ function collect(run: Run, pr: number): Live {
     facts.policy = policyDigest(run, base) ?? undefined
     if (!facts.policy) reasons.push('policy_file_missing')
   }
-  return { facts, outsider, reasons }
+  const confirm = () => {
+    const last = readPull(run, repository, pr)
+    const same = identity(last.pull) === identity(pull) && (latestPusher(run, last.pull) ?? undefined) === pusher
+    const threadsSame = last.reasons.join() === first.reasons.join()
+    return same && threadsSame ? last.reasons : [...last.reasons, CHANGED_DURING]
+  }
+  return { facts, outsider, reasons, pull, confirm }
 }
+
+const unique = (reasons: string[]) => [...new Set(reasons)]
 
 function independenceReasons(run: Run, { review }: ReviewRecord, live: Live): string[] {
   const { reviewer } = review
   if (reviewer.kind === 'machine') {
     const reasons = live.outsider ? ['human_reviewer_required'] : []
-    const own = [reviewer.sessionId, reviewer.jobId].flatMap((id) => (id ? [id.toLowerCase()] : []))
+    const own = [reviewer.sessionId, reviewer.jobId].map((id) => id.toLowerCase())
     const theirs = [...review.authoringSessions, ...review.integratingSessions].map((id) => id.toLowerCase())
-    if (own.length === 0 || review.authoringSessions.length === 0 || review.integratingSessions.length === 0) {
+    if (review.authoringSessions.length === 0 || review.integratingSessions.length === 0) {
       reasons.push('reviewer_unidentified')
     } else if (own.some((id) => theirs.includes(id))) reasons.push('reviewer_not_independent')
     return reasons
@@ -347,28 +467,33 @@ function readRecord(path: string): ReviewRecord | string {
   }
 }
 
-export type Result = {
-  decision: 'proceed' | 'hold'
+type Answer<Decision extends string> = {
+  decision: Decision
   enforcement: 'local'
   reasons: string[]
   pr: number | null
   head: string | null
   base: string | null
   tree: string | null
-  landed?: string
 }
+export type Result = Answer<'proceed' | 'hold'>
+/** `landed` compares trees only, so it has its own words and never says `proceed`. */
+export type Landed = Answer<'same_tree' | 'different_tree' | 'hold'> & { landed?: string }
 
-function result(reasons: string[], facts: Partial<Facts>, landed?: string): Result {
+function answer<Decision extends string>(decision: Decision, reasons: string[], facts: Partial<Facts>) {
   return {
-    decision: reasons.length === 0 ? 'proceed' : 'hold',
-    enforcement: 'local',
+    decision,
+    enforcement: 'local' as const,
     reasons,
     pr: facts.pr ?? null,
     head: facts.head ?? null,
     base: facts.base ?? null,
-    tree: facts.tree ?? null,
-    ...(landed ? { landed } : {})
+    tree: facts.tree ?? null
   }
+}
+
+function result(reasons: string[], facts: Partial<Facts>): Result {
+  return answer(reasons.length === 0 ? 'proceed' : 'hold', reasons, facts)
 }
 
 export function check(run: Run, pr: number, recordPath: string): Result {
@@ -384,22 +509,29 @@ export function check(run: Run, pr: number, recordPath: string): Result {
   if (record.review.verdict !== 'pass') reasons.push('verdict_reject')
   if (record.review.openFindings.length > 0) reasons.push('open_findings')
   reasons.push(...independenceReasons(run, record, live))
-  reasons.push(...checkReasons(run, live.facts.repository!, live.facts.head!))
-  return result(reasons, live.facts)
+  reasons.push(...checkReasons(run, live.facts.repository!, pr, live.pull))
+  reasons.push(...live.confirm())
+  return result(unique(reasons), live.facts)
 }
 
-export function landed(run: Run, recordPath: string, commit: string): Result {
+export function landed(run: Run, recordPath: string, commit: string): Landed {
   const record = readRecord(recordPath)
-  if (typeof record === 'string') return result([record], {})
-  const { facts } = record
-  if (!sha.safeParse(commit).success) return result(['commit_not_full_sha'], facts)
+  if (typeof record === 'string') return answer('hold', [record], {})
+  const { facts, review } = record
+  const refused: string[] = []
+  if (review.verdict !== 'pass') refused.push('verdict_reject')
+  if (review.openFindings.length > 0) refused.push('open_findings')
+  if (refused.length > 0) return answer('hold', refused, facts)
+  if (!sha.safeParse(commit).success) return answer('hold', ['commit_not_full_sha'], facts)
   const main = sha.safeParse(output(run, 'git', ['ls-remote', 'origin', 'refs/heads/main']).split('\t')[0])
   if (!main.success) throw new Unavailable()
   fetchCommits(run, [main.data])
   const ancestor = run('git', ['merge-base', '--is-ancestor', commit, main.data])
-  if (ancestor.code !== 0) return result(['commit_not_on_main'], facts)
+  if (ancestor.code !== 0) return answer('hold', ['commit_not_on_main'], facts)
   const tree = output(run, 'git', ['rev-parse', `${commit}^{tree}`]).trim()
-  return result(tree === facts.tree ? [] : ['landed_tree_differs'], facts, tree)
+  const compared =
+    tree === facts.tree ? answer('same_tree', [], facts) : answer('different_tree', ['landed_tree_differs'], facts)
+  return { ...compared, landed: tree }
 }
 
 export function main(argv: string[], run: Run, print: (line: string) => void): number {
@@ -417,26 +549,27 @@ export function main(argv: string[], run: Run, print: (line: string) => void): n
     })
     const [command, ...extra] = positionals
     if (/^[1-9]\d*$/.test(values.pr ?? '')) pr = Number(values.pr)
-    let answer: Result | undefined
+    let reply: Result | Landed | undefined
     if (extra.length === 0 && command === 'facts' && pr && values.out) {
       const live = collect(run, pr)
+      const reasons = unique([...live.reasons, ...live.confirm()])
       const facts = factsSchema.safeParse(live.facts)
-      if (live.reasons.every((reason) => reason === 'thread_open') && facts.success) {
+      if (reasons.every((reason) => reason === 'thread_open') && facts.success) {
         writeFileSync(values.out, `${JSON.stringify(facts.data, null, 2)}\n`)
         print(
           JSON.stringify({ written: true, pr, head: facts.data.head, base: facts.data.base, tree: facts.data.tree })
         )
         return 0
       }
-      answer = result(live.reasons, live.facts)
+      reply = result(reasons, live.facts)
     } else if (extra.length === 0 && command === 'check' && pr && values.record) {
-      answer = check(run, pr, values.record)
+      reply = check(run, pr, values.record)
     } else if (extra.length === 0 && command === 'landed' && values.record && values.commit) {
-      answer = landed(run, values.record, values.commit)
+      reply = landed(run, values.record, values.commit)
     }
-    answer ??= result(['usage'], { pr })
-    print(JSON.stringify(answer))
-    return answer.decision === 'proceed' ? 0 : 1
+    reply ??= result(['usage'], { pr })
+    print(JSON.stringify(reply))
+    return reply.decision === 'proceed' || reply.decision === 'same_tree' ? 0 : 1
   } catch {
     // Anything unexpected is a hold. The error itself is not printed.
     print(JSON.stringify(result(['dependency_unavailable'], { pr })))

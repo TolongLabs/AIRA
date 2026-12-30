@@ -3,9 +3,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { type Facts, main, makeRun, type Result, type ReviewRecord, type Run } from '../../scripts/review-gate.js'
+import { type Facts, type Landed, main, makeRun, type ReviewRecord, type Run } from '../../scripts/review-gate.js'
 
-const CHECKS = ['check', 'site', 'scan', 'image', 'images-ok', 'PR header']
+// Trimmed and anonymized responses for one real pull request head; `HEAD` stands for the commit.
+const FIXTURE = readFileSync(new URL('../fixtures/review-gate-checks.json', import.meta.url), 'utf8')
 
 let root: string
 let work: string
@@ -44,6 +45,55 @@ type CheckRun = {
   status: string
   conclusion: string | null
   app_id: number | null
+  suite_id: number
+}
+type WorkflowRun = {
+  id: number
+  path: string
+  event: string
+  head_sha: string
+  head_branch: string
+  head_repository: string | null
+  run_number: number
+  run_attempt: number
+  check_suite_id: number
+  prs: number[]
+}
+type Job = {
+  id: number
+  run_id: number
+  run_attempt: number
+  head_sha: string
+  name: string
+  status: string
+  conclusion: string | null
+}
+type Github = { runs: WorkflowRun[]; jobs: Job[]; checks: CheckRun[] }
+
+const github = () => JSON.parse(FIXTURE.replaceAll('"HEAD"', `"${head}"`)) as Github
+const ciRun = (g: Github) => g.runs.find((r) => r.path === '.github/workflows/ci.yml')!
+
+/** Change one required job and its check run together, as GitHub reports them. */
+function alter(name: string, over: Partial<Pick<Job, 'status' | 'conclusion' | 'head_sha'>>) {
+  state.github = github()
+  Object.assign(
+    state.github.jobs.find((j) => j.name === name)!,
+    over
+  )
+  Object.assign(
+    state.github.checks.find((c) => c.name === name)!,
+    over
+  )
+}
+
+/** Add a second workflow run on the same head with one job. */
+function addRun(over: Partial<WorkflowRun>, name: string, conclusion: string) {
+  state.github ??= github()
+  const run = { ...ciRun(state.github), id: 9e12, check_suite_id: 9e11, run_number: 9999, ...over }
+  const job = { id: 9e13, name, head_sha: head, status: 'completed', conclusion }
+  state.github.runs.push(run)
+  state.github.jobs.push({ ...job, run_id: run.id, run_attempt: run.run_attempt })
+  state.github.checks.push({ ...job, app_id: 15368, suite_id: run.check_suite_id })
 }
 
 type State = {
@@ -51,7 +101,11 @@ type State = {
   author: { __typename: string; login: string }
   association: string
   pusher: string | null
-  checks: CheckRun[] | null
+  github: Github | null
+  totals: number
+  mergeable: string
+  /** Runs after each GitHub answer, to move the live state while the gate reads it. */
+  after: (call: string) => void
   threads: { resolved: boolean[]; total?: number }[]
   userType: string
   extra: Record<string, unknown>
@@ -62,6 +116,12 @@ let state: State
 
 const run: Run = (command, args) => {
   if (command === 'git') return makeRun(work)(command, args)
+  const answer = fakeGh(args)
+  state.after(args.join(' '))
+  return answer
+}
+
+const fakeGh = (args: string[]) => {
   const joined = args.join(' ')
   if (state.down && joined.includes(state.down)) return { code: 1, stdout: 'secret-token' }
   const reply = (value: unknown) => ({ code: 0, stdout: JSON.stringify(value) })
@@ -78,6 +138,7 @@ const run: Run = (command, args) => {
             number: Number(args.find((a) => a.startsWith('number='))!.slice('number='.length)),
             state: 'OPEN',
             isDraft: false,
+            mergeable: state.mergeable,
             authorAssociation: state.association,
             author: state.author,
             headRefOid: head,
@@ -99,23 +160,27 @@ const run: Run = (command, args) => {
   if (joined.includes('/activity?')) {
     return reply(state.pusher ? [{ id: 1, after: head, activity_type: 'push', actor: state.pusher }] : [])
   }
-  if (joined.includes('/check-runs?')) {
-    const checks = state.checks ?? CHECKS.map((name, i) => checkRun(name, { id: i + 1 }))
-    return reply({ total_count: checks.length, check_runs: checks })
+  const data = state.github ?? github()
+  const list = <T>(key: string, items: T[]) => reply({ total_count: items.length + state.totals, [key]: items })
+  if (joined.includes('/check-runs?')) return list('check_runs', data.checks)
+  if (joined.includes('/actions/runs?')) return list('workflow_runs', data.runs)
+  const jobs = /\/actions\/runs\/(\d+)\/attempts\/(\d+)\/jobs/.exec(joined)
+  if (jobs) {
+    const [, id, attempt] = jobs.map(Number)
+    return list(
+      'jobs',
+      data.jobs.filter((j) => j.run_id === id && j.run_attempt === attempt)
+    )
   }
   const login = args[1]!.replace('users/', '')
   return reply({ login, type: state.userType })
 }
 
-function checkRun(name: string, over: Partial<CheckRun> = {}): CheckRun {
-  return { id: 1, name, head_sha: head, status: 'completed', conclusion: 'success', app_id: 15368, ...over }
-}
-
-function gate(...argv: string[]): { code: number; out: Result; raw: string } {
+function gate(...argv: string[]): { code: number; out: Omit<Landed, 'decision'> & { decision: string }; raw: string } {
   const lines: string[] = []
   const code = main(argv, run, (line) => lines.push(line))
   expect(lines).toHaveLength(1)
-  return { code, out: JSON.parse(lines[0]!) as Result, raw: lines[0]! }
+  return { code, out: JSON.parse(lines[0]!) as Landed, raw: lines[0]! }
 }
 
 function facts(): Facts {
@@ -129,7 +194,7 @@ function record(review: Partial<ReviewRecord['review']> = {}, over: Partial<Fact
     schemaVersion: 1,
     facts: { ...facts(), ...over },
     review: {
-      reviewer: { kind: 'machine', role: 'reviewer', sessionId: 'session-review' },
+      reviewer: { kind: 'machine', role: 'reviewer', sessionId: 'session-review', jobId: 'job-review' },
       authoringSessions: ['session-author'],
       integratingSessions: ['session-integrate'],
       interfaces: ['none'],
@@ -179,7 +244,10 @@ beforeEach(() => {
     author: { __typename: 'User', login: 'author-one' },
     association: 'MEMBER',
     pusher: 'pusher-one',
-    checks: null,
+    github: null,
+    totals: 0,
+    mergeable: 'MERGEABLE',
+    after: () => {},
     threads: [{ resolved: [true] }],
     userType: 'User',
     extra: {},
@@ -217,7 +285,6 @@ describe('independence', () => {
       { reviewer: { kind: 'machine' as const, role: 'r', sessionId: 'x', jobId: 'session-integrate' } },
       'reviewer_not_independent'
     ],
-    ['no id at all', { reviewer: { kind: 'machine' as const, role: 'r' } }, 'reviewer_unidentified'],
     ['no authoring sessions', { authoringSessions: [] }, 'reviewer_unidentified']
   ])('holds for %s', (_name, review, reason) => {
     expectHold(record(review), reason)
@@ -255,6 +322,12 @@ describe('record', () => {
   it('holds for a reject or an open finding', () => {
     expectHold(record({ verdict: 'reject' }), 'verdict_reject')
     expectHold(record({ openFindings: ['broken'] }), 'open_findings')
+  })
+
+  it.each(['role', 'sessionId', 'jobId'])('holds for a machine record without %s', (field) => {
+    const value = record()
+    delete (value.review.reviewer as Record<string, unknown>)[field]
+    expect(check(value).out.reasons).toEqual(['record_invalid'])
   })
 
   it.each([
@@ -305,33 +378,104 @@ describe('record', () => {
 })
 
 describe('checks and threads', () => {
-  const others = (skip: string) => CHECKS.filter((n) => n !== skip).map((name, i) => checkRun(name, { id: i + 10 }))
-
   it.each([
-    [{ conclusion: 'skipped' }, 'check_not_successful:image'],
-    [{ conclusion: 'neutral' }, 'check_not_successful:image'],
-    [{ conclusion: 'cancelled' }, 'check_not_successful:image'],
-    [{ conclusion: 'failure' }, 'check_not_successful:image'],
-    [{ conclusion: null, status: 'in_progress' }, 'check_not_successful:image'],
-    [{ head_sha: 'b'.repeat(40) }, 'check_not_successful:image'],
-    [{ app_id: 1 }, 'check_wrong_app:image'],
-    [{ app_id: null }, 'check_wrong_app:image']
-  ])('holds for a check with %o', (over, reason) => {
+    [{ conclusion: 'skipped' }],
+    [{ conclusion: 'neutral' }],
+    [{ conclusion: 'cancelled' }],
+    [{ conclusion: 'failure' }],
+    [{ conclusion: null, status: 'in_progress' }]
+  ])('holds for a required job with %o', (over) => {
     const value = record()
-    state.checks = [...others('image'), checkRun('image', over)]
-    expectHold(value, reason)
+    alter('image', over)
+    expectHold(value, 'check_not_successful:image')
+  })
+
+  it.each([1, null])('holds for a check from app %s', (app) => {
+    const value = record()
+    state.github = github()
+    state.github.checks.find((c) => c.name === 'image')!.app_id = app
+    expectHold(value, 'check_inconsistent:image')
   })
 
   it('holds for a missing check', () => {
     const value = record()
-    state.checks = others('PR header')
+    state.github = github()
+    state.github.jobs = state.github.jobs.filter((j) => j.name !== 'PR header')
+    state.github.checks = state.github.checks.filter((c) => c.name !== 'PR header')
     expectHold(value, 'check_missing:pr-header')
   })
 
-  it('takes the newest run of a name', () => {
+  it.each([
+    ['another workflow', { path: '.github/workflows/other.yml' }],
+    ['a push run', { event: 'push' }],
+    ['another branch', { head_branch: 'elsewhere' }],
+    ['another repository', { head_repository: 'example/fork' }]
+  ])('does not let a successful job from %s stand in for a failed one', (_name, over) => {
     const value = record()
-    state.checks = [...others('scan'), checkRun('scan', { id: 1 }), checkRun('scan', { id: 99, conclusion: 'failure' })]
-    expectHold(value, 'check_not_successful:scan')
+    alter('image', { conclusion: 'failure' })
+    addRun(over, 'image', 'success')
+    expectHold(value, 'check_wrong_source:image', 'check_not_successful:image')
+  })
+
+  it('holds for a second job of a required name from elsewhere, even beside a pass', () => {
+    const value = record()
+    addRun({ path: '.github/workflows/other.yml' }, 'image', 'success')
+    expectHold(value, 'check_wrong_source:image')
+  })
+
+  it('takes the newest run of the workflow', () => {
+    const value = record()
+    addRun({}, 'scan', 'failure')
+    expectHold(value, 'check_not_successful:scan', 'check_missing:check')
+  })
+
+  it('holds when two runs claim to be the newest', () => {
+    const value = record()
+    addRun({ run_number: ciRun(github()).run_number }, 'scan', 'failure')
+    expectHold(value, 'check_ambiguous:scan')
+  })
+
+  it('holds for two jobs of one name in a run', () => {
+    const value = record()
+    state.github = github()
+    const job = state.github.jobs.find((j) => j.name === 'site')!
+    state.github.jobs.push({ ...job, id: 5 })
+    expectHold(value, 'check_ambiguous:site')
+  })
+
+  it('reads the current attempt, not an earlier pass', () => {
+    const value = record()
+    state.github = github()
+    ciRun(state.github).run_attempt = 2
+    expectHold(value, 'check_missing:image')
+  })
+
+  it('holds when a job and its check run disagree', () => {
+    const value = record()
+    state.github = github()
+    state.github.checks.find((c) => c.name === 'check')!.conclusion = 'failure'
+    expectHold(value, 'check_inconsistent:check')
+  })
+
+  it('holds for a job on another commit', () => {
+    const value = record()
+    alter('image', { head_sha: 'b'.repeat(40) })
+    expectHold(value, 'checks_incomplete')
+  })
+
+  it('holds for a run of another pull request and accepts its own number', () => {
+    const value = record()
+    state.github = github()
+    ciRun(state.github).prs = [7]
+    expect(check(value).out.decision).toBe('proceed')
+    ciRun(state.github).prs = [8]
+    expectHold(value, 'check_other_pr:check')
+  })
+
+  it('holds when a total count does not match the list', () => {
+    const value = record()
+    state.totals = 1
+    expectHold(value, 'checks_incomplete')
   })
 
   it('holds for an open thread on a later page and for a truncated list', () => {
@@ -340,6 +484,60 @@ describe('checks and threads', () => {
     expectHold(value, 'thread_open')
     state.threads = [{ resolved: [true], total: 101 }]
     expectHold(value, 'threads_incomplete')
+  })
+})
+
+describe('one snapshot', () => {
+  const moveBase = () => {
+    git('switch', '-q', 'main')
+    base = commit({ 'c.txt': 'later\n' })
+    push()
+  }
+  /** Run `change` once, straight after the first GitHub answer that matches. */
+  const during = (call: string, change: () => void) => {
+    let done = false
+    state.after = (args) => {
+      if (done || !args.includes(call)) return
+      done = true
+      change()
+    }
+  }
+
+  it('holds when main advances between two thread pages', () => {
+    const value = record()
+    state.threads = [{ resolved: [true] }, { resolved: [true] }]
+    during('graphql', moveBase)
+    expectHold(value, 'changed_during_check')
+  })
+
+  it.each([
+    ['the base', 'graphql', moveBase],
+    ['the base during check collection', '/check-runs?', moveBase],
+    ['the head', '/check-runs?', () => (head = base)],
+    ['the draft state', '/check-runs?', () => (state.extra = { isDraft: true })],
+    ['mergeability', '/check-runs?', () => (state.mergeable = 'CONFLICTING')],
+    ['the pusher', '/check-runs?', () => (state.pusher = 'other')],
+    ['a thread', '/check-runs?', () => (state.threads = [{ resolved: [false] }])]
+  ])('holds when %s changes while it reads', (_name, call, change) => {
+    const value = record()
+    during(call, change)
+    expectHold(value, 'changed_during_check')
+  })
+
+  it('writes no facts when the base moves while it reads', () => {
+    during('/activity?', moveBase)
+    const answer = gate('facts', '--pr', '7', '--out', join(root, 'f.json'))
+    expect(answer.code).toBe(1)
+    expect(answer.out.reasons).toContain('changed_during_check')
+  })
+
+  it.each([
+    ['UNKNOWN', 'mergeability_unknown'],
+    ['CONFLICTING', 'not_mergeable']
+  ])('holds when mergeability is %s', (mergeable, reason) => {
+    const value = record()
+    state.mergeable = mergeable
+    expectHold(value, reason)
   })
 })
 
@@ -354,7 +552,7 @@ describe('no bypass', () => {
     push()
     state.author = { __typename: 'Bot', login: 'tolonglabs-release' }
     const value = record({ verdict: 'reject' })
-    state.checks = []
+    state.github = { runs: [], jobs: [], checks: [] }
     expectHold(value, 'verdict_reject', 'check_missing:check')
   })
 })
@@ -389,7 +587,7 @@ describe('tree logic', () => {
     expect(gate('facts', '--pr', '7', '--out', join(root, 'f.json')).out.reasons).toContain('rebase_tree_differs')
   })
 
-  it('passes a landed rebase with the same tree and fails a changed one', () => {
+  it('answers same_tree or different_tree, never proceed', () => {
     git('switch', '-q', 'main')
     base = commit({ 'c.txt': 'main\n' })
     push()
@@ -401,28 +599,52 @@ describe('tree logic', () => {
     git('push', '-qf', 'origin', 'main')
     const pass = gate('landed', '--record', path, '--commit', same)
     expect(pass.code).toBe(0)
+    expect(pass.out.decision).toBe('same_tree')
     expect(pass.out.landed).toBe(value.facts.tree)
 
     const changed = commit({ 'b.txt': 'edited\n' })
     git('push', '-qf', 'origin', 'main')
     const fail = gate('landed', '--record', path, '--commit', changed)
     expect(fail.code).toBe(1)
-    expect(fail.out).toMatchObject({ reasons: ['landed_tree_differs'], tree: value.facts.tree })
+    expect(fail.out).toMatchObject({
+      decision: 'different_tree',
+      reasons: ['landed_tree_differs'],
+      tree: value.facts.tree
+    })
     expect(fail.out.landed).toBe(git('rev-parse', `${changed}^{tree}`))
     expect(gate('landed', '--record', path, '--commit', head).out.reasons).toEqual(['commit_not_on_main'])
     expect(gate('landed', '--record', path, '--commit', same.slice(0, 7)).out.reasons).toEqual(['commit_not_full_sha'])
   })
 })
 
-describe('unavailable dependencies', () => {
-  it.each(['repo view', 'graphql', '/activity?', '/check-runs?', 'users/'])('exits 2 when %s fails', (call) => {
-    const value = record(person('reviewer-one'))
-    state.down = call
-    const answer = check(value)
-    expect(answer.code).toBe(2)
-    expect(answer.out).toMatchObject({ decision: 'hold', reasons: ['dependency_unavailable'] })
-    expect(answer.raw).not.toContain('secret-token')
+describe('landed refuses a record that did not pass', () => {
+  it.each([
+    [{ verdict: 'reject' as const }, 'verdict_reject'],
+    [{ openFindings: ['broken'] }, 'open_findings']
+  ])('holds for %o though the trees match', (review, reason) => {
+    const path = join(root, 'record.json')
+    writeFileSync(path, JSON.stringify(record(review)))
+    git('switch', '-q', 'main')
+    git('cherry-pick', head)
+    git('push', '-qf', 'origin', 'main')
+    const answer = gate('landed', '--record', path, '--commit', git('rev-parse', 'HEAD'))
+    expect(answer.code).toBe(1)
+    expect(answer.out).toMatchObject({ decision: 'hold', reasons: [reason] })
   })
+})
+
+describe('unavailable dependencies', () => {
+  it.each(['repo view', 'graphql', '/activity?', '/check-runs?', '/actions/runs?', '/jobs?', 'users/'])(
+    'exits 2 when %s fails',
+    (call) => {
+      const value = record(person('reviewer-one'))
+      state.down = call
+      const answer = check(value)
+      expect(answer.code).toBe(2)
+      expect(answer.out).toMatchObject({ decision: 'hold', reasons: ['dependency_unavailable'] })
+      expect(answer.raw).not.toContain('secret-token')
+    }
+  )
 
   it('exits 2 on a response with an unknown field', () => {
     const value = record()
