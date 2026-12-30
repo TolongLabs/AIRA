@@ -165,6 +165,24 @@ export interface SetupProgress {
   next: 'model' | 'whatsapp' | 'chat' | 'reply' | 'confirm' | null
 }
 
+/** A truncated or malformed success is a failed read, never a half-filled progress object. */
+function setupAnswer(value: unknown): SetupProgress {
+  const answer = value as Partial<SetupProgress> | null
+  const done = answer?.milestones
+  const open = answer?.state === 'open'
+  const valid =
+    answer?.schemaVersion === 1 &&
+    (open || answer.state === 'complete') &&
+    (open ? answer.completedBy === null : ['owner', 'existing'].includes(answer.completedBy!)) &&
+    (open ? ['model', 'whatsapp', 'chat', 'reply', 'confirm'].includes(answer.next!) : answer.next === null) &&
+    typeof done?.model === 'boolean' &&
+    typeof done.whatsapp === 'boolean' &&
+    typeof done.chat === 'boolean' &&
+    ['none', 'generated', 'sent'].includes(done.reply)
+  if (!valid) throw new CoreError(502, 'setup_unavailable')
+  return answer as SetupProgress
+}
+
 export interface CoreConfigStatus {
   appliedRevision: string | null
   currentRevision: string | null
@@ -312,8 +330,8 @@ export const core = {
   /** Deployment activation readback: opaque revisions and status only, no values or paths. */
   config: () => call<CoreConfigStatus>('/api/config'),
   /** Standalone first-run progress. Confirm records that the owner saw the reply on WhatsApp. */
-  setup: () => call<SetupProgress>('/api/setup'),
-  confirmSetup: () => post<SetupProgress>('/api/setup/confirm', {}),
+  setup: () => call<unknown>('/api/setup').then(setupAnswer),
+  confirmSetup: () => post<unknown>('/api/setup/confirm', {}).then(setupAnswer),
   /** Standalone model revisions: sanitized saved/applied pairs, revision ids and activation status. */
   standaloneConfig: () => call<StandaloneConfigState>('/api/standalone-config'),
   /** Save a standalone model revision. The reply is the readback, not proof of activation. */

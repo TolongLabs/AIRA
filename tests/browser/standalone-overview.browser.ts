@@ -5,9 +5,13 @@ import type { AddressInfo } from 'node:net'
 import { join, resolve } from 'node:path'
 import { chromium, type Page } from 'playwright'
 import { expect, it } from 'vitest'
-import type { App } from '../../src/app.js'
-import { ensureChat, setChatStatus } from '../../src/settings/chats.js'
+import { type App, createApp } from '../../src/app.js'
+import { createStandaloneModelStore } from '../../src/config/standalone-models.js'
+import { createLogger } from '../../src/records/logger.js'
+import { ensureChat, listChats, setChatStatus } from '../../src/settings/chats.js'
+import { setSetting } from '../../src/settings/settings.js'
 import { queueModel, startApp } from '../support/app.js'
+import { testConfig } from '../support/core.js'
 import { tmpDir } from '../support/tmp.js'
 
 const destinations = ['Overview', 'Chats', 'Character Studio', 'Library', 'Automations', 'Markets', 'System']
@@ -191,5 +195,193 @@ it('matches the host Overview and navigation, and keeps unsupported views off th
   } finally {
     await browser.close()
     host.server.close()
+  }
+}, 120_000)
+
+it('keeps the setup views truthful and the cards still while the installation changes', async () => {
+  const root = tmpDir('aira-browser-progress-')
+  const config = testConfig((value) => {
+    value.storage.path = root
+    value.storage.minFreeMb = 2
+    value.storage.criticalFreeMb = 1
+    value.gateway.hostDataDir = root
+    value.memory.enabled = 'off'
+    value.turn.batchMs = 20
+  })
+  const store = createStandaloneModelStore(root, config)
+  const saved = store.save({
+    expectedRevision: null,
+    main: {
+      provider: 'openai-compatible',
+      model: 'fixture-model',
+      baseUrl: 'http://127.0.0.1:12345/v1',
+      effort: '',
+      deepEffort: '',
+      usdPerMTokIn: 0,
+      usdPerMTokOut: 0,
+      usdPerMTokCached: 0,
+      apiKey: 'synthetic-progress-key'
+    },
+    fallback: null
+  })
+  store.requestActivation({ expectedRevision: saved.savedRevision })
+  const app = await createApp({
+    config,
+    env: { AIRA_INSTALL_MODE: 'standalone' },
+    siteDir: resolve('site/dist'),
+    clients: { main: queueModel([{ text: 'fixture reply' }]) },
+    logger: createLogger({ level: 'error', module: 'test', sink: () => undefined })
+  })
+  const gatewayPort = (await app.listen(0, '127.0.0.1')).port
+  const origin = `http://127.0.0.1:${(await app.listenSite(0, '127.0.0.1')).port}`
+  app.completeStartup()
+  const token = readFileSync(join(root, 'standalone', 'owner.token'), 'utf8').trim()
+  const gatewayToken = readFileSync(join(root, 'standalone', 'gateway.token'), 'utf8').trim()
+  async function send(path: string, body: unknown) {
+    const response = await fetch(`http://127.0.0.1:${gatewayPort}/v1/aira/${path}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${gatewayToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    })
+    expect(response.status).toBe(200)
+  }
+  const route = (action: 'connect' | 'disconnect') =>
+    send('attach-check', { schemaVersion: 1, adapterVersion: 'hermes-v0.23.4', profile: 'fixture', action })
+  const turn = (mid: string) =>
+    send('turn', {
+      schemaVersion: 1,
+      profile: 'fixture',
+      platform: 'whatsapp',
+      kind: 'dm',
+      chat: 'fixture-progress',
+      sender: 'fixture-progress',
+      mid,
+      text: 'hello'
+    })
+  const record = (state: 'open' | 'complete', completedBy: 'existing' | null) =>
+    writeFileSync(
+      join(root, 'standalone', 'setup.json'),
+      JSON.stringify({ schemaVersion: 1, state, completedBy, at: new Date().toISOString() })
+    )
+  const browser = await chromium.launch()
+  try {
+    await route('connect')
+    const context = await browser.newContext({ viewport: { width: 1440, height: 1400 }, reducedMotion: 'reduce' })
+    const page = await context.newPage()
+    const hostRequests: string[] = []
+    page.on('request', (request) => {
+      const { pathname } = new URL(request.url())
+      const hostRoute = pathname.startsWith('/owner-api/') && !pathname.startsWith('/owner-api/core/')
+      if (hostRoute || pathname.startsWith('/api/')) hostRequests.push(pathname)
+    })
+    const strip = page.getByRole('region', { name: 'Setup', exact: true })
+    const board = page.locator('.operations-board')
+    const refocus = () => page.evaluate("window.dispatchEvent(new Event('focus'))")
+    const nav = (name: string) => page.locator('aside nav').getByRole('link', { name, exact: true }).click()
+
+    await page.goto(origin + '/app/preview/overview')
+    await page.getByPlaceholder('owner token').fill(token)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    const first = 'Message the Bot First, Then Enable the Chat with a Character'
+    await strip.getByText(first, { exact: true }).waitFor()
+
+    // The install mode is read once: a later change of the document hint selects nothing.
+    for (const change of [
+      "document.documentElement.dataset.airaInstallMode = 'legacy'",
+      "document.documentElement.removeAttribute('data-aira-install-mode')"
+    ]) {
+      await page.evaluate(change)
+      await nav('Chats')
+      await nav('Overview')
+      await board.getByText('No Host Library on This Installation', { exact: true }).waitFor()
+    }
+    expect(hostRequests).toEqual([])
+
+    for (const body of ['{"schemaVersion":1,', '{}']) {
+      await page.route('**/owner-api/core/setup', (r) => r.fulfill({ contentType: 'application/json', body }))
+      await refocus()
+      await page.reload()
+      await strip.getByText('Setup Progress Unavailable', { exact: true }).waitFor()
+      expect(await board.locator('h2').allTextContents()).toEqual(headings)
+      await page.unroute('**/owner-api/core/setup')
+      await strip.getByRole('button', { name: 'Retry' }).click()
+      await strip.getByText(first, { exact: true }).waitFor()
+    }
+
+    await turn('m1')
+    await refocus()
+    await strip.getByText('Enable a Chat with a Character', { exact: true }).waitFor()
+    setSetting(app.storage, { level: 'global', scope: '', key: 'character', value: 'example', actor: 'test' })
+    setChatStatus(app.storage, { chatId: listChats(app.storage)[0]!.chatId, status: 'active', actor: 'test' })
+    await turn('m2')
+
+    // A selected day that leaves the returned range hands the tab stop to the latest day.
+    let month = '01'
+    await page.route('**/owner-api/core/activity', (r) =>
+      r.fulfill({ json: { start: `2026-${month}-01`, today: `2026-${month}-10`, counts: [] } })
+    )
+    await refocus()
+    const day = (label: RegExp) => board.getByRole('button', { name: label })
+    await day(/^Jan 2 \(UTC\)/).focus()
+    month = '02'
+    await refocus()
+    await day(/^Feb 10 /).waitFor()
+    expect(await board.locator('.traffic-grid button[tabindex="0"]').count()).toBe(1)
+    expect(await day(/^Feb 10 /).getAttribute('tabindex')).toBe('0')
+    await page.unroute('**/owner-api/core/activity')
+
+    // The cards keep their size when the strip leaves.
+    await page.reload()
+    await strip.getByRole('button', { name: 'I received the reply' }).waitFor()
+    await board.getByText('3 of 3 Online', { exact: true }).waitFor()
+    const before = await cards(page)
+    await capture(page, 'tall-with-strip')
+    await strip.getByRole('button', { name: 'I received the reply' }).click()
+    await strip.waitFor({ state: 'hidden' })
+    for (const [index, box] of (await cards(page)).entries())
+      for (const side of ['x', 'width', 'height'] as const)
+        expect(Math.abs(box[side] - before[index]![side]), `${headings[index]} ${side}`).toBeLessThanOrEqual(1)
+
+    // Service Health: one refresh reads progress and diagnostics, and completion does not freeze the milestones.
+    record('open', null)
+    await page.goto(origin + '/app/preview/system/health')
+    const listed = (text: string) => page.getByRole('listitem').filter({ hasText: text })
+    const refresh = page.getByRole('button', { name: 'Refresh status' })
+    await listed('WhatsApp Route: Done').waitFor()
+    await route('disconnect')
+    await refresh.click()
+    await listed('WhatsApp Route: Not Done').waitFor()
+    await route('connect')
+    await refresh.click()
+    await page.getByRole('button', { name: 'I received the reply' }).click()
+    await listed('Reply Received: Done').waitFor()
+    await route('disconnect')
+    await refocus()
+    await listed('WhatsApp Route: Not Done').waitFor()
+    await listed('Reply Received: Done').waitFor()
+
+    // A failed health refresh withdraws what the earlier answer showed.
+    await route('connect')
+    await refresh.click()
+    const profile = page.getByRole('definition').getByText('fixture', { exact: true })
+    await profile.waitFor()
+    const roles = page.getByRole('heading', { name: 'Model Roles', exact: true })
+    await roles.waitFor()
+    await page.route('**/owner-api/core/health', (r) => r.fulfill({ status: 503, json: { error: 'unavailable' } }))
+    await refresh.click()
+    await page.getByText('Core Diagnostics Unavailable', { exact: true }).waitFor()
+    await page.getByText('Hermes Route Unavailable', { exact: true }).waitFor()
+    expect(await roles.count()).toBe(0)
+    expect(await profile.count()).toBe(0)
+    await page.unroute('**/owner-api/core/health')
+
+    record('complete', 'existing')
+    await page.reload()
+    await listed('Setup Skipped Because AIRA Was Already in Use').waitFor()
+    expect(await listed('Reply Received').count()).toBe(0)
+    expect(hostRequests).toEqual([])
+  } finally {
+    await browser.close()
+    await app.close()
   }
 }, 120_000)

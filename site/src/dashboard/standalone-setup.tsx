@@ -15,7 +15,7 @@ import {
 } from '@/lib/core'
 import { Loading } from './loading'
 import { dashboardHref } from './navigation'
-import { setupAction, setupSteps } from './setup-progress'
+import { setupSteps } from './setup-progress'
 import { SetupControl, SetupUnavailable, useSetup } from './setup-strip'
 
 /* Standalone first-run views (docs/trd/site.md#standalone-first-run). They use
@@ -51,7 +51,10 @@ function useStandaloneSnapshot() {
         if (live && id === generation.current) setHealth(value)
       },
       () => {
-        if (live && id === generation.current) setHealthError(true)
+        if (!live || id !== generation.current) return
+        // The earlier answer no longer describes the core: its roles and route receipt go with it.
+        setHealth(null)
+        setHealthError(true)
       }
     )
     core.standaloneConfig().then(
@@ -176,8 +179,7 @@ function StatusList({
   )
 }
 
-function SetupList() {
-  const setup = useSetup()
+function SetupList({ setup, refresh }: { setup: ReturnType<typeof useSetup>; refresh: () => void }) {
   return (
     <section className="dashboard-pane">
       <h2 className="dashboard-pane-title">Setup Progress</h2>
@@ -186,9 +188,7 @@ function SetupList() {
           <ol className="m-0 flex flex-col gap-2 p-0">
             {setupSteps(setup.progress).map((step) => (
               <li key={step.label} className="flex flex-wrap items-baseline gap-x-2">
-                <span>
-                  {step.label}: {step.done ? 'Done' : 'Not Done'}
-                </span>
+                <span>{step.done === null ? step.label : `${step.label}: ${step.done ? 'Done' : 'Not Done'}`}</span>
                 {step.path && (
                   <a className="underline" href={dashboardHref(step.path)}>
                     {step.link}
@@ -203,14 +203,14 @@ function SetupList() {
           </p>
           {setup.progress.next && (
             <div className="flex flex-wrap items-center gap-2">
-              <p className="m-0">{setupAction(setup.progress)}</p>
+              <p className="m-0">{setup.action}</p>
               {/* The route step is finished on this page, with the Hermes commands below. */}
               {setup.progress.next !== 'whatsapp' && <SetupControl setup={setup} />}
             </div>
           )}
         </>
       ) : setup.error ? (
-        <SetupUnavailable error={setup.error} reload={setup.reload} />
+        <SetupUnavailable error={setup.error} reload={refresh} />
       ) : (
         <Loading>Loading setup progress…</Loading>
       )}
@@ -220,6 +220,11 @@ function SetupList() {
 
 export function StandaloneHealth() {
   const { health, healthError, config, configError, reload } = useStandaloneSnapshot()
+  const setup = useSetup()
+  const refresh = () => {
+    reload()
+    setup.reload()
+  }
   const roles = health ? Object.entries(health.roles ?? {}) : []
   const breakerCount = roles.filter(([, role]) => role.breakerOpen).length
   const roleLabels: Record<string, string> = {
@@ -230,7 +235,7 @@ export function StandaloneHealth() {
   }
   return (
     <div className="system-health">
-      <SetupList />
+      <SetupList setup={setup} refresh={refresh} />
       <section className="dashboard-pane health-diagnostics">
         <h2 className="dashboard-pane-title">Core Diagnostics</h2>
         {!health && !healthError ? (
@@ -238,7 +243,7 @@ export function StandaloneHealth() {
         ) : healthError || !health ? (
           <div role="alert">
             <p>Core Diagnostics Unavailable</p>
-            <Button size="sm" onClick={reload}>
+            <Button size="sm" onClick={refresh}>
               Retry
             </Button>
           </div>
@@ -277,9 +282,9 @@ export function StandaloneHealth() {
           <Loading>Loading Hermes status…</Loading>
         ) : !health?.hermes ? (
           <>
-            <p role="status">No Verified Hermes Route Reported</p>
+            <p role="status">{healthError ? 'Hermes Route Unavailable' : 'No Verified Hermes Route Reported'}</p>
             <HermesCommands profile={null} />
-            <Button size="sm" variant="outline" onClick={reload}>
+            <Button size="sm" variant="outline" onClick={refresh}>
               Refresh status
             </Button>
           </>
@@ -296,7 +301,7 @@ export function StandaloneHealth() {
               <dd>{formatTime(health.hermes.verifiedAt)}</dd>
             </dl>
             <HermesCommands profile={health.hermes.profile} />
-            <Button size="sm" variant="outline" onClick={reload}>
+            <Button size="sm" variant="outline" onClick={refresh}>
               Refresh status
             </Button>
           </>
