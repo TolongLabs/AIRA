@@ -376,6 +376,13 @@ async def before_hermes(adapter, messages):
     return previous + sorted(released, key=lambda m: positions.get(id(m), -1))
 
 
+async def _end(group):
+    tasks = list(group)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def _worker(adapter, state):
     try:
         while getattr(adapter, "_running", True) and not getattr(adapter, "_shutting_down", False):
@@ -392,12 +399,12 @@ async def _worker(adapter, state):
                 for task in pause:
                     task.cancel()
     finally:
-        # A queue that is ending can still make a notice, so the notices end after all queues did.
-        for group in (state.drains, state.notices):
-            tasks = list(group)
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+        # A queue that is ending can still make a notice, so the notices end after all queues did. That holds too when
+        # a cancel meets this cleanup: gather passes it on and raises only once every one of its tasks has ended.
+        try:
+            await _end(state.drains)
+        finally:
+            await _end(state.notices)
 
 
 async def _probe(adapter, route, body=None):
