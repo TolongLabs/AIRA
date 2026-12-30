@@ -466,14 +466,12 @@ def _owner_ready(home, mode, bindings, timeout=5):
 
 
 def same_core(home, manifest, project, container, bindings):
-    """Whether the core that was observed is still the one behind its port: a project that lists exactly our file, the
-    same container still running, and the same mapping. A RunError when Docker cannot say."""
+    """Whether the core that was observed is still the one behind its port: a project that lists exactly our file, and
+    the same container still running with the same mapping. A RunError when Docker cannot say. One answer decides the
+    last two, so nothing can change between them."""
     if _project(home, manifest, strict=True) != project:
         return False
-    entries = compose.ps_entries(home, project, strict=True)
-    if [(entry["ID"], entry["State"]) for entry in entries] != [(container, "running")]:
-        return False
-    return compose.published_bindings(home, project, strict=True) == bindings
+    return compose.live_bindings(container) == bindings
 
 
 def observe(home, manifest, quick=True, strict=False):
