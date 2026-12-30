@@ -3,7 +3,7 @@ import type { SetupProgress } from '../lib/core.js'
 /** The finished steps in order (docs/trd/site.md#setup-progress). Confirmation is the last one. */
 export function setupSteps({ state, completedBy, milestones }: SetupProgress) {
   return [
-    { label: 'Reply Model', done: milestones.model, path: 'system/settings', link: 'System Settings' },
+    { label: 'Reply Model', done: milestones.model, path: 'system/settings', link: 'Host Settings' },
     { label: 'WhatsApp Route', done: milestones.whatsapp, path: 'system/health', link: 'Service Health' },
     { label: 'Chat with a Character', done: milestones.chat, path: 'chats', link: 'Chats' },
     { label: 'First Reply', done: milestones.reply !== 'none', path: 'chats', link: 'Chats' },

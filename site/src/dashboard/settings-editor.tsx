@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { HostSettingsSnapshot, ConfigField } from '../../../src/config/dashboard-types'
 import { Button, Input, Textarea } from '@/components/ui'
 import { FormSelect } from './form-select'
+import { ModelRoleFields, providerOptions, RouteForm } from './model-role-fields'
 
 export type SaveSettings = (payload: Record<string, unknown>) => Promise<boolean>
 
@@ -251,11 +252,11 @@ export function ModelEditor({
   return (
     <section className="dashboard-pane core-router">
       <div className="core-model-heading">
-        <h2>AIRA router</h2>
+        <h2>AIRA Router</h2>
         <span data-configured={!!host.router.legacy?.available}>{host.router.legacy?.status ?? 'Unavailable'}</span>
       </div>
       <div className="core-model-heading">
-        <h2>Core Claude Code runner</h2>
+        <h2>Core Claude Code Runner</h2>
         <span data-configured={host.router.available}>{host.router.status}</span>
       </div>
       {!draft ? (
@@ -269,106 +270,79 @@ export function ModelEditor({
           Edit reply routes
         </Button>
       ) : (
-        <form
-          className="core-edit-form"
-          onSubmit={async (e) => {
-            e.preventDefault()
+        <RouteForm
+          onSubmit={async () => {
             if (await save({ group: 'llm', changes: draft, revision: base })) edit(null)
           }}
-        >
-          <div className="core-model-grid">
-            {(['main', 'fallback'] as const).map((role) => {
-              const route = role === 'main' ? 'transport' : 'fallbackTransport'
-              const set = (k: string, v: string) => edit({ ...draft, [k]: v })
-              const wrapper = get(route) === 'subscription'
-              const legacy = !wrapper && get(role + '.provider') === 'aira-router'
-              return (
-                <fieldset key={role}>
-                  <legend>{role === 'main' ? 'Primary' : 'Fallback'} model</legend>
-                  <label>
-                    Route
-                    <FormSelect
-                      label={role + ' route'}
-                      value={legacy ? 'aira-router' : get(route)}
-                      options={options}
-                      onChange={(v) => {
-                        const next = { ...draft, [route]: v === 'aira-router' ? 'api' : v }
-                        if (v === 'aira-router') {
-                          next[role + '.provider'] = 'aira-router'
-                          next[role + '.model'] = 'aira'
-                        } else if (get(role + '.provider') === 'aira-router') {
-                          next[role + '.provider'] = 'openai-compatible'
-                          next[role + '.model'] = ''
-                        }
-                        if (v === 'subscription' && fields[route]?.value !== 'subscription') next[role + '.model'] = ''
-                        edit(next)
-                      }}
-                    />
-                  </label>
-                  {!wrapper && !legacy && (
-                    <label>
-                      API provider
-                      <FormSelect
-                        label={role + ' API provider'}
-                        value={get(role + '.provider')}
-                        options={[
-                          { value: 'anthropic', label: 'Anthropic' },
-                          { value: 'openai-compatible', label: 'OpenAI-compatible' }
-                        ]}
-                        onChange={(v) => set(role + '.provider', v)}
-                      />
-                    </label>
-                  )}
-                  {(legacy ? [] : ['model', 'effort', 'deepEffort', ...(!wrapper ? ['baseUrl'] : [])]).map((k) => (
-                    <label key={k}>
-                      {
-                        (
-                          {
-                            model: 'Model ID',
-                            effort: 'Normal effort',
-                            deepEffort: 'Deep effort',
-                            baseUrl: 'API endpoint'
-                          } as Record<string, string>
-                        )[k]
+          roles={(['main', 'fallback'] as const).map((role) => {
+            const route = role === 'main' ? 'transport' : 'fallbackTransport'
+            const set = (k: string, v: string) => edit({ ...draft, [k]: v })
+            const wrapper = get(route) === 'subscription'
+            const legacy = !wrapper && get(role + '.provider') === 'aira-router'
+            return (
+              <ModelRoleFields
+                key={role}
+                role={role}
+                route={{
+                  value: legacy ? 'aira-router' : get(route),
+                  options,
+                  onChange: (v) => {
+                    const next = { ...draft, [route]: v === 'aira-router' ? 'api' : v }
+                    if (v === 'aira-router') {
+                      next[role + '.provider'] = 'aira-router'
+                      next[role + '.model'] = 'aira'
+                    } else if (get(role + '.provider') === 'aira-router') {
+                      next[role + '.provider'] = 'openai-compatible'
+                      next[role + '.model'] = ''
+                    }
+                    if (v === 'subscription' && fields[route]?.value !== 'subscription') next[role + '.model'] = ''
+                    edit(next)
+                  }
+                }}
+                provider={
+                  !wrapper && !legacy
+                    ? {
+                        value: get(role + '.provider'),
+                        options: providerOptions,
+                        onChange: (v) => set(role + '.provider', v)
                       }
-                      <Input
-                        aria-label={role + ' ' + k}
-                        value={get(role + '.' + k)}
-                        placeholder={
-                          k === 'baseUrl'
-                            ? fields[role + '.baseUrl']?.display
-                            : k === 'model' && wrapper
-                              ? 'Claude Code default'
-                              : undefined
-                        }
-                        onChange={(e) => set(role + '.' + k, e.target.value)}
-                      />
-                    </label>
-                  ))}
-                </fieldset>
-              )
-            })}
-          </div>
-          <div className="core-actions">
-            <Button
-              type="submit"
-              disabled={
-                disabled ||
-                !Object.keys(draft).length ||
-                (get('transport') === 'subscription' && get('fallbackTransport') === 'subscription') ||
-                (get('transport') === 'api' &&
-                  get('fallbackTransport') === 'api' &&
-                  get('main.provider') === 'aira-router' &&
-                  get('fallback.provider') === 'aira-router')
-              }
-            >
-              Save routes
-            </Button>
-            <Button type="button" disabled={disabled} onClick={() => edit(null)}>
-              Cancel
-            </Button>
-          </div>
-        </form>
+                    : undefined
+                }
+                fields={legacy ? [] : ['model', 'effort', 'deepEffort', ...(!wrapper ? (['baseUrl'] as const) : [])]}
+                value={(k) => get(role + '.' + k)}
+                placeholder={(k) =>
+                  k === 'baseUrl'
+                    ? fields[role + '.baseUrl']?.display
+                    : k === 'model' && wrapper
+                      ? 'Claude Code default'
+                      : undefined
+                }
+                onChange={(k, v) => set(role + '.' + k, v)}
+              />
+            )
+          })}
+          actions={
+            <>
+              <Button
+                type="submit"
+                disabled={
+                  disabled ||
+                  !Object.keys(draft).length ||
+                  (get('transport') === 'subscription' && get('fallbackTransport') === 'subscription') ||
+                  (get('transport') === 'api' &&
+                    get('fallbackTransport') === 'api' &&
+                    get('main.provider') === 'aira-router' &&
+                    get('fallback.provider') === 'aira-router')
+                }
+              >
+                Save routes
+              </Button>
+              <Button type="button" disabled={disabled} onClick={() => edit(null)}>
+                Cancel
+              </Button>
+            </>
+          }
+        />
       )}
     </section>
   )

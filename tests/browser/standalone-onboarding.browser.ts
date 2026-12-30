@@ -50,6 +50,10 @@ it('walks standalone setup, saves private credentials and verifies activation af
       await mkdir(folder, { recursive: true })
       await page.screenshot({ path: resolve(folder, name + '.png'), animations: 'disabled' })
     }
+    async function choose(provider: string) {
+      await page.locator('#standalone-main-provider').click()
+      await page.getByRole('option', { name: provider, exact: true }).click()
+    }
     const hostRequests: string[] = []
     await page.route('**/*', (route) => {
       const url = new URL(route.request().url())
@@ -68,10 +72,10 @@ it('walks standalone setup, saves private credentials and verifies activation af
     await page.goto(origin + '/app/preview/system/health')
     await page.getByText('aira attach-hermes --profile default --dry-run', { exact: true }).waitFor()
     await page.goto(origin + '/app/preview/overview')
-    await page.getByRole('link', { name: 'System Settings', exact: true }).click()
+    await page.getByRole('link', { name: 'Host Settings', exact: true }).click()
     const secret = 'synthetic-onboarding-key-canary'
     const mediaSecret = 'synthetic-onboarding-media-canary'
-    await page.locator('#standalone-main-provider').fill('openai-compatible')
+    await choose('OpenAI-Compatible')
     await page.locator('#standalone-main-model').fill('fixture-model')
     await page.locator('#standalone-main-base').fill('http://127.0.0.1:12345/v1')
     const images = page.getByRole('switch', { name: 'Send images to the main model' })
@@ -117,7 +121,7 @@ it('walks standalone setup, saves private credentials and verifies activation af
     expect(await images.getAttribute('aria-checked')).toBe('false')
     await modelField.fill('fixture-model')
     expect(await images.getAttribute('aria-checked')).toBe('true')
-    await page.locator('#standalone-main-provider').fill('anthropic')
+    await choose('Anthropic')
     expect(await images.getAttribute('aria-checked')).toBe('true')
     await images.click()
     await page.getByRole('button', { name: 'Save revision' }).click()
@@ -286,7 +290,7 @@ it('walks standalone setup, saves private credentials and verifies activation af
     await page.setViewportSize({ width: 1440, height: 810 })
     await page.goto(origin + '/app/preview/overview')
     await page.getByRole('link', { name: 'System', exact: true }).click()
-    await page.getByRole('link', { name: 'System Settings', exact: true }).first().click()
+    await page.getByRole('link', { name: 'Host Settings', exact: true }).first().click()
     await page.locator('#standalone-main-model').waitFor()
     expect(await page.getByRole('switch', { name: 'Use a media model' }).count()).toBe(0)
     await page.getByRole('button', { name: 'Save revision' }).click()
@@ -386,7 +390,7 @@ it('keeps the shared Overview and one setup strip from first run until the owner
     await page.getByPlaceholder('owner token').fill(token)
     await page.getByRole('button', { name: 'Sign in' }).click()
     await step(0, 'Configure the Main Model')
-    await strip.getByRole('link', { name: 'System Settings', exact: true }).waitFor()
+    await strip.getByRole('link', { name: 'Host Settings', exact: true }).waitFor()
     await page.getByRole('heading', { level: 1, name: 'Overview', exact: true }).waitFor()
     await board.getByRole('heading', { level: 2, name: 'Service Health', exact: true }).waitFor()
     expect(await cardTitles()).toEqual(order)
@@ -427,7 +431,7 @@ it('keeps the shared Overview and one setup strip from first run until the owner
     await strip.getByRole('link', { name: 'Service Health', exact: true }).click()
     await page.getByRole('heading', { name: 'Setup Progress', exact: true }).waitFor()
     for (const [text, link, href] of [
-      ['Reply Model: Done', 'System Settings', 'system/settings'],
+      ['Reply Model: Done', 'Host Settings', 'system/settings'],
       ['WhatsApp Route: Not Done', 'Service Health', 'system/health'],
       ['Chat with a Character: Not Done', 'Chats', 'chats'],
       ['First Reply: Not Done', 'Chats', 'chats']
