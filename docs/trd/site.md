@@ -640,16 +640,29 @@ advanced path. A legacy installation shows neither pane and requests no such rou
 - **Reading the state:** the pane reads the state on load, on focus and after each action. It reads once a second only
   in `awaiting_scan` and only while the page is visible. An answer with an older generation than the one shown, or one
   that a later request has overtaken, is dropped.
+- **Checked answers:** a state or code answer that is malformed, truncated or inconsistent is a failed read, never a
+  state. An open attempt has an id and an expiry, `account` appears in `linked_unapproved` and `ready` only, an ended
+  state has a reason, and `modules` has `size` times `size` bits.
 - **Code:** the pane requests it for the open attempt, again after its own expiry, and draws it as inline SVG with dark
   modules on white and a four-module border in both themes. The accessible name is `WhatsApp Pairing Code`. The pane
-  forgets the code when the state changes, the attempt ends, the page is hidden or the pane closes. The code never
-  enters the URL, storage, a title, a log, the clipboard or a download.
-- **Two tabs:** each action sends the generation or attempt the owner saw. After a refusal the pane shows the current
-  state and says that it changed elsewhere. It never repeats the action itself.
+  forgets the code when the state changes, the attempt ends, the code or the attempt expires, the page is hidden or the
+  pane closes. The code never enters the URL, storage, a title, a log, the clipboard or a download.
+- **Time:** the remaining time is the server's expiry minus the `Date` header of the same answer, counted on the
+  browser's monotonic clock. A wrong browser clock neither hides a valid code nor keeps an expired one.
+- **Actions:** each action sends the generation or attempt the owner saw. The pane never confirms an attempt or account
+  other than the one shown, and the Confirm control names the number. A control is replaced when its attempt changes.
+- **Refused and unknown results:** after a 4xx refusal, or a Cancel that another attempt has overtaken, the pane shows
+  the current state and says that it changed elsewhere. A 5xx, lost or malformed answer to an action, or none within
+  15 seconds, is an unknown result: the pane says so and allows no action until a state read that started afterwards
+  succeeds. The pane never repeats an action itself.
+- **Two tabs:** the rules above hold when another tab cancels, confirms, unlinks or starts an attempt.
 - **Unlink:** it asks once in the shared confirmation dialog. Afterwards the pane tells the owner to remove the device
   under **Linked devices** on the phone.
-- **Errors:** `whatsapp_unavailable` says that the private WhatsApp state is damaged and that nothing was changed. An
-  unreachable core offers Retry. A refused credential follows the shared sign-in.
+- **Setup:** when the state moves, Setup Progress above the pane reads again at once.
+- **Errors:** `whatsapp_unavailable` says that the private WhatsApp state is damaged or was replaced and that AIRA
+  changed no file. It names the [recovery](whatsapp-runtime.md#recovery-and-removal) and offers no action. An
+  unreachable core offers Retry. A refused credential withdraws the state, the number and the code at once, then follows
+  the shared sign-in. A pending answer restores nothing.
 
 The phone steps are one ordered list: open WhatsApp on the bot phone, open **Settings**, then **Linked devices**, then
 **Link a device**, and scan. The warning says that WhatsApp can restrict automated accounts and advises a dedicated
