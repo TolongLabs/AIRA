@@ -1,6 +1,8 @@
 name: graph
 
 on:
+  schedule:
+    - cron: '0 2 * * *'
   workflow_dispatch:
 
 permissions:
@@ -27,44 +29,16 @@ jobs:
         with:
           ref: main
           clean: true
+          # The batch compares main with the commit the graph was built at.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install Graphify
-        run: pipx install 'graphifyy[sql]==0.9.71'
+        run: pipx install "$(cat scripts/ci/graphify-requirement.txt)"
 
       - name: Rebuild and validate the graph
         id: rebuild
-        run: |
-          graphify update .
-          graph=graphify-out/graph.json
-          [[ -f "$graph" && ! -L "$graph" ]]
-          jq -es '
-            length == 1 and (.[0] |
-              type == "object" and
-              (.directed | type == "boolean") and (.multigraph | type == "boolean") and
-              (.graph | type == "object") and
-              (.nodes | type == "array" and length > 0 and all(.[]; (.id | type == "string" and length > 0))) and
-              (.links | type == "array") and
-              (INDEX(.nodes[]; .id) as $nodes |
-                ($nodes | length) == (.nodes | length) and
-                all(.links[]; (.source | type == "string") and (.target | type == "string") and
-                  $nodes[.source] != null and $nodes[.target] != null)))
-          ' "$graph" > /dev/null
-
-          # A clean checkout has no generated report, so Graphify can rewrite the commit stamp alone.
-          if git cat-file -e "HEAD:$graph"; then
-            previous="$RUNNER_TEMP/previous-graph.json"
-            git show "HEAD:$graph" > "$previous"
-            if jq -es 'map(del(.built_at_commit)) | .[0] == .[1]' "$previous" "$graph" > /dev/null; then
-              echo 'The graph is unchanged.'
-              exit 0
-            fi
-          fi
-
-          git add -- "$graph"
-          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -m "$GRAPH_TITLE"
-          echo 'changed=true' >> "$GITHUB_OUTPUT"
+        run: bash scripts/ci/graph-batch.sh
 
       # The release App opens the PR so GitHub runs its required checks.
       - name: Create release App token
