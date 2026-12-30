@@ -46,9 +46,18 @@ def _handlers(handler):
             signal.signal(number, previous)
 
 
+@contextlib.contextmanager
 def stop_signals():
-    """SIGTERM and SIGHUP unwind the stack, so every `finally` restores the terminal."""
-    return _handlers(_stop)
+    """SIGTERM and SIGHUP unwind the stack, so every `finally` restores the terminal.
+
+    Ctrl+C raises KeyboardInterrupt also when the caller handed this process an ignored SIGINT.
+    """
+    interrupt = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with _handlers(_stop):
+            yield
+    finally:
+        signal.signal(signal.SIGINT, interrupt)
 
 
 def default_signals():
