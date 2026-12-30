@@ -176,6 +176,7 @@ export function refusalText(code: string): string {
     grant_limit: 'The limit of approved chats is reached.',
     group_unavailable: 'Group chats cannot be approved yet.',
     binding_unavailable: 'The WhatsApp account is not connected.',
+    owner_token_required: 'The owner sign-in was refused, so the decision was not sent.',
     changed: 'Something changed during the approval. Nothing was approved.',
     load_failed: late,
     open_failed: late,

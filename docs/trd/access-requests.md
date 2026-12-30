@@ -217,8 +217,9 @@ Elsewhere the direct URL shows the capability notice of [Site](site.md), no link
   **Unblock** says that it approves nothing.
 - **Decisions:** every action uses the `nonce` and `policyRevision` of the row the owner sees. `stale_decision`,
   `stale_policy` and the character refusals keep the choice visible, read the list again and ask for a new decision. The
-  page never repeats a decision by itself. A 5xx answer or a lost response is an unknown result: the row allows no
-  action until a read that started afterwards succeeds. An older read never replaces a newer one.
+  page never repeats a decision by itself, also not after a sign-in. A 5xx answer or a lost response is an unknown
+  result: the row allows no action until a read that started afterwards succeeds. An older read never replaces a newer
+  one.
 
 ## Activation
 

@@ -603,7 +603,7 @@ The strip and the progress list follow these rules:
   a sign-in that stores nothing opens the prompt again. Several refusals at once share one prompt.
 - A request marked to be sent once is never sent again. Its 401 is returned to the caller as a refusal, whether the
   credential was replaced or is refused. A refusal of the current one still withdraws the readbacks and asks for the
-  sign-in, without holding the caller. Model writes and the live status refresh use this.
+  sign-in, without holding the caller. Model writes, the live status refresh and access decisions use this.
 - Every 403 is a refused address, whatever reason it names or fails to name. It says that the core refused the address,
   on every card, on Service Health and after a confirmation. It never blames the owner token.
 - A failed confirmation is shown beside the setup steps, worded about the past: the core did not accept it, or it may
