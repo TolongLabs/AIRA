@@ -292,7 +292,7 @@ it('words a refusal, holds an unknown result and never repeats or invents a deci
   const before = posts()
   await press(page, button(review, 'Approve DM'))
   await row(page, PHONE)
-    .getByText(/That character changed since you previewed it/)
+    .getByText(/That character changed since you chose it/)
     .waitFor()
   await review.getByRole('button', { name: /^Character, Example/ }).waitFor()
   expect(await button(review, 'Approve DM').isDisabled()).toBe(true)
