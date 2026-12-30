@@ -651,6 +651,11 @@ newly recognized wording, rather than reinterpret it as fresh authority; retain 
 replay tombstones. Do not rewrite or clear the frozen plan to force a retry. Durable public
 identification citations must remain valid under the previously deployed evidence parser.
 
+For [held messages during a core restart](system.md#while-the-legacy-photo-route-is-on), only the helper file changes.
+The `legacy-photo` patch revision, the route marker and the journal stay. The
+[runbook](../RUNBOOK.md#install-the-corrected-photo-helper) has the host steps. An older helper reads the same journal,
+so rollback restores the backed-up helper file; the deploy then defers again.
+
 Run the [owner source fixture](harness.md#web-photo-route-and-model-checks) before deploying. Supply the
 public pinned checkout and the separate seven-file reviewed owner baseline. Keep live profiles out of this test.
 
@@ -1018,8 +1023,10 @@ container is cleaned up: its containers and files are removed, and nothing is st
   before Docker releases it.
 - An agent command is held by the gateway for up to 30 seconds, longer than the switch. A waiting agent client connects
   again.
-- While the legacy photo route is on, defer as `photo_route_active`: that adapter gives up after 5 seconds. The owner
-  can accept that loss with `AIRA_DEPLOY_ACCEPT_PHOTO_LOSS=1` in the install's `.env`.
+- While the legacy photo route is on, defer as `photo_route_active` unless a
+  [corrected gateway helper is live](#corrected-gateway-helper-evidence). An older helper drops every message of an
+  authorized sender that arrives while the core does not answer, not only a photo request. The owner can accept that
+  loss with `AIRA_DEPLOY_ACCEPT_PHOTO_LOSS=1` in the install's `.env`.
 - Never rerun an old deploy job. A run from before this contract executes its own old script.
 - Logs name a failed command and its exit code, or a fixed category, never its output.
 - **The repository is public.** The runner takes only the `deploy` job, only on a push to `main`, inside the
@@ -1029,6 +1036,15 @@ container is cleaned up: its containers and files are removed, and nothing is st
 **The rehearsal command** is `bun tests/install/host-upgrade.ts --image <running image>`. It runs the real script
 against disposable containers under constant synthetic traffic, kills it at the worst points, and fails when a message
 is lost, repeated or answered twice. The model, the owner service, `systemctl` and the head of `main` are fakes.
+
+#### Corrected Gateway Helper Evidence
+
+A helper that [holds messages](system.md#while-the-legacy-photo-route-is-on) writes `gateway-helper.json`, holding
+`schemaVersion` 1 and its `routeId`, beside its route credential and rewrites it every 5 seconds while its route is
+active and usable. The deploy proceeds only when `<data>/legacy-photo/gateway-helper.json` names the route of
+`route.json` and was modified within the last 20 seconds. No older helper writes the file, and a stopped or rolled
+back helper stops refreshing it. A gateway whose `AIRA_PHOTO_TOKEN_FILE` is not in `<data>/legacy-photo/` gives no
+evidence, so the deploy keeps deferring.
 
 ### Standalone stable update
 

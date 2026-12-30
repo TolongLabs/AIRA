@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
@@ -189,6 +189,39 @@ describe('the data folder', () => {
     expect(await ops.photoRouteActive(file)).toBe(true)
     writeFileSync(join(dir, '.env'), 'AIRA_DEPLOY_ACCEPT_PHOTO_LOSS=1\n')
     expect(await ops.photoRouteActive(dataRoot)).toBe(false)
+  })
+
+  it('lets the photo route through only while a corrected helper keeps refreshing its evidence', async () => {
+    const { ops } = await hostOps(() => '')
+    const dataRoot = tmpDir()
+    const folder = join(dataRoot, 'legacy-photo')
+    mkdirSync(folder)
+    const route = join(folder, 'route.json')
+    const beat = join(folder, 'gateway-helper.json')
+    const id = '12345678-1234-4123-8123-123456789abc'
+    const write = (routeId: unknown, ageSeconds = 0, schemaVersion = 1) => {
+      writeFileSync(beat, JSON.stringify({ schemaVersion, routeId }))
+      const at = new Date(Date.now() - ageSeconds * 1000)
+      utimesSync(beat, at, at)
+    }
+    writeFileSync(route, JSON.stringify({ routeId: id }))
+    write(id)
+    expect(await ops.photoRouteActive(dataRoot)).toBe(false)
+    for (const [routeId, age, version] of [
+      [id, 30, 1],
+      [id, -60, 1],
+      ['12345678-1234-4123-8123-123456789abd', 0, 1],
+      [id, 0, 2],
+      [undefined, 0, 1]
+    ] as const) {
+      write(routeId, age, version)
+      expect(await ops.photoRouteActive(dataRoot)).toBe(true)
+    }
+    writeFileSync(beat, 'not json')
+    expect(await ops.photoRouteActive(dataRoot)).toBe(true)
+    write(undefined)
+    writeFileSync(route, '{}')
+    expect(await ops.photoRouteActive(dataRoot)).toBe(true)
   })
 
   it('sizes the database with its log', async () => {
