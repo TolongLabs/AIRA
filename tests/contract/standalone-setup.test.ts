@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -16,6 +17,7 @@ import { ensureChat, setChatStatus } from '../../src/settings/chats.js'
 import { setSetting } from '../../src/settings/settings.js'
 import type { Storage } from '../../src/storage/database.js'
 import { closeTurn, openTurn, receiveInbound } from '../../src/storage/turns.js'
+import { loadBundleRegistry } from '../../src/whatsapp/protocol.js'
 import { queueModel } from '../support/app.js'
 import { testConfig } from '../support/core.js'
 import { tmpDir, tmpStorage } from '../support/tmp.js'
@@ -99,7 +101,7 @@ async function boot(
     apps.splice(apps.indexOf(app), 1)
     await app.close()
   }
-  return { app, origin, call, setup, confirm, send, close }
+  return { app, origin, gatewayPort: gateway.port, call, setup, confirm, send, close }
 }
 type Core = Awaited<ReturnType<typeof boot>>
 
@@ -136,6 +138,37 @@ async function replyOnce(core: Core) {
   await core.send('/v1/aira/turn', turn('m1'))
   await enableChat(core)
   await core.send('/v1/aira/turn', turn('m2'))
+}
+
+/** Plays the managed runtime and the owner until the invented account is confirmed. */
+async function confirmAccount(core: Core, root: string) {
+  const linkToken = readFileSync(join(root, 'standalone', 'whatsapp-link.token'), 'utf8').trim()
+  const runtimeId = randomUUID()
+  async function link(path: 'sync' | 'event', body: Record<string, unknown>) {
+    const response = await fetch(`http://127.0.0.1:${core.gatewayPort}/v3/aira/link/${path}`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + linkToken, 'content-type': 'application/json' },
+      body: JSON.stringify({ schemaVersion: 3, runtimeId, ...body })
+    })
+    expect(response.ok).toBe(true)
+  }
+  await link('sync', {
+    bundleId: loadBundleRegistry().id,
+    buildSha: 'unknown',
+    phase: 'idle',
+    session: null,
+    account: null,
+    attemptId: null,
+    generation: null
+  })
+  const paired = await core.call('whatsapp/pair', { method: 'POST', body: '{"expectedGeneration":0}' })
+  const { attemptId, generation } = paired.body as { attemptId: string; generation: number }
+  await link('event', { type: 'linked', account: '1234567890', attemptId, generation })
+  const whatsapp = async () => ((await core.setup()).body as { milestones: { whatsapp: boolean } }).milestones.whatsapp
+  expect(await whatsapp()).toBe(false)
+  expect((await core.call('whatsapp/confirm', { method: 'POST', body: JSON.stringify({ attemptId }) })).status).toBe(
+    200
+  )
 }
 
 const record = (root: string) => join(root, 'standalone', 'setup.json')
@@ -206,6 +239,34 @@ describe('standalone setup progress', () => {
     expect((await core.setup()).body).toMatchObject({ milestones: { reply: 'generated' } })
     await core.send('/v2/aira/delivery/ack', { ...binding, outcome: 'confirmed' })
     expect((await core.setup()).body).toMatchObject({ milestones: { reply: 'sent' }, next: 'confirm' })
+  })
+
+  it('counts a confirmed managed runtime as the WhatsApp step, also after a restart', async () => {
+    const root = tmpDir('aira-setup-')
+    applyModel(root)
+    let core = await boot(root)
+    expect((await core.setup()).body).toMatchObject({ milestones: { whatsapp: false }, next: 'whatsapp' })
+    await confirmAccount(core, root)
+    expect((await core.setup()).body).toMatchObject({ milestones: { whatsapp: true }, next: 'chat' })
+    // The runtime is not the Hermes route, so chatbot readiness does not move.
+    expect((await core.call('health')).body).toMatchObject({ chatbot: 'inactive' })
+    await core.close()
+    core = await boot(root)
+    expect((await core.setup()).body).toMatchObject({ milestones: { whatsapp: true }, next: 'chat' })
+  })
+
+  it('counts a damaged runtime state as not connected and keeps setup readable', async () => {
+    const root = tmpDir('aira-setup-')
+    applyModel(root)
+    let core = await boot(root)
+    await confirmAccount(core, root)
+    await core.close()
+    writeFileSync(join(root, 'standalone', 'whatsapp.json'), '{ not json')
+    core = await boot(root)
+    const damaged = await core.setup()
+    expect(damaged).toMatchObject({ status: 200, body: { milestones: { whatsapp: false }, next: 'whatsapp' } })
+    await core.send('/v1/aira/attach-check', attach())
+    expect((await core.setup()).body).toMatchObject({ milestones: { whatsapp: true }, next: 'chat' })
   })
 
   it('seeds an installation that already replies as complete', async () => {
@@ -378,6 +439,7 @@ function bareSetup(root = tmpDir('aira-setup-bare-')) {
     packs: () => ({ packs: new Map([['example', {}]]) }) as unknown as PackSet,
     modelRuns: () => true,
     routeConnected: () => true,
+    runtimeReady: () => false,
     logger: createLogger({ level: 'error', module: 'test', sink: () => undefined })
   })
   return { root, storage, chatId: chat.chatId, setup }

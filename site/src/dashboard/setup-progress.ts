@@ -19,7 +19,7 @@ export function setupAction(progress: SetupProgress, noChats = false): string {
     case 'model':
       return 'Configure the Main Model'
     case 'whatsapp':
-      return 'Attach the Hermes Profile to Connect WhatsApp'
+      return 'Connect WhatsApp'
     case 'chat':
       // There is no list to enable from until a first message creates the chat.
       return noChats ? 'Message the Bot First, Then Enable the Chat with a Character' : 'Enable a Chat with a Character'

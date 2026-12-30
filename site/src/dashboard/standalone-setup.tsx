@@ -8,6 +8,7 @@ import { useCoreRead, useRecheck } from './core-read'
 import { setupAction, setupSteps } from './setup-progress'
 import { ConfirmFailure, SetupControl, SetupUnavailable, useSetup } from './setup-strip'
 import { configurationLabel, shortRevision } from './standalone-model-adapter'
+import { WhatsAppPairing } from './whatsapp-pairing'
 
 /* Standalone first-run views (docs/trd/site.md#standalone-first-run). They use
    the existing diagnostic pane, status-list and form patterns, and they only
@@ -179,6 +180,7 @@ export function StandaloneHealth() {
   return (
     <div className="system-health">
       <SetupList setup={setup} refresh={refresh} />
+      <WhatsAppPairing onChange={setup.reload} />
       <section className="dashboard-pane health-diagnostics">
         <h2 className="dashboard-pane-title">Core Diagnostics</h2>
         {!health && !healthError ? (

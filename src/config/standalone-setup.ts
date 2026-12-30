@@ -51,6 +51,8 @@ export interface StandaloneSetupDeps {
   /** True when an applied model revision runs. */
   modelRuns: () => boolean
   routeConnected: () => boolean
+  /** True when the managed WhatsApp runtime's state is `ready`. */
+  runtimeReady: () => boolean
   logger: Logger
   now?: () => Date
 }
@@ -84,11 +86,20 @@ export function createStandaloneSetup(deps: StandaloneSetupDeps) {
     return sent === null ? 'none' : sent === 1 ? 'sent' : 'generated'
   }
 
+  /** A runtime state that cannot be read is not connected, and never breaks setup. */
+  const runtimeReady = (): boolean => {
+    try {
+      return deps.runtimeReady()
+    } catch {
+      return false
+    }
+  }
+
   const milestones = (): SetupMilestones => {
     const loaded = deps.packs().packs
     return {
       model: deps.modelRuns(),
-      whatsapp: deps.routeConnected(),
+      whatsapp: deps.routeConnected() || runtimeReady(),
       chat: listChats(deps.storage).some((chat) => {
         const character = resolveSettings(deps.storage, chat)['character']?.value
         return chat.status === 'active' && typeof character === 'string' && loaded.has(character)

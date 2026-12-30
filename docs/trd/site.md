@@ -477,8 +477,8 @@ Each card shows exactly one state:
 
 Standalone Service Health counts three units and no others: AIRA Core, Reply Model and WhatsApp Route. A unit is
 online only when the authenticated health answer proves it: `status: ready` and no storage or character block for the
-core, `hermes.state: connected` for the route, and the table below for the Reply Model. What is stored and what can
-answer are separate facts, so the first row that matches decides:
+core, `hermes.state: connected` or a managed runtime that is `ready` and online for the route, and the table below for
+the Reply Model. What is stored and what can answer are separate facts, so the first row that matches decides:
 
 | Reply Model               | When                                                                                      |
 | ------------------------- | ----------------------------------------------------------------------------------------- |
@@ -529,7 +529,8 @@ an interrupted step there. The dashboard does not run host commands.
 }
 ```
 
-- `model` is true when an applied model revision runs. `whatsapp` is true when the route receipt is connected.
+- `model` is true when an applied model revision runs. `whatsapp` is true when the route receipt is connected, or when
+  the [managed runtime](whatsapp-runtime.md#pairing-states) is `ready`.
   `chat` is true when at least one chat is active with a loaded character.
 - `reply` is `none`, `generated` or `sent`. `generated` means that a turn in an active chat returned a reply that the
   standalone route would send: it ended `delivered`, or `failed` with a fallback reply. A muted, declined or
@@ -620,6 +621,43 @@ The strip and the progress list follow these rules:
   includes a connected route without its receipt, a date that does not exist, a day counted twice and a range longer
   than the 91 days of the calendar.
 - Standalone has no send form: `/chats/<id>/send` and its `settings#send` form show the capability notice.
+
+### WhatsApp Connection
+
+Standalone Service Health holds one WhatsApp Connection pane below the setup list. It uses only the
+[managed runtime's owner routes](whatsapp-runtime.md#owner-routes). The Hermes Route pane stays below it as the
+advanced path. A legacy installation shows neither pane and requests no such route.
+
+| State               | The pane shows                                                                                     | Actions                 |
+| ------------------- | -------------------------------------------------------------------------------------------------- | ----------------------- |
+| `absent`            | The host commands `aira whatsapp prepare --dry-run` and `--apply`, each with a copy action         | Check Again             |
+| `prepared`          | The account warning and the steps on the phone                                                     | Show Code               |
+| `awaiting_scan`     | The code, the steps on the phone and the remaining time as text                                    | Cancel                  |
+| `linked_unapproved` | The linked number, and the question whether it is the bot's number                                 | Confirm, Cancel         |
+| `ready`             | The linked number, `Online` or `Offline`, and that AIRA stays silent until the owner allows a chat | Unlink                  |
+| All others          | The reason in words                                                                                | New Code or Check Again |
+
+- **Reading the state:** the pane reads the state on load, on focus and after each action. It reads once a second only
+  in `awaiting_scan` and only while the page is visible. An answer with an older generation than the one shown, or one
+  that a later request has overtaken, is dropped.
+- **Code:** the pane requests it for the open attempt, again after its own expiry, and draws it as inline SVG with dark
+  modules on white and a four-module border in both themes. The accessible name is `WhatsApp Pairing Code`. The pane
+  forgets the code when the state changes, the attempt ends, the page is hidden or the pane closes. The code never
+  enters the URL, storage, a title, a log, the clipboard or a download.
+- **Two tabs:** each action sends the generation or attempt the owner saw. After a refusal the pane shows the current
+  state and says that it changed elsewhere. It never repeats the action itself.
+- **Unlink:** it asks once in the shared confirmation dialog. Afterwards the pane tells the owner to remove the device
+  under **Linked devices** on the phone.
+- **Errors:** `whatsapp_unavailable` says that the private WhatsApp state is damaged and that nothing was changed. An
+  unreachable core offers Retry. A refused credential follows the shared sign-in.
+
+The phone steps are one ordered list: open WhatsApp on the bot phone, open **Settings**, then **Linked devices**, then
+**Link a device**, and scan. The warning says that WhatsApp can restrict automated accounts and advises a dedicated
+number. The remaining time is text, updates each second, and is announced only at the start, at 30 seconds and at the
+end. Focus moves to the pane heading when a state replaces the focused control.
+
+The WhatsApp Route unit in Service Health is online when the Hermes route is connected or the managed runtime is `ready`
+and online. Chatbot readiness does not change with the managed runtime until chats can be admitted through it.
 
 The example pack is the only character of a new installation, and [every picker offers it](#starter-selection). Service
 Health sends the owner to the Chats directory for this step: open the chat, go to its **Access** tab, choose its

@@ -459,6 +459,45 @@ function inboundActivity(value: unknown): InboundActivity {
   return value as unknown as InboundActivity
 }
 
+/** The managed WhatsApp runtime's state (docs/trd/whatsapp-runtime.md#owner-routes). */
+export interface WhatsAppView {
+  schemaVersion: 1
+  state:
+    | 'absent'
+    | 'prepared'
+    | 'awaiting_scan'
+    | 'linked_unapproved'
+    | 'ready'
+    | 'expired'
+    | 'failed'
+    | 'cancelled'
+    | 'unlinked'
+  reason:
+    | 'interrupted'
+    | 'timeout'
+    | 'owner_cancelled'
+    | 'wrong_account'
+    | 'logged_out'
+    | 'passkey_required'
+    | 'runtime_lost'
+    | 'bundle_mismatch'
+    | 'session_missing'
+    | 'bridge_exited'
+    | null
+  generation: number
+  attemptId: string | null
+  expiresAt: string | null
+  online: boolean
+  account: string | null
+}
+
+/** The drawn pairing code. It stays in memory only: never stored, logged or worded into an error. */
+export interface WhatsAppCode {
+  size: number
+  modules: string
+  expiresAt: string
+}
+
 export interface CoreConfigStatus {
   appliedRevision: string | null
   currentRevision: string | null
@@ -685,6 +724,14 @@ export const core = {
   /** Standalone first-run progress. Confirm records that the owner saw the reply on WhatsApp. */
   setup: () => call<unknown>('/api/setup').then(setupAnswer),
   confirmSetup: () => post<unknown>('/api/setup/confirm', {}).then(setupAnswer),
+  /** Managed WhatsApp runtime. Each action names the generation or attempt the owner saw. */
+  whatsapp: () => call<WhatsAppView>('/api/whatsapp'),
+  pairWhatsApp: (expectedGeneration: number) => post<WhatsAppView>('/api/whatsapp/pair', { expectedGeneration }),
+  /** A POST, so that no cache, prefetch or history entry holds the code. */
+  whatsAppCode: (attemptId: string) => post<WhatsAppCode>('/api/whatsapp/code', { attemptId }),
+  cancelWhatsApp: (attemptId: string) => post<WhatsAppView>('/api/whatsapp/cancel', { attemptId }),
+  confirmWhatsApp: (attemptId: string) => post<WhatsAppView>('/api/whatsapp/confirm', { attemptId }),
+  unlinkWhatsApp: (expectedGeneration: number) => post<WhatsAppView>('/api/whatsapp/unlink', { expectedGeneration }),
   /** Standalone model revisions: sanitized saved/applied pairs, revision ids and activation status. */
   standaloneConfig: () => call<unknown>('/api/standalone-config').then((value) => configAnswer(value)),
   /** Save a standalone model revision. The reply is the readback, not proof of activation. */
@@ -773,7 +820,15 @@ export function reasonText(error: unknown): string {
     activation_in_progress: 'An activation is already running. Wait for the readback to settle.',
     capability_unavailable: 'Not available on this installation.',
     setup_unavailable: 'Setup progress cannot be read on this installation.',
-    setup_incomplete: 'Finish the earlier setup steps first.'
+    setup_incomplete: 'Finish the earlier setup steps first.',
+    stale_generation: 'The WhatsApp connection changed in another session.',
+    pairing_in_progress: 'Linking is already under way or an account is linked.',
+    runtime_absent: 'The WhatsApp runtime is not reporting. Check it on the host, then try again.',
+    code_pending: 'The code is not ready yet.',
+    code_expired: 'That code has expired.',
+    not_linked: 'No account is waiting for confirmation.',
+    hermes_route_active: 'A Hermes profile is attached. Disconnect it first.',
+    whatsapp_unavailable: 'The private WhatsApp state is damaged. Nothing was changed.'
   }
   const message = words[error.code] ?? `The core refused it (${error.code}).`
   return error.requestId ? message + ' Reference ' + error.requestId : message

@@ -428,7 +428,7 @@ it('keeps the shared Overview and one setup strip from first run until the owner
     store.requestActivation({ expectedRevision: saved.savedRevision })
     await restart()
     await page.reload()
-    await step(1, 'Attach the Hermes Profile to Connect WhatsApp')
+    await step(1, 'Connect WhatsApp')
     await strip.getByRole('link', { name: 'Service Health', exact: true }).click()
     await page.getByRole('heading', { name: 'Setup Progress', exact: true }).waitFor()
     for (const [text, link, href] of [
@@ -443,7 +443,7 @@ it('keeps the shared Overview and one setup strip from first run until the owner
       expect(await resume.getAttribute('href')).toBe('/app/preview/' + href)
     }
     await page.getByRole('listitem').filter({ hasText: 'Reply Received: Not Done' }).waitFor()
-    await page.getByText('Attach the Hermes Profile to Connect WhatsApp', { exact: true }).waitFor()
+    await page.getByText('Connect WhatsApp', { exact: true }).waitFor()
     await page.getByText('aira attach-hermes --profile default --apply', { exact: true }).waitFor()
     await capture('standalone-health')
 
