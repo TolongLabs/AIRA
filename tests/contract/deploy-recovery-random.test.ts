@@ -3,8 +3,8 @@
 // AIRA_RECOVERY_FROM=<seed> AIRA_RECOVERY_RUNS=1 repeats it, and more runs try more of them.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HostOps } from '../../scripts/updater/host-ops.js'
-import { readJournal, type SwitchJournal, settle } from '../../scripts/updater/journal.js'
-import { createFake, type Fake, PREVIOUS_IMAGE, TARGET } from '../support/host-fake.js'
+import { installFiles, readJournal, type SwitchJournal, settle, writeJournal } from '../../scripts/updater/journal.js'
+import { createFake, type Fake, PREVIOUS_IMAGE, TARGET, TARGET_IMAGE } from '../support/host-fake.js'
 
 beforeEach(() => {
   vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
@@ -150,23 +150,47 @@ describe('recovery under random faults', () => {
       const fake = createFake({ state: 'absent', dbBytes: 0, newReadyMs: chance() * 2500 })
       await fake.dieAt(`start:${TARGET}`)
       await fake.ops.start(fake.world.cores[0]!.id)
+      if (chance() < 0.3) {
+        // Committed under a container that is gone since: this one replaced it, and its start had no answer.
+        const journal = (await readJournal(fake.installDir))!
+        await writeJournal(fake.installDir, { ...journal, phase: 'committed', live: 'gone', liveImage: TARGET_IMAGE })
+        await installFiles(fake.installDir, journal)
+        fake.advance(2500)
+      }
       const faults = faulty(fake, chance)
+      // An answer counts once the next listing shows whose it was.
+      let answered: string | undefined
+      let heard = false
+      const { coreReady, containers } = fake.ops
+      fake.ops.coreReady = async (ms) => (heard = await coreReady(ms))
+      fake.ops.containers = async (ms) => {
+        const answer = heard
+        heard = false
+        const cores = await containers(ms)
+        if (answer) answered = cores.find((core) => core.status === 'running')?.id
+        return cores
+      }
       try {
         for (let round = 0; round < 6 && (await readJournal(fake.installDir)); round++) {
           faults.held = chance() < 0.3
           if (chance() < 0.5) await fake.run()
           else {
-            // Dies at its next start, whose command may still land. A run without a start just ends.
-            const died = await fake.dieAt(`start:${TARGET}`).then(
+            // Dies at its next start, whose command may still land, or when it reads the files, often just after an
+            // answer. A run that comes to neither just ends.
+            const starting = chance() < 0.5
+            const died = await fake.dieAt(starting ? `start:${TARGET}` : 'installed').then(
               () => true,
               () => false
             )
             fake.hooks.clear()
             const made = fake.world.cores.find((core) => core.status === 'created')
-            if (died && made && chance() < 0.6) await fake.ops.start(made.id).catch(() => {})
+            if (died && starting && made && chance() < 0.6) await fake.ops.start(made.id).catch(() => {})
           }
+          const now = await readJournal(fake.installDir)
+          faults.live = now?.liveImage
+          // Whoever answered is the one that the next run brings back.
+          if (now && answered && up(fake)[0]?.id === answered) expect(now.live).toBe(answered)
           if (chance() < 0.3) for (const core of up(fake)) core.status = 'exited'
-          faults.live = (await readJournal(fake.installDir))?.liveImage
         }
         faults.on = false
         fake.advance(5000)

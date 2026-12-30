@@ -11,12 +11,12 @@ import { nextFiles, readOptional } from './updater/install-files.js'
 import {
   type Expected,
   installFiles,
-  isNewLive,
   type Journal,
   journalFiles,
   launch,
   mine,
   readJournal,
+  recordLive,
   refuseForeign,
   removeJournal,
   restoreFiles,
@@ -578,11 +578,7 @@ async function recoverProvision(run: Run, journal: Journal): Promise<DeployHostR
       const ready = async () => {
         const core = await running()
         if (!core || !(await answersAs(ops, core.id, false, 1000))) return false
-        if (isNewLive(journal, core)) {
-          journal.live = core.id
-          journal.liveImage = core.imageId
-          await writeJournal(config.installDir, journal)
-        }
+        await recordLive(config.installDir, journal, core)
         return (await ops.installed()).imageId === journal.targetImageId
       }
       if (!(await step(ops, 'recovery', () => until(ops, deadline, ready))))
@@ -597,13 +593,14 @@ async function recoverProvision(run: Run, journal: Journal): Promise<DeployHostR
 }
 
 /** A core answers ready and the files select its image: there is nothing left to reconcile. */
-async function selected(ops: HostOps, journal: Journal): Promise<boolean> {
+async function selected(ops: HostOps, installDir: string, journal: Journal): Promise<boolean> {
   try {
     const cores = await ops.containers()
     refuseForeign(journal, cores)
     const running = cores.filter((core) => core.status === 'running')
     const [core] = running
     if (running.length !== 1 || !mine(journal, core!) || !(await answersAs(ops, core!.id, false, 1000))) return false
+    await recordLive(installDir, journal, core!)
     return (await ops.installed()).imageId === core!.imageId
   } catch {
     return false
@@ -613,7 +610,7 @@ async function selected(ops: HostOps, journal: Journal): Promise<boolean> {
 /** An earlier run left a journal. Undefined when this run may go on to deploy. */
 async function recoverEarlier(run: Run, journal: Journal): Promise<DeployHostResult | undefined> {
   const { ops, config } = run
-  if (journal.phase === 'committed' && (await selected(ops, journal))) {
+  if (journal.phase === 'committed' && (await selected(ops, config.installDir, journal))) {
     await removeJournal(config.installDir)
     return undefined
   }

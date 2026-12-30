@@ -4,7 +4,7 @@ import { writeFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PREVIOUS_START_MS } from '../../scripts/deploy-host.js'
 import type { Core } from '../../scripts/updater/host-ops.js'
-import { readJournal, type SwitchJournal, settle, writeJournal } from '../../scripts/updater/journal.js'
+import { installFiles, readJournal, type SwitchJournal, settle, writeJournal } from '../../scripts/updater/journal.js'
 import { createFake, type Fake, PREVIOUS, PREVIOUS_IMAGE, TARGET, TARGET_IMAGE } from '../support/host-fake.js'
 
 beforeEach(() => {
@@ -604,6 +604,26 @@ describe('a replacement that starts after its command timed out', () => {
     expect(await fake.run()).toMatchObject({ action: 'recovered' })
     expect(find(fake, TARGET_IMAGE)).toMatchObject({ id, status: 'running' })
   })
+
+  it.each(['switch', 'provision'] as const)(
+    'is saved before the next run reads anything else, in a %s',
+    async (kind) => {
+      const fake = kind === 'switch' ? await diedWithCandidate({ newReadyMs: 1000 }) : await provisioned()
+      if (kind === 'provision') await fake.ops.start(fake.world.cores[0]!.id)
+      fake.advance(2000)
+      // Committed under a container that is gone since. Its replacement runs.
+      const journal = (await readJournal(fake.installDir))!
+      const committed = { phase: 'committed', live: 'gone', liveImage: TARGET_IMAGE, restarted: 'gone' } as const
+      await writeJournal(fake.installDir, { ...journal, ...committed })
+      await installFiles(fake.installDir, journal)
+      const { id } = find(fake, TARGET_IMAGE)!
+      await fake.dieAt('installed')
+      expect((await readJournal(fake.installDir))!.live).toBe(id)
+      expect(exits(fake)).toBe(id)
+      expect(await fake.run()).toMatchObject({ action: 'recovered' })
+      expect(find(fake, TARGET_IMAGE)).toMatchObject({ id, status: 'running' })
+    }
+  )
 })
 
 /**
