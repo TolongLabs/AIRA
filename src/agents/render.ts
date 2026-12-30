@@ -271,9 +271,14 @@ const replies = {
   dmOnly: '*Use That In Our DM*'
 }
 
+export interface AppSetup {
+  app: ClientApp
+  commands: [string, string]
+}
+
 export type SlashInput =
   | { kind: keyof typeof replies }
-  | { kind: 'setup'; commands: [string, string] }
+  | { kind: 'setup'; apps: AppSetup[] }
   | { kind: 'missing'; item: 'Session' | 'Group' | 'Machine'; value: string }
   | { kind: 'share' | 'unshare'; session: string; group: string; cancelled?: number }
   | { kind: 'status-only'; session: string; on: boolean }
@@ -286,7 +291,26 @@ export function renderSlash(input: SlashInput): string {
   const deleted = 'waiting' in input ? `Waiting Messages: ${input.waiting} Deleted` : ''
   switch (input.kind) {
     case 'setup':
-      return ['*No Agents Connected*', 'On Your Computer, In One Project:', ...input.commands.map(code)].join('\n')
+      return [
+        '*Connect Your Coding Agent*',
+        'Get a message here when your agent finishes or needs you. Reply to answer it.',
+        '',
+        '*1. Add AIRA*',
+        'Run the two lines for your app, on the computer where it works.',
+        '',
+        ...input.apps.flatMap(({ app, commands }) => [
+          `- *${apps[app]}*${app === 'claude-code' ? ' (in your project folder)' : ''}`,
+          ...commands.map(code)
+        ]),
+        '',
+        '*2. Approve It*',
+        'Your browser opens. Name your computer, then send me the code it shows.',
+        '',
+        '*3. Finish*',
+        'Go back to the browser and choose *Finish*.',
+        '',
+        'Need help? Send `/dev help`'
+      ].join('\n')
     case 'missing': {
       const name = plain(input.value)
       return `*No ${input.item} ${input.item === 'Machine' ? `"${name}"` : name}*\nSend ${code('/dev')} For The List`
