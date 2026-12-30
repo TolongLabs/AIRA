@@ -161,12 +161,19 @@ describe('checked Overview answers', () => {
     schemaVersion: 1,
     installationMode: 'standalone',
     configuration: 'configured',
+    appliedRevision: '11111111-1111-4111-8111-111111111111',
+    chatbot: 'ready',
     hermes: {
       state: 'connected',
       adapterVersion: '0.21.0',
       profile: 'fixture',
       verifiedAt: '2026-01-01T00:00:00.000Z'
     }
+  }
+  const typedRoute = {
+    protocolVersion: 2,
+    routeId: '22222222-2222-4222-8222-222222222222',
+    capabilities: { delivery: 'text-v1' }
   }
   const activity = { start: '2026-01-01', today: '2026-01-02', counts: [{ day: '2026-01-01', count: 2 }] }
   const answer = (body: string) => useCoreTransport(async () => new Response(body, { status: 200 }))
@@ -180,6 +187,9 @@ describe('checked Overview answers', () => {
     }
     answer(JSON.stringify(detached))
     await expect(core.checkedHealth()).resolves.toEqual(detached)
+    const typed = { ...health, hermes: { ...health.hermes, ...typedRoute } }
+    answer(JSON.stringify(typed))
+    await expect(core.checkedHealth()).resolves.toEqual(typed)
     answer(JSON.stringify(activity))
     await expect(core.checkedActivity()).resolves.toEqual(activity)
   })
@@ -204,7 +214,13 @@ describe('checked Overview answers', () => {
       bad({ ...health, hermes: { ...health.hermes, verifiedAt: '2026-02-30T12:00:00.000Z' } }),
       bad({ ...health, hermes: { ...health.hermes, protocolVersion: '2' } }),
       bad({ ...health, hermes: { state: 'connected' } }),
-      bad({ ...health, chatbot: 'maybe' })
+      bad({ ...health, chatbot: 'maybe' }),
+      bad({ ...health, chatbot: undefined }),
+      bad({ ...health, appliedRevision: 'a1' }),
+      bad({ ...health, appliedRevision: undefined }),
+      bad({ ...health, hermes: { ...health.hermes, ...typedRoute, routeId: undefined } }),
+      bad({ ...health, hermes: { ...health.hermes, ...typedRoute, routeId: 'r1' } }),
+      bad({ ...health, hermes: { ...health.hermes, ...typedRoute, capabilities: undefined } })
     ]) {
       answer(body)
       await expect(core.checkedHealth(), body).rejects.toMatchObject({ code: 'invalid_answer' })
@@ -235,10 +251,17 @@ describe('checked Overview answers', () => {
   })
 
   it('refuses model revisions that Service Health cannot draw', async () => {
-    const config = { configuration: 'configured', savedRevision: null, appliedRevision: 'a1' }
+    const config = { configuration: 'configured', savedRevision: null, appliedRevision: health.appliedRevision }
     answer(JSON.stringify(config))
     await expect(core.standaloneConfig()).resolves.toEqual(config)
-    for (const patch of [{ appliedRevision: 4 }, { savedRevision: {} }, { configuration: 'maybe' }]) {
+    for (const patch of [
+      { appliedRevision: 4 },
+      { appliedRevision: 'a1' },
+      { appliedRevision: undefined },
+      { savedRevision: {} },
+      { savedRevision: undefined },
+      { configuration: 'maybe' }
+    ]) {
       answer(JSON.stringify({ ...config, ...patch }))
       await expect(core.standaloneConfig()).rejects.toMatchObject({ code: 'invalid_answer' })
     }

@@ -398,9 +398,11 @@ The strip and the progress list follow these rules:
   and asks nothing: the request is sent again with the current one. A request asks for a sign-in once; when the new
   credential is refused too, its readbacks are withdrawn and the request fails. Several refusals at once share one
   prompt.
-- A 403 for the page's address or origin says that the core refused the address. It never blames the owner token.
-- The refusal of a confirmation that a newer sign-in replaced is not shown.
+- A 403 for the page's address or origin says that the core refused the address, on every card, on Service Health and
+  after a confirmation. It never blames the owner token.
+- The refusal of a confirmation is not shown once its credential has been refused or replaced, also by another tab.
 - The host commands on Service Health name `--protocol v2` for a typed route, because the host command refuses to guess.
+  It shows no command while health cannot be read.
 - A settled confirmation makes every mounted view of setup progress read again, also when its own view was left.
   Another browser tab reads it when its window gains focus.
 - The health and activity answers are checked like setup answers, and on a host-managed Overview the host's

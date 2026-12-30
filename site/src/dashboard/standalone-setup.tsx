@@ -15,6 +15,7 @@ import {
 } from '@/lib/core'
 import { Loading } from './loading'
 import { dashboardHref } from './navigation'
+import { isAddressRefused, refusalText } from './card-state'
 import { useCoreRead, useRecheck } from './core-read'
 import { setupAction, setupSteps } from './setup-progress'
 import { SetupControl, SetupUnavailable, useSetup } from './setup-strip'
@@ -41,7 +42,7 @@ function useStandaloneSnapshot() {
   const config = useCoreRead(core.standaloneConfig, tick)
   return {
     health: health.data ?? null,
-    healthError: Boolean(health.error),
+    healthError: health.error,
     config: config.data ?? null,
     configError: Boolean(config.error),
     reload
@@ -216,7 +217,7 @@ export function StandaloneHealth() {
           <Loading>Loading diagnostics…</Loading>
         ) : healthError || !health ? (
           <div role="alert">
-            <p>Core Diagnostics Unavailable</p>
+            <p>{isAddressRefused(healthError) ? refusalText(true) : 'Core Diagnostics Unavailable'}</p>
             <Button size="sm" onClick={refresh}>
               Retry
             </Button>
@@ -257,7 +258,8 @@ export function StandaloneHealth() {
         ) : !health?.hermes ? (
           <>
             <p role="status">{healthError ? 'Hermes Route Unavailable' : 'No Verified Hermes Route Reported'}</p>
-            <HermesCommands profile={null} />
+            {/* Without an answer nobody knows which profile and protocol a command would need. */}
+            {!healthError && <HermesCommands profile={null} />}
             <Button size="sm" variant="outline" onClick={refresh}>
               Refresh status
             </Button>

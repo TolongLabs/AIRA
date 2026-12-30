@@ -375,6 +375,13 @@ it('keeps the setup views truthful and the cards still while the installation ch
     await page.getByText('Hermes Route Unavailable', { exact: true }).waitFor()
     expect(await roles.count()).toBe(0)
     expect(await profile.count()).toBe(0)
+    // Without the receipt nobody knows which profile and protocol a command would need.
+    expect(await page.getByText(/aira attach-hermes/).count()).toBe(0)
+    await page.unroute('**/owner-api/core/health')
+    await page.route('**/owner-api/core/health', (r) => r.fulfill({ status: 403, json: { error: 'origin_refused' } }))
+    await refresh.click()
+    await page.getByText('The Core Refused This Address', { exact: true }).waitFor()
+    expect(await page.getByText('Core Diagnostics Unavailable', { exact: true }).count()).toBe(0)
     await page.unroute('**/owner-api/core/health')
 
     record('complete', 'existing')
@@ -596,12 +603,50 @@ step('drops the refusal of a confirmation that a newer sign-in replaced', async 
   )
 })
 
+step('drops the refusal of a confirmation after another tab replaced the credential', async (core) => {
+  const { page, token } = core
+  await core.reply()
+  await core.nav('System')
+  const toasts = page.locator('[role="status"], [role="alert"]')
+  await page.route(setupRoute + '/confirm', (r) => r.fulfill({ status: 403, json: { error: 'origin_refused' } }))
+  await page.getByRole('button', { name: 'I received the reply' }).click()
+  await toasts.filter({ hasText: 'The Core Refused This Address' }).first().waitFor({ timeout: 5_000 })
+  await page.unroute(setupRoute + '/confirm')
+  let release = () => {}
+  const gate = new Promise<void>((done) => (release = done))
+  await page.route(setupRoute + '/confirm', async (r) => {
+    await gate
+    await r.fulfill({ status: 409, json: { error: 'setup_incomplete' } })
+  })
+  await page.getByRole('button', { name: 'I received the reply' }).click()
+  // Shared storage: what the sign-in of another tab leaves behind.
+  await page.evaluate((value) => localStorage.setItem('tolongai-token', value), token + ' ')
+  const settled = page.waitForResponse(setupRoute + '/confirm')
+  const fresh = page.waitForResponse(setupRoute)
+  release()
+  await settled
+  await fresh
+  await page.waitForTimeout(300)
+  expect((await toasts.allInnerTexts()).join(' ')).not.toMatch(/earlier setup steps/)
+})
+
 step('names the typed protocol in the commands for a typed route', async (core) => {
   const { page } = core
   await page.route('**/owner-api/core/health', async (r) => {
     const response = await r.fetch()
     const health = await response.json()
-    await r.fulfill({ response, json: { ...health, hermes: { ...health.hermes, protocolVersion: 2 } } })
+    await r.fulfill({
+      response,
+      json: {
+        ...health,
+        hermes: {
+          ...health.hermes,
+          protocolVersion: 2,
+          routeId: '22222222-2222-4222-8222-222222222222',
+          capabilities: { delivery: 'text-v1' }
+        }
+      }
+    })
   })
   await core.nav('System')
   for (const mode of ['--dry-run', '--apply'])
