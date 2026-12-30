@@ -154,9 +154,10 @@ attempt, a cancel or an expiry invalidates every code of the earlier one. An eve
 generation is refused and changes nothing.
 
 Each state has required fields: an open attempt has an id and an expiry; `linked_unapproved` and `ready` have an attempt
-id, a bundle id and a binding. Only an ended state has a reason; `ready` has none, no expiry and no pending cleanup. No
-binding has a later generation than the record, an open attempt has only one of an earlier generation, and no binding is
-both the live one and one whose grants are still to end. A stored record that breaks this is
+id, a bundle id and a binding. Only an ended state has a reason; `ready` has none, no expiry and no pending cleanup. An
+attempt has a positive generation. No binding has a later generation than the record, every binding in an open attempt,
+also one whose grants are still to end, has an earlier one, and no binding is both the live one and one still to end.
+`failed` with `wrong_account` has no live binding. A stored record that breaks this is
 [damaged](#recovery-and-removal). So is a link credential that is not exactly 64
 lower-case hexadecimal digits and a newline. The host and the core apply the same form. When any two of the owner,
 gateway and link credentials are equal, the core refuses to start before it accepts any of them, because the runtime
@@ -170,18 +171,24 @@ contradiction is open. A contradiction is a wrong account or a missing session. 
 can fail, and it outranks a pending result: a later recovery never opens the link over it. A failed or uncertain write,
 a failed invalidation of grants, a wrong account or an unexpected error closes the link in memory first, before any
 other step. The core then answers `idle`, shows `online: false`, and opens the link again only after it has read the
-stored record back, checked it and written the pending result. A wrong account opens again only through a new pairing.
-Recovery settles every noted contradiction against the pending binding first, ends its grants, and writes only the final
-state: it never publishes a pending state that a contradiction has already overtaken. The grants still to end are a list
-of bindings, each listed once. The core stores the list before it ends any of them, and a recovery ends all of them
-before it opens the link.
+stored record back, checked it and written the pending result.
+
+A contradiction ends the binding it is about, wherever the core holds that binding: in the stored record, in a result
+still to be stored, or in a later attempt that has not linked again. Recovery settles every noted contradiction first:
+it never publishes a result that a contradiction has already overtaken. The grants still to end are a list of bindings,
+each listed once. The core stores the list before it ends any of them, together with or before the recovered state, and
+a recovery ends all of them before it opens the link. A linked state becomes `failed` with `wrong_account` or `unlinked`
+with `session_missing`; so does the ended run that showed the wrong account. A later attempt that only kept the binding
+keeps its own state without it. An open one goes on: the owner started it on purpose, its pairing starts from an empty
+session, and its link makes a new binding that the owner confirms.
 
 Three limits are accepted. The core cannot know how long an arrival was on its way, so it measures from the arrival: a
 heartbeat that a network holds after the runtime gave it up can show a code for five more seconds, or `online` for ten,
 when its bridge is already gone. A contradiction whose result could not be stored is kept in memory only: if the core
 also restarts, the bridge can start once more until the runtime reports the contradiction again. And one bridge at a
 time relies on a runtime that runs its own timers: a process whose timers stand still until more than ten seconds after
-its last answered request can overlap with its successor until its next check.
+its last answered request can overlap with its successor until its next check. A removal has no exclusive form: a pause
+that long between a freshness check and the removal behind it can still delete one file of a successor.
 
 An attempt and a code end at their stored time or after the same span on the monotonic clock, whichever comes first. A
 changed wall clock never extends them.
@@ -191,9 +198,10 @@ cancel and shutdown. The owner gets a code only while the pairing bridge is know
 expiry, and at most five seconds after the last sync that reported that bridge. A code event needs such a sync first.
 Before any, it gets 503 `starting`; after a sync that shows the bridge gone or connected, it is refused for good.
 Scanned or gone is a fact about the attempt, not about a connection: neither side ever takes it back, so the attempt
-shows no further code. A restart during `awaiting_scan` becomes `failed` with `interrupted`. The reason codes are
-`interrupted`, `timeout`, `owner_cancelled`, `wrong_account`, `logged_out`, `passkey_required`, `runtime_lost`,
-`bundle_mismatch`, `session_missing` and `bridge_exited`.
+shows no further code. A `pairing` synchronization with another attempt id or generation says nothing about that bridge.
+A restart during `awaiting_scan` becomes `failed` with `interrupted`. The reason codes are `interrupted`, `timeout`,
+`owner_cancelled`, `wrong_account`, `logged_out`, `passkey_required`, `runtime_lost`, `bundle_mismatch`,
+`session_missing` and `bridge_exited`.
 
 The binding is one value: the installation id, the linked account and the generation at which that account was linked.
 The three never change and are never combined otherwise. A later attempt has its own generation; the binding keeps the
@@ -259,20 +267,25 @@ refused with 409 `stale_event` and changes nothing. The answer is `desired` (`id
 
 - `session` is the attempt id that created the stored WhatsApp session. The runtime writes it beside the session when a
   pairing starts, and reports null without usable credentials: the fields that the pinned library needs to log in again
-  must be present and well formed. A running bridge rewrites that file in place, so an unreadable one is tolerated for
-  five seconds only; after that the session is missing. The runtime checks the complete session again right before every
-  start in `run`. The core answers `run` only when `session` equals the attempt of the binding.
+  must be present and well formed. The runtime creates that file exclusively, so it never replaces one that appeared
+  after its own deletion; a start that finds one is tried again. A running bridge rewrites its credentials in place, so
+  an unreadable session is tolerated for five seconds only; after that the session is missing. The runtime checks the
+  complete session again right before every start in `run`. The core answers `run` only when `session` equals the
+  attempt of the binding.
 - `account` is `{ id, attemptId, generation }`: an account that a bridge in `run` has shown, with the attempt and the
-  generation of that bridge. The core judges it against that binding only; for any other binding it changes nothing and
-  the report counts as answered. A run that has ended keeps its binding and its grants until a new attempt, so a late
-  report about it still ends them. It answers `run` only while no such account differs from the bound one. It proves
-  nothing about a bridge that runs now. The runtime keeps each observation until the core has answered it, also when the
-  bridge disconnects first, sends no `failed` or `linked` event of that attempt and generation before then and no
-  `unlinked` event while any observation of that attempt is open, sends every observation of one bridge run before it
-  starts the next one, and stops the bridge by itself when a second account appears.
+  generation of that bridge. The core judges it against the binding that this bridge ran for. A linked binding takes
+  only a report with its own attempt and generation. A binding that a later attempt keeps without having linked again,
+  or that an ended run keeps, takes a report of an earlier generation too, from the binding's own generation on. For any
+  other binding the report changes nothing and counts as answered. The core answers `run` only while no such account
+  differs from the bound one. It proves nothing about a bridge that runs now. The runtime keeps each observation until
+  the core has answered it, also when the bridge disconnects first, sends no `failed` or `linked` event of that attempt
+  and generation before then and no `unlinked` event while any observation of that attempt is open, sends every
+  observation of one bridge run before it starts the next one, and stops the bridge by itself when a second account
+  appears.
 - `connected` is true only while a bridge is connected now, and only about the bridge run that the `account` of the same
   sync came from. `online` needs it and the bound account. In a pairing it means that the code was scanned, and it stays
-  true until the attempt ends: the runtime drops its queued codes, takes no further one and reports it at once.
+  true until the attempt ends: the runtime drops its queued codes, takes no further one and reports it at once. `online`
+  also needs the `attemptId` and `generation` of that synchronization to be those of the record.
 - **One bridge:** the runtime starts to stop the bridge after five seconds without a valid answer. It ends it by force
   no later than eight seconds after it sent the last answered request, and at once when that moment has passed, also
   when its own timers ran late. The core admits another runtime only after ten seconds without contact. It first ends
@@ -281,13 +294,14 @@ refused with 409 `stale_event` and changes nothing. The answer is `desired` (`id
   binding because of it. Only the phase tells whether a bridge exists: `pairing`, `running` or `stopping`. An `account`
   without a bridge gets 503 `starting`, so the runtime keeps it and reports it again. In that window the core also
   refuses Hermes attachments when a binding is `ready`. Both sides measure these times with a monotonic clock. The
-  runtime checks that its answer is still fresh after the bundle check, before it touches the session or starts the
-  bridge. When it stops a
-  pairing bridge for lack of contact, it ends that attempt with `runtime_lost` and drops its queued codes; when it stops
-  one because the core answers `idle`, with `interrupted`. An attempt fails only when its bridge really ended, the
-  bundle is proven to differ or the session directory holds something that is not a session file. An interrupted
-  deletion, a failed read of the bundle or another disk error ends nothing: the bridge stays stopped, the runtime
-  reports nothing and repeats the step after the next fresh answer.
+  runtime checks that its answer is still fresh after the bundle check, and again immediately before every change to the
+  session directory and before it starts the bridge. When it stops a pairing bridge for lack of contact, it ends that
+  attempt with `runtime_lost` and drops its queued codes; when it stops one because the core answers `idle`, with
+  `interrupted`. A bridge process that could not be created never existed: it ends nothing, and the next fresh answer
+  tries again, for a pairing until the attempt expires. An attempt fails only when its bridge really ended, the bundle
+  is proven to differ or the session directory holds something that is not a session file. An interrupted deletion, a
+  failed read of the bundle or another disk error ends nothing: the bridge stays stopped, the runtime reports nothing
+  and repeats the step after the next fresh answer.
 - **New bundle:** after an update, a compatible runtime with a reviewed newer bundle keeps the binding, and the core
   stores the new bundle id.
 
@@ -339,10 +353,10 @@ capability with their own contract.
 - **Restart:** the bridge starts only after the core confirms `ready`, the same generation and the same bundle.
 - **Core stopped:** the bridge ends within ten seconds.
 - **Unlink:** the core invalidates grants and leaves `ready` first. The runtime then stops the bridge, deletes the
-  session, with any staging file of its own marker, writes the deletion through to the disk, and only then reports
-  `unlinked`. It checks before each removal, here and before a pairing, that the answer it acts on is still fresh. A
-  deletion that stops half-way reports nothing and is repeated. The pinned bridge cannot log a device out, so the phone
-  keeps listing it. The page always tells the owner to remove the device on the phone.
+  session, with any staging file of an earlier marker write, writes the deletion through to the disk, and only then
+  reports `unlinked`. It checks before each removal, here and before a pairing, that the answer it acts on is still
+  fresh. A deletion that stops half-way reports nothing and is repeated. The pinned bridge cannot log a device out, so
+  the phone keeps listing it. The page always tells the owner to remove the device on the phone.
 - **Damaged state:** when the binding file or the link credential is unreadable, invalid or no longer the one the core
   loaded, WhatsApp closes. The core checks both files again before every answer to the runtime and to the owner, in
   every state, so damage during a pairing or a run counts too. It still runs otherwise and never replaces a file. The

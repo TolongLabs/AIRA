@@ -15,7 +15,7 @@ import {
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LINK_LOSS_MS } from '../../src/whatsapp/protocol.js'
-import { bridgeEnv, lineReader } from '../../src/whatsapp-runtime/bridge.js'
+import { bridgeEnv, lineReader, startBridge } from '../../src/whatsapp-runtime/bridge.js'
 import { createLinkClient, type LinkClient } from '../../src/whatsapp-runtime/client.js'
 import { deleteSession, sessionAttempt, treeId } from '../../src/whatsapp-runtime/files.js'
 import { createRuntime, KILL_AFTER_MS, STOP_AFTER_MS } from '../../src/whatsapp-runtime/runtime.js'
@@ -27,6 +27,8 @@ import { tmpDir } from '../support/tmp.js'
 // A session directory that cannot be synced: the files are gone, their removal is not durable.
 const disk = vi.hoisted(() => ({
   failSessionSync: false,
+  onSessionSync: undefined as (() => void) | undefined,
+  onMarkerOpen: undefined as (() => void) | undefined,
   onSessionList: undefined as (() => void) | undefined,
   /** How many removals of session files succeed before one fails. */
   removals: undefined as number | undefined,
@@ -38,6 +40,8 @@ vi.mock('node:fs', async (load) => {
   const fs = await load<typeof import('node:fs')>()
   const sessions = new Set<number>()
   const openSync = ((path: string, ...rest: [number, number?]) => {
+    if (String(path).endsWith('/aira-attempt.json') && typeof rest[0] === 'number' && rest[0] & fs.constants.O_CREAT)
+      disk.onMarkerOpen?.()
     const fd = fs.openSync(path, ...rest)
     if (String(path).endsWith('/session')) sessions.add(fd)
     else sessions.delete(fd)
@@ -45,6 +49,7 @@ vi.mock('node:fs', async (load) => {
   }) as typeof fs.openSync
   const fsyncSync = (fd: number) => {
     if (disk.failSessionSync && sessions.has(fd)) throw failure()
+    if (sessions.has(fd)) disk.onSessionSync?.()
     fs.fsyncSync(fd)
   }
   const readdirSync = ((path: string, options?: { withFileTypes?: boolean }) => {
@@ -62,7 +67,12 @@ vi.mock('node:fs', async (load) => {
     if (disk.unreadable !== undefined && String(args[0]).endsWith(disk.unreadable)) throw failure()
     return fs.readFileSync(...args)
   }) as typeof fs.readFileSync
-  return { ...fs, openSync, fsyncSync, readdirSync, rmSync, readFileSync }
+  /** A marker published by renaming over its path counts like one opened in place. */
+  const renameSync: typeof fs.renameSync = (from, to) => {
+    if (String(to).endsWith('/aira-attempt.json')) disk.onMarkerOpen?.()
+    fs.renameSync(from, to)
+  }
+  return { ...fs, openSync, fsyncSync, readdirSync, renameSync, rmSync, readFileSync }
 })
 
 const ENV_KEYS = [
@@ -83,6 +93,8 @@ afterEach(async () => {
   for (const runtime of runtimes.splice(0)) await runtime.stop()
   vi.unstubAllEnvs()
   disk.failSessionSync = false
+  disk.onSessionSync = undefined
+  disk.onMarkerOpen = undefined
   disk.onSessionList = undefined
   disk.removals = undefined
   disk.unreadable = undefined
@@ -113,6 +125,8 @@ async function setup() {
   const wire: { type: string; connected?: boolean; account?: string }[] = []
   let held = 0
   const bundleCheck = { slowMs: 0 }
+  /** Refuses a start the way a full process table does: nothing ever runs. */
+  const spawn = { refuse: () => false }
   const sessionCheck = { slowMs: 0 }
   const sent: Record<string, unknown>[] = []
   let skew = 0
@@ -169,6 +183,10 @@ async function setup() {
       buildSha: 'unknown',
       registry: bundle.registry,
       treeId: bundle.tree,
+      startBridge: (options, handlers) => {
+        if (spawn.refuse()) return Promise.reject(Object.assign(new Error('EAGAIN'), { code: 'EAGAIN' }))
+        return startBridge(options, handlers)
+      },
       afterBundleCheck: () => {
         skew += bundleCheck.slowMs
         bundleCheck.slowMs = 0
@@ -228,6 +246,7 @@ async function setup() {
     wire,
     net,
     bundleCheck,
+    spawn,
     sessionCheck,
     held: () => held,
     elapse: (ms: number) => {
@@ -1051,5 +1070,69 @@ describe('bridge process boundary', () => {
   it('builds the child environment from nothing, with a new token each start', () => {
     expect(Object.keys(bridgeEnv()).sort()).toEqual(ENV_KEYS)
     expect(bridgeEnv()['HERMES_WHATSAPP_BRIDGE_TOKEN']).not.toBe(bridgeEnv()['HERMES_WHATSAPP_BRIDGE_TOKEN'])
+  })
+
+  it('writes no marker when its answer went stale while the session was deleted', async () => {
+    // The directory sync takes so long that the successor has taken over and may be at work already.
+    for (const successor of [undefined, '{"attemptId":"successor"}\n']) {
+      const f = await setup()
+      writeFileSync(join(f.session, 'earlier.json'), '{}')
+      const marker = join(f.session, 'aira-attempt.json')
+      disk.onSessionSync = () => {
+        disk.onSessionSync = undefined
+        f.elapse(12_000)
+        f.net.down = true
+        if (successor) writeFileSync(marker, successor, { mode: 0o600 })
+      }
+      const runtime = f.start()
+      await until(async () => expect((await f.core.view()).state).toBe('prepared'))
+      await f.core.owner('/pair', { expectedGeneration: 0 })
+      await until(() => expect(f.events).toContain('link.stale'))
+      expect(existsSync(marker) ? readFileSync(marker, 'utf8') : undefined).toBe(successor)
+      expect(f.events).not.toContain('bridge.started')
+      await runtime.stop()
+    }
+  })
+
+  it('never replaces a marker that appeared after its own deletion', async () => {
+    const f = await setup()
+    const marker = join(f.session, 'aira-attempt.json')
+    const successor = '{"attemptId":"successor"}\n'
+    // The pause falls between the last freshness check and the write itself.
+    let found: string | undefined
+    disk.onMarkerOpen = () => {
+      disk.onMarkerOpen = undefined
+      f.net.down = true
+      writeFileSync(marker, successor, { mode: 0o600 })
+      found = successor
+    }
+    f.start()
+    await until(async () => expect((await f.core.view()).state).not.toBe('absent'))
+    await f.core.owner('/pair', { expectedGeneration: 0 })
+    await until(() => expect(found).toBeDefined())
+    await until(() =>
+      expect(f.events.some((event) => event === 'session.busy' || event === 'bridge.started')).toBe(true)
+    )
+    expect(readFileSync(marker, 'utf8')).toBe(successor)
+    expect(f.events).not.toContain('bridge.started')
+  })
+
+  it('tells a bridge that never existed from one that ended', async () => {
+    const options = { sessionDir: '/nonexistent', mode: 'pair' as const, killMs: 100, mayStart: () => true }
+    let exits = 0
+    await expect(
+      startBridge({ ...options, bridgeDir: '/nonexistent' }, { event: () => {}, exit: () => exits++ })
+    ).rejects.toThrow()
+    expect(exits).toBe(0)
+  })
+
+  it('tries again after a bridge that never started, and ends no attempt', async () => {
+    const f = await setup()
+    let refusals = 2
+    f.spawn.refuse = () => refusals-- > 0
+    f.start()
+    await f.ready()
+    expect(f.events.filter((event) => event === 'bridge.not_started')).toHaveLength(2)
+    expect(f.sent.map((event) => event['type'])).not.toContain('failed')
   })
 })

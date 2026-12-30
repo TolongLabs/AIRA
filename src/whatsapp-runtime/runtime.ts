@@ -259,7 +259,10 @@ export function createRuntime(options: RuntimeOptions) {
         return
       }
       checkSession(options.sessionDir)
-      if (mode === 'pair') markSession(options.sessionDir, answer.attemptId!)
+      if (mode === 'pair' && !markSession(options.sessionDir, answer.attemptId!, fresh)) {
+        options.log(fresh() ? 'session.busy' : 'link.stale')
+        return
+      }
     } catch (error) {
       // A disk that fails ends nothing: it is tried again on the next answer. Only what the directory holds does.
       if (typeof (error as NodeJS.ErrnoException).code === 'string') {
@@ -295,8 +298,10 @@ export function createRuntime(options: RuntimeOptions) {
       }
       options.log('bridge.started')
     } catch {
-      running = undefined
-      return fail(attempt, 'bridge_exited')
+      // No process ever existed, so nothing ended: the next fresh answer tries again, until the attempt expires.
+      if (running === current) running = undefined
+      options.log('bridge.not_started')
+      return
     }
     // Stopped or failed while the process was starting.
     if (running !== current || stopped) {
