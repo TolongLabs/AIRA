@@ -172,6 +172,9 @@ describe('WhatsApp pairing answers', () => {
       view({ ...open, expiresAt: 'soon' }),
       view({ ...open, expiresAt: '2099' }),
       view({ ...open, expiresAt: '2030-01-01T00:03:00' }),
+      view({ ...open, expiresAt: '2030-02-30T12:00:00Z' }),
+      view({ modules: '1'.repeat(441) }),
+      view({ deadline: 1 }),
       view({ attemptId: 'fixture-attempt' }),
       view({ state: 'absent', attemptId: 'fixture-attempt' }),
       view({ ...open, account: '1234567890' }),
@@ -199,7 +202,9 @@ describe('WhatsApp pairing answers', () => {
       { size: 22, modules: '1'.repeat(484) },
       { size: 17, modules: '1'.repeat(289) },
       { expiresAt: undefined },
-      { expiresAt: '2099' }
+      { expiresAt: '2099' },
+      { expiresAt: '2030-02-30T12:00:00Z' },
+      { account: '1234567890' }
     ]) {
       answers({ ...code, ...patch })
       await expect(core.whatsAppCode('fixture-attempt')).rejects.toMatchObject(failed)

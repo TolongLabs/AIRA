@@ -46,7 +46,8 @@ function fakeRuntime(core: Installation) {
     const response = await post('sync', {
       bundleId: loadBundleRegistry().id,
       buildSha: 'unknown',
-      phase: state.phase,
+      // While it is asked to pair, a runtime reports that bridge and its attempt.
+      phase: state.answer.desired === 'pair' ? 'pairing' : state.phase,
       session: state.answer.attemptId,
       account: state.account,
       connected: state.account !== null,
@@ -75,8 +76,17 @@ function fakeRuntime(core: Installation) {
     sync,
     run,
     silence,
-    code: (modules: string, ttlMs = 60_000) => event({ type: 'code', size: 21, modules, expiresInMs: ttlMs }),
-    linked: (account = ACCOUNT) => event({ type: 'linked', account }),
+    // A code counts only after a synchronization that reported this pairing bridge.
+    code: async (modules: string, ttlMs = 60_000) => {
+      await sync()
+      await event({ type: 'code', size: 21, modules, expiresInMs: ttlMs })
+    },
+    // The pairing process has ended: no bridge runs until the account is confirmed.
+    linked: async (account = ACCOUNT) => {
+      await event({ type: 'linked', account })
+      state.answer = { ...state.answer, desired: 'idle' }
+      state.phase = 'paired'
+    },
     connected: async (account = ACCOUNT) => {
       state.phase = 'running'
       state.account = account
@@ -940,6 +950,219 @@ it('keeps the Hermes route below the pairing pane at every width', async () => {
     else expect(hermes.y).toBeGreaterThanOrEqual(pairing.y + pairing.height)
     if (width > 760) expect(diagnostics.x).toBeGreaterThanOrEqual(setup.x + setup.width)
   }
+}, 60_000)
+
+const held = 'No account is waiting for confirmation.'
+
+/** Sends a route's request on, and holds its answer until released. */
+async function delay(page: Page, path: string) {
+  let release: () => void = () => {}
+  let answered = false
+  const released = new Promise<void>((done) => (release = done))
+  await page.route('**/owner-api/core/' + path, async (route) => {
+    const response = await route.fetch()
+    answered = true
+    await released
+    await route.fulfill({ response })
+  })
+  return { answered: () => answered, release: () => release() }
+}
+const disabled = (page: Page, name: string) =>
+  expect.poll(() => buttons(page).filter({ hasText: name }).getAttribute('aria-disabled')).toBe('true')
+
+it('keeps the fake runtime code alive across its heartbeats', async () => {
+  const { runtime, page } = await scanning()
+  await runtime.code(FIRST)
+  await code(page).waitFor()
+  await page.waitForTimeout(2500)
+  await page.reload()
+  await code(page).waitFor({ timeout: 8000 })
+}, 60_000)
+
+it('lets damage outrank an action that is out', async () => {
+  const { core, runtime, page } = await scanning()
+  await runtime.linked()
+  const confirm = await delay(page, 'whatsapp/confirm')
+  await press(page, 'Confirm +' + ACCOUNT)
+  await expect.poll(confirm.answered).toBe(true)
+  runtime.silence()
+  writeFileSync(join(core.root, 'standalone', 'whatsapp.json'), '{ not json')
+  await refocus(page)
+  const damaged = pane(page)
+    .getByRole('alert')
+    .getByText(/damaged or was replaced/)
+  await damaged.waitFor({ timeout: 5000 })
+  expect(await number(page, ACCOUNT).count()).toBe(0)
+  // The late success was made before the damage was known.
+  const reads = await hold(page, 'whatsapp')
+  confirm.release()
+  await page.waitForTimeout(500)
+  expect(await damaged.count()).toBe(1)
+  expect(await buttons(page).count()).toBe(0)
+  expect(await number(page, ACCOUNT).count()).toBe(0)
+  await reads.release()
+}, 60_000)
+
+it('keeps one action and its unresolved result across leaving and coming back', async () => {
+  const { runtime, page } = await scanning()
+  await runtime.linked()
+  await title(page, 'Is This the Bot’s Number?')
+  let cancels = 0
+  page.on('request', (request) => {
+    if (request.url().endsWith('/whatsapp/cancel')) cancels++
+  })
+  let release: () => void = () => {}
+  const released = new Promise<void>((done) => (release = done))
+  let settled = false
+  await page.route('**/owner-api/core/whatsapp/confirm', async (route) => {
+    await released
+    await route.fulfill({ status: 500, json: { error: 'internal' } })
+    settled = true
+  })
+  const leave = async () => {
+    await page.getByRole('link', { name: 'Overview', exact: true }).click()
+    await page.locator('.operations-board').waitFor()
+  }
+  const back = async () => {
+    await page.getByRole('link', { name: 'System', exact: true }).click()
+    await paneHeading(page).waitFor()
+  }
+  await press(page, 'Confirm +' + ACCOUNT)
+  await leave()
+  await back()
+  await disabled(page, 'Cancel')
+  await buttons(page).filter({ hasText: 'Cancel' }).press('Enter')
+  await page.waitForTimeout(300)
+  expect(cancels).toBe(0)
+  await leave()
+  release()
+  await expect.poll(() => settled).toBe(true)
+  const reads = await hold(page, 'whatsapp')
+  await back()
+  await pane(page)
+    .getByText(/The result of that action is unknown\./)
+    .waitFor()
+  await reads.release()
+  await pane(page)
+    .getByText(/This is the state now\./)
+    .waitFor()
+}, 60_000)
+
+it('shows a refusal at once and keeps it through a failed read', async () => {
+  const { runtime, page } = await scanning()
+  await runtime.linked()
+  await title(page, 'Is This the Bot’s Number?')
+  await page.route('**/owner-api/core/whatsapp/confirm', (route) =>
+    route.fulfill({ status: 409, json: { error: 'not_linked' } })
+  )
+  const reads = await hold(page, 'whatsapp')
+  const current = pane(page).getByText(/The current state is shown/)
+  await press(page, 'Confirm +' + ACCOUNT)
+  await pane(page).getByText(held, { exact: false }).waitFor({ timeout: 5000 })
+  await disabled(page, 'Confirm')
+  expect(await current.count()).toBe(0)
+  await page.unroute('**/owner-api/core/whatsapp')
+  await page.route('**/owner-api/core/whatsapp', (route) => route.abort())
+  await refocus(page)
+  await pane(page).getByRole('button', { name: 'Retry', exact: true }).waitFor()
+  await pane(page).getByText(held, { exact: false }).waitFor()
+  expect(await current.count()).toBe(0)
+  await page.unroute('**/owner-api/core/whatsapp')
+  await refocus(page)
+  await current.waitFor()
+  await pane(page).getByText(held, { exact: false }).waitFor()
+  await reads.release()
+}, 60_000)
+
+it('names a refused address and never blames the owner token for it', async () => {
+  const core = await installation()
+  const { page } = await open(core)
+  await signIn(page, core.token)
+  await title(page, 'Prepare the WhatsApp Runtime')
+  await page.route('**/owner-api/core/whatsapp', (route) =>
+    route.fulfill({ status: 403, json: { error: 'origin_refused' } })
+  )
+  await refocus(page)
+  const alert = pane(page).getByRole('alert')
+  await alert.getByText('The Core Refused This Address', { exact: true }).waitFor({ timeout: 5000 })
+  await alert.getByText('This page is not on the core’s own address.', { exact: false }).waitFor()
+  expect(await alert.getByText(/Owner Token/).count()).toBe(0)
+}, 60_000)
+
+it('asks for no code after the attempt expired, and drops the answer that is out', async () => {
+  const core = await installation()
+  const runtime = fakeRuntime(core)
+  await runtime.run()
+  const { page } = await open(core)
+  await signIn(page, core.token)
+  await title(page, 'Link a Dedicated Account')
+  // Five seconds are left of the attempt. The state is not read again, and one code answer stays out.
+  core.clock.offset = -175_000
+  await runtime.sync()
+  let requests = 0
+  let release: () => void = () => {}
+  const released = new Promise<void>((done) => (release = done))
+  await page.route('**/owner-api/core/whatsapp/code', async (route) => {
+    requests++
+    await released
+    await route.fulfill({ status: 409, json: { error: 'code_pending' } })
+  })
+  await press(page, 'Show Code')
+  await title(page, 'Scan This Code with the Bot Phone')
+  const reads = await hold(page, 'whatsapp')
+  await expect.poll(() => requests).toBe(1)
+  await pane(page).getByText('Time left: 0 seconds', { exact: true }).waitFor({ timeout: 10_000 })
+  release()
+  await page.waitForTimeout(2500)
+  expect(await code(page).count()).toBe(0)
+  expect(requests).toBe(1)
+  await reads.release()
+}, 60_000)
+
+it('announces another attempt even when the words are the same', async () => {
+  const core = await installation()
+  const { page } = await open(core)
+  await signIn(page, core.token)
+  await title(page, 'Prepare the WhatsApp Runtime')
+  let attempt = 'first-attempt'
+  let generation = 1
+  await page.route('**/owner-api/core/whatsapp/code', (route) =>
+    route.fulfill({ status: 409, json: { error: 'code_pending' } })
+  )
+  await page.route('**/owner-api/core/whatsapp', (route) =>
+    route.fulfill({
+      headers: { date: 'Tue, 01 Jan 2030 00:00:00 GMT' },
+      json: {
+        schemaVersion: 1,
+        state: 'awaiting_scan',
+        reason: null,
+        generation,
+        attemptId: attempt,
+        expiresAt: '2030-01-01T00:01:41.000Z',
+        online: false,
+        account: null
+      }
+    })
+  )
+  await refocus(page)
+  await expect.poll(() => spoken(page).textContent()).toBe('1 minute 40 seconds left to scan.')
+  await spoken(page).evaluate((element) => {
+    const view = globalThis as unknown as {
+      MutationObserver: new (seen: () => void) => { observe(of: unknown, what: object): void }
+      spokenChanges: number
+    }
+    view.spokenChanges = 0
+    new view.MutationObserver(() => view.spokenChanges++).observe(element, {
+      childList: true,
+      characterData: true,
+      subtree: true
+    })
+  })
+  attempt = 'second-attempt'
+  generation = 2
+  await refocus(page)
+  await expect.poll(() => page.evaluate('globalThis.spokenChanges')).toBeGreaterThan(0)
+  expect(await spoken(page).textContent()).toBe('1 minute 40 seconds left to scan.')
 }, 60_000)
 
 it('keeps a valid code and drops an expired one whatever the browser clock says', async () => {
