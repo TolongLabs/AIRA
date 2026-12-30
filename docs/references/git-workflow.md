@@ -44,9 +44,9 @@ A verdict counts only as a complete review record that still matches the pull re
 outside the repository. `scripts/review-gate.ts` collects the facts, decides, and compares what landed:
 
 ```sh
-bun scripts/review-gate.ts facts --pr <n> --out facts.json
-bun scripts/review-gate.ts check --pr <n> --record record.json
-bun scripts/review-gate.ts landed --record record.json --commit <sha on main>
+bun scripts/review-gate.ts facts --pr <n> --out ~/facts-<n>.json
+bun scripts/review-gate.ts check --pr <n> --record ~/record-<n>.json
+bun scripts/review-gate.ts landed --record ~/record-<n>.json --commit <sha on main>
 ```
 
 - **Facts** come from GitHub and Git, never from the reviewer: repository, number, author, latest pusher, full head
@@ -56,7 +56,10 @@ bun scripts/review-gate.ts landed --record record.json --commit <sha on main>
   three), the changed interfaces, the tests they relied on, the strongest counterexample they tried, open findings,
   and `pass` or `reject`.
 - **Input is strict.** The record is a regular file of at most 1 MiB with no key repeated in any object. A repeated
-  command option is a usage hold.
+  command option is a usage hold. `facts` creates its output and refuses a path that exists, a link included. Keep
+  both files outside the checkout: the branch under review controls what is inside it.
+- **Names are exact.** Refs, paths, repositories and logins are compared byte for byte, and output of `gh` or `git`
+  that is not UTF-8 holds.
 - **Policy** is this document, `scripts/review-gate.ts`, `scripts/pr-header.ts` and the workflows. The three files and
   both workflows named below must be regular files on the base, and no policy file name may hold a control character.
 - **The latest pusher** comes from the newest branch activity, which must be a `push`, `force_push` or
@@ -66,21 +69,25 @@ bun scripts/review-gate.ts landed --record record.json --commit <sha on main>
   verdict is `pass` with no open finding, the reviewer is independent, all six required checks passed on that head, no
   conversation is open and GitHub reports the pull request mergeable.
 - **One snapshot.** The check evidence, the latest pusher, and the pull request with its base and conversations are
-  read, and all of them are read again before the answer. The second read takes the jobs before the workflow runs, so a
-  rerun between those two calls is seen. The pull request is the last call. Any difference, a new push by the same person
-  included, holds with `changed_during_check`.
-- **What stays unseen.** The reads are separate calls, so they are not one instant. Each conversation page is as old as
-  its own call: a conversation reopened on an earlier page while a later page is read goes unnoticed. So does any change
-  after the last call, and a check or push that changes after its own second read. A `proceed` is valid only while base
-  and head are unchanged. The merge command must pin the head (`gh pr merge --match-head-commit <sha>`), which does not
-  pin the base, the checks or the conversations. The tool does not merge.
+  read, and all of them are read again before the answer. The first pusher read follows the first conversation page. The
+  second read takes the jobs before the workflow runs, so a rerun between those two calls is seen. The pull request is
+  the last call. Any difference, a new push by the same person included, holds with `changed_during_check`.
+- **What stays unseen.** The reads are separate calls, so they are not one instant:
+  - a push away and back before the first pusher read, or a change undone between two reads that then agree;
+  - a change on an earlier page while a later one is read, for conversations and for the REST lists of check runs,
+    workflow runs and jobs;
+  - any change after the item's last read.
+- **After `proceed`.** It is valid only while base and head are unchanged. The merge command must pin the head
+  (`gh pr merge --match-head-commit <sha>`), which does not pin the base, the checks or the conversations. The tool does
+  not merge.
 - **What is trusted.** GitHub and Git are trusted to answer well formed, and the record file is trusted not to change
   while it is read. The tool does not defend against either.
 - **A check comes from its workflow, not its name.** `check`, `site`, `scan`, `image` and `images-ok` are jobs of
   `.github/workflows/ci.yml`; `PR header` is a job of `.github/workflows/pr-header.yml`. Each is read from the current
   attempt of that workflow's newest `pull_request` run for the reviewed head and branch, for this pull request where
   GitHub names one. A same-named check from anywhere else, two candidates, a newer run listed without its branch or
-  repository, or an incomplete or miscounted list holds.
+  repository, or an incomplete or miscounted list holds. A run that names another pull request is never an allowed
+  source, however old it is.
 - **Independent** means a person who is neither the author nor the latest pusher, or a machine session other than the ones
   that wrote or integrated the change. An outside contribution needs a person. A machine pass is a machine review. The
   owner still decides to merge.

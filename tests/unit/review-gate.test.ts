@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -204,6 +204,7 @@ function gate(...argv: string[]): { code: number; out: Omit<Landed, 'decision'> 
 
 function facts(): Facts {
   const out = join(root, 'facts.json')
+  rmSync(out, { force: true })
   expect(gate('facts', '--pr', '7', '--out', out).code).toBe(0)
   return JSON.parse(readFileSync(out, 'utf8')) as Facts
 }
@@ -885,6 +886,106 @@ describe('policy and pusher', () => {
       { after: head, activity_type: 'push' }
     ]
     expectHold(value, 'pusher_unknown')
+  })
+})
+
+describe('exact names', () => {
+  const lookalike = 'topic\u00a0'
+
+  it('does not read the branch of a similar name as the source branch', () => {
+    const value = record(person('reviewer-one'))
+    state.extra = { headRefName: lookalike }
+    state.github = github()
+    for (const old of [...state.github.runs]) {
+      const queued = { id: old.id + 1, check_suite_id: old.check_suite_id + 1, run_number: old.run_number + 1 }
+      state.github.runs.push({ ...old, ...queued, head_branch: lookalike })
+    }
+    state.calls = []
+    expectHold(value, 'check_missing:image', 'check_missing:pr-header')
+    expect(state.calls.find((c) => c.includes('/activity?'))).toContain('refs%2Fheads%2Ftopic%C2%A0&')
+  })
+
+  it('sees the target branch change to a similar name', () => {
+    const value = record()
+    let seen = 0
+    state.after = (args) => {
+      if (args.includes('/activity?') && ++seen === 2) state.extra = { baseRefName: 'main\u00a0' }
+    }
+    expectHold(value, 'changed_during_check')
+  })
+
+  it('holds for a file name that is not UTF-8, though the record names the replacement character', () => {
+    const value = record()
+    writeFileSync(Buffer.concat([Buffer.from(`${work}/f-`), Buffer.from([0xff])]), 'x\n')
+    head = commit({})
+    push()
+    Object.assign(value.facts, { head, tree: git('rev-parse', `${head}^{tree}`), files: ['b.txt', 'f-\ufffd'] })
+    const answer = check(value)
+    expect(answer.code).toBe(2)
+    expect(answer.out.reasons).toEqual(['dependency_unavailable'])
+  })
+})
+
+describe('sources of a check name', () => {
+  /** An older CI run of the same branch and head, with a failed `image`, beside a current run for this PR. */
+  const older = (prs: number[]) => {
+    state.github = github()
+    ciRun(state.github).prs = [7]
+    addRun({ run_number: 1, prs }, 'image', 'failure')
+  }
+  const olderRun = () => state.github!.runs.find((r) => r.run_number === 1)!
+
+  it.each([[[6]], [[6, 7]]])('refuses an older run that names pull requests %j', (prs) => {
+    const value = record()
+    older(prs)
+    expectHold(value, 'check_wrong_source:image')
+  })
+
+  it.each([
+    ['another', [6], ['changed_during_check', 'check_wrong_source:image']],
+    ['this', [7], ['changed_during_check']]
+  ])('compares an older run that comes to name %s pull request', (_name, prs, reasons) => {
+    const value = record()
+    older([])
+    let seen = 0
+    state.after = (args) => {
+      if (args.includes('/jobs?') && ++seen === 3) olderRun().prs = prs
+    }
+    expectHold(value, ...reasons)
+  })
+})
+
+describe('facts output', () => {
+  it.each([
+    ['an existing file', (out: string) => writeFileSync(out, 'keep\n')],
+    [
+      'a link to a file',
+      (out: string) => {
+        writeFileSync(join(root, 'target'), 'keep\n')
+        symlinkSync(join(root, 'target'), out)
+      }
+    ],
+    ['a link to nothing', (out: string) => symlinkSync(join(root, 'target'), out)]
+  ])('does not write through %s', (name, prepare) => {
+    const out = join(root, 'out.json')
+    prepare(out)
+    const answer = gate('facts', '--pr', '7', '--out', out)
+    expect(answer.code).toBe(1)
+    expect(answer.out.reasons).toEqual(['out_not_created'])
+    if (name === 'a link to nothing') expect(existsSync(join(root, 'target'))).toBe(false)
+    else expect(readFileSync(out, 'utf8')).toBe('keep\n')
+  })
+})
+
+describe('first activity sample', () => {
+  it('sees one person push away and back while later conversation pages are read', () => {
+    const value = record()
+    state.threads = [{ resolved: [true] }, { resolved: [true] }]
+    let seen = 0
+    state.after = (args) => {
+      if (args.includes('graphql') && ++seen === 2) state.activity = [{ id: 2, after: head, activity_type: 'push' }]
+    }
+    expectHold(value, 'changed_during_check')
   })
 })
 
