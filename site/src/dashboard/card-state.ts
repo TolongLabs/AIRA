@@ -51,7 +51,9 @@ export function standaloneUnits(health: CoreHealth): Record<string, string> {
   const unit = (online: boolean) => (online ? 'active' : 'inactive')
   return {
     'AIRA Core': unit(health.status === 'ready'),
-    'Reply Model': unit(health.configuration === 'configured'),
+    // Saved but not applied: the earlier revision can still run, so this is no outage.
+    'Reply Model':
+      health.configuration === 'pending_activation' ? 'changes_pending' : unit(health.configuration === 'configured'),
     'WhatsApp Route': unit(health.hermes?.state === 'connected')
   }
 }

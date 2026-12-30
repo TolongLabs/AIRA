@@ -67,7 +67,10 @@ describe('standalone service units', () => {
       standaloneUnits(
         health({ status: 'starting', configuration: 'pending_activation', hermes: hermes('disconnected') })
       )
-    ).toEqual({ 'AIRA Core': 'inactive', 'Reply Model': 'inactive', 'WhatsApp Route': 'inactive' })
+    ).toEqual({ 'AIRA Core': 'inactive', 'Reply Model': 'changes_pending', 'WhatsApp Route': 'inactive' })
+    // The earlier revision can still run and answer, so this is neither online nor inactive.
+    for (const configuration of ['setup_required', 'invalid'] as const)
+      expect(standaloneUnits(health({ configuration }))['Reply Model']).toBe('inactive')
     expect(Object.values(standaloneUnits(health({})))).toEqual(['active', 'inactive', 'inactive'])
   })
 })
