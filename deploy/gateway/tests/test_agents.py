@@ -465,6 +465,26 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bodies("ingress")[-1]["mid"], "second")
         self.assertEqual(len(self.bodies("send")), 1)
 
+    async def test_a_slow_outage_notice_never_holds_the_next_code(self):
+        bridge, sending = agents._bridge, asyncio.Event()
+
+        async def slow(adapter, route, body=None):
+            if route == "send":
+                sending.set()
+                await asyncio.sleep(30)
+            return await bridge(adapter, route, body)
+
+        # Agents are off: core refuses the reply to the old card, and the second message is ordinary chat.
+        self.answers["poll"]["chats"] = [dict(MARKS[0], on=False)]
+        self.answers["ingress"] = {"accepted": False}
+        reply = message("yes 10am", mid="ordinary")
+        with patch.object(agents, "_bridge", slow):
+            self.assertEqual(await self.before(message("no 1234", "fixture-card"), reply), [])
+            await asyncio.wait_for(sending.wait(), 2)
+            self.assertEqual(await self.judged(), [reply])
+            await self.stop()
+        self.assertEqual(self.adapter._aira_agents.notices, set())
+
     async def test_a_cancelled_worker_leaves_no_queue_without_a_consumer(self):
         self.answers["ingress"] = OSError()
         await self.before(message("link 7K4P", mid="abandoned"), message(mid="abandoned-command"))
