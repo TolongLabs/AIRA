@@ -252,7 +252,8 @@ async function unchanged(run: Run, core: Core, status: 'running' | 'paused' | 's
   return status === 'stopped' ? STOPPED.includes(now!.status) : now!.status === status
 }
 
-type Frozen = 'frozen' | 'busy' | 'backup_failed' | 'open_work_unknown' | 'superseded' | 'container_changed'
+type Frozen =
+  'frozen' | 'busy' | 'backup_failed' | 'open_work_unknown' | 'superseded' | 'container_changed' | 'photo_route_active'
 
 /** The journal or the guard must stay: the core may still be paused, or a pause may still land. */
 class LeaveToGuard extends Error {
@@ -276,6 +277,8 @@ async function freeze(run: Run, core: Core): Promise<Frozen> {
   }
   // A stopped core holds no work and needs no pause.
   if (config.recover) return backUp(REPAIR_BACKUP_MS)
+  // Read again: the helper that holds messages may have stopped since the deploy started.
+  if (await ops.photoRouteActive(core.dataRoot)) return 'photo_route_active'
   await step(ops, 'pause', () => ops.pause(core.id)).catch(() => {
     throw new LeaveToGuard('pause_failed')
   })
@@ -387,8 +390,8 @@ async function switchCore(run: Run, core: Core, journal: SwitchJournal, keep: st
       }
       if (verdict === 'frozen') break
       // A backup that failed or was late once would do so again, with the core frozen each time.
-      if (verdict === 'superseded' || verdict === 'container_changed' || verdict === 'backup_failed')
-        return giveUp('deferred', verdict)
+      const final: Frozen[] = ['superseded', 'container_changed', 'backup_failed', 'photo_route_active']
+      if (final.includes(verdict)) return giveUp('deferred', verdict)
       why = verdict
     }
     if (ops.now().getTime() >= deadline) return giveUp('deferred', why)

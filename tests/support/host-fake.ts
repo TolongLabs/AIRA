@@ -29,8 +29,8 @@ export interface Controls {
   freeBytes: number
   /** The running container differs from what the installed files resolve to. */
   drift: boolean
-  photo: boolean
   /** Queues: the last value repeats. */
+  photo: boolean[]
   target: boolean[]
   turns: (number | undefined)[]
   work: (number | Error)[]
@@ -64,7 +64,7 @@ export function createFake(overrides: Partial<Controls> = {}) {
     dbBytes: 10 * MB,
     freeBytes: 10_000 * MB,
     drift: false,
-    photo: false,
+    photo: [false],
     target: [true],
     turns: [0],
     work: [0],
@@ -81,6 +81,7 @@ export function createFake(overrides: Partial<Controls> = {}) {
     ...overrides
   }
   const next = {
+    photo: queue([...controls.photo]),
     target: queue([...controls.target]),
     turns: queue([...controls.turns]),
     work: queue([...controls.work]),
@@ -171,7 +172,7 @@ export function createFake(overrides: Partial<Controls> = {}) {
       return controls.freeBytes
     },
     async photoRouteActive() {
-      return controls.photo
+      return next.photo()
     },
     async rehearse() {
       await call('rehearse')

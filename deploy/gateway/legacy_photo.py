@@ -42,6 +42,7 @@ HOLD_SECONDS = 22  # as long as the gateway retries an ordinary turn against an 
 RETRY_SECONDS = 1
 INLINE_SECONDS = 1  # the most one admission may hold the poll loop, and with it every chat
 BEAT_SECONDS = 5
+STOP_SECONDS = 5  # how long a gateway stop lets a started dispatch or line finish
 POST_SECONDS = 5  # one attempt: a frozen core accepts the connection and never answers
 FAILURE_LINE = "Sorry, I can't answer right now. Please try again in a moment."
 RETENTION_SECONDS = 90 * 24 * 3600
@@ -280,6 +281,15 @@ def _event_key(binding):
                                      separators=(",", ":")).encode()).hexdigest()
 
 
+def _chat_ids(event):
+    """Every chat identity an event carries, bound or not."""
+    source = getattr(event, "source", None)
+    raw = getattr(event, "raw_message", None)
+    values = [getattr(source, "chat_id", None), getattr(source, "chat_id_alt", None),
+              raw.get("chatId") if isinstance(raw, dict) else None]
+    return {value for value in values if _matches(IDENTITY, value)}
+
+
 def _possible_keys(event):
     source = getattr(event, "source", None)
     raw = getattr(event, "raw_message", None)
@@ -503,12 +513,16 @@ class LegacyPhoto:
         self.task = None
         self.records = None
         self.receipt_tasks = set()
-        # Waiting messages by chat, in arrival order. Event text stays in memory only.
+        # Waiting messages by chat, in arrival order. An item leaves only when its outcome is complete.
+        # Event text stays in memory only.
         self.held = {}
         self.drains = {}
-        self.told = set()
-        self.inline = None  # the binding the poll loop is waiting on
-        self.seen = {}  # waiting or released after a wait, oldest first: a redelivery is consumed
+        self.outcomes = {}  # by chat: the dispatch or line in progress
+        self.lines = set()  # every line being sent
+        self.told = {}  # by chat: when its last line started; it covers what had arrived by then
+        self.inline = None  # the message the poll loop is waiting on
+        self.stopping = False
+        self.seen = {}  # held or released, oldest first: a redelivery is consumed
         self.beat = None
 
     def queue_ordinary_receipt(self, route_key, receipt):
@@ -649,87 +663,179 @@ class LegacyPhoto:
                 pass  # receipt bookkeeping cannot consume an explicit pass
         return True
 
-    def _hold(self, item):
-        chat = item["binding"]["chat"]
-        self.seen[item["key"]] = None
-        self.held.setdefault(chat, []).append(item)
-        if chat not in self.drains:
-            self.drains[chat] = asyncio.create_task(self._drain(chat))
+    def _remember(self, keys):
+        for key in keys:
+            self.seen.pop(key, None)
+            self.seen[key] = None
+        if len(self.seen) > MAX_EVENTS:
+            waiting = {key for queue in self.held.values() for item in queue for key in item["keys"]}
+            for key in list(self.seen)[:len(self.seen) - MAX_EVENTS]:
+                if key not in waiting:
+                    del self.seen[key]
 
-    def _queue_behind(self, event, key, binding):
-        """An event that needs no admission still may not overtake its chat's waiting messages."""
-        if binding["chat"] not in self.held:
+    def _authorized(self, event):
+        try:
+            source = event.source
+            return self.adapter._is_sender_authorized(source.user_id, source.chat_type, source.chat_id) is True
+        except Exception:
             return False
-        self._hold({"event": event, "key": key, "binding": binding, "payload": None})
-        return True
+
+    def _answerable(self, event):
+        """Whether a line may answer this event: a member's own message from an authorized sender."""
+        try:
+            source, raw = event.source, event.raw_message
+            receipt = raw.get("readReceiptKey")
+            return (not getattr(event, "internal", False) and not getattr(source, "is_bot", False)
+                    and raw.get("fromOwner") is not True
+                    and not (isinstance(receipt, dict) and receipt.get("fromMe") is True)
+                    and self._authorized(event))
+        except Exception:
+            return False
+
+    def _queue_of(self, chats):
+        """The waiting queue of a chat, under any identity that it or its messages carry."""
+        for chat, queue in self.held.items():
+            if chat in chats or any(chats & item["chats"] for item in queue):
+                return chat
+        return None
+
+    def _item(self, event, **fields):
+        item = {"event": event, "chats": _chat_ids(event), "keys": _possible_keys(event), "arrived": time.monotonic(),
+                "chat": getattr(event.source, "chat_id", None), "mid": getattr(event, "message_id", None),
+                "payload": None, "attempt": None}
+        item.update(fields)
+        item.setdefault("answerable", self._answerable(event))
+        return item
+
+    def _hold(self, queue, item):
+        self._remember(item["keys"])
+        self.held.setdefault(queue, []).append(item)
+        if queue not in self.drains:
+            self.drains[queue] = asyncio.create_task(self._drain(queue))
 
     async def _resolve(self, item):
         """Repeat the identical ingress until the core decides or the gateway would have given up."""
-        attempt = item["attempt"]
+        if item["payload"] is None:
+            return "release"  # needs no decision of the core; it only had to keep its place
+        attempt, item["attempt"] = item["attempt"], None
         while True:
-            response = await (attempt or self._admit(item["config"], item["payload"]))
+            if attempt is None:
+                # Too late to ask here. Recovery still sends the ingress, so a photo request is not lost.
+                if time.monotonic() >= item["deadline"]:
+                    return "unanswered"
+                attempt = asyncio.create_task(self._admit(item["config"], item["payload"]))
+            response = await attempt
             attempt = None
+            if self.stopping:
+                return None
             if response is not None:
+                if response["disposition"] == "pass" and time.monotonic() >= item["deadline"]:
+                    self._finish(item["key"])
+                    return "unanswered"
                 return "release" if self._settle(item, response) else "owned"
-            if time.monotonic() >= item["deadline"]:
-                return "unanswered"
-            await asyncio.sleep(RETRY_SECONDS)
+            await asyncio.sleep(max(0, min(RETRY_SECONDS, item["deadline"] - time.monotonic())))
 
     async def _release(self, item):
-        """Hand a passed event to the stock dispatch that follows the patched poll loop's consume()."""
-        event, binding = item["event"], item["binding"]
-        if self.adapter._is_sender_authorized(binding["sender"], binding["kind"], binding["chat"]) is not True:
-            return
+        """Hand a waiting event to the stock dispatch that follows the patched poll loop's consume()."""
+        event = item["event"]
+        # A passed message is checked again. One that never asked the core meets the runner's own check.
+        if item["payload"] is not None:
+            binding = item["binding"]
+            if self.adapter._is_sender_authorized(binding["sender"], binding["kind"], binding["chat"]) is not True:
+                return
         kind = getattr(event, "message_type", None)
         if getattr(kind, "value", kind) == "text" and getattr(self.adapter, "_text_batch_delay_seconds", 0) > 0:
             self.adapter._enqueue_text_event(event)
         else:
             await self.adapter.handle_message(event)
 
-    async def _say(self, binding):
+    async def _line(self, chat, mid):
         """The gateway's own line for an unreachable core. Plain text, never the photo sender."""
-        try:
+        started = time.monotonic()
+
+        async def send():
             try:
-                from brain import failure
-                line = failure.for_exception(TimeoutError())
+                try:
+                    from brain import failure
+                    line = failure.for_exception(TimeoutError())
+                except Exception:
+                    line = FAILURE_LINE
+                await asyncio.wait_for(self.adapter.send(chat, line, reply_to=mid), 5)
             except Exception:
-                line = FAILURE_LINE
-            await asyncio.wait_for(self.adapter.send(binding["chat"], line, reply_to=binding["mid"]), 5)
+                pass
+            self.told[chat] = max(started, self.told.get(chat, started))
+
+        task = asyncio.create_task(send())
+        self.lines.add(task)
+        task.add_done_callback(self.lines.discard)
+        await asyncio.shield(task)
+
+    def _unanswered(self, item):
+        """No line has been sent since this message arrived, and it may have one."""
+        return item["answerable"] and self.told.get(item["chat"], 0) <= item["arrived"]
+
+    def _done(self, queue, item):
+        self.held[queue].remove(item)
+        self.admitting.discard(item.get("key"))
+
+    async def _outcome(self, queue, item, result):
+        """Its own task, which a stop lets finish. Cut off, the item stays queued and gets the line."""
+        try:
+            if result == "release":
+                await self._release(item)
+            elif result == "unanswered" and self._unanswered(item):
+                await self._line(item["chat"], item["mid"])
+        except Exception:
+            if item["answerable"]:
+                await self._line(item["chat"], item["mid"])
+        self._done(queue, item)
+
+    async def _drain(self, queue):
+        while self.held[queue] and not self.stopping:
+            item = self.held[queue][0]
+            try:
+                result = await self._resolve(item)
+            except Exception:
+                result = "unanswered"
+            if self.stopping:
+                return
+            task = self.outcomes[queue] = asyncio.create_task(self._outcome(queue, item, result))
+            await asyncio.shield(task)
+            del self.outcomes[queue]
+        if not self.held[queue]:
+            del self.held[queue], self.drains[queue]
+
+    async def refuse(self, event):
+        """An event that the poll loop takes while the gateway stops reaches no one: say so."""
+        try:
+            keys = _possible_keys(event)
+            if (self.configuration is not _config or not self.active() or not self._answerable(event)
+                    or any(key in self.seen or key in self._load() for key in keys)):
+                return
+            queue = self._queue_of(_chat_ids(event))
+            self._remember(keys)
+            # A queue that still has a message to report sends its line after this arrival.
+            if queue is None or not any(item["answerable"] for item in self.held[queue]):
+                await self._line(event.source.chat_id, event.message_id)
         except Exception:
             pass
 
-    async def _drain(self, chat):
-        queue = self.held[chat]
-        while queue:
-            item = queue[0]
-            try:
-                result = "release" if item["payload"] is None else await self._resolve(item)
-            except Exception:
-                result = "unanswered"
-            # Off the queue before any send, so that a stop cannot report a message twice.
-            queue.pop(0)
-            self.admitting.discard(item["key"])
-            try:
-                if result == "release":
-                    self.told.discard(chat)
-                    await self._release(item)
-                elif result == "owned":
-                    self.told.discard(chat)
-                elif chat not in self.told:
-                    self.told.add(chat)
-                    await self._say(item["binding"])
-            except Exception:
-                await self._say(item["binding"])
-        del self.held[chat], self.drains[chat]
-        self.told.discard(chat)
-        if len(self.seen) > MAX_EVENTS:
-            waiting = {item["key"] for queue in self.held.values() for item in queue}
-            for key in list(self.seen)[:len(self.seen) - MAX_EVENTS]:
-                if key not in waiting:
-                    del self.seen[key]
-
     async def handle(self, event):
         """True means consume; False leaves the original Hermes path unchanged."""
+        consumed = await self._admission(event)
+        if consumed or self.configuration is not _config:
+            return consumed
+        # One place for every way to decline: while its chat waits, an event queues behind, whatever it is.
+        queue = self._queue_of(_chat_ids(event))
+        if queue is not None:
+            self._hold(queue, self._item(event))
+            return True
+        # Released now: never offered again. A sender without authority keeps the runner's pairing path on a repeat.
+        if self.active() and self._authorized(event):
+            self._remember(_possible_keys(event))
+        return False
+
+    async def _admission(self, event):
         active = self.active()
         try:
             records = self._load()
@@ -769,13 +875,13 @@ class LegacyPhoto:
             if len(records) >= MAX_EVENTS or sum("binding" in record for record in records.values()) >= MAX_PENDING:
                 # No durable admission fence can be allocated. Do not attempt
                 # v3 at all; ordinary paired core ingress cannot grant a photo.
-                return self._queue_behind(event, key, binding)
+                return False
             if self.preflight is not None:
                 gate = self.preflight(event)
                 if gate == "skip":
                     return True  # the existing runner hook already owns this event
                 if gate != "eligible" or _binding(event, profile) != {k:v for k,v in binding.items() if k != "routeId"}:
-                    return self._queue_behind(event, key, binding)
+                    return False
             payload = {**binding, **self.ingress_evidence(event)}
             records[key] = {"created": int(time.time()), "binding": binding, "attempts": {},
                             "final": False, "owned": False, "imageAllowed": payload["provenance"] == "authored",
@@ -783,14 +889,17 @@ class LegacyPhoto:
             self._save()  # durable before asking core to own this event
             self.ingress[key] = payload
             self.admitting.add(key)
-            item = {"event": event, "key": key, "binding": binding, "config": config, "payload": payload,
-                    "deadline": time.monotonic() + HOLD_SECONDS, "attempt": None}
+            item = self._item(event, key=key, binding=binding, config=config, payload=payload, chat=binding["chat"],
+                              mid=binding["mid"], answerable=True, deadline=time.monotonic() + HOLD_SECONDS)
+            held = False
             try:
-                if binding["chat"] not in self.held:
+                queue = self._queue_of(item["chats"])
+                if queue is None:
+                    queue = binding["chat"]
                     item["attempt"] = asyncio.create_task(self._admit(config, payload))
                     # A core already known to be silent gets no more of the poll loop's time.
                     if self.configuration is _config:
-                        self.inline = binding
+                        self.inline = item
                         await asyncio.wait({item["attempt"]}, timeout=0 if self.held else INLINE_SECONDS)
                         if self.inline is None:
                             return True  # a gateway stop reported it during the wait
@@ -800,13 +909,15 @@ class LegacyPhoto:
                     if item["attempt"].done() and item["attempt"].result() is not None:
                         return not self._settle(item, item["attempt"].result())
                 if self.configuration is _config:
+                    self._remember(item["keys"])
                     if getattr(self.adapter, "_shutting_down", False):
-                        await self._say(binding)
+                        await self._line(item["chat"], item["mid"])
                     else:
-                        self._hold(item)
+                        self._hold(queue, item)
+                        held = True
                 return True
             finally:
-                if key not in self.seen:
+                if not held:
                     self.admitting.discard(key)
         except Exception:
             # No exception or malformed response is authority to run the old photo sender.
@@ -987,7 +1098,7 @@ class LegacyPhoto:
             try:
                 with os.fdopen(fd, "w") as handle:
                     os.fchmod(handle.fileno(), 0o644)  # no secret: the deploy must be able to read it
-                    json.dump({"schemaVersion": 1, "routeId": config["routeId"]}, handle)
+                    json.dump({"schemaVersion": 1, "routeId": config["routeId"], "profile": config["profile"]}, handle)
                 os.replace(path, target)
             finally:
                 if os.path.exists(path):
@@ -1006,28 +1117,40 @@ class LegacyPhoto:
 
     def start(self):
         if (self.active() or self.path.exists()) and not getattr(self.adapter, "_shutting_down", False):
+            self.stopping = False
             if self.task is None or self.task.done():
                 self.task = asyncio.create_task(self._run())
             if self.beat is None or self.beat.done():
                 self.beat = asyncio.create_task(self._beat())
 
     async def stop(self):
-        tasks = [task for task in (self.task, self.beat, *self.drains.values()) if task is not None]
+        self.stopping = True
+        workers = [task for task in (self.task, self.beat) if task is not None]
+        for task in workers:
+            task.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+        self.task = self.beat = None
+        # The bridge is still up here. First let what has started finish, so that it is not reported as well.
+        started = [*self.outcomes.values(), *self.lines]
+        if started:
+            await asyncio.wait(started, timeout=STOP_SECONDS)
+        tasks = [*self.drains.values(), *self.outcomes.values()]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        self.task = self.beat = None
-        # The bridge is still up here. Say so for each chat whose messages will not survive the process.
-        held, self.held, self.drains = self.held, {}, {}
-        for queue in held.values():
-            for item in queue:
-                self.admitting.discard(item["key"])
-        waiting = [queue[-1]["binding"] for chat, queue in held.items() if queue and chat not in self.told]
+        held, self.held, self.drains, self.outcomes = self.held, {}, {}, {}
+        unsent = [item for queue in held.values() for item in queue]
         if self.inline is not None:
-            waiting.append(self.inline)
+            unsent.append(self.inline)
             self.inline = None
-        await asyncio.gather(*(self._say(binding) for binding in waiting))
-        self.told.clear()
+        last = {}
+        for item in unsent:
+            self.admitting.discard(item.get("key"))
+            if self._unanswered(item):
+                last[item["chat"]] = item["mid"]
+        await asyncio.gather(*(self._line(chat, mid) for chat, mid in last.items()))
+        if self.lines:  # for events that arrived during this stop
+            await asyncio.wait(tuple(self.lines), timeout=STOP_SECONDS)
         if self.receipt_tasks:
             await asyncio.gather(*tuple(self.receipt_tasks), return_exceptions=True)
 
@@ -1063,6 +1186,7 @@ async def consume(adapter, event):
     try:
         helper = _instance(adapter)
         if getattr(adapter, "_shutting_down", False):
+            await helper.refuse(event)
             return configured() or helper.path.exists()
         result = await helper.handle(event)
         helper.start()
