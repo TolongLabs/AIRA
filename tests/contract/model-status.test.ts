@@ -331,8 +331,9 @@ describe('model status on a standalone core', () => {
 
   it('names the revision it runs', async () => {
     const config = testConfig()
-    const status = createModelStatus({ config, env: () => ({}), storage: tmpStorage(), revision: 'fixture-revision' })
-    expect((await status.get(false)).revision).toBe('fixture-revision')
+    const revision = '33333333-3333-4333-8333-333333333333'
+    const status = createModelStatus({ config, env: () => ({}), storage: tmpStorage(), revision })
+    expect((await status.get(false)).revision).toBe(revision)
     expect(isStatusAnswer(await status.get(false))).toBe(true)
   })
 

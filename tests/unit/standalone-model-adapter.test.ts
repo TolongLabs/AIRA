@@ -268,6 +268,22 @@ describe('standalone save state', () => {
       'Last recorded applied revision revision-one. The core confirms that it still runs.'
     )
   })
+  it('claims no knowledge of what runs when the applied revision cannot be read', () => {
+    const unread = state({
+      configuration: 'invalid',
+      savedRevision: null,
+      appliedRevision: null,
+      saved: null,
+      applied: null
+    })
+    expect(saveState(unread, idle)?.running).toBe(
+      'The saved state cannot be read, so it is not known which revision runs.'
+    )
+  })
+  it('puts doubt above a pending activation', () => {
+    const pending = state({ savedRevision: 'revision-two', activation: 'requested' })
+    expect(saveState(pending, { ...idle, unconfirmed: true })?.word).toBe('Unknown')
+  })
   it('puts an expired deadline above a cached success', () => {
     expect(saveState(state(), { ...idle, timedOut: true })?.word).toBe('Unknown')
   })

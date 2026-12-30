@@ -365,26 +365,20 @@ export function saveState(
     runs
   }: { applying: boolean; timedOut: boolean; unconfirmed?: boolean; runs?: boolean }
 ): SaveStateView | null {
-  const busy = applying || (state.activation !== 'idle' && !timedOut)
+  // The caller says `applying` only of an accepted activation. A readback that shows one has accepted it too.
+  const busy = applying || state.activation !== 'idle'
   if (!busy && !unconfirmed && !timedOut && state.savedRevision === null && state.configuration !== 'invalid')
     return null
   const applied = state.activation === 'idle' && state.savedRevision === state.appliedRevision
   const view = (word: SaveStateView['word'], message: string): SaveStateView => ({
     word,
     message,
-    running:
-      state.configuration === 'invalid' && state.appliedRevision
-        ? `Last recorded applied revision ${shortRevision(state.appliedRevision)}. ${
-            runs ? 'The core confirms that it still runs.' : 'The core has not confirmed that it runs.'
-          }`
-        : state.appliedRevision
-          ? `Revision ${shortRevision(state.appliedRevision)} ${word === 'Active' ? 'is running' : 'still runs'}.`
-          : 'No revision runs yet.'
+    running: runningLine(state, word, runs)
   })
-  if (busy) return view('Applying', 'Activating… rechecking the readback for up to 60 seconds.')
   if (unconfirmed) return view('Unknown', 'No readback confirms the current state. Refresh to read it again.')
   // An expired deadline outranks what was read before it.
   if (timedOut) return view('Unknown', 'Activation status unknown after 60 seconds. Refresh before trying again.')
+  if (busy) return view('Applying', 'Activating… rechecking the readback for up to 60 seconds.')
   if (state.configuration === 'invalid') return view('Failed', 'The stored model settings are invalid.')
   if (applied && !state.lastFailure)
     return view(
@@ -393,6 +387,17 @@ export function saveState(
     )
   if (state.lastFailure) return view('Failed', 'Activation failed. The previous applied revision is unchanged.')
   return view('Saved', 'The saved revision is not applied yet. Apply it, then wait for the readback to confirm.')
+}
+
+function runningLine(state: StandaloneConfigState, word: SaveStateView['word'], runs?: boolean): string {
+  const id = state.appliedRevision
+  if (state.configuration === 'invalid') {
+    if (!id) return 'The saved state cannot be read, so it is not known which revision runs.'
+    const confirmed = runs ? 'The core confirms that it still runs.' : 'The core has not confirmed that it runs.'
+    return `Last recorded applied revision ${shortRevision(id)}. ${confirmed}`
+  }
+  if (!id) return 'No revision runs yet.'
+  return `Revision ${shortRevision(id)} ${word === 'Active' ? 'is running' : 'still runs'}.`
 }
 
 function originOf(url: string): string {

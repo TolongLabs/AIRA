@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { editRole, saveBody, seedDraft } from '../../site/src/dashboard/standalone-model-adapter.js'
 import { confirmsSave, isConfigAnswer } from '../../site/src/lib/model-answers.js'
-import { createStandaloneModelStore } from '../../src/config/standalone-models.js'
+import { createStandaloneModelStore, StandaloneModelError } from '../../src/config/standalone-models.js'
 import { testConfig } from '../support/core.js'
 import { tmpDir } from '../support/tmp.js'
 
@@ -20,6 +20,8 @@ const main = {
   usdPerMTokOut: 0,
   usdPerMTokCached: 0
 }
+type Store = ReturnType<typeof createStandaloneModelStore>
+
 function fixture() {
   const root = tmpDir('aira-model-revisions-')
   mkdirSync(join(root, 'standalone'), { mode: 0o700 })
@@ -400,5 +402,75 @@ describe('standalone model revision authority', () => {
     expect(check().configuration).toBe('setup_required')
     writeFileSync(join(root, 'standalone', 'revisions', revision + '.json'), 'unreadable')
     expect(check().configuration).toBe('invalid')
+  })
+
+  it('passes the page validator in every state that its operations can reach', () => {
+    const save = (patch: object) => (store: Store) =>
+      store.save({ expectedRevision: store.snapshot().savedRevision, main: null, fallback: null, ...patch })
+    const operations: ((store: Store) => unknown)[] = [
+      save({ main: { ...main, apiKey: key }, media }),
+      save({ main: { ...main, apiKey: null }, fallback: main }),
+      save({}),
+      (store) => store.requestActivation({ expectedRevision: store.snapshot().savedRevision }),
+      (store) => {
+        const boot = store.beginBoot()
+        if (boot.claimed) store.completeActivation(boot.revision!)
+      },
+      (store) => {
+        const boot = store.beginBoot()
+        if (boot.claimed) store.failActivation(boot.revision!)
+      },
+      // A crash after the claim.
+      (store) => store.beginBoot()
+    ]
+    // Breadth first over distinct states: each new one is left by every operation.
+    // What one operation can tell apart: the state words and whether each primary model has a key.
+    const shape = ({ configuration, activation, lastFailure, saved, applied }: ReturnType<Store['snapshot']>) =>
+      JSON.stringify([
+        configuration,
+        activation,
+        lastFailure,
+        saved?.main?.credentialConfigured,
+        applied?.main?.credentialConfigured
+      ])
+    const seen = new Set<string>()
+    const reached = new Set<string>()
+    const queue: number[][] = [[]]
+    for (const path of queue) {
+      for (const index of operations.keys()) {
+        const { store } = fixture()
+        for (const step of [...path, index]) {
+          try {
+            operations[step]!(store)
+          } catch (error) {
+            expect(error).toBeInstanceOf(StandaloneModelError)
+          }
+        }
+        const snapshot = store.snapshot()
+        expect(isConfigAnswer(snapshot), JSON.stringify(snapshot)).toBe(true)
+        reached.add(`${snapshot.configuration} ${snapshot.activation} ${snapshot.lastFailure}`)
+        if (!seen.has(shape(snapshot))) {
+          seen.add(shape(snapshot))
+          queue.push([...path, index])
+        }
+      }
+    }
+    expect([...reached].sort()).toEqual([
+      'configured idle null',
+      'pending_activation idle activation_failed',
+      'pending_activation idle null',
+      'pending_activation requested null',
+      'pending_activation starting null',
+      'setup_required idle null'
+    ])
+  }, 240_000)
+
+  it('passes the page validator when the revision pointer cannot be read', () => {
+    const { root, store } = fixture()
+    store.save({ expectedRevision: null, main: { ...main, apiKey: key }, fallback: null })
+    writeFileSync(join(root, 'standalone', 'models.json'), 'unreadable')
+    const snapshot = store.snapshot()
+    expect(snapshot).toMatchObject({ configuration: 'invalid', savedRevision: null, appliedRevision: null })
+    expect(isConfigAnswer(snapshot)).toBe(true)
   })
 })
