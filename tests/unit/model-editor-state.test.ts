@@ -16,7 +16,8 @@ import { isConfigAnswer } from '../../site/src/lib/model-answers.js'
 
 // The order walk of the standalone editor (docs/trd/dashboard-state.md#shared-model-editor).
 
-const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+// The page shows the first twelve characters, so the revisions differ there.
+const id = (n: number) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`
 const target = (baseUrl: string) => ({
   provider: 'openai-compatible',
   model: 'fixture-model',
@@ -455,6 +456,16 @@ describe('what an operation may claim', () => {
     expect(told.notice).toBeNull()
     expect(editorView(told)?.word).toBe('Applying')
     expect(polls(told)).toBe(true)
+    // What the last readback confirmed stays shown, also when the next read fails.
+    expect(told.snapshot).toBe(state.snapshot)
+    expect(editorView(told)?.running).toBe('Revision 00000001-000 still runs.')
+    const lost = reduce(reduce(told, { type: 'read', id: 98, now: 0 }), {
+      type: 'failed',
+      id: 98,
+      error: 'lost',
+      now: 0
+    })
+    expect(editorView(lost)?.running).toMatch(/^Last confirmed applied revision 00000001-000\./)
     // The read after it decides.
     const asked = reduce(told, { type: 'read', id: 99, now: 0 })
     const read = reduce(asked, { type: 'answered', id: 99, answer, now: 0 })

@@ -155,6 +155,7 @@ export function GroupEditor({
             {field.kind === 'list' ? (
               <Textarea
                 aria-label={label}
+                disabled={disabled}
                 value={value}
                 placeholder={'Replacement JSON array · ' + field.display}
                 onChange={(e) => set(key, e.target.value)}
@@ -162,6 +163,7 @@ export function GroupEditor({
             ) : label === 'search.privacy' ? (
               <FormSelect
                 label={label}
+                disabled={disabled}
                 value={value}
                 options={[
                   { value: 'balanced', label: 'Balanced' },
@@ -172,6 +174,7 @@ export function GroupEditor({
             ) : tregHelp[label] ? (
               <FormSelect
                 label={label}
+                disabled={disabled}
                 value={value}
                 options={[
                   { value: 'off', label: 'Off' },
@@ -182,6 +185,7 @@ export function GroupEditor({
             ) : field.kind === 'boolean' ? (
               <FormSelect
                 label={label}
+                disabled={disabled}
                 value={value}
                 options={[
                   { value: 'true', label: 'On' },
@@ -192,6 +196,7 @@ export function GroupEditor({
             ) : (
               <Input
                 aria-label={label}
+                disabled={disabled}
                 type={field.kind === 'number' ? 'number' : 'text'}
                 {...(label === 'search.tregCooldownSeconds' ? { min: 5, max: 3600, step: 1 } : { step: 'any' })}
                 value={value}
