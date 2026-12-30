@@ -10,17 +10,16 @@ import {
   observe,
   type Answer,
   canActivate,
-  canChoose,
   type ChatFacts,
   gated,
   initialActivation,
   isRefusal,
+  acceptsChoice,
   notice,
   readError,
   reduce,
   replies,
-  shown as onScreen,
-  overtaken as overtakenBy
+  shown as onScreen
 } from './activation-state'
 
 /* Standalone activation of one pending chat (docs/trd/site.md#starter-selection). Choosing only previews:
@@ -98,6 +97,10 @@ export function useActivation(
     if (state.phase.name === 'done') toast('Replies are on for this chat.')
   }, [state.phase])
 
+  useEffect(() => {
+    if (state.settles !== undefined) drafts.resolve('character', state.settles)
+  }, [state.settles, drafts])
+
   // A chat that is left takes every character action still out with it.
   useEffect(
     () => () => {
@@ -112,7 +115,8 @@ export function useActivation(
     /** Whether the block is on screen: a gated chat, or a preview another session's activation overtook. */
     shown: standalone && onScreen(state),
     acknowledge: () => dispatch({ type: 'acknowledge' }),
-    canChoose: canChoose(state),
+    accepts: acceptsChoice(state),
+    acceptsNow: () => acceptsChoice(current()),
     replies: replies(state),
     /** A failed refresh, which the page reports wherever the block is not on screen to do it. */
     failure: standalone ? readError(state) : undefined,
@@ -138,9 +142,9 @@ export function useActivation(
       chats.reload()
     },
     async activate() {
-      if (!dispatch({ type: 'activate' })) return
       // A draft made while the answer is out is newer than this choice, and stays.
       const before = drafts.mark()
+      if (!dispatch({ type: 'activate', draft: before })) return
       // What is sent is what the state shows.
       const { preview } = store.current as Activation
       let answer: Answer = { kind: 'accepted' }
@@ -161,6 +165,8 @@ export function useActivation(
       mark()
       dispatch({ type: 'answered', answer })
       if (answer.kind !== 'refused') chats.reload()
+      // An unknown result is judged against the pack as it is now.
+      if (answer.kind === 'unknown') characters.reload()
     }
   }
 }
@@ -170,7 +176,6 @@ export function ChatActivation({ activation }: { activation: ReturnType<typeof u
   const { packs: characters, preview, phase, characters: source } = state
   const chosen = preview?.pack ?? null
   const shown = notice(state)
-  const overtaken = overtakenBy(state)
   const headingId = useId()
   const previewId = useId()
 
@@ -206,7 +211,7 @@ export function ChatActivation({ activation }: { activation: ReturnType<typeof u
           value={chosen?.id ?? null}
           placeholder={chosen ? personaLabel(chosen, 'standalone') : 'Choose a character'}
           onChange={(id) => void activation.choose(id, activation.begin())}
-          disabled={!activation.canChoose || overtaken}
+          disabled={!activation.accepts}
         />
       )}
       {chosen && (

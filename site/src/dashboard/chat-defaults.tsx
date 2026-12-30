@@ -1,6 +1,6 @@
 import { TimeField } from '@/dashboard/form-select'
 import { Loading } from '@/dashboard/loading'
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Card, Empty, Field, Input, Picker, Section, Segmented, Toggle } from '@/components/ui'
 import { dashboardHref } from '@/dashboard/navigation'
 import { authHeaders, requestToken } from '@/lib/api'
@@ -21,8 +21,17 @@ import {
   type CoreChat,
   type Resolved
 } from '@/lib/core'
+import { type Draft, draftPack } from '@/lib/drafts'
+import { pageReads, type ReadsState, unreadState } from '@/lib/page-reads'
 import { toast, Toaster } from '@/lib/hooks'
 import { cn } from '@/lib/utils'
+import {
+  type DefaultsBook,
+  defaultsBook,
+  type DefaultsSnapshot,
+  type DefaultsView,
+  idleDefaults
+} from './chat-defaults-book'
 import { InstallationContext } from './context'
 import { useStandaloneCapabilities } from './standalone-capability'
 import './chat-defaults.css'
@@ -74,14 +83,8 @@ const SCOPES: ScopeDesc[] = [
   }
 ]
 
-interface DefaultsSnapshot {
-  revision: string
-  values: Record<string, unknown>
-  effective: Record<string, Resolved>
-}
-
-/** `checked`: a standalone page takes a malformed answer for a failed read. */
-async function loadDefaults(level: string, scope: string, checked: boolean): Promise<DefaultsSnapshot> {
+/** `check`: a standalone page takes a malformed answer for this level for a failed read. */
+async function loadDefaults(level: string, scope: string, check?: 'global' | 'type'): Promise<DefaultsSnapshot> {
   const query = new URLSearchParams({ level, scope })
   const go = () =>
     fetch(`/owner-api/core/settings?${query}`, { headers: { ...authHeaders({ accept: 'application/json' }) } })
@@ -92,8 +95,10 @@ async function loadDefaults(level: string, scope: string, checked: boolean): Pro
   }
   const body = (await res.json().catch(() => ({}))) as { error?: string }
   if (!res.ok) throw answerFailure(res, body)
-  return (checked ? defaultsSnapshot(body) : body) as DefaultsSnapshot
+  return (check ? defaultsSnapshot(body, check) : body) as DefaultsSnapshot
 }
+
+type CharacterList = Awaited<ReturnType<typeof core.checkedCharacters>>
 
 function useLoad<T>(fetcher: () => Promise<T>): {
   data: T | null
@@ -503,7 +508,9 @@ function DefaultsForm({
   charactersError,
   chats,
   onSnapshot,
-  onDiscard
+  onDiscard,
+  own,
+  charactersRead
 }: {
   desc: ScopeDesc
   snapshot: DefaultsSnapshot
@@ -512,11 +519,20 @@ function DefaultsForm({
   chats: CoreChat[]
   onSnapshot: (next: DefaultsSnapshot) => void
   onDiscard: () => void
+  /** Standalone only: the writes, reads and drafts of this level. */
+  own?: { book: DefaultsBook; view: DefaultsView }
+  charactersRead: boolean
 }) {
   const standalone = useContext(InstallationContext) === 'standalone'
   const controls = useStandaloneCapabilities(standalone)
-  const [busy, setBusy] = useState(false)
+  const [hostBusy, setBusy] = useState(false)
+  const busy = own ? own.view.busy : hostBusy
   const [conflict, setConflict] = useState<{ key: string; value: unknown; revision: string } | null>(null)
+  const conflicts: Pick<Draft, 'key' | 'value' | 'revision' | 'about'>[] = own
+    ? own.view.drafts
+    : conflict
+      ? [conflict]
+      : []
 
   const effective = (key: string): Resolved | undefined => snapshot.effective[key]
   const valueOf = (key: string): unknown => effective(key)?.value
@@ -524,23 +540,21 @@ function DefaultsForm({
   const setHere = (key: string): boolean => Object.hasOwn(snapshot.values, key)
 
   async function refresh(): Promise<DefaultsSnapshot> {
-    const next = await loadDefaults(desc.level, desc.scope, standalone)
+    const next = await loadDefaults(desc.level, desc.scope)
     onSnapshot(next)
     return next
   }
 
   const save = (key: string, value: unknown) => async (): Promise<boolean> => {
+    if (own) {
+      const picked = key === 'character' ? characters.find((item) => item.id === value) : undefined
+      await own.book.save(key, value, picked)
+      return true
+    }
     setBusy(true)
     try {
-      const send = standalone ? core.confirmSetting : core.setSetting
-      const result = await send(desc.level, desc.scope, key, value, snapshot.revision)
-      toast(
-        value === null
-          ? 'Cleared. The level above applies again.'
-          : result.changed
-            ? 'Saved for all eligible chats.'
-            : 'Nothing changed.'
-      )
+      const result = await core.setSetting(desc.level, desc.scope, key, value, snapshot.revision)
+      toast(savedText(value, result.changed))
       setConflict(null)
       await refresh()
       return true
@@ -549,8 +563,6 @@ function DefaultsForm({
         setConflict({ key, value, revision: snapshot.revision })
       }
       toast(reasonText(error), false)
-      // A fresh read decides what an unconfirmed write did; its own failure changes nothing on screen.
-      if (error instanceof CoreError && error.code === 'unconfirmed_write') await refresh().catch(() => undefined)
       return false
     } finally {
       setBusy(false)
@@ -596,43 +608,59 @@ function DefaultsForm({
 
   return (
     <div>
-      {conflict && (
-        <Card role="alert" className="chat-defaults-conflict">
-          <b>Settings Changed in Another Session</b>
-          <p>
-            Your draft for <span className="font-mono">{conflict.key}</span>:{' '}
-            {conflict.value === null ? 'Use Defaults' : JSON.stringify(conflict.value)}
-          </p>
-          {conflict.revision === snapshot.revision ? (
+      {conflicts.map((conflict) => {
+        // As on Chat Settings, a draft whose pack is gone or changed cannot be applied.
+        const picked = own && conflict.key === 'character' && conflict.value !== null && charactersRead
+        const wrong = picked ? draftPack(conflict, characters) : undefined
+        return (
+          <Card key={conflict.key} role="alert" className="chat-defaults-conflict">
+            <b>Settings Changed in Another Session</b>
+            <p>
+              Your draft for <span className="font-mono">{conflict.key}</span>:{' '}
+              {conflict.value === null ? 'Use Defaults' : JSON.stringify(conflict.value)}
+            </p>
+            {conflict.revision === snapshot.revision ? (
+              <div className="chat-defaults-conflict-actions">
+                <Button size="sm" disabled={busy} onClick={() => void (own ? own.book.read() : refresh())}>
+                  Reload to compare
+                </Button>
+              </div>
+            ) : (
+              <p>
+                Current value:{' '}
+                {snapshot.effective[conflict.key]?.value === undefined
+                  ? 'not set'
+                  : JSON.stringify(snapshot.effective[conflict.key]?.value)}
+              </p>
+            )}
+            {wrong === 'gone' && <p>That character is no longer loaded, so this draft cannot be applied.</p>}
+            {wrong === 'changed' && <p>That character changed since you chose it, so this draft cannot be applied.</p>}
             <div className="chat-defaults-conflict-actions">
+              {conflict.revision !== snapshot.revision && (
+                <Button
+                  size="sm"
+                  disabled={busy || wrong !== undefined}
+                  onClick={() =>
+                    void (own
+                      ? own.book.save(conflict.key, conflict.value, undefined, conflict as Draft)
+                      : save(conflict.key, conflict.value)())
+                  }
+                >
+                  Apply my draft
+                </Button>
+              )}
               <Button
                 size="sm"
+                variant="ghost"
                 disabled={busy}
-                onClick={() => void refresh().catch((error) => standalone && toast(reasonText(error), false))}
+                onClick={() => (own ? own.book.discard(conflict.key) : onDiscard())}
               >
-                Reload to compare
+                Discard draft
               </Button>
             </div>
-          ) : (
-            <p>
-              Current value:{' '}
-              {snapshot.effective[conflict.key]?.value === undefined
-                ? 'not set'
-                : JSON.stringify(snapshot.effective[conflict.key]?.value)}
-            </p>
-          )}
-          <div className="chat-defaults-conflict-actions">
-            {conflict.revision !== snapshot.revision && (
-              <Button size="sm" disabled={busy} onClick={() => void save(conflict.key, conflict.value)()}>
-                Apply my draft
-              </Button>
-            )}
-            <Button size="sm" variant="ghost" disabled={busy} onClick={onDiscard}>
-              Discard draft
-            </Button>
-          </div>
-        </Card>
-      )}
+          </Card>
+        )
+      })}
 
       <Section title="Character">
         <DefaultsRow
@@ -975,6 +1003,14 @@ function DefaultsForm({
 
 /* ── page ─────────────────────────────────────────────────────────────── */
 
+function savedText(value: unknown, changed: boolean) {
+  if (value === null) return 'Cleared. The level above applies again.'
+  return changed ? 'Saved for all eligible chats.' : 'Nothing changed.'
+}
+
+/** A read that a standalone page leaves to its own ordered reads. */
+const never = () => new Promise<never>(() => {})
+
 export default function ChatDefaults({ initialScope = 'global' }: ChatDefaultsProps = {}) {
   const standalone = useContext(InstallationContext) === 'standalone'
   const [scope, setScope] = useState<DefaultsScope>(initialScope)
@@ -986,14 +1022,59 @@ export default function ChatDefaults({ initialScope = 'global' }: ChatDefaultsPr
   const [loading, setLoading] = useState(true)
   const [reloadTick, setReloadTick] = useState(0)
   const [formKey, setFormKey] = useState(0)
-  const packs = useLoad(core.characters)
+  const hostPacks = useLoad(standalone ? never : core.characters)
   const chats = useLoad(core.chats)
 
+  const [packRead, setPackRead] = useState<ReadsState<CharacterList>>(unreadState)
+  const [packReads] = useState(() => pageReads(core.checkedCharacters, setPackRead, reasonText))
+  const packs = standalone ? { data: packRead.data ?? null, error: packRead.error ?? null } : hostPacks
+  // A failure is in the state.
+  const readPacks = useCallback(() => void packReads.reread().catch(() => undefined), [packReads])
   useEffect(() => {
+    if (standalone) readPacks()
+  }, [standalone, readPacks])
+
+  const [held, setHeld] = useState<{ book: DefaultsBook; view: DefaultsView } | null>(null)
+  // The book of the level on screen: one that was left publishes nothing.
+  const current = useRef<DefaultsBook | null>(null)
+  const book = useMemo(() => {
+    if (!standalone) return null
+    const made: DefaultsBook = defaultsBook(
+      {
+        load: () => loadDefaults(desc.level, desc.scope, desc.level),
+        save: (key, value, revision, characterRevision) =>
+          core.confirmSetting(desc.level, desc.scope, key, value, revision, characterRevision),
+        characters: async () => (await packReads.reread()).data.characters
+      },
+      (view) => {
+        if (current.current === made) setHeld({ book: made, view })
+      },
+      {
+        done: (result, value) => toast(savedText(value, result.changed)),
+        failed: (error) => toast(reasonText(error), false)
+      }
+    )
+    return made
+  }, [standalone, desc, packReads])
+  useEffect(() => {
+    if (!book) return
+    current.current = book
+    book.enter()
+    void book.read()
+    return book.leave
+  }, [book])
+  const own = book ? { book, view: held?.book === book ? held.view : idleDefaults } : undefined
+  const shownSnapshot = own ? (own.view.read.data ?? null) : snapshot
+  const shownError = own ? (own.view.read.error ?? null) : error
+  const reading = own ? own.view.read.loading : loading
+  const retry = () => (own ? void own.book.read() : setReloadTick((n) => n + 1))
+
+  useEffect(() => {
+    if (standalone) return
     let live = true
     setLoading(true)
     setError(null)
-    loadDefaults(desc.level, desc.scope, standalone).then(
+    loadDefaults(desc.level, desc.scope).then(
       (data) => {
         if (!live || scopeVersion.current !== currentVersion) return
         setSnapshot(data)
@@ -1001,8 +1082,7 @@ export default function ChatDefaults({ initialScope = 'global' }: ChatDefaultsPr
       },
       (e: unknown) => {
         if (!live || scopeVersion.current !== currentVersion) return
-        // A standalone page keeps the last good snapshot; a change of level has already dropped it.
-        if (!standalone) setSnapshot(null)
+        setSnapshot(null)
         setError(reasonText(e))
         setLoading(false)
       }
@@ -1052,30 +1132,45 @@ export default function ChatDefaults({ initialScope = 'global' }: ChatDefaultsPr
         </aside>
         <div className="chat-defaults-editor dashboard-pane">
           <h2>{desc.title}</h2>
-          {loading && !snapshot ? (
+          {reading && !shownSnapshot ? (
             <Loading>Loading {desc.title.toLowerCase()}…</Loading>
-          ) : error && !snapshot ? (
+          ) : shownError && !shownSnapshot ? (
             <Empty
               title="Defaults unavailable"
               action={
-                <Button size="sm" onClick={() => setReloadTick((n) => n + 1)}>
+                <Button size="sm" onClick={retry}>
                   Retry
                 </Button>
               }
             >
-              {error}
+              {shownError}
             </Empty>
-          ) : snapshot ? (
+          ) : shownSnapshot ? (
             <>
-              {error && (
+              {shownError && (
                 <p role="alert" className="chat-defaults-state">
-                  Could not refresh. Showing the last loaded values.
+                  Could not refresh. Showing the last loaded values.{' '}
+                  {own && (
+                    <Button size="sm" variant="outline" onClick={retry}>
+                      Retry
+                    </Button>
+                  )}
+                </p>
+              )}
+              {standalone && packRead.error && (
+                <p role="alert" className="chat-defaults-state">
+                  Could not refresh the characters.{' '}
+                  <Button size="sm" variant="outline" onClick={readPacks}>
+                    Retry
+                  </Button>
                 </p>
               )}
               <DefaultsForm
                 key={`${desc.key}:${formKey}`}
                 desc={desc}
-                snapshot={snapshot}
+                snapshot={shownSnapshot}
+                own={own}
+                charactersRead={packs.data !== null}
                 characters={packs.data?.characters ?? []}
                 charactersError={packs.error ?? undefined}
                 chats={all}

@@ -282,8 +282,10 @@ or the pack disappears, the form keeps the choice visible, says why and asks the
   refused. The page says it is not confirmed, reads the chat again, offers Retry if that read fails and allows no
   activation until a read that started afterwards succeeds.
 - The page says replies are on only after a read that started after the answer shows the chat active.
-- An unknown result that then reads back an active chat with the previewed character is a success. With another
-  character, the preview stays under the notice of another session's activation.
+- An unknown result is a success only when a chats read and a characters read that both started after the answer show
+  the chat active with the previewed id, and that pack with the previewed source and revision. A success settles the
+  character drafts made before the activation was sent. Anything else that is active keeps the preview under the notice
+  of another session's activation, which names the winner from that characters read.
 - A finished activation clears its preview, so the next one previews the chat's character as it is then.
 - A successful answer that is unreadable or malformed is a failed read: the page keeps what it had and reports it. A
   standalone chats or characters answer is malformed when any field Chat Settings uses is missing or of the wrong kind.
@@ -299,26 +301,44 @@ gets the choice staged in the preview and nothing written; a clear writes nothin
 whose status read fails is not sent: the page reports the failure and keeps it as a draft. What that read returned stays
 on the page even if a later read fails.
 
-A conflicting character draft can be applied only while the preview accepts a choice. A conflict closes only when its
+A conflicting character draft can be applied only while the preview accepts a choice. The picker and Apply use one
+rule for that: no choice is accepted while another session's activation stands over a preview, also when Apply's own
+status read is what shows it. A conflict closes only when its
 own key was written, its choice was accepted or the owner discards it; a write of another key leaves it, and so does the
 late answer of a write sent before the draft's own. Once a key is written, resolved or discarded, the late refusal of an
 earlier write brings no draft back. A clear that writes nothing becomes a draft to inherit, whether or not one was
-there. After the page is left, no late write tells the owner anything, and none is undone. A draft whose pack is no
+there. A draft that no refused write made, such as a clear that was never sent, is headed Unsaved Draft. After the
+page is left, no late write tells the owner anything, and none is undone. A draft whose pack is no
 longer loaded stays, says why and offers Discard.
 
 A character draft keeps the chosen pack's source and revision. Applying it first reads the characters again; a pack that
 differs keeps the draft, says so and writes nothing. The write then carries the reviewed revision as
-`characterRevision`, so a pack that changes while the draft is applied is refused too. That refusal keeps the draft, and
-the page reads the characters again. A choice the preview accepts and a confirmed activation settle the
-character drafts made before them. Discarding a draft also settles every application of it that is still out.
+`characterRevision`, so a pack that changes while the draft is applied is refused too. That refusal, like
+`unknown_character`, keeps the draft, and the page reads the characters again. A choice the preview accepts and a confirmed activation settle the character
+drafts made before them. Discarding a draft also settles every application of it that is still out.
 
 In standalone, a setting write is refused only by a 400 to 499 answer with the server's own error code. A transport
 failure, any other failed answer, or a success without a readable receipt leaves it unconfirmed: the page says so,
-settles no draft and reads again. Chat Access says that its save is not confirmed and keeps its draft. A receipt holds
-the written `level`, `scope`, `key` and `value` and a boolean `changed`.
+settles no draft and reads again. A receipt holds the written `level`, `scope`, `key` and `value` and a boolean
+`changed`. A status write follows the same rule, with a receipt of `chatId`, `status` and a boolean `changed`.
 
-Standalone Chat Defaults shows a settings snapshot only when it has a `revision`, `values` and `effective` entries. A
-malformed answer is a failed read, and the page keeps the last good snapshot.
+Chat Access has one outcome for a save from its editor and for its draft applied from the page. The editor stages the
+value that was sent and shows the result of the newest write: saved closes it, refused and unconfirmed open its review
+with that notice. Discarding the draft restores the current value.
+
+In the chats directory, Assign Persona counts a write that is not confirmed apart from the failures, as "not
+confirmed", and keeps its row selected. The directory reads chats with the checked reader, in the order the reads
+started, and reads again after each bulk action. A failed read keeps the rows, the selection and the result, and offers
+Retry.
+
+Standalone Chat Defaults shows a settings snapshot only when it has a `revision`, `values` and every setting that
+Chat Settings reads, each of its kind and from a level that the scope can have; an unset setting stays unset. A
+malformed answer is a failed read. The page orders its reads by when they started, the comparison read and the read
+after a save included. A failed read keeps the last good snapshot, says so and offers Retry until a later read succeeds.
+
+Chat Defaults keeps drafts by key: a write of one key settles or replaces only that key's draft. A character draft
+keeps the chosen pack's source and revision, and applying it follows the rule of Chat Settings: a fresh characters
+read, then a write with `characterRevision`. A pack that differs keeps the draft, says so and writes nothing.
 
 A preview that another session's activation overtakes stays on screen. It says that replies are on and which character
 answers now, by display name and pack id, until the owner dismisses it.

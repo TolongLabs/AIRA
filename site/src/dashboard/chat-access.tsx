@@ -1,4 +1,5 @@
 import { core } from '@/lib/core'
+import { type AccessOutcome, editorAfter } from './chat-access-outcome'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Badge, Button, Field, Input } from '@/components/ui'
 
@@ -18,9 +19,12 @@ export interface ChatAccessProps {
   chatType: 'dm' | 'group'
   /** True when the value is inherited from above this chat. */
   inherited: boolean
-  /** Persist the staged value. Null clears it back to inherited. False, 'unconfirmed'
-      or a throw keeps the draft so the owner can compare and try again. */
-  save: (next: ChatAccessValue | null) => Promise<boolean | 'unconfirmed'>
+  /** Persist the staged value. Null clears it back to inherited. False, or a
+      throw, keeps the draft so the owner can compare and try again. */
+  save: (next: ChatAccessValue | null) => Promise<boolean>
+  /** Standalone only: the newest outcome of a write of this value, wherever on the page it was sent from. The editor
+      follows it, and not what `save` returns. */
+  follows?: AccessOutcome | null
 }
 
 /** One sender id problem, or null when the candidate can join the staged list. */
@@ -65,7 +69,7 @@ function impactFor(current: ChatAccessValue, next: ChatAccessValue | null): stri
   return `${parts.join(', ')}. Refused senders get no reply; the listed ones are answered.`
 }
 
-export function ChatAccess({ current, chatId, chatType, inherited, save }: ChatAccessProps) {
+export function ChatAccess({ current, chatId, chatType, inherited, save, follows }: ChatAccessProps) {
   const groupName = useId()
   const [editing, setEditing] = useState(false)
   const [mode, setMode] = useState<'all' | 'list'>(current === 'all' ? 'all' : 'list')
@@ -107,6 +111,20 @@ export function ChatAccess({ current, chatId, chatType, inherited, save }: ChatA
     setReviewing(false)
     setClearing(false)
   }
+
+  // Only an outcome that arrives while the editor is on screen.
+  const followed = useRef(follows?.n)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the outcome is the signal
+  useEffect(() => {
+    if (!follows || follows.n === followed.current) return
+    followed.current = follows.n
+    const next = editorAfter(follows)
+    restore(follows.result === 'discarded' ? current : (follows.value ?? current))
+    setClearing(next.editing && follows.value === null)
+    setEditing(next.editing)
+    setReviewing(next.reviewing)
+    setNotice(next.notice)
+  }, [follows])
 
   function startEdit() {
     restore(current)
@@ -157,11 +175,8 @@ export function ChatAccess({ current, chatId, chatType, inherited, save }: ChatA
     setNotice(null)
     try {
       const ok = await save(pending)
-      if (ok === 'unconfirmed') {
-        setNotice(
-          'The save result is not confirmed. Your draft is kept: check who may write above, then confirm again or cancel.'
-        )
-      } else if (ok) {
+      if (follows !== undefined) return
+      if (ok) {
         setEditing(false)
         setReviewing(false)
         setClearing(false)

@@ -175,17 +175,46 @@ describe('activation refusals', () => {
   })
 
   it('takes a Chat Defaults answer without its parts as a failed read', () => {
-    const snapshot = { revision: 'r', values: {}, effective: { language: { level: 'default', value: 'auto' } } }
-    expect(defaultsSnapshot(snapshot)).toBe(snapshot)
+    const snapshot = { revision: 'r', values: {}, effective: settings }
+    expect(defaultsSnapshot(snapshot, 'global')).toBe(snapshot)
+    const own = { ...settings, language: { level: 'type', value: 'ms' } }
+    expect(() => defaultsSnapshot({ ...snapshot, effective: own }, 'type')).not.toThrow()
     for (const body of [
       {},
       null,
       { ...snapshot, revision: undefined },
       { ...snapshot, values: undefined },
       { ...snapshot, effective: undefined },
-      { ...snapshot, effective: { language: null } }
+      { ...snapshot, effective: {} },
+      { ...snapshot, effective: { ...settings, language: null } },
+      { ...snapshot, effective: { ...settings, character: { level: 'global' } } },
+      { ...snapshot, effective: { ...settings, language: { level: 'global', value: 7 } } },
+      { ...snapshot, effective: own },
+      { ...snapshot, effective: { ...settings, language: { level: 'chat', value: 'ms' } } }
     ])
-      expect(() => defaultsSnapshot(body), JSON.stringify(body)).toThrow('invalid_answer')
+      expect(() => defaultsSnapshot(body, 'global'), JSON.stringify(body)).toThrow('invalid_answer')
+  })
+
+  it('checks every setting that Chat Defaults reads', () => {
+    const text = readFileSync(new URL('../../site/src/dashboard/chat-defaults.tsx', import.meta.url), 'utf8')
+    const read = [...text.matchAll(/(?:valueOf|row|draftKey)\('([^']+)'\)/g)].map((match) => match[1]!)
+    expect(read.length).toBeGreaterThan(20)
+    expect(read.filter((key) => !CHAT_SETTINGS[key])).toEqual([])
+  })
+
+  it('leaves a standalone status write unconfirmed without a coded refusal or a receipt for it', async () => {
+    const send = () => core.confirmStatus('c_1', 'active')
+    const receipt = { chatId: 'c_1', status: 'active', changed: true }
+    answer(200, receipt)
+    await expect(send()).resolves.toEqual({ changed: true })
+    for (const body of [{}, { ...receipt, chatId: 'c_2' }, { ...receipt, status: 'pending' }]) {
+      answer(200, body)
+      await expect(send(), JSON.stringify(body)).rejects.toMatchObject({ code: 'unconfirmed_write' })
+    }
+    useCoreTransport(async () => Promise.reject(new TypeError('connection lost')))
+    await expect(send()).rejects.toMatchObject({ code: 'unconfirmed_write' })
+    answer(400, { error: 'missing_character' })
+    await expect(send()).rejects.toMatchObject({ code: 'missing_character' })
   })
 
   it('words every refusal about the past', () => {

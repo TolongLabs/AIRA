@@ -1649,7 +1649,7 @@ it('applies no character draft to a pack that changes while the draft is applied
       await route.continue()
     })
     await apply.click()
-    await page.getByText('That character changed since you chose it', { exact: false }).waitFor({ timeout: 8_000 })
+    await page.getByText(/^That character changed since you chose it, so this draft/).waitFor({ timeout: 8_000 })
     expect(await apply.isDisabled()).toBe(true)
     expect(character()).toBe('"example"')
   } finally {
@@ -1726,6 +1726,8 @@ it('keeps a clear that was never sent because the status could not be read', asy
     await page.route(CHATS, (route) => route.fulfill(down))
     await clear.click()
     await page.getByText('Your draft for character: Inherit').waitFor({ timeout: 8_000 })
+    // No other session changed anything.
+    await page.getByRole('heading', { name: 'Unsaved Draft', exact: true }).waitFor()
     expect(character()).toBe('"example"')
   } finally {
     await at.close()
@@ -1749,8 +1751,120 @@ it('keeps the last good Chat Defaults when a save and its readback are cut off',
     await page.getByRole('option').filter({ hasText: 'sample · uploaded' }).click()
     await page.getByText('The save result is not confirmed.', { exact: false }).first().waitFor({ timeout: 8_000 })
     await reread
-    await page.waitForTimeout(500)
+    await page.getByText('Could not refresh. Showing the last loaded values.', { exact: false }).waitFor()
     await global.waitFor()
+    await page.unroute(SETTINGS + '**')
+    await page.getByRole('button', { name: 'Retry', exact: true }).click()
+    await page.getByText('Could not refresh.', { exact: false }).waitFor({ state: 'hidden' })
+    await expect.poll(() => global.textContent()).toBe('Example')
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('applies no default character draft to a pack edited since it was chosen', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    addPack(at.root, 'sample')
+    const stored = () =>
+      at.app.storage.read((db) =>
+        db.prepare("SELECT value FROM setting WHERE level = 'global' AND key = 'character'").pluck().get()
+      )
+    await page.goto(at.origin + '/app/preview/chats/defaults')
+    const global = page.getByRole('button', { name: /^character, / })
+    await global.click()
+    await page.getByRole('option').first().waitFor()
+    setSetting(at.app.storage, { level: 'global', scope: '', key: 'language', value: 'ms', actor: 'fixture' })
+    await page.getByRole('option').filter({ hasText: 'sample · uploaded' }).click()
+    await page.getByRole('button', { name: 'Reload to compare', exact: true }).click()
+    const card = join(at.root, 'characters', 'sample', 'card.yml')
+    writeFileSync(card, readFileSync(card, 'utf8') + '# edited elsewhere\n')
+    await page.getByRole('button', { name: 'Apply my draft', exact: true }).click()
+    await page.getByText('That character changed since you chose it', { exact: false }).waitFor({ timeout: 8_000 })
+    expect(await page.getByRole('button', { name: 'Apply my draft', exact: true }).isDisabled()).toBe(true)
+    expect(stored()).toBeUndefined()
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('keeps the preview when a lost answer reads back the same id at another revision', async () => {
+  const at = await standalone()
+  try {
+    const { page, block, approve } = at
+    addPack(at.root, 'sample')
+    await page.goto(at.settings + '#access')
+    await at.choose('sample · uploaded')
+    const chatId = at.chat.chatId
+    const card = join(at.root, 'characters', 'sample', 'card.yml')
+    await page.route(STATUS, async (route) => {
+      writeFileSync(card, readFileSync(card, 'utf8') + '# edited elsewhere\n')
+      setSetting(at.app.storage, { level: 'chat', scope: chatId, key: 'character', value: 'sample', actor: 'fixture' })
+      setChatStatus(at.app.storage, { chatId, status: 'active', actor: 'fixture' })
+      await route.abort()
+    })
+    await approve.click()
+    await block
+      .getByRole('alert')
+      .getByText('This chat turned replies on since your preview. It answers as Example (sample) now.')
+      .waitFor({ timeout: 8_000 })
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('counts a lost assignment as not confirmed, and keeps the rows when the reread is cut off', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    await page.goto(at.origin + '/app/preview/chats')
+    await page.getByRole('checkbox', { name: 'Select Fixture Chat', exact: true }).check()
+    await page.getByRole('button', { name: 'Assign Persona', exact: true }).click()
+    await page.getByRole('combobox', { name: 'Persona to assign' }).click()
+    await page.getByRole('option', { name: STARTER, exact: true }).click()
+    await page.route(SETTINGS, async (route) => {
+      await route.fetch()
+      await route.abort()
+    })
+    await page.route(CHATS, (route) => route.fulfill(truncated))
+    await page.getByRole('button', { name: 'Confirm Assign Persona', exact: true }).click()
+    await page.getByText('Assign Persona: 0 succeeded, 1 not confirmed', { exact: false }).waitFor()
+    expect(await page.getByRole('checkbox', { name: 'Select Fixture Chat', exact: true }).isChecked()).toBe(true)
+    await page.unroute(CHATS)
+    await page.getByRole('button', { name: 'Retry', exact: true }).click()
+    await page.getByText('Could not reload persona assignments.', { exact: false }).waitFor({ state: 'hidden' })
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('lets the sender editor follow its draft applied from the page', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    answering(at)
+    const chatId = at.chat.chatId
+    setSetting(at.app.storage, {
+      level: 'chat',
+      scope: chatId,
+      key: 'allowedSenders',
+      value: ['one'],
+      actor: 'fixture'
+    })
+    await page.goto(at.settings + '#access')
+    await page.getByRole('button', { name: 'Edit who may write', exact: true }).click()
+    await page.getByRole('radio', { name: 'Allow everyone', exact: true }).check()
+    await page.getByRole('button', { name: 'Review', exact: true }).click()
+    elsewhere(at).language('ms')
+    await page.getByRole('button', { name: 'Confirm save', exact: true }).click()
+    const refused = page.getByText('The core refused it.', { exact: false })
+    await refused.waitFor()
+    await page.getByRole('button', { name: 'Reload to compare', exact: true }).click()
+    await page.getByRole('button', { name: 'Apply my draft', exact: true }).click()
+    await refused.waitFor({ state: 'hidden' })
+    await page.getByRole('button', { name: 'Edit who may write', exact: true }).waitFor()
+    await page.getByText('Everyone in this direct chat may write.').waitFor()
   } finally {
     await at.close()
   }

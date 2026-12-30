@@ -286,11 +286,11 @@ export const CHAT_SETTINGS: Record<string, SettingRule> = {
 }
 
 /** Each setting the page reads is there, of its kind and from a level it can have. */
-function settingsAnswered(settings: Record<string, unknown>): boolean {
+function settingsAnswered(settings: Record<string, unknown>, sources = ['global', 'type', 'chat']): boolean {
   const answered = (entry: unknown, { valid, preset }: SettingRule) => {
     if (!isRecord(entry)) return false
     if (entry.level === 'unset') return preset === undefined && entry.value === undefined
-    const levels = preset === undefined ? ['global', 'type', 'chat'] : ['default', 'global', 'type', 'chat']
+    const levels = preset === undefined ? sources : ['default', ...sources]
     return oneOf(entry.level, levels) && valid(entry.value)
   }
   return (
@@ -302,14 +302,14 @@ function settingsAnswered(settings: Record<string, unknown>): boolean {
   )
 }
 
-/** A Chat Defaults answer that the standalone form can draw. */
-export function defaultsSnapshot<T>(value: T): T {
+/** A Chat Defaults answer that the standalone form can draw: every setting, from a level its scope can have. */
+export function defaultsSnapshot<T>(value: T, level: 'global' | 'type'): T {
   const valid =
     isRecord(value) &&
     isText(value.revision) &&
     isRecord(value.values) &&
     isRecord(value.effective) &&
-    Object.values(value.effective).every((entry) => isRecord(entry) && isText(entry.level))
+    settingsAnswered(value.effective, level === 'global' ? ['global'] : ['global', 'type'])
   if (!valid) throw new CoreError(502, 'invalid_answer')
   return value
 }
@@ -526,6 +526,12 @@ async function call<T>(path: string, init: CoreInit = {}): Promise<T> {
   return body as T
 }
 
+/** A standalone write that failed: only a coded refusal says that nothing was written. */
+function unconfirmedUnlessRefused(error: unknown): never {
+  if (error instanceof CoreError && isRefusal(error)) throw error
+  throw new CoreError(502, 'unconfirmed_write')
+}
+
 /** A read, or a write that `confirms` must recognise as its own. */
 function configAnswer(value: unknown, confirms: (state: StandaloneConfigState) => boolean = () => true) {
   if (!isConfigAnswer(value) || !confirms(value as StandaloneConfigState)) throw new CoreError(502, 'invalid_answer')
@@ -617,6 +623,14 @@ export const core = {
     ),
   setStatus: (chatId: string, status: CoreChat['status']) =>
     put<{ changed: boolean }>(`/api/chats/${encodeURIComponent(chatId)}/status`, { status }),
+  /** As `setStatus`, for a standalone page, under the rule of `confirmSetting`. */
+  confirmStatus: async (chatId: string, status: CoreChat['status']) => {
+    const path = `/api/chats/${encodeURIComponent(chatId)}/status`
+    const answer = await put<unknown>(path, { status }).catch(unconfirmedUnlessRefused)
+    const receipt = isRecord(answer) && answer.chatId === chatId && answer.status === status
+    if (!receipt || typeof answer.changed !== 'boolean') throw new CoreError(502, 'unconfirmed_write')
+    return { changed: answer.changed }
+  },
   /** Binds the previewed character and turns replies on in one write. */
   activateChat: async (
     chatId: string,
@@ -644,10 +658,7 @@ export const core = {
     characterRevision?: string
   ) => {
     const body = { level, scope, key, value, expectedRevision, characterRevision }
-    const answer = await put<unknown>('/api/settings', body).catch((error: unknown) => {
-      if (error instanceof CoreError && isRefusal(error)) throw error
-      throw new CoreError(502, 'unconfirmed_write')
-    })
+    const answer = await put<unknown>('/api/settings', body).catch(unconfirmedUnlessRefused)
     const receipt = isRecord(answer) && answer.level === level && answer.scope === scope && answer.key === key
     // The server echoes the parsed value, so the same JSON is the same value.
     if (!receipt || typeof answer.changed !== 'boolean' || JSON.stringify(answer.value) !== JSON.stringify(value))

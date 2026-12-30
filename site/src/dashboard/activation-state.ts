@@ -33,11 +33,12 @@ type Marks = Record<SourceName, number>
 
 export type Phase =
   | { name: 'choosing' }
-  | { name: 'sending' }
+  /** `draft`: the drafts that had been made when the activation was sent. */
+  | { name: 'sending'; draft?: number }
   /** `after`: the reads that had started when the owner asked for Reload. */
   | { name: 'refused'; text: string; after?: Marks }
   /** Not read back since the answer. Unconfirmed: the answer does not say whether it was written. */
-  | { name: 'unread'; confirmed: boolean; after: number }
+  | { name: 'unread'; confirmed: boolean; after: number; packsAfter: number; draft?: number }
   | { name: 'done' }
 
 export interface Activation {
@@ -49,6 +50,8 @@ export interface Activation {
   phase: Phase
   /** The number of the latest character action: a choice, a clear, a draft applied or discarded, or a Reload. */
   actions: number
+  /** An unknown result was verified as a success: the character drafts made up to here are settled. */
+  settles?: number
 }
 
 export type Answer = { kind: 'accepted' } | { kind: 'refused'; text: string } | { kind: 'unknown' }
@@ -64,7 +67,7 @@ export type ActivationEvent =
   /** A character action begins, and overtakes every earlier one. */
   | { type: 'action' }
   | { type: 'choose'; id: string; action: number }
-  | { type: 'activate' }
+  | { type: 'activate'; draft?: number }
   /** The owner has seen that another session turned replies on. */
   | { type: 'acknowledge' }
   | { type: 'answered'; answer: Answer }
@@ -113,6 +116,9 @@ export function outdated({ preview, packs, chat }: Activation) {
 
 /** A refusal keeps its preview until both reads that Reload asked for have succeeded. */
 export const canChoose = (state: Activation) => open(state.phase) || reconciled(state)
+
+/** Whether a character choice is accepted: by the picker, and by a draft applied. */
+export const acceptsChoice = (state: Activation) => canChoose(state) && !overtaken(state)
 
 /** What the chat header may claim. */
 export function replies(state: Activation): 'on' | 'off' | 'unconfirmed' {
@@ -172,16 +178,23 @@ export function notice(state: Activation): Notice | undefined {
 }
 
 /** What a successful read settles: a finished activation and its preview, or a refusal the owner asked about. */
-function settle(state: Activation, source: SourceName, n: number): Activation {
+function settle(state: Activation): Activation {
   const { phase, chat } = state
   const active = chat.status === 'active'
   if (phase.name === 'unread') {
-    if (source !== 'chats' || n <= phase.after) return state
-    const next: Phase = { name: phase.confirmed && active ? 'done' : 'choosing' }
-    // An accepted activation is finished, whatever happened to the chat since. An unconfirmed one is finished only by
-    // the previewed character: another one leaves the preview for the takeover notice.
-    const finished = phase.confirmed || (active && chat.character === state.preview?.pack.id)
-    return { ...state, phase: next, preview: finished ? null : state.preview }
+    if (state.chats.read <= phase.after) return state
+    // An accepted activation is finished, whatever happened to the chat since.
+    if (phase.confirmed) return { ...state, phase: { name: active ? 'done' : 'choosing' }, preview: null }
+    const choosing: Activation = { ...state, phase: { name: 'choosing' } }
+    if (!active) return choosing
+    // An unknown one is finished only by the previewed pack as a characters read made since shows it. Anything else
+    // leaves the preview for the takeover notice.
+    if (state.characters.read <= phase.packsAfter) return state
+    const sent = state.preview!.pack
+    const same =
+      chat.character === sent.id &&
+      state.packs.some((p) => p.id === sent.id && p.source === sent.source && p.revision === sent.revision)
+    return same ? { ...choosing, preview: null, settles: phase.draft } : choosing
   }
   if (phase.name === 'refused')
     return reconciled(state) && active ? { ...state, phase: { name: 'choosing' }, preview: null } : state
@@ -207,7 +220,7 @@ function read(state: Activation, event: ActivationEvent & { type: 'started' | 's
   const next: Activation = { ...state, [event.source]: updated }
   if (event.source === 'chats') next.chat = event.chat
   else next.packs = event.packs
-  return settle(next, event.source, event.n)
+  return settle(next)
 }
 
 function preview(state: Activation, id: string | undefined): Preview | null {
@@ -234,19 +247,25 @@ export function reduce(state: Activation, event: ActivationEvent): Activation {
       return chosen ? { ...state, preview: chosen } : state
     }
     case 'choose': {
-      if (event.action !== state.actions || !canChoose(state)) return state
+      if (event.action !== state.actions || !acceptsChoice(state)) return state
       const chosen = preview(state, event.id)
       return chosen ? { ...state, preview: chosen, phase: { name: 'choosing' } } : state
     }
     case 'activate':
-      return canActivate(state) ? { ...state, phase: { name: 'sending' } } : state
+      return canActivate(state) ? { ...state, phase: { name: 'sending', draft: event.draft } } : state
     case 'answered': {
       if (phase.name !== 'sending') return state
       const { answer } = event
       if (answer.kind === 'refused') return { ...state, phase: { name: 'refused', text: answer.text } }
       return {
         ...state,
-        phase: { name: 'unread', confirmed: answer.kind === 'accepted', after: state.chats.started }
+        phase: {
+          name: 'unread',
+          confirmed: answer.kind === 'accepted',
+          after: state.chats.started,
+          packsAfter: state.characters.started,
+          draft: phase.draft
+        }
       }
     }
     case 'acknowledge':
