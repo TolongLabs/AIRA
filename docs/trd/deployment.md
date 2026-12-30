@@ -21,7 +21,7 @@ one night.
 | `image`         | Requires every native job and, on `main`, the index                                             | After the native jobs                 |
 | `images-ok`     | Re-reports the image result, so a skipped or failed build still fails the gate                  | After `image`, always                 |
 | `deploy`        | [Deploys](#deploy) the pushed image on the host, through the self-hosted runner                 | Push to `main` only                   |
-| `release`       | Version and changelog pull request from commit messages                                         | Push to `main`                        |
+| `release`       | Opens or refreshes the one release pull request; it never tags or publishes                     | Weekly, or manual                     |
 | `promote`       | Publishes one exact, verified release commit, or resumes an interrupted publication             | Manual, on `main`                     |
 | `refresh`       | Rebuilds the knowledge graph and opens or updates its pull request; it never merges             | Daily, or manual                      |
 
@@ -142,6 +142,44 @@ See [Exact Promotion](#exact-promotion) for how a release uses that image.
   and a deploy pulls a few MB.
 - No secret and no chat data is in the image. Secrets come from the host's `.env`. Data lives on the volume.
 
+### Release Cuts
+
+A cut is one reviewed release candidate. Preparing it and publishing it are separate: `release` prepares, and
+[`promote`](#exact-promotion) publishes. Neither can do the other's work.
+
+- **When:** `release` runs every Tuesday at 09:00 UTC, and by hand for an urgent cut with a written reason. A push to `main`
+  does not run it. An urgent cut passes the same gates. release-please opens or refreshes the one release pull request
+  only when `main` holds a releasable change. It runs with `skip-github-release`, so it cannot tag or publish.
+- **One candidate:** there is never a second release pull request. Any change to its head, base or files voids the review,
+  the live evidence and the decision.
+- **Version:** decided by the commits that landed, not by their pull requests. A compatible fix is a patch, a compatible
+  feature a minor, and an incompatible contract a major. Internal work alone waits. An urgent fix on a `main` that already
+  holds a feature is a minor release, and accounts for every included change. A `Release-As` override needs a written
+  reason.
+- **Release notes:** `docs/releases/<version>.md` lands on `main` before the cut. It is dated and has these sections:
+  Impact, Fixes, Compatibility, Limitations, Migration, Backup, Recovery, Operator Action and Evidence. When the operator
+  must act, a line starting with `Manual:` stands alone under Operator Action, and the timer updater then skips the
+  release. Otherwise the section says `None.` `promote` publishes this file, followed by the changelog entry, as the
+  release body.
+- **Decision:** within 24 hours of a new or changed candidate the owner records ship or hold, the reason and the next
+  decision date. No decision means hold.
+
+`bun scripts/release/cut.ts check --pr <n> --decision <file> --record <review record>` answers `ship` only when all of this
+holds, and otherwise lists what is missing:
+
+1. It is the only open release pull request, opened by the release App, and it changes only `package.json`,
+   `.release-please-manifest.json` and `CHANGELOG.md`.
+2. The version follows from the commits since the last published tag, and all three files name it. The changelog entry is
+   dated and lists every releasable commit in the range.
+3. The release notes exist on the base, are complete, and carry `Manual:` when the range has a breaking change, a
+   database migration, or a changed host unit, timer updater or gateway patch.
+4. The [review record](../references/git-workflow.md#review-record) for this exact head and base says `proceed`.
+5. The [live checks](harness.md#live-checks) of [ADR-0176](../decisions/0176-run-live-checks-before-a-release.md) passed on
+   this candidate tree. The decision names the result file and its hash. A synthetic or recorded run does not count.
+6. The owner's decision says ship, names this head, base, tree and version, and is not older than the candidate.
+
+The tool reads and reports. It never merges, tags or publishes, and it cannot tell who wrote the decision file.
+
 ### Exact Promotion
 
 `promote` publishes one release commit that a person named, and can be run again after any interruption. Its logic is
@@ -204,15 +242,15 @@ before the job reports success, is not seen either.
 Then it writes in this order. Before each write it reads the destination, checks points 1 and 2 again, and reads back
 everything written so far:
 
-| Step | Write                                                                              | If It Is Already There                   |
-| ---- | ---------------------------------------------------------------------------------- | ---------------------------------------- |
-| 1    | A signed candidate record: version, tag, commit, tree, CI run and attempt, digests | It must match exactly                    |
-| 2    | Image tag `vX.Y.Z`                                                                 | Same digest: go on. Another digest: stop |
-| 3    | The git ref `refs/tags/vX.Y.Z` at the commit                                       | Same commit: go on. Another commit: stop |
-| 4    | The GitHub release for that tag, with the notes of that version's changelog entry  | Same commit: go on. Another commit: stop |
-| 5    | Image tag `vX.Y`                                                                   | Same digest: go on                       |
-| 6    | Image tag `stable`                                                                 | Same digest: go on                       |
-| 7    | A signed ready record, also attached to the release as `release-record.json`       | It must match exactly                    |
+| Step | Write                                                                                | If It Is Already There                   |
+| ---- | ------------------------------------------------------------------------------------ | ---------------------------------------- |
+| 1    | A signed candidate record: version, tag, commit, tree, CI run and attempt, digests   | It must match exactly                    |
+| 2    | Image tag `vX.Y.Z`                                                                   | Same digest: go on. Another digest: stop |
+| 3    | The git ref `refs/tags/vX.Y.Z` at the commit                                         | Same commit: go on. Another commit: stop |
+| 4    | The GitHub release for that tag, with the [release notes](#release-cuts) as its body | Same commit: go on. Another commit: stop |
+| 5    | Image tag `vX.Y`                                                                     | Same digest: go on                       |
+| 6    | Image tag `stable`                                                                   | Same digest: go on                       |
+| 7    | A signed ready record, also attached to the release as `release-record.json`         | It must match exactly                    |
 
 - **The tag comes first.** Just before, the job reads `main` and the version tag again. Just before the release, its
   last reads are the version image digest and the tag commit. It creates the ref through the
