@@ -747,6 +747,17 @@ describe('landed refuses a record that did not pass', () => {
     expect(answer.code).toBe(1)
     expect(answer.out).toMatchObject({ decision: 'hold', reasons: [reason] })
   })
+
+  it.each(['author', 'latestPusher', 'login'])('holds for a blank %s', (field) => {
+    const value = record({ reviewer: { kind: 'person', login: 'someone' } })
+    const named = JSON.stringify(value, (key, entry) => (key === field ? ' \u00a0' : entry))
+    expect(named).not.toBe(JSON.stringify(value))
+    const path = join(root, 'record.json')
+    writeFileSync(path, named)
+    const answer = gate('landed', '--record', path, '--commit', base)
+    expect(answer.code).toBe(1)
+    expect(answer.out.reasons).toEqual(['record_invalid'])
+  })
 })
 
 describe('strict input', () => {

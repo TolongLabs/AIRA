@@ -33,6 +33,8 @@ const CHANGED_DURING = 'changed_during_check'
 const sha = z.string().regex(/^[0-9a-f]{40}$/)
 // A name from GitHub or Git is compared as given: trimming would make `topic` and `topic\u00a0` one branch.
 const exact = z.string().min(1)
+// Someone a record names: also as given, but never blank.
+const personName = z.string().regex(/\S/u)
 // What a person writes in a record.
 const text = z.string().trim().min(1)
 const count = z.number().int().nonnegative()
@@ -42,8 +44,8 @@ const factsSchema = z.strictObject({
   schemaVersion: z.literal(1),
   repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
   pr: prNumber,
-  author: exact,
-  latestPusher: exact,
+  author: personName,
+  latestPusher: personName,
   head: sha,
   base: sha,
   tree: sha,
@@ -53,7 +55,7 @@ const factsSchema = z.strictObject({
 export type Facts = z.infer<typeof factsSchema>
 
 const reviewerSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('person'), login: exact }),
+  z.strictObject({ kind: z.literal('person'), login: personName }),
   z.strictObject({ kind: z.literal('machine'), role: text, sessionId: text, jobId: text })
 ])
 
