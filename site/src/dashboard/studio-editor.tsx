@@ -6,8 +6,10 @@ import { Loading } from '@/dashboard/loading'
 import { FormSelect } from './form-select'
 import { FileInput, Input } from '@/components/ui'
 import ExpressionGallery from './expression-gallery'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { core } from '@/lib/core'
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { personaChoices, personaLabel, STARTER_ID } from '@/lib/chat-view-model'
+import { core, type CoreCharacter } from '@/lib/core'
+import { type Installation, InstallationContext } from './context'
 import {
   LINE_KINDS,
   OPTIONAL_LINES,
@@ -149,6 +151,14 @@ const editorSections = [
 function currentSection() {
   return editorSections.find(([key]) => location.hash === '#' + key)?.[0] ?? 'studio-identity'
 }
+/** The saved packs as a list to pick from. A host lists every one, so the starter counts as current there. */
+function savedPersonas(packs: readonly CoreCharacter[], installation: Installation) {
+  return personaChoices(packs, STARTER_ID, installation).map((pack) => {
+    const label = personaLabel(pack, installation)
+    return { value: pack.id, label: label === pack.displayName ? `${label} (${pack.id})` : label }
+  })
+}
+
 export default function StudioEditor({ id, mode }: StudioEditorProps) {
   const [section, setSection] = useState(currentSection)
   useEffect(() => {
@@ -166,7 +176,8 @@ export default function StudioEditor({ id, mode }: StudioEditorProps) {
   const [saving, setSaving] = useState(false)
   const [conflict, setConflict] = useState<StudioDoc | null>(null)
   const [copyId, setCopyId] = useState('')
-  const [sourceOptions, setSourceOptions] = useState<{ id: string; displayName: string }[]>([])
+  const installation = useContext(InstallationContext)
+  const [sourceOptions, setSourceOptions] = useState<CoreCharacter[]>([])
   const [sourceId, setSourceId] = useState('')
   const [selectedMood, setSelectedMood] = useState<string | null>(null)
   const [renameKey, setRenameKey] = useState('')
@@ -209,7 +220,7 @@ export default function StudioEditor({ id, mode }: StudioEditorProps) {
     core
       .characters()
       .then((data) => {
-        if (live) setSourceOptions(data.characters.map((c) => ({ id: c.id, displayName: c.displayName })))
+        if (live) setSourceOptions(data.characters)
       })
       .catch(() => undefined)
     return () => {
@@ -546,10 +557,7 @@ export default function StudioEditor({ id, mode }: StudioEditorProps) {
                     label="Source pack"
                     value={sourceId}
                     onChange={setSourceId}
-                    options={[
-                      { value: '', label: 'Pick a pack…' },
-                      ...sourceOptions.map((c) => ({ value: c.id, label: c.displayName + ' (' + c.id + ')' }))
-                    ]}
+                    options={[{ value: '', label: 'Pick a pack…' }, ...savedPersonas(sourceOptions, installation)]}
                   />
                 </div>
                 <Field label="New id for the copy">
@@ -1311,7 +1319,8 @@ export function StudioSimulator() {
   const [probe, setProbe] = useState('')
   const [turns, setTurns] = useState<{ member: string; reply: string; mood: string; time: string }[]>([])
   const [details, setDetails] = useState(false)
-  const [packs, setPacks] = useState<{ id: string; displayName: string; hasPortrait?: boolean }[]>([])
+  const installation = useContext(InstallationContext)
+  const [packs, setPacks] = useState<CoreCharacter[]>([])
   const [fault, setFault] = useState('')
   const [selectedPack, setSelectedPack] = useState('')
   const log = useRef<HTMLDivElement>(null)
@@ -1393,7 +1402,7 @@ export function StudioSimulator() {
     }
   }, [])
 
-  const packOptions = packs.map((p) => ({ value: p.id, label: p.displayName + ' (' + p.id + ')' }))
+  const packOptions = savedPersonas(packs, installation)
   if (waiting) return <p role="status">Waiting for the editor tab…</p>
   if (!draft && selectedPack && !fault) return <Loading />
   if (!draft)

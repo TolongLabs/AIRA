@@ -107,12 +107,15 @@ it('offers the bundled starter in every standalone picker and activates one chat
     await page.getByRole('combobox', { name: 'Persona to assign' }).click()
     await page.getByRole('option', { name: STARTER, exact: true }).waitFor()
 
-    // The per-chat picker saves the starter. The preview preselects it, and one write turns replies on.
+    // The per-chat picker stages the same preview and writes nothing. One write then turns replies on.
     await page.goto(settings(third.chatId) + '#character')
-    await page.getByRole('radio', { name: new RegExp('^' + STARTER) }).click()
-    await page.getByText('Saved for this chat.').waitFor()
-    expect(stored(third.chatId)).toEqual({ status: 'pending', character: '"example"' })
-    await page.goto(settings(third.chatId) + '#access')
+    const unwritten = changes()
+    const radio = page.getByRole('radio', { name: new RegExp('^' + STARTER) })
+    await radio.click()
+    await expect.poll(() => radio.isChecked()).toBe(true)
+    expect(stored(third.chatId)).toEqual({ status: 'pending', character: undefined })
+    expect(changes()).toBe(unwritten)
+    await page.getByRole('tab', { name: 'Access' }).click()
     await block.getByRole('button', { name: 'Character, ' + STARTER, exact: true }).waitFor()
     expect(await block.locator('dd').nth(1).textContent()).toBe('example')
     expect(await page.getByRole('switch', { name: 'Replies in this chat' }).count()).toBe(0)
@@ -175,7 +178,7 @@ it('offers the bundled starter in every standalone picker and activates one chat
     const label = page.getByLabel('Label for Fixture Four')
     await label.fill('Fixture Renamed')
     await label.press('Enter')
-    await block.getByText('settings changed since the preview', { exact: false }).waitFor()
+    await block.getByText('This chat changed since the preview', { exact: false }).waitFor()
     expect(await approve.isDisabled()).toBe(true)
     expect(stored(fourth.chatId)).toEqual({ status: 'pending', character: undefined })
     await pick(page, 'example · built in')
@@ -277,6 +280,9 @@ it('keeps the bundled starter out of the chat picker and Chat Defaults on a host
     await page.keyboard.press('Enter')
     await page.getByRole('listbox').waitFor()
     expect(global()).toEqual(before)
+    // The list opens on the current value, so the keyboard and the highlight start together.
+    await expect.poll(() => page.locator(':focus').textContent()).toContain('sample')
+    await page.keyboard.press('ArrowUp')
     await page.keyboard.press('Enter')
     await expect.poll(global).toEqual({ value: '"other"', changes: before.changes + 1 })
 
@@ -291,5 +297,181 @@ it('keeps the bundled starter out of the chat picker and Chat Defaults on a host
     await browser.close()
     owner.closeAllConnections()
     await new Promise<void>((done) => owner.close(() => done()))
+  }
+}, 120_000)
+
+/** A standalone installation with its owner signed in, for one journey. */
+async function standalone() {
+  const root = tmpDir('aira-browser-activation-')
+  const app = await createApp({
+    config: testConfig((value) => {
+      value.storage.path = root
+      value.storage.minFreeMb = 2
+      value.storage.criticalFreeMb = 1
+      value.gateway.hostDataDir = root
+    }),
+    env: { AIRA_INSTALL_MODE: 'standalone' },
+    siteDir: resolve('site/dist'),
+    clients: { main: queueModel([]) },
+    logger: createLogger({ level: 'error', module: 'test', sink: () => undefined })
+  })
+  await app.listen(0, '127.0.0.1')
+  const site = await app.listenSite(0, '127.0.0.1')
+  app.completeStartup()
+  const origin = `http://127.0.0.1:${site.port}`
+  const chat = ensureChat(app.storage, { waId: 'fixture-activation', type: 'dm' })
+  setChatLabel(app.storage, { chatId: chat.chatId, label: 'Fixture Chat', actor: 'fixture' })
+  const browser = await chromium.launch()
+  const page = await browser.newPage({ viewport: { width: 1440, height: 810 }, reducedMotion: 'reduce' })
+  await page.goto(origin + '/app/preview/overview')
+  await page.getByPlaceholder('owner token').fill(readFileSync(join(root, 'standalone', 'owner.token'), 'utf8').trim())
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await page.getByRole('link', { name: 'System Settings', exact: true }).waitFor()
+  const block = page.getByRole('region', { name: 'Activate with a Character' })
+  return {
+    app,
+    root,
+    origin,
+    page,
+    block,
+    chat,
+    settings: `${origin}/app/preview/chats/${chat.chatId}/settings`,
+    approve: block.getByRole('button', { name: 'Turn replies on', exact: true }),
+    status: () =>
+      app.storage.read((db) => db.prepare('SELECT status FROM chat WHERE chat_id = ?').pluck().get(chat.chatId)),
+    async choose(hint: string) {
+      await block.getByRole('button', { name: /^Character, / }).click()
+      await page.getByRole('option').filter({ hasText: hint }).click()
+    },
+    async close() {
+      await browser.close()
+      await app.close()
+    }
+  }
+}
+
+function gate() {
+  let open = () => {}
+  const opened = new Promise<void>((done) => {
+    open = done
+  })
+  return { open, opened }
+}
+
+it('does not take a read that began before the activation answer as its readback', async () => {
+  const at = await standalone()
+  try {
+    const { page, block, approve } = at
+    await page.goto(at.settings + '#access')
+    await at.choose('example · built in')
+    const answer = gate()
+    const readback = gate()
+    let answered = false
+    await page.route('**/owner-api/core/chats/*/status', async (route) => {
+      await answer.opened
+      answered = true
+      await route.continue()
+    })
+    await page.route('**/owner-api/core/chats', async (route) => {
+      if (answered) await readback.opened
+      await route.continue()
+    })
+    await approve.click()
+    // A label save reloads the chat while the activation is still unanswered.
+    const label = page.getByLabel('Label for Fixture Chat')
+    await label.fill('Fixture Renamed')
+    await label.press('Enter')
+    await page.getByLabel('Label for Fixture Renamed').waitFor()
+    answer.open()
+    await block.getByText('Refreshing this chat…').waitFor()
+    expect(await approve.isDisabled()).toBe(true)
+    expect(await page.getByText('Replies Off', { exact: false }).count()).toBe(0)
+    readback.open()
+    await block.waitFor({ state: 'hidden' })
+    await page.getByRole('switch', { name: 'Replies in this chat' }).waitFor()
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('keeps a refusal until both reads succeed and the owner chooses again', async () => {
+  const at = await standalone()
+  try {
+    const { page, block, approve } = at
+    addPack(at.root, 'sample')
+    await page.goto(at.settings + '#access')
+    await at.choose('sample · uploaded')
+    rmSync(join(at.root, 'characters', 'sample'), { recursive: true })
+    await approve.click()
+    const refusal = block.getByRole('alert')
+    await refusal.getByText('That character is not loaded.').waitFor()
+
+    const held = gate()
+    await page.route('**/owner-api/core/characters', async (route) => {
+      await held.opened
+      await route.fulfill({ status: 500, json: { error: 'internal' } })
+    })
+    await refusal.getByRole('button', { name: 'Reload', exact: true }).click()
+    // Running, then failed: the refusal stays and nothing can be approved, even after another choice.
+    await refusal.getByText('That character is not loaded.').waitFor()
+    await at.choose('example · built in')
+    expect(await approve.isDisabled()).toBe(true)
+    held.open()
+    await block.getByText('could not refresh', { exact: false }).waitFor()
+    await at.choose('example · built in')
+    await refusal.getByText('That character is not loaded.').waitFor()
+    expect(await approve.isDisabled()).toBe(true)
+
+    await page.unroute('**/owner-api/core/characters')
+    await refusal.getByRole('button', { name: 'Reload', exact: true }).click()
+    await refusal.getByText('Choose a character again.', { exact: false }).waitFor()
+    expect(await approve.isDisabled()).toBe(true)
+    await at.choose('example · built in')
+    await refusal.waitFor({ state: 'hidden' })
+    expect(await approve.isEnabled()).toBe(true)
+    expect(at.status()).toBe('pending')
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('closes an open picker when activation disables it', async () => {
+  const at = await standalone()
+  try {
+    const { page, block, approve } = at
+    await page.goto(at.settings + '#access')
+    await at.choose('example · built in')
+    const answer = gate()
+    await page.route('**/owner-api/core/chats/*/status', async (route) => {
+      await answer.opened
+      await route.continue()
+    })
+    await block.getByRole('button', { name: /^Character, / }).click()
+    await page.getByRole('listbox').waitFor()
+    await approve.click()
+    await page.getByRole('listbox').waitFor({ state: 'hidden', timeout: 5_000 })
+    answer.open()
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('applies the starter rule to the Studio import and simulator lists', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    addPack(at.root, 'sample')
+    const options = () => page.getByRole('option').allTextContents()
+    await page.goto(at.origin + '/app/preview/characters/import')
+    await page.getByRole('combobox', { name: 'Source pack' }).click()
+    await page.getByRole('option', { name: 'Example (sample)', exact: true }).waitFor()
+    expect(await options()).toEqual(['Pick a pack…', 'Example (sample)', STARTER])
+    await page.keyboard.press('Escape')
+    await page.goto(at.origin + '/app/preview/characters/simulator')
+    await page.getByRole('combobox', { name: 'Saved persona' }).click()
+    await page.getByRole('option', { name: STARTER, exact: true }).waitFor()
+    expect(await options()).toEqual(['Example (sample)', STARTER])
+  } finally {
+    await at.close()
   }
 }, 120_000)

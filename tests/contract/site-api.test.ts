@@ -1354,6 +1354,7 @@ describe('activation with a character', () => {
         chatId: string
         status: string
         settingsRevision: string
+        activationRevision: string
         settings: { character: { value?: string; level: string } }
       }[]
     }
@@ -1365,7 +1366,7 @@ describe('activation with a character', () => {
       status: 'active',
       character,
       characterRevision: (await revisionOfPack(siteUrl, character))!,
-      expectedRevision: (await chatRow(siteUrl, chatId)).settingsRevision
+      expectedRevision: (await chatRow(siteUrl, chatId)).activationRevision
     }
   }
 
@@ -1386,6 +1387,9 @@ describe('activation with a character', () => {
     const legacy = await startWithSite()
     const body = (await (await apiFetch(legacy.siteUrl, '/api/characters')).json()) as { characters: object[] }
     expect(body.characters.every((pack) => !('revision' in pack))).toBe(true)
+    ensureChat(legacy.app.storage, { waId: 'test-chat-legacy-list', type: 'dm' })
+    const chats = (await (await apiFetch(legacy.siteUrl, '/api/chats')).json()) as { chats: object[] }
+    expect(chats.chats.every((chat) => !('activationRevision' in chat))).toBe(true)
   })
 
   it('follows every byte the loader reads and ignores an unrelated file', async () => {
@@ -1506,7 +1510,7 @@ describe('activation with a character', () => {
     expect(await chatRow(siteUrl, other.chatId)).toEqual(before)
   })
 
-  it('calls onWrite once when something changed and not at all otherwise', async () => {
+  it('calls onWrite once for an activation and not for a refused one', async () => {
     const { app, siteUrl } = await setup()
     const chat = ensureChat(app.storage, { waId: 'test-chat-act3', type: 'dm' })
     const onWrite = vi.fn()
@@ -1520,8 +1524,40 @@ describe('activation with a character', () => {
       dispatchWrite(deps, 'PUT', `/api/chats/${chat.chatId}/status`, await choice(siteUrl, chat.chatId))
     expect((await write()).body).toMatchObject({ changed: true })
     expect(onWrite).toHaveBeenCalledTimes(1)
-    expect((await write()).body).toMatchObject({ changed: false })
+    expect((await write()).body).toEqual({ error: 'chat_not_pending' })
     expect(onWrite).toHaveBeenCalledTimes(1)
+  })
+
+  async function refusedUnchanged(app: App, siteUrl: string, chatId: string, body: object, code: string) {
+    const before = stored(app)
+    const res = await activate(siteUrl, chatId, body)
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: code })
+    expect(stored(app)).toEqual(before)
+  }
+
+  it('refuses an old preview after another tab activated, so an active chat is never rebound', async () => {
+    const { app, siteUrl } = await setup()
+    const chat = ensureChat(app.storage, { waId: 'test-chat-tabs', type: 'dm' })
+    const tabB = await choice(siteUrl, chat.chatId, 'example')
+    expect((await activate(siteUrl, chat.chatId, await choice(siteUrl, chat.chatId))).status).toBe(200)
+    await refusedUnchanged(app, siteUrl, chat.chatId, tabB, 'chat_not_pending')
+    // Even a preview taken now cannot rebind the active chat.
+    const current = await choice(siteUrl, chat.chatId, 'example')
+    await refusedUnchanged(app, siteUrl, chat.chatId, current, 'chat_not_pending')
+  })
+
+  it('refuses an old preview after the owner turned replies off', async () => {
+    const { app, siteUrl } = await setup()
+    const chat = ensureChat(app.storage, { waId: 'test-chat-off', type: 'dm' })
+    const old = await choice(siteUrl, chat.chatId)
+    const settings = (await chatRow(siteUrl, chat.chatId)).settingsRevision
+    setChatStatus(app.storage, { chatId: chat.chatId, status: 'active', actor: 'test' })
+    expect((await activate(siteUrl, chat.chatId, { status: 'pending' })).status).toBe(200)
+    // The settings revision is what it was: only the status history moved.
+    expect((await chatRow(siteUrl, chat.chatId)).settingsRevision).toBe(settings)
+    await refusedUnchanged(app, siteUrl, chat.chatId, old, 'stale_revision')
+    expect((await activate(siteUrl, chat.chatId, await choice(siteUrl, chat.chatId))).status).toBe(200)
   })
 
   it('refuses a partial choice and a choice with pending, and changes nothing', async () => {

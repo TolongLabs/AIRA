@@ -1,7 +1,7 @@
 import { TimeField } from '@/dashboard/form-select'
 import { Loading } from '@/dashboard/loading'
 import { ChatAccess } from '@/dashboard/chat-access'
-import { ChatActivation } from '@/dashboard/chat-activation'
+import { ChatActivation, type PageRead, useActivation } from '@/dashboard/chat-activation'
 import { InstallationContext } from '@/dashboard/context'
 import { useStandaloneCapabilities } from '@/dashboard/standalone-capability'
 import type { StandaloneControls } from '@/lib/core'
@@ -10,7 +10,7 @@ import Composer from '@/dashboard/composer'
 import { chatHref, dashboardHref } from '@/dashboard/navigation'
 import * as Tooltip from '@radix-ui/react-tooltip'
 import { ChevronRight, X } from 'lucide-react'
-import { Fragment, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { Fragment, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Shell } from '@/components/shell'
 import { Badge, Button, Card, Empty, Field, Input, Picker, Section, Segmented, Spinner, Toggle } from '@/components/ui'
 import {
@@ -42,24 +42,33 @@ import { cn, midTrunc } from '@/lib/utils'
    set here can be cleared, and the level above applies again. Writes go one key
    at a time through PUT /api/settings, and on/off through the status route. */
 
-type Load<T> = { data?: T; error?: string; loading: boolean; reload: () => void }
+type Load<T> = PageRead & { data?: T }
 
 function useCore<T>(fetcher: () => Promise<T>): Load<T> {
-  const [state, setState] = useState<{ data?: T; error?: string; loading: boolean }>({ loading: true })
+  const [state, setState] = useState<{ data?: T; error?: string; loading: boolean; read: number }>({
+    loading: true,
+    read: 0
+  })
   const [tick, setTick] = useState(0)
+  const reads = useRef(0)
   // biome-ignore lint/correctness/useExhaustiveDependencies: tick is the reload signal
   useEffect(() => {
     let live = true
+    const read = ++reads.current
     setState((s) => ({ ...s, loading: true }))
     fetcher().then(
-      (data) => live && setState({ data, loading: false }),
+      (data) => live && setState({ data, loading: false, read }),
       (error: unknown) => live && setState((previous) => ({ ...previous, error: reasonText(error), loading: false }))
     )
     return () => {
       live = false
     }
   }, [tick])
-  return { ...state, reload: useCallback(() => setTick((n) => n + 1), []) }
+  return {
+    ...state,
+    started: useCallback(() => reads.current, []),
+    reload: useCallback(() => setTick((n) => n + 1), [])
+  }
 }
 
 const SECTIONS = [
@@ -705,10 +714,8 @@ function ChatLabelField({
 function ChatRow({
   chat,
   characters,
-  charactersError,
-  charactersLoading,
-  onReloadCharacters,
-  chatsError,
+  chatsRead,
+  charactersRead,
   toolCatalog,
   controls,
   onChanged,
@@ -720,10 +727,8 @@ function ChatRow({
   toolCatalog: Load<CoreToolCatalog>
   controls: StandaloneControls
   characters: CoreCharacter[]
-  charactersError?: string
-  charactersLoading: boolean
-  onReloadCharacters: () => void
-  chatsError?: string
+  chatsRead: PageRead
+  charactersRead: PageRead
   onChanged: () => void
   /** Kept by the page, so a chat that moves between On and Off stays open. */
   open: boolean
@@ -769,9 +774,9 @@ function ChatRow({
   const name = chat.label || (onToggle ? midTrunc(chat.waId, 28) : 'Unnamed Chat')
   const character = vm.effectiveCharacterId
   const pack = vm.boundPack
-  // The chat as it was when activation wrote it. Any successful read replaces the object.
-  const [activatedFrom, setActivatedFrom] = useState<CoreChat | null>(null)
-  const unconfirmed = activatedFrom === chat
+  const charactersError = charactersRead.error
+  const activation = useActivation(chat, chatsRead, charactersRead)
+  const unconfirmed = activation.unread
   // A pending standalone chat is activated only by the preview's one write, so it has no switch.
   const previewToActivate = standalone && chat.status === 'pending'
 
@@ -812,6 +817,9 @@ function ChatRow({
       value === null ? 'This chat now inherits it.' : 'Saved for this chat.'
     )
   const clear = (key: string) => save(key, null)
+  const pickedCharacter = (previewToActivate ? activation.preview?.pack.id : undefined) ?? character
+  const pickCharacter = (id: string) =>
+    previewToActivate ? activation.choose(characters.find((item) => item.id === id)) : void save('character', id)
 
   const facts = [
     pack?.displayName ?? (character ? `${character} (not loaded)` : 'no character'),
@@ -822,21 +830,12 @@ function ChatRow({
     <>
       {previewToActivate ? (
         <ChatActivation
+          activation={activation}
           chat={chat}
           current={character}
           characters={characters}
-          loading={charactersLoading}
+          loading={charactersRead.loading}
           error={charactersError}
-          activated={unconfirmed}
-          refreshError={chatsError}
-          onActivated={() => {
-            setActivatedFrom(chat)
-            onChanged()
-          }}
-          onReload={() => {
-            onReloadCharacters()
-            onChanged()
-          }}
         />
       ) : (
         <div className="border-b border-line-2 px-4 py-4">
@@ -1045,7 +1044,12 @@ function ChatRow({
                     vm={vm}
                     name="character"
                     label={onToggle ? 'Character' : 'Character Persona'}
-                    onClear={clear}
+                    hint={
+                      previewToActivate
+                        ? `Nothing is saved until you turn replies on ${onToggle ? 'above' : 'in the Access tab'}.`
+                        : undefined
+                    }
+                    onClear={previewToActivate ? undefined : clear}
                   >
                     {characters.length && !onToggle ? (
                       <div className="persona-choices" role="group" aria-label="Choose a character">
@@ -1055,9 +1059,9 @@ function ChatRow({
                               type="radio"
                               name={'persona-' + chat.chatId}
                               value={persona.id}
-                              checked={character === persona.id}
-                              disabled={busy}
-                              onChange={() => void save('character', persona.id)}
+                              checked={pickedCharacter === persona.id}
+                              disabled={busy || activation.busy || unconfirmed}
+                              onChange={() => pickCharacter(persona.id)}
                             />
                             <ProfileImage
                               kind="characters"
@@ -1080,9 +1084,9 @@ function ChatRow({
                           label: personaLabel(c, installation),
                           hint: `${c.id} · ${c.source === 'data' ? 'uploaded' : 'built in'}`
                         }))}
-                        value={character ?? null}
-                        onChange={(id) => save('character', id)}
-                        disabled={busy}
+                        value={pickedCharacter ?? null}
+                        onChange={pickCharacter}
+                        disabled={busy || activation.busy || unconfirmed}
                       />
                     ) : charactersError ? (
                       <Empty>Character list unavailable: {charactersError}</Empty>
@@ -1491,10 +1495,8 @@ function Group({
   toolCatalog: Load<CoreToolCatalog>
   controls: StandaloneControls
   characters: CoreCharacter[]
-  charactersError?: string
-  charactersLoading: boolean
-  onReloadCharacters: () => void
-  chatsError?: string
+  chatsRead: PageRead
+  charactersRead: PageRead
   onChanged: () => void
   openId: string | null
   setOpenId: (id: string | null) => void
@@ -1914,10 +1916,8 @@ export default function ChatsPage({
     toolCatalog: tools,
     controls,
     characters,
-    charactersError: packs.error,
-    charactersLoading: packs.loading,
-    onReloadCharacters: packs.reload,
-    chatsError: chats.error,
+    chatsRead: chats,
+    charactersRead: packs,
     onChanged: chats.reload,
     openId,
     setOpenId,
@@ -1971,12 +1971,11 @@ export default function ChatsPage({
           <h1>Chat Settings</h1>
         </div>
         <ChatRow
+          key={chat.chatId}
           chat={chat}
           characters={characters}
-          charactersError={packs.error}
-          charactersLoading={packs.loading}
-          onReloadCharacters={packs.reload}
-          chatsError={chats.error}
+          chatsRead={chats}
+          charactersRead={packs}
           toolCatalog={tools}
           controls={controls}
           onChanged={chats.reload}

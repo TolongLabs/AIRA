@@ -193,7 +193,11 @@ refuses them, else 400 `invalid_body`. A host-managed installation accepts none 
 returns it for each pack; a host-managed one omits it. It covers the pack's source (bundled or uploaded), its id,
 `card.yml`, `moods.yml`, `lines.yml` and every sticker a mood names: all that the pack loader reads. Other files in
 the folder do not count. A pack whose revision cannot be computed in full has none. It is separate from the Studio
-revision. `expectedRevision` is the chat's `settingsRevision`.
+revision.
+
+`expectedRevision` is the chat's opaque `activationRevision`, which a standalone `GET /api/chats` returns for each
+chat and a host-managed one omits. It covers the chat's `settingsRevision` and its newest status change, so turning
+replies on or off makes an older preview stale. `settingsRevision` and the settings writes do not change.
 
 One transaction writes the chat-level `character` and the active status, with their `setting_change` rows. The write
 is refused whole, and neither value changes, when, checked in this order:
@@ -201,7 +205,8 @@ is refused whole, and neither value changes, when, checked in this order:
 - the pack is no longer loaded: 400 `unknown_character`;
 - the pack's revision cannot be computed in full: 409 `unverifiable_character`;
 - the pack differs from the preview: 409 `stale_character`;
-- the chat's settings changed: 409 `stale_revision`;
+- the chat is not pending: 409 `chat_not_pending`;
+- the chat's settings or status changed: 409 `stale_revision`;
 - the pack lacks lines that an enabled feature needs: 400 `pack_lines_missing`.
 
 The core never substitutes another pack. A choice made without this write changes no chat, and a write for one chat
@@ -231,9 +236,8 @@ draft prompt and opens a separate simulator tab. The owner can select a saved pa
 ### Starter Selection
 
 `example` is the bundled starter: the pack with that id and `source: "repository"`. One rule decides where it is
-offered in a standalone installation, and every picker uses that rule: Character Studio, the chat picker, Assign
-Persona, Chat Defaults and
-activation.
+offered in a standalone installation, and every picker uses that rule: Character Studio with its Import source and
+Simulator lists, the chat picker, Assign Persona, Chat Defaults and activation.
 
 - **Standalone:** the starter is always offered, last in the list, with the label "Example · starter". This is the
   exception to the host rule, because a new installation has no other pack.
@@ -244,14 +248,23 @@ activation.
 The label is presentation only. The id, the display name and the identity text of the pack do not change.
 
 Chat Settings activates every pending standalone chat through one block, so the character and the status are one
-write. It preselects the chat's effective character when that pack is loaded. Before activation, the owner sees a
-read-only preview: the pack's display name, id, languages and source. Selecting or previewing a pack activates
-nothing. The preview holds the pack's revision and the chat's `settingsRevision` from the moment it was made. If
-either changes, or the pack disappears, the form keeps the choice visible, says why and asks the owner to choose
-again. After an activation, a chat that cannot be read back is not shown as pending: the page reports the failed
-refresh, offers Retry and keeps activation disabled.
+write. Choosing a character in the Character tab of such a chat stages the same preview and writes nothing. The block
+preselects the chat's effective character when that pack is loaded. Before activation, the owner sees a read-only
+preview: the pack's display name, id, languages and source. Selecting or previewing a pack activates nothing. The
+preview holds the pack's revision and the chat's `activationRevision` from the moment it was made. If either changes,
+or the pack disappears, the form keeps the choice visible, says why and asks the owner to choose again.
 
-A shared picker changes a value only from its open list. Enter on a closed picker opens it.
+- Activation is disabled while the page is reading chats or characters, and after such a read fails.
+- A refusal stays until Reload has read both again and the owner has chosen again.
+- After an activation, the chat is not shown as pending until a read that started after the answer succeeds. A failed
+  read reports the failed refresh, offers Retry and keeps activation disabled.
+
+Character Studio's Import source list and the Simulator's saved persona list follow the same rule in standalone; a
+host-managed installation lists every pack there.
+
+A shared picker changes a value only from its open list. Enter on a closed picker opens it. Its button never submits a
+form, its highlighted option is the one the keyboard takes, its list has an accessible name and a disabled picker has no
+open list.
 
 The [operation contract](#character-studio-operation-contract) describes validation, revisions, expression
 conversion and recovery. The [state matrix](dashboard-state.md) identifies read-only sources and activation.

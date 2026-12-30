@@ -14,6 +14,7 @@ import type { Storage } from '../storage/database.js'
 import type { DataPaths } from '../storage/startup.js'
 import type { ToolRegistry } from '../tools/registry.js'
 import type { ToolMode } from '../tools/types.js'
+import { chatActivationRevision } from './chat-activation.js'
 import { hasPortrait } from './dashboard-media.js'
 import { resolveOwnerTarget } from './owner-message.js'
 import { getStudioFooter, StudioPackError } from './studio-packs.js'
@@ -168,7 +169,12 @@ function handleChats(deps: SiteApiDeps, dashboard: boolean): RouteResult {
       lastInboundAt: activity.get(chat.chatId) ?? null,
       label,
       settings: snapshot.effective,
-      settingsRevision: snapshot.revision
+      settingsRevision: snapshot.revision,
+      ...(deps.installationMode === 'standalone'
+        ? {
+            activationRevision: deps.storage.read((db) => chatActivationRevision(db, chat.chatId, snapshot.revision))
+          }
+        : {})
     }
   })
   return ok({ chats })
