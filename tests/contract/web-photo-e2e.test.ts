@@ -134,7 +134,7 @@ async function fixture({
   omitNotSent = false,
   personaPhoto = false,
   transport = 'api',
-  slowDownload = false
+  stalledDownload = false
 }: {
   candidates?: 'match' | 'unrelated' | 'failed'
   photosOff?: boolean
@@ -154,7 +154,7 @@ async function fixture({
   omitNotSent?: boolean
   personaPhoto?: boolean
   transport?: 'api' | 'subscription'
-  slowDownload?: boolean
+  stalledDownload?: boolean
 } = {}) {
   const root = tmpDir('photo-owned-app-')
   const stickerFile = join(root, 'characters', 'sticker-fixture', 'stickers', 'smile.webp')
@@ -409,7 +409,7 @@ async function fixture({
       }
       c.memory.enabled = 'off'
       c.turn.batchMs = 1
-      if (slowDownload) c.tools.defaultTimeoutMs = 80
+      if (stalledDownload) c.tools.defaultTimeoutMs = 80
       c.gateway.selfIds = [SELF]
       c.links.baseUrl = ''
     },
@@ -480,7 +480,8 @@ async function fixture({
         },
         async images(query) {
           images.push(query)
-          await delay(5)
+          // A stalled-download fixture adds no timer before the download, so discovery cannot lose a race.
+          if (!stalledDownload) await delay(5)
           return [
             {
               url: mapUrl,
@@ -554,9 +555,11 @@ async function fixture({
             text: `${location ? subject + ' is in Japan.' : 'Driver Kestrel placed fourth.'} ${pageInstruction}`
           }
         },
-        async download(url) {
+        async download(url, signal) {
           downloads.push(url)
-          await delay(slowDownload ? 200 : 5)
+          if (stalledDownload)
+            await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+          await delay(5)
           if (url === backupPortraitUrl) throw new Error('fixture download failed')
           return {
             data:
@@ -1480,10 +1483,14 @@ describe('native photo route through installed core seams', () => {
     20000
   )
   it('records the registry deadline as a typed preparation failure', async () => {
-    const f = await fixture({ kind: 'dm', slowDownload: true })
+    const f = await fixture({ kind: 'dm', stalledDownload: true })
+    // A frozen clock keeps discovery inside its share of the deadline on any machine. The deadline's timers stay
+    // real, and the stalled download ends only when the deadline cancels it.
+    vi.useFakeTimers({ toFake: ['Date'] })
     const mid = 'registry-timeout'
     expect((await f.ingress(authored(mid, 'Show me a photo of Driver Kestrel.'))).disposition).toBe('owned')
     await f.finalText(mid)
+    expect(f.downloads).toEqual([portraitUrl])
     expect(
       f.app.storage.read((db) =>
         db.prepare("SELECT outcome,photo_failure_reason FROM tool_call WHERE tool='send_photo'").get()
