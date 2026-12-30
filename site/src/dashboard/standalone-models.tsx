@@ -345,13 +345,13 @@ export function StandaloneModels() {
   useEffect(
     () =>
       credentialFeed.subscribe({
-        refused: () => void send({ type: 'refused' }),
+        refused: () => void send({ type: 'refused', now: Date.now() }),
         renewed() {
-          send({ type: 'renewed' })
+          send({ type: 'renewed', now: Date.now() })
           void load()
         },
         replaced() {
-          send({ type: 'replaced' })
+          send({ type: 'replaced', now: Date.now() })
           void load()
         },
         written: () => {}

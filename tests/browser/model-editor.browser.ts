@@ -1618,3 +1618,70 @@ it('ends a host Apply that a newer save replaced or that the host never starts',
     await state(page, 'Saved').waitFor()
     expect(await button.isDisabled()).toBe(false)
   }))
+
+/** Answers the settings read with this state from now on, or fails it. `hold` keeps the next answer back. */
+async function scriptedHost(page: Page) {
+  const script = { patch: {} as Record<string, unknown>, fails: false, hold: false, held: 0, release: () => {} }
+  await page.route('**/owner-api/settings/core_config', async (route) => {
+    if (script.fails) return route.fulfill({ status: 503, json: { error: 'fixture' } })
+    const response = await route.fetch()
+    const json = { ...(await response.json()), ...script.patch }
+    if (script.hold) {
+      script.hold = false
+      script.held++
+      await new Promise<void>((done) => (script.release = done))
+    }
+    await route.fulfill({ response, json })
+  })
+  return script
+}
+const refreshButton = (page: Page) => page.getByRole('button', { name: 'Refresh', ...exact })
+
+it('credits a host Apply with no result that arrives after its deadline', () =>
+  onHost('pending', async (page) => {
+    const script = await scriptedHost(page)
+    await page.getByRole('button', { name: 'Apply saved changes' }).click()
+    await state(page, 'Applying').waitFor()
+    Object.assign(script, { patch: { state: 'current' }, hold: true })
+    await page.clock.fastForward(4_000)
+    await expect.poll(() => script.held).toBe(1)
+    // The tab was suspended: the time has passed and no timer has run.
+    await page.clock.setSystemTime(Date.now() + 90_000)
+    script.release()
+    await expect.poll(() => refreshButton(page).isDisabled()).toBe(false)
+    expect(await state(page, 'Unknown').count()).toBe(1)
+    expect(await page.getByText('Changes are active.').count()).toBe(0)
+  }))
+
+it('returns the controls when a host that was applying stops answering', () =>
+  onHost('pending', async (page) => {
+    const script = await scriptedHost(page)
+    await page.getByRole('button', { name: 'Apply saved changes' }).click()
+    script.patch = { state: 'applying' }
+    // It is followed past a minute for as long as it reports that it applies.
+    for (let i = 0; i < 9; i++) await page.clock.runFor(10_000)
+    expect(await state(page, 'Applying').count()).toBe(1)
+    script.fails = true
+    await page.clock.runFor(70_000)
+    await expect.poll(() => refreshButton(page).isDisabled()).toBe(false)
+    expect(await state(page, 'Unknown').count()).toBe(1)
+    Object.assign(script, { fails: false, patch: { state: 'current' } })
+    await refreshButton(page).click()
+    await state(page, 'Active').waitFor()
+  }))
+
+it('says that changes are active only for the revision that the host confirmed', () =>
+  onHost('pending', async (page) => {
+    const script = await scriptedHost(page)
+    const active = page.getByText('Changes are active.')
+    await page.getByRole('button', { name: 'Apply saved changes' }).click()
+    await state(page, 'Applying').waitFor()
+    script.patch = { state: 'current' }
+    await page.clock.fastForward(4_000)
+    await active.waitFor()
+    // Another tab saves: the shown revision is no longer the confirmed one.
+    script.patch = { state: 'pending', revision: 'newer-revision' }
+    await refreshButton(page).click()
+    await state(page, 'Saved').waitFor()
+    expect(await active.count()).toBe(0)
+  }))

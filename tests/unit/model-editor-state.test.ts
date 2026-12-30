@@ -191,12 +191,12 @@ const steps: Record<string, Step> = {
   lateTimer: (world) => ({ ...world, now: world.now + 61_000 }),
   tick: (world) => send(world, { type: 'tick', now: world.now }),
   refused: (world) => {
-    const next = send(world, { type: 'refused' })
+    const next = send(world, { type: 'refused', now: world.now })
     return world.state.operation ? { ...next, doubtAt: world.step } : next
   },
-  renewed: (world) => (world.state.refused ? send(world, { type: 'renewed' }) : null),
+  renewed: (world) => (world.state.refused ? send(world, { type: 'renewed', now: world.now }) : null),
   replaced: (world) => ({
-    ...send(world, { type: 'replaced' }),
+    ...send(world, { type: 'replaced', now: world.now }),
     write: world.write && { ...world.write, replaced: true },
     doubtAt: world.step
   }),
@@ -279,7 +279,7 @@ function invariants(world: World, path: string[]): void {
 function neverLocked(world: World, path: string[]): void {
   let now = world.now + 100_000
   let state = reduce(world.state, { type: 'tick', now })
-  if (state.refused) state = reduce(state, { type: 'renewed' })
+  if (state.refused) state = reduce(state, { type: 'renewed', now: 0 })
   const read = world.ids + 1
   state = reduce(state, { type: 'read', id: read, now })
   state = reduce(state, { type: 'answered', id: read, answer: answerOf(world.server), now })
@@ -409,6 +409,34 @@ describe('what an operation may claim', () => {
     expect(editorView(doubted.state)?.running).not.toMatch(/still runs/)
     const settled = go(doubted, ['activated', 'read', 'deliverOldest'])
     expect(editorView(settled.state)?.word).toBe('Active')
+  })
+
+  it.each([[['refused', 'renewed']], [['replaced']]])(
+    'keeps the timeout of an activation when %s comes before the late timer',
+    (between) => {
+      const world = [...between, 'read', 'deliverOldest'].reduce(
+        (from, name) => steps[name]!({ ...from, step: from.step + 1 })!,
+        worldAfter('apply', 'answer', 'lateTimer')
+      )
+      // The activation is still pending, so nothing says which revision runs and no new minute starts.
+      expect(editorView(world.state)?.word).toBe('Unknown')
+      expect(polls(world.state)).toBe(false)
+      expect(editorView(world.state)?.running).not.toMatch(/still runs/)
+    }
+  )
+
+  it('ends an activation when the store turns out to be empty', () => {
+    const world = worldAfter('apply', 'answer', 'read')
+    const empty = { savedRevision: null, appliedRevision: null, saved: null, applied: null, lastFailure: null }
+    const answer = {
+      ...world.state.snapshot!,
+      ...empty,
+      configuration: 'setup_required' as const,
+      activation: 'idle' as const
+    }
+    const next = reduce(world.state, { type: 'answered', id: world.state.issued, answer, now: world.now })
+    expect(next.operation).toBeNull()
+    expect(next.notice).toBeNull()
   })
 
   it('moves a draft only from the revision the button showed and only without a conflict', () => {

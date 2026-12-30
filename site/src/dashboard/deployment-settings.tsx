@@ -4,6 +4,7 @@ import type { DeploymentSettings, HostSettingsSnapshot } from '../../../src/conf
 import { Button, Input } from '@/components/ui'
 import { get, post } from '@/lib/api'
 import { createAnswerGuard } from './answer-guard'
+import { followHost, type HostApply, startHostApply } from './host-apply'
 import { CredentialEditor, GroupEditor, ModelEditor, type SaveSettings, tregHelp } from './settings-editor'
 import { useApi } from '@/lib/hooks'
 import { Loading } from './loading'
@@ -150,10 +151,12 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
   const file = useApi<HostSettingsSnapshot>('/api/settings/core_config')
   const host = file.data
   const [saving, setSaving] = useState(false)
-  /** The Apply in hand: the revision it is for, and when the page stops waiting for the host to start or finish it. */
-  const [applied, setApplied] = useState<{ revision: string; until: number } | null>(null)
+  /** The Apply in hand, of this page or found under way. */
+  const [applied, setApplied] = useState<HostApply | null>(null)
   const applying = applied !== null
   const [notice, setNotice] = useState('')
+  /** The revision that the host confirmed as active after an Apply. */
+  const [confirmed, setConfirmed] = useState('')
   const [failure, setFailure] = useState('')
   /** A Save or Apply that was refused or lost: the last read no longer speaks for the host. */
   const [unconfirmed, setUnconfirmed] = useState(false)
@@ -171,40 +174,40 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
     [guard, reload]
   )
   const modelStatus = useModelStatus({ read: readStatus, active: tab === 'models', applied: data?.appliedAt })
-  const busy = saving || applying || host?.state === 'applying'
+  /** An Apply that this page did not start. In doubt, what was read before no longer counts. */
+  const found = host?.state === 'applying' && !unconfirmed
+  const busy = saving || applying || found
   useEffect(() => {
-    if (!applied && host?.state !== 'applying') return
+    if (found && !applied) setApplied(startHostApply(host.revision, Date.now()))
+  }, [found, applied, host])
+  useEffect(() => {
+    if (!applied) return
     let live = true
     let timer: ReturnType<typeof setTimeout>
-    async function poll() {
-      const next = await answered(readHost()).catch(() => undefined)
+    async function poll(apply: HostApply) {
+      const next = await answered(readHost(apply.until), apply.until).catch(() => undefined)
       if (!live) return
-      if (next && ['current', 'restored', 'failed'].includes(next.state)) {
-        setApplied(null)
-        setNotice(next.state === 'current' ? 'Changes are active.' : '')
-        if (next.state !== 'current')
-          setFailure(
-            next.state === 'restored'
-              ? 'Previous settings restored after a failed health check.'
-              : 'Recovery needs attention on the host.'
-          )
-        void result.reload()
-      } else if (applied && next?.state === 'pending' && next.revision !== applied.revision) {
-        // A newer Save took its place: what the host shows speaks for itself.
-        setApplied(null)
-        void result.reload()
-      } else if (applied && next?.state !== 'applying' && Date.now() >= applied.until) {
-        setApplied(null)
-        setUnconfirmed(true)
-        setFailure('The host did not report the result in 60 seconds. Refresh to read it again.')
-      } else timer = setTimeout(() => void poll(), 2000)
+      const now = followHost(apply, next ?? undefined, Date.now())
+      if (now === apply) {
+        timer = setTimeout(() => void poll(apply), 2000)
+        return
+      }
+      if (typeof now === 'object') return setApplied(now)
+      setApplied(null)
+      setNotice('')
+      if (now === 'active') setConfirmed(apply.revision)
+      if (now === 'restored') setFailure('Previous settings restored after a failed health check.')
+      if (now === 'failed') setFailure('Recovery needs attention on the host.')
+      if (now !== 'silent') return void result.reload()
+      setUnconfirmed(true)
+      setFailure('The host did not report the result in 60 seconds. Refresh to read it again.')
     }
-    timer = setTimeout(() => void poll(), 1500)
+    timer = setTimeout(() => void poll(applied), 1500)
     return () => {
       live = false
       clearTimeout(timer)
     }
-  }, [applied, host?.state, readHost, result.reload])
+  }, [applied, readHost, result.reload])
   const save: SaveSettings = async (payload) => {
     if (!host || busy) return false
     setSaving(true)
@@ -238,10 +241,11 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
     setNotice('')
     const settled = guard.write()
     try {
-      const until = Date.now() + 60_000
-      await answered(post('/api/settings/core_apply', { revision: host.revision }), until)
+      const next = startHostApply(host.revision, Date.now())
+      await answered(post('/api/settings/core_apply', { revision: host.revision }), next.until)
       settled()
-      setApplied({ revision: host.revision, until })
+      setConfirmed('')
+      setApplied(next)
     } catch (e) {
       settled()
       setUnconfirmed(true)
@@ -280,7 +284,7 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
           state={
             file.error || unconfirmed
               ? 'Unknown'
-              : applying || host?.state === 'applying'
+              : applying || found
                 ? 'Applying'
                 : host?.state === 'pending'
                   ? 'Saved'
@@ -290,7 +294,7 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
           }
           action={
             host &&
-            (host.state === 'pending' || (busy && (applying || host.state === 'applying'))) && (
+            (host.state === 'pending' || applying || found) && (
               <Button disabled={busy} onClick={() => void apply()}>
                 Apply saved changes
               </Button>
@@ -298,7 +302,7 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
           }
         >
           <span>
-            {applying || host?.state === 'applying'
+            {applying || found
               ? 'Applying changes. Reconnecting to the core…'
               : host?.state === 'pending'
                 ? 'Saved changes are waiting. Applying restarts the core.'
@@ -316,6 +320,9 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
       )}
       {file.error && <p role="alert">The host settings middleware is unavailable. Refresh to reconnect.</p>}
       {notice && <p role="status">{notice}</p>}
+      {confirmed && host?.state === 'current' && host.revision === confirmed && !file.error && !unconfirmed && (
+        <p role="status">Changes are active.</p>
+      )}
       {failure && <p role="alert">{failure}</p>}
       {host?.state === 'restored' && !failure && (
         <p role="status">The previous settings were restored after a failed health check.</p>
