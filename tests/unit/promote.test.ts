@@ -962,10 +962,11 @@ describe('the deploy job at the release commit', () => {
     expect(w.state.writes).toEqual([])
   }
 
-  it('refuses the held deploy job of this repository', () => {
-    const ci = readFileSync(CI, 'utf8')
-    expect(ci).toContain('Report the deploy hold')
-    stops(ci)
+  it('accepts the deploy job of this repository', () => {
+    const w = world()
+    w.state.files[CI] = readFileSync(CI, 'utf8')
+    w.run()
+    expect(w.state.writes).toEqual(ALL)
   })
 
   it.each([
