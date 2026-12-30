@@ -80,7 +80,7 @@ Where the record came from.
 ## Architecture
 
 Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and
-social readers. 171 records, in ID order.
+social readers. 172 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -256,6 +256,7 @@ social readers. 171 records, in ID order.
 | ADR-0237 | 2026-12-30 | [Answer Image Questions With Pixels][ADR-0237]                                          | Accepted                                                      |
 | ADR-0238 | 2026-12-30 | [Verify Web Photos at the Recipient][ADR-0238]                                          | Accepted                                                      |
 | ADR-0250 | 2026-12-30 | [Let People Request Agent Access From Their DM][ADR-0250]                               | Accepted                                                      |
+| ADR-0256 | 2026-12-30 | [Run Only the Pinned Bridge for WhatsApp Pairing][ADR-0256]                             | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -429,6 +430,7 @@ social readers. 171 records, in ID order.
 [ADR-0120]: 0120-give-autofetch-files-per-delivery-lifetimes.md
 [ADR-0121]: 0121-extend-native-attachments-to-verified-non-youtube-video.md
 [ADR-0122]: 0122-raise-the-shared-short-video-limit-to-300-seconds.md
+[ADR-0256]: 0256-run-only-the-pinned-bridge-for-whatsapp-pairing.md
 
 ## Data
 
