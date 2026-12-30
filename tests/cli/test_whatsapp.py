@@ -39,7 +39,7 @@ class Docker:
         self.daemon, self.listing = "daemon-fixture-1", None
         self.other_mounts, self.ps_code, self.ps_out, self.total = {}, 0, None, None
         self.up_error, self.compose_ps, self.bundle = False, None, None
-        self.totals = []
+        self.totals, self.on_down = [], None
         self.container, self.second, self.session = "c" * 64, None, None
 
     def read_output(self, argv, limit, timeout_s):
@@ -95,6 +95,8 @@ class Docker:
             out = json.dumps(self.entries())
         elif argv[1] == "compose" and "down" in argv:
             self.project = self.second = None
+            if self.on_down:
+                self.on_down()
         return code, out + ("" if out else SECRET), SECRET
 
     def entries(self):
@@ -689,6 +691,22 @@ class WhatsAppTests(unittest.TestCase):
         with patch.object(install, "DeployLock", running):
             self.assertEqual(self.attended("remove", "--apply"), (0, 1))
 
+    def test_a_pairing_that_completes_while_the_runtime_stops_is_kept(self):
+        self.prepare()
+        session = self.home / "whatsapp/session"
+        self.docker.on_down = lambda: (session / "creds.json").write_text("{}")
+        self.assertEqual(self.attended("remove", "--apply"), (4, 1))
+        self.assertTrue((session / "creds.json").exists())
+        self.assertTrue((self.home / "whatsapp/runtime.json").exists())
+        # The runtime is stopped and still provably ours, so both ways on are open.
+        self.docker.on_down = None
+        self.assertEqual(self.prepare()[0], 0)
+        self.assertTrue((session / "creds.json").exists())
+        # Foreign content that appears meanwhile stops an unattended removal too.
+        self.docker.on_down = lambda: (session / "notes.txt").write_text("mine")
+        self.assert_error(self.cli("remove", "--apply", "--yes"), "whatsapp_state_conflict", 4)
+        self.assertTrue((session / "notes.txt").exists())
+
     def test_a_confirmation_covers_what_lies_deeper_in_a_bundle(self):
         self.prepare()
         modules, real = self.home / "whatsapp/runtime" / self.bundle_id / "node_modules", install.DeployLock
@@ -717,6 +735,14 @@ class WhatsAppTests(unittest.TestCase):
                 with patch.object(os, "stat", aliased):
                     self.assert_error(self.cli("remove", "--apply", "--yes"), "whatsapp_state_conflict", 4)
                 self.assertTrue((session / "creds.json").exists())
+        # One file of the session, mounted alone under a path of its own.
+        def one_file(path, *rest, **options):
+            same = os.fspath(path) == "/srv/export/creds.json"
+            return real(session / "creds.json" if same else path, *rest, **options)
+        self.docker.other_mounts = {"9" * 64: ["/srv/export/creds.json"]}
+        with patch.object(os, "stat", one_file):
+            self.assert_error(self.cli("remove", "--apply", "--yes"), "whatsapp_state_conflict", 4)
+        self.assertTrue((session / "creds.json").exists())
         # Volumes of other users cannot be looked up, or are gone. They are judged by their path.
         self.docker.other_mounts = {"9" * 64: ["/var/lib/docker/volumes/x/_data", "/gone/away"]}
         self.assertEqual(self.cli("remove", "--apply", "--yes")[0], 0)
@@ -753,6 +779,81 @@ class WhatsAppTests(unittest.TestCase):
                         whatsapp._prune(self.manifest, root, {self.bundle_id: "0" * 64}, set())
             self.assertEqual(self.receipt(), receipt)
             self.assertEqual(self.published(), set(receipt["bundles"]))
+
+    def test_a_guard_that_cannot_be_looked_up_stops_preparation(self):
+        real = os.lstat
+        for name in ("data/standalone/attach-host.json", "update.json"):
+            def failing(path, *rest, broken=str(self.home / name), **options):
+                if os.fspath(path) == broken:
+                    raise OSError(5, "Input/output error")
+                return real(path, *rest, **options)
+            with patch.object(os, "lstat", failing):
+                self.refused("whatsapp_state_conflict", 4)
+
+    def test_a_directory_that_cannot_be_listed_is_not_published(self):
+        self.prepare()
+        before = tree(self.home / "whatsapp")
+        self.next_bundle()
+        real, walk = os.scandir, []
+
+        def failing(path=".", *rest):
+            # Only the walk that writes the files through to the disk.
+            if walk and str(path).endswith("node_modules"):
+                raise OSError(5, "Input/output error")
+            return real(path, *rest)
+        sync = whatsapp._fsync_tree
+
+        def synced(root):
+            walk.append(root)
+            try:
+                return sync(root)
+            finally:
+                walk.clear()
+        with patch.object(os, "scandir", failing), patch.object(whatsapp, "_fsync_tree", synced):
+            self.assertNotEqual(self.prepare()[0], 0)
+        self.assertEqual(tree(self.home / "whatsapp"), before)
+
+    def test_a_failed_publication_restores_the_receipt(self):
+        real = Path.rename
+
+        def full(path, target):
+            if Path(target).parent.name == "runtime":
+                raise OSError(28, "No space left on device")
+            return real(path, target)
+        with patch.object(Path, "rename", full):
+            self.assertNotEqual(self.prepare()[0], 0)
+        self.assertEqual(sorted(tree(self.home / "whatsapp")), ["runtime"])
+        self.assertEqual(self.prepare()[0], 0)
+        before = tree(self.home / "whatsapp")
+        self.next_bundle()
+        with patch.object(Path, "rename", full):
+            self.assertNotEqual(self.prepare()[0], 0)
+        self.assertEqual(tree(self.home / "whatsapp"), before)
+
+    def test_an_unreadable_directory_is_a_conflict_in_every_command(self):
+        self.prepare()
+        real, root = Path.iterdir, self.home / "whatsapp"
+        for error in (PermissionError(13, "denied"), FileNotFoundError(2, "gone")):
+            for skip in range(4):
+                left = [skip]
+
+                def failing(path, left=left, error=error):
+                    if path == root:
+                        if not left[0]:
+                            raise error
+                        left[0] -= 1
+                    return real(path)
+                for action in (("status",), ("remove", "--dry-run"), ("prepare", "--dry-run")):
+                    left[0] = skip
+                    with patch.object(Path, "iterdir", failing):
+                        code, result = self.cli(*action)
+                    if code:
+                        self.assert_error((code, result), "whatsapp_state_conflict", 4)
+        receipt = root / "runtime.json"
+        owned = whatsapp._owned
+        with patch.object(whatsapp, "_owned", lambda path, *rest: (_ for _ in ()).throw(PermissionError(13, "x"))
+                          if path == receipt else owned(path, *rest)):
+            self.assert_error(self.cli("status"), "whatsapp_state_conflict", 4)
 
     def test_status_reports_a_killed_first_preparation(self):
         for leave in (lambda root: (root / f".stage-{self.manifest.installId}-x").mkdir(mode=0o700),
