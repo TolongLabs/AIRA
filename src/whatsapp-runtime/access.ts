@@ -22,6 +22,8 @@ const MAX_NAME = 80
 const TURN_TIMEOUT_MS = 5 * 60_000
 /** A reply whose claim was asked for longer ago than this is not sent: the grant may have ended since. */
 const CLAIM_MS = 2000
+/** Synchronizations that carry one report which the core does not take. */
+const REPORT_TRIES = 10
 
 export interface AccessRelayOptions {
   runtimeId: string
@@ -89,6 +91,8 @@ export function createAccessRelay(options: AccessRelayOptions) {
   const checking = new Set<number>()
   /** Private chats and mentions. A lost one returns with the sender's next message. */
   const reports: Report[] = []
+  /** How often the core has not taken a report. */
+  const failed = new WeakMap<Report, number>()
   let reporting = false
   /** Waiting messages by chat, and the chats whose turn runs. */
   const waiting = new Map<string, Message[]>()
@@ -128,18 +132,34 @@ export function createAccessRelay(options: AccessRelayOptions) {
       else if (left.length < all.length && report.kind === 'dm')
         partly.push({ number, scope: report.scope, left: left as DirectReport[] })
     }
-    batch.push(...reports.splice(0, MAX_REPORTS - batch.length))
+    const ordinary = reports.splice(0, MAX_REPORTS - batch.length)
+    batch.push(...ordinary)
     if (batch.length === 0) return
     reporting = true
     try {
       // What closed a scope goes first, and stays owed until the core answers that it has taken it.
-      if ((await call('report', { reports: batch })) === undefined) return
+      if ((await call('report', { reports: batch })) === undefined) return keep(ordinary)
       closures.taken(taken)
       for (const { number, scope, left } of partly)
         closures.amend(scope, number, { ...left.at(-1)!, scope, earlier: left.slice(0, -1) })
     } finally {
       reporting = false
     }
+  }
+
+  /**
+   * One failed request loses no private request. A mention is not kept: its group may have closed in the meantime.
+   * The oldest go first and are the first to be dropped.
+   */
+  function keep(untaken: Report[]): void {
+    if (closed) return
+    const again = untaken.filter((report) => {
+      const count = (failed.get(report) ?? 0) + 1
+      failed.set(report, count)
+      return report.kind === 'dm' && count < REPORT_TRIES
+    })
+    reports.unshift(...again)
+    reports.splice(0, Math.max(0, reports.length - MAX_REPORTS))
   }
 
   /** The grant leaves at once, here and at the gate. The report is owed until the core has taken it. */

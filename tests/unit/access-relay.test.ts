@@ -81,6 +81,49 @@ describe('runtime turn queue', () => {
   })
 })
 
+describe('runtime reports', () => {
+  const report = (mid: string) => ({ type: 'report', kind: 'dm', address: phone(1), mid, sentAt: 2 })
+  const list = { generation: 1, grants: [], commands: [] }
+
+  /** A relay whose first `failures` reports get no answer. */
+  function reporting(failures: number) {
+    const sent: string[][] = []
+    const made = createAccessRelay({
+      runtimeId: randomUUID(),
+      request: async (_action, body) => {
+        sent.push((body as { reports: { mid: string }[] }).reports.map((each) => each.mid))
+        return sent.length <= failures ? undefined : { schemaVersion: 3, accepted: true }
+      },
+      post: () => {},
+      send: async () => 'confirmed',
+      fresh: () => true
+    })
+    const sync = async () => {
+      made.apply(list)
+      await new Promise((done) => setTimeout(done, 2))
+    }
+    return { relay: made, sent, sync }
+  }
+
+  it('sends a report again that the core did not take, before newer ones', async () => {
+    const f = reporting(1)
+    await f.sync()
+    f.relay.receive(report('first'))
+    await f.sync()
+    f.relay.receive(report('second'))
+    for (let i = 0; i < 3; i++) await f.sync()
+    expect(f.sent).toEqual([['first'], ['first', 'second']])
+  })
+
+  it('gives a report up that the core never takes', async () => {
+    const f = reporting(1000)
+    await f.sync()
+    f.relay.receive(report('first'))
+    for (let i = 0; i < 20; i++) await f.sync()
+    expect(f.sent).toHaveLength(10)
+  })
+})
+
 describe('command channel', () => {
   const grant = (requestId: string) => ({
     requestId,

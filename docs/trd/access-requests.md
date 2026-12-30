@@ -198,8 +198,10 @@ A body that breaks its shape gets 400 `invalid_body`. A runtime that is not the 
 `runtime_conflict`, and a closed link or another generation gets 409 `stale_binding`. No refusal
 says whether a chat is known. A report that the core cannot judge because its access key cannot be read gets 503
 `access_unavailable`; a report that a limit or a policy drops is accepted. The runtime keeps at most 50 ordinary reports
-and drops the oldest; a lost report returns with the sender's next message. A report with `closes` is not one of them:
-see [Closures](#closures). The runtime writes no address, name, message id or text to its log or to a file.
+and drops the oldest. It sends a private report that the core did not take again with the next synchronization, at most
+ten times in all. A mention is sent once, because its group may have closed since. A lost report returns with the
+sender's next message. A report with `closes` is not one of them: see [Closures](#closures). The runtime writes no
+address, name, message id or text to its log or to a file.
 
 ## Request Record
 
