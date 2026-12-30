@@ -139,12 +139,19 @@ jobs:
             echo 'Full native QA: no job may skip.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          # Objects only: nothing from the head is checked out. Without them the script answers full QA.
-          git fetch --no-tags origin "$HEAD_SHA" || echo '::warning::Cannot fetch the head commit.'
+          # Objects only: nothing from the head is checked out.
+          if ! git fetch --no-tags origin "$HEAD_SHA"; then
+            printf 'graph_only=false\ngraph_refused=true\n' >> "$GITHUB_OUTPUT"
+            echo 'Refused: cannot fetch the head commit, so no proof was tried. Run the job again.' >> "$GITHUB_STEP_SUMMARY"
+            echo '::warning::Cannot fetch the head commit.'
+            exit 0
+          fi
           python3 -I scripts/ci/pr_scope.py
 
+  # A failed image-scope must not hide the native results: build and QA run anyway, and `image` fails on it.
   image-build:
     needs: [image-scope]
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -237,7 +244,7 @@ jobs:
 
   # Writes the registry build cache. A cache failure never blocks a deploy, so no job depends on this one.
   image-cache:
-    needs: [image-build]
+    needs: [image-scope, image-build]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     continue-on-error: true
     strategy:
@@ -282,7 +289,9 @@ jobs:
 
   qa-install:
     needs: [image-scope, image-build]
-    if: needs.image-scope.outputs.graph_only != 'true'
+    if: >-
+      ${{ !cancelled() && needs.image-build.result == 'success' && 
+      !(needs.image-scope.result == 'success' && needs.image-scope.outputs.graph_only == 'true' && needs.image-scope.outputs.graph_refused == 'false') }}
     strategy:
       fail-fast: false
       matrix:
@@ -390,7 +399,9 @@ jobs:
 
   qa-attachments:
     needs: [image-scope, image-build]
-    if: needs.image-scope.outputs.graph_only != 'true'
+    if: >-
+      ${{ !cancelled() && needs.image-build.result == 'success' && 
+      !(needs.image-scope.result == 'success' && needs.image-scope.outputs.graph_only == 'true' && needs.image-scope.outputs.graph_refused == 'false') }}
     strategy:
       fail-fast: false
       matrix:
@@ -481,7 +492,9 @@ jobs:
 
   qa-rollback:
     needs: [image-scope]
-    if: needs.image-scope.outputs.graph_only != 'true'
+    if: >-
+      ${{ !cancelled() && 
+      !(needs.image-scope.result == 'success' && needs.image-scope.outputs.graph_only == 'true' && needs.image-scope.outputs.graph_refused == 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -549,7 +562,7 @@ jobs:
             --uv-bin "$RUNNER_TEMP/aira-uv/bin/uv" --expect-document-rejection
 
   image-publish:
-    needs: [image-build, qa-install, qa-attachments, qa-rollback]
+    needs: [image-scope, image-build, qa-install, qa-attachments, qa-rollback]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
@@ -766,7 +779,8 @@ jobs:
           }
           require_qa() {
             # Only a pull request, where nothing is published, may skip.
-            if [ "$GRAPH_ONLY" = true ] && [ "$EXPECTED_PUBLISH_RESULT" = skipped ] && [ "$2" = skipped ]; then
+            if [ "$IMAGE_SCOPE_RESULT" = success ] && [ "$GRAPH_ONLY" = true ] && [ "$GRAPH_REFUSED" = false ] &&
+              [ "$EXPECTED_PUBLISH_RESULT" = skipped ] && [ "$2" = skipped ]; then
               return 0
             fi
             require_result "$1" "$2" success
