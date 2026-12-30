@@ -87,6 +87,34 @@ describe('shared agent service', () => {
     expect(deliveries).toHaveLength(1)
     expect(f.outbox.claim(deliveries[0]!.id, f.runtime.now())?.chat).toBe('owner@lid')
   })
+  it('asks for unquoted answers only while a question can take one', () => {
+    const f = setup()
+    const marked = () => f.service.poll(capabilities).chats.find((c) => c.id === 'owner@lid')?.approval
+    f.service.ask(f.actor, { ...f.caller, question: 'Tea or coffee?' })
+    // The poll that hands out the card already asks, or a quick answer would be missed.
+    const { deliveries, chats } = f.service.poll(capabilities)
+    expect(chats.find((c) => c.id === 'owner@lid')?.approval).toBe(true)
+    const id = deliveries[0]!.id
+    const claim = f.outbox.claim(id, f.runtime.now())!
+    f.outbox.ack(id, claim.chat, 'confirmed', ['asked'])
+    expect(marked()).toBe(true)
+    f.service.report(f.actor, { ...f.caller, outcome: 'finished', text: 'done' })
+    expect(marked()).toBeUndefined()
+  })
+  it('marks a waiting question only while its card is due, claimed or confirmed', () => {
+    const f = setup()
+    const marked = () => f.service.poll(capabilities).chats.find((c) => c.id === 'owner@lid')?.approval
+    f.service.ask(f.actor, { ...f.caller, question: 'Tea or coffee?' })
+    const later = new Date(+f.runtime.now() + 60000).toISOString()
+    f.storage.tx((db) => db.prepare('UPDATE agent_outbox SET not_before=?').run(later))
+    expect(f.service.poll(capabilities)).toMatchObject({ deliveries: [] })
+    expect(marked()).toBeUndefined()
+    f.advance(60000)
+    const id = f.service.poll(capabilities).deliveries[0]!.id
+    f.outbox.claim(id, f.runtime.now())
+    expect(f.service.poll(capabilities)).toMatchObject({ deliveries: [] })
+    expect(marked()).toBe(true)
+  })
   it('off opens no listener, keeps marks for sent cards and cancels unsent ones on restart', () => {
     const f = setup()
     f.service.report(f.actor, { ...f.caller, outcome: 'finished', text: 'done' })

@@ -28,7 +28,7 @@ else:
     from . import legacy_photo as _photo
 
 _LOG = logging.getLogger(__name__)
-_COMMAND = re.compile(r"/dev(?=$|\s|[.,!?;:](?=\s|$))", re.I)
+_COMMAND = re.compile(r"/dev(?=$|\s|[.,!?;:](?=\s|$))", re.I | re.ASCII)
 _LOGIN = re.compile(r"(?:link|yes|no)\s+(?=[a-z0-9]*[0-9])[a-z0-9]{4}", re.I | re.ASCII)
 _STYLE = str.maketrans("", "", "`*_~")  # A copied code keeps its WhatsApp style marks.
 # What JavaScript, and so the core's login parser, calls white space. Python's set differs.
@@ -72,17 +72,25 @@ def _quote(m):
                                 _photo._mention_ids({"ids": [participant]}, "ids")))
 
 
+def _plain(text):
+    """The text as the core reads it: JavaScript's white space is a space, and none surrounds it."""
+    return text.translate(_SPACES).strip(" ")
+
+
+def _code(text):
+    return bool(_LOGIN.fullmatch(_plain(text.translate(_STYLE))))
+
+
 def _login(m):
     body = m.get("body")
-    return (m.get("isGroup") is False and isinstance(body, str)
-            and bool(_LOGIN.fullmatch(body.translate(_STYLE).translate(_SPACES).strip(" "))))
+    return m.get("isGroup") is False and isinstance(body, str) and _code(body)
 
 
 def _command(m):
     body = m.get("body")
     if not isinstance(body, str):
         return False
-    text = body.strip()
+    text = _plain(body)
     if m.get("isGroup") is True:
         authored = _photo._authored_text(m, body)
         if not authored:
@@ -91,8 +99,34 @@ def _command(m):
                 bare = re.escape(bot.split("@", 1)[0])
                 if _COMMAND.match(re.sub(rf"^@{bare}(?:[,:-]+\s*|\s+)", "", text)):
                     return True
-        text = authored or text
+        else:
+            text = _plain(authored)
     return bool(_COMMAND.match(text) or _CONFIRM.fullmatch(text) or _login(m))
+
+
+def _private(m):
+    """Whether a reply to a notice stays out of chat: a command or code in any form a later step could read."""
+    if _command(m):
+        return True
+    body = m.get("body")
+    if not isinstance(body, str):
+        return False
+    forms = set()
+    for raw in (body, body.translate(_SPACES)):
+        seen = dict(m, body=raw)
+        forms.update((raw, _photo._stock_text(seen), _photo._authored_text(seen, raw)))
+    names = {who.split("@", 1)[0].translate(_STYLE) for key in ("botIds", "mentionedIds")
+             for who in _photo._mention_ids(m, key)}
+    # A known or numbered address keeps what is typed against it. Any other one goes with its whole word.
+    known = "|".join([*map(re.escape, sorted(names, key=len, reverse=True)), "[0-9]+"])
+    for form in forms - {None}:
+        text = form.translate(_SPACES).translate(_STYLE)
+        for address in (r"(?!)", rf"@(?:{known})[,:;.-]*", r"@\S+"):
+            # split() also reads U+001C to U+001F and U+0085 as white space, as the parsers above do.
+            rest = " ".join(re.sub(address, " ", text).split())
+            if _code(rest) or _CONFIRM.fullmatch(rest) or _COMMAND.match(rest):
+                return True
+    return False
 
 
 def maybe_agent(message, marks=None):
@@ -115,7 +149,7 @@ def _request(m):
     # Someone without access can only ask for it. Never include a quote, even of their own message.
     body = m.get("body")
     return (m.get("isGroup") is False and not m.get("quotedMessageId") and isinstance(body, str)
-            and bool(_COMMAND.match(body.strip())))
+            and bool(_COMMAND.match(_plain(body))))
 
 
 def _approval_candidate(m, mark):
@@ -238,6 +272,10 @@ async def _take(adapter, item):
                 result = answer["is"]
                 if result == "other":
                     return False
+                if result == "agent" and answer.get("ordinary") is True and not _private(m):
+                    # A list can name private sessions. Release the reply without the text it quotes.
+                    m["quotedText"] = ""
+                    return False
                 if result not in ("agent", "lost"):
                     return None
                 if event is None:
@@ -252,7 +290,7 @@ async def _take(adapter, item):
                     return True
                 # Never release an ambiguous addressed group command to ordinary intake.
                 return bool(event and event["kind"] == "group" and event["provenance"] == "unknown"
-                            and (event["mentionsBot"] or _COMMAND.match(m["body"].strip())))
+                            and (event["mentionsBot"] or _COMMAND.match(_plain(m["body"]))))
             elif item.approval_only:
                 event["approvalOnly"] = True
             item.event = event

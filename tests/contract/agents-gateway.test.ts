@@ -1,6 +1,7 @@
 import { request } from 'node:http'
 import { expect, it, vi } from 'vitest'
 import { createAgentsGateway } from '../../src/agents/gateway.js'
+import type { Outbox } from '../../src/agents/types.js'
 import { gatewayToken } from '../../src/gateway/token.js'
 import { queueModel, startApp } from '../support/app.js'
 import { tmpDir } from '../support/tmp.js'
@@ -59,7 +60,12 @@ it('parses only typed fields from the adapter and returns only the expected resu
     ingress: vi.fn(async () => true),
     poll: vi.fn(() => ({ deliveries: [], members: [], chats: [], requests: [] }))
   }
-  const outbox = { quoted: vi.fn(() => 'other' as const), claim: vi.fn(() => null), ack: vi.fn(() => true) }
+  const outbox = {
+    quoted: vi.fn<Outbox['quoted']>(() => 'other'),
+    sessionless: vi.fn(() => true),
+    claim: vi.fn(() => null),
+    ack: vi.fn(() => true)
+  }
   const membership = { put: vi.fn(() => true) }
   const now = new Date()
   const gateway = createAgentsGateway(service, outbox, membership, () => now)
@@ -83,7 +89,12 @@ it('parses only typed fields from the adapter and returns only the expected resu
   expect(await gateway('claim', { id: 'opaque' })).toBeNull()
   expect(outbox.claim).toHaveBeenCalledWith('opaque', now)
   expect(await gateway('quote', { chat, quotedMid: 'm', quotedHash: 'x' })).toBeUndefined()
-  expect(await gateway('quote', { chat, quotedMid: 'm', quotedHash: 'a'.repeat(64) })).toEqual({ is: 'other' })
+  const quote = { chat, quotedMid: 'm', quotedHash: 'a'.repeat(64) }
+  expect(await gateway('quote', quote)).toEqual({ is: 'other' })
+  outbox.quoted.mockReturnValue('agent')
+  expect(await gateway('quote', quote)).toEqual({ is: 'agent', ordinary: true })
+  outbox.sessionless.mockReturnValue(false)
+  expect(await gateway('quote', quote)).toEqual({ is: 'agent' })
   expect(await gateway('ack', { id: 'opaque', chat, outcome: 'confirmed', nativeIds: [] })).toBeUndefined()
   expect(await gateway('ack', { id: 'opaque', chat, outcome: 'confirmed', nativeIds: ['mid'] })).toEqual({
     accepted: true

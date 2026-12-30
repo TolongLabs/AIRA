@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { mentionsDevCommand } from '../../agents/approvals.js'
 import { type Actor, AgentError, type AgentsService } from '../../agents/types.js'
 import type { TurnContext } from '../../turn/types.js'
 import type { HandlerResult, ToolDefinition } from '../types.js'
@@ -71,19 +72,6 @@ class Which extends Error {
 
 function correction(reason: string): HandlerResult {
   return { ok: false, kind: 'invalid', code: 'schema', reason }
-}
-
-function mentionsDevCommand(text: string): boolean {
-  const token = /(?<![\p{L}\p{N}/])\/dev(?![\p{L}\p{N}/-]|\.[\p{L}\p{N}])/giu
-  for (const { index } of text.matchAll(token)) {
-    const before = text.slice(0, index)
-    // Only path prefixes ./ and ../ count. An ellipsis can precede an example.
-    if (/(?<![\p{L}\p{N}.])\.{1,2}$/u.test(before)) continue
-    // A paired tilde marks WhatsApp strikethrough. A lone ~/ starts a home path.
-    if (before.endsWith('~') && !/^[^\n]*\S~(?!\/)/.test(text.slice(index))) continue
-    return true
-  }
-  return false
 }
 
 export function agentsPrepareTool(tools: AgentsTools): ToolDefinition<z.infer<typeof prepare>> {

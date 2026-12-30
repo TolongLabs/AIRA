@@ -100,7 +100,8 @@ function fixture() {
     due: () => [],
     claim: () => null,
     ack: () => false,
-    quoted: () => 'other'
+    quoted: () => 'other',
+    sessionless: () => false
   }
   const costs: ExplainCost[] = []
   const call = vi.fn(async (_request: ModelRequest, _signal?: AbortSignal) => ({

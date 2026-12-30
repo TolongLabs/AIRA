@@ -125,6 +125,17 @@ export interface Spool {
   sweep(keep: ReadonlySet<string>, now: Date): number
 }
 
+/** Messages with no session to act on. A reply to one is ordinary chat, apart from commands and codes. */
+export const NOTICES: readonly string[] = [
+  'slash',
+  'connected',
+  'cancelled',
+  'notAllowed',
+  'notOwner',
+  'gone',
+  'trouble'
+]
+
 export interface OutboxItem {
   class: 'card' | 'reply'
   chatId: string
@@ -156,6 +167,8 @@ export interface Outbox {
   claim(id: string, now: Date): Delivery | null
   ack(id: string, chat: string, outcome: 'confirmed' | 'failed' | 'unknown', nativeIds: string[]): boolean
   quoted(chat: string, mid: string, hash: string): 'agent' | 'lost' | 'unsettled' | 'other'
+  /** Whether the quoted message is a command answer or a notice, with no session to act on. */
+  sessionless(chat: string, mid: string): boolean
 }
 
 export interface InboundEvent {

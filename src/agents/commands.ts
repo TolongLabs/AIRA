@@ -106,13 +106,28 @@ function listBody(
   return { body, about }
 }
 
-/** The leading /dev or a whole sign-in code. The gateway adapter must hold the same texts. */
+/** The leading /dev, a whole sign-in code or a send code. The gateway adapter must hold the same texts. */
 export function readCommand(text: string) {
   // The adapter already removes verified group addresses. Never execute an example in prose.
   const command = /^\s*\/dev(?=$|\s|[.,!?;:](?=\s|$))/i.exec(text)
   // A copied code keeps its WhatsApp style marks. A code has a digit.
   const auth = /^(link|yes|no)\s+([a-z0-9]{4})$/i.exec(text.replace(/[`*_~]/g, '').trim())
-  return { command, login: auth && /[0-9]/.test(auth[2]!) ? auth : null }
+  const send = /^(send|cancel)\s+([a-z]\d)$/i.exec(text.trim())
+  return { command, send, login: auth && /[0-9]/.test(auth[2]!) ? auth : null }
+}
+
+/**
+ * Whether the text is a command or a code in any reading: never chat, a draft or an agent message. Wider than what
+ * runs: an address can stand anywhere, and a helper's parser also takes U+001C to U+001F and U+0085 as white space.
+ */
+export function isPrivateText(text: string): boolean {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: these are the characters in question.
+  const plain = text.replace(/[\x1c-\x1f\x85]/g, ' ').replace(/[`*_~]/g, '')
+  // A numbered or punctuated address keeps what is typed against it. Any other one goes with its whole word.
+  return [/(?!)/g, /@\d+[,:;.-]*/g, /@[^\s,:;]+[,:;.]*/g, /@\S+/g].some((address) => {
+    const { command, send, login } = readCommand(plain.replace(address, ' ').trim())
+    return !!(command || send || login)
+  })
 }
 
 export function createCommands(runtime: AgentRuntime, options: Options) {

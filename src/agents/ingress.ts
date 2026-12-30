@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Db } from '../storage/database.js'
+import { isPrivateText, readCommand } from './commands.js'
 import { allowedDm } from './membership.js'
 import { renderSlash } from './render.js'
 import { isRequest, requestAccess } from './requests.js'
@@ -10,6 +11,7 @@ import {
   type AgentsService,
   type Authority,
   type InboundEvent,
+  NOTICES,
   type Outbox,
   type OutboxItem,
   TEXT_TTL_MS
@@ -45,7 +47,8 @@ function decide(
   db: Db,
   actor: Speaker,
   event: InboundEvent,
-  known: boolean
+  known: boolean,
+  refuse: boolean
 ): Response {
   function answer(moment: OutboxItem['moment'], reason?: string) {
     options.outbox.queue(db, {
@@ -74,24 +77,28 @@ function decide(
   if (actor.chatType === 'dm' && known && allowedDm(runtime, db, actor.subjectId) !== actor.chatId) return false
   if (
     !event.approvalOnly &&
-    (!quoted || (!quoted.session_id && ['connect', 'connected', 'slash', 'cancelled'].includes(quoted.moment)))
+    (!quoted || (!quoted.session_id && (quoted.moment === 'connect' || NOTICES.includes(quoted.moment))))
   ) {
     if (options.commands(db, actor, event)) return true
   }
   if (quoted && !quoted.session_id) return answer('gone')
   // An unverified speaker cannot use a send code. Give the same refusal for a real or invented code.
-  if (!known) return answer(/^(send|cancel)\s+[a-z]\d$/i.test(event.text.trim()) ? 'notOwner' : 'notAllowed')
+  if (!known) return answer(readCommand(event.text).send ? 'notOwner' : 'notAllowed')
   if (quoted && !event.text.trim()) return answer('trouble', 'text_only')
   if (quoted && event.text.length > 1000) return answer('trouble', 'long')
   const result = options.reply(db, actor, event)
   if (!result && quoted) return answer('gone')
+  if (!result && refuse) return answer('trouble')
   return result
 }
 
 /** This door never calls ordinary intake. A retry sees the marker even if an explanation is still running. */
 export function createIngress(runtime: AgentRuntime, options: Options): AgentsService['ingress'] {
   const { storage } = runtime
-  return async (event) => {
+  return async (received) => {
+    // An older adapter can offer a command or code as an answer. It is handled as what it is, or refused.
+    const secret = !!received.approvalOnly && isPrivateText(received.text)
+    const event = secret ? { ...received, approvalOnly: undefined } : received
     // A retry after a lost answer must be consumed, whatever changed since.
     const seen = storage.read((db) =>
       db
@@ -134,11 +141,11 @@ export function createIngress(runtime: AgentRuntime, options: Options): AgentsSe
       let failed = false
       try {
         // A separate savepoint keeps a refused or faulty action from committing partial changes.
-        response = storage.tx((writer) => decide(runtime, options, writer, actor, event, !!subject))
+        response = storage.tx((writer) => decide(runtime, options, writer, actor, event, !!subject, secret))
       } catch (error) {
         failed = true
         response = true
-        const slash = !event.quotedMid && /(?:^|\s)\/dev(?:\s|$)/i.test(event.text)
+        const slash = !event.quotedMid && !!readCommand(event.text).command
         const notice: OutboxItem = {
           class: 'reply',
           chatId: chat,

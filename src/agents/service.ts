@@ -14,7 +14,7 @@ import { createLifecycle } from './lifecycle.js'
 import { createMembership } from './membership.js'
 import { createLogin } from './oauth.js'
 import { createOutbox, sweepDeliveries } from './outbox.js'
-import { createReplies } from './replies.js'
+import { createReplies, waitingQuestion } from './replies.js'
 import { mayRequest } from './requests.js'
 import { createAgentServer } from './server.js'
 import { createSessions } from './sessions.js'
@@ -49,6 +49,17 @@ function bridge(runtime: AgentRuntime, options: Options, outbox: Outbox) {
   let capabilities: BridgeCapabilities | null = null
   let seen: Date | undefined
   const requested = new Map<string, number>()
+  /** Only a card the person has, or gets with this poll. One held back by quiet hours asks nothing yet. */
+  function asked(chat: string, at: string, due: ReadonlySet<string>) {
+    return runtime.storage.read((db) => {
+      const subject = db
+        .prepare<[string], string>("SELECT subject_id FROM agent_person WHERE dm_chat_id=? AND state='allowed'")
+        .pluck()
+        .get(chat)
+      const card = subject ? waitingQuestion(db, subject, chat, at)?.card : undefined
+      return !!card && (card.state !== 'pending' || due.has(card.id))
+    })
+  }
   const poll: AgentsService['poll'] = (available) => {
     const now = runtime.now()
     seen = now
@@ -59,6 +70,7 @@ function bridge(runtime: AgentRuntime, options: Options, outbox: Outbox) {
     const on = runtime.config.enabled === 'on'
     if (on) sweepDeliveries(runtime, now)
     const deliveries = on ? outbox.due(now) : []
+    const due = new Set(deliveries.map(({ id }) => id))
     const members: string[] = []
     const requests: string[] = []
     const chats: ReturnType<AgentsService['poll']>['chats'] = []
@@ -95,7 +107,8 @@ function bridge(runtime: AgentRuntime, options: Options, outbox: Outbox) {
       if (asks && !options.settings(row.chat_id).muted) requests.push(row.wa_id)
       const enabled = on && !asks && row.status === 'active' && runtime.enabledHere(row.chat_id)
       if (!enabled && !row.marked) continue
-      const approval = enabled && row.type === 'dm' && row.approval ? true : undefined
+      const approval =
+        enabled && row.type === 'dm' && (row.approval || asked(row.chat_id, now.toISOString(), due)) ? true : undefined
       chats.push({
         id: row.wa_id,
         on: enabled,

@@ -243,6 +243,29 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
                          {"send": True, "mentions": False, "groups": False, "resolveLid": False})
         self.assertEqual(self.bridge, [])  # no capability probes
 
+    async def test_reply_to_a_notice_is_ordinary_and_codes_and_commands_are_held(self):
+        self.answers["quote"] = {"is": "agent", "ordinary": True}
+        chatter = message("fixture chat", "fixture-list", "fixture-chatter")
+        held = [message(text, "fixture-list", f"fixture-held-{i}") for i, text in enumerate(
+            ("yes\u00a0ab2d", "send\u00a0K7", "cancel\u2003K7", "\ufeff/dev data", "@123,yes 7K4P"))]
+        released = await self.poll(chatter, *held)
+        await self.settle(lambda: len(self.routes("ingress")) == len(held))
+        released += await self.poll()
+        self.assertEqual(released, [chatter])
+        self.assertEqual(chatter["quotedText"], "")
+        self.assertEqual(sorted(e["text"] for e in self.routes("ingress")), sorted(m["body"] for m in held))
+
+    async def test_unquoted_answer_goes_to_core_and_a_code_never_as_one(self):
+        self.write("aira-agents-chats.json", APPROVAL)
+        self.answers["poll"] = {**self.answers["poll"], "chats": APPROVAL}
+        answer, code = message("Water", mid="fixture-water"), message("link\u00a07K4P", mid="fixture-code")
+        released = await self.poll(answer, code)
+        await self.settle(lambda: len(self.routes("ingress")) == 2)
+        released += await self.poll()
+        self.assertEqual(released, [answer])  # the double rules an unrelated text ordinary
+        self.assertEqual({e["text"]: e.get("approvalOnly") for e in self.routes("ingress")},
+                         {"Water": True, "link\u00a07K4P": None})
+
     async def test_quoted_card_carries_keyed_hash_only(self):
         self.assertEqual(await self.poll(message("fixture answer", "fixture-card")), [])
         [quote] = self.routes("quote")

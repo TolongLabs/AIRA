@@ -125,6 +125,7 @@ function fixture() {
     due: outbox.due,
     ack: outbox.ack,
     quoted: outbox.quoted,
+    sessionless: outbox.sessionless,
     enqueue: queue
   }
 }
@@ -187,6 +188,8 @@ it('holds unresolved quotes and never retries an uncertain send after restart', 
   expect(f.quoted(dm, 'mid', 'x')).toBe('other')
   expect(f.ack(id, dm, 'confirmed', ['mid'])).toBe(true)
   expect(f.quoted(dm, 'mid', 'x')).toBe('agent')
+  expect(f.sessionless(dm, 'mid')).toBe(true)
+  expect(f.sessionless(room, 'mid')).toBe(false)
   f.advance(3600000)
   expect(f.state(id)).toBe('unknown')
   expect(f.due(f.now())).toEqual([])
@@ -199,6 +202,7 @@ it('records late native ids after session removal without accepting a new send',
   f.end({ session: f.session }, 'user')
   expect(f.ack(id, dm, 'confirmed', ['late'])).toBe(true)
   expect(f.quoted(dm, 'late', '')).toBe('agent')
+  expect(f.sessionless(dm, 'late')).toBe(false)
   expect(f.state(id)).toBe('unknown')
   expect(
     f.storage.read((db) => db.prepare("SELECT session_id FROM agent_native WHERE native_mid='late'").pluck().get())
@@ -355,4 +359,16 @@ it('logs only moment, state, attempts and elapsed wait at delivery transitions',
     { moment: 'slash', state: 'claimed', attempts: 1, waitMs: 0 },
     { moment: 'slash', state: 'unknown', attempts: 1, waitMs: 120000 }
   ])
+})
+
+it('frees a login cancellation but keeps a draft cancellation isolated', () => {
+  const f = fixture()
+  f.storage.tx((db) => {
+    const add = db.prepare("INSERT INTO agent_native VALUES (?,?,NULL,?,'cancelled','owner',?,NULL)")
+    const chat = db.prepare('SELECT chat_id FROM chat WHERE wa_id=?').pluck().get(dm)
+    add.run(chat, 'login', null, f.at)
+    add.run(chat, 'draft', 'draft_fixture', f.at)
+  })
+  expect(f.sessionless(dm, 'login')).toBe(true)
+  expect(f.sessionless(dm, 'draft')).toBe(false)
 })
