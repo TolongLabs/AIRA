@@ -141,7 +141,8 @@ describe('managed access end to end', () => {
     const { generation } = await core.view()
     let runtimeId = ''
     await f.emit([f.message('first')])
-    await until(() => expect(f.asked.some((a) => a.path === 'report')).toBe(true))
+    // Saved, not only sent: with no request on record there is nothing to protect, and the key check is made anew.
+    await until(() => expect(f.rows('SELECT id FROM access_scope')).toHaveLength(1))
     runtimeId = f.asked.find((a) => a.path === 'report')!.body['runtimeId'] as string
     f.run(`UPDATE access_meta SET key_check = '${'0'.repeat(64)}'`)
     const response = await fetch(core.gatewayUrl + '/v3/aira/access/report', {
