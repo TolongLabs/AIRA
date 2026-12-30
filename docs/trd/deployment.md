@@ -7,20 +7,39 @@ one night.
 
 ## CI
 
-| Job             | Runs                                                                                              | Trigger                     |
-| --------------- | ------------------------------------------------------------------------------------------------- | --------------------------- |
-| `check`         | Typecheck, lint, format, unit, contract and replay tests                                          | Every push and pull request |
-| `scan`          | Secret scan of the repository history with gitleaks                                               | Every push and pull request |
-| `site`          | Site typecheck and build                                                                          | Every push and pull request |
-| `image-scope`   | Decides whether a pull request changes only documents and the committed graph                     | Every push and pull request |
-| `image-build`   | Builds each native Linux image once, checks it, and saves it as a workflow artifact               | Every push and pull request |
-| `qa-*`          | Native QA shards in parallel: `qa-install`, `qa-attachments`, `qa-rollback`                       | Every push and pull request |
-| `image-publish` | Loads the saved artifact, checks its image ID, and publishes and proves the child                 | Push to `main` only         |
-| `image`         | Requires every native job; on main assembles their exact proved manifests as `sha-<7>` and `edge` | After the native jobs       |
-| `images-ok`     | Re-reports the image result, so a skipped or failed build still fails the gate                    | After `image`, always       |
-| `deploy`        | Deploys the pushed image on the host, through the self-hosted runner                              | Push to `main` only         |
-| `release`       | Version and changelog pull request from commit messages                                           | Push to `main`              |
-| `promote`       | Tags the image the host runs `vX.Y.Z`, `vX.Y` and `stable`, after the exact commit's CI passes    | Published release or retry  |
+| Job             | Runs                                                                                           | Trigger                     |
+| --------------- | ---------------------------------------------------------------------------------------------- | --------------------------- |
+| `check`         | Typecheck, lint, format, unit, contract and replay tests                                       | Every push and pull request |
+| `scan`          | Secret scan of the repository history with gitleaks                                            | Every push and pull request |
+| `site`          | Site typecheck and build                                                                       | Every push and pull request |
+| `image-scope`   | Decides whether a pull request changes only documents and the committed graph                  | Every push and pull request |
+| `image-build`   | Builds each native Linux image once, checks it, and saves it as a workflow artifact            | Every push and pull request |
+| `qa-*`          | Native QA shards in parallel: `qa-install`, `qa-attachments`, `qa-rollback`                    | Every push and pull request |
+| `image-cache`   | Writes the registry build cache                                                                | Push to `main` only         |
+| `image-publish` | Loads the saved artifact, checks its image ID, and publishes and proves the child              | Push to `main` only         |
+| `image-index`   | Assembles the exact proved manifests as `sha-<7>`, then moves `edge` while the commit is head  | Push to `main` only         |
+| `image`         | Requires every native job and, on `main`, the index                                            | After the native jobs       |
+| `images-ok`     | Re-reports the image result, so a skipped or failed build still fails the gate                 | After `image`, always       |
+| `deploy`        | [Held](#deploy-hold): reports that nothing was deployed, and fails                             | Push to `main` only         |
+| `release`       | Version and changelog pull request from commit messages                                        | Push to `main`              |
+| `promote`       | Tags the image the host runs `vX.Y.Z`, `vX.Y` and `stable`, after the exact commit's CI passes | Published release or retry  |
+| `refresh`       | Rebuilds the knowledge graph and opens or updates its pull request; it never merges            | Manual                      |
+
+### Workflow Privileges
+
+- A workflow's default token reads repository contents only. A job that needs more declares it on that job.
+- **A pull request never gets a write token.** Every job that can run on `pull_request` has read permissions only. Package
+  writes live in `image-cache`, `image-publish`, `image-index` and `promote`, and none of them runs on a pull request.
+- No workflow uses `pull_request_target`, and no privileged job follows a pull request through `workflow_run`.
+- Every action is pinned to a full commit SHA, with its version in a comment.
+- A test reads the workflows and fails when one of these rules is broken. It proves what the files ask for. It does not
+  prove a platform setting, such as which workflows may reach a runner or an environment.
+
+### Merge Hold
+
+No workflow or bot merges a pull request, and nobody turns on auto-merge. Each pull request, generated ones included,
+needs an independent verdict on its exact head and base. See [Git Workflow](../references/git-workflow.md#the-loop).
+The ruleset does not enforce the verdict yet, so this is a rule for people and agents, not a server guarantee.
 
 The hosted install gate builds the candidate once per native Linux architecture (amd64 and arm64) in
 `image-build`, records its local image ID and config digest, and saves the exact image with `docker save` as a
@@ -28,7 +47,7 @@ workflow artifact. Each `qa-*` shard that needs the candidate loads that artifac
 runs; `qa-rollback` needs no candidate and starts without waiting for the build. The Hermes admission and
 delivery fixtures run in the shard whose smoke run installed AIRA's adapter into them. The build cache
 is a GHCR registry cache per architecture (`ghcr.io/tolonglabs/aira:buildcache-<arch>`), read by every run and
-written only by pushes to `main`; it does not use the Actions cache. The shards run `tests/install/smoke.py` on a non-root, non-1000 UID Ubuntu runner for each architecture.
+written only by `image-cache` on a push to `main`; it does not use the Actions cache. The shards run `tests/install/smoke.py` on a non-root, non-1000 UID Ubuntu runner for each architecture.
 It exercises the real CLI, protected service, occupied ports, model save/restart, selected stock Hermes profile
 dry-run/apply, deterministic synthetic transport, update/rollback and private backup/restore. It never sends a WhatsApp
 message or contacts a real model. The pinned Hermes upstream admission/group and platform delivery fixtures
@@ -513,6 +532,18 @@ Run by the operator on the host, with each step that changes the host confirmed 
    enabled once a release image exists in the registry.
 
 ## Deploy
+
+### Deploy Hold
+
+Since 30 Dec 2026 no workflow deploys to the maintained host, and the host keeps the version it runs. A merge to `main`
+still builds, proves and publishes the `sha-<7>` and `edge` images. The `deploy` job then fails without reaching the
+host, a secret or the self-hosted runner, so CI on `main` is red and `promote` refuses the commit.
+
+The steps below can replace a core that is busy or in an unknown state, and they change host files first. See
+[ADR-0239](../decisions/0239-hold-merges-and-host-deploys.md). A reviewed pull request that replaces them ends the hold.
+An owner can still run `scripts/deploy-host.ts` on the host and accepts that risk. Standalone installs are not affected.
+
+### Deploy Steps
 
 A GitHub Actions runner on the host, labelled `aira-dev2`, takes the `deploy` job after `check`, `scan` and `image`
 pass on a push to `main`. Deploys run one at a time. Every merge to `main` goes live. Before the deploy, the job

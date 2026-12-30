@@ -18,12 +18,10 @@ Rules:
   The AST pass uses no model calls. It merges into the tracked
   `graphify-out/graph.json` and preserves its curated semantic nodes. Keep that
   file in place. Use the Graphify skill to refresh semantic nodes when needed.
-- The `graph` workflow refreshes the committed graph after changes land on
-  `main`. It publishes graph changes on `automation/graph` through the release
-  GitHub App. The pull request contains only `graphify-out/graph.json` and
-  follows the required checks and rebase rules for `main`. The workflow
-  merges the App’s graph-only pull request after the required checks pass for
-  its current head commit.
-- Graph-only pushes skip the refresh. A successful refresh with no changes
-  beyond the source commit stamp skips the pull request. To retry a refresh,
-  run the `graph` workflow on `main`.
+- The `graph` workflow refreshes the committed graph. Start it by hand on `main`.
+  It publishes graph changes on `automation/graph` through the release GitHub
+  App. The pull request contains only `graphify-out/graph.json`. The workflow
+  never merges it: a graph pull request needs the same independent verdict and
+  checks as any other. See [Git Workflow](../references/git-workflow.md#the-loop).
+- A refresh with no changes beyond the source commit stamp opens no pull
+  request.

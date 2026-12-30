@@ -1,7 +1,7 @@
 # ADR-0210: Test Native Images in Parallel Shards and Auto-Merge
 
 - **Date:** 2026-12-09
-- **Status:** Accepted
+- **Status:** Accepted. The auto-merge rule is superseded by [ADR-0239](0239-hold-merges-and-host-deploys.md)
 - **Group:** [Deployment](README.md#deployment)
 
 ## Decision

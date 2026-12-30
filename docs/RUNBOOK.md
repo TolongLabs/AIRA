@@ -62,7 +62,10 @@ and revision checks. After changing deployment configuration, use System Health 
 
 ## Deploy
 
-Every merge to `main` builds an image and deploys it. The deploy waits for an idle turn, snapshots, pulls, rewrites
+**Deploys are held.** A merge to `main` builds an image and then reports that nothing was deployed. See
+[Deploy Hold](trd/deployment.md#deploy-hold). The rest of this section describes a deploy that an owner starts by hand.
+
+The deploy waits for an idle turn, snapshots, pulls, rewrites
 `.env` in place, recreates the container, polls health and sends one synthetic turn. On failure it restarts the
 previous image; it never restores data. The full sequence is in
 [`docs/trd/deployment.md`](trd/deployment.md#deploy).
