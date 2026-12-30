@@ -20,11 +20,15 @@ function setup() {
 }
 
 it('checks the pack and enables the selected DM atomically while the listener is off', () => {
-  const { runtime, storage, admin, checkPack, status, peer, value } = setup()
+  const { runtime, storage, admin, checkPack, status, peer, value, at } = setup()
   runtime.config.enabled = 'off'
-  storage.tx((db) => db.exec("DELETE FROM agent_person WHERE subject_id='peer'"))
+  storage.tx((db) => {
+    db.exec("DELETE FROM agent_person WHERE subject_id='peer'")
+    db.prepare("INSERT INTO agent_request VALUES ('peer',?,'pending',?,NULL)").run(peer, at)
+  })
   expect(admin.status()).toEqual(status())
-  const allow = () => admin.setPerson('peer', 'allow', 'site')
+  const allow = () => admin.setPerson('peer', 'allow', 'site', at)
+  expect(() => admin.setPerson('peer', 'allow', 'site')).toThrow('This request has changed')
   checkPack.mockImplementationOnce(() => {
     throw new Error('missing lines')
   })

@@ -147,7 +147,7 @@ export function createAuthority(runtime: AgentRuntime, membership: Membership): 
             'SELECT reason,agent_outbox.created_at,type,status FROM agent_outbox JOIN chat USING(chat_id) WHERE delivery_id=?'
           )
           .get(action.delivery)
-        const answer = row ? requestAnswer(db, row, actor.subjectId, runtime.now()) : null
+        const answer = row ? requestAnswer(runtime, db, row, actor.subjectId, runtime.now()) : null
         // Agents is still off here. The delivery checks below still bind the row, chat and person.
         if (answer === null) active(db, actor.chatId, actor.chatType)
         else requireAccess(answer && row?.type === 'dm' && row.status === 'active')

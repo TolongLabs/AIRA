@@ -97,8 +97,13 @@ it('manages agent access on the signed-in dashboard through confirmation and can
       ask(quiet)
       await refresh.click()
       await expect(page.getByRole('alert')).toHaveCount(0)
+      // Deciding on the only match must leave the search that the empty table mentions.
+      const search = page.getByRole('searchbox', { name: 'Search people' })
+      await search.fill('Quiet')
       await other.getByRole('button', { name: 'Decline' }).click()
       await expect(other).toHaveCount(0)
+      await expect(page.getByText(/Clear the search/)).toBeVisible()
+      await search.fill('')
       ask(quiet)
       await refresh.click()
       await other.getByRole('button', { name: 'Block' }).click()

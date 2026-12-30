@@ -118,17 +118,21 @@ Keep one `agent_request` row per person with the DM, state and times, never the 
 seven days. A declined person can ask again after a day. A block lasts until the owner clears it. Repeating `/dev`
 keeps the first request time. Reply with fixed text and no model call. A decline and a block give the same later
 answer. Mark these replies in the outbox with the reason `access_pending` or `access_refused`. They are the only agent
-text that can leave a DM where Agents is off, and a decision cancels one that no longer holds. While one waits, the DM
-also carries an `off` chat mark, because the adapter sends only to marked chats.
+text that can leave a DM where Agents is off, and a decision cancels one that no longer holds. Any waiting
+delivery gives its chat an `off` mark when Agents is off there, because the adapter sends only to marked chats.
 
-A receipt is checked before anything else, so a retry never gets a second answer. After five seconds without a usable
+A receipt is checked before anything else, even while Agents is off, so a retry never gets a second answer. After five seconds without a usable
 answer the adapter cannot know whether the core kept the request. It prefers a possible second reply to a lost message.
 
-Approval enables Agents in the DM that asked and sends one DM that says to use `/dev`. Refuse it with
+Approval enables Agents in the DM that asked and sends one DM that says to use `/dev`, unless access ends first. Refuse it with
 `identity_conflict` when the bridge ties that DM to another person. The list shows the same conflict, and
 `clear_conflict` removes that tie until the bridge reports it again. A request from a DM that is no longer active is
-hidden. A blocked person must be unblocked before they can be allowed. Declining, blocking and
-unblocking send nothing. A restore removes waiting and declined requests and keeps blocks.
+hidden. Only a waiting request can be approved. A block also removes any access the person still has, so it ends with
+an unblock, a new request and a new approval. Declining, blocking and unblocking send nothing.
+
+A restore that revokes access removes waiting and declined requests and keeps blocks. Decisions do not advance the
+epoch, so any other restore returns requests to their state in the backup. One can wait for the owner again, and it
+still grants nothing.
 
 DM `/dev help` uses the grouped bullets of `/help`. Bold commands and put kebab-case argument labels in inline code.
 Explain each command beside it. Show how to undo sharing and status-only mode. Use no sample or personal

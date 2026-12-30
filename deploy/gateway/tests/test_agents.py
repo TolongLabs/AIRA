@@ -179,18 +179,35 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.before(), [ask])
         self.assertEqual(self.bodies("send"), [])
 
-    async def test_access_request_is_not_held_by_an_older_quote(self):
+    async def test_access_request_does_not_wait_for_an_older_quote(self):
         chat = "fixture-asks@lid"
         await self.offer(chat, on=False)
         self.answers["quote"] = OSError()
-        quote, ask = message("hi", "fixture-quote", chat=chat), message("/dev", chat=chat, mid="fixture-ask")
+        batch = message("hi", "fixture-quote", chat=chat), message("/dev", chat=chat, mid="fixture-ask")
+        self.assertEqual(await self.before(*batch), [])
+        self.assertEqual([body["mid"] for body in self.bodies("ingress")], ["fixture-ask"])
+
+    async def test_access_request_is_not_held_by_a_slow_outage_line(self):
+        chat = "fixture-asks@lid"
+        await self.offer(chat, on=False)
+        self.answers["quote"] = self.answers["ingress"] = OSError()
+        stuck = asyncio.Event()
+
+        async def drop(*_):
+            await stuck.wait()
+
         clock = SimpleNamespace(monotonic=lambda: self.now, time=agents.time.time)
         self.now = 100.0
-        with patch.object(agents, "time", clock):
-            self.assertEqual(await self.before(quote, ask), [])
-            self.now += 6
+        with patch.object(agents, "time", clock), patch.object(agents, "_drop", drop):
+            self.assertEqual(await self.before(message("hi", "fixture-quote", chat=chat)), [])
+            self.now += 31
+            await asyncio.sleep(1.1)
+            ask = message("/dev", chat=chat, mid="fixture-ask")
+            self.assertEqual(await self.before(ask), [])
+            self.now += 5
             await asyncio.sleep(1.1)
             self.assertEqual(await self.before(), [ask])
+            stuck.set()
 
     async def test_access_answer_reaches_a_new_chat(self):
         chat = "fixture-asks@lid"
@@ -343,7 +360,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.answers["quote"] = TimeoutError()
         m = message("fixture reply", "fixture-card")
         self.assertEqual(await self.before(m), [])
-        self.adapter._aira_agents.pending[DM][0].deadline = 0
+        self.adapter._aira_agents.pending[DM, False][0].deadline = 0
         await self.retry()
         self.assertEqual(self.bodies("send"), [{"chatId": DM, "message": "fixture outage"}])
         self.answers["ingress"] = {"accepted": False}

@@ -270,28 +270,19 @@ def _state(adapter):
     return adapter._aira_agents
 
 
-async def _drain(adapter, state, chat, first):
-    queue = state.pending[chat]
+async def _drain(adapter, state, key, first):
+    queue = state.pending[key]
     while queue:
         item = queue[0]
         taken = await _take(adapter, item)
         if taken is None:
-            # An older quote can wait for longer than a request may.
-            now = time.monotonic()
-            late = [other for other in queue if other is not item and other.request and now >= other.deadline]
-            for other in late:
-                state.ready.append(other.message)
-            if late:
-                keep = [other for other in queue if not any(other is gone for gone in late)]
-                queue.clear()
-                queue.extend(keep)
             first.set()
             await asyncio.sleep(max(0, min(1, item.deadline - time.monotonic())))
             continue
         if not taken:
             state.ready.append(item.message)
         queue.popleft()
-    del state.pending[chat]
+    del state.pending[key]
     first.set()
 
 
@@ -312,14 +303,16 @@ async def before_hermes(adapter, messages):
         if approval_only and not request and not _approval_candidate(m, mark):
             state.ready.append(m)
             continue
-        if chat not in state.pending:
-            state.pending[chat] = deque()
+        # A request has its own queue, so an older event in the chat cannot hold it past its deadline.
+        key = (chat, request)
+        if key not in state.pending:
+            state.pending[key] = deque()
             first = asyncio.Event()
-            task = asyncio.create_task(_drain(adapter, state, chat, first))
+            task = asyncio.create_task(_drain(adapter, state, key, first))
             state.drains.add(task)
             task.add_done_callback(state.drains.discard)
             fresh.append(first.wait())
-        state.pending[chat].append(SimpleNamespace(message=m, mark=mark, event=None, request=request,
+        state.pending[key].append(SimpleNamespace(message=m, mark=mark, event=None, request=request,
                                                    approval_only=approval_only and not request,
                                                    deadline=time.monotonic() + (5 if request else 30)))
     # Bound the whole batch, including replies in the same chat. An "other"

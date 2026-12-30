@@ -2,7 +2,7 @@ import { setSetting } from '../settings/settings.js'
 import type { Db } from '../storage/database.js'
 import { displayLabel } from './membership.js'
 import { renderSlash } from './render.js'
-import { accessRequest, contested } from './requests.js'
+import { ACCESS_APPROVED, accessRequest, contested } from './requests.js'
 import { AgentError, type AgentRuntime, type AgentsAdmin, type EndAccess, type Outbox, TEXT_TTL_MS } from './types.js'
 
 // Keep the selected DM stable when the same subject has several identities.
@@ -94,19 +94,13 @@ export function createAgentsAdmin(
         const previous = person.state
         const open = accessRequest(db, subjectId, now)
         const pending = open?.state === 'pending' ? open : undefined
-        const deciding = change === 'decline' || change === 'block'
         const wanted = change === 'unblock' ? (open?.state === 'blocked' ? open : undefined) : pending
-        // Bind the decision to the request the owner saw.
-        const blocked = change === 'allow' && open?.state === 'blocked'
+        // Bind the decision to the request the owner saw. Access starts only from a waiting one.
         if (
-          blocked ||
-          deciding ||
-          change === 'unblock' ||
-          (change === 'allow' && (pending || requestedAt !== undefined))
-        ) {
-          if (!wanted || wanted.requested_at !== requestedAt)
-            throw new AgentError('stale_request', 'This request has changed')
-        }
+          ['allow', 'decline', 'block', 'unblock'].includes(change) &&
+          (!wanted || wanted.requested_at !== requestedAt)
+        )
+          throw new AgentError('stale_request', 'This request has changed')
         const audit = (writer: Db, next = previous) => {
           writer
             .prepare(
@@ -123,11 +117,15 @@ export function createAgentsAdmin(
             )
         }
 
+        const removeAccess = (writer: Db) =>
+          writer
+            .prepare("UPDATE agent_person SET state='removed',changed_by=?,changed_at=? WHERE subject_id=?")
+            .run(actor, at, subjectId)
+
         if (change === 'allow') {
           // The candidate query puts the DM that asked first.
           const chatId = person.chat_id
-          if (!chatId || (pending && pending.dm_chat_id !== chatId))
-            throw new AgentError('unknown_person', 'No active direct chat')
+          if (!chatId || pending?.dm_chat_id !== chatId) throw new AgentError('unknown_person', 'No active direct chat')
           if (contested(db, person.wa_id ?? '', subjectId))
             throw new AgentError('identity_conflict', 'The bridge ties this chat to another person')
           options.checkPack(chatId)
@@ -140,21 +138,30 @@ export function createAgentsAdmin(
           ).run(subjectId, chatId, actor, at)
           db.prepare('DELETE FROM agent_request WHERE subject_id=?').run(subjectId)
           audit(db, 'allowed')
-          if (pending)
-            options.outbox.queue(db, {
-              class: 'reply',
-              chatId,
-              forSubject: subjectId,
-              moment: 'slash',
-              text: { body: renderSlash({ kind: 'approved' }), deadline: new Date(+now + TEXT_TTL_MS) }
+          options.outbox.queue(db, {
+            class: 'reply',
+            chatId,
+            forSubject: subjectId,
+            moment: 'slash',
+            reason: ACCESS_APPROVED,
+            text: { body: renderSlash({ kind: 'approved' }), deadline: new Date(+now + TEXT_TTL_MS) }
+          })
+        } else if (change === 'decline' || change === 'block') {
+          const decide = (writer: Db) =>
+            writer
+              .prepare('UPDATE agent_request SET state=?,decided_at=? WHERE subject_id=?')
+              .run(change === 'block' ? 'blocked' : 'declined', at, subjectId)
+          // Someone whose access stopped working can ask again. A block must end that access for good.
+          if (change === 'block' && previous === 'allowed')
+            options.endAccess({ person: subjectId }, 'operator', (writer) => {
+              decide(writer)
+              removeAccess(writer)
+              audit(writer, 'removed')
             })
-        } else if (deciding) {
-          db.prepare('UPDATE agent_request SET state=?,decided_at=? WHERE subject_id=?').run(
-            change === 'block' ? 'blocked' : 'declined',
-            at,
-            subjectId
-          )
-          audit(db)
+          else {
+            decide(db)
+            audit(db)
+          }
         } else if (change === 'unblock') {
           db.prepare("DELETE FROM agent_request WHERE subject_id=? AND state='blocked'").run(subjectId)
           audit(db)
@@ -173,9 +180,7 @@ export function createAgentsAdmin(
         } else if (change === 'disconnect' || change === 'remove') {
           options.endAccess({ person: subjectId }, 'operator', (writer) => {
             if (change === 'remove') {
-              writer
-                .prepare("UPDATE agent_person SET state='removed',changed_by=?,changed_at=? WHERE subject_id=?")
-                .run(actor, at, subjectId)
+              removeAccess(writer)
             }
             audit(writer, change === 'remove' && previous ? 'removed' : previous)
           })
