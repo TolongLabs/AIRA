@@ -231,7 +231,8 @@ class RestartTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.native.released, ["m0"])
 
     async def test_a_full_memory_of_waits_still_consumes_a_recent_redelivery(self):
-        self.helper.seen.update(dict.fromkeys(f"old-{index}" for index in range(legacy_photo.MAX_EVENTS)))
+        for index in range(legacy_photo.MAX_EVENTS):
+            self.helper._remember([f"old-{index}"])
         await self.take(event("m0"))
         self.core.up()
         await self.until(lambda: self.native.released, 8)

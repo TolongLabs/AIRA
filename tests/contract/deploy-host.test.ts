@@ -215,6 +215,19 @@ describe('failures before the kill', () => {
     untouched(fake)
   })
 
+  it('a container that cannot be read before the pause defers and lets the guard go', async () => {
+    const fake = createFake()
+    const read = fake.ops.containers
+    fake.ops.containers = async (limit) => {
+      if (fake.calls.includes('armGuard')) throw new Error('docker is not answering')
+      return read(limit)
+    }
+    expect(await fake.run()).toMatchObject({ action: 'deferred', reason: 'container_changed' })
+    expect(fake.calls).toContain('disarm')
+    expect(fake.calls).not.toContain('pause')
+    expect(fake.phase()).toBe('none')
+  })
+
   it('a version tag that fails thaws the core and puts the files back', async () => {
     const fake = createFake({ throws: [`tag:${TARGET}`] })
     expect(await fake.run()).toMatchObject({ action: 'failed', reason: 'files_failed' })

@@ -278,14 +278,19 @@ export async function createHostOps(options: HostOpsOptions): Promise<HostOps> {
     // that cannot be read counts as there. It does not block while a helper that holds messages is live for its
     // route. The owner may accept the loss in the install's .env.
     async photoRouteActive(dataRoot) {
-      const accepted = installValue((await readOptional(envFile)) ?? '', 'AIRA_DEPLOY_ACCEPT_PHOTO_LOSS') === '1'
-      if (accepted) return false
-      const folder = join(dataRoot, 'legacy-photo')
-      const present = await stat(join(folder, 'route.json')).then(
-        () => true,
-        (err: NodeJS.ErrnoException) => err.code !== 'ENOENT'
-      )
-      return present && !(await holdingHelperLive(folder))
+      // What cannot be read counts as on: a deploy then defers, and never stops with its guard armed.
+      try {
+        const accepted = installValue((await readOptional(envFile)) ?? '', 'AIRA_DEPLOY_ACCEPT_PHOTO_LOSS') === '1'
+        if (accepted) return false
+        const folder = join(dataRoot, 'legacy-photo')
+        const present = await stat(join(folder, 'route.json')).then(
+          () => true,
+          (err: NodeJS.ErrnoException) => err.code !== 'ENOENT'
+        )
+        return present && !(await holdingHelperLive(folder))
+      } catch {
+        return true
+      }
     },
 
     rehearse: (input) =>

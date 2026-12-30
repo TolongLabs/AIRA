@@ -26,8 +26,11 @@ class World:
 
     def __init__(self):
         self.core = "up"  # up, down or a delay in seconds before the answer
-        self.dispatch = 0.0  # seconds, or an exception to raise
-        self.send_delay = 0.0
+        self.dispatch = 0.0  # seconds, an exception to raise, "hang" or "swallow"
+        self.send_delay = 0.0  # the same for the line
+        self.abandoned = []
+        self.limit = None  # one attempt's time limit, after which there is no answer
+        self.hung = False  # a hang or a swallowed cancellation really ran
         self.released, self.lines, self.owned, self.arrived = [], [], set(), {}
         self._shutting_down = False
         self._text_batch_delay_seconds = 0
@@ -40,21 +43,42 @@ class World:
         if state == "down":
             return None
         if state != "up":
+            if self.limit is not None and state > self.limit:
+                await asyncio.sleep(self.limit)
+                return None
             await asyncio.sleep(state)
         if payload["text"].startswith("show me a photo"):
             self.owned.add(payload["mid"])
             return OWNED
         return PASS
 
+    async def behave(self, how):
+        if isinstance(how, BaseException):
+            raise type(how)("synthetic fault")
+        self.hung = self.hung or how in ("hang", "swallow")
+        if how == "hang":
+            await asyncio.get_running_loop().create_future()
+        if how == "swallow":
+            self.abandoned.append(asyncio.current_task())
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                await asyncio.sleep(30)  # a cleanup that does not give in
+        else:
+            await asyncio.sleep(how)
+
     async def handle_message(self, item):
-        if isinstance(self.dispatch, Exception):
-            raise self.dispatch
-        await asyncio.sleep(self.dispatch)
+        await self.behave(self.dispatch)
         self.released.append(item.message_id)
 
     async def send(self, chat, _content, reply_to=None):
-        await asyncio.sleep(self.send_delay)
-        self.lines.append((chat, reply_to, time.monotonic()))
+        self.lines.append((chat, reply_to, time.monotonic()))  # an attempt: the bridge may refuse it
+        await self.behave(self.send_delay)
+
+    async def abandon(self):
+        for task in self.abandoned:
+            task.cancel()
+        await asyncio.gather(*self.abandoned, return_exceptions=True)
 
     @property
     def quoted(self):
@@ -86,7 +110,10 @@ class Harness(unittest.IsolatedAsyncioTestCase):
         self.helper._admit = self.world.admit
 
     async def asyncTearDown(self):
-        await self.helper.stop()
+        stop = asyncio.create_task(self.helper.stop())
+        await asyncio.wait({stop}, timeout=2)
+        stop.cancel()
+        await self.world.abandon()
 
     async def take(self, item):
         """What the patched poll loop and consume() do with one native event."""
@@ -277,6 +304,73 @@ class Findings(Harness):
         self.assertEqual(sorted(self.world.quoted), ["late", "m"])
         await arrival
 
+    async def test_an_arrival_during_the_stop_does_not_rely_on_another_message(self):
+        self.world.core, self.world.dispatch = 0.04, 0.05
+        await self.take(event("a"))
+        await asyncio.sleep(0.05)  # its dispatch has started and will succeed
+        self.world._shutting_down = True
+        stopping = asyncio.create_task(self.helper.stop())
+        await asyncio.sleep(0)
+        await self.take(event("b"))
+        await stopping
+        self.assertEqual((self.world.released, self.world.quoted), (["a"], ["b"]))
+
+    async def test_a_cancelled_dispatch_or_line_does_not_block_the_chat(self):
+        for broken in ("dispatch", "send_delay"):
+            with self.subTest(broken=broken):
+                self.fresh()
+                self.world.core = 0.04 if broken == "dispatch" else "down"
+                setattr(self.world, broken, asyncio.CancelledError())
+                await self.take(event("m"))
+                await self.idle()
+                self.world.core, self.world.dispatch, self.world.send_delay = "up", 0, 0
+                await self.take(event("n"))
+                await self.idle()
+                self.assertEqual((self.world.released, self.world.quoted), (["n"], ["m"]))
+
+    async def test_a_dispatch_that_swallows_the_cancellation_does_not_hold_the_stop(self):
+        self.world.core, self.world.dispatch = 0.04, "swallow"
+        await self.take(event("m"))
+        await asyncio.sleep(0.05)
+        self.world._shutting_down = True
+        stop = asyncio.create_task(self.helper.stop())
+        done, _ = await asyncio.wait({stop}, timeout=2.2 * SCALED["STOP_SECONDS"] + 0.2)
+        self.assertTrue(done, "the stop did not end within its bound")
+        self.assertEqual((self.world.released, self.world.quoted), ([], ["m"]))
+
+    async def test_an_owned_answer_during_the_stop_is_recorded_and_gets_no_line(self):
+        for where in ("inline", "queued"):
+            with self.subTest(where=where):
+                self.fresh()
+                self.world.core = 0.05 if where == "inline" else 0.04
+                taking = asyncio.create_task(self.take(event("p", body="show me a photo of a seedling")))
+                await asyncio.sleep(0.01 if where == "inline" else 0.03)
+                self.world._shutting_down = True
+                await self.helper.stop()
+                await taking
+                self.assertEqual(self.world.quoted, [])
+                self.assertEqual([record["owned"] for record in self.helper.records.values()], [True])
+
+    async def test_two_chat_ids_of_one_queue_get_one_line_at_stop(self):
+        self.world.core = "down"
+        await self.take(event("m"))
+        alias = event("n", "fixture-other@lid")
+        alias.source.chat_id_alt = "fixture-chat@lid"
+        await self.take(alias)
+        await self.shut_down()
+        self.assertEqual(len(self.world.lines), 1)
+
+    async def test_the_memory_counts_messages_not_their_identities(self):
+        with patch.object(legacy_photo, "MAX_EVENTS", 3):
+            for index in range(5):
+                self.helper._remember([f"{index}-chat", f"{index}-alias"])
+        self.assertEqual(sorted({key.split("-")[0] for key in self.helper.seen}), ["2", "3", "4"])
+
+    async def test_an_inactive_route_does_not_consult_the_memory(self):
+        await self.take(event("m"))
+        with patch.object(self.helper, "active", lambda: False):
+            self.assertFalse(await self.helper.handle(event("m")))
+
     async def test_a_dispatch_that_outlives_the_stop_bound_counts_as_not_released(self):
         self.world.core, self.world.dispatch = 0.04, 5
         await self.take(event("m"))
@@ -286,16 +380,21 @@ class Findings(Harness):
 
 
 class RandomWalk(Harness):
-    """Many walks side by side, each with its own journal, helper and chats."""
+    """Many walks side by side, each with its own journal, helper and chats. A stop may come at any step."""
 
-    async def walk(self, seed):
+    async def walk(self, seed, problems):
         pick = random.Random(seed)
         home = self.home / str(seed)
         home.mkdir(mode=0o700)
         world = World()
+        world.limit = 0.8 * SCALED["STOP_SECONDS"]  # as in real time, no attempt outlasts a stop's wait
         helper = legacy_photo.LegacyPhoto(world, home)
         helper._admit = world.admit
-        chats, mids, trace = {}, [], []
+        chats, mids, trace, arrivals, stops = {}, [], [], [], []
+        bound = 2.2 * SCALED["STOP_SECONDS"] + 0.6  # the stated bound, with room for a loaded machine
+
+        def problem(kind, detail):
+            problems.setdefault(kind, []).append(f"seed {seed}: {detail}; steps={trace}")
 
         def delivery(mid, chat, body, kind):
             item = event(mid, chat, body)
@@ -312,52 +411,93 @@ class RandomWalk(Harness):
             elif not await helper.handle(item):
                 world.released.append(item.message_id)
 
-        for step in range(pick.randint(4, 14)):
-            world.core = pick.choice(["up", "up", "down", "down", 0.03, 0.12, 0.3])
-            world.dispatch = pick.choice([0, 0, 0.02, RuntimeError("synthetic")])
-            world.send_delay = pick.choice([0, 0.02])
-            if mids and pick.random() < 0.2:
+        def shut_down():
+            world._shutting_down = True
+            trace.append(("stop",))
+            stops.append(asyncio.create_task(helper.stop()))
+
+        async def stopped():
+            done, _ = await asyncio.wait(stops, timeout=bound)
+            if not done:
+                problem("stop unbounded", f"still running after {bound:.2f} s")
+
+        steps = pick.randint(4, 12)
+        stop_at = pick.choice([None, pick.randrange(steps), steps])
+        watching = None
+        for step in range(steps + 1):
+            if step == stop_at:
+                shut_down()
+                watching = asyncio.create_task(stopped())
+                await asyncio.sleep(pick.choice([0, 0.01, 0.03]))
+            if step == steps:
+                break
+            world.core = pick.choice(["up", "up", "down", "down", 0.03, 0.06, 0.3])
+            world.dispatch = pick.choice([0, 0, 0, 0.03, RuntimeError(), asyncio.CancelledError(), "hang", "swallow"])
+            world.send_delay = pick.choice([0, 0, 0.02, RuntimeError(), asyncio.CancelledError(), "hang", "swallow"])
+            if mids and pick.random() < 0.15:
                 args = pick.choice(mids)
                 trace.append(("again", args[0], world.core))
-                await take(delivery(*args))
+                item = delivery(*args)
             else:
                 chat = pick.choice(["a@lid", "b@lid"])
-                body = pick.choice(["ordinary words"] * 5 + ["show me a photo of a seedling"])
+                body = pick.choice(["ordinary words"] * 4 + ["show me a photo of a seedling"])
                 mid = f"{seed}-{step}"
                 kind = pick.choice(["plain"] * 6 + ["owner", "alias"])
                 mids.append((mid, chat, body, kind))
-                item = delivery(mid, chat, body, kind)
-                trace.append((kind, mid, chat, world.core))
                 chats.setdefault(chat, []).append((mid, kind))
-                await take(item)
+                item = delivery(mid, chat, body, kind)
+                trace.append((kind, mid, chat, body[:4], world.core, str(world.dispatch), str(world.send_delay)))
+            arrival = asyncio.create_task(take(item))
+            arrivals.append(arrival)
+            if not world._shutting_down:  # the poll loop takes one event at a time until the gateway stops
+                await asyncio.wait({arrival}, timeout=1)
             await asyncio.sleep(pick.choice([0, 0, 0.01, 0.05, 0.25]))
-        if pick.random() < 0.5:
-            world._shutting_down = True
-            await helper.stop()
-        else:
-            world.core, world.dispatch = "up", 0
-            deadline = time.monotonic() + 8
-            while helper.held:
-                self.assertLess(time.monotonic(), deadline, f"seed {seed}: a queue never drained")
+        if watching is None:
+            world.core = "up"
+            deadline = time.monotonic() + 0.8
+            while helper.held and time.monotonic() < deadline:
                 await asyncio.sleep(0.01)
-        released, quoted = world.released, world.quoted
-        why = f"seed {seed}: released={released} quoted={quoted} steps={trace}"
-        self.assertEqual(len(released), len(set(released)), f"released twice; {why}")
-        self.assertFalse(set(released) & set(quoted), f"release and line; {why}")
+            if any(task.done() for task in helper.drains.values()):
+                problem("dead drain registered", str(list(helper.held)))
+            if helper.held:  # only a dispatch that hangs may hold a queue, and the stop reports it
+                if not world.hung:
+                    problem("queue never drained", str({key: len(value) for key, value in helper.held.items()}))
+                shut_down()
+                watching = asyncio.create_task(stopped())
+        if watching is not None:
+            await watching
+        _, waiting = await asyncio.wait(arrivals, timeout=1)
+        for task in waiting:
+            task.cancel()  # disconnect cancels the poll loop after the stop
+        released, quoted = list(world.released), list(world.quoted)
+        state = f"released={released} quoted={quoted}"
+        if len(released) != len(set(released)):
+            problem("released twice", state)
+        if set(released) & set(quoted):
+            problem("released and reported", state)
+        if set(quoted) & world.owned:
+            problem("owned photo reported", state)
         for chat, sent in chats.items():
             order = [mid for mid, _ in sent]
-            self.assertEqual([mid for mid in released if mid in order],
-                             [mid for mid in order if mid in released], f"order in {chat}; {why}")
+            if [mid for mid in released if mid in order] != [mid for mid in order if mid in released]:
+                problem("out of order", state)
             for mid, kind in sent:
-                # The owner's own message asks for no line, and a stop may drop one that waits.
-                self.assertTrue(kind == "owner" or mid in released or mid in world.owned
-                                or any(to == chat and at >= world.arrived[mid] for to, _, at in world.lines),
-                                f"{mid} silent; {why}")
-        await helper.stop()
+                # The owner's own message asks for no line.
+                if not (kind == "owner" or mid in released or mid in world.owned
+                        or any(to == chat and at >= world.arrived[mid] for to, _, at in world.lines)):
+                    problem("silent", f"{mid}; {state}")
+        leftover = [*stops, asyncio.create_task(helper.stop()), *helper.drains.values()]
+        await asyncio.wait(leftover, timeout=bound)
+        for task in leftover:
+            task.cancel()
+        await world.abandon()
 
     async def test_invariants_hold_for_seeded_walks(self):
-        for first in range(0, 160, 40):
-            await asyncio.gather(*(self.walk(seed) for seed in range(first, first + 40)))
+        problems = {}
+        for first in range(0, 200, 40):
+            await asyncio.gather(*(self.walk(seed, problems) for seed in range(first, first + 40)))
+        self.assertEqual({kind: len(found) for kind, found in problems.items()}, {},
+                         "\n".join(found[0] for found in problems.values()))
 
 
 if __name__ == "__main__":

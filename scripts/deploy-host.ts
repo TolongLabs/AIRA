@@ -265,7 +265,9 @@ class LeaveToGuard extends Error {
 /** Step 9. Anything but `frozen` leaves the core thawed. */
 async function freeze(run: Run, core: Core): Promise<Frozen> {
   const { ops, config } = run
-  if (!(await unchanged(run, core, config.recover ? 'stopped' : 'running'))) return 'container_changed'
+  // A listing that fails here must not escape with the journal written and the guard armed.
+  const same = await unchanged(run, core, config.recover ? 'stopped' : 'running').catch(() => false)
+  if (!same) return 'container_changed'
   const backUp = async (limit: number): Promise<Frozen> => {
     try {
       await step(ops, 'backup', () => ops.backup(core.dataRoot, limit))
