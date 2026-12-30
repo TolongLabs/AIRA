@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ACTIVATION_REFUSAL_CODES,
   CHAT_FEATURE_DEFINITIONS,
   ChatSettingsViewModel,
   personaChoices,
@@ -7,6 +8,7 @@ import {
   READ_ONLY_SETTINGS
 } from '../../site/src/lib/chat-view-model.js'
 import { type CoreCharacter, type CoreChat, CoreError, reasonText } from '../../site/src/lib/core.js'
+import { ACTIVATION_REFUSALS } from '../../src/api/chat-activation.js'
 
 function makeChat(overrides: Partial<CoreChat> = {}): CoreChat {
   return {
@@ -271,5 +273,13 @@ describe('starter selection', () => {
 
   it('words a stale character refusal', () => {
     expect(reasonText(new CoreError(409, 'stale_character'))).toContain('changed since you previewed it')
+  })
+})
+
+describe('activation refusals', () => {
+  it('knows every code the server refuses an activation with, and words each one', () => {
+    expect([...ACTIVATION_REFUSAL_CODES].sort()).toEqual(Object.keys(ACTIVATION_REFUSALS).sort())
+    for (const [code, status] of Object.entries(ACTIVATION_REFUSALS))
+      expect(reasonText(new CoreError(status, code))).not.toContain(`(${code})`)
   })
 })

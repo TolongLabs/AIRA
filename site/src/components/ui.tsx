@@ -248,7 +248,11 @@ export function Picker({
                 type="button"
                 role="option"
                 aria-selected={o.value === value}
-                onMouseEnter={() => setActive(i)}
+                onMouseMove={(e) => {
+                  setActive(i)
+                  // Focus already on an option follows the pointer, so Enter takes the option shown.
+                  if (listRef.current?.contains(document.activeElement)) e.currentTarget.focus({ preventScroll: true })
+                }}
                 onClick={() => commit(o.value)}
                 className={cn(
                   'block w-full cursor-pointer rounded-[7px] border-0 px-3 py-2 text-left',

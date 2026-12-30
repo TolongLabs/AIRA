@@ -14,6 +14,18 @@ export interface CharacterChoice {
   expectedRevision: string
 }
 
+/** Every refusal of an activation and its status, in the order the checks run. The page handles each one. */
+export const ACTIVATION_REFUSALS = {
+  unknown_character: 400,
+  unverifiable_character: 409,
+  stale_character: 409,
+  chat_not_pending: 409,
+  stale_revision: 409,
+  pack_lines_missing: 400
+} as const
+
+type Refusal = keyof typeof ACTIVATION_REFUSALS
+
 /** The opaque value an activation preview is made against: the chat's settings and its newest status change. */
 export function chatActivationRevision(db: Db, chatId: string, settingsRevision: string): string {
   const newest = db
@@ -28,25 +40,23 @@ export function chatActivationRevision(db: Db, chatId: string, settingsRevision:
 /** Checks the previewed choice and writes the chat's character and active status in one transaction, or nothing. */
 export function activateWithCharacter(deps: SiteApiDeps, choice: CharacterChoice, actor: string): RouteResult {
   const { chatId, character } = choice
-  const result = deps.storage.tx((db): { status: number; error: string } | undefined => {
+  const refused = deps.storage.tx((db): Refusal | undefined => {
     const pack = deps.packs().packs.get(character)
-    if (!pack) return { status: 400, error: 'unknown_character' }
+    if (!pack) return 'unknown_character'
     const current = activationRevision(pack)
-    if (current === undefined) return { status: 409, error: 'unverifiable_character' }
-    if (current !== choice.characterRevision) return { status: 409, error: 'stale_character' }
-    if (getChat(deps.storage, chatId)?.status !== 'pending') return { status: 409, error: 'chat_not_pending' }
+    if (current === undefined) return 'unverifiable_character'
+    if (current !== choice.characterRevision) return 'stale_character'
+    if (getChat(deps.storage, chatId)?.status !== 'pending') return 'chat_not_pending'
     const snapshot = scopeSnapshot(db, 'chat', chatId)
-    if (chatActivationRevision(db, chatId, snapshot.revision) !== choice.expectedRevision)
-      return { status: 409, error: 'stale_revision' }
-    if (snapshot.effective['features.agents']?.value === true && !pack.lines.agents)
-      return { status: 400, error: 'pack_lines_missing' }
+    if (chatActivationRevision(db, chatId, snapshot.revision) !== choice.expectedRevision) return 'stale_revision'
+    if (snapshot.effective['features.agents']?.value === true && !pack.lines.agents) return 'pack_lines_missing'
     const bind = snapshot.values['character'] !== character
     if (bind)
       setSetting(deps.storage, { level: 'chat', scope: chatId, key: 'character', value: character, actor }, deps.now)
     setChatStatus(deps.storage, { chatId, status: 'active', actor }, deps.now)
     return undefined
   })
-  if (result) return { status: result.status, body: { error: result.error } }
+  if (refused) return { status: ACTIVATION_REFUSALS[refused], body: { error: refused } }
   deps.onWrite?.()
   return { status: 200, body: { chatId, status: 'active', changed: true } }
 }

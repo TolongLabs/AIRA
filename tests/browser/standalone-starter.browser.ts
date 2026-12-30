@@ -5,9 +5,10 @@ import { join, resolve } from 'node:path'
 import { AxeBuilder } from '@axe-core/playwright'
 import { chromium, type Page } from 'playwright'
 import { expect, it } from 'vitest'
+import { ACTIVATION_REFUSALS } from '../../src/api/chat-activation.js'
 import { createApp } from '../../src/app.js'
 import { createLogger } from '../../src/records/logger.js'
-import { ensureChat, setChatLabel } from '../../src/settings/chats.js'
+import { ensureChat, setChatLabel, setChatStatus } from '../../src/settings/chats.js'
 import { setSetting } from '../../src/settings/settings.js'
 import { queueModel, startApp } from '../support/app.js'
 import { addPack, testConfig } from '../support/core.js'
@@ -471,6 +472,216 @@ it('applies the starter rule to the Studio import and simulator lists', async ()
     await page.getByRole('combobox', { name: 'Saved persona' }).click()
     await page.getByRole('option', { name: STARTER, exact: true }).waitFor()
     expect(await options()).toEqual(['Example (sample)', STARTER])
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+type Fixture = Awaited<ReturnType<typeof standalone>>
+
+/** An active chat bound to the starter, and what is stored as its own character. */
+function answering(at: Fixture) {
+  const chatId = at.chat.chatId
+  setSetting(at.app.storage, { level: 'chat', scope: chatId, key: 'character', value: 'example', actor: 'fixture' })
+  setChatStatus(at.app.storage, { chatId, status: 'active', actor: 'fixture' })
+  return () =>
+    at.app.storage.read((db) =>
+      db
+        .prepare("SELECT value FROM setting WHERE level = 'chat' AND scope = ? AND key = 'character'")
+        .pluck()
+        .get(chatId)
+    )
+}
+
+const elsewhere = (at: Fixture) => {
+  const chatId = at.chat.chatId
+  return {
+    language: (value: string) =>
+      setSetting(at.app.storage, { level: 'chat', scope: chatId, key: 'language', value, actor: 'fixture' }),
+    off: () => setChatStatus(at.app.storage, { chatId, status: 'pending', actor: 'fixture' })
+  }
+}
+
+it('stages a conflicting character draft, and writes nothing, once another tab turned replies off', async () => {
+  const at = await standalone()
+  try {
+    const { page, block } = at
+    addPack(at.root, 'sample')
+    const character = answering(at)
+    const other = elsewhere(at)
+    await page.goto(at.settings + '#character')
+    const radio = page.getByRole('radio', { name: /sample$/ })
+    await radio.waitFor()
+    other.language('ms')
+    await radio.click()
+    const apply = page.getByRole('button', { name: 'Apply my draft', exact: true })
+    await page.getByRole('button', { name: 'Reload to compare', exact: true }).waitFor()
+    other.off()
+    await page.getByRole('button', { name: 'Reload to compare', exact: true }).click()
+    await apply.click()
+    await apply.waitFor({ state: 'hidden' })
+    await page.getByRole('tab', { name: 'Access' }).click()
+    await block.locator('dd').nth(1).getByText('sample', { exact: true }).waitFor()
+    expect(character()).toBe('"example"')
+    expect(at.status()).toBe('pending')
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('drops a conflicting clear with a reason once another tab turned replies off', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    // Clearing an active chat's own character needs one to inherit.
+    setSetting(at.app.storage, { level: 'global', scope: '', key: 'character', value: 'example', actor: 'fixture' })
+    const character = answering(at)
+    const other = elsewhere(at)
+    await page.goto(at.settings + '#character')
+    const clear = page.getByRole('button', { name: 'Use Defaults', exact: true })
+    await clear.waitFor()
+    other.language('ms')
+    await clear.click()
+    await page.getByRole('button', { name: 'Reload to compare', exact: true }).waitFor()
+    other.off()
+    await page.getByRole('button', { name: 'Reload to compare', exact: true }).click()
+    const apply = page.getByRole('button', { name: 'Apply my draft', exact: true })
+    await apply.click()
+    await page.getByText('its character was not cleared', { exact: false }).waitFor()
+    await apply.waitFor({ state: 'hidden' })
+    expect(character()).toBe('"example"')
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('writes no character from a tab that has not seen replies turned off', async () => {
+  const at = await standalone()
+  try {
+    const { page, block } = at
+    addPack(at.root, 'sample')
+    const character = answering(at)
+    await page.goto(at.settings + '#character')
+    const radio = page.getByRole('radio', { name: /sample$/ })
+    await radio.waitFor()
+    elsewhere(at).off()
+    await radio.click()
+    await page.getByText('Nothing is saved until you turn replies on', { exact: false }).waitFor()
+    expect(character()).toBe('"example"')
+    await page.getByRole('tab', { name: 'Access' }).click()
+    await block.locator('dd').nth(1).getByText('sample', { exact: true }).waitFor()
+    expect(await at.approve.isEnabled()).toBe(true)
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('keeps the block while the answer is late, although another read already shows the chat active', async () => {
+  const at = await standalone()
+  try {
+    const { page, block, approve } = at
+    await page.goto(at.settings + '#access')
+    await at.choose('example · built in')
+    const answer = gate()
+    await page.route('**/owner-api/core/chats/*/status', async (route) => {
+      const response = await route.fetch()
+      await answer.opened
+      await route.fulfill({ response })
+    })
+    await approve.click()
+    const label = page.getByLabel('Label for Fixture Chat')
+    await label.fill('Fixture Renamed')
+    await label.press('Enter')
+    await page.getByLabel('Label for Fixture Renamed').waitFor()
+    const toggle = page.getByRole('switch', { name: 'Replies in this chat' })
+    expect(await block.count()).toBe(1)
+    expect(await toggle.count()).toBe(0)
+    await page.route('**/owner-api/core/chats', (route) => route.fulfill({ status: 500, json: { error: 'internal' } }))
+    answer.open()
+    await block.getByText('could not refresh', { exact: false }).waitFor()
+    await block.getByRole('button', { name: 'Retry', exact: true }).waitFor()
+    expect(await toggle.count()).toBe(0)
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('requires a reload and a new choice after every refusal the server can give', async () => {
+  const at = await standalone()
+  try {
+    const { page, block, approve } = at
+    await page.goto(at.settings + '#access')
+    await at.choose('example · built in')
+    for (const [code, status] of Object.entries(ACTIVATION_REFUSALS)) {
+      await page.route('**/owner-api/core/chats/*/status', (route) => route.fulfill({ status, json: { error: code } }))
+      await approve.click()
+      const refusal = block.getByRole('alert')
+      const reload = refusal.getByRole('button', { name: 'Reload', exact: true })
+      await reload.waitFor({ timeout: 5_000 }).catch(() => expect.fail(code + ' offers no Reload'))
+      expect(await approve.isDisabled(), code).toBe(true)
+      await reload.click()
+      await refusal.getByText('Choose a character again.', { exact: false }).waitFor()
+      expect(await approve.isDisabled(), code).toBe(true)
+      await at.choose('example · built in')
+      await refusal.waitFor({ state: 'hidden' })
+      await page.unroute('**/owner-api/core/chats/*/status')
+    }
+    expect(at.status()).toBe('pending')
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+for (const lost of ['a 500 answer', 'a dropped connection'] as const) {
+  it(`calls a committed activation unconfirmed after ${lost}, until the chat is read again`, async () => {
+    const at = await standalone()
+    try {
+      const { page, block, approve } = at
+      await page.goto(at.settings + '#access')
+      await at.choose('example · built in')
+      await page.route('**/owner-api/core/chats/*/status', async (route) => {
+        await route.fetch()
+        if (lost === 'a 500 answer') await route.fulfill({ status: 500, json: { error: 'internal' } })
+        else await route.abort('connectionreset')
+      })
+      const chats = '**/owner-api/core/chats'
+      await page.route(chats, (route) => route.fulfill({ status: 500, json: { error: 'internal' } }))
+      await approve.click()
+      await block.getByText('not confirmed', { exact: false }).waitFor()
+      const retry = block.getByRole('button', { name: 'Retry', exact: true })
+      await retry.waitFor()
+      expect(await approve.isDisabled()).toBe(true)
+      expect(await page.getByText('Replies Off', { exact: false }).count()).toBe(0)
+      expect(at.status()).toBe('active')
+      await page.unroute(chats)
+      await retry.click()
+      await block.waitFor({ state: 'hidden' })
+      await page.getByRole('switch', { name: 'Replies in this chat' }).waitFor()
+    } finally {
+      await at.close()
+    }
+  }, 120_000)
+}
+
+it('allows another activation after an unknown result only once a later read succeeded', async () => {
+  const at = await standalone()
+  try {
+    const { page, block, approve } = at
+    await page.goto(at.settings + '#access')
+    await at.choose('example · built in')
+    await page.route('**/owner-api/core/chats/*/status', (route) => route.abort('connectionreset'))
+    const readback = gate()
+    await page.route('**/owner-api/core/chats', async (route) => {
+      await readback.opened
+      await route.continue()
+    })
+    await approve.click()
+    await block.getByText('not confirmed', { exact: false }).waitFor()
+    expect(await approve.isDisabled()).toBe(true)
+    readback.open()
+    await block.getByText('not confirmed', { exact: false }).waitFor({ state: 'hidden' })
+    await expect.poll(() => approve.isEnabled()).toBe(true)
+    expect(at.status()).toBe('pending')
   } finally {
     await at.close()
   }
