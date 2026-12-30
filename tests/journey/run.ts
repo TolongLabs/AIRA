@@ -23,11 +23,13 @@ import {
   check,
   DECLINED,
   docker,
+  dockerAnswer,
   freePort,
   IMAGE,
   Installation,
   installations,
   KEY,
+  pinDaemon,
   REPLY,
   REPO,
   RUN,
@@ -292,7 +294,10 @@ async function approve(installation: Installation, page: Page) {
     .getByRole('article', { name: '+' + SENDER, exact: true })
     .getByText('Active', { exact: true })
     .waitFor()
-  // Only a message after the cutoff counts. The core's own record says which second that is.
+}
+
+/** Only a message after the cutoff counts. The core's own record says which second that is. */
+async function pastCutoff(installation: Installation) {
   const shown = Math.floor(Date.now() / 1000)
   const cutoff = await installation.cutoff()
   console.log(`note ${installation.name}: the cutoff is ${cutoff - shown} s after the page showed Active`)
@@ -356,12 +361,21 @@ async function mainPath(a: Installation, installed: () => void) {
     check((await a.sent()).length === 0 && (await a.calls()) === 0, 'approving sends nothing')
     await terminal.expect('Step 6 of 6: Check the Reply')
     await terminal.expect('Press Esc to pause.')
+    check(terminal.text.replace(/\s+/g, ' ').includes('send one more'), 'the terminal allows for an ignored message')
   })
-  const second = () => a.message(TEXTS[1]!, SENDER, 'journey-second-' + RUN)
+  const second = (id: string) => a.message(TEXTS[1]!, SENDER, `journey-${id}-${RUN}`)
   let message: ReturnType<typeof second>
   await stage('A second message, one reply, owner confirms', async () => {
-    message = second()
+    // At once, as the terminal instructs: no look at the cutoff.
+    message = second('second')
     await a.deliver(message)
+    const patience = Date.now() + 15_000
+    while (!(await a.sent()).length && Date.now() < patience) await new Promise((done) => setTimeout(done, 500))
+    if (!(await a.sent()).length) {
+      console.log('note: the message right after the approval was ignored, so one more is sent')
+      message = second('third')
+      await a.deliver(message)
+    }
     await terminal.expect('WhatsApp accepted it.')
     await terminal.ask('Did the reply arrive', 'down', 'enter')
     await terminal.expect('Setup is finished.')
@@ -505,6 +519,7 @@ async function detours(b: Installation, mayInstall: Promise<void>) {
     await b.deliver(b.message(TEXTS[0]!))
     await requested(page, SENDER)
     await approve(b, page)
+    await pastCutoff(b)
     await terminal.expect('Step 6 of 6: Check the Reply')
     await terminal.pause()
   })
@@ -565,19 +580,16 @@ function cleanup() {
   for (const terminal of transcripts) terminal.kill()
   stopCommands()
   const left = installations.flatMap((installation) => installation.remove())
-  try {
-    execFileSync('docker', ['rmi', IMAGE], { stdio: 'ignore' })
-  } catch {
-    // Never built, or still in use, which the next line reports.
+  // Fails when the image was never built. The list says what is there.
+  dockerAnswer(['rmi', IMAGE])
+  const image = dockerAnswer(['images', '-q', IMAGE])
+  if (image !== '') left.push(`${image === undefined ? 'unlisted ' : ''}image ${IMAGE}`)
+  // What is left is found again through the installations' own files.
+  if (left.length) console.log('kept for recovery: ' + root)
+  else {
+    removeTree(root)
+    if (existsSync(root)) left.push('directory')
   }
-  try {
-    execFileSync('docker', ['image', 'inspect', IMAGE], { stdio: 'ignore' })
-    left.push('image')
-  } catch {
-    // Gone.
-  }
-  removeTree(root)
-  if (existsSync(root)) left.push('directory')
   console.log(`cleanup: ${left.length} left${left.length ? ' (' + left.join(', ') + ')' : ''}`)
   if (left.length) process.exitCode = 1
 }
@@ -596,6 +608,8 @@ function redact(text: string) {
 
 async function main() {
   check(process.env['AIRA_BRIDGE_FIXTURE'], 'AIRA_BRIDGE_FIXTURE names a copy of the pinned bridge and its packages')
+  await pinDaemon()
+  check(dockerAnswer(['image', 'inspect', BASE_IMAGE]), `${BASE_IMAGE} is on this engine: pull it first`)
   const commit = await sh('git', ['rev-parse', '--short', 'HEAD'])
   const dirty = (await sh('git', ['status', '--porcelain', '--untracked-files=no'])) ? ' with uncommitted changes' : ''
   const version = await sh('python3', ['aira', '--version'], { env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } })

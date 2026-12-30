@@ -15,35 +15,48 @@ Contents:
 
 ## Start Rules
 
-- **No state of its own.** Each run, and each step, computes the place from authoritative state: the installation as
-  `aira status` observes it, the managed runtime as `aira whatsapp status` reports it, and
-  [Setup Progress](site.md#setup-progress). The run starts at the earliest unfinished step. An interruption at any moment
-  needs no cleanup, and a repeated run repeats no finished step.
-- **Consent per change.** Only two steps change the computer: the installation and the WhatsApp runtime. Each shows its
-  plan first and changes nothing until the owner chooses it. The first highlighted choice of a plan never is the one that
-  changes something. Starting is no consent to updates, and the plan says that AIRA does not update itself.
-- **Secrets stay in the dashboard.** The terminal never asks for, shows or stores a key, a pairing code, a phone number, a
-  name or a message. The one exception is the sign-in link of [Owner Sign-In](deployment.md#owner-sign-in), under the
+- **No State of Its Own.** Each run, and each step, computes the place from authoritative state: the installation as
+  `aira status` observes it, the managed runtime as `aira whatsapp status` reports it, and [Setup
+  Progress](site.md#setup-progress). The run starts at the earliest unfinished step. An interruption at any moment needs
+  no cleanup, and a repeated run repeats no finished step.
+- **Consent per Change.** Only two steps change the computer: the installation and the WhatsApp runtime. Each shows its
+  plan first and changes nothing until the owner chooses it. The first highlighted choice of a plan never is the one
+  that changes something. Starting is no consent to updates, and the plan says that AIRA does not update itself.
+- **What Was Shown Is What Is Applied.** The installation plan binds the directory, the installation's identity, the
+  image and both ports. The setup applies exactly these, and compares them under the deployment lock before it uses
+  them. When one differs, also a port that setup would retry because another program took it, the command says that the
+  plan changed, starts nothing and asks again with a new plan. A retried port is saved with the unfinished installation
+  and is started only after the owner chooses it. An image reference that setup would refuse is never printed: the
+  command ends with `config_invalid` and a fixed text.
+- **Proof Before the Owner Credential.** The command sends no authenticated request before the strict observation has
+  proved that the Compose project lists exactly this installation's file. Right before each request, the confirmation
+  included, it proves again that the manifest is unchanged and that the same container still runs with the same
+  ports, by the rule of `aira whatsapp`. An installation whose project runs another file, such as a copy, is refused
+  with `standalone_required`, and the comparison under the deployment lock refuses it too. The health checks inside an
+  installation that the owner chose follow [`aira setup`](deployment.md#cli-results-and-commands).
+- **Secrets Stay in the Dashboard.** The terminal never asks for, shows or stores a key, a pairing code, a phone number,
+  a name or a message. The one exception is the sign-in link of [Owner Sign-In](deployment.md#owner-sign-in), under the
   rules of `aira login`.
-- **No sending.** The command never sends a message, calls a model or repeats a delivery. It only reads.
-- **A finished installation stays finished.** With `state: complete` the command says so, names the dashboard and ends,
+- **No Sending.** The command never sends a message, calls a model or repeats a delivery. It only reads.
+- **A Finished Installation Stays Finished.** With `state: complete` the command says so, names the dashboard and ends,
   also while a service is down; it then names `aira doctor`. A host-managed (legacy) installation is refused with
-  `standalone_required` before any question.
-- **Progress without a service.** While AIRA does not run, the command reads the core's private record
-  `<data>/standalone/setup.json`, only to learn that the setup is `complete`. Any other or unreadable record changes
-  nothing: the installation is then the unfinished step. An installed service that runs and does not answer is
+  `standalone_required` before any question and any request.
+- **Progress Without a Service.** While AIRA does not run, the command reads the core's private record
+  `<data>/standalone/setup.json`, only to learn that the setup is `complete`. The record counts only as the core writes
+  it: owner-only, `schemaVersion` the number 1 and `at` an ISO date and time in UTC. Any other or unreadable record
+  changes nothing: the installation is then the unfinished step. An installed service that runs and does not answer is
   `service_unavailable`, not an unfinished installation.
 
 ## Start Steps
 
-| Step            | Done when                                                 | What the owner does                                                    |
-| --------------- | --------------------------------------------------------- | ---------------------------------------------------------------------- |
-| Check Computer  | The checks of `aira setup` pass, read-only                | Nothing, or the remedy that the check names                            |
-| Install AIRA    | The installation is `installed` and its service `running` | Reads the plan: directory, ports, image, disk. Chooses **Install**     |
-| Choose a Model  | `milestones.model`                                        | Opens the model page from the sign-in link, enters the key, applies    |
-| Link WhatsApp   | `milestones.whatsapp`                                     | Reads the runtime's plan, chooses **Prepare**, scans in the dashboard  |
-| Approve a Chat  | `milestones.chat`                                         | Sends a private message from another phone, approves it under Requests |
-| Check the Reply | `milestones.reply` is `sent`, then `state` is `complete`  | Sends a new message, then says whether the reply arrived               |
+| Step            | Done when                                                 | What the owner does                                                   |
+| --------------- | --------------------------------------------------------- | --------------------------------------------------------------------- |
+| Check Computer  | The checks of `aira setup` pass, read-only                | Nothing, or the remedy that the check names                           |
+| Install AIRA    | The installation is `installed` and its service `running` | Reads the plan: directory, ports, image, disk. Chooses **Install**    |
+| Choose a Model  | `milestones.model`                                        | Opens the model page from the sign-in link, enters the key, applies   |
+| Link WhatsApp   | `milestones.whatsapp`, and the runtime can receive        | Reads the runtime's plan, chooses **Prepare**, scans in the dashboard |
+| Approve a Chat  | `milestones.chat`                                         | Sends a private message from another phone and lets AIRA answer it    |
+| Check the Reply | `milestones.reply` is `sent`, then `state` is `complete`  | Sends a new message, then says whether the reply arrived              |
 
 - **Choose a Model** explains the choices before it opens the page: Anthropic, or a service with an
   OpenAI-compatible address. For each it says that messages go to that provider and that the provider bills them, and
@@ -51,24 +64,49 @@ Contents:
   and applies: the command names no control that the page does not have. It recommends the first, names no price and
   stores no choice.
 - **Link WhatsApp** is done without the managed runtime when an attached Hermes profile is connected. With an attached
-  but disconnected profile the command prepares nothing and names `aira attach-hermes`.
-- **Approve a Chat** says that AIRA stays silent on the first message and that approving sends nothing.
-- **Check the Reply** keeps three facts apart: a reply was generated, WhatsApp accepted it, and the owner saw it. Only
-  the owner's own answer completes the setup, through the confirmation of Setup Progress. **No Reply Arrived** changes
-  nothing and names `aira doctor` and the log command. `generated` without `sent` for two minutes shows the same help,
-  and then asks the same question, because a route without delivery receipts never reports `sent`. **No Reply Arrived**
-  is highlighted first.
+  but disconnected profile the command prepares nothing and names `aira attach-hermes`. The runtime plan names the
+  directory, the image, the bridge bundle, its revision and files, the download, the disk, the project and the network.
+- **Approve a Chat** says that AIRA stays silent on the first message. With the managed runtime the owner approves the
+  request under Chats, Requests, and approving sends nothing. An attached Hermes profile has no Requests page: the owner
+  opens the new chat under Chats, goes to its Access tab, chooses a character and presses **Turn replies on**. Without
+  a terminal, `next` is then `Chats > Access`.
+- **Check the Reply** asks for a new message, and says that a message sent right after the approval is ignored, so the
+  owner sends one more when no reply comes within a minute. It keeps three facts apart: a reply was generated, WhatsApp
+  accepted it, and the owner saw it. Only the owner's own answer completes the setup, through the confirmation of Setup
+  Progress. **No Reply Arrived** changes nothing and names `aira doctor` and the log command. `generated` without `sent`
+  for two minutes shows the same help, and then asks the same question, because a route without delivery receipts never
+  reports `sent`. The two minutes end only on a successful fresh reading, and they start again when a reading shows
+  another state than `generated`. **No Reply Arrived** is highlighted first.
 - While it waits, the command reads the state every two seconds. After ten minutes without a change it pauses. A model
   apply can restart the core, so a waiting command reports `service_unavailable` only after one minute of failed reads.
 
+### Runtime States
+
+While no reply exists yet, a managed runtime that cannot receive makes **Link WhatsApp** the unfinished step, also when
+it was linked before and also during a wait. The command then never sends the owner to WhatsApp. It reads the state as
+`aira whatsapp status` reports it, and a failed read ends with that command's own code, never as "not prepared". A
+report that says nothing about receiving, because the core's state or image is unknown, is `service_unavailable`.
+
+| Runtime State                            | What the Command Says                           | `next`                          |
+| ---------------------------------------- | ----------------------------------------------- | ------------------------------- |
+| No runtime, or an unfinished preparation | Shows the runtime plan                          | `aira whatsapp prepare --apply` |
+| Container stopped                        | The runtime is stopped; shows the plan          | `aira whatsapp prepare --apply` |
+| Image not the one that the core runs     | The runtime runs an older image; shows the plan | `aira whatsapp prepare --apply` |
+| Waiting for a scan                       | Scan the code under System, Service Health      | `System > Service Health`       |
+| `linked_unapproved`                      | Check the number there and press **Confirm**    | `System > Service Health`       |
+| `expired`                                | The code expired; press **New Code**            | `System > Service Health`       |
+| `failed`, `cancelled`, `unlinked`        | The attempt ended; press **New Code**           | `System > Service Health`       |
+| `ready` and not online                   | Linked but not connected; check the bot phone   | `aira doctor`                   |
+
 ## Terminal Behavior
 
-- The command asks one question at a time. **Up** and **Down** move, **Enter** chooses, **Esc** goes back to the previous
-  question or, at the first question and while waiting, pauses. **Ctrl+C** pauses at any moment. Pausing prints how to
-  resume and leaves everything as it is. During an installation or a preparation, an interruption follows the rules of
-  that command.
+- The command asks one question at a time. **Up** and **Down** move, **Enter** chooses, **Esc** goes back to the
+  previous question or, at the first question and while waiting, pauses. **Ctrl+C** pauses at any moment. Pausing prints
+  how to resume and leaves everything as it is. During an installation or a preparation, an interruption follows the
+  rules of that command.
 - The highlight does not wrap around the list. Keys typed before a question appears are discarded.
-  **Ctrl+Z** does nothing while a question is open or the command waits.
+  **Ctrl+Z** and **Ctrl+\\** do nothing while a question is open or the command waits.
+- A terminal that closes pauses too: the command writes nothing more to it and exits 0.
 - `SIGTERM` and `SIGHUP` pause too. `--open` and `--no-open` work as for `aira dashboard`. The command never passes the
   sign-in link to the browser opener.
 - It uses the terminal's own colors, marks the highlighted choice with a character and not by color alone, honors
@@ -93,6 +131,11 @@ a refused installation directory. An attached but disconnected Hermes profile an
 `next` set to `aira attach-hermes` or `aira doctor`. Without a terminal, `next` is the command or dashboard page of the
 current step.
 
+Docker can run a container without its published ports after a start that failed on a taken port. A repeated setup
+cannot repair that container. The command then ends with `repair_required`, exit 4, and prints the one Docker command
+that recreates it from the installation's own files; the data stays. A setup that leaves such a container keeps its own
+code, and the command prints the same remedy.
+
 ## Synthetic Journey
 
 `bun run test:journey` creates a disposable installation in a private directory with its own ports and project, and
@@ -103,7 +146,11 @@ fake WhatsApp library in it, and installs an image built from the checkout inste
 containers, the core, the runtime, the pinned bridge and the dashboard are real. The journey is not part of
 `bun run test`.
 
-It passes only when the first message stays unanswered, one approval opens one chat, the second message gets exactly one
-reply, a restart repeats nothing, and a neighboring installation has not changed. It also covers Esc and resume at every
-step, a missing Docker, an occupied port, a failed apply, an expired code, a declined request and a failed delivery. A
-passing journey says nothing about real WhatsApp delivery, and its output says so.
+Every Docker call of the journey and of its CLI runs goes to one local daemon, resolved once and reached over a Unix
+socket. The base image must already be on that daemon. A list or a log that cannot be read fails the journey; it is
+never read as empty. When something is left, the journey keeps its directory and names what is left.
+
+It passes only when the first message stays unanswered, one approval opens one chat, a message sent as the terminal
+instructs gets exactly one reply, a restart repeats nothing, and a neighboring installation has not changed. It also
+covers Esc and resume at every step, a missing Docker, an occupied port, a failed apply, an expired code, a declined
+request and a failed delivery. A passing journey says nothing about real WhatsApp delivery, and its output says so.

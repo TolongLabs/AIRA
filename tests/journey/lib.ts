@@ -32,6 +32,23 @@ export async function sh(cmd: string, args: string[], options: { cwd?: string; e
 }
 export const docker = (...args: string[]) => sh('docker', args)
 
+/** Sends every later Docker call, the CLI's included, to one local engine that answers. */
+export async function pinDaemon() {
+  const context = process.env['DOCKER_CONTEXT']
+  const host =
+    (!context && process.env['DOCKER_HOST']) ||
+    (await docker(
+      ...['context', 'inspect', '--format', '{{(index .Endpoints "docker").Host}}'],
+      ...(context ? ['--', context] : [])
+    ))
+  check(host.startsWith('unix://'), 'the journey needs a local Docker engine')
+  process.env['DOCKER_HOST'] = host
+  delete process.env['DOCKER_CONTEXT']
+  // A selected builder may run on another machine.
+  process.env['BUILDX_BUILDER'] = 'default'
+  await docker('info', '--format', '{{.ID}}')
+}
+
 export function check(value: unknown, what: string): asserts value {
   if (!value) throw new Error('not true: ' + what)
 }
@@ -125,6 +142,15 @@ export class Terminal {
   }
 }
 
+/** What Docker printed, or nothing at all when it failed: a failed list is never an empty one. */
+export function dockerAnswer(args: string[]): string | undefined {
+  try {
+    return execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  } catch {
+    return undefined
+  }
+}
+
 export const installations: Installation[] = []
 const commands = new Set<ReturnType<typeof execFile>>()
 export function stopCommands() {
@@ -159,6 +185,7 @@ export class Installation {
       PATH: process.env['PATH'],
       LANG: 'C.UTF-8',
       TERM: 'xterm',
+      DOCKER_HOST: process.env['DOCKER_HOST'],
       HOME: user,
       XDG_DATA_HOME: join(user, 'data'),
       XDG_CONFIG_HOME: join(user, 'config'),
@@ -288,13 +315,20 @@ export class Installation {
     await until('the bridge to read the message', () => this.inRuntime('test -f /tmp/journey/inbox.json || echo read'))
   }
 
-  /** Every log of this installation, and the operation log of its CLI runs. */
+  /** Every log of this installation, and the operation log of its CLI runs. A log that must exist and cannot be read
+   *  fails: its secrets are not known to be absent. */
   async logs() {
-    const names = [this.core, this.runtime, this.provider].filter(Boolean)
+    const names = [
+      existsSync(join(this.home, 'compose.yml')) && this.core,
+      existsSync(join(this.home, 'whatsapp', 'compose.yml')) && this.runtime,
+      this.provider
+    ].filter((name): name is string => !!name)
     const texts = await Promise.all(
       names.map(async (name) => {
-        const out = await exec('docker', ['logs', name], { maxBuffer: 16 * 1024 * 1024 }).catch(() => undefined)
-        return { name, text: out ? out.stdout + out.stderr : '' }
+        const out = await exec('docker', ['logs', name], { maxBuffer: 16 * 1024 * 1024 }).catch(() => {
+          throw new Error('the log of ' + name + ' could not be read')
+        })
+        return { name, text: out.stdout + out.stderr }
       })
     )
     const operations = join(this.env['XDG_STATE_HOME']!, 'aira', 'operations.jsonl')
@@ -309,15 +343,9 @@ export class Installation {
       .map((name) => readFileSync(join(dir, name), 'utf8').trim())
   }
 
-  /** Removes what this installation made, by its own names only. Returns what is left. */
+  /** Removes what this installation made, by its own names only. Returns what is left, or could not be listed. */
   remove(): string[] {
-    const quiet = (args: string[]) => {
-      try {
-        return execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
-      } catch {
-        return ''
-      }
-    }
+    const quiet = dockerAnswer
     if (this.provider) quiet(['rm', '-f', '-v', this.provider])
     const left: string[] = []
     if (!this.project) return left
@@ -330,11 +358,12 @@ export class Installation {
       })
       quiet(['compose', '-p', project, 'down', '-v', '-t', '5'])
       const found = list()
-      for (const id of found.containers.split('\n').filter(Boolean)) quiet(['rm', '-f', '-v', id])
-      for (const id of found.networks.split('\n').filter(Boolean)) quiet(['network', 'rm', id])
-      for (const [kind, ids] of Object.entries(list())) if (ids) left.push(`${kind} of ${this.name}`)
+      for (const id of found.containers?.split('\n').filter(Boolean) ?? []) quiet(['rm', '-f', '-v', id])
+      for (const id of found.networks?.split('\n').filter(Boolean) ?? []) quiet(['network', 'rm', id])
+      for (const [kind, ids] of Object.entries(list()))
+        if (ids !== '') left.push(`${ids === undefined ? 'unlisted ' : ''}${kind} of project ${project}`)
     }
-    if (this.provider && quiet(['ps', '-aq', '--filter', `name=^${this.provider}$`])) left.push('provider')
+    if (this.provider && quiet(['ps', '-aq', '--filter', `name=^${this.provider}$`]) !== '') left.push(this.provider)
     return left
   }
 }

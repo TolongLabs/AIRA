@@ -743,7 +743,51 @@ def staged_ports(known, site_port=None, core_port=None):
                  for flag, key in ((site_port, "AIRA_SITE_PORT"), (core_port, "AIRA_PORT")))
 
 
-def _fresh(home, manifest, opts, checks, warnings, operation_id):
+class PlanChanged(Exception):
+    """What the owner reviewed is no longer what a setup would apply."""
+
+
+@dataclass(frozen=True)
+class Reviewed:
+    """The installation plan as its owner saw it (docs/trd/guided-start.md#start-rules). `run_setup` applies exactly
+    this or raises PlanChanged. `foreign` says whether another directory's file runs this installation's project."""
+    home: Path
+    installId: str | None
+    image: str
+    sitePort: int
+    corePort: int
+    foreign: object
+
+    def identity(self, home, manifest):
+        if (manifest.installId if manifest else None) != self.installId or (manifest and self.foreign(home, manifest)):
+            raise PlanChanged()
+
+    def values(self, image, site, core):
+        if (image, site, core) != (self.image, self.sitePort, self.corePort):
+            raise PlanChanged()
+
+
+def plan_values(home, manifest, image=None, bindings=None, site_port=None, core_port=None):
+    """(image, site port, core port) that a setup of this installation uses now. `bindings` are those of a service that
+    is not stopped. An invalid image reference is refused here, before anyone shows it."""
+    if manifest and manifest.stage == "installed":
+        return manifest.imageId, manifest.sitePort, manifest.corePort
+    known = compose.parse_env_file(home / ".env")
+    planned = planned_image(known, image)
+    compose.split_image_ref(planned)
+    if bindings and 9890 in bindings and 9881 in bindings:
+        return planned, bindings[9890][1], bindings[9881][1]
+    return (planned, *pick_ports(*staged_ports(known, site_port, core_port)))
+
+
+def _fresh(home, manifest, opts, checks, warnings, operation_id, reviewed=None):
+    if reviewed:
+        # Before the first write.
+        live = {}
+        if manifest and (home / "compose.yml").exists() and compose.service_running(
+                compose.ps_entries(home, manifest.project)):
+            live = compose.published_bindings(home, manifest.project)
+        reviewed.values(*plan_values(home, manifest, opts.image, live, opts.site_port, opts.core_port))
     known = compose.parse_env_file(home / ".env")
     image = planned_image(known, opts.image)
     management, release = management_for_ref(image)
@@ -764,6 +808,8 @@ def _fresh(home, manifest, opts, checks, warnings, operation_id):
     # Do not silently move a staged port on resume, but accept an explicit pre-commit repair override.
     explicit_site, explicit_core = staged_ports(known, opts.site_port, opts.core_port)
     site, core = pick_ports(explicit_site, explicit_core)
+    if reviewed:
+        reviewed.values(image, site, core)
     _runtime(opts, warnings)
     template, config = launcher.template_sources(opts.repo_root)
     if not template or not config:
@@ -795,6 +841,9 @@ def _fresh(home, manifest, opts, checks, warnings, operation_id):
             attempted.update((site, core))
             site, core = pick_ports(explicit_site, explicit_core, attempted)
             atomic_write_text(home / ".env", stage_env(_fresh_values(home, image, site, core)))
+            if reviewed:
+                # The retried ports are saved. Nothing starts on them before their owner has seen them.
+                reviewed.values(image, site, core)
     try:
         verified = _verify(home, manifest, "standalone", manifest.project, checks, warnings)
         if verified[0][9881][1] != core or verified[0][9890][1] != site:
@@ -850,7 +899,7 @@ def refuse_foreign_target(home):
                              recovery="Choose a new empty installation directory.")
 
 
-def run_setup(opts):
+def run_setup(opts, reviewed=None):
     op = operations.new_operation_id()
     timer = operations.Timer()
     home = manifest = None
@@ -870,19 +919,23 @@ def run_setup(opts):
         stage = "plan"
         with DeployLock(home):
             manifest = read_manifest(home)
+            if reviewed:
+                reviewed.identity(home, manifest)
             if manifest and manifest.mode == "standalone" and os.path.lexists(home / "update.json"):
                 raise conflict_error("repair_required", "An unfinished update needs recovery.",
                                      recovery="Run aira update; it recovers the prior pinned image before starting another candidate.")
             if manifest and manifest.stage == "prepared":
-                result = _fresh(home, manifest, opts, checks, warnings, op)
+                result = _fresh(home, manifest, opts, checks, warnings, op, reviewed)
             elif looks_like_install(home):
                 for name in ("compose.yml", ".env", "config.yml"):
                     check_owned(home / name, "deployment file")
                     if not (home / name).is_file():
                         raise conflict_error("config_invalid", "An existing deployment input is missing.")
+                if reviewed:
+                    reviewed.values(*plan_values(home, manifest))
                 result = _existing(home, manifest, opts, checks, warnings, op)
             else:
-                result = _fresh(home, None, opts, checks, warnings, op)
+                result = _fresh(home, None, opts, checks, warnings, op, reviewed)
     except KeyboardInterrupt:
         err = operational_error("operation_interrupted", "Setup was interrupted.", stage, "Run aira setup to resume.")
         result = _failed_setup(home, err, op, checks, warnings)
