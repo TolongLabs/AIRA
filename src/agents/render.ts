@@ -187,7 +187,8 @@ const quietAfter = 30
 
 function state(row: SessionRow, now: Date): string {
   const minutes = minutesQuiet(row, now)
-  const seen = `Last Seen ${age(minutes)} Ago`
+  // No longer than the labels the list had before, so the text limit keeps the same rows.
+  const seen = `Seen ${age(minutes)}`
   if (minutes >= quietAfter) return seen
   switch (row.state) {
     case 'working':
@@ -210,6 +211,15 @@ function letter(index: number): string {
 }
 
 export function renderList(input: ListInput): string {
+  // The size limit costs the extras first: the signed-in apps, then the Not Active part. Never a row or an update.
+  const full = layout(input, true)
+  if (full.length <= 3900) return full
+  const bare = { ...input, empty: [] }
+  const split = layout(bare, true)
+  return split.length <= 3900 ? split : layout(bare, false)
+}
+
+function layout(input: ListInput, split: boolean): string {
   const { sessions, now, page = 1, groupId, groups = [], missed = [], empty = [] } = input
   const group = groupId !== undefined
   const rows = sessions.flatMap((row) => {
@@ -224,14 +234,9 @@ export function renderList(input: ListInput): string {
     : undefined
   if (!rows.length) {
     if (group) return '*No Sessions Shared Here*'
-    return [
-      '*No Sessions Yet*',
-      ...empty.map(signedIn),
-      'To See A Session Here, Ask Your Agent To Check In With AIRA',
-      updates
-    ]
-      .filter(Boolean)
-      .join('\n\n')
+    const hints = empty.map((app) => '\n\n' + signedIn(app)).join('')
+    const title = '*No Sessions Yet*' + hints + (hints ? '\n\n' : '\n')
+    return [title + 'Open Your Agent And Ask It To Check In With AIRA', updates].filter(Boolean).join('\n\n')
   }
   const start = (page - 1) * 20
   const pages = Math.ceil(rows.length / 20)
@@ -252,7 +257,7 @@ export function renderList(input: ListInput): string {
     const number = start + index + 1
     const title = group ? '' : `${code(row.machine)} · ${apps[row.app]}`
     // A later page keeps its stored numbers, so they can be out of order here after a fresh check-in.
-    const quiet = !group && minutesQuiet(row, now) >= quietAfter
+    const quiet = split && !group && minutesQuiet(row, now) >= quietAfter
     let block = blocks.findLast((other) => other.quiet === quiet)
     if (block?.title !== title) {
       block = { title, items: [], quiet }

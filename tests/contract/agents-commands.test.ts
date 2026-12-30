@@ -362,3 +362,43 @@ it('drops the signed-in apps before it drops a missed update', () => {
   f.storage.tx((db) => db.prepare('DELETE FROM agent_outcome').run())
   expect(f.dmReply('/dev')).toContain('Signed In')
 })
+
+it('shows all twenty sessions, not the app hints, when no update is waiting', () => {
+  const f = fixture()
+  f.storage.tx((db) => {
+    db.prepare('DELETE FROM agent_session').run()
+    const connect = db.prepare(
+      "INSERT INTO agent_connection VALUES (?,'owner','app',?,'codex','fixture','active',NULL,?,?,NULL)"
+    )
+    connect.run('full', 'm'.repeat(64), f.at, f.at)
+    for (const id of ['spare-1', 'spare-2', 'spare-3', 'spare-4', 'spare-5', 'spare-6'])
+      connect.run(id, id.padEnd(64, 'y'), f.at, f.at)
+    for (let i = 0; i < 20; i++)
+      f.store.checkIn(db, 'full', {
+        clientSessionId: 'crowd-session-' + i,
+        name: 'n'.repeat(40),
+        project: 'p'.repeat(40),
+        state: 'idle'
+      })
+  })
+  f.advance(10 * 60000)
+  f.refresh()
+  const body = f.dmReply('/dev')!
+  expect(body.length).toBeLessThanOrEqual(3900)
+  expect(body.match(/\d+\. \*n/g)).toHaveLength(20)
+  expect(body).not.toContain('Signed In')
+})
+
+it('shows the oldest batch of 68 cancellations with an empty connection, then acknowledges it', () => {
+  const f = fixture()
+  f.storage.tx((db) => {
+    db.prepare('DELETE FROM agent_session').run()
+    const add = db.prepare("INSERT INTO agent_outcome VALUES(?,'owner',?,'cancelled',?)")
+    for (let i = 0; i < 68; i++) add.run('message-' + i, String(i).padStart(31, 'x'), f.at)
+    add.run('later', 'later one', new Date(+f.runtime.now() + 1000).toISOString())
+  })
+  const body = f.dmReply('/dev')!
+  expect(body.length).toBeLessThanOrEqual(3900)
+  expect(body.match(/x{29}/g)).toHaveLength(68)
+  expect(f.last().about).toBe(f.at)
+})
