@@ -247,7 +247,7 @@ export function createCommands(runtime: AgentRuntime, options: Options) {
         )
       }
       if (!sessions.length && !machines(db, subjectId).length)
-        return reply({ kind: 'setup', commands: setupCommands(runtime.config.publicUrl) })
+        return reply({ kind: 'setup', apps: setupCommands(runtime.config.publicUrl) })
       const { body, about } = listBody(db, subjectId, sessions, groups, now, page, runtime.timeZone)
       return slash(body, about)
     }

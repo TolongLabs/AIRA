@@ -266,8 +266,14 @@ describe('slash replies', () => {
       '*Machine Disconnected*\n├ Machine: `mac-laptop`\n├ Agents: Claude Code, Codex\n├ Sessions Removed: 3\n└ Waiting Messages: 1 Deleted'
     ],
     [
-      { kind: 'setup', commands: ['sample add', 'sample start'] },
-      '*No Agents Connected*\nOn Your Computer, In One Project:\n`sample add`\n`sample start`'
+      {
+        kind: 'setup',
+        apps: [
+          { app: 'claude-code', commands: ['sample add', 'sample start'] },
+          { app: 'codex', commands: ['other add', 'other start'] }
+        ]
+      },
+      '*Connect Your Coding Agent*\nGet a message here when your agent finishes or needs you. Reply to answer it.\n\n*1. Add AIRA*\nRun the two lines for your app, on the computer where it works.\n\n- *Claude Code* (in your project folder)\n`sample add`\n`sample start`\n- *Codex*\n`other add`\n`other start`\n\n*2. Approve It*\nYour browser opens. Name your computer, then send me the code it shows.\n\n*3. Finish*\nGo back to the browser and choose *Finish*.\n\nNeed help? Send `/dev help`'
     ],
     [{ kind: 'notAllowed' }, '*Not Available To You Yet*\nAsk The Person Who Runs This Bot'],
     [{ kind: 'missing', item: 'Session', value: '9' }, '*No Session 9*\nSend `/dev` For The List'],

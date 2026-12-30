@@ -1,11 +1,16 @@
 import type { Db } from '../storage/database.js'
 import { allowedDm } from './membership.js'
 import { problems } from './problems.js'
-import { renderHelp } from './render.js'
+import { type AppSetup, renderHelp } from './render.js'
 import type { Actor, AgentRuntime, AgentsService, Store } from './types.js'
 
-export function setupCommands(publicUrl: string): [string, string] {
-  return [`claude mcp add --transport http aira ${publicUrl}/mcp`, 'claude mcp login aira']
+export function setupCommands(publicUrl: string): AppSetup[] {
+  const url = publicUrl + '/mcp'
+  return [
+    { app: 'claude-code', commands: [`claude mcp add --transport http aira ${url}`, 'claude mcp login aira'] },
+    { app: 'codex', commands: [`codex mcp add aira --url ${url}`, 'codex mcp login aira'] },
+    { app: 'opencode', commands: [`opencode mcp add aira --url ${url}`, 'opencode mcp auth aira'] }
+  ]
 }
 
 type Speaker = Exclude<Actor, { door: 'mcp' }>
@@ -59,9 +64,9 @@ export function createFacts(runtime: AgentRuntime, store: Store): Pick<AgentsSer
       if (topic === 'help') return renderHelp()
       if (topic === 'setup') {
         return {
-          commands: setupCommands(runtime.config.publicUrl),
+          apps: setupCommands(runtime.config.publicUrl),
           steps:
-            'In one project run both commands. Follow the browser steps in your DM, check the name and choose Finish.'
+            'Run both commands for one app, in a terminal on the computer where it works. For Claude Code, use the project folder. The browser opens: name the computer and send the code it shows in this DM. Then go back to the browser, check the name and choose Finish.'
         }
       }
       return runtime.storage.read((db) => {
