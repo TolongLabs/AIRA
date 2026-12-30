@@ -183,13 +183,13 @@ function SetupList({ setup, refresh }: { setup: ReturnType<typeof useSetup>; ref
               {setup.progress.next !== 'whatsapp' && <SetupControl setup={setup} />}
             </div>
           )}
-          <ConfirmFailure failure={setup.failed} />
         </>
       ) : setup.error ? (
         <SetupUnavailable error={setup.error} reload={refresh} />
       ) : (
         <Loading>Loading setup progress…</Loading>
       )}
+      <ConfirmFailure failure={setup.failed} />
     </section>
   )
 }

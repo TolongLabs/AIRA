@@ -87,23 +87,49 @@ describe('the setup store', () => {
     expect(store.get().failed).toBeUndefined()
   })
 
-  it('drops a failure with a new confirmation and with its credential', async () => {
-    const drops = [(store: ReturnType<typeof fixture>['store']) => void store.confirm(), credentialFeed.refused]
-    for (const drop of [...drops, credentialFeed.replaced]) {
-      const { store, confirms } = fixture()
-      void store.confirm()
-      confirms[0]!.reject(incomplete)
-      await settle()
-      expect(store.get().failed).toBe(incomplete)
-      drop(store)
-      expect(store.get().failed).toBeUndefined()
-    }
-    const { store, confirms } = fixture()
+  it('keeps a failure until completion or a new confirmation, whatever the credential', async () => {
+    const { store, reads, confirms } = fixture()
+    store.subscribe(() => undefined)
     void store.confirm()
-    credentialFeed.replaced()
-    confirms[0]!.reject(incomplete)
+    credentialFeed.refused()
+    credentialFeed.renewed()
+    // The transport has sent it again under the new credential, and the core could not store it.
+    const failure = new CoreError(503, 'setup_unavailable')
+    confirms[0]!.reject(failure)
     await settle()
+    credentialFeed.replaced()
+    for (const call of reads) call.resolve(open)
+    await settle()
+    expect(store.get()).toMatchObject({ failed: failure, progress: open })
+    void store.confirm()
     expect(store.get().failed).toBeUndefined()
+  })
+
+  it('withdraws what a refused or replaced credential asked for', async () => {
+    const { store, reads } = fixture()
+    void store.read()
+    credentialFeed.refused()
+    reads[0]!.resolve(open)
+    await settle()
+    expect(store.get()).toMatchObject({ progress: undefined, error: { status: 401 } })
+    void store.read()
+    credentialFeed.replaced()
+    reads[1]!.resolve(open)
+    await settle()
+    expect(store.get().progress).toBeUndefined()
+  })
+
+  it('tells a view that opens later that an answer was asked for before it', async () => {
+    const { store, reads } = fixture()
+    void store.read()
+    const opened = store.asked()
+    void store.read()
+    reads[0]!.resolve(open)
+    await settle()
+    expect(store.get().from > opened).toBe(false)
+    reads[1]!.resolve(disconnected)
+    await settle()
+    expect(store.get().from > opened).toBe(true)
   })
 
   it('sends one confirmation at a time', () => {
@@ -123,8 +149,9 @@ describe('the setup store', () => {
 
   /* One confirmation beside two reads and another tab's confirmation, in every order. The core answers a read with
      what is stored when it serves it, which may be long before the answer arrives. What was delivered is counted here
-     and not taken from the store. With a damaged record a completion arrives as a failure that names it. */
-  it('never misses, takes back or contradicts a completion, in any order', async () => {
+     and not taken from the store: the page shows the answer that was asked for last of all that were delivered. With a
+     damaged record a completion arrives as a failure that names it. */
+  it('never misses, takes back or contradicts a completion, and shows the newest answer, in any order', async () => {
     const steps = ['send1', 'serve1', 'answer1', 'send2', 'serve2', 'answer2', 'press', 'store', 'reply', 'other']
     const after: Record<string, string> = {
       serve1: 'send1',
@@ -142,9 +169,17 @@ describe('the setup store', () => {
       let stored = open
       const calls: Record<string, Call> = {}
       const served: Record<string, SetupProgress> = {}
+      const asked = new Map<Call, number>()
+      let newest: { at: number; answer: unknown } | undefined
       const deliver = async (call: Call, progress: SetupProgress) => {
-        if (broken && progress === complete) call.reject(damaged)
-        else call.resolve(progress)
+        // Each answer is its own object, so that the one shown can be told apart.
+        const answer = broken && progress === complete ? new CoreError(503, 'x', undefined, true) : { ...progress }
+        const at = asked.get(call)!
+        // A failed confirmation is no reading of the setup.
+        const reading = call !== confirms[0] || !(answer instanceof CoreError)
+        if (reading && (!newest || at > newest.at)) newest = { at, answer }
+        if (answer instanceof CoreError) call.reject(answer)
+        else call.resolve(answer)
         await settle()
       }
       let evidence = false
@@ -154,6 +189,7 @@ describe('the setup store', () => {
         const state = store.get()
         expect(state.completedBy !== undefined, label).toBe(evidence)
         expect(state.failed !== undefined, label).toBe(failure && !evidence)
+        expect(state.error ?? state.progress, label).toBe(newest?.answer)
         const shown = setupProgress(state)
         if (shown) expect(shown.state, label).toBe(evidence ? 'complete' : 'open')
       }
@@ -162,12 +198,15 @@ describe('the setup store', () => {
         if (name.startsWith('send')) {
           void store.read()
           calls[n] = reads.at(-1)!
+          asked.set(calls[n], asked.size)
         } else if (name.startsWith('serve')) served[n] = stored
         else if (name.startsWith('answer')) {
           evidence ||= served[n] === complete
           await deliver(calls[n]!, served[n]!)
-        } else if (name === 'press') void store.confirm()
-        else if (name === 'store') stored = refused ? stored : complete
+        } else if (name === 'press') {
+          void store.confirm()
+          asked.set(confirms[0]!, asked.size)
+        } else if (name === 'store') stored = refused ? stored : complete
         else if (name === 'other') stored = complete
         else {
           evidence ||= !refused
@@ -178,6 +217,7 @@ describe('the setup store', () => {
           else await deliver(confirms[0]!, complete)
           expect(reads).toHaveLength(before + 1)
           calls.automatic = reads.at(-1)!
+          asked.set(calls.automatic, asked.size)
         }
         check()
       }

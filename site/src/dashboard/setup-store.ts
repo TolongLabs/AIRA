@@ -1,22 +1,21 @@
 import { CoreError, core, type SetupProgress } from '../lib/core.js'
-import { createAnswerGuard } from './answer-guard.js'
 import { credentialFeed } from './credential.js'
 
 /* The one copy of the setup answers in this page (docs/trd/site.md#setup-progress). Every view draws from it, so that
    an answer one view asked for cannot contradict a newer one that another view read. No React. */
 
 export interface SetupState {
-  /** The newest answer, or the failure of the newest read. */
+  /** The answer, or the failure, that was asked for last of all that arrived. */
   progress?: SetupProgress
   error?: unknown
-  /** Advances with each answer or failure applied. */
-  version: number
+  /** When it was asked for, as `asked()` counts. A view that opened later does not show it. */
+  from: number
   /** Completion is permanent and belongs to the installation: any answer the core gave proves it, whatever its order
    *  or the credential of now. Nothing else outlives a newer answer. */
   completedBy?: 'owner' | 'existing'
   /** The credential epoch of a confirmation that is out. */
   confirming?: string
-  /** Why the last confirmation failed. It goes with completion, a new confirmation and its credential. */
+  /** Why the last confirmation failed. It goes with completion and with a new confirmation. */
   failed?: unknown
 }
 
@@ -24,30 +23,31 @@ export function createSetupStore(source: {
   read: () => Promise<SetupProgress>
   confirm: () => Promise<SetupProgress>
 }) {
-  let state: SetupState = { version: 0 }
+  let state: SetupState = { from: 0 }
   const views = new Set<() => void>()
-  const guard = createAnswerGuard({ readsDuringWrites: true })
+  let asked = 0
+  /** Everything asked for up to here belongs to a credential that was refused or replaced. */
+  let withdrawn = 0
 
   function set(change: Partial<SetupState>) {
     state = { ...state, ...change }
     for (const changed of views) changed()
   }
-  const apply = (progress?: SetupProgress, error?: unknown) => set({ progress, error, version: state.version + 1 })
 
-  function learn({ progress, error }: { progress?: SetupProgress; error?: unknown }) {
+  /** Takes what any answer proves, and tells whether the rest of it is newer than what is shown. */
+  function learn(from: number, { progress, error }: { progress?: SetupProgress; error?: unknown }) {
     const completedBy = progress?.completedBy ?? (error instanceof CoreError && error.completed ? 'owner' : undefined)
     if (completedBy && !state.completedBy) set({ completedBy, failed: undefined })
+    return from > Math.max(state.from, withdrawn)
   }
 
   async function read() {
-    const current = guard.read()
+    const from = ++asked
     try {
       const progress = await source.read()
-      learn({ progress })
-      if (current()) apply(progress)
+      if (learn(from, { progress })) set({ progress, error: undefined, from })
     } catch (error) {
-      learn({ error })
-      if (current()) apply(undefined, error)
+      if (learn(from, { error })) set({ progress: undefined, error, from })
     }
   }
 
@@ -55,17 +55,13 @@ export function createSetupStore(source: {
     const epoch = credentialFeed.epoch()
     if (state.confirming === epoch) return
     set({ confirming: epoch, failed: undefined })
-    const settled = guard.write()
-    /** The milestones and the failure of an answer that outlived its credential are not shown. */
-    const counts = () => epoch === credentialFeed.epoch()
+    const from = ++asked
     try {
       const progress = await source.confirm()
-      learn({ progress })
-      if (settled() && counts()) apply(progress)
+      if (learn(from, { progress })) set({ progress, error: undefined, from })
     } catch (error) {
-      settled()
-      learn({ error })
-      if (counts() && !state.completedBy) set({ failed: error })
+      learn(from, { error })
+      if (!state.completedBy) set({ failed: error })
     }
     if (state.confirming === epoch) set({ confirming: undefined })
     credentialFeed.written(source.read)
@@ -74,14 +70,12 @@ export function createSetupStore(source: {
   const again = () => void (views.size && read())
   credentialFeed.subscribe({
     refused() {
-      guard.withdraw()
-      set({ failed: undefined })
-      apply(undefined, new CoreError(401, 'owner_token_required'))
+      withdrawn = ++asked
+      set({ progress: undefined, error: new CoreError(401, 'owner_token_required'), from: ++asked })
     },
     renewed: again,
     replaced() {
-      guard.withdraw()
-      set({ failed: undefined })
+      withdrawn = ++asked
       again()
     },
     written(changed) {
@@ -91,6 +85,7 @@ export function createSetupStore(source: {
 
   return {
     get: () => state,
+    asked: () => asked,
     subscribe(changed: () => void): () => void {
       views.add(changed)
       return () => void views.delete(changed)

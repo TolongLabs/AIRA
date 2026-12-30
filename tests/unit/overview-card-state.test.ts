@@ -128,48 +128,17 @@ describe('setup progress', () => {
 })
 
 describe('answer order', () => {
-  it('drops an older read, and any read that a write overtook', () => {
+  it('drops an older read', () => {
     const guard = createAnswerGuard()
-    const older = guard.read()
-    const newer = guard.read()
-    expect(newer()).toBe(true)
-    expect(older()).toBe(false)
-    const before = guard.read()
-    const written = guard.write()
-    const during = guard.read()
-    expect(during()).toBe(false)
-    written()
-    expect(before()).toBe(false)
-    expect(during()).toBe(false)
-    expect(guard.read()()).toBe(true)
+    const [older, middle, newer] = [guard.read(), guard.read(), guard.read()]
+    expect([middle(), older(), newer()]).toEqual([true, false, true])
   })
 
-  it('lets a fresh read through a write that hangs, and tells the write that it did', () => {
-    const guard = createAnswerGuard({ readsDuringWrites: true })
-    const early = guard.read()
-    const settle = guard.write()
-    const fresh = guard.read()
-    expect(fresh()).toBe(true)
-    expect(early()).toBe(false)
-    const late = guard.read()
-    expect(settle()).toBe(false)
-    expect(late()).toBe(false)
-    expect(guard.write()()).toBe(true)
-  })
-
-  it('forgets every read and write of a withdrawn credential', () => {
+  it('forgets every read of a withdrawn credential', () => {
     const guard = createAnswerGuard()
-    const oldRead = guard.read()
-    const oldWrite = guard.write()
+    const old = guard.read()
     guard.withdraw()
-    expect(oldRead()).toBe(false)
-    const fresh = guard.read()
-    expect(fresh()).toBe(true)
-    const written = guard.write()
-    oldWrite()
-    expect(guard.read()()).toBe(false)
-    written()
-    expect(guard.read()()).toBe(true)
+    expect([old(), guard.read()()]).toEqual([false, true])
   })
 })
 

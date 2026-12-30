@@ -385,9 +385,9 @@ The strip and the progress list follow these rules:
   already in use.
 - The dashboard checks the shape of each setup answer, including that `next` is the first unfinished item. A
   malformed one is a failed read with Retry.
-- Every view draws from one copy of the setup answers. A view shows only what was read since it opened.
-- Readbacks and confirmations are ordered. An answer that is older than one already applied is dropped, and a
-  confirmation is followed by a fresh read. A confirmation that hangs hides no read that started after it.
+- Every view draws from one copy of the setup answers. A view shows only what was asked for since it opened.
+- Readbacks and confirmations are ordered by when they were asked for. An answer older than one already applied is
+  dropped, and a confirmation is followed by a fresh read. A confirmation hides no read that started after it.
 - Completion alone is permanent: the strip stays hidden afterwards. It counts as soon as any
   answer of the core reports it, also an overtaken or failed one or one sent under an earlier credential, and then no view offers the confirmation again. A later failed or malformed read still shows on
   Service Health with Retry, without the milestones of the earlier answer.
@@ -403,9 +403,10 @@ The strip and the progress list follow these rules:
 - A 403 for the page's address or origin says that the core refused the address, on every card, on Service Health and
   after a confirmation. It never blames the owner token.
 - A failed confirmation is shown beside the setup steps, worded about the past: the core did not accept it, or it may
-  not have been recorded. The words go with completion, a new confirmation, or a refused or replaced credential.
+  not have been recorded. That stays true whatever is read later and under whichever credential, so the words go only
+  with completion or a new confirmation, and also show while the progress itself is unavailable.
 - A sign-in in another tab answers the prompt that is open here, and the waiting requests go on with it. Every
-  credential change there also retires the reads and confirmations that are out here and reads again. A confirmation
+  credential change there also retires the milestones of the reads and confirmations that are out here and reads again. A confirmation
   that hangs holds its button only under the credential it was sent with.
 - The host commands on Service Health name `--protocol v2` for a typed route, because the host command refuses to guess.
   It shows no command while health cannot be read.

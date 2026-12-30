@@ -621,7 +621,7 @@ step('never lets a late confirm answer overwrite a newer readback', async (core)
   await core.listed('WhatsApp Route: Not Done').waitFor({ timeout: 5_000 })
 })
 
-step('drops the refusal of a confirmation that a newer sign-in replaced', async (core) => {
+step('keeps the failure of a confirmation through a new sign-in', async (core) => {
   const { page, token } = core
   await core.reply()
   await core.nav('System')
@@ -642,13 +642,10 @@ step('drops the refusal of a confirmation that a newer sign-in replaced', async 
   release()
   await settled
   await fresh
-  await page.waitForTimeout(300)
-  expect(await page.locator('[role="status"], [role="alert"]').allInnerTexts()).not.toContainEqual(
-    expect.stringMatching(/setup/i)
-  )
+  await page.getByText('did not accept that confirmation').waitFor({ timeout: 5_000 })
 })
 
-step('drops the refusal of a confirmation after another tab replaced the credential', async (core) => {
+step('keeps the failure of a confirmation after another tab replaced the credential', async (core) => {
   const { page, token } = core
   await core.reply()
   await core.nav('System')
@@ -671,8 +668,7 @@ step('drops the refusal of a confirmation after another tab replaced the credent
   release()
   await settled
   await fresh
-  await page.waitForTimeout(300)
-  expect((await toasts.allInnerTexts()).join(' ')).not.toMatch(/that confirmation/i)
+  await toasts.filter({ hasText: 'did not accept that confirmation' }).first().waitFor({ timeout: 5_000 })
 })
 
 step('shows a confirmation from another tab while its own hangs', async (core) => {
@@ -757,6 +753,42 @@ step('shows a stored confirmation although a newer read was still open and the n
   expect(await page.getByRole('button', { name: 'I received the reply' }).count()).toBe(0)
 })
 
+step('warns of an unrecorded confirmation while the progress is unavailable', async (core) => {
+  const { page, strip } = core
+  await core.reply()
+  await page.route(/\/owner-api\/core\/setup/, (route) => route.abort())
+  await strip.getByRole('button', { name: 'I received the reply' }).click()
+  await strip.getByText('Setup Progress Unavailable', { exact: true }).waitFor({ timeout: 5_000 })
+  await strip.getByText('may not have been recorded').waitFor({ timeout: 5_000 })
+  await core.nav('System')
+  await core.progress.getByText('may not have been recorded').waitFor({ timeout: 5_000 })
+})
+
+step('shows no older milestones in a view that opened after they were asked for', async (core) => {
+  const { page, strip } = core
+  await core.reply()
+  const late = held()
+  let reads = 0
+  await page.route(setupRoute, async (r) => {
+    // The first read is served while the route is connected and arrives late. Every later one hangs.
+    if (reads++) return
+    const response = await r.fetch()
+    await late.gate
+    await r.fulfill({ response })
+  })
+  await strip.waitFor()
+  await core.refocus()
+  await expect.poll(() => reads).toBe(1)
+  await core.nav('System')
+  await expect.poll(() => reads).toBe(2)
+  const arrived = page.waitForResponse(setupRoute)
+  late.release()
+  await arrived
+  await page.waitForTimeout(300)
+  await core.progress.getByText('Loading setup progress…').waitFor()
+  expect(await core.listed('WhatsApp Route').count()).toBe(0)
+})
+
 step('keeps the sign-in open after an empty submission', async (core) => {
   const { page, token } = core
   const seen: (string | undefined)[] = []
@@ -812,10 +844,7 @@ step('takes a sign-in from another tab and drops what the old credential left', 
   const settled = page.waitForResponse(setupRoute + '/confirm')
   release()
   await settled
-  await page.waitForTimeout(300)
-  expect((await page.locator('[role="status"], [role="alert"]').allInnerTexts()).join(' ')).not.toMatch(
-    /that confirmation/i
-  )
+  await page.getByText('did not accept that confirmation').waitFor({ timeout: 5_000 })
   await page.unroute(setupRoute + '/confirm')
 
   // A read that is out belongs to the old credential too, and a confirmation that hangs holds back no newer read.
@@ -830,7 +859,9 @@ step('takes a sign-in from another tab and drops what the old credential left', 
     await held
     await r.fulfill({ json: { ...old, milestones: { ...old.milestones, model: false }, next: 'model' } })
   })
-  await page.route(setupRoute + '/confirm', () => undefined)
+  // It hangs for good. Removing the route instead can let the held request through to the core.
+  let confirms = 0
+  await page.route(setupRoute + '/confirm', (r) => (confirms++ ? r.continue() : undefined))
   await core.refocus()
   await expect.poll(() => reads).toBe(1)
   await confirm.click()
@@ -842,7 +873,6 @@ step('takes a sign-in from another tab and drops what the old credential left', 
   await page.waitForTimeout(300)
   expect(await core.listed('Reply Model: Not Done').count()).toBe(0)
   await page.unroute(setupRoute)
-  await page.unroute(setupRoute + '/confirm')
   await core.route('connect')
   await core.refocus()
   // The confirmation that hangs under the old credential holds no control.
