@@ -497,6 +497,23 @@ The core runs them as turns in their chat, with the bound character and the chat
 - The core never sends a late reply on its own. The bridge's loopback `POST /send` route would allow it, but by then
   the gateway has sent the failure line, and a late reply would arrive out of order.
 
+#### While the Legacy Photo Route Is On
+
+`gateway/aira_legacy_photo.py` asks the core about every message of an authorized sender before Hermes sees it. An
+unanswered question must not lose the message:
+
+- The helper repeats the identical `ingress` once a second for 22 seconds from arrival, with 5 seconds for each
+  attempt. The core keeps one decision for each chat and message id, so a repeat changes nothing.
+- The wait is off the gateway's poll loop after at most 1 second. Later messages of the same chat queue behind the
+  waiting one, in order. Other chats continue. A redelivery of a waiting or released message is consumed.
+- `pass` releases the message to Hermes once. `owned` keeps it in the core, and it never reaches Hermes.
+- Without an answer the message is never released. The chat gets the `brain.failure` line, quoting the message, once
+  for each unanswered run. The helper keeps asking for 10 minutes, so a photo request is still delivered; a late
+  `pass` ends silently.
+- A gateway stop sends the same line for each chat that is still waiting. The message text is held only in memory: the
+  WhatsApp user must send it again. A killed gateway loses a waiting message without a line.
+- A standalone photo route does not wait or queue. Its helper consumes an unanswered message as before.
+
 ### Chat Flags File
 
 The gateway still owns two per-chat behaviours: voice notes and passive emoji reactions. The core owns the settings

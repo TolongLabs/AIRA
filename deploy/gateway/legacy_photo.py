@@ -1,7 +1,8 @@
 """Owner legacy Hermes v0.19.1 photo transport (installed as gateway/aira_legacy_photo.py).
 
 The core owns admission and the one-time claim. This helper owns only the native
-attempt and its evidence. No ordinary conversation fallback after an uncertain admission.
+attempt and its evidence. No ordinary conversation fallback after an uncertain admission: an unanswered
+message waits, and only an explicit pass releases it (docs/trd/system.md#while-the-legacy-photo-route-is-on).
 """
 from __future__ import annotations
 
@@ -37,6 +38,12 @@ MAX_JOURNAL = 8 * 1024 * 1024
 MAX_EVENTS = 4096
 MAX_PENDING = 64
 RECOVERY_SECONDS = 600
+HOLD_SECONDS = 22  # as long as the gateway retries an ordinary turn against an unreachable core
+RETRY_SECONDS = 1
+INLINE_SECONDS = 1  # the most one admission may hold the poll loop, and with it every chat
+BEAT_SECONDS = 5
+POST_SECONDS = 5  # one attempt: a frozen core accepts the connection and never answers
+FAILURE_LINE = "Sorry, I can't answer right now. Please try again in a moment."
 RETENTION_SECONDS = 90 * 24 * 3600
 IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png"}
 DOCUMENT_TYPES = {"application/pdf": "report.pdf", "text/markdown": "report.md"}
@@ -227,7 +234,7 @@ def _config():
 
 def _post(config, action, payload):
     limit = MAX_RESPONSE if action == "claim" else 65536
-    connection = http.client.HTTPConnection("127.0.0.1", config["port"], timeout=5)
+    connection = http.client.HTTPConnection("127.0.0.1", config["port"], timeout=POST_SECONDS)
     try:
         body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         if len(body) > 256 * 1024:
@@ -496,6 +503,13 @@ class LegacyPhoto:
         self.task = None
         self.records = None
         self.receipt_tasks = set()
+        # Waiting messages by chat, in arrival order. Event text stays in memory only.
+        self.held = {}
+        self.drains = {}
+        self.told = set()
+        self.inline = None  # the binding the poll loop is waiting on
+        self.seen = {}  # waiting or released after a wait, oldest first: a redelivery is consumed
+        self.beat = None
 
     def queue_ordinary_receipt(self, route_key, receipt):
         if len(self.receipt_tasks) >= MAX_PENDING:
@@ -611,12 +625,117 @@ class LegacyPhoto:
         if hmac.compare_digest(record["evidence"], _evidence(config, payload)):
             self.ingress[_event_key(binding)] = payload
 
+    async def _admit(self, config, payload):
+        return _manifest(await asyncio.to_thread(_post, config, "ingress", payload))
+
+    def _settle(self, item, response):
+        """Record the core's decision. True only for a pass: Hermes may then have the event."""
+        key, event, payload, config = item["key"], item["event"], item["payload"], item["config"]
+        if response["disposition"] != "pass":
+            self.records[key]["owned"] = True
+            self.records[key]["final"] = response["phase"] == "final"
+            self._save()
+            self.ready[key] = response
+            self.ingress.pop(key, None)
+            return False
+        del self.records[key]
+        self.ingress.pop(key, None)
+        self._save()
+        if (self.configuration is _config and payload["provenance"] == "authored"
+                and getattr(event, "_aira_ordinary_unmodified", False)):
+            try:
+                event._aira_ordinary_pass = OrdinaryPass(self, event, item["binding"], config)
+            except Exception:
+                pass  # receipt bookkeeping cannot consume an explicit pass
+        return True
+
+    def _hold(self, item):
+        chat = item["binding"]["chat"]
+        self.seen[item["key"]] = None
+        self.held.setdefault(chat, []).append(item)
+        if chat not in self.drains:
+            self.drains[chat] = asyncio.create_task(self._drain(chat))
+
+    def _queue_behind(self, event, key, binding):
+        """An event that needs no admission still may not overtake its chat's waiting messages."""
+        if binding["chat"] not in self.held:
+            return False
+        self._hold({"event": event, "key": key, "binding": binding, "payload": None})
+        return True
+
+    async def _resolve(self, item):
+        """Repeat the identical ingress until the core decides or the gateway would have given up."""
+        attempt = item["attempt"]
+        while True:
+            response = await (attempt or self._admit(item["config"], item["payload"]))
+            attempt = None
+            if response is not None:
+                return "release" if self._settle(item, response) else "owned"
+            if time.monotonic() >= item["deadline"]:
+                return "unanswered"
+            await asyncio.sleep(RETRY_SECONDS)
+
+    async def _release(self, item):
+        """Hand a passed event to the stock dispatch that follows the patched poll loop's consume()."""
+        event, binding = item["event"], item["binding"]
+        if self.adapter._is_sender_authorized(binding["sender"], binding["kind"], binding["chat"]) is not True:
+            return
+        kind = getattr(event, "message_type", None)
+        if getattr(kind, "value", kind) == "text" and getattr(self.adapter, "_text_batch_delay_seconds", 0) > 0:
+            self.adapter._enqueue_text_event(event)
+        else:
+            await self.adapter.handle_message(event)
+
+    async def _say(self, binding):
+        """The gateway's own line for an unreachable core. Plain text, never the photo sender."""
+        try:
+            try:
+                from brain import failure
+                line = failure.for_exception(TimeoutError())
+            except Exception:
+                line = FAILURE_LINE
+            await asyncio.wait_for(self.adapter.send(binding["chat"], line, reply_to=binding["mid"]), 5)
+        except Exception:
+            pass
+
+    async def _drain(self, chat):
+        queue = self.held[chat]
+        while queue:
+            item = queue[0]
+            try:
+                result = "release" if item["payload"] is None else await self._resolve(item)
+            except Exception:
+                result = "unanswered"
+            # Off the queue before any send, so that a stop cannot report a message twice.
+            queue.pop(0)
+            self.admitting.discard(item["key"])
+            try:
+                if result == "release":
+                    self.told.discard(chat)
+                    await self._release(item)
+                elif result == "owned":
+                    self.told.discard(chat)
+                elif chat not in self.told:
+                    self.told.add(chat)
+                    await self._say(item["binding"])
+            except Exception:
+                await self._say(item["binding"])
+        del self.held[chat], self.drains[chat]
+        self.told.discard(chat)
+        if len(self.seen) > MAX_EVENTS:
+            waiting = {item["key"] for queue in self.held.values() for item in queue}
+            for key in list(self.seen)[:len(self.seen) - MAX_EVENTS]:
+                if key not in waiting:
+                    del self.seen[key]
+
     async def handle(self, event):
         """True means consume; False leaves the original Hermes path unchanged."""
         active = self.active()
         try:
             records = self._load()
             for key in _possible_keys(event):
+                if key in self.seen and key not in records:
+                    return True
                 if key in records:
                     if active and key not in self.admitting:
                         self._remember_redelivery(event, records[key])
@@ -650,13 +769,13 @@ class LegacyPhoto:
             if len(records) >= MAX_EVENTS or sum("binding" in record for record in records.values()) >= MAX_PENDING:
                 # No durable admission fence can be allocated. Do not attempt
                 # v3 at all; ordinary paired core ingress cannot grant a photo.
-                return False
+                return self._queue_behind(event, key, binding)
             if self.preflight is not None:
                 gate = self.preflight(event)
                 if gate == "skip":
                     return True  # the existing runner hook already owns this event
                 if gate != "eligible" or _binding(event, profile) != {k:v for k,v in binding.items() if k != "routeId"}:
-                    return False
+                    return self._queue_behind(event, key, binding)
             payload = {**binding, **self.ingress_evidence(event)}
             records[key] = {"created": int(time.time()), "binding": binding, "attempts": {},
                             "final": False, "owned": False, "imageAllowed": payload["provenance"] == "authored",
@@ -664,28 +783,31 @@ class LegacyPhoto:
             self._save()  # durable before asking core to own this event
             self.ingress[key] = payload
             self.admitting.add(key)
+            item = {"event": event, "key": key, "binding": binding, "config": config, "payload": payload,
+                    "deadline": time.monotonic() + HOLD_SECONDS, "attempt": None}
             try:
-                response = _manifest(await asyncio.to_thread(_post, config, "ingress", payload))
-                if response is not None and response["disposition"] == "pass":
-                    del records[key]
-                    self.ingress.pop(key, None)
-                    self._save()
-                    if (self.configuration is _config and payload["provenance"] == "authored"
-                            and getattr(event, "_aira_ordinary_unmodified", False)):
-                        try:
-                            event._aira_ordinary_pass = OrdinaryPass(self, event, binding, config)
-                        except Exception:
-                            pass  # receipt bookkeeping cannot consume an explicit pass
-                    return False
-                if response is not None:
-                    records[key]["owned"] = True
-                    records[key]["final"] = response["phase"] == "final"
-                    self._save()
-                    self.ready[key] = response
-                    self.ingress.pop(key, None)
+                if binding["chat"] not in self.held:
+                    item["attempt"] = asyncio.create_task(self._admit(config, payload))
+                    # A core already known to be silent gets no more of the poll loop's time.
+                    if self.configuration is _config:
+                        self.inline = binding
+                        await asyncio.wait({item["attempt"]}, timeout=0 if self.held else INLINE_SECONDS)
+                        if self.inline is None:
+                            return True  # a gateway stop reported it during the wait
+                        self.inline = None
+                    else:
+                        await item["attempt"]  # a standalone route cannot take the event back later
+                    if item["attempt"].done() and item["attempt"].result() is not None:
+                        return not self._settle(item, item["attempt"].result())
+                if self.configuration is _config:
+                    if getattr(self.adapter, "_shutting_down", False):
+                        await self._say(binding)
+                    else:
+                        self._hold(item)
                 return True
             finally:
-                self.admitting.discard(key)
+                if key not in self.seen:
+                    self.admitting.discard(key)
         except Exception:
             # No exception or malformed response is authority to run the old photo sender.
             return active or self.path.exists()
@@ -851,18 +973,61 @@ class LegacyPhoto:
             await self.advance()
             await asyncio.sleep(1)
 
+    def _write_beat(self):
+        """Evidence for the deploy that a helper which holds messages is running this route now."""
+        try:
+            if self.configuration is not _config or not self.active() or not self.compatible():
+                return
+            config = self.configuration()
+            self._load()
+            if config["profile"] != self._home_profile():
+                return
+            target = Path(os.environ["AIRA_PHOTO_TOKEN_FILE"]).absolute().parent / "gateway-helper.json"
+            fd, path = tempfile.mkstemp(prefix=".aira-helper-", dir=target.parent)
+            try:
+                with os.fdopen(fd, "w") as handle:
+                    os.fchmod(handle.fileno(), 0o644)  # no secret: the deploy must be able to read it
+                    json.dump({"schemaVersion": 1, "routeId": config["routeId"]}, handle)
+                os.replace(path, target)
+            finally:
+                if os.path.exists(path):
+                    os.unlink(path)
+        except Exception:
+            pass  # no evidence: the deploy keeps deferring
+
+    async def _beat(self):
+        # Its own task: a long native delivery must not look like a stopped helper.
+        written = None
+        while True:
+            if written is None or time.monotonic() - written >= BEAT_SECONDS:
+                self._write_beat()
+                written = time.monotonic()
+            await asyncio.sleep(min(1, BEAT_SECONDS))
+
     def start(self):
-        if (self.active() or self.path.exists()) and not getattr(self.adapter, "_shutting_down", False) and (self.task is None or self.task.done()):
-            self.task = asyncio.create_task(self._run())
+        if (self.active() or self.path.exists()) and not getattr(self.adapter, "_shutting_down", False):
+            if self.task is None or self.task.done():
+                self.task = asyncio.create_task(self._run())
+            if self.beat is None or self.beat.done():
+                self.beat = asyncio.create_task(self._beat())
 
     async def stop(self):
-        if self.task is not None:
-            self.task.cancel()
-            try:
-                await self.task
-            except asyncio.CancelledError:
-                pass
-            self.task = None
+        tasks = [task for task in (self.task, self.beat, *self.drains.values()) if task is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self.task = self.beat = None
+        # The bridge is still up here. Say so for each chat whose messages will not survive the process.
+        held, self.held, self.drains = self.held, {}, {}
+        for queue in held.values():
+            for item in queue:
+                self.admitting.discard(item["key"])
+        waiting = [queue[-1]["binding"] for chat, queue in held.items() if queue and chat not in self.told]
+        if self.inline is not None:
+            waiting.append(self.inline)
+            self.inline = None
+        await asyncio.gather(*(self._say(binding) for binding in waiting))
+        self.told.clear()
         if self.receipt_tasks:
             await asyncio.gather(*tuple(self.receipt_tasks), return_exceptions=True)
 
