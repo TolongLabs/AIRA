@@ -413,13 +413,15 @@ it('keeps a refusal until both reads succeed and the owner chooses again', async
       await route.fulfill({ status: 500, json: { error: 'internal' } })
     })
     await refusal.getByRole('button', { name: 'Reload', exact: true }).click()
-    // Running, then failed: the refusal stays and nothing can be approved, even after another choice.
+    // Running, then failed: the refusal and its preview stay, and no other choice or approval is taken.
     await refusal.getByText('That character is not loaded.').waitFor()
-    await at.choose('example · built in')
+    const picker = block.getByRole('button', { name: /^Character, / })
+    expect(await picker.isDisabled()).toBe(true)
     expect(await approve.isDisabled()).toBe(true)
     held.open()
     await block.getByText('could not refresh', { exact: false }).waitFor()
-    await at.choose('example · built in')
+    expect(await picker.isDisabled()).toBe(true)
+    expect(await block.locator('dd').nth(1).textContent()).toBe('sample')
     await refusal.getByText('That character is not loaded.').waitFor()
     expect(await approve.isDisabled()).toBe(true)
 
@@ -721,14 +723,18 @@ it('keeps a late refusal and its preview on a chat that another tab activated', 
     })
     await approve.click()
     await renameChat(page, 'Fixture Chat', 'Fixture Renamed')
+    const header = page.locator('.chat-context small')
+    expect(await header.textContent()).toBe('Direct Chat · Replies Not Confirmed')
     answer.open()
     const refusal = block.getByRole('alert')
     await refusal.getByText('Replies are already on for this chat.', { exact: false }).waitFor({ timeout: 8_000 })
     expect(await block.locator('dd').nth(1).textContent()).toBe('example')
     expect(await page.getByRole('switch', { name: 'Replies in this chat' }).count()).toBe(0)
+    expect(await header.textContent()).toBe('Direct Chat · Replies Not Confirmed')
     await refusal.getByRole('button', { name: 'Reload', exact: true }).click()
     await block.waitFor({ state: 'hidden' })
     await page.getByRole('switch', { name: 'Replies in this chat' }).waitFor()
+    expect(await header.textContent()).toBe('Direct Chat · Replies On')
   } finally {
     await at.close()
   }
@@ -776,7 +782,7 @@ for (const [name, answer] of [
   }, 120_000)
 }
 
-it('keeps what the status reread returned when the next read fails', async () => {
+it('keeps what the status reread returned when a newer read fails first', async () => {
   const at = await standalone()
   try {
     const { page, block } = at
@@ -786,15 +792,28 @@ it('keeps what the status reread returned when the next read fails', async () =>
     const radio = page.getByRole('radio', { name: /sample$/ })
     await radio.waitFor()
     elsewhere(at).off()
+    const reread = gate()
     let reads = 0
-    await page.route(CHATS, (route) => (reads++ ? route.fulfill(down) : route.continue()))
+    await page.route(CHATS, async (route) => {
+      if (reads++) return route.fulfill(down)
+      const response = await route.fetch()
+      await reread.opened
+      await route.fulfill({ response })
+    })
     await radio.click()
+    await expect.poll(() => reads).toBe(1)
+    await page.getByPlaceholder('auto').fill('ms')
+    await page.getByRole('button', { name: 'Save language', exact: true }).click()
+    await expect.poll(() => reads).toBe(2)
+    reread.open()
     await expect.poll(() => radio.isChecked(), { timeout: 8_000 }).toBe(true)
-    await page.getByText('Nothing is saved until you turn replies on', { exact: false }).waitFor()
+    await page.getByText('Nothing is saved until you turn replies on', { exact: false }).waitFor({ timeout: 8_000 })
     expect(await page.getByText(/Replies On/).count()).toBe(0)
     expect(character()).toBe('"example"')
     await page.getByRole('tab', { name: 'Access' }).click()
     expect(await block.locator('dd').nth(1).textContent()).toBe('sample')
+    await block.getByText('could not refresh', { exact: false }).waitFor()
+    expect(await at.approve.isDisabled()).toBe(true)
   } finally {
     await at.close()
   }
@@ -825,13 +844,15 @@ for (const gone of ['other', 'sample'])
   it(`keeps focus and highlight on one option when a reload removes ${gone}, with sample focused`, async () => {
     const at = await standalone()
     try {
-      const { page, block, approve } = at
+      const { page, block } = at
       addPack(at.root, 'other')
       addPack(at.root, 'sample')
       await page.goto(at.settings + '#access')
       await at.choose('sample · uploaded')
-      await page.route(STATUS, (route) => route.fulfill({ status: 409, json: { error: 'stale_character' } }))
-      await approve.click()
+      await page.route(CHATS, (route) => route.fulfill(down))
+      await renameChatOnly(page, 'Fixture Chat', 'Fixture Renamed')
+      await block.getByText('could not refresh', { exact: false }).waitFor()
+      await page.unroute(CHATS)
       const held = gate()
       await page.route('**/owner-api/core/characters', async (route) => {
         await held.opened
@@ -869,3 +890,149 @@ it('keeps the starter in view when the uploaded packs fill the list', async () =
     await at.close()
   }
 }, 120_000)
+/** Saves a label without waiting for the chat to be read back. */
+async function renameChatOnly(page: Page, from: string, to: string) {
+  const label = page.getByLabel('Label for ' + from)
+  await label.fill(to)
+  await label.press('Enter')
+}
+
+for (const [name, answer, refused] of [
+  ['a 409 cut off inside its body', { status: 409, contentType: 'application/json', body: '{"er' }, false],
+  ['a 429 the server list does not hold', { status: 429, json: { error: 'slow_down' } }, true]
+] as const) {
+  it(`takes ${name} as ${refused ? 'a refusal that keeps its preview' : 'an unknown result'}`, async () => {
+    const at = await standalone()
+    try {
+      const { page, block, approve } = at
+      addPack(at.root, 'sample')
+      await page.goto(at.settings + '#access')
+      await at.choose('example · built in')
+      await page.route(STATUS, (route) => route.fulfill(answer))
+      await page.route(CHATS, (route) => route.fulfill(down))
+      await approve.click()
+      const alert = block.getByRole('alert')
+      await alert.getByText(refused ? 'slow_down' : 'not confirmed', { exact: false }).waitFor({ timeout: 8_000 })
+      expect(await block.getByRole('button', { name: /^Character, / }).isDisabled()).toBe(true)
+      expect(await approve.isDisabled()).toBe(true)
+    } finally {
+      await at.close()
+    }
+  }, 120_000)
+}
+
+it('keeps a conflict draft while the preview takes no choice', async () => {
+  const at = await standalone()
+  try {
+    const { page, block, approve } = at
+    addPack(at.root, 'sample')
+    const character = answering(at)
+    const other = elsewhere(at)
+    await page.goto(at.settings + '#character')
+    const radio = page.getByRole('radio', { name: /sample$/ })
+    await radio.waitFor()
+    other.language('ms')
+    await radio.click()
+    const apply = page.getByRole('button', { name: 'Apply my draft', exact: true })
+    await apply.waitFor()
+    other.off()
+    await page.getByRole('tab', { name: 'Access' }).click()
+    await renameChat(page, 'Fixture Chat', 'Fixture Renamed')
+    const answer = gate()
+    await page.route(STATUS, async (route) => {
+      await answer.opened
+      await route.abort('connectionreset')
+    })
+    await approve.click()
+    await expect.poll(() => apply.isDisabled(), { timeout: 8_000 }).toBe(true)
+    await page.route(CHATS, (route) => route.fulfill(down))
+    answer.open()
+    await block.getByText('not confirmed', { exact: false }).waitFor()
+    await block.getByRole('button', { name: 'Retry', exact: true }).waitFor()
+    expect(await apply.isDisabled()).toBe(true)
+    expect(character()).toBe('"example"')
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('reports a failed refresh on an active chat and offers Retry', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    answering(at)
+    await page.goto(at.settings + '#access')
+    await page.getByRole('switch', { name: 'Replies in this chat' }).waitFor()
+    await page.route(CHATS, (route) => route.fulfill(down))
+    await renameChatOnly(page, 'Fixture Chat', 'Fixture Renamed')
+    const alert = page.getByRole('alert').filter({ hasText: 'could not refresh' })
+    await alert.waitFor({ timeout: 8_000 })
+    await page.unroute(CHATS)
+    await alert.getByRole('button', { name: 'Retry', exact: true }).click()
+    await alert.waitFor({ state: 'hidden' })
+    await page.getByLabel('Label for Fixture Renamed').waitFor()
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('keeps the option highlighted at opening when a reload puts another before it', async () => {
+  const at = await standalone()
+  try {
+    const { page, block } = at
+    for (let i = 0; i < 9; i++) addPack(at.root, 'pack' + i)
+    await page.goto(at.settings + '#access')
+    await block.getByRole('button', { name: /^Character, / }).waitFor()
+    await page.route(CHATS, (route) => route.fulfill(down))
+    await renameChatOnly(page, 'Fixture Chat', 'Fixture Renamed')
+    await block.getByText('could not refresh', { exact: false }).waitFor()
+    await page.unroute(CHATS)
+    const held = gate()
+    await page.route('**/owner-api/core/characters', async (route) => {
+      await held.opened
+      await route.continue()
+    })
+    await block.getByRole('button', { name: 'Reload', exact: true }).click()
+    await block.getByRole('button', { name: /^Character, / }).click()
+    const highlighted = page.locator('[role="option"][data-active="true"]')
+    expect(await highlighted.textContent()).toContain('pack0 · ')
+    addPack(at.root, 'aaa')
+    held.open()
+    await page.getByRole('option').filter({ hasText: 'aaa · ' }).waitFor()
+    expect(await highlighted.textContent()).toContain('pack0 · ')
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+for (const width of [1440, 320]) {
+  it(`keeps the starter at the visible foot of a long list at ${width} px, clear of the focused option`, async () => {
+    const at = await standalone()
+    try {
+      const { page, block } = at
+      for (let i = 0; i < 50; i++) addPack(at.root, 'pack' + String(i).padStart(2, '0'))
+      await page.setViewportSize({ width, height: 704 })
+      await page.goto(at.settings + '#access')
+      await block.getByRole('button', { name: /^Character, / }).click()
+      const list = page.getByRole('listbox')
+      const starter = page.getByRole('option').filter({ hasText: 'example · built in' })
+      await starter.waitFor()
+      const box = async (target: typeof list) => (await target.boundingBox())!
+      const within = async () => {
+        const [outer, inner] = [await box(list), await box(starter)]
+        expect(inner.y).toBeGreaterThanOrEqual(outer.y - 1)
+        expect(inner.y + inner.height).toBeLessThanOrEqual(outer.y + outer.height + 1)
+      }
+      await within()
+      // Walk down past the fold: the focused option stays above the starter.
+      for (let i = 0; i < 48; i++) await page.keyboard.press('ArrowDown')
+      const focused = page.locator('[role="option"][data-active="true"]')
+      await within()
+      const [current, foot] = [await box(focused), await box(starter)]
+      expect(current.y + current.height).toBeLessThanOrEqual(foot.y + 1)
+      expect(current.y).toBeGreaterThanOrEqual((await box(list)).y - 1)
+    } finally {
+      await at.close()
+    }
+  }, 120_000)
+}

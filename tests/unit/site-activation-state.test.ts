@@ -11,6 +11,7 @@ import {
   notice,
   type Preview,
   reduce,
+  replies,
   type SourceName
 } from '../../site/src/dashboard/activation-state.js'
 import type { CoreCharacter } from '../../site/src/lib/core.js'
@@ -106,12 +107,19 @@ function settleRead(world: World, source: SourceName, at: number, ok: boolean): 
   const open = reads.open.filter((_, index) => index !== at)
   const next = { ...world, reads: { ...world.reads, [source]: { ...reads, open } } }
   if (!ok) return send(next, { type: 'failed', source, n: read.n, error: 'down' })
-  return send(
+  const applied = send(
     next,
     source === 'chats'
       ? { type: 'succeeded', source, n: read.n, chat: facts(read.server) }
       : { type: 'succeeded', source, n: read.n, packs: packs(read.server) }
   )
+  // A success is never lost behind a newer failure, and an older one never replaces a newer one.
+  const newer = read.n > world.page[source].read
+  expect(applied.page[source].read, 'a success was lost or went back').toBe(Math.max(read.n, world.page[source].read))
+  if (source === 'chats')
+    expect(applied.page.chat, 'the wrong success is shown').toEqual(newer ? facts(read.server) : world.page.chat)
+  else expect(applied.page.packs, 'the wrong success is shown').toEqual(newer ? packs(read.server) : world.page.packs)
+  return applied
 }
 
 /** The core's activation rules (src/api/chat-activation.ts), in its order. */
@@ -120,7 +128,7 @@ function handle(world: World): World {
   const { server } = world
   const refuse = (code: string): World => ({
     ...world,
-    write: { sent, answer: { kind: 'refused', code, text: 'refused: ' + code } }
+    write: { sent, answer: { kind: 'refused', text: 'refused: ' + code } }
   })
   if (sent.pack.id === 'a' && sent.pack.revision !== `a${server.packA}`) return refuse('stale_character')
   if (server.status !== 'pending') return refuse('chat_not_pending')
@@ -228,7 +236,10 @@ function check(before: World, after: World): World {
   if (before.unreadSince !== undefined && world.unreadSince === undefined)
     expect(page.phase.name, 'read back, still unread').not.toBe('unread')
 
-  if (world.write || world.unreadSince !== undefined) expect(enabled, 'enabled while unknown or unread').toBe(false)
+  if (world.write || world.unreadSince !== undefined) {
+    expect(enabled, 'enabled while unknown or unread').toBe(false)
+    expect(replies(page), 'a header claim while unknown or unread').toBe('unconfirmed')
+  }
   if (world.unreadSince !== undefined) expect(gated(page), 'block gone while unread').toBe(true)
 
   // "Replies are on" is the done state: only a later read that shows the chat active reaches it.
@@ -253,7 +264,8 @@ function check(before: World, after: World): World {
       expect(notice(page)?.text, 'a refusal is not shown').toContain('refused: ')
       expect(gated(page), 'the block of a refusal is gone').toBe(true)
       expect(enabled, 'enabled over a refusal').toBe(false)
-      if (!refusal.chosen) expect(page.preview, 'the refused preview changed').toBe(refusal.sent)
+      expect(page.preview, 'the refused preview changed').toBe(refusal.sent)
+      if (!read) expect(replies(page), 'a header claim over a refusal').toBe('unconfirmed')
     }
   }
 
