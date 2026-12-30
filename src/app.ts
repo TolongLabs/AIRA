@@ -112,6 +112,8 @@ import { type GroupContextInput, keepGroupMessage, pruneGroupContext } from './t
 import { currentPhotoHistoryLimits } from './turn/photo-window.js'
 import { createTurnService, type TurnService } from './turn/pipeline.js'
 import type { TurnRunner } from './turn/types.js'
+import { createWhatsAppLink, type WhatsAppLink } from './whatsapp/link.js'
+import { loadBundleRegistry } from './whatsapp/protocol.js'
 
 // The service, put together (docs/trd/system.md). One function builds every part in the start-up order of
 // docs/trd/storage.md#start-up-sequence, so the entry point, the tests and the harness run the same core.
@@ -1266,6 +1268,21 @@ export async function createApp(options: AppOptions): Promise<App> {
       if (standaloneModels && modelBoot?.claimed && modelBoot.revision && !activationCommitted)
         standaloneModels.failActivation(modelBoot.revision)
     }
+    let whatsapp: WhatsAppLink | undefined
+    if (standalone) {
+      try {
+        whatsapp = createWhatsAppLink({
+          dataRoot: paths.root,
+          bundleId: loadBundleRegistry().id,
+          buildSha: options.env.AIRA_BUILD_SHA ?? 'unknown',
+          now
+        })
+      } catch {
+        // Damaged private state closes WhatsApp only. The error can quote the file, so it is not logged.
+        logger.error('whatsapp.state_unavailable')
+      }
+    }
+    closers.push(() => whatsapp?.close())
     const chatbotReadyNow = (): boolean =>
       serviceReady &&
       (!standalone ||
@@ -1370,6 +1387,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       installationMode,
       ...(standalone ? { standaloneReadiness } : {}),
       ...(standaloneGateway ? { standaloneGateway } : {}),
+      ...(whatsapp ? { whatsapp } : {}),
       now,
       autofetch,
       ...(standalone
@@ -1446,6 +1464,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       ...(options.onActivationRequested ? { onActivationRequested: options.onActivationRequested } : {}),
       ...(standaloneSetup ? { standaloneSetup } : {}),
       ...(standaloneOwnerToken !== undefined ? { standaloneOwnerToken } : {}),
+      ...(whatsapp ? { whatsapp } : {}),
       ...(env.AIRA_OWNER_API_SOCKET ? { ownerApiSocket: env.AIRA_OWNER_API_SOCKET } : {}),
       ...(env.AIRA_OWNER_API_ORIGIN ? { ownerApiOrigin: env.AIRA_OWNER_API_ORIGIN } : {}),
       ...(options.channelDirectoryPath !== undefined ? { channelDirectoryPath: options.channelDirectoryPath } : {}),

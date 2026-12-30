@@ -16,31 +16,32 @@ built. [Traceability](trd/traceability.md) records what the code at this commit 
 
 ## Modules
 
-| Module                                    | Covers                                                                                                      | File                          |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| [System Architecture](trd/system.md)      | Processes, legacy and standalone gateway contracts, readiness, the tech stack, one turn end to end          | `docs/trd/system.md`          |
-| [Prompt Engine](trd/prompt-engine.md)     | Character packs, prompt blocks, mood detection, reply shape, WhatsApp formatting, stickers                  | `docs/trd/prompt-engine.md`   |
-| [Tools and Commands](trd/tools.md)        | The tool registry, implicit and explicit calls, text commands, feedback sync, external tool servers         | `docs/trd/tools.md`           |
-| [Agents MCP](trd/agents.md)               | Session ownership, login, pickup, cards, retention and the legacy adapter                                   | `docs/trd/agents.md`          |
-| [Memory](trd/memory.md)                   | Typed items, the write path, the judge, scoping, recall, forgetting, migration                              | `docs/trd/memory.md`          |
-| [Media Pipelines](trd/media-pipelines.md) | File and link intake, post recognition and readers, watching, autofetch and delivery                        | `docs/trd/media-pipelines.md` |
-| [Models](trd/models.md)                   | The two transports, turn runners, routing, fallback, spend, standalone saved/applied revisions              | `docs/trd/models.md`          |
-| [Reliability](trd/reliability.md)         | Turn admission, failure kinds, retries, deadlines, mute and quiet enforcement                               | `docs/trd/reliability.md`     |
-| [Records](trd/records.md)                 | Turn records, failure records, logs, redaction, retention                                                   | `docs/trd/records.md`         |
-| [Data and Settings](trd/data.md)          | The SQLite file and tables, the settings hierarchy, configuration files                                     | `docs/trd/data.md`            |
-| [Persistence](trd/storage.md)             | Stores, write promises, restart safety, the disk guard, snapshots, the off-host copy, analytics, migrations | `docs/trd/storage.md`         |
-| [Test Harness](trd/harness.md)            | Test layers, group and media acceptance, recordings, benchmarks, gates and standalone installation smoke    | `docs/trd/harness.md`         |
-| [Research and Reports](trd/research.md)   | `/research` jobs, the findings mold, the PDF offer, the report renderer                                     | `docs/trd/research.md`        |
-| [Owner Site](trd/site.md)                 | The site, owner authority modes, API, character studio and design contract                                  | `docs/trd/site.md`            |
-| [Deployment](trd/deployment.md)           | CI, release image, standalone host CLI, attach and update, legacy deploy and cutover                        | `docs/trd/deployment.md`      |
-| [Traceability](trd/traceability.md)       | Status, code and test paths, and one-line gap per requirement                                               | `docs/trd/traceability.md`    |
+| Module                                              | Covers                                                                                                      | File                           |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| [System Architecture](trd/system.md)                | Processes, legacy and standalone gateway contracts, readiness, the tech stack, one turn end to end          | `docs/trd/system.md`           |
+| [Prompt Engine](trd/prompt-engine.md)               | Character packs, prompt blocks, mood detection, reply shape, WhatsApp formatting, stickers                  | `docs/trd/prompt-engine.md`    |
+| [Tools and Commands](trd/tools.md)                  | The tool registry, implicit and explicit calls, text commands, feedback sync, external tool servers         | `docs/trd/tools.md`            |
+| [Agents MCP](trd/agents.md)                         | Session ownership, login, pickup, cards, retention and the legacy adapter                                   | `docs/trd/agents.md`           |
+| [Memory](trd/memory.md)                             | Typed items, the write path, the judge, scoping, recall, forgetting, migration                              | `docs/trd/memory.md`           |
+| [Media Pipelines](trd/media-pipelines.md)           | File and link intake, post recognition and readers, watching, autofetch and delivery                        | `docs/trd/media-pipelines.md`  |
+| [Models](trd/models.md)                             | The two transports, turn runners, routing, fallback, spend, standalone saved/applied revisions              | `docs/trd/models.md`           |
+| [Reliability](trd/reliability.md)                   | Turn admission, failure kinds, retries, deadlines, mute and quiet enforcement                               | `docs/trd/reliability.md`      |
+| [Records](trd/records.md)                           | Turn records, failure records, logs, redaction, retention                                                   | `docs/trd/records.md`          |
+| [Data and Settings](trd/data.md)                    | The SQLite file and tables, the settings hierarchy, configuration files                                     | `docs/trd/data.md`             |
+| [Persistence](trd/storage.md)                       | Stores, write promises, restart safety, the disk guard, snapshots, the off-host copy, analytics, migrations | `docs/trd/storage.md`          |
+| [Test Harness](trd/harness.md)                      | Test layers, group and media acceptance, recordings, benchmarks, gates and standalone installation smoke    | `docs/trd/harness.md`          |
+| [Research and Reports](trd/research.md)             | `/research` jobs, the findings mold, the PDF offer, the report renderer                                     | `docs/trd/research.md`         |
+| [Owner Site](trd/site.md)                           | The site, owner authority modes, API, character studio and design contract                                  | `docs/trd/site.md`             |
+| [Deployment](trd/deployment.md)                     | CI, release image, standalone host CLI, attach and update, legacy deploy and cutover                        | `docs/trd/deployment.md`       |
+| [Managed WhatsApp Runtime](trd/whatsapp-runtime.md) | The opt-in pinned bridge runtime, private pairing, link protocol and closed-by-default rule                 | `docs/trd/whatsapp-runtime.md` |
+| [Traceability](trd/traceability.md)                 | Status, code and test paths, and one-line gap per requirement                                               | `docs/trd/traceability.md`     |
 
 ## Decisions
 
 | #    | Decision                                                                                                                                                                                                           | Reason                                                                                                                                                       |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | D-1  | The core is a new TypeScript service on Node 24. The existing Python chatbot code is retired at cutover.                                                                                                           | The designs AIRA adopts are proven in TypeScript, and both maintainers can read a small typed codebase.                                                      |
-| D-2  | Legacy Hermes stays at its pinned commit. New standalone installs use only a separately proven public version and adapter.                                                                                         | 55 of 67 local patches fail on current upstream, and upstream ships the same WhatsApp library.                                                               |
+| D-2  | Legacy Hermes stays at its pinned commit. New standalone installs use only a separately proven public version and adapter, or the opt-in [managed runtime](trd/whatsapp-runtime.md) with the pinned bridge alone.  | 55 of 67 local patches fail on current upstream, and upstream ships the same WhatsApp library.                                                               |
 | D-3  | Legacy attaches at its OpenAI-compatible scope-marker seam. Standalone uses authenticated structured local adapter turns.                                                                                          | The original attach remains one address change; native web photos require a separately pinned ingress hook and negotiated route (ADR-0202).                  |
 | D-4  | Hermes's fallback provider list is emptied. The core always returns a deliverable reply.                                                                                                                           | It removes the second agent loop, the duplicate tool set and the second voice.                                                                               |
 | D-5  | One turn runner interface with two implementations: an API runner and a subscription runner.                                                                                                                       | The prompt, tools and cleaning chain stay identical on both transports (PRD FR-32).                                                                          |

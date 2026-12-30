@@ -1,0 +1,191 @@
+# Managed WhatsApp Runtime
+
+An opt-in, separately managed WhatsApp connection for a standalone installation. The owner links a dedicated
+account from the private dashboard. This module owns its lifecycle, states, link protocol and closed-by-default rule.
+
+Status: candidate. All evidence is synthetic. It does not extend the published
+[compatibility evidence](../INSTALL.md#compatibility-evidence), and it proves nothing about a real account.
+
+Contents:
+
+1. [Runtime At a Glance](#runtime-at-a-glance)
+2. [Ownership and Isolation](#ownership-and-isolation)
+3. [Host Commands](#host-commands)
+4. [Pairing States](#pairing-states)
+5. [Owner Routes](#owner-routes)
+6. [Link Protocol](#link-protocol)
+7. [Closed by Default](#closed-by-default)
+8. [Recovery and Removal](#recovery-and-removal)
+
+## Runtime At a Glance
+
+- The runtime is one container on the installation's own image. Its process starts the pinned public Hermes WhatsApp
+  bridge and nothing else from Hermes. There is no Hermes gateway, model, command handler or pairing-code reply in it.
+- The [explicit attachment](deployment.md#hermes-attachment-transaction) of an independent Hermes profile stays
+  available and unchanged. One installation uses one of the two, never both.
+- The core never starts a host process. The host command prepares the runtime. The runtime then asks the core what to do.
+
+## Ownership and Isolation
+
+| Item              | Location                                | Rule                                                                   |
+| ----------------- | --------------------------------------- | ---------------------------------------------------------------------- |
+| Bridge bundle     | `<home>/whatsapp/runtime/<bundleId>/`   | Read-only mount. Content-addressed. Published atomically               |
+| WhatsApp session  | `<home>/whatsapp/session/`              | 0700. The runtime only. Never in a backup, log or API answer           |
+| Compose file      | `<home>/whatsapp/compose.yml`           | Its own Compose project, `<project>-whatsapp`                          |
+| Host receipt      | `<home>/whatsapp/runtime.json`          | 0600. `schemaVersion`, `installId`, `bundleId`, `imageId` and `stage`  |
+| Link credential   | `<data>/standalone/whatsapp-link.token` | 0600. 32 random bytes, separate from the owner and gateway credentials |
+| Binding and state | `<data>/standalone/whatsapp.json`       | 0600. Written by the core only                                         |
+
+The bundle holds the bridge files of Hermes revision `8fc0374447313e276f6b9a2764bfc750190c966a`, each checked against
+a SHA-256 in the reviewed registry, and the packages of the pinned `package-lock.json`. The host downloads the files by
+exact revision. `npm ci --ignore-scripts --omit=dev` runs in a disposable container of the installation's image, so
+every package is checked against the integrity value in the lock. AIRA's image does not contain these packages.
+The registry is the file `dist/src/whatsapp-runtime/bundle.json` of the installed image, and `bundleId` is its SHA-256.
+Its `files` list holds one `path` and `sha256` per file, with no repeated path.
+The host reads it from that image, so the host and the core cannot disagree after an update. The source repository is
+fixed in the host command. A file that differs stops the preparation.
+
+The container runs as the installation's user with a read-only root, no capabilities, `no-new-privileges`, a memory
+limit and no published port. It joins the installation's private Compose network to reach the core. It has no Docker
+socket, no owner credential, no model key and no mount of the data directory. The bridge listens on the container's
+loopback address with a random per-start token.
+
+Preparation never reads, adopts, patches, updates or stops another Hermes installation, profile or container.
+
+## Host Commands
+
+- `aira whatsapp prepare --dry-run` prints the plan and writes nothing: image, bundle, files, download size, disk,
+  Compose project and network.
+- `aira whatsapp prepare --apply` carries out the plan after a TTY confirmation, or with `--yes` when unattended. It
+  holds the installation's `deploy.lock`.
+- `aira whatsapp status` reads the host receipt, the container and the core state. It never prints a code or account.
+- `aira whatsapp remove --apply` stops and removes the runtime and deletes its session after the same confirmation.
+  `--dry-run` lists what it would remove.
+
+Results follow [CLI Results and Commands](deployment.md#cli-results-and-commands). The plan refuses, before any write:
+
+| Condition                                                                  | Code                      | Exit |
+| -------------------------------------------------------------------------- | ------------------------- | ---- |
+| Not a standalone installation, or the core is not healthy                  | `standalone_required`     | 4    |
+| The image does not carry the label `io.tolonglabs.aira.whatsapp-runtime=1` | `image_unsupported`       | 3    |
+| Less than 1 GiB free at the installation                                   | `disk_space`              | 3    |
+| An attached Hermes route exists                                            | `hermes_route_active`     | 4    |
+| `<home>/whatsapp` or the Compose project exists with foreign content       | `whatsapp_state_conflict` | 4    |
+| A download or package fails its hash                                       | `artifact_invalid`        | 1    |
+
+A repeated `--apply` with the same bundle and image changes nothing. An interrupted one leaves `stage: prepared` and
+is safe to repeat. A failure before publication removes only the staged files.
+
+`aira update` moves an existing runtime to the new image after its own commit, under the same lock. A failure there is a
+warning: the update stays, and `aira whatsapp prepare --apply` completes the move. While the runtime and the core differ
+in build or bundle, the core answers with `desired: idle`.
+
+`aira attach-hermes` refuses with `whatsapp_runtime_active` and exit 4 while a host receipt exists.
+
+## Pairing States
+
+```text
+absent -> prepared -> awaiting_scan -> linked_unapproved -> ready
+                          |                  |               |
+                          +-> expired        +-> cancelled   +-> unlinked
+                          +-> cancelled      +-> failed      +-> failed
+                          +-> failed
+```
+
+- `absent`: no runtime has reported. `prepared`: a compatible runtime reports and no account is linked.
+- `awaiting_scan`: one attempt is open. `linked_unapproved`: WhatsApp accepted the link, the pairing process ended, and
+  the owner has not confirmed the account. The bridge does not run in this state.
+- `ready`: the owner confirmed the account. The bridge runs [closed](#closed-by-default). It is not a claim that a chat
+  is approved or that a reply arrived.
+- `expired`, `failed`, `cancelled` and `unlinked` keep a reason code and allow a new attempt.
+
+Each attempt has a random id and a `generation` that only grows. An attempt lives for at most three minutes. A new
+attempt, a cancel or an expiry invalidates every code of the earlier one. An event for another attempt or an earlier
+generation is refused and changes nothing.
+
+The core keeps a code in memory only. It drops the code on replacement, expiry, scan, cancel and shutdown. A restart
+during `awaiting_scan` becomes `failed` with `interrupted`. The reason codes are `interrupted`, `timeout`,
+`owner_cancelled`, `wrong_account`, `logged_out`, `passkey_required`, `runtime_lost`, `bundle_mismatch`,
+`session_missing` and `bridge_exited`.
+
+The binding holds the installation id, the bundle id, the generation and the linked account. When a new link names a
+different account, the core invalidates every grant of the earlier binding before the bridge can start. When the
+running bridge reports an account other than the bound one, the core stops it with `wrong_account`. The dashboard owner
+is never derived from the linked account or from a sender.
+
+## Owner Routes
+
+All routes need the owner credential and the Host and Origin checks of
+[Standalone Owner Authentication](site.md#standalone-owner-authentication). Each answer is `no-store`. A legacy
+installation answers 503 `capability_unavailable`.
+
+| Route                                   | Body                          | Answer                                                                                          |
+| --------------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------- |
+| `GET /owner-api/core/whatsapp`          |                               | `schemaVersion`, `state`, `reason`, `generation`, `attemptId`, `expiresAt`, `online`, `account` |
+| `POST /owner-api/core/whatsapp/pair`    | `{ "expectedGeneration": n }` | 202 with the new attempt; 409 `pairing_in_progress`, `stale_generation` or `runtime_absent`     |
+| `POST /owner-api/core/whatsapp/code`    | `{ "attemptId": id }`         | `size`, `modules` and `expiresAt`; 409 `code_pending`; 410 `code_expired`                       |
+| `POST /owner-api/core/whatsapp/cancel`  | `{ "attemptId": id }`         | The state                                                                                       |
+| `POST /owner-api/core/whatsapp/confirm` | `{ "attemptId": id }`         | The state; 409 `not_linked` or `stale_generation`                                               |
+| `POST /owner-api/core/whatsapp/unlink`  | `{ "expectedGeneration": n }` | The state                                                                                       |
+
+`account` is present for the owner only, in `linked_unapproved` and `ready`, and holds the phone number to compare with
+the bot phone. `modules` is the drawn code as a bit string, row by row. The page draws it and keeps it out of the URL,
+storage, history, titles, alternative text and clipboard. The code request is a POST, so that no cache, prefetch or
+history entry holds it.
+
+The page says that WhatsApp can restrict an automated account and advises a dedicated one. It names the steps on the
+phone: **Settings**, **Linked devices**, **Link a device**. It shows the remaining time as text, and offers Cancel and
+New Code by keyboard.
+
+## Link Protocol
+
+The runtime calls the core's gateway listener with `Authorization: Bearer <link credential>`. The core refuses any
+other credential with 401, and the link credential opens no other route.
+
+`POST /v3/aira/link/sync` runs once a second. The body is strict: `schemaVersion: 3`, `runtimeId`, `bundleId`,
+`buildSha`, `phase` (`idle`, `pairing`, `paired`, `running` or `stopping`), `hasSession`, `attemptId` and `generation`.
+The last two are null when they do not apply. The answer is `desired` (`idle`, `pair`, `run` or `unlink`), `attemptId`
+and `generation`. The runtime stops the bridge when it has had no valid answer for ten seconds, and does not start it
+until one arrives.
+
+`POST /v3/aira/link/event` carries one strict event with `schemaVersion: 3`, `runtimeId`, `attemptId` and `generation`:
+
+| `type`      | Extra fields                            | Effect                                         |
+| ----------- | --------------------------------------- | ---------------------------------------------- |
+| `code`      | `size`, `modules`, `ttlMs` (max 60 000) | Replaces the code in memory                    |
+| `linked`    | `account`                               | `awaiting_scan` becomes `linked_unapproved`    |
+| `connected` | `account`                               | Checks the binding; sets `online`              |
+| `failed`    | `reason`                                | Ends the attempt or the run with a reason code |
+| `unlinked`  |                                         | Confirms that the session is deleted           |
+
+A second runtime id within ten seconds of the first is refused with 409 `runtime_conflict`. One installation never runs
+two bridges for one account.
+
+## Closed by Default
+
+Before each bridge start, the runtime checks every bundle file against the registry, and builds the bridge's
+environment from an empty one. It sets bot mode, an allowlist policy for direct messages with an empty allowlist, a
+disabled group policy, and no owner forwarding, read receipts or debug output. It passes on no inherited variable. The
+session directory must be private and hold only session files. Any difference keeps the bridge stopped.
+
+With these values the pinned bridge rejects every direct message, group message and status before it extracts text,
+downloads media or queues an event. The runtime reads the bridge's output to detect its state. It writes none of that
+output anywhere, because the bridge names chats in it. Runtime logs hold fixed event names and reason codes.
+
+In this module the runtime has no route that sends a message and forwards none. Requests and approvals are a separate
+capability with their own contract.
+
+## Recovery and Removal
+
+- **Restart:** the bridge starts only after the core confirms `ready`, the same generation and the same bundle.
+- **Core stopped:** the bridge stops within ten seconds.
+- **Unlink:** the core invalidates grants and leaves `ready` first. The runtime then stops the bridge, deletes the
+  session and reports `unlinked`. The pinned bridge cannot log a device out, so the phone keeps listing it. The page
+  always tells the owner to remove the device on the phone.
+- **Damaged state:** when the binding file or the link credential is unreadable or invalid, the core still starts and
+  never replaces the file. The owner routes answer 503 `whatsapp_unavailable`. The runtime gets no valid answer, so the
+  bridge stays stopped.
+- **Remove:** touches only the paths and the Compose project in the host receipt. It leaves chats and settings intact.
+- **Restore:** a backup holds the binding and the link credential, never the session. When a runtime reports
+  `hasSession: false` for a linked binding, the core moves it to `unlinked` with `session_missing` and invalidates its
+  grants.

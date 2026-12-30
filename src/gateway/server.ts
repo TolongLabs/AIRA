@@ -11,6 +11,8 @@ import { getChatByWaId } from '../settings/chats.js'
 import { type Storage, StorageError } from '../storage/database.js'
 import type { GroupContextInput } from '../turn/group-context.js'
 import type { TurnService } from '../turn/pipeline.js'
+import { LinkError, type WhatsAppLink } from '../whatsapp/link.js'
+import { LINK_EVENT_PATH, LINK_SYNC_PATH } from '../whatsapp/protocol.js'
 import { type GatewayRequest, MalformedRequestError, parseGatewayRequest } from './request.js'
 import { NO_REPLY, openStream, writeReply } from './response.js'
 import { type StandaloneGateway, StandaloneGatewayError } from './standalone.js'
@@ -46,6 +48,8 @@ export interface GatewayServerOptions {
   standaloneReadiness?: () => StandaloneReadiness
   standaloneGateway?: StandaloneGateway
   photoGateway?: PhotoGateway
+  /** Standalone only. The managed WhatsApp runtime's link routes, with their own credential. */
+  whatsapp?: WhatsAppLink
   /** More fields for the health report, such as the newest snapshot. The updater reads them. */
   health?: () => Record<string, unknown>
   /** Called after each turn request has been answered. It must not throw. */
@@ -70,6 +74,8 @@ const LEGACY_ROUTES = new Set([
 ])
 
 const DEFAULT_MAX_BODY = 20 * 1024 * 1024
+/** A link event holds at most one drawn code of 177 modules a side. */
+const LINK_MAX_BODY = 64 * 1024
 const AUTOFETCH_MAX_BODY = 64 * 1024
 /** Past this the connection is destroyed; between the two the request gets a 400. */
 const AUTOFETCH_READ_LIMIT = 1024 * 1024
@@ -564,6 +570,43 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
     }
   }
 
+  async function linkRequest(request: IncomingMessage, response: ServerResponse, event: boolean): Promise<void> {
+    const link = options.whatsapp
+    response.setHeader('cache-control', 'no-store')
+    if (!link?.authorized(request.headers.authorization)) {
+      response.setHeader('connection', 'close')
+      json(response, 401, { error: { code: 'gateway_auth_required' } }, log)
+      return
+    }
+    if (!options.ready()) {
+      json(response, 503, { error: { code: 'service_unavailable' } }, log)
+      return
+    }
+    try {
+      let input: unknown
+      try {
+        input = JSON.parse(await readBody(request, LINK_MAX_BODY))
+      } catch {
+        json(response, 400, { error: { code: 'gateway_malformed' } }, log)
+        return
+      }
+      if (event) {
+        link.event(input)
+        json(response, 200, { accepted: true }, log)
+      } else {
+        json(response, 200, link.sync(input), log)
+      }
+    } catch (error) {
+      if (error instanceof LinkError) {
+        json(response, error.status, { error: { code: error.code } }, log)
+        return
+      }
+      // The body can name an account, so the error is not logged.
+      log.error('gateway.link_failed')
+      json(response, 500, { error: { code: 'gateway_failed' } }, log)
+    }
+  }
+
   return createServer((request, response) => {
     const path = (request.url ?? '').split('?')[0] ?? ''
     const standalone = options.installationMode === 'standalone'
@@ -638,6 +681,10 @@ export function createGatewayServer(options: GatewayServerOptions): Server {
             json(response, 500, { error: { code: 'gateway_failed' } })
           })
       }
+      return
+    }
+    if (standalone && request.method === 'POST' && (path === LINK_SYNC_PATH || path === LINK_EVENT_PATH)) {
+      void linkRequest(request, response, path === LINK_EVENT_PATH).catch(() => response.destroy())
       return
     }
     const photo = PHOTO_ENDPOINTS.get(path)

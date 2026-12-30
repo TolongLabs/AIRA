@@ -1,0 +1,46 @@
+// Stands in for the pinned bridge.js: the same stdout events and exit codes, driven by files beside it.
+// Every value is invented. The sentinel lines must never reach a log or a file of the runtime.
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const home = dirname(fileURLToPath(import.meta.url))
+const args = process.argv.slice(2)
+const value = (name) => args[args.indexOf('--' + name) + 1]
+const pairOnly = args.includes('--pair-only')
+const session = value('session')
+const emit = (event) => process.stdout.write(JSON.stringify({ ts: Date.now(), ...event }) + '\n')
+const account = () => (existsSync(join(home, 'account')) ? readFileSync(join(home, 'account'), 'utf8') : '1234567890')
+const connected = () =>
+  emit({ event: 'connected', user: { id: account() + ':7@s.whatsapp.net', name: 'sentinel-name' } })
+
+writeFileSync(join(home, 'started.tmp'), JSON.stringify({ pid: process.pid, args, env: process.env, pairOnly }))
+renameSync(join(home, 'started.tmp'), join(home, 'started.json'))
+
+process.stdout.write('sentinel-secret 1234567@s.whatsapp.net\n')
+process.stderr.write('sentinel-secret on stderr\n')
+emit({ event: 'ignored', reason: 'allowlist_mismatch', chatId: '1234567@s.whatsapp.net' })
+process.stdout.write('x'.repeat(70_000) + '\n')
+emit({ event: 'started', session })
+if (pairOnly) emit({ event: 'qr', qr: 'placeholder-pairing-payload' })
+else connected()
+
+setInterval(() => {
+  const path = join(home, 'trigger')
+  if (!existsSync(path)) return
+  const trigger = readFileSync(path, 'utf8')
+  rmSync(path)
+  if (trigger === 'scan') {
+    writeFileSync(join(session, 'creds.json'), '{"sentinel":"sentinel-secret"}')
+    connected()
+    process.exit(0)
+  }
+  if (trigger === 'crash') process.exit(1)
+  if (trigger === 'passkey') process.exit(78)
+  if (trigger === 'logout') {
+    emit({ event: 'error', error: 'logged_out', reason: 401 })
+    process.exit(1)
+  }
+  if (trigger === 'reconnect') connected()
+  if (trigger === 'stubborn') process.on('SIGTERM', () => {})
+}, 10)

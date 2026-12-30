@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "revision": "8fc0374447313e276f6b9a2764bfc750190c966a",
+  "source": "scripts/whatsapp-bridge",
+  "files": [
+    {
+      "path": "allowlist.js",
+      "sha256": "ac7b015ddbb2bfdfcb652d3c414dc626edcf62691740513916c5252a3487f27e"
+    },
+    {
+      "path": "bridge.js",
+      "sha256": "35933c7bab7efddb996ab13c1e8afb70c6ad40595f0d704a1ed1d6afce8d79c5"
+    },
+    {
+      "path": "bridge_auth.js",
+      "sha256": "f02899c503da57731f09f9b2e914de5ee545667cbc8599235e0c56d1e77adaff"
+    },
+    {
+      "path": "bridge_helpers.js",
+      "sha256": "93e3e7500c37f9f7b665e4c76fbc84caea66e5fa9bba4e60f8ac02b5704f3ffc"
+    },
+    {
+      "path": "outbound_ids.js",
+      "sha256": "d022374c0a055eb4b8b60232ee4a6b1c749b78fe828e0b67bcb864e2917d8680"
+    },
+    {
+      "path": "owner_message_gate.js",
+      "sha256": "c1388cfa100d662ca04bca72e003e94c5ec56d87288a7a27ccbbaf6bd8b5f8af"
+    },
+    {
+      "path": "passkey_browser.js",
+      "sha256": "9b0272712a67e7d703ee95c79e20b0ba8c4a84e27fac63674cf162cf5ecd6ad0"
+    },
+    {
+      "path": "passkey_crypto.js",
+      "sha256": "573e24b83c282ff859a736591dc8e294ac234750f738f45549304355c8c72aec"
+    },
+    {
+      "path": "passkey_flow.js",
+      "sha256": "55e6a9b5b002496a30c1b95e6602fab1cbdb263b2690fb4ed98c144fc39d1386"
+    },
+    {
+      "path": "passkey_socket.js",
+      "sha256": "8d99940da7475455f53b35fe3cd11d1d2e1b6475e8bef8b1b68a2c926377dd15"
+    },
+    {
+      "path": "package.json",
+      "sha256": "85756e3e1c0418df3a59a1528ec356bc0c0520d14b5669e377f79e8454477036"
+    },
+    {
+      "path": "package-lock.json",
+      "sha256": "0550d53f216abe159a64cb7dcc410776d01f482ddcc0b4781c6a0d3898b18566"
+    }
+  ]
+}

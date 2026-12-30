@@ -1,0 +1,102 @@
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { z } from 'zod'
+
+// The link protocol shared by the core and the runtime (docs/trd/whatsapp-runtime.md#link-protocol).
+
+export const LINK_SYNC_PATH = '/v3/aira/link/sync'
+export const LINK_EVENT_PATH = '/v3/aira/link/event'
+export const LINK_TOKEN_FILE = 'whatsapp-link.token'
+/** The runtime stops the bridge, and the core counts it as gone, after this long without contact. */
+export const LINK_LOSS_MS = 10_000
+export const CODE_MAX_TTL_MS = 60_000
+
+export const reasonSchema = z.enum([
+  'interrupted',
+  'timeout',
+  'owner_cancelled',
+  'wrong_account',
+  'logged_out',
+  'passkey_required',
+  'runtime_lost',
+  'bundle_mismatch',
+  'session_missing',
+  'bridge_exited'
+])
+export type LinkReason = z.infer<typeof reasonSchema>
+
+const phase = z.enum(['idle', 'pairing', 'paired', 'running', 'stopping'])
+export type RuntimePhase = z.infer<typeof phase>
+
+const generation = z.number().int().nonnegative()
+export const accountSchema = z.string().regex(/^[0-9]{5,20}$/)
+export const bundleIdSchema = z.string().regex(/^[0-9a-f]{64}$/)
+
+export const syncSchema = z.strictObject({
+  schemaVersion: z.literal(3),
+  runtimeId: z.uuid(),
+  bundleId: bundleIdSchema,
+  buildSha: z.string().min(1).max(64),
+  phase,
+  hasSession: z.boolean(),
+  attemptId: z.uuid().nullable(),
+  generation: generation.nullable()
+})
+
+export const answerSchema = z.strictObject({
+  desired: z.enum(['idle', 'pair', 'run', 'unlink']),
+  attemptId: z.uuid().nullable(),
+  generation
+})
+export type LinkAnswer = z.infer<typeof answerSchema>
+
+const event = { schemaVersion: z.literal(3), runtimeId: z.uuid(), attemptId: z.uuid().nullable(), generation }
+// A QR symbol has 21 to 177 modules a side, in steps of four.
+const size = z
+  .number()
+  .int()
+  .min(21)
+  .max(177)
+  .refine((value) => (value - 17) % 4 === 0)
+
+export const eventSchema = z.discriminatedUnion('type', [
+  z
+    .strictObject({
+      ...event,
+      type: z.literal('code'),
+      size,
+      modules: z
+        .string()
+        .max(177 * 177)
+        .regex(/^[01]+$/),
+      ttlMs: z.number().int().positive().max(CODE_MAX_TTL_MS)
+    })
+    .refine((value) => value.modules.length === value.size * value.size),
+  z.strictObject({ ...event, type: z.literal('linked'), account: accountSchema }),
+  z.strictObject({ ...event, type: z.literal('connected'), account: accountSchema }),
+  z.strictObject({ ...event, type: z.literal('failed'), reason: reasonSchema }),
+  z.strictObject({ ...event, type: z.literal('unlinked') })
+])
+export type LinkEvent = z.infer<typeof eventSchema>
+
+const registrySchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  revision: z.string().regex(/^[0-9a-f]{40}$/),
+  source: z.string(),
+  files: z.array(z.strictObject({ path: z.string().regex(/^[A-Za-z0-9_-]+\.(js|json)$/), sha256: bundleIdSchema }))
+})
+
+export interface BundleRegistry {
+  id: string
+  files: Readonly<Record<string, string>>
+}
+
+/** The reviewed registry. `id` is the SHA-256 of the file's exact bytes, as the host CLI computes it. */
+export function loadBundleRegistry(): BundleRegistry {
+  const raw = readFileSync(new URL('../whatsapp-runtime/bundle.json', import.meta.url))
+  const { files } = registrySchema.parse(JSON.parse(raw.toString('utf8')))
+  return {
+    id: createHash('sha256').update(raw).digest('hex'),
+    files: Object.fromEntries(files.map((file) => [file.path, file.sha256]))
+  }
+}
