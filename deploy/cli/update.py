@@ -365,11 +365,11 @@ def _recover_and_report(op: str, err: CommandError, home: Path, manifest, journa
 
 def _move_whatsapp_runtime(args, home: Path, manifest, warnings: list) -> None:
     """Follow a committed update (docs/trd/whatsapp-runtime.md#host-commands). Never fails the update."""
-    if not os.path.lexists(home / "whatsapp" / "runtime.json"):
-        return
-    from . import whatsapp  # whatsapp imports this module
-
     try:
+        if not os.path.lexists(home / "whatsapp" / "runtime.json"):
+            return
+        from . import whatsapp  # whatsapp imports this module
+
         whatsapp.apply(home, manifest, whatsapp.plan(args, home, manifest))
     except (Exception, KeyboardInterrupt) as exc:  # The update is committed, so nothing here may fail it.
         code = exc.code if isinstance(exc, CommandError) else "whatsapp_move_failed"

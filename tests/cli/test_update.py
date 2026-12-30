@@ -387,6 +387,20 @@ class UpdateTests(unittest.TestCase):
                 self.assertEqual(install.read_manifest(self.home).imageId, self.NEW)
                 self.assertEqual(self.active, self.NEW)
 
+    def test_an_interrupt_at_the_first_look_is_a_warning(self):
+        self.runtime_receipt()
+        real = os.path.lexists
+
+        def look(path):
+            if str(path).endswith("whatsapp/runtime.json"):
+                raise KeyboardInterrupt
+            return real(path)
+
+        with patch.object(os.path, "lexists", look):
+            result = self.run_update()
+        self.assertEqual((result["outcome"], len(result["warnings"])), ("ok", 1))
+        self.assertIn("whatsapp_move_failed", result["warnings"][0])
+
     def test_rolled_back_update_leaves_the_runtime(self):
         self.runtime_receipt()
         self.probe_ok = False

@@ -45,7 +45,10 @@ CORE_REASONS = ("interrupted", "timeout", "owner_cancelled", "wrong_account", "l
                 "session_missing", "bridge_exited")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 FILE_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
-TEMP_NAME = re.compile(r"^\.(?:compose\.yml|runtime\.json)\.[A-Za-z0-9_]+$")
+TEMP_NAME = re.compile(r"^\.(?:compose\.yml|runtime\.json)\.[a-z0-9_]{8}$")
+TOKEN = re.compile(rb"^[0-9a-f]{64}\n?$")
+DAEMON = re.compile(r"^[A-Za-z0-9:_-]{8,128}$")
+CREDENTIALS = ("whatsapp-link.token", "owner.token", "gateway.token")
 
 
 class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
@@ -207,8 +210,20 @@ def _check_tree(root, links_below=None):
         elif stat.S_ISLNK(info.st_mode):
             if links_below is None or links_below not in path.parents:
                 raise _conflict()
-        elif not stat.S_ISREG(info.st_mode):
+        elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise _conflict()
+
+
+def _check_session(root):
+    """Only the bridge's own files: single regular *.json entries. A running bridge may replace one meanwhile."""
+    for entry in os.scandir(root):
+        try:
+            info = entry.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if not entry.name.endswith(".json") or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 \
+                or info.st_uid != os.geteuid():
+            raise _conflict("The WhatsApp session directory has foreign content.")
 
 
 def read_receipt(home, manifest):
@@ -219,20 +234,21 @@ def read_receipt(home, manifest):
     try:
         value = json.loads(install.read_owned_text(path, 4096))
         valid = (
-            set(value) == {"schemaVersion", "installId", "bundleId", "imageId", "treeId", "stage"}
+            set(value) == {"schemaVersion", "installId", "daemonId", "bundleId", "imageId", "bundles", "stage"}
             and value["schemaVersion"] == 1 and value["installId"] == manifest.installId
-            and HEX64.fullmatch(value["bundleId"]) and HEX64.fullmatch(value["treeId"])
+            and DAEMON.fullmatch(value["daemonId"]) and value["bundleId"] in value["bundles"]
+            and all(HEX64.fullmatch(part) for pair in value["bundles"].items() for part in pair)
             and install.DIGEST_RE.fullmatch(value["imageId"])
             and value["stage"] in ("prepared", "installed")
         )
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, AttributeError):
         valid = False
     if not valid:
         raise _conflict("The WhatsApp host receipt does not belong to this installation.")
     return value
 
 
-def scan(home, manifest, bundle=None):
+def scan(home, manifest):
     """Read-only ownership check of <home>/whatsapp. Returns the host receipt or None."""
     root = home / "whatsapp"
     if not os.path.lexists(root):
@@ -245,15 +261,11 @@ def scan(home, manifest, bundle=None):
         if name == "runtime":
             _owned(entry, "dir", 0o700)
             for item in entry.iterdir():
-                if not HEX64.fullmatch(item.name):
+                # The receipt names a bundle before it appears, so any other directory is not ours.
+                if receipt is None or item.name not in receipt["bundles"]:
                     raise _conflict()
                 _owned(item, "dir", 0o700)
                 _check_tree(item, links_below=item / "node_modules")
-                # Without a receipt the directory must prove it is ours. Removal has no registry to compare with.
-                if receipt is None and not (
-                        all((item / n).is_file() for n in REQUIRED_FILES) if bundle is None
-                        else item.name == bundle["id"] and _verified(item, bundle)):
-                    raise _conflict()
         elif name.startswith(_stage_prefix(manifest)):
             _owned(entry, "dir", 0o700)
             _check_tree(entry, links_below=entry / "node_modules")
@@ -261,7 +273,7 @@ def scan(home, manifest, bundle=None):
             _owned(entry, "file")
         elif receipt and name == "session":
             _owned(entry, "dir", 0o700)
-            _check_tree(entry)
+            _check_session(entry)
         elif receipt and name in ("compose.yml", "runtime.json"):
             _owned(entry, "file", 0o600)
         else:
@@ -307,23 +319,46 @@ def _compose(home, project, args):
     return _docker(argv + ["--project-name", project] + args)
 
 
-def containers(home, manifest, receipt):
-    """Entries of the runtime's project, after proving the project is ours."""
-    project = project_name(manifest)
+def daemon_id():
+    code, out, _ = _docker(["docker", "info", "--format", "{{.ID}}"], 20)
+    if code != 0 or not DAEMON.fullmatch(out.strip()):
+        raise operational_error("docker_unreachable", "The Docker daemon could not be identified.", "plan",
+                                "Run aira doctor, then retry.", retryable=True)
+    return out.strip()
+
+
+def _inventory(code, out):
+    """A Docker listing, as one JSON list or one object a line. An unreadable one is an error, never empty."""
     try:
-        found = [p for p in compose.projects() if p.get("Name") == project]
-    except compose.RunError as exc:
+        if code != 0:
+            raise ValueError
+        try:
+            value = json.loads(out or "[]")
+            entries = value if isinstance(value, list) else [value]
+        except ValueError:
+            entries = [json.loads(line) for line in out.splitlines() if line.strip()]
+        if not all(isinstance(entry, dict) for entry in entries):
+            raise ValueError
+    except ValueError as exc:
         raise operational_error("docker_unreachable", "Docker state could not be verified.", "plan",
                                 "Run aira doctor, then retry.", retryable=True) from exc
+    return entries
+
+
+def containers(home, manifest, receipt):
+    """Entries of the runtime's project, after proving the daemon and the project are ours."""
+    project = project_name(manifest)
+    if receipt and daemon_id() != receipt["daemonId"]:
+        raise _conflict("The WhatsApp runtime was prepared on another Docker daemon.")
+    code, out, _ = _docker(["docker", "compose", "ls", "--all", "--format", "json"], 30)
+    found = [p for p in _inventory(code, out) if p.get("Name") == project]
     if not found:
         return []
     expected = str(home / "whatsapp" / "compose.yml")
     if receipt is None or any(str(p.get("ConfigFiles", "")) != expected for p in found):
         raise _conflict()
     code, out, _ = _compose(home, project, ["ps", "--all", "--format", "json"])
-    if code != 0:
-        raise operational_error("docker_unreachable", "Docker state could not be verified.", "plan", retryable=True)
-    entries = [e for e in compose._json_entries(out) if isinstance(e, dict)]
+    entries = _inventory(code, out)
     if any(e.get("Service") != "whatsapp" for e in entries):
         raise _conflict()
     return entries
@@ -353,7 +388,9 @@ def render_compose(repo_root, home, manifest, bundle_id, tree, image_id):
         "IMAGE": image_id, "USER": f"{manifest.uid}:{manifest.gid}", "BUNDLE_ID": bundle_id,
         "TREE_ID": tree,
         "BUNDLE": str(home / "whatsapp" / "runtime" / bundle_id), "SESSION": str(home / "whatsapp" / "session"),
-        "TOKEN": str(home / "data" / "standalone" / "whatsapp-link.token"),
+        "TOKEN": str(home / "data" / "standalone" / CREDENTIALS[0]),
+        # A replaced credential changes the file, so Compose recreates the container that still holds the old one.
+        "TOKEN_ID": hashlib.sha256((home / "data" / "standalone" / CREDENTIALS[0]).read_bytes()).hexdigest(),
         "NETWORK": manifest.project + "_default",
     }
     # JSON strings are YAML strings; `$$` keeps Compose from interpolating a path.
@@ -413,40 +450,41 @@ def plan(args, home, manifest):
         raise conflict_error("standalone_required", "The core has not provided a private link credential.",
                              recovery="Run aira doctor and check the installed release.")
     try:
-        tokens = [(token.parent / name).read_bytes().strip()
-                  for name in ("whatsapp-link.token", "owner.token", "gateway.token")]
+        tokens = [(token.parent / name).read_bytes() for name in CREDENTIALS]
     except OSError as exc:
         raise conflict_error("standalone_required", "The core's private credentials could not be compared.",
                              recovery="Run aira doctor.") from exc
-    if len(set(tokens)) != len(tokens):
-        raise conflict_error("standalone_required", "The link credential is not separate from the other credentials.",
+    if not all(TOKEN.fullmatch(t) for t in tokens) or len({t.strip() for t in tokens}) != len(tokens):
+        raise conflict_error("standalone_required", "The core's private credentials are damaged or not separate.",
                              recovery="Restore the private state from a backup.")
     if any(c in str(home) for c in ',"\r\n'):
         raise conflict_error("path_unwritable", "The install path cannot be mounted safely.")
     bundle = load_bundle(manifest.imageId)
-    receipt = scan(home, manifest, bundle)
+    receipt = scan(home, manifest)
     entries = containers(home, manifest, receipt)
     root = home / "whatsapp"
     published = root / "runtime" / bundle["id"]
-    # Only the receipt of this very bundle proves what was installed. Anything else is built again.
-    present = bool(os.path.lexists(published) and receipt and receipt["bundleId"] == bundle["id"])
-    if present and not (_verified(published, bundle) and tree_id(published) == receipt["treeId"]):
+    # A directory exists only under a receipt that names it; scan() has refused any other.
+    present = os.path.lexists(published)
+    tree = receipt["bundles"][bundle["id"]] if present else None
+    if present and not (_verified(published, bundle) and tree_id(published) == tree):
         raise operational_error("artifact_invalid", "The published bridge bundle differs from the registry.", "verify",
                                 "Run aira whatsapp remove --apply, then prepare again.")
+    daemon, bundles = daemon_id(), receipt["bundles"] if receipt else {}
     unchanged = bool(
-        present and receipt == _receipt(manifest, bundle, receipt["treeId"], "installed")
+        present and receipt == _receipt(manifest, bundle, daemon, bundles, "installed")
         and os.path.lexists(root / "session")
         and os.path.lexists(root / "compose.yml")
         and (root / "compose.yml").read_text(encoding="utf-8")
-        == render_compose(args.repo_root, home, manifest, bundle["id"], receipt["treeId"], manifest.imageId)
+        == render_compose(args.repo_root, home, manifest, bundle["id"], tree, manifest.imageId)
         and _container_current(entries, manifest.imageId))
-    return {"report": report, "bundle": bundle, "treeId": receipt["treeId"] if present else None,
+    return {"report": report, "bundle": bundle, "treeId": tree, "bundles": bundles, "daemonId": daemon,
             "repoRoot": args.repo_root, "unchanged": unchanged}
 
 
-def _receipt(manifest, bundle, tree, stage):
-    return {"schemaVersion": 1, "installId": manifest.installId, "bundleId": bundle["id"],
-            "imageId": manifest.imageId, "treeId": tree, "stage": stage}
+def _receipt(manifest, bundle, daemon, bundles, stage):
+    return {"schemaVersion": 1, "installId": manifest.installId, "daemonId": daemon, "bundleId": bundle["id"],
+            "imageId": manifest.imageId, "bundles": bundles, "stage": stage}
 
 
 def _detail(home, manifest, planned, applied):
@@ -514,7 +552,8 @@ def _fsync_tree(root):
         install.fsync_dir(directory)
 
 
-def _publish(manifest, bundle, root):
+def _publish(manifest, bundle, root, announce):
+    """`announce` stores the receipt that names the bundle, before the bundle appears."""
     runtime = root / "runtime"
     install.ensure_private_dir(root)
     install.ensure_private_dir(runtime)
@@ -529,10 +568,8 @@ def _publish(manifest, bundle, root):
         _check_tree(staging, links_below=staging / "node_modules")
         tree = tree_id(staging)
         _fsync_tree(staging)
-        published = runtime / bundle["id"]
-        if os.path.lexists(published):
-            shutil.rmtree(published)
-        staging.rename(published)
+        announce(tree)
+        staging.rename(runtime / bundle["id"])
         install.fsync_dir(runtime)
         install.fsync_dir(root)
         return tree
@@ -550,15 +587,18 @@ def apply(home, manifest, planned):
         for entry in root.iterdir():
             if entry.name.startswith(_stage_prefix(manifest)):
                 shutil.rmtree(entry)
-    tree = planned["treeId"] or _publish(manifest, bundle, root)
+
+    def write_receipt(tree, stage):
+        value = _receipt(manifest, bundle, planned["daemonId"], {**planned["bundles"], bundle["id"]: tree}, stage)
+        install.atomic_write_text(root / "runtime.json", json.dumps(value, sort_keys=True) + "\n")
+
+    # The receipt comes before anything it names, so any interruption from here reads as `prepared` and ours.
+    tree = planned["treeId"]
+    if tree:
+        write_receipt(tree, "prepared")
+    else:
+        tree = _publish(manifest, bundle, root, lambda value: write_receipt(value, "prepared"))
     rendered = render_compose(planned["repoRoot"], home, manifest, bundle["id"], tree, manifest.imageId)
-
-    def write_receipt(stage):
-        install.atomic_write_text(root / "runtime.json",
-                                  json.dumps(_receipt(manifest, bundle, tree, stage), sort_keys=True) + "\n")
-
-    # The receipt comes first after publication, so any interruption from here reads as `prepared`.
-    write_receipt("prepared")
     install.atomic_write_text(root / "compose.yml", rendered)
     install.ensure_private_dir(root / "session")
     progress("Starting the WhatsApp runtime.")
@@ -566,7 +606,7 @@ def apply(home, manifest, planned):
     if code != 0 or not _container_current(containers(home, manifest, read_receipt(home, manifest)), manifest.imageId):
         raise operational_error("service_start_failed", "The WhatsApp runtime did not start.", "start",
                                 "Run aira doctor, then repeat aira whatsapp prepare --apply.", retryable=True)
-    write_receipt("installed")
+    write_receipt(tree, "installed")
 
 
 def remove(home, manifest, entries):

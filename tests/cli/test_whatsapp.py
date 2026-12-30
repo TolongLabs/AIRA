@@ -35,6 +35,7 @@ class Docker:
         self.calls, self.project, self.image, self.label = [], None, None, "1"
         self.npm_code, self.npm_error, self.interrupt, self.up_code = 0, "", None, 0
         self.registry, self.registry_code = b"", 0
+        self.daemon, self.listing = "daemon-fixture-1", None
 
     def read_output(self, argv, limit, timeout_s):
         self.calls.append(argv)
@@ -46,7 +47,7 @@ class Docker:
         if argv[1:3] == ["image", "inspect"]:
             out = self.label
         elif argv[1:3] == ["compose", "ls"]:
-            out = json.dumps([self.project] if self.project else [])
+            out = json.dumps([self.project] if self.project else []) if self.listing is None else self.listing
         elif argv[1] == "run":
             mount = argv[argv.index("--mount") + 1]
             staging = Path(mount.split("source=")[1].split(",")[0])
@@ -56,6 +57,8 @@ class Docker:
             if self.interrupt == "run":
                 raise KeyboardInterrupt
             return self.npm_code, SECRET, self.npm_error + SECRET
+        elif argv[1] == "info":
+            out = self.daemon
         elif argv[1] == "inspect":
             out = self.image
         elif argv[1] == "compose" and "up" in argv:
@@ -94,7 +97,7 @@ class WhatsAppTests(unittest.TestCase):
         self.home = self.root / "install"
         self.home.mkdir(mode=0o700)
         (self.home / "data" / "standalone").mkdir(parents=True, mode=0o700)
-        self.private("data/standalone/whatsapp-link.token", "t" * 32)
+        self.private("data/standalone/whatsapp-link.token", "ef" * 32)
         self.private("data/standalone/owner.token", "ab" * 32)
         self.private("data/standalone/gateway.token", "cd" * 32)
         self.private("compose.yml", "core\n")
@@ -244,7 +247,8 @@ class WhatsAppTests(unittest.TestCase):
         root = self.home / "whatsapp"
         self.assertEqual(self.receipt(), {"schemaVersion": 1, "installId": "d" * 32, "bundleId": self.bundle_id,
                                           "imageId": IMAGE, "stage": "installed",
-                                          "treeId": whatsapp.tree_id(root / "runtime" / self.bundle_id)})
+                                          "daemonId": "daemon-fixture-1", "bundles": {
+                                              self.bundle_id: whatsapp.tree_id(root / "runtime" / self.bundle_id)}})
         self.assertEqual((root / "runtime.json").stat().st_mode & 0o777, 0o600)
         self.assertEqual((root / "session").stat().st_mode & 0o777, 0o700)
         self.assertEqual(sorted(p.name for p in root.iterdir()), ["compose.yml", "runtime", "runtime.json", "session"])
@@ -326,18 +330,80 @@ class WhatsAppTests(unittest.TestCase):
         self.assertEqual(self.prepare()[0], 0)
         self.assertEqual((self.receipt()["stage"], len(self.downloads)), ("installed", calls))
 
-    def test_killed_between_publication_and_receipt_or_mid_stage_repeats(self):
+    def test_killed_around_publication_or_mid_stage_repeats(self):
+        root = self.home / "whatsapp"
+        rename = Path.rename
+        for after in (False, True):
+            def killed(path, target):
+                if after:
+                    rename(path, target)
+                raise KeyboardInterrupt
+
+            with patch.object(Path, "rename", killed):
+                self.assert_error(self.prepare(), "operation_interrupted", 1)
+            self.assertEqual(self.receipt()["stage"], "prepared")
+            stage = root / f".stage-{self.manifest.installId}-partial"
+            stage.mkdir(mode=0o700)
+            (stage / "bridge.js").write_text("half")
+            self.assertEqual(self.prepare()[0], 0)
+            self.assertFalse(stage.exists())
+            self.assertEqual(self.receipt()["stage"], "installed")
+            self.assertEqual(self.cli("remove", "--apply", "--yes")[0], 0)
+
+    def test_a_bundle_the_receipt_does_not_name_is_foreign(self):
         self.prepare()
         root = self.home / "whatsapp"
-        (root / "runtime.json").unlink()
-        (root / "compose.yml").unlink()
+        other = root / "runtime" / ("a" * 64)
+        shutil.copytree(root / "runtime" / self.bundle_id, other, symlinks=True)
+        other.chmod(0o700)
+        self.refuses_everything(root)
+        shutil.rmtree(other)
+        for name in ("runtime.json", "compose.yml"):
+            (root / name).unlink()
         (root / "session").rmdir()
         self.docker.project = None
-        self.stage = f".stage-{self.manifest.installId}-partial"
-        (root / self.stage).mkdir(mode=0o700)
-        (root / self.stage / "bridge.js").write_text("half")
+        self.refuses_everything(root)
+
+    def refuses_everything(self, root):
+        before = tree(root)
+        for action in ("prepare", "remove"):
+            self.assert_error(self.cli(action, "--apply", "--yes"), "whatsapp_state_conflict", 4)
+        self.assertEqual(tree(root), before)
+
+    def test_foreign_session_entries_and_hard_links_are_refused(self):
+        self.prepare()
+        root, outside = self.home / "whatsapp", self.root / "outside.json"
+        outside.write_text("mine")
+        outside.chmod(0o600)
+        session = root / "session"
+        for add, drop in ((lambda: (session / "notes").mkdir(), lambda: (session / "notes").rmdir()),
+                          (lambda: (session / "a.txt").write_text("x"), lambda: (session / "a.txt").unlink()),
+                          (lambda: os.link(outside, session / "creds.json"),
+                           lambda: (session / "creds.json").unlink())):
+            add()
+            self.refuses_everything(root)
+            drop()
+        (root / ".compose.yml.notes").write_text("x")
+        self.refuses_everything(root)
+
+    def test_another_daemon_or_an_unreadable_answer_removes_nothing(self):
+        self.prepare()
+        before = tree(self.home)
+        self.docker.daemon = "daemon-fixture-2"
+        self.assert_error(self.cli("remove", "--apply", "--yes"), "whatsapp_state_conflict", 4)
+        self.docker.daemon = "daemon-fixture-1"
+        for listing in ("not json", "[1]", '"text"'):
+            self.docker.listing = listing
+            self.assert_error(self.cli("remove", "--apply", "--yes"), "docker_unreachable", 1)
+        self.assertEqual(tree(self.home), before)
+
+    def test_a_replaced_link_credential_recreates_the_container(self):
+        self.prepare()
+        ups = len(self.docker.ran("up"))
+        self.private("data/standalone/whatsapp-link.token", "12" * 32)
         self.assertEqual(self.prepare()[0], 0)
-        self.assertFalse((root / self.stage).exists())
+        self.assertEqual(len(self.docker.ran("up")), ups + 1)
+        self.assertNotIn("12" * 32, (self.home / "whatsapp/compose.yml").read_text())
 
     def test_a_changed_or_missing_package_stops_reuse(self):
         self.prepare()
@@ -378,6 +444,13 @@ class WhatsAppTests(unittest.TestCase):
                           else real(path, *a, **k)):
             self.assert_error(self.prepare(), "whatsapp_state_conflict", 4)
         self.assertTrue(stage.exists())
+
+    def test_refuses_malformed_or_shared_credentials(self):
+        self.private("data/standalone/owner.token", "cd" * 32)
+        self.refused("standalone_required", 4)
+        self.private("data/standalone/owner.token", "ab" * 32)
+        self.private("data/standalone/whatsapp-link.token", "t" * 32)
+        self.refused("standalone_required", 4)
 
     def test_refuses_a_link_credential_that_is_not_separate(self):
         for other in ("owner.token", "gateway.token"):
@@ -434,16 +507,6 @@ class WhatsAppTests(unittest.TestCase):
         self.assertEqual(self.cli("remove", "--apply", "--yes")[0], 0)
         self.assertFalse(self.docker.ran("cat"))
         self.assertFalse((self.home / "whatsapp").exists())
-
-    def test_remove_clears_a_publication_that_has_no_receipt(self):
-        self.prepare()
-        root = self.home / "whatsapp"
-        (root / "runtime.json").unlink()
-        (root / "compose.yml").unlink()
-        (root / "session").rmdir()
-        self.docker.project, self.docker.registry_code = None, 1
-        self.assertEqual(self.cli("remove", "--apply", "--yes")[0], 0)
-        self.assertFalse(root.exists())
 
     def test_update_hook_moves_the_runtime_to_the_new_image(self):
         self.prepare()
