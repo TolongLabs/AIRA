@@ -122,8 +122,12 @@ const isStatusRole = (value: unknown) =>
       optional(balance.keyLimitReset, isString)
   )
 
-export function isStatusAnswer(value: unknown): boolean {
+/** A standalone answer always names the revision it is about, or null. A host answer has none. */
+export function isStatusAnswer(value: unknown, standalone = false): boolean {
   return (
-    isRecord(value) && optional(value.revision, isId) && Array.isArray(value.roles) && value.roles.every(isStatusRole)
+    isRecord(value) &&
+    (standalone ? value.revision === null || isId(value.revision) : optional(value.revision, isId)) &&
+    Array.isArray(value.roles) &&
+    value.roles.every(isStatusRole)
   )
 }

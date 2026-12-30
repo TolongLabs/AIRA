@@ -1583,6 +1583,8 @@ it('accepts no host read after the deadline when the tab was suspended', () =>
     await field(page, 'main effort').fill('low')
     await page.getByRole('button', { name: 'Save routes' }).click()
     await expect.poll(() => held).toBe(true)
+    // An edit made now would go with the form when the Save ends.
+    expect(await field(page, 'fallback effort').isDisabled()).toBe(true)
     // The time has passed and no timer has run.
     await page.clock.setSystemTime(Date.now() + 90_000)
     release()
@@ -1617,6 +1619,7 @@ it('ends a host Apply that a newer save replaced or that the host never starts',
     await page.getByRole('button', { name: 'Refresh', ...exact }).click()
     await state(page, 'Saved').waitFor()
     expect(await button.isDisabled()).toBe(false)
+    expect(await page.getByText(/did not report/).count()).toBe(0)
   }))
 
 /** Answers the settings read with this state from now on, or fails it. `hold` keeps the next answer back. */
@@ -1642,15 +1645,26 @@ it('credits a host Apply with no result that arrives after its deadline', () =>
     const script = await scriptedHost(page)
     await page.getByRole('button', { name: 'Apply saved changes' }).click()
     await state(page, 'Applying').waitFor()
-    Object.assign(script, { patch: { state: 'current' }, hold: true })
-    await page.clock.fastForward(4_000)
+    // The host has said nothing for almost a minute when the last look at it starts.
+    await page.clock.runFor(54_000)
+    const patch = { state: 'current', revision: 'newer-revision' }
+    Object.assign(script, { patch, hold: true })
+    await page.clock.runFor(3_000)
     await expect.poll(() => script.held).toBe(1)
-    // The tab was suspended: the time has passed and no timer has run.
-    await page.clock.setSystemTime(Date.now() + 90_000)
+    await page.clock.runFor(8_000)
     script.release()
     await expect.poll(() => refreshButton(page).isDisabled()).toBe(false)
+    await page.waitForTimeout(300)
     expect(await state(page, 'Unknown').count()).toBe(1)
     expect(await page.getByText('Changes are active.').count()).toBe(0)
+    // Its revision is not shown either: the button still applies what the page read in time.
+    let sent: unknown
+    await page.route('**/owner-api/settings/core_apply', (route) => {
+      sent = route.request().postDataJSON()
+      return route.fulfill({ json: { ok: true } })
+    })
+    await page.getByRole('button', { name: 'Apply saved changes' }).click()
+    await expect.poll(() => sent).toEqual({ revision: 'fixture-revision' })
   }))
 
 it('returns the controls when a host that was applying stops answering', () =>

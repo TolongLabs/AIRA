@@ -398,7 +398,8 @@ function runningLine(
   const id = state.appliedRevision
   // In doubt, the last readback says what was applied then and nothing about now.
   if (doubted) {
-    const last = id ? `Last confirmed applied revision ${shortRevision(id)}. ` : ''
+    const known = state.configuration === 'invalid' && !runs ? 'recorded' : 'confirmed'
+    const last = id ? `Last ${known} applied revision ${shortRevision(id)}. ` : ''
     return last + 'Which revision runs now is not known.'
   }
   if (state.configuration === 'invalid') {

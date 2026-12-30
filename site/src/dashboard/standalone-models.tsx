@@ -35,7 +35,7 @@ import {
   reduce,
   submittable,
   typedPresence,
-  type EditorEvent,
+  type EditorInput,
   type KeyRole,
   type WriteFailure
 } from './model-editor-state'
@@ -288,8 +288,8 @@ function MediaEditor({
 export function StandaloneModels() {
   const [state, setState] = useState(initialEditor)
   const editor = useRef(state)
-  const send = useCallback((event: EditorEvent) => {
-    editor.current = reduce(editor.current, event)
+  const send = useCallback((input: EditorInput) => {
+    editor.current = reduce(editor.current, { ...input, now: Date.now() })
     setState(editor.current)
     return editor.current
   }, [])
@@ -328,15 +328,15 @@ export function StandaloneModels() {
   const load = useCallback(async () => {
     for (;;) {
       const id = ++issued.current
-      send({ type: 'read', id, now: Date.now() })
+      send({ type: 'read', id })
       const sent = credentialFeed.epoch()
       try {
         const answer = await core.standaloneConfig()
         // Read under a credential that has been replaced since: read again, unless the answer no longer counts.
         if (credentialFeed.epoch() !== sent && editor.current.floor < id) continue
-        send({ type: 'answered', id, answer, now: Date.now() })
+        send({ type: 'answered', id, answer })
       } catch {
-        send({ type: 'failed', id, error: 'lost', now: Date.now() })
+        send({ type: 'failed', id, error: 'lost' })
       }
       return
     }
@@ -345,13 +345,13 @@ export function StandaloneModels() {
   useEffect(
     () =>
       credentialFeed.subscribe({
-        refused: () => void send({ type: 'refused', now: Date.now() }),
+        refused: () => void send({ type: 'refused' }),
         renewed() {
-          send({ type: 'renewed', now: Date.now() })
+          send({ type: 'renewed' })
           void load()
         },
         replaced() {
-          send({ type: 'replaced', now: Date.now() })
+          send({ type: 'replaced' })
           void load()
         },
         written: () => {}
@@ -376,7 +376,7 @@ export function StandaloneModels() {
     let timer = 0
     const arm = () => {
       timer = window.setTimeout(
-        () => (Date.now() < deadline ? arm() : void send({ type: 'tick', now: Date.now() })),
+        () => (Date.now() < deadline ? arm() : void send({ type: 'tick' })),
         Math.max(1, deadline - Date.now())
       )
     }
@@ -428,9 +428,7 @@ export function StandaloneModels() {
     const id = ++issued.current
     // `snapshot` is the one that this render, and so its button, shows.
     const revision = snapshot?.savedRevision ?? null
-    const next = send(
-      kind === 'save' ? { type: kind, id, now: Date.now() } : { type: kind, id, now: Date.now(), revision }
-    )
+    const next = send(kind === 'save' ? { type: kind, id } : { type: kind, id, revision })
     if (next.operation?.id !== id) return
     const controller = new AbortController()
     write.current = { id, controller }
@@ -439,9 +437,9 @@ export function StandaloneModels() {
       const answer = await (kind === 'save'
         ? core.saveStandaloneConfig(saveBody(next.draft!, next.snapshot!, boundKeys(next, keys())), controller.signal)
         : core.activateStandaloneConfig(next.operation.revision, controller.signal))
-      send({ type: 'answered', id, answer, replaced: credentialFeed.epoch() !== sent, now: Date.now() })
+      send({ type: 'answered', id, answer, replaced: credentialFeed.epoch() !== sent })
     } catch (error) {
-      send({ type: 'failed', id, ...failure(error), now: Date.now() })
+      send({ type: 'failed', id, ...failure(error) })
     }
   }
 

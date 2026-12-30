@@ -11,7 +11,8 @@ export interface Async<T> {
   data: T | null
   error: string | null
   loading: boolean
-  reload: () => Promise<T | null>
+  /** Reads again. `accept` is asked when the answer arrives; an answer that it refuses changes nothing. */
+  reload: (accept?: () => boolean) => Promise<T | null>
 }
 
 /** GET a JSON endpoint, with the failure surfaced instead of swallowed. */
@@ -20,23 +21,26 @@ export function useApi<T>(path: string | null): Async<T> {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const generation = useRef(0)
-  const reload = useCallback(async (): Promise<T | null> => {
-    const current = ++generation.current
-    if (!path) return null
-    setLoading(true)
-    try {
-      const next = await get<T>(path)
-      if (current !== generation.current) return null
-      setData(next)
-      setError(null)
-      return next
-    } catch (e) {
-      if (current === generation.current) setError(e instanceof Error ? e.message : 'Owner request failed')
-      return null
-    } finally {
-      if (current === generation.current) setLoading(false)
-    }
-  }, [path])
+  const reload = useCallback(
+    async (accept?: () => boolean): Promise<T | null> => {
+      const current = ++generation.current
+      if (!path) return null
+      setLoading(true)
+      try {
+        const next = await get<T>(path)
+        if (current !== generation.current || accept?.() === false) return null
+        setData(next)
+        setError(null)
+        return next
+      } catch (e) {
+        if (current === generation.current) setError(e instanceof Error ? e.message : 'Owner request failed')
+        return null
+      } finally {
+        if (current === generation.current) setLoading(false)
+      }
+    },
+    [path]
+  )
   useEffect(() => {
     setData(null)
     setError(null)

@@ -882,7 +882,7 @@ export default function CronPage() {
       <Section title="Scheduled">
         {jobs.error && (
           <p role="alert">
-            {jobs.error} <button onClick={jobs.reload}>Retry</button>
+            {jobs.error} <button onClick={() => void jobs.reload()}>Retry</button>
           </p>
         )}
         {chatsApi.error && <p role="alert">Chat destinations unavailable. {chatsApi.error}</p>}

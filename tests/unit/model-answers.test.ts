@@ -128,6 +128,8 @@ describe('status answers', () => {
   const role = { role: 'main', model: 'fixture-model', check: { state: 'ok', checkedAt: '' }, lastCall: null }
   it('refuses anything the cards could not draw', () => {
     expect(isStatusAnswer({ roles: [role] })).toBe(true)
+    expect(isStatusAnswer({ roles: [role] }, true)).toBe(false)
+    expect(isStatusAnswer({ revision: null, roles: [] }, true)).toBe(true)
     expect(isStatusAnswer({ revision: null, roles: [] })).toBe(true)
     expect(isStatusAnswer({ revision: ONE, roles: [] })).toBe(true)
     for (const value of [
