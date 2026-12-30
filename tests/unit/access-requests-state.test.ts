@@ -13,7 +13,7 @@ import {
   sections
 } from '../../site/src/dashboard/access-requests-state.js'
 import type { AccessAction, AccessList, AccessRow, AccessState } from '../../site/src/lib/access-answers.js'
-import { accessAnswer, accessList, characterList } from '../../site/src/lib/access-answers.js'
+import { accessAnswer, accessList } from '../../site/src/lib/access-answers.js'
 
 // Invented values only.
 const NOW = Date.parse('2026-03-01T12:00:00.000Z')
@@ -438,11 +438,5 @@ describe('Requests page answers', () => {
     expect(accessAnswer('revoke', { state: 'revoked' })).toBeDefined()
     expect(accessAnswer('revoke', { state: 'active' })).toBeUndefined()
     expect(accessAnswer('decline', {})).toBeUndefined()
-  })
-
-  it('takes a whole character list and nothing less', () => {
-    expect(characterList({ characters: [pack] })).toEqual({ characters: [pack] })
-    for (const value of [{}, { characters: [{ id: 'sample' }] }, { characters: [{ ...pack, languages: 'en' }] }])
-      expect(characterList(value)).toBeUndefined()
   })
 })

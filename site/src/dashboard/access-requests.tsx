@@ -93,6 +93,11 @@ function useRequests() {
     const unsubscribe = credentialFeed.subscribe({
       refused: () => void dispatch({ type: 'refused' }),
       renewed: () => void read(),
+      // What another tab's sign-in replaced was read with the old credential.
+      replaced: () => {
+        dispatch({ type: 'refused' })
+        void read()
+      },
       written: () => undefined
     })
     void read()
