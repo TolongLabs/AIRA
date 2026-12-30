@@ -735,6 +735,18 @@ step('shows a refused confirmation in the view that is open, until the setup is 
   expect((await toasts.allInnerTexts()).join(' ')).not.toMatch(/confirmation/)
 })
 
+step('reads the cards again when the core refuses a confirmation', async (core) => {
+  const { app, board, strip } = core
+  await core.reply()
+  await board.getByText('1 Active', { exact: true }).waitFor()
+  // Another device turns replies off. This page has not read that yet.
+  setChatStatus(app.storage, { chatId: listChats(app.storage)[0]!.chatId, status: 'pending', actor: 'test' })
+  await strip.getByRole('button', { name: 'I received the reply' }).click()
+  await strip.getByText('did not accept that confirmation').waitFor()
+  await strip.getByText('Enable a Chat with a Character', { exact: true }).waitFor()
+  await board.getByText('0 Active', { exact: true }).waitFor({ timeout: 5_000 })
+})
+
 step('shows a stored confirmation although a newer read was still open and the next one hangs', async (core) => {
   const { page } = core
   await core.reply()
