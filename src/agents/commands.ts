@@ -116,8 +116,15 @@ export function readCommand(text: string) {
   return { command, send, login: auth && /[0-9]/.test(auth[2]!) ? auth : null }
 }
 
-/** Where an address may stand. The gateway helper reads with the same four (`_ADDRESSES`). */
-const addresses = [/(?!)/g, /@\d+[,:;.-]*/g, /@[^\s,:;]+[,:;.]*/g, /@\S+/g]
+/** Where an address may stand. The gateway helper reads with the same ones (`_ADDRESSES`). */
+const addresses = [
+  /(?!)/g,
+  /@\d+[,:;.-]*/g,
+  /@[^\s,:;]+[,:;.]*/g,
+  /@\S+/g,
+  // A code word typed against an address counts, wherever the address ends.
+  /@\S+?(?:(?=(?:link|yes|no|send|cancel)\s)|[,:;.-](?=\/dev)|(?=\s|$))/gi
+]
 
 /**
  * Whether the text is a command or a code in any reading: never chat, a draft or an agent message. Wider than what
