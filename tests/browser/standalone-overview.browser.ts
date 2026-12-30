@@ -1221,7 +1221,11 @@ step('names what stops every reply on Overview and on Service Health', async (co
     await page.unroute(route)
   }
   await page.reload()
-  await page.locator('.system-facts').getByText('Ready', { exact: true }).first().waitFor()
+  // The service row says Ready too, so the value is read next to its own label.
+  await page
+    .locator('.system-facts dt', { hasText: /^Chatbot$/ })
+    .locator('+ dd', { hasText: /^Ready$/ })
+    .waitFor()
   expect(await page.getByText(/^Not Replying/).count()).toBe(0)
 })
 

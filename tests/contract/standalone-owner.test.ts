@@ -9,6 +9,10 @@ import { type App, type AppOptions, createApp } from '../../src/app.js'
 import { createStandaloneModelStore } from '../../src/config/standalone-models.js'
 import { addSpend } from '../../src/models/spend.js'
 import { createLogger } from '../../src/records/logger.js'
+import { createRedactor } from '../../src/records/redact.js'
+import { recordFailure } from '../../src/records/turn-record.js'
+import { ensureChat } from '../../src/settings/chats.js'
+import { closeTurn, openTurn, receiveInbound } from '../../src/storage/turns.js'
 import { queueModel } from '../support/app.js'
 import { testConfig } from '../support/core.js'
 import { tmpDir } from '../support/tmp.js'
@@ -159,13 +163,31 @@ describe('standalone dashboard readers', () => {
     const fill = () => app.storage.tx((db) => db.prepare('INSERT INTO filler VALUES (zeroblob(1000000))').run())
     expect(fill).toThrow('storage write failed')
     expect(await state()).toEqual(['ready', 'storage_failing', 'storage_failing'])
+    // The core's own record of the failure still fits, and proves nothing about the next message.
+    const failure = { stage: 'receive', kind: 'storage_error', error: 'fixture' } as const
+    app.storage.tx((db) => recordFailure(db, failure, createRedactor()))
+    expect(await state()).toEqual(['ready', 'storage_failing', 'storage_failing'])
     app.storage.tx((db) => db.pragma('max_page_count = 1000000'))
-    fill()
+    const { chatId } = ensureChat(app.storage, { waId: '60000000001@s.whatsapp.net', type: 'dm' })
+    const turn = (turnId: string, close: { state: 'delivered' | 'declined'; reply?: string }) => {
+      const by = { chatId, senderId: 'fixture' }
+      receiveInbound(app.storage, { ...by, mid: turnId })
+      openTurn(app.storage, { ...by, turnId, kind: 'reply', mids: [turnId] })
+      expect(closeTurn(app.storage, { turnId, ...close })).toBe(true)
+    }
+    turn('declined', { state: 'declined' })
+    expect(await state()).toEqual(['ready', 'storage_failing', 'storage_failing'])
+    turn('answered', { state: 'delivered', reply: 'A synthetic reply' })
     expect(await state()).toEqual(['ready', null, 'active'])
 
     renameSync(join(characters, 'example'), join(root, 'aside'))
     expect(await state()).toEqual(['ready', 'no_characters', 'no_characters'])
     renameSync(join(root, 'aside'), join(characters, 'example'))
+    expect(await state()).toEqual(['ready', null, 'active'])
+    // A directory that cannot be read makes the loader throw.
+    chmodSync(characters, 0o000)
+    expect(await state()).toEqual(['ready', 'no_characters', 'no_characters'])
+    chmodSync(characters, 0o755)
     expect(await state()).toEqual(['ready', null, 'active'])
   })
 

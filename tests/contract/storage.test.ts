@@ -124,20 +124,44 @@ describe('storage connection rules', () => {
     }
   })
 
-  it('reports failing writes until one changes a row', () => {
+  it('reports failing writes until a reply is stored and committed', () => {
     const storage = tmpStorage()
     const pages = (db: Db, count: number) => db.pragma(`max_page_count = ${count}`)
     storage.tx((db) => db.exec('CREATE TABLE filler (data BLOB)'))
+    const insert = (size: number) => storage.tx((db) => db.prepare('INSERT INTO filler VALUES (zeroblob(?))').run(size))
+    insert(1)
     expect(storage.writeFailing()).toBe(false)
     storage.tx((db) => pages(db, 1))
-    const fill = () => storage.tx((db) => db.prepare('INSERT INTO filler VALUES (zeroblob(?))').run(1_000_000))
-    expect(fill).toThrow(StorageError)
+    expect(() => insert(1_000_000)).toThrow(StorageError)
     expect(storage.writeFailing()).toBe(true)
-    // Reads go on, and a transaction that writes nothing proves nothing.
+    // A small row still fits where the message did not, as the record of that failure does.
+    insert(1)
     storage.tx((db) => db.prepare('SELECT count(*) FROM filler').get())
     expect(storage.writeFailing()).toBe(true)
     storage.tx((db) => pages(db, 1_000_000))
-    fill()
+    insert(1_000_000)
+    expect(storage.writeFailing()).toBe(true)
+
+    // A reply that is rolled back, alone or with what surrounds it, was never stored.
+    const undone = new Error('fixture')
+    const undo = () => {
+      storage.replyStored()
+      throw undone
+    }
+    expect(() => storage.tx(undo)).toThrow(undone)
+    storage.tx(() => {
+      expect(() => storage.tx(undo)).toThrow(undone)
+    })
+    expect(() =>
+      storage.tx(() => {
+        storage.tx(() => storage.replyStored())
+        expect(storage.writeFailing()).toBe(true)
+        throw undone
+      })
+    ).toThrow(undone)
+    insert(1)
+    expect(storage.writeFailing()).toBe(true)
+    storage.tx(() => storage.tx(() => storage.replyStored()))
     expect(storage.writeFailing()).toBe(false)
   })
 

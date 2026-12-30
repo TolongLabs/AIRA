@@ -333,15 +333,19 @@ null. The first match decides:
 
 | `repliesBlocked`  | When                                                                                      | Unit        |
 | ----------------- | ----------------------------------------------------------------------------------------- | ----------- |
-| `storage_failing` | The last database write failed with an I/O error, until one that changes a row succeeds   | AIRA Core   |
+| `storage_failing` | A database write failed with an I/O error, and no reply has been stored since             | AIRA Core   |
 | `no_characters`   | No character pack loads, or the character directories cannot be read                      | AIRA Core   |
 | `budget_reached`  | The [monthly spend cap](models.md#spend) is reached, until the next month or a higher cap | Reply Model |
 
-System, Service Health shows the same names: its chatbot reads **Not Replying** with the unit's state while one of these
-or an open breaker stops replies. Settings that decline senders, mute or pause chats are choices and not faults, so no
-unit reports them. Chatbot readiness follows from the units and is not a fourth one. An unsupported integration is never
-counted as offline. The destination of an unsupported card, reached from the card, the navigation or a direct URL, shows
-the capability notice and makes no host request.
+A stored reply is the only proof that messages can be stored again: a smaller row, such as the record of the failure,
+can fit where a message does not. So after a repair the fault shows until AIRA next replies or restarts.
+
+System, Service Health shows the same names: its chatbot reads **Not Replying** with the name while one of these, or
+breakers that leave no model to answer, stop replies. That holds also while the Reply Model unit shows **Changes
+Pending** or **Invalid Configuration**, which describe what is stored and not what runs. Settings that decline senders,
+mute or pause chats are choices and not faults, so no unit reports them. Chatbot readiness follows from the units and is
+not a fourth one. An unsupported integration is never counted as offline. The destination of an unsupported card,
+reached from the card, the navigation or a direct URL, shows the capability notice and makes no host request.
 
 ### Setup Progress
 

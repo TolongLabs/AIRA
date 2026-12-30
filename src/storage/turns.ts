@@ -185,6 +185,7 @@ export function closeTurn(storage: Storage, input: CloseTurnInput, now: Clock = 
     if (closed.changes !== 1) return false
     settleTurnMessages(db, input, at)
     input.also?.(db)
+    if (input.state === 'delivered') storage.replyStored()
     return true
   })
 }

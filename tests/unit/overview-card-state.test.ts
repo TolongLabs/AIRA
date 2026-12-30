@@ -113,6 +113,15 @@ describe('standalone service units', () => {
       [{ repliesBlocked: 'budget_reached' }, 'active', 'budget_reached'],
       [{ roles: { main: { configured: true, breakerOpen: true } } }, 'active', 'breaker_open'],
       [{ configuration: 'pending_activation' }, 'active', undefined],
+      [{ configuration: 'invalid' }, 'active', undefined],
+      // The running model is stopped, whatever is stored for the next one.
+      ...(['pending_activation', 'invalid', 'setup_required'] as const).flatMap(
+        (configuration) =>
+          [
+            [{ configuration, repliesBlocked: 'budget_reached' }, 'active', 'budget_reached'],
+            [{ configuration, roles: { main: { configured: true, breakerOpen: true } } }, 'active', 'breaker_open']
+          ] as const
+      ),
       [{ status: 'starting', repliesBlocked: 'storage_failing' }, 'inactive', undefined]
     ] as const) {
       const answer = health({ ...running, ...patch })
