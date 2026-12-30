@@ -108,6 +108,9 @@ export function onTokenFromOtherTab(changed: () => void) {
   })
 }
 
+/** Drops a refused owner token, so that neither a reload nor another tab sends it again. */
+export const forgetToken = () => localStorage.removeItem(TOKEN_KEY)
+
 export function authHeaders(base: Record<string, string> = {}) {
   const t = localStorage.getItem(TOKEN_KEY)
   return t ? { ...base, 'X-TolongAI-Token': t } : base

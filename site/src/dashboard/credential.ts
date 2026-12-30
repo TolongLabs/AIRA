@@ -41,12 +41,18 @@ export const credentialFeed = {
 /**
  * Sends a request under the credential of the moment. A refusal of a credential that has since been replaced changes
  * nothing, and the request is sent again with the current one. A refusal of the current one withdraws what it had
- * read, then asks once: requests refused together share that prompt.
+ * read and drops the stored token, then asks once: requests refused together share that prompt.
  */
-export function signedTransport(token: () => string | null, signIn: () => Promise<void>) {
+export function signedTransport(
+  token: () => string | null,
+  signIn: () => Promise<void>,
+  forget: () => void = () => {}
+) {
   held = token
   let signIns = 0
-  const current = () => `${signIns}:${replacements}:${token() ?? ''}`
+  // The dropped token stands for itself until the sign-in, so that requests refused with it still count as current.
+  let dropped: string | null = null
+  const current = () => `${signIns}:${replacements}:${token() ?? dropped ?? ''}`
   return async (load: () => Promise<Response>): Promise<Response> => {
     let asked = false
     for (;;) {
@@ -55,6 +61,8 @@ export function signedTransport(token: () => string | null, signIn: () => Promis
       if (result.status !== 401) return result
       if (sent !== current()) continue
       credentialFeed.refused()
+      dropped = token() ?? dropped
+      forget()
       if (asked) return result
       asked = true
       const prompted = signIns
@@ -62,6 +70,7 @@ export function signedTransport(token: () => string | null, signIn: () => Promis
       // The first request to resume announces the sign-in for all of them.
       if (prompted === signIns) {
         signIns++
+        dropped = null
         credentialFeed.renewed()
       }
     }

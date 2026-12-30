@@ -242,6 +242,21 @@ const isCapabilityList = (value: unknown) =>
   Array.isArray(value) && value.every(isName) && typedCapabilities.includes(value.join(' '))
 const isName = (value: unknown) => typeof value === 'string' && !value.includes(' ')
 
+const receiptFields = ['profile', 'adapterVersion', 'verifiedAt']
+/** A connected route has its whole receipt. A typed one adds its protocol, route id and capabilities, all or none. */
+const isReceipt = (hermes: Record<string, unknown>) =>
+  receiptFields.every((field) => typeof hermes[field] === 'string' && hermes[field] !== '') &&
+  isTimeOrNone(hermes.verifiedAt) &&
+  (hermes.protocolVersion === undefined
+    ? hasNoTypedFields(hermes)
+    : hermes.protocolVersion === 2 && isUuid(hermes.routeId) && isCapabilityList(hermes.capabilities))
+const isNoReceipt = (hermes: Record<string, unknown>) =>
+  receiptFields.every((field) => hermes[field] === undefined || hermes[field] === null) &&
+  hermes.protocolVersion === undefined &&
+  hasNoTypedFields(hermes)
+const hasNoTypedFields = (hermes: Record<string, unknown>) =>
+  hermes.routeId === undefined && hermes.capabilities === undefined
+
 /** The health fields the standalone views draw. Anything else is a failed read, never a unit shown as down. */
 function standaloneHealth(value: unknown): CoreHealth {
   const valid =
@@ -261,15 +276,7 @@ function standaloneHealth(value: unknown): CoreHealth {
     (value.hermes === undefined ||
       (isRecord(value.hermes) &&
         oneOf(value.hermes.state, ['connected', 'disconnected', 'invalid', 'unsupported']) &&
-        isTextOrNone(value.hermes.profile) &&
-        isTextOrNone(value.hermes.adapterVersion) &&
-        isTimeOrNone(value.hermes.verifiedAt) &&
-        (value.hermes.protocolVersion === undefined ||
-          (value.hermes.protocolVersion === 2 &&
-            isUuid(value.hermes.routeId) &&
-            isCapabilityList(value.hermes.capabilities))) &&
-        (value.hermes.state !== 'connected' ||
-          Boolean(value.hermes.profile && value.hermes.adapterVersion && value.hermes.verifiedAt))))
+        (value.hermes.state === 'connected' ? isReceipt(value.hermes) : isNoReceipt(value.hermes))))
   if (!valid) throw new CoreError(502, 'invalid_answer')
   return value as unknown as CoreHealth
 }
