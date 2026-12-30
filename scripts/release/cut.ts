@@ -123,10 +123,12 @@ const newer = (a: string, b: string) => {
 // release-please ends a bullet with `([short](.../commit/full))`; a `(hash)` or any commit link is a reference too.
 const GENERATED = /\(\[([0-9a-f]{7,40})\]\([^()\s]*\/commit\/([0-9a-f]{7,40})\)\)/g
 const REFERENCE =
-  /\[([0-9a-f]{7,40})\]\([^()\s]*\/commit\/([0-9a-f]{7,40})\)|\/commit\/([0-9a-f]{7,40})|\(([0-9a-f]{7,40})\)/g
+  /\[([0-9a-f]{7,40})\]\([^()\s]*\/commit\/([0-9a-f]{7,40})[^()\s]*\)|\/commit\/([0-9a-f]{7,40})|\(([0-9a-f]{7,40})\)/g
 
 /** Every reference must name one commit of the range; each releasable commit needs a generated link of its own. */
-function changelogReasons(entry: string, commits: Commit[], releasable: Commit[]): string[] {
+function changelogReasons(text: string, commits: Commit[], releasable: Commit[]): string[] {
+  // Git reads a hash in either case.
+  const entry = text.toLowerCase()
   const reasons: string[] = []
   const named = (prefix: string) => commits.filter((commit) => commit.hash.startsWith(prefix))
   for (const [, label, address, bare, plain] of entry.matchAll(REFERENCE)) {
@@ -490,7 +492,11 @@ export function realReads(run: Run, records: Reads['readyRecords']): Reads {
       const result = run('git', ['show', `${revision}:${path}`])
       return result.code === 0 ? result.stdout : null
     },
-    committedAt: (commit) => Date.parse(git('show', '-s', '--format=%cI', commit).trim()),
+    committedAt(commit) {
+      const at = Date.parse(git('show', '-s', '--format=%cI', commit).trim())
+      if (!Number.isFinite(at)) throw new Error('git gave no commit date')
+      return at
+    },
     review: (pr, record) => reviewCheck(run, pr, record),
     localFile(path) {
       try {
