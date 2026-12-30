@@ -121,6 +121,17 @@ describe('activation refusals', () => {
     }
   })
 
+  it('leaves a standalone setting write unconfirmed without a receipt for it', async () => {
+    const send = () => core.confirmSetting('chat', 'c_1', 'language', 'ms', 'r')
+    const receipt = { level: 'chat', scope: 'c_1', key: 'language', value: 'ms', changed: false }
+    answer(200, receipt)
+    await expect(send()).resolves.toEqual({ changed: false })
+    for (const body of [{}, null, 'ok', { ...receipt, changed: 'no' }, { ...receipt, key: 'muted' }]) {
+      answer(200, body)
+      await expect(send(), JSON.stringify(body)).rejects.toMatchObject({ code: 'unconfirmed_write' })
+    }
+  })
+
   it('words every refusal about the past', () => {
     const worded = Object.fromEntries(
       Object.entries(ACTIVATION_REFUSALS).map(([code, status]) => [code, activationReason(new CoreError(status, code))])

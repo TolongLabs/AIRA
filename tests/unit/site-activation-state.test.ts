@@ -193,6 +193,7 @@ const steps: Step[] = [
       return next.page === world.page ? next : accepted(next)
     }
   },
+  { name: 'acknowledge', run: (world) => changed(world, send(world, { type: 'acknowledge' })) },
   { name: 'preselect', run: (world) => changed(world, send(world, { type: 'preselect' })) },
   {
     name: 'activate',
@@ -255,10 +256,20 @@ function other(world: World, from: Server['status'], patch: Partial<Server>): Wo
 }
 
 /** Checks one step and returns the world with its ledgers brought up to date. */
-function check(before: World, after: World): World {
+function check(before: World, after: World, step: string): World {
   let world = after
   const { page } = world
   const enabled = canActivate(page)
+
+  // A preview that was never sent stays, with its notice, when another session turns replies on.
+  const open = (name: string) => name === 'choosing' || name === 'done'
+  const was = before.page
+  if (was.preview && open(was.phase.name) && open(page.phase.name) && page.chat.status === 'active') {
+    if (was.chat.status === 'pending' && step !== 'acknowledge') {
+      expect(page.preview, 'an unsent preview was dropped').toBe(was.preview)
+      expect(notice(page)?.action, 'no notice of the other activation').toBe('Dismiss')
+    }
+  }
 
   if (world.unreadSince !== undefined && page.chats.read > world.unreadSince)
     world = { ...world, unreadSince: undefined }
@@ -309,9 +320,9 @@ function check(before: World, after: World): World {
 }
 
 /** One named step and its checks; nothing when it cannot happen there. */
-function take(world: World, { run }: Step) {
-  const result = run(world)
-  return result && check(world, result)
+function take(world: World, step: Step) {
+  const result = step.run(world)
+  return result && check(world, result, step.name)
 }
 
 function after(names: string[]): World {

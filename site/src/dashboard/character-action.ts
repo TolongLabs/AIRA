@@ -15,14 +15,27 @@ export interface CharacterPage {
   write: (id: string | null) => Promise<boolean>
   /** Stages the pack in the preview; false when the preview did not take it. */
   choose: (id: string, action: number) => boolean
+  /** Given when a draft is applied: reads the characters again and tells whether the chosen pack is still the same. */
+  verify?: () => Promise<boolean>
 }
 
-/** `kept`: a clear of a gated chat, which writes nothing. `refused`: the preview did not take the pack. */
+/** `kept`: a clear of a gated chat, which writes nothing. `refused`: the preview did not take the pack. `changed`:
+ *  the pack is no longer the one the draft chose. */
 export type CharacterOutcome =
-  { name: 'written' | 'unwritten' | 'staged' | 'kept' | 'refused' | 'overtaken' } | { name: 'failed'; error: unknown }
+  | { name: 'written' | 'unwritten' | 'staged' | 'kept' | 'refused' | 'changed' | 'overtaken' }
+  | { name: 'failed'; error: unknown }
 
 export async function characterAction(page: CharacterPage, id: string | null): Promise<CharacterOutcome> {
   const action = page.begin()
+  if (page.verify) {
+    try {
+      const same = await page.verify()
+      if (page.overtaken(action)) return { name: 'overtaken' }
+      if (!same) return { name: 'changed' }
+    } catch (error) {
+      return page.overtaken(action) ? { name: 'overtaken' } : { name: 'failed', error }
+    }
+  }
   if (!page.gated()) {
     // A chat shown as active is read again before the write.
     try {

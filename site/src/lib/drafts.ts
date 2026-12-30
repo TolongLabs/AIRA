@@ -9,6 +9,10 @@ export interface Draft {
   /** The settings revision the refused write was made against; absent when nothing was sent. */
   revision?: string
   sent: number
+  /** The number of the first write or clear that carried this draft, which its applications keep. */
+  origin: number
+  /** The source and revision of the pack a character draft chose. */
+  about?: string
 }
 
 /** How a finished write reaches the owner. */
@@ -24,6 +28,8 @@ export function draftBook(standalone: boolean, publish: (drafts: Draft[]) => voi
   let open = true
   /** Per key, the newest write that was written, resolved or discarded. Nothing older comes back. */
   const settled = new Map<string, number>()
+  /** Discarded drafts, so that no application of one brings it back. */
+  const dropped = new Set<number>()
   const set = (next: Draft[]) => {
     drafts = next
     publish(next)
@@ -35,7 +41,7 @@ export function draftBook(standalone: boolean, publish: (drafts: Draft[]) => voi
   }
   function hold(draft: Draft) {
     if (!standalone) return set([draft])
-    if (draft.sent <= (settled.get(draft.key) ?? 0)) return
+    if (draft.sent <= (settled.get(draft.key) ?? 0) || dropped.has(draft.origin)) return
     if (drafts.some((item) => item.key === draft.key && item.sent > draft.sent)) return
     set([...drafts.filter((item) => item.key !== draft.key), draft])
   }
@@ -50,15 +56,23 @@ export function draftBook(standalone: boolean, publish: (drafts: Draft[]) => voi
     leave() {
       open = false
     },
-    /** Sends one setting write and settles the drafts of its key by the answer. */
-    async write<T>(key: string, value: unknown, revision: string | undefined, send: () => Promise<T>): Promise<T> {
+    /** Sends one setting write and settles the drafts of its key by the answer. `of` carries what a draft holds on
+     *  to when it is applied again. */
+    async write<T>(
+      key: string,
+      value: unknown,
+      revision: string | undefined,
+      send: () => Promise<T>,
+      of: { about?: string; origin?: number } = {}
+    ): Promise<T> {
       const number = ++sent
       try {
         const result = await send()
         settle(key, number)
         return result
       } catch (error) {
-        if (error instanceof CoreError && error.code === 'stale_revision') hold({ key, value, revision, sent: number })
+        if (error instanceof CoreError && error.code === 'stale_revision')
+          hold({ key, value, revision, sent: number, origin: of.origin ?? number, about: of.about })
         throw error
       }
     },
@@ -75,15 +89,20 @@ export function draftBook(standalone: boolean, publish: (drafts: Draft[]) => voi
     },
     /** A clear that wrote nothing is still wanted. */
     keep(key: string) {
-      hold({ key, value: null, sent: ++sent })
+      const number = ++sent
+      hold({ key, value: null, sent: number, origin: number })
     },
-    /** A newer choice took the key's place. */
-    resolve(key: string) {
-      settle(key, sent)
+    /** Where the numbering stands, for a settlement that is decided later. */
+    mark: () => sent,
+    /** A newer choice took the key's place: drafts made before it, or before `upTo`, are settled. */
+    resolve(key: string, upTo = sent) {
+      settle(key, upTo)
     },
     discard(key: string) {
       const draft = drafts.find((item) => item.key === key)
-      if (draft) settle(key, draft.sent)
+      if (!draft) return
+      if (standalone) dropped.add(draft.origin)
+      settle(key, draft.sent)
     }
   }
 }

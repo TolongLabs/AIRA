@@ -89,7 +89,8 @@ export default function Directory() {
   }
   async function assignPersona(chat: CoreChat) {
     if (!chat.settingsRevision) throw new Error('Chat revision unavailable. Refresh the directory.')
-    await core.setSetting('chat', chat.chatId, 'character', personaId, chat.settingsRevision)
+    const send = installation === 'standalone' ? core.confirmSetting : core.setSetting
+    await send('chat', chat.chatId, 'character', personaId, chat.settingsRevision)
   }
 
   const viewParams = new URLSearchParams(location.search)

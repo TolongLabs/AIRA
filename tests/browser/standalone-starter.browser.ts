@@ -1533,3 +1533,106 @@ it('says nothing about a profile image that is saved after its page was left', a
     await at.close()
   }
 }, 120_000)
+
+it('applies no character draft once the id it chose is another pack', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    addPack(at.root, 'sample')
+    addPack(at.root, 'example')
+    const chatId = at.chat.chatId
+    setSetting(at.app.storage, { level: 'chat', scope: chatId, key: 'character', value: 'sample', actor: 'fixture' })
+    setChatStatus(at.app.storage, { chatId, status: 'active', actor: 'fixture' })
+    await page.goto(at.settings + '#character')
+    const radio = page.getByRole('radio', { name: /example$/ })
+    await radio.waitFor()
+    elsewhere(at).language('ms')
+    await radio.click()
+    const apply = page.getByRole('button', { name: 'Apply my draft', exact: true })
+    await apply.waitFor()
+    // The uploaded pack goes, and the bundled starter takes its id.
+    rmSync(join(at.root, 'characters', 'example'), { recursive: true })
+    await apply.click()
+    await page.getByText('That character changed since you chose it', { exact: false }).waitFor({ timeout: 8_000 })
+    expect(await apply.isDisabled()).toBe(true)
+    const stored = at.app.storage.read((db) =>
+      db.prepare("SELECT value FROM setting WHERE scope = ? AND key = 'character'").pluck().get(chatId)
+    )
+    expect(stored).toBe('"sample"')
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('keeps a preview, and says who answers, when another session turns replies on', async () => {
+  const at = await standalone()
+  try {
+    const { page, block, approve } = at
+    addPack(at.root, 'sample')
+    await page.goto(at.settings + '#access')
+    await at.choose('sample · uploaded')
+    answering(at)
+    await renameChat(page, 'Fixture Chat', 'Fixture Renamed')
+    const notice = block.getByRole('alert')
+    await notice
+      .getByText('This chat turned replies on since your preview. It answers as Example now.')
+      .waitFor({ timeout: 8_000 })
+    expect(await block.locator('dd').nth(1).textContent()).toBe('sample')
+    expect(await approve.isDisabled()).toBe(true)
+    expect(await block.getByRole('button', { name: /^Character, / }).isDisabled()).toBe(true)
+    await notice.getByRole('button', { name: 'Dismiss', exact: true }).click()
+    await block.waitFor({ state: 'hidden' })
+    await page.getByRole('switch', { name: 'Replies in this chat' }).waitFor()
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+for (const way of ['a choice in Access', 'an activation'] as const) {
+  it(`settles a character draft by ${way}`, async () => {
+    const at = await standalone()
+    try {
+      const { page, approve } = at
+      const { apply } = await conflicted(at)
+      elsewhere(at).off()
+      await page.getByRole('tab', { name: 'Access' }).click()
+      await renameChat(page, 'Fixture Chat', 'Fixture Renamed')
+      await approve.waitFor()
+      await apply.waitFor()
+      if (way === 'an activation') await approve.click()
+      else await at.choose('sample · uploaded')
+      await apply.waitFor({ state: 'hidden', timeout: 8_000 })
+    } finally {
+      await at.close()
+    }
+  }, 120_000)
+}
+
+it('calls a setting write with an unreadable answer unconfirmed, and keeps the draft', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    const { apply } = await conflicted(at)
+    await page.route(SETTINGS, async (route) => {
+      await route.fetch()
+      await route.fulfill(truncated)
+    })
+    await apply.click()
+    await page.getByText('The save result is not confirmed.', { exact: false }).first().waitFor({ timeout: 8_000 })
+    expect(await page.getByText('Nothing changed.').count()).toBe(0)
+    // The fresh read shows what was written, and the draft is the owner's to discard.
+    await expect.poll(() => page.getByRole('radio', { name: /sample$/ }).isChecked()).toBe(true)
+    expect(await apply.count()).toBe(1)
+
+    await page.goto(at.origin + '/app/preview/chats/defaults')
+    const global = page.getByRole('button', { name: /^character, / })
+    await global.click()
+    await page.getByRole('option').filter({ hasText: 'sample · uploaded' }).click()
+    await page.getByText('The save result is not confirmed.', { exact: false }).first().waitFor({ timeout: 8_000 })
+    expect(await page.getByText('Nothing changed.').count()).toBe(0)
+    // The uploaded pack is named "Example"; the starter would read "Example · starter".
+    await expect.poll(() => global.textContent()).toBe('Example')
+  } finally {
+    await at.close()
+  }
+}, 120_000)

@@ -617,6 +617,19 @@ export const core = {
   /** `value: null` clears the row at that level, so the level above applies again. */
   setSetting: (level: SettingLevel, scope: string, key: string, value: unknown, expectedRevision?: string) =>
     put<{ changed: boolean }>('/api/settings', { level, scope, key, value, expectedRevision }),
+  /** As `setSetting`, for a standalone page: an answer that is no receipt for this write leaves it unconfirmed. */
+  confirmSetting: async (
+    level: SettingLevel,
+    scope: string,
+    key: string,
+    value: unknown,
+    expectedRevision?: string
+  ) => {
+    const answer = await put<unknown>('/api/settings', { level, scope, key, value, expectedRevision })
+    const receipt = isRecord(answer) && answer.level === level && answer.scope === scope && answer.key === key
+    if (!receipt || typeof answer.changed !== 'boolean') throw new CoreError(502, 'unconfirmed_write')
+    return { changed: answer.changed }
+  },
   /** `null` removes an icon or label key so the code default applies again. */
   setFooter: (
     id: string,
@@ -717,6 +730,7 @@ export function reasonText(error: unknown): string {
     invalid_body: 'The request body was not valid.',
     not_found: 'That item no longer exists.',
     invalid_answer: 'The core sent an answer this page could not read.',
+    unconfirmed_write: 'The save result is not confirmed. Check the value once the page has read it again.',
     internal: 'The core hit an internal error while saving. Reload to check the current value.',
     origin_refused: 'This page is not on the core’s own address.',
     host_refused: 'Open the site by its IP address, not a name.',

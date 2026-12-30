@@ -18,7 +18,9 @@ import {
   notice,
   readError,
   reduce,
-  replies
+  replies,
+  shown as onScreen,
+  overtaken as overtakenBy
 } from './activation-state'
 
 /* Standalone activation of one pending chat (docs/trd/site.md#starter-selection). Choosing only previews:
@@ -51,8 +53,20 @@ export function chatFacts(chat: CoreChat): ChatFacts {
   }
 }
 
+/** The page's character drafts, which a choice or a confirmed activation settles. */
+interface CharacterDrafts {
+  mark: () => number
+  resolve: (key: 'character', upTo?: number) => void
+}
+
 /** The activation state of one chat, fed by the page's reads. The caller keys its component by chat id. */
-export function useActivation(standalone: boolean, chat: CoreChat, chats: ChatsRead, characters: CharactersRead) {
+export function useActivation(
+  standalone: boolean,
+  chat: CoreChat,
+  chats: ChatsRead,
+  characters: CharactersRead,
+  drafts: CharacterDrafts
+) {
   const [, render] = useState(0)
   // Held in a ref, so that a second click in the same frame sees the first one's state.
   const store = useRef<Activation | null>(null)
@@ -95,6 +109,9 @@ export function useActivation(standalone: boolean, chat: CoreChat, chats: ChatsR
   return {
     state,
     gated: standalone && gated(state),
+    /** Whether the block is on screen: a gated chat, or a preview another session's activation overtook. */
+    shown: standalone && onScreen(state),
+    acknowledge: () => dispatch({ type: 'acknowledge' }),
     canChoose: canChoose(state),
     replies: replies(state),
     /** A failed refresh, which the page reports wherever the block is not on screen to do it. */
@@ -107,7 +124,11 @@ export function useActivation(standalone: boolean, chat: CoreChat, chats: ChatsR
       return current().actions
     },
     overtaken: (action: number) => current().actions !== action,
-    choose: (id: string, action: number) => dispatch({ type: 'choose', id, action }),
+    choose(id: string, action: number) {
+      const accepted = dispatch({ type: 'choose', id, action })
+      if (accepted) drafts.resolve('character')
+      return accepted
+    },
     /** A read made outside the page's own cycle, so that what it returned cannot be lost. */
     seen: (n: number, facts: ChatFacts) => dispatch({ type: 'succeeded', source: 'chats', n, chat: facts }),
     reload() {
@@ -118,6 +139,8 @@ export function useActivation(standalone: boolean, chat: CoreChat, chats: ChatsR
     },
     async activate() {
       if (!dispatch({ type: 'activate' })) return
+      // A draft made while the answer is out is newer than this choice, and stays.
+      const before = drafts.mark()
       // What is sent is what the state shows.
       const { preview } = store.current as Activation
       let answer: Answer = { kind: 'accepted' }
@@ -127,6 +150,7 @@ export function useActivation(standalone: boolean, chat: CoreChat, chats: ChatsR
           characterRevision: preview!.pack.revision!,
           expectedRevision: preview!.revision!
         })
+        drafts.resolve('character', before)
       } catch (cause) {
         answer =
           // Without the core's own error code, a 4xx may be anything on the way, so the result stays unknown.
@@ -146,6 +170,7 @@ export function ChatActivation({ activation }: { activation: ReturnType<typeof u
   const { packs: characters, preview, phase, characters: source } = state
   const chosen = preview?.pack ?? null
   const shown = notice(state)
+  const overtaken = overtakenBy(state)
   const headingId = useId()
   const previewId = useId()
 
@@ -181,7 +206,7 @@ export function ChatActivation({ activation }: { activation: ReturnType<typeof u
           value={chosen?.id ?? null}
           placeholder={chosen ? personaLabel(chosen, 'standalone') : 'Choose a character'}
           onChange={(id) => void activation.choose(id, activation.begin())}
-          disabled={!activation.canChoose}
+          disabled={!activation.canChoose || overtaken}
         />
       )}
       {chosen && (
@@ -205,7 +230,11 @@ export function ChatActivation({ activation }: { activation: ReturnType<typeof u
         <div role="alert" className="flex flex-wrap items-center gap-3">
           <p className="m-0 text-[0.92rem] text-down">{shown.text}</p>
           {shown.action && (
-            <Button size="sm" variant="outline" onClick={activation.reload}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={shown.action === 'Dismiss' ? activation.acknowledge : activation.reload}
+            >
               {shown.action}
             </Button>
           )}

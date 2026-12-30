@@ -63,6 +63,8 @@ export type ActivationEvent =
   | { type: 'action' }
   | { type: 'choose'; id: string; action: number }
   | { type: 'activate' }
+  /** The owner has seen that another session turned replies on. */
+  | { type: 'acknowledge' }
   | { type: 'answered'; answer: Answer }
   | { type: 'reload' }
 
@@ -80,6 +82,13 @@ const open = (phase: Phase) => phase.name === 'choosing' || phase.name === 'done
 
 /** The one test of whether a standalone chat's character and replies go through the block. */
 export const gated = (state: Activation) => state.chat.status === 'pending' || !open(state.phase)
+
+/** Another session turned replies on over a preview that was never sent. */
+export const overtaken = (state: Activation) =>
+  open(state.phase) && state.chat.status === 'active' && state.preview !== null
+
+/** Whether the block is on screen. */
+export const shown = (state: Activation) => gated(state) || overtaken(state)
 
 export const reading = (state: Activation) => state.chats.out || state.characters.out
 
@@ -125,7 +134,7 @@ export const canActivate = (state: Activation) =>
 
 export interface Notice {
   text: string
-  action?: 'Reload' | 'Retry'
+  action?: 'Reload' | 'Retry' | 'Dismiss'
 }
 
 export function notice(state: Activation): Notice | undefined {
@@ -149,6 +158,14 @@ export function notice(state: Activation): Notice | undefined {
       action: done ? undefined : 'Reload'
     }
   }
+  if (overtaken(state)) {
+    const id = state.chat.character
+    const name = state.packs.find((pack) => pack.id === id)?.displayName ?? id ?? 'no character'
+    return {
+      text: `This chat turned replies on since your preview. It answers as ${name} now.` + failed,
+      action: 'Dismiss'
+    }
+  }
   if (error !== undefined) return { text: failed.trim(), action: 'Reload' }
   const stale = outdated(state)
   return stale === undefined ? undefined : { text: stale }
@@ -166,7 +183,7 @@ function settle(state: Activation, source: SourceName, n: number): Activation {
   }
   if (phase.name === 'refused')
     return reconciled(state) && active ? { ...state, phase: { name: 'choosing' }, preview: null } : state
-  return open(phase) && active && state.preview ? { ...state, preview: null } : state
+  return state
 }
 
 function read(state: Activation, event: ActivationEvent & { type: 'started' | 'succeeded' | 'failed' }): Activation {
@@ -230,6 +247,8 @@ export function reduce(state: Activation, event: ActivationEvent): Activation {
         phase: { name: 'unread', confirmed: answer.kind === 'accepted', after: state.chats.started }
       }
     }
+    case 'acknowledge':
+      return overtaken(state) ? { ...state, preview: null } : state
     case 'reload': {
       const actions = state.actions + 1
       const after = { chats: state.chats.started, characters: state.characters.started }
