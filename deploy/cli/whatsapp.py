@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.client
 import json
@@ -162,8 +163,22 @@ def _present(path):
     except FileNotFoundError:
         return False
     except OSError as exc:
-        raise _conflict("The WhatsApp runtime directory could not be read.") from exc
+        raise _conflict(f"{path.name} could not be looked up.",
+                        "Check the file system, then repeat the command.") from exc
     return True
+
+
+@contextlib.contextmanager
+def _reading():
+    """The runtime directory as one reading: an entry that goes meanwhile, or cannot be read, is a conflict."""
+    try:
+        yield
+    except FileNotFoundError as exc:
+        # Another command renames and deletes its staging directories.
+        raise _conflict("The WhatsApp runtime directory changed while it was read.", "Repeat the command.") from exc
+    except OSError as exc:
+        raise _conflict("The WhatsApp runtime directory could not be read.",
+                        "Check the file system, then repeat the command.") from exc
 
 
 def _owned(path, kind, mode=None):
@@ -277,11 +292,8 @@ def read_receipt(home, manifest):
 
 def scan(home, manifest):
     """Read-only ownership check of <home>/whatsapp. Returns the host receipt or None."""
-    try:
+    with _reading():
         return _scan(home, manifest)
-    except FileNotFoundError as exc:
-        # Another command renames and deletes its staging directories.
-        raise _conflict("The WhatsApp runtime directory changed while it was read. Repeat the command.") from exc
 
 
 def _scan(home, manifest):
@@ -456,7 +468,7 @@ def _reaches_session(home, source):
     """The session itself, something in it, or a directory above it up to the installation. A wider mount, as a host
     monitor has of `/`, does not show a use of this session.
 
-    A bind mount shows the session under a path of its own, so directories are compared by device and inode as well. A
+    A bind mount shows the session under a path of its own, so entries are compared by device and inode as well. A
     source that this account cannot look up, as the volumes of other users, is judged by its path."""
     if not source.startswith("/"):
         return False
@@ -464,12 +476,15 @@ def _reaches_session(home, source):
     above = (session.parent, session.parent.parent)
     if path == session or session in path.parents or path in above:
         return True
-    itself = _directory_id(session)
-    return _directory_id(path) in {_directory_id(p) for p in above} - {None} or (
-        itself is not None and any(_directory_id(p) == itself for p in (path, *path.parents)))
+    # The session's own files count too: each of them can be mounted alone.
+    with _reading():
+        files = tuple(session.iterdir()) if _present(session) else ()
+    itself = _file_identity(session)
+    return _file_identity(path) in {_file_identity(p) for p in (*above, *files)} - {None} or (
+        itself is not None and any(_file_identity(p) == itself for p in (path, *path.parents)))
 
 
-def _directory_id(path):
+def _file_identity(path):
     try:
         info = os.stat(path)
     except OSError:
@@ -564,7 +579,7 @@ def _hermes_route(home, report):
     try:
         value = json.loads(install.read_owned_text(private / "hermes.json", 4096))
     except FileNotFoundError:
-        return os.path.lexists(private / "attach-host.json")
+        return _present(private / "attach-host.json")
     except (CommandError, OSError, ValueError):
         return True
     return value != {"schemaVersion": 1, "state": "disconnected"}
@@ -580,7 +595,7 @@ def plan(args, home, manifest):
     report = install.observe(home, manifest)
     if report["state"]["service"] != "running" or report["state"]["installation"] != "installed":
         raise required
-    if os.path.lexists(home / "update.json"):
+    if _present(home / "update.json"):
         raise conflict_error("repair_required", "An unfinished update needs recovery.", recovery="Run aira update.")
     if manifest.uid != os.geteuid() or manifest.gid != os.getegid():
         raise conflict_error("path_unwritable", "The install belongs to another user.",
@@ -707,7 +722,11 @@ def _install_packages(manifest, staging):
 
 
 def _fsync_tree(root):
-    for directory, _, files in os.walk(root):
+    def failed(exc):
+        # A directory that cannot be listed was not written through.
+        raise exc
+
+    for directory, _, files in os.walk(root, onerror=failed):
         for name in files:
             path = os.path.join(directory, name)
             if not os.path.islink(path):
@@ -719,8 +738,8 @@ def _fsync_tree(root):
         install.fsync_dir(directory)
 
 
-def _publish(manifest, bundle, root, announce):
-    """`announce` stores the receipt that names the bundle, before the bundle appears."""
+def _publish(manifest, bundle, root, announce, retract):
+    """`announce` stores the receipt that names the bundle, before the bundle appears. `retract` takes it back."""
     runtime = root / "runtime"
     install.ensure_private_dir(root)
     install.ensure_private_dir(runtime)
@@ -736,7 +755,12 @@ def _publish(manifest, bundle, root, announce):
         tree = tree_id(staging)
         _fsync_tree(staging)
         announce(tree)
-        staging.rename(runtime / bundle["id"])
+        try:
+            staging.rename(runtime / bundle["id"])
+        except OSError:
+            # Nothing was published, so the earlier receipt is the true one again.
+            retract()
+            raise
         install.fsync_dir(runtime)
         install.fsync_dir(root)
         return tree
@@ -768,10 +792,18 @@ def apply(home, manifest, planned):
                 shutil.rmtree(entry)
 
     bundles = planned["bundles"]
+    stored = root / "runtime.json"
+    earlier = stored.read_text(encoding="utf-8") if _present(stored) else None
+
+    def retract():
+        if earlier is None:
+            stored.unlink()
+        else:
+            install.atomic_write_text(stored, earlier)
 
     def write_receipt(tree, stage):
         value = _receipt(manifest, bundle, planned["daemonId"], {**bundles, bundle["id"]: tree}, stage)
-        install.atomic_write_text(root / "runtime.json", json.dumps(value, sort_keys=True) + "\n")
+        install.atomic_write_text(stored, json.dumps(value, sort_keys=True) + "\n")
 
     def announce(tree):
         if len({**bundles, bundle["id"]: tree}) > MAX_BUNDLES:
@@ -784,7 +816,7 @@ def apply(home, manifest, planned):
     if tree:
         announce(tree)
     else:
-        tree = _publish(manifest, bundle, root, announce)
+        tree = _publish(manifest, bundle, root, announce, retract)
     # The new bundle is in place under its receipt. Only now anything of the earlier runtime goes.
     mounted = planned["mounted"]
     if planned["halfReplaced"]:
@@ -812,10 +844,16 @@ def _take_down(home, manifest):
                                 "Run aira doctor, then repeat.", retryable=True)
 
 
-def remove(home, manifest, entries):
+def remove(home, manifest, entries, approved=None):
+    """`approved` is what an attended owner confirmed, as `_identity` gives it."""
     root = home / "whatsapp"
     if entries:
         _take_down(home, manifest)
+        # The bridge could still write until it had stopped.
+        receipt = scan(home, manifest)
+        if approved and _identity(root, receipt, [])[2] != approved[2]:
+            raise _conflict("The WhatsApp session changed while the runtime stopped. Nothing was deleted.",
+                            "Run aira whatsapp prepare --apply to start it again, or repeat the removal.")
     if not _present(root):
         return
     # The receipt goes last, so an interrupted removal stays provably ours.
@@ -854,7 +892,9 @@ def _status(home, manifest):
             container = "running" if compose.service_running(entries) else "stopped"
             image = _container_image(entries)
         root = home / "whatsapp"
-        if receipt is None and _present(root) and any(entry.name != "runtime" for entry in root.iterdir()):
+        with _reading():
+            leftovers = receipt is None and _present(root) and any(e.name != "runtime" for e in root.iterdir())
+        if leftovers:
             raise _conflict("An interrupted preparation of the WhatsApp runtime left files.",
                             "Repeat aira whatsapp prepare --apply, or run aira whatsapp remove --apply.")
     report = install.observe(home, manifest)
@@ -913,9 +953,11 @@ def _run(args, home, manifest):
         receipt = scan(home, manifest)
         entries = containers(home, manifest, receipt)
         # The same names can stand for a newer runtime. Approval covers exactly these containers and directories.
+        with _reading():
+            paths = sorted(str(p) for p in root.iterdir()) if _present(root) else []
         return entries, _identity(root, receipt, entries), {
             "applied": False, "directory": str(root), "project": project_name(manifest) if entries else None,
-            "paths": sorted(str(p) for p in root.iterdir()) if _present(root) else [],
+            "paths": paths,
         }
 
     entries, shown, detail = inventory()
@@ -925,7 +967,7 @@ def _run(args, home, manifest):
             manifest = install.read_manifest(home)
             entries, found, detail = inventory()
             _still_approved(args, shown, found)
-            remove(home, manifest, entries)
+            remove(home, manifest, entries, None if args.yes else found)
     detail["applied"] = bool(args.apply)
     return install.observe(home, manifest), detail
 

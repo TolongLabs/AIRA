@@ -83,23 +83,26 @@ to stop that account from deceiving its own installation.
   `--dry-run` lists what it would remove. It needs the same Docker daemon as preparation, by its id, checked again under
   the lock. A Docker answer that cannot be read, or lacks a field that the check needs, is an error, never an empty
   list. Before it deletes anything, no container of any project may still mount the session, something in it or a
-  directory above it up to `<home>`, also when a bind mount shows it under another path. A wider mount, such as a host
-  monitor's of `/`, does not count as a use of it. A mount source that the installation's account cannot look up is
-  judged by its path. The list of containers must be as long as the daemon's own count.
+  directory above it up to `<home>`, also when a bind mount shows it, or one file of it, under another path. A wider
+  mount, such as a host monitor's of `/`, does not count as a use of it. A mount source that the installation's account
+  cannot look up is judged by its path. The list of containers must be as long as the daemon's own count.
 
 The Compose project must have exactly the rendered file, without an override. That file is generated: preparation
 overwrites it and removal deletes it, with any edit in it. Preparation stores a receipt that names every earlier bundle
 and the new one, publishes the new one, and only then takes down or deletes anything of the earlier runtime. So a
-failure up to that point leaves the earlier bundles, containers and receipt as they were. A finished preparation leaves
-one bundle. When the state has changed between the shown
-plan and the lock, an attended command stops with `whatsapp_state_conflict` and asks the owner to repeat it. A
-confirmation covers exactly the containers, files, directories, receipt and pairing that were found, not later ones with
-the same names. A running bridge may meanwhile rewrite its session files. When a stopped replacement left two
-containers, preparation takes both down once the new bundle is published and starts one; the session stays.
+failure up to that point leaves the earlier bundles, containers and receipt as they were: a publication that fails puts
+the earlier receipt back. A finished preparation leaves one bundle. When the state has changed between the shown plan
+and the lock, an attended command stops with `whatsapp_state_conflict` and asks the owner to repeat it. A confirmation
+covers exactly the containers, files, directories, receipt and pairing that were found, not later ones with the same
+names. A running bridge may meanwhile rewrite its session files. Removal therefore reads the session again once the
+runtime has stopped. A pairing that completed until then stops an attended removal, and foreign content stops every
+removal, before anything is deleted. When a stopped replacement left two containers, preparation takes both down once
+the new bundle is published and starts one; the session stays.
 
-Only a file that does not exist is absent. A receipt that cannot be looked up stops `prepare`, `remove`, `status` and
-`attach-hermes` with `whatsapp_state_conflict`, and gives `aira update` a warning. `status` also refuses to report
-absence while a project or files of a runtime remain without their receipt, also those of a killed first preparation.
+Only a file that does not exist is absent. A receipt or runtime directory that cannot be looked up stops `prepare`,
+`remove`, `status` and `attach-hermes` with `whatsapp_state_conflict`, and gives `aira update` a warning. An attachment
+or update record that cannot be looked up stops `prepare` the same way. `status` also refuses to report absence while a
+project or files of a runtime remain without their receipt, also those of a killed first preparation.
 
 Staging directories carry the installation id in their name. The command deletes nothing below a mount point and
 nothing that it cannot prove to be its own.
