@@ -229,8 +229,8 @@ everything written so far:
   relabel publishes nothing, so a failure there fails the job, and running it again repeats only that.
 - **Read back every write.** A write that times out, or whose answer is lost, is unknown: the job reads the destination
   until the deadline and starts no other write meanwhile. Only a read that got no answer is repeated; an answer that
-  does not parse stops the job. It retries once, and only after a refusal and an unchanged destination. A refusal is a
-  one-line answer with one status, a 401 or 403 for that destination; anything mixed is unknown.
+  does not parse stops the job. No write is ever sent twice in one run. When the answer names a 401 or 403 and the
+  destination is unchanged, the job stops at once, and running it again resumes there.
 - **The last phase remembers nothing.** It runs in its own process, so it derives every destination again from the
   inputs and the release. It reads them all before it uploads the asset, before each label write and once more before it
   reports success.
