@@ -45,6 +45,8 @@ export interface Controls {
   killAnswers: boolean
   site: boolean
   hostFiles: boolean
+  /** Mounts of a container created from the target image, when they differ from the files. */
+  createdMounts?: string[]
   /** What `docker logs` of a container gives. Unset: a ready line once it answers, else nothing. */
   logs?: string | Error
   /** Call labels that throw, each time they are made. */
@@ -207,32 +209,44 @@ export function createFake(overrides: Partial<Controls> = {}) {
       await call('backup')
       if (!next.backup()) throw new Error('backup failed')
     },
-    async kill(id) {
+    async kill(id, limit) {
       await call('kill')
       after(controls.killMs, () => {
         const core = find(id)
         if (core) core.status = 'exited'
       })
-      if (!controls.killAnswers) await new Promise(() => {})
+      // A command without an answer is ended at its limit.
+      if (!controls.killAnswers) {
+        advance(limit!)
+        throw new Error('docker kill timed out')
+      }
     },
     async remove(id) {
       await call('remove')
       world.cores = world.cores.filter((core) => core.id !== id)
     },
-    async up() {
+    async create() {
       const ref = selected()
-      await call(`up:${ref.split(':')[1]}`)
+      await call(`create:${ref.split(':')[1]}`)
       const imageId = tags.get(ref)
       if (!imageId) throw new Error('no image')
-      const [core] = world.cores
-      if (core?.imageId === imageId) {
-        if (core.status === 'running') return
-        made += 1
-        readyAt.set(core.id, clock + (imageId === PREVIOUS_IMAGE ? controls.previousReadyMs : controls.newReadyMs))
-        world.cores = [{ ...core, status: 'running', startedAt: `t${made}` }]
-        return
-      }
-      world.cores = [make(imageId, 'running')]
+      if (world.cores.some((core) => core.status === 'running' || core.status === 'paused'))
+        throw new Error('a core runs')
+      const mounts = imageId === TARGET_IMAGE && controls.createdMounts ? controls.createdMounts : undefined
+      const made_ = make(imageId, 'created')
+      world.cores = [mounts ? { ...made_, mounts } : made_]
+    },
+    async start(id) {
+      const found = find(id)
+      await call(`start:${found?.imageId === PREVIOUS_IMAGE ? PREVIOUS : TARGET}`)
+      const core = find(id)
+      if (!core) throw new Error('no such container')
+      made += 1
+      readyAt.set(id, clock + (core.imageId === PREVIOUS_IMAGE ? controls.previousReadyMs : controls.newReadyMs))
+      Object.assign(core, { status: 'running', startedAt: `t${made}` })
+    },
+    async sweepRehearsal() {
+      await call('sweep')
     },
     async coreReady() {
       const core = world.cores.find((item) => item.status === 'running')

@@ -12,7 +12,7 @@ const OFF = { enabled: 'disabled', active: false }
 afterEach(() => vi.restoreAllMocks())
 
 /** systemctl kept in memory. python3 runs for real, inside the temporary home. */
-function host(options: { fail?: string; stuck?: string; units?: Record<string, typeof OFF> } = {}) {
+function host(options: { fail?: string; stuck?: string; sticky?: boolean; units?: Record<string, typeof OFF> } = {}) {
   const home = tmpDir()
   const bundle = join(tmpDir(), 'settings.mjs')
   writeFileSync(bundle, 'new bundle')
@@ -40,7 +40,8 @@ function host(options: { fail?: string; stuck?: string; units?: Record<string, t
     }
     for (const name of names) {
       const next = { ...(units.get(name) ?? OFF) }
-      if (verb === 'enable') next.enabled = rest.includes('--runtime') ? 'enabled-runtime' : 'enabled'
+      const keeps = options.sticky && next.enabled === 'enabled' && rest.includes('--runtime')
+      if (verb === 'enable' && !keeps) next.enabled = rest.includes('--runtime') ? 'enabled-runtime' : 'enabled'
       if (verb === 'disable') next.enabled = 'disabled'
       if (verb === 'start' || verb === 'restart' || rest.includes('--now')) next.active = true
       if (verb === 'stop') next.active = false
@@ -126,6 +127,21 @@ describe('host files', () => {
   it.each(['disable', 'stop'])('reports a restore that a refused %s left incomplete', async (stuck) => {
     vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
     const { files } = host({ fail: 'python3', stuck })
+    await expect(files.install()).rejects.toBeInstanceOf(RestoreIncomplete)
+  })
+
+  it('gives a runtime enablement back as a runtime one', async () => {
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    const units = { 'aira-directory.path': { enabled: 'enabled-runtime', active: true } }
+    const { files, units: state } = host({ fail: 'python3', units: structuredClone(units), sticky: true })
+    await expect(files.install()).rejects.toThrow('failed (exit 1)')
+    expect(state.get('aira-directory.path')).toEqual(units['aira-directory.path'])
+  })
+
+  it('reports a runtime enablement that stayed persistent', async () => {
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    const units = { 'aira-directory.path': { enabled: 'enabled-runtime', active: true } }
+    const { files } = host({ fail: 'python3', stuck: 'disable', units, sticky: true })
     await expect(files.install()).rejects.toBeInstanceOf(RestoreIncomplete)
   })
 

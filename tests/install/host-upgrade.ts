@@ -40,6 +40,8 @@ const GROUPS = [
   ['killed-switch', 'fails-after-switch', 'upgrade'],
   ['inspect-fails', 'late-kill'],
   ['killed-hung', 'slow-alert'],
+  ['hung-start', 'blind-look', 'moved-after-tag'],
+  ['epoch', 'foreign-project'],
   ['agents-on']
 ]
 
@@ -163,6 +165,9 @@ if (process.env.AIRA_STANDBY !== '1') {
   /** A public core that hangs before it listens: never ready, and it never answers anyone. */
   const HANG = `if (process.env.AIRA_STANDBY !== '1' && process.argv[1]?.endsWith('index.js'))
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)`
+  /** A public core that opens its port after the switch window. */
+  const LATE = `if (process.env.AIRA_STANDBY !== '1' && process.argv[1]?.endsWith('index.js'))
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6500)`
   const SLOW = `if (process.argv[1]?.endsWith('index.js'))
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 7000)`
 
@@ -237,16 +242,24 @@ if (process.env.AIRA_STANDBY !== '1') {
       `args=()
 for a in "$@"; do case "$a" in ${IMAGE}@sha256:*) args+=("\${a#*@}") ;; *) args+=("$a") ;; esac; done
 if [ "\${args[0]}" = pull ]; then exec ${realDocker} image inspect --format pulled "\${args[1]}"; fi
-# A kill that lands late: only the first one.
+# A kill that lands late: only the first one. The command hangs, and what stands for the daemon lives on apart.
 if [ "\${args[0]}" = kill ] && [ -e ${root}/late-kill ]; then
-  delay=$(cat ${root}/late-kill); rm ${root}/late-kill; sleep "$delay"
-  ${realDocker} "\${args[@]}" >/dev/null 2>&1; touch ${root}/landed; exit 0
+  delay=$(cat ${root}/late-kill); rm ${root}/late-kill
+  setsid bash -c "sleep $delay; ${realDocker} kill --signal SIGKILL \${args[3]}; touch ${root}/landed" >/dev/null 2>&1 &
+  exec sleep 60
 fi
-# Once the started core answers ready, no inspection of a container succeeds.
-if [ -e ${root}/break-inspect ]; then
-  case "$*" in *"-f ${install}/compose.yml up "*) touch ${root}/upped ;; esac
-  if [ "\${args[0]}" = inspect ] && [ -e ${root}/upped ] && curl -s -m 1 http://127.0.0.1:${core}/health | grep -q '"ready"'
-  then touch ${root}/broke; exit 1; fi
+# The first start never answers.
+if [ "\${args[0]}" = start ] && [ -e ${root}/hang-start ]; then rm ${root}/hang-start; exec sleep 60; fi
+# After the new core was started, nothing about containers can be read.
+if [ -e ${root}/blind ]; then
+  case "\${args[0]}" in
+    start) touch ${root}/started ;;
+    ps | inspect) [ -e ${root}/started ] && { touch ${root}/broke; exit 1; } ;;
+  esac
+fi
+# Main moves as soon as the version is tagged.
+if [ "\${args[0]} \${args[1]}" = "image tag" ] && [ "\${args[3]}" = "$(cat ${root}/move-at 2>/dev/null)" ]; then
+  printf '%s' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb >${root}/head
 fi
 if [ "\${args[0]}" = pause ] && [ -e ${root}/slow-pause ]; then
   delay=$(cat ${root}/slow-pause); rm ${root}/slow-pause; touch ${root}/pausing; sleep "$delay"
@@ -589,7 +602,16 @@ await app.close()
   ]
   const installState = () => ['.env', 'config.yml', 'compose.yml'].map((name) => digestOf(join(install, name))).join()
   const state = () => [life(), installState(), ...HOST_FILES.map((path) => digestOf(join(home, path)))].join()
-  const leftovers = () => docker('ps', '-a', '-q', '--filter', `label=com.docker.compose.project=${rehearsalProject}`)
+  /** Containers and networks of this install's rehearsals. Each run has a project name of its own. */
+  const rehearsals = (kind: 'ps' | 'network') => {
+    const project = '{{.Label "com.docker.compose.project"}}'
+    const args = kind === 'ps' ? ['ps', '-a'] : ['network', 'ls']
+    return docker(...args, '--filter', 'label=aira.rehearsal.run', '--format', `{{.ID}} ${project}`)
+      .split('\n')
+      .filter((line) => line.split(' ')[1]?.startsWith(`${rehearsalProject}-`))
+      .map((line) => line.split(' ')[0]!)
+  }
+  const leftovers = () => rehearsals('ps').join('\n')
   const journal = () => existsSync(join(install, 'deploy-journal.json'))
 
   function expect(condition: unknown, message: string) {
@@ -634,21 +656,42 @@ await app.close()
        WHERE i.mid IN (${ids}) AND t.state = 'delivered'`
     )
     expect(delivered[0]![0] === sent.length, `delivered ${JSON.stringify(delivered)}`)
-    const calls = (await modelCall('/calls')) as Record<string, number>
-    const twice = sent.filter((entry) => (calls[entry.mid] ?? 0) > 1)
-    if (twice.length) {
+    // The fixture counts HTTP requests by the last token, so the core's own rows decide: a second attempt after a
+    // failed one is a retry. Two turns, or two successful calls, for one message are not.
+    const doubled = sent.flatMap((entry) => {
+      const of = `SELECT turn_id FROM inbound_message WHERE mid = '${entry.mid}'
+        UNION SELECT turn_id FROM session_message WHERE mid = '${entry.mid}' AND role = 'user'`
+      const held = query(`SELECT turn_id FROM (${of}) WHERE turn_id IS NOT NULL`)
+      const rows = query(
+        `SELECT turn_id, role, attempt, failure_kind, started_at FROM model_call
+         WHERE role <> 'judge' AND turn_id IN (${of}) ORDER BY id`
+      )
+      const succeeded = rows.filter((row) => row[3] === null).length
+      return held.length > 1 || succeeded > 1 ? [{ mid: entry.mid, trail: entry.trail, turns: held, rows }] : []
+    })
+    if (doubled.length) {
       const traces = (await modelCall('/traces')) as { at: number; last: string[] }[]
-      const seen = twice.map((entry) => ({
-        mid: entry.mid,
-        trail: entry.trail,
-        calls: traces.filter((trace) => trace.last.at(-1) === entry.mid),
-        rows: query(
-          `SELECT i.mid, i.state, i.received_at, t.state, t.received_at FROM inbound_message i
-           LEFT JOIN turn t ON t.turn_id = i.turn_id WHERE i.chat_id =
-           (SELECT chat_id FROM inbound_message WHERE mid = '${entry.mid}') ORDER BY i.received_at DESC LIMIT 6`
-        )
-      }))
-      expect(false, `model asked twice: ${JSON.stringify(seen)}`)
+      const seen = doubled.map((entry) => {
+        const chat = `(SELECT chat_id FROM inbound_message WHERE mid = '${entry.mid}')`
+        const near = `SELECT turn_id FROM inbound_message WHERE mid = '${entry.mid}'
+          UNION SELECT turn_id FROM session_message WHERE mid = '${entry.mid}'`
+        return {
+          ...entry,
+          requests: traces.filter((trace) => trace.last.includes(entry.mid)),
+          window: query(
+            `SELECT id, mid, role, substr(turn_id, 1, 4), created_at FROM session_message
+             WHERE chat_id = ${chat} AND turn_id IN (${near}) ORDER BY id`
+          ),
+          inbound: query(
+            `SELECT mid, state, substr(turn_id, 1, 4), received_at, closed_at FROM inbound_message
+             WHERE turn_id IN (${near}) ORDER BY received_at`
+          ),
+          held: query(
+            `SELECT substr(turn_id, 1, 4), state, stage, received_at, ended_at FROM turn WHERE turn_id IN (${near})`
+          )
+        }
+      })
+      expect(false, `answered by two turns or two calls: ${JSON.stringify(seen)}`)
     }
     const retried = sent.filter((entry) => entry.attempts > 1).length
     return `${sent.length} messages (${retried} retried), none lost, repeated or answered twice`
@@ -891,17 +934,94 @@ await app.close()
     },
     async 'inspect-fails'() {
       const made = candidate('blind')
-      writeFileSync(join(root, 'break-inspect'), '')
+      writeFileSync(join(root, 'blind'), '')
       const stop = traffic()
       const result = await deploy(made.version, made.image)
-      for (const name of ['break-inspect', 'upped']) rmSync(join(root, name), { force: true })
+      for (const name of ['blind', 'started']) rmSync(join(root, name), { force: true })
       const sent = await stop()
       outcome(result, 'deployed')
       current = made.version
-      expect(existsSync(join(root, 'broke')), 'no inspection failed')
       expect(runsCurrent() && inspect('{{.Image}}') === made.image && !journal(), running())
       expect(sent.silent <= 12_000, `the port was unanswered for ${sent.silent} ms`)
-      return `inspections failed after the ready answer, the new core stayed; ${sent.summary}`
+      return `nothing could be inspected after the start, the verified core was committed; ${sent.summary}`
+    },
+    async 'hung-start'() {
+      const made = candidate('hangstart')
+      const before = installState()
+      writeFileSync(join(root, 'hang-start'), '')
+      const stop = traffic()
+      const result = await deploy(made.version, made.image)
+      const sent = await stop()
+      outcome(result, 'rolled_back', 'unhealthy')
+      expect(runsCurrent() && installState() === before && !journal(), running())
+      expect(!existsSync(join(root, 'hang-start')), 'no start hung')
+      expect(sent.silent <= 12_000, `the port was unanswered for ${sent.silent} ms`)
+      return `the start command was ended at its limit, the previous version came back; ${sent.summary}`
+    },
+    async 'blind-look'() {
+      const made = candidate('lateready', undefined, LATE)
+      writeFileSync(join(root, 'blind'), '')
+      rmSync(join(root, 'broke'), { force: true })
+      const stop = traffic()
+      const result = await deploy(made.version, made.image)
+      for (const name of ['blind', 'started']) rmSync(join(root, name), { force: true })
+      const kept = life()
+      outcome(result, 'rollback_failed', 'unhealthy')
+      expect(existsSync(join(root, 'broke')) && journal(), 'the last look did not fail, or the journal is gone')
+      await coreReady()
+      const sent = await stop()
+      expect(life() === kept && inspect('{{.Image}}') === made.image, `the new core was touched: ${running()}`)
+      current = made.version
+      const next = await deploy(made.version, made.image)
+      outcome(next, 'recovered')
+      expect(life() === kept && !journal(), 'recovery touched the core')
+      return `the last look failed, nothing was killed and the late core served; ${sent.summary}`
+    },
+    async 'moved-after-tag'() {
+      const made = candidate('moved')
+      const before = state()
+      writeFileSync(join(root, 'move-at'), `${IMAGE}:${made.version}`)
+      const stop = traffic()
+      const result = await deploy(made.version, made.image)
+      rmSync(join(root, 'move-at'))
+      writeFileSync(join(root, 'head'), HEAD)
+      const sent = await stop()
+      outcome(result, 'deferred', 'superseded')
+      expect(result.out.includes('deploy: files done') && !result.out.includes('kill sent'), result.out)
+      expect(state() === before && !journal(), 'something changed')
+      return `head moved at the tag step: superseded before the kill, untouched; ${sent.summary}`
+    },
+    async epoch() {
+      const made = candidate('epoch')
+      const file = join(install, 'data', 'agents', 'epoch')
+      const held = existsSync(file) ? readFileSync(file) : undefined
+      mkdirSync(join(install, 'data', 'agents'), { recursive: true })
+      writeFileSync(file, '7')
+      const before = state()
+      const stop = traffic()
+      const result = await deploy(made.version, made.image, { idleMs: 2000 })
+      const sent = await stop()
+      if (held) writeFileSync(file, held)
+      else rmSync(file)
+      outcome(result, 'deferred', 'busy')
+      expect(state() === before && !journal(), 'something changed')
+      return `an epoch file ahead of the database is open work; ${sent.summary}`
+    },
+    async 'foreign-project'() {
+      // Projects that only look like a rehearsal of this install, with no ownership label.
+      const mine = `label=rehearsal=${project}`
+      const names = [rehearsalProject, `${rehearsalProject}-deadbeef`]
+      for (const [index, name] of names.entries())
+        docker(
+          ...['create', '--name', `${project}-foreign${index}`, '--label', `rehearsal=${project}`],
+          ...['--label', `com.docker.compose.project=${name}`, '--entrypoint', 'node', options.image!, '-v']
+        )
+      docker('network', 'create', '--label', `com.docker.compose.project=${rehearsalProject}`, `${project}-foreign`)
+      const note = await refused('foreign', 'failed', 'rehearsal_failed', 'process.exit(1)\n')
+      const left = docker('ps', '-a', '-q', '--filter', mine, '--filter', 'label=com.docker.compose.project')
+      expect(left.split('\n').length === names.length, 'a foreign container was removed')
+      expect(docker('network', 'ls', '-q', '--filter', `name=${project}-foreign`) !== '', 'a foreign network is gone')
+      return `the foreign containers and network survived; ${note}`
     },
     async 'late-kill'() {
       const made = candidate('latekill')
@@ -1092,8 +1212,9 @@ await app.close()
     quiet(() => docker('rm', '-f', '-v', `${project}-model`))
     quiet(() => docker('rm', '-f', '-v', `${project}-proxy`))
     quiet(() => docker('rm', '-f', '-v', ...ids('--filter', `label=rehearsal=${project}`)))
-    quiet(() => docker('rm', '-f', '-v', ...ids('--filter', `label=com.docker.compose.project=${rehearsalProject}`)))
-    quiet(() => docker('network', 'rm', `${rehearsalProject}_default`))
+    quiet(() => docker('rm', '-f', '-v', ...rehearsals('ps')))
+    quiet(() => docker('network', 'rm', ...rehearsals('network')))
+    quiet(() => docker('network', 'rm', `${project}-foreign`))
     quiet(() => compose('down', '-v'))
     // Every tag, because a deploy adds its own rollback tag.
     quiet(() => docker('rmi', ...docker('images', '--format', '{{.Repository}}:{{.Tag}}', IMAGE).split('\n')))

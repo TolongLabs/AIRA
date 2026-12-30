@@ -11,8 +11,10 @@ A deploy verifies the new version on a private copy of the data while the runnin
 reads its database for open work, backs it up, and replaces it in one step of at most 12 seconds. The first ready answer
 is the commit point. After it, no automatic step kills the new core.
 
-A journal phase marks the kill, so that no later step thaws a core that a kill may still reach. Recovery needs a core
-that answers ready. It replaces a target that never did only when its log proves that it never opened its port.
+A journal phase marks the kill, so that no later step thaws a core that a kill may still reach. Every start creates
+the container, inspects it and then starts that id, so that no unverified core runs. Recovery needs a core that answers
+ready. It replaces a target that never did only when its log, read while it is paused, proves that it never opened its
+port.
 
 ## Rationale
 

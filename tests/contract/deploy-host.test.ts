@@ -28,7 +28,7 @@ import { tmpDir } from '../support/tmp.js'
 const MB = 1024 * 1024
 const ROLLBACK_TAG = `rollback-${'1'.repeat(16)}`
 /** Nothing that changes what runs or what the next start selects. */
-const CHANGES = /^(pause|kill|remove|up:|tag:sha-)/
+const CHANGES = /^(pause|kill|remove|create:|start:|tag:sha-)/
 
 beforeEach(() => {
   vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
@@ -51,6 +51,12 @@ function restored(fake: Fake) {
   expect(fake.file('compose.yml')).not.toContain('unless-stopped')
 }
 
+/** The dead run's `create` and `start` that still land. */
+async function startTarget(fake: Fake) {
+  await fake.ops.create()
+  await fake.ops.start(fake.world.cores[0]!.id)
+}
+
 async function guard(fake: Fake, windowMs = 5000): Promise<boolean> {
   const journal = (await readJournal(fake.installDir)) as SwitchJournal
   return settle(fake.ops, fake.installDir, journal, windowMs)
@@ -60,7 +66,7 @@ describe('a deploy', () => {
   it('prepares, freezes, switches, commits and finishes in the order of the contract', async () => {
     const fake = createFake()
     const phases: string[] = []
-    for (const call of ['armGuard', 'pause', `tag:${TARGET}`, 'kill', `up:${TARGET}`, 'hostFiles'])
+    for (const call of ['armGuard', 'pause', `tag:${TARGET}`, 'kill', `start:${TARGET}`, 'hostFiles'])
       fake.hooks.set(call, () => {
         phases.push(`${call}=${fake.phase()}`)
       })
@@ -72,6 +78,7 @@ describe('a deploy', () => {
       'stage',
       'installed',
       `tag:${ROLLBACK_TAG}`,
+      'sweep',
       'rehearse',
       'activeTurns',
       'targetCurrent',
@@ -82,8 +89,11 @@ describe('a deploy', () => {
       'targetCurrent',
       `tag:${TARGET}`,
       'installed',
+      'targetCurrent',
       'kill',
-      `up:${TARGET}`,
+      'remove',
+      `create:${TARGET}`,
+      `start:${TARGET}`,
       'disarm',
       'hostFiles',
       'siteReady',
@@ -94,7 +104,7 @@ describe('a deploy', () => {
       'pause=armed',
       `tag:${TARGET}=armed`,
       'kill=killing',
-      `up:${TARGET}=killing`,
+      `start:${TARGET}=killing`,
       'hostFiles=none'
     ])
     expect(running(fake)).toEqual([`${TARGET_IMAGE} running`])
@@ -256,7 +266,7 @@ describe('failures before the kill', () => {
 })
 
 describe('the switch', () => {
-  it('does not wait for the answer of docker kill', async () => {
+  it('ends a docker kill that does not answer, and still makes the window', async () => {
     const fake = createFake({ killAnswers: false, killMs: 300 })
     const before = fake.now()
     expect((await fake.run()).action).toBe('deployed')
@@ -266,7 +276,7 @@ describe('the switch', () => {
   it('starts again while the port is not yet free', async () => {
     const fake = createFake()
     let tries = 0
-    fake.hooks.set(`up:${TARGET}`, () => {
+    fake.hooks.set(`start:${TARGET}`, () => {
       if (++tries < 3) throw new Error('port is already allocated')
     })
     expect((await fake.run()).action).toBe('deployed')
@@ -295,7 +305,7 @@ describe('the switch', () => {
     fake.hooks.set('kill', () => {
       killed ||= fake.now()
     })
-    fake.hooks.set(`up:${PREVIOUS}`, () => {
+    fake.hooks.set(`start:${PREVIOUS}`, () => {
       started = fake.now()
     })
     expect(await fake.run()).toMatchObject({ action: 'rolled_back', reason: 'unhealthy' })
@@ -322,7 +332,7 @@ describe('the switch', () => {
 
   it("keeps the owner's later edit and takes back only the two version lines of .env", async () => {
     const fake = createFake({ newReadyMs: Number.POSITIVE_INFINITY })
-    fake.hooks.set(`up:${TARGET}`, () => {
+    fake.hooks.set(`start:${TARGET}`, () => {
       writeFileSync(join(fake.installDir, '.env'), `${fake.file('.env')}ADDED=1\n`)
       writeFileSync(join(fake.installDir, 'config.yml'), 'owner: edit\n')
     })
@@ -348,7 +358,7 @@ describe('a deploy that dies, the guard and the next deploy', () => {
     ['armed, at the backup', 'backup'],
     ['files written', `tag:${TARGET}`],
     ['switched, at the kill', 'kill'],
-    ['switched, before the new start', `up:${TARGET}`]
+    ['switched, before the new start', `start:${TARGET}`]
   ])('%s: the guard leaves the previous version running', async (_name, call) => {
     const fake = createFake()
     await fake.dieAt(call)
@@ -389,8 +399,8 @@ describe('a deploy that dies, the guard and the next deploy', () => {
 
   it('never kills a new core that runs, and lets the files select it', async () => {
     const fake = createFake({ newReadyMs: 3000 })
-    await fake.dieAt(`up:${TARGET}`)
-    await fake.ops.up()
+    await fake.dieAt(`start:${TARGET}`)
+    await startTarget(fake)
     expect(await guard(fake)).toBe(true)
     expect(running(fake)).toEqual([`${TARGET_IMAGE} running`])
     expect(fake.file('.env')).toContain(TARGET)
@@ -502,9 +512,9 @@ describe('first provisioning', () => {
 
   it('adopts the running container of a run that died, and never kills it', async () => {
     const fake = createFake(empty)
-    await fake.dieAt(`up:${TARGET}`)
+    await fake.dieAt(`start:${TARGET}`)
     fake.tags.set(fake.ops.ref(TARGET), TARGET_IMAGE)
-    await fake.ops.up()
+    await startTarget(fake)
     expect(await fake.run()).toMatchObject({ action: 'recovered' })
     expect(running(fake)).toEqual([`${TARGET_IMAGE} running`])
     expect(changes(fake).filter((call) => call === 'kill' || call === 'remove')).toEqual([])
@@ -512,7 +522,7 @@ describe('first provisioning', () => {
 
   it('cleans up a run that died before its start', async () => {
     const fake = createFake(empty)
-    await fake.dieAt(`up:${TARGET}`)
+    await fake.dieAt(`start:${TARGET}`)
     expect(await fake.run()).toMatchObject({ action: 'recovered' })
     expect(fake.file('.env')).toBeUndefined()
     expect((await fake.run()).action).toBe('deployed')

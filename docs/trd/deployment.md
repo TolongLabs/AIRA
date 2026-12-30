@@ -98,31 +98,31 @@ No workflow or bot merges a pull request, and nobody turns on auto-merge. Each p
 needs an independent verdict on its exact head and base. See [Git Workflow](../references/git-workflow.md#the-loop).
 The ruleset does not enforce the verdict yet, so this is a rule for people and agents, not a server guarantee.
 
-The hosted install gate builds the candidate once per native Linux architecture (amd64 and arm64) in
-`image-build`, records its local image ID and config digest, and saves the exact image with `docker save` as a
-workflow artifact. Each `qa-*` shard that needs the candidate loads that artifact and checks the image ID before it
-runs; `qa-rollback` needs no candidate and starts without waiting for the build. The Hermes admission and delivery
-fixtures run in the shard whose smoke run installed AIRA's adapter into them. The build cache is a GHCR registry cache
-per architecture (`ghcr.io/tolonglabs/aira:buildcache-<arch>`), read by every run and written only by `image-cache` on
-a push to `main`; it does not use the Actions cache. The shards run `tests/install/smoke.py` on a non-root, non-1000
-UID Ubuntu runner for each architecture. It exercises the real CLI, protected service, occupied ports, model
-save/restart, selected stock Hermes profile dry-run/apply, deterministic synthetic transport, update/rollback and
-private backup/restore. It never sends a WhatsApp message or contacts a real model. The pinned Hermes upstream
-admission/group and platform delivery fixtures run under an isolated profile root. The historical v1.6.1 refusal
-fixture runs on amd64 only, since that released image has no arm64 manifest. An absent native image or failed smoke
-fails `image` and therefore `images-ok`; nothing is published before this gate. Only a
-[reproduced graph refresh](#reproduced-graph-refresh) skips the `qa-*` shards on a pull request, and `image` accepts a
-skipped shard only then. A push to `main` always runs the
-full gate, because its images are published. Each push to `main` has its own run, which a later push neither cancels
-nor replaces. When a later commit is already the head, the older run publishes its `sha-<7>` image, leaves `edge` alone
-and passes. Release promotion waits for the exact main commit's successful CI run (including deployment) and re-tags
-the already-built manifest, not a newer `edge`. Before it writes a tag it checks that both native images name the full
-release commit, because `sha-<7>` holds only seven characters of it. The target is the published version tag resolved
-to its commit, not the release workflow's triggering push SHA: release-please can create a release for a newer main
-commit while an earlier push workflow is running. A manual dispatch of `release` on `main` retries promotion of the
-latest published non-prerelease version only, without creating a release. Promotion serializes image tag writes without
-replacing pending jobs, and rechecks the latest release and its commit before writing; a superseded target is skipped
-and a moved tag or mismatched digest fails the job.
+The hosted install gate builds the candidate once per native Linux architecture (amd64 and arm64) in `image-build`,
+records its local image ID and config digest, and saves the exact image with `docker save` as a workflow artifact. Each
+`qa-*` shard that needs the candidate loads that artifact and checks the image ID before it runs; `qa-rollback` needs no
+candidate and starts without waiting for the build. The Hermes admission and delivery fixtures run in the shard whose
+smoke run installed AIRA's adapter into them. The build cache is a GHCR registry cache per architecture
+(`ghcr.io/tolonglabs/aira:buildcache-<arch>`), read by every run and written only by `image-cache` on a push to `main`;
+it does not use the Actions cache. The shards run `tests/install/smoke.py` on a non-root, non-1000 UID Ubuntu runner for
+each architecture. It exercises the real CLI, protected service, occupied ports, model save/restart, selected stock
+Hermes profile dry-run/apply, deterministic synthetic transport, update/rollback and private backup/restore. It never
+sends a WhatsApp message or contacts a real model. The pinned Hermes upstream admission/group and platform delivery
+fixtures run under an isolated profile root. The historical v1.6.1 refusal fixture runs on amd64 only, since that
+released image has no arm64 manifest. An absent native image or failed smoke fails `image` and therefore `images-ok`;
+nothing is published before this gate. Only a [reproduced graph refresh](#reproduced-graph-refresh) skips the `qa-*`
+shards on a pull request, and `image` accepts a skipped shard only then. A push to `main` always runs the full gate,
+because its images are published. Each push to `main` has its own run, which a later push neither cancels nor
+replaces. When a later commit is already the head, the older run publishes its `sha-<7>` image and leaves `edge` alone.
+Its image jobs pass, but its deploy job defers as `superseded` and is red. Release promotion waits for the exact main
+commit's successful CI run (including deployment) and re-tags the already-built manifest, not a newer `edge`. Before it
+writes a tag it checks that both native images name the full release commit, because `sha-<7>` holds only seven
+characters of it. The target is the published version tag resolved to its commit, not the release workflow's triggering
+push SHA: release-please can create a release for a newer main commit while an earlier push workflow is running. A
+manual dispatch of `release` on `main` retries promotion of the latest published non-prerelease version only, without
+creating a release. Promotion serializes image tag writes without replacing pending jobs, and rechecks the latest
+release and its commit before writing; a superseded target is skipped and a moved tag or mismatched digest fails the
+job.
 
 ## Release Image
 
@@ -640,10 +640,12 @@ is one short step.** The gateway sends a request again for 14 seconds, so the po
 
 Nothing here changes production. Any failure removes what the deploy made and leaves the running core alone.
 
-1. **Target.** The full commit must be the head of `main`, else `superseded`. The check repeats before the freeze. The
-   last network read before the switch is the head again, after the backup of step 9. Before the lock, the `.env` read
-   and any record, the install folder and every file and folder the deploy writes must be this user's own and not links
-   (`unsafe_install`). The log and the lock are opened without following links.
+1. **Target.** The full commit must be the head of `main`, else `superseded`. The check repeats before the freeze, after
+   the backup of step 9, and as the last step before the kill. The last one takes at most 3 seconds; an error or another
+   head abandons the switch. Before the lock, the `.env` read and any record, the install folder and every file and
+   folder the deploy writes must be this user's own and not links (`unsafe_install`). The log and the lock are opened
+   without following links. The data folder is the mount source of the running container. Neither it nor the recovery
+   folder below it may be a link; backups and the removal of partial files go through the opened folder.
 2. **Running core.** Exactly one running container, named by its id and start time from here on. Its image, `/data`,
    configuration and port mounts must equal what the installed Compose files resolve to, else defer as
    `install_drift`. No container at all is [first provisioning](#first-provisioning). Any other state defers.
@@ -656,10 +658,16 @@ Nothing here changes production. Any failure removes what the deploy made and le
    character packs, the agents gateway token and the new `config.yml`. Start the new version there in
    [standby](#standby), on a private port and its own network. Require health, the built page, the chat list, the owner
    dashboard and the synthetic turn. Measure the time from its start to its first ready answer. Then remove it and the
-   folder. No configured host path may be inside that folder or hold it, else the rehearsal fails. A deploy removes
-   only a folder with its own marker file, or an empty one, and only containers with the rehearsal's project label.
+   folder.
+
+   Each run has a random id. Its Compose project name holds that id, its containers and network carry it in the label
+   `aira.rehearsal.run`, and the folder's marker file lists it. A deploy removes only a container or network whose label
+   names an id in that marker, and only a folder that has the marker or is empty. It removes what a dead run left before
+   the disk check of step 4. All scratch files, `.env` copies included, stay inside the folder. No configured host path
+   may be inside the folder or hold it, else the rehearsal fails.
+
 6. **Speed.** A new version that took more than 5 seconds to be ready defers as `slow_start`, because it could not
-   switch inside the limit.
+   switch inside the [outage budget](#outage-budget).
 
 ### Switch
 
@@ -673,26 +681,55 @@ Nothing here changes production. Any failure removes what the deploy made and le
 10. **Files.** Install the new `compose.yml` and `config.yml`, and select the version in `.env`, each with its original
     in the journal. The files must then resolve to the target image with the same data folder. The other host files
     wait until step 13.
-11. **Replace.** Write the journal's `killing` phase. Kill the frozen container, then create and start the new version
-    on the public port. Compose keeps one container for the service, so the new one cannot exist before. Watch the port
-    itself, not the kill command's answer. The new core must be ready within 7 seconds of the kill.
-12. **Commit.** A ready answer counts only after the deploy has seen which container runs: the target image, running,
-    with the planned mounts. The first answer that counts makes the new core live. From then on no failed inspection,
-    timeout or write leads to a kill. The repair, provisioning and a rollback's start use the same rule.
+11. **Replace.** Write the journal's `killing` phase. Kill the frozen container and wait until it is dead. Then
+    [create, look and start](#create-look-start) the new version on the public port. It has 5.5 seconds from the kill to
+    answer ready.
+12. **Commit.** The first ready answer makes the new core live. Only the verified container can give it, because no other
+    runs. From then on no failed inspection, timeout or write leads to a kill. The repair, provisioning, recovery and a
+    rollback's start use the same rule.
 13. **Host files.** Install the units, launcher and bridge. A failure restores these files and is reported as
-    `deployed_host_files_failed`; the new core stays. The restore is read back: if a file or unit still differs, the
-    reason is `restore_incomplete` and an owner must look.
+    `deployed_host_files_failed`; the new core stays. Each unit gets back the exact state word of `is-enabled`, so a
+    runtime enablement stays a runtime one. The restore is read back: if a file or unit still differs, the reason is
+    `restore_incomplete` and an owner must look.
 14. **Finish.** Check the site. Keep the previous image, remove older ones, append one line to `deploys.jsonl` and
     report to ntfy. A site that does not answer is `deployed_site_failed`: an alert for the owner, not a rollback.
 
-**If the new core is not ready in step 11,** look once more. If it is identified and answers ready, commit it. If it
-cannot be inspected, kill nothing and end as `rollback_failed`. Otherwise kill it, restore the files of step 10 and
-start the previous image. That leaves 5 seconds of the 12 for the previous version. The previous version is left
-running even when it is slow. One budget, `AIRA_HEALTH_TIMEOUT_MS` from the kill, covers the kill, the rollback and its
-start; after it the outcome is `rollback_failed`. A kill that has not taken effect is sent again by the rollback. The
-frozen core is never thawed after the `killing` phase, and its dead container is removed before a version starts, so a
-late kill finds nothing to hit. No data is restored: a migration keeps the previous release
-working. See [Persistence](storage.md#migrations).
+**If the new core is not ready in step 11,** list the containers and probe the port in the same look. A ready answer
+commits it. If the listing fails, keep the journal and end as `rollback_failed`: an unknown core is never given up. Only
+a look that succeeded and a probe that failed give it up. An answer while no new container runs is somebody else's and
+commits nothing. Then remove that exact container, confirm that it is gone, restore the files of step 10, and create,
+look and start the previous version. The previous version is left running even when it is slow. `AIRA_HEALTH_TIMEOUT_MS`
+from the kill covers the rollback and its start; after it the outcome is `rollback_failed`. A kill that has not taken
+effect is sent again by the rollback. The frozen core is never thawed after the `killing` phase. No data is restored: a
+migration keeps the previous release working. See [Persistence](storage.md#migrations).
+
+### Create, Look, Start
+
+Every start of a core in the switch, the rollback, the repair, provisioning and recovery is these three steps:
+
+1. Remove every container of the service that does not run. Run `docker compose create`.
+2. Inspect it. It must be the only one, not running, with the expected image, mounts and published ports. Else remove
+   it; it is never started.
+3. `docker start <id>`, again while the port is not yet free.
+
+The previous version's expected mounts and ports are those of the container that was running, kept in the journal.
+Every Docker command is awaited. At its limit its whole process group is killed and awaited before anything else touches
+containers, and nothing is retried in the background. The daemon can still finish a request that the killed command had
+sent. A late create is harmless, because it starts nothing, and step 1 removes it next time. A late start can start only
+the one container this run verified, so the way back first removes that exact id and confirms that it is gone.
+
+### Outage Budget
+
+The port is closed from the kill to the first ready answer. The budget is 12 seconds: 5.5 for the new version, 1.5 for
+giving it up and creating the previous one, and 5 for the previous version's start.
+
+- **Guaranteed:** the new version is given no more than its 5.5 seconds, plus one probe of half a second, before the
+  way back starts. A version that rehearsed slower than 5 seconds is not tried.
+- **Not guaranteed:** the 12 seconds, when Docker itself is slow, when the previous version takes more than 5 seconds to
+  start, when the listing fails after the window, or when the deploy dies and the guard or the next deploy recovers.
+  Nothing is killed to keep the budget.
+- **Outside the budget:** the core is frozen before the kill, for a backup of at most 5 seconds and two reads of the
+  head of at most 3 seconds each. The port accepts connections then, and answers none.
 
 **Notifications** are collected and sent after the outcome and the lock release, so none delays a start. A
 notification that fails or hangs changes nothing.
@@ -701,20 +738,28 @@ notification that fails or hangs changes nothing.
 
 Each count has a limit, so none defers deploys for good.
 
-| Work                                                          | Counted while                        |
-| ------------------------------------------------------------- | ------------------------------------ |
-| A running turn                                                | Received less than 10 minutes ago    |
-| An unanswered message, also one an interrupted turn gave back | Received less than 10 minutes ago    |
-| A research or memory job                                      | Its lease has not expired            |
-| An autofetch run                                              | Unfinished and under 2 minutes old   |
-| An autofetch run with no media, whose notice may follow       | Under 1 minute old                   |
-| An autofetch delivery key                                     | Not expired (10 minutes)             |
-| An owner message dispatch with no outcome                     | Under 1 minute old                   |
-| A claimed photo delivery                                      | Claimed less than 10 minutes ago     |
-| A photo reply checkpoint                                      | Its dispatch deadline has not passed |
-| A claimed agent card                                          | Claimed less than 2 minutes ago      |
-| An agent file upload                                          | The upload has not expired           |
-| A reserved agent message                                      | The message has not expired          |
+| Work                                                                  | Counted while                        |
+| --------------------------------------------------------------------- | ------------------------------------ |
+| A running turn                                                        | Received less than 10 minutes ago    |
+| An agent event receipt, which an explanation may still follow         | Under 30 seconds old                 |
+| An agent epoch file that differs from the database, or cannot be read | Until the core is restarted          |
+| An unanswered message, also one an interrupted turn gave back         | Received less than 10 minutes ago    |
+| A research or memory job                                              | Its lease has not expired            |
+| An autofetch run                                                      | Unfinished and under 2 minutes old   |
+| An autofetch run with no media, whose notice may follow               | Under 1 minute old                   |
+| An autofetch delivery key                                             | Not expired (10 minutes)             |
+| An owner message dispatch with no outcome                             | Under 1 minute old                   |
+| A claimed photo delivery                                              | Claimed less than 10 minutes ago     |
+| A photo reply checkpoint                                              | Its dispatch deadline has not passed |
+| A claimed agent card                                                  | Claimed less than 2 minutes ago      |
+| An agent file upload                                                  | The upload has not expired           |
+| A reserved agent message                                              | The message has not expired          |
+
+A commit that the freeze caught in the write-ahead log, before its index, is also open work: the check reads the log,
+because a reader of the database does not see that commit and the next start does. The thawed core finishes it.
+
+The epoch rows are the one count without a time limit: a restart in that state ends all agent access, so an owner must
+restart or repair the core. An explanation waits at most 20 seconds for its model.
 
 ### Standby
 
@@ -740,11 +785,14 @@ joins that network, and a deploy never touches that project or takes the core's 
   else and is left alone.
 - If no core runs, it restores the files of step 10 when the journal is not committed, and starts the version that
   `.env` then selects. If a core runs, it brings the files of step 10 in line with that core's image.
-- Recovery succeeds only when a core answers ready. A running container is not enough.
-- A target container may be replaced by the previous version only if all of these hold: it ran for the whole window,
-  never answered ready, its log was read in full, and the log has no `core.accepting` or `core.ready` line. The core
-  writes `core.accepting` before it opens its port. In every other case the journal is kept, the outcome is
-  `rollback_failed` and an owner must look. A log over 1 MB counts as unread, because Docker rotates logs. The previous
+- Recovery succeeds only when a core answers ready. A running container is not enough. It removes the journal only when
+  its last look at the files succeeded and the files select the image that answers. The guard never removes it.
+- A target container may be replaced by the previous version only after this. It ran, under one id and start time, in
+  every look of a whole window, and never answered ready. A failed look restarts the window; after two windows without a
+  complete one the journal is kept. Recovery then pauses it and reads its whole log. Without a `core.accepting` or
+  `core.ready` line, the journal names it as condemned and it is killed while paused. With a line, or a log that cannot
+  be read, it is unpaused and the journal is kept. A condemned container is never unpaused. The core writes
+  `core.accepting` before it opens its port. A log over 1 MB counts as unread, because Docker rotates logs. The previous
   version is never killed. What is left: a line that Docker loses would make a core that took work look unused.
 - The next deploy finds an open journal before it does anything else. A committed one is closed. Otherwise it does what
   the guard does, and stops as `recovered` or `rollback_failed`. Only this path reports to ntfy; the guard cannot.
@@ -760,7 +808,8 @@ joins that network, and a deploy never touches that project or takes the core's 
 
 With no container and no database, there is nothing to protect. Install the files, check the head of `main`, start the
 version and check it. If the process dies, the next run adopts a running container of the recorded image once it
-answers ready. One that never answers is left, as `rollback_failed`. It is never killed.
+answers ready. One that never answers is left, as `rollback_failed`. It is never killed. A dead run that left no running
+container is cleaned up: its containers and files are removed, and nothing is started.
 
 ### Deploy Limits
 

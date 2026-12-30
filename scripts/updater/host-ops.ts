@@ -1,5 +1,6 @@
 // Every effect of a CI deploy on the host. The timer updater keeps its own, smaller interface (update.ts).
-import { readdir, rm, stat, statfs } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { readdir, realpath, rm, stat, statfs } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type Guard, spawnGuard } from './guard.js'
@@ -15,7 +16,7 @@ import {
   resolveCoreUrl,
   resolveSiteUrl
 } from './ops.js'
-import { type RehearsalInput, rehearse } from './rehearsal.js'
+import { type RehearsalInput, rehearse, sweepRehearsal } from './rehearsal.js'
 import { quietRun, SafeError } from './safe.js'
 import type { DeployRecord, UpdaterOps } from './update.js'
 
@@ -68,11 +69,14 @@ export interface HostOps extends SharedOps {
   backup(dataRoot: string, timeoutMs: number): Promise<void>
   /** Everything the container wrote to its standard output. Throws when that cannot be known to be all of it. */
   logs(id: string): Promise<string>
-  /** SIGKILL. The caller watches the container and does not wait for this answer. */
-  kill(id: string): Promise<void>
-  remove(id: string): Promise<void>
-  /** Creates the service from the installed files and starts it. */
-  up(timeoutMs?: number): Promise<void>
+  /** SIGKILL. The caller then watches the container: the daemon can act after the command ends. */
+  kill(id: string, timeoutMs?: number): Promise<void>
+  remove(id: string, timeoutMs?: number): Promise<void>
+  /** Creates the service from the installed files and starts nothing. */
+  create(timeoutMs?: number): Promise<void>
+  start(id: string, timeoutMs?: number): Promise<void>
+  /** Removes what dead rehearsals left. Refuses when a host path overlaps the rehearsal folder. */
+  sweepRehearsal(installDir: string, hostPaths: string[]): Promise<void>
   /** The core's own health on the public port: ready and not in standby. The site is not asked. */
   coreReady(timeoutMs: number): Promise<boolean>
   /** Site health and the owner console. */
@@ -107,7 +111,8 @@ interface Inspected {
 }
 
 export async function createHostOps(options: HostOpsOptions): Promise<HostOps> {
-  const run = quietRun(options.run ?? createSpawnRun())
+  // In a group of its own, so that a command at its limit is ended with every process it started.
+  const run = quietRun(options.run ?? createSpawnRun(spawn, { group: true }))
   const fetchFn = options.fetch ?? fetch
   const env = options.env ?? process.env
   const { installDir, image } = options
@@ -294,7 +299,12 @@ export async function createHostOps(options: HostOpsOptions): Promise<HostOps> {
       } catch (err) {
         // A killed process cannot remove its own partial file.
         const folder = join(dataRoot, 'deploy-recovery')
-        const names = await readdir(folder).catch(() => [])
+        // Only in the folder itself: a link there would lead the removal somewhere else.
+        const own = await realpath(folder).then(
+          async (path) => path === join(await realpath(dataRoot), 'deploy-recovery'),
+          () => false
+        )
+        const names = own ? await readdir(folder).catch(() => []) : []
         for (const name of names.filter((item) => PARTIAL.test(item))) await rm(join(folder, name), { force: true })
         throw err
       }
@@ -306,17 +316,23 @@ export async function createHostOps(options: HostOpsOptions): Promise<HostOps> {
       return out
     },
 
-    async kill(id) {
-      await docker(['kill', '--signal', 'SIGKILL', id], LIFECYCLE_TIMEOUT_MS)
+    async kill(id, timeoutMs = LIFECYCLE_TIMEOUT_MS) {
+      await docker(['kill', '--signal', 'SIGKILL', id], timeoutMs)
     },
 
-    async remove(id) {
-      await docker(['rm', '-f', id], LIFECYCLE_TIMEOUT_MS)
+    async remove(id, timeoutMs = LIFECYCLE_TIMEOUT_MS) {
+      await docker(['rm', '-f', id], timeoutMs)
     },
 
-    async up(timeoutMs = LIFECYCLE_TIMEOUT_MS) {
-      await compose(['up', '-d', '--pull', 'never', 'aira'], timeoutMs)
+    async create(timeoutMs = LIFECYCLE_TIMEOUT_MS) {
+      await compose(['create', '--pull', 'never', 'aira'], timeoutMs)
     },
+
+    async start(id, timeoutMs = LIFECYCLE_TIMEOUT_MS) {
+      await docker(['start', id], timeoutMs)
+    },
+
+    sweepRehearsal: (installDir, hostPaths) => sweepRehearsal(run, installDir, hostPaths),
 
     async coreReady(timeoutMs) {
       const response = await fetchFn(`${coreUrl.replace(/\/+$/, '')}/health`, {
