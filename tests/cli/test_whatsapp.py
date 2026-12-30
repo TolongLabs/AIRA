@@ -39,6 +39,7 @@ class Docker:
         self.daemon, self.listing = "daemon-fixture-1", None
         self.other_mounts, self.ps_code = [], 0
         self.up_error, self.compose_ps, self.bundle = False, None, None
+        self.container, self.second = "c" * 64, None
 
     def read_output(self, argv, limit, timeout_s):
         self.calls.append(argv)
@@ -63,11 +64,12 @@ class Docker:
         elif argv[1] == "info":
             out = self.daemon
         elif argv[1] == "ps":
-            ids = (["c" * 64] if self.project else []) + self.other_mounts
+            ids = [e["ID"] for e in self.entries()] + self.other_mounts
             return self.ps_code, "".join(i + "\n" for i in ids), SECRET
         elif argv[1] == "inspect":
             out = self.image if "{{.Image}}" in argv else json.dumps(
-                [{"Type": "bind", "Destination": "/bridge", "Source": self.bundle}])
+                [{"Type": "bind", "Destination": "/bridge",
+                  "Source": self.second if argv[-1] == "d" * 64 else self.bundle}])
         elif argv[1] == "compose" and "up" in argv:
             if self.interrupt == "up":
                 raise KeyboardInterrupt
@@ -81,10 +83,15 @@ class Docker:
         elif argv[1] == "compose" and "ps" in argv:
             if self.compose_ps is not None:
                 return 0, self.compose_ps, ""
-            out = json.dumps([{"ID": "c" * 64, "Service": "whatsapp", "State": "running"}])
+            out = json.dumps(self.entries())
         elif argv[1] == "compose" and "down" in argv:
-            self.project = None
+            self.project = self.second = None
         return code, out + ("" if out else SECRET), SECRET
+
+    def entries(self):
+        """The runtime's container, and the one a stopped replacement left beside it."""
+        ids = [(self.container, "running")] * bool(self.project) + [("d" * 64, "created")] * bool(self.second)
+        return [{"ID": cid, "Service": "whatsapp", "State": state} for cid, state in ids]
 
     def ran(self, word):
         return [c for c in self.calls if word in c]
@@ -544,6 +551,44 @@ class WhatsAppTests(unittest.TestCase):
         with changed(lambda: once("remove", "--apply", "--yes")):
             self.assertEqual(self.attended("remove", "--apply"), (4, 1))
 
+    def test_a_removal_never_deletes_what_replaced_the_shown_runtime(self):
+        self.prepare()
+        session = self.home / "whatsapp/session"
+        real = install.DeployLock
+
+        def replace_session():
+            session.rename(self.root / "moved")
+            session.mkdir(mode=0o700)
+            (session / "creds.json").write_text("{}")
+
+        def replace_container():
+            self.docker.container = "e" * 64
+        for change in (replace_session, replace_container):
+            def lock(home, change=change):
+                change()
+                return real(home)
+            with patch.object(install, "DeployLock", lock):
+                self.assertEqual(self.attended("remove", "--apply"), (4, 1))
+            self.assertTrue(session.is_dir())
+        self.assertTrue((session / "creds.json").exists())
+
+    def test_an_interrupted_container_replacement_is_repaired(self):
+        self.prepare()
+        self.docker.up_error = True
+        new = self.next_bundle()
+        self.assertEqual(self.prepare()[0], 1)
+        self.docker.up_error = False
+        self.docker.second = str(self.home / "whatsapp/runtime" / new)
+        for fresh in (False, True):
+            if fresh:
+                self.docker.second = str(self.home / "whatsapp/runtime" / new)
+                new = self.next_bundle()
+            self.docker.calls.clear()
+            self.assertEqual(self.prepare()[0], 0)
+            self.assertEqual(len(self.docker.ran("down")), 1)
+            self.assertEqual(self.published(), {new})
+            self.assertTrue((self.home / "whatsapp/session").is_dir())
+
     def test_a_receipt_with_three_bundles_or_a_linked_credential_is_refused(self):
         self.prepare()
         path = self.home / "whatsapp/runtime.json"
@@ -562,8 +607,9 @@ class WhatsAppTests(unittest.TestCase):
     def test_a_listed_project_without_containers_is_unverified(self):
         self.prepare()
         before = tree(self.home / "whatsapp")
-        self.docker.compose_ps = "\n"
-        self.assert_error(self.cli("remove", "--apply", "--yes"), "docker_unreachable", 1)
+        for answer in ("\n", "[]"):
+            self.docker.compose_ps = answer
+            self.assert_error(self.cli("remove", "--apply", "--yes"), "docker_unreachable", 1)
         self.assertEqual(tree(self.home / "whatsapp"), before)
 
     def test_one_command_records_one_event(self):

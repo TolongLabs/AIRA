@@ -85,8 +85,10 @@ to stop that account from deceiving its own installation.
   list. Before it deletes anything, no container of any project may still mount the session.
 
 The receipt names at most two bundles: the one that the existing container mounts and the one being prepared. A finished
-preparation deletes the other. When the state has changed between the shown plan and the lock, an attended command
-stops with `whatsapp_state_conflict` and asks the owner to repeat it.
+preparation deletes the other. When the state has changed between the shown plan and the lock, an attended command stops
+with `whatsapp_state_conflict` and asks the owner to repeat it. Approval of a removal covers exactly the containers,
+directories and receipt that were shown, not later ones with the same names. When a stopped replacement left two
+containers, preparation takes both down and starts one; the session stays.
 
 Staging directories carry the installation id in their name. The command deletes nothing below a mount point and
 nothing that it cannot prove to be its own.
