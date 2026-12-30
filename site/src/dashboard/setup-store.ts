@@ -22,6 +22,8 @@ export interface SetupState {
 export function createSetupStore(source: {
   read: () => Promise<SetupProgress>
   confirm: () => Promise<SetupProgress>
+  /** The reads that show what the milestones come from. A settled confirmation has the page repeat them. */
+  evidence: readonly unknown[]
 }) {
   let state: SetupState = { from: 0 }
   const views = new Set<() => void>()
@@ -68,7 +70,7 @@ export function createSetupStore(source: {
       if (!state.completedBy && from === confirmed) set({ failed: error })
     }
     if (state.confirming === epoch) set({ confirming: undefined })
-    credentialFeed.written(source.read)
+    for (const reading of [source.read, ...source.evidence]) credentialFeed.written(reading)
   }
 
   const again = () => void (views.size && read())
@@ -108,4 +110,8 @@ export function setupProgress({ progress, completedBy }: SetupState): SetupProgr
   return { ...progress, state: 'complete', completedBy, next: null }
 }
 
-export const setupStore = createSetupStore({ read: core.setup, confirm: core.confirmSetup })
+export const setupStore = createSetupStore({
+  read: core.setup,
+  confirm: core.confirmSetup,
+  evidence: [core.checkedChats, core.checkedHealth, core.checkedActivity, core.standaloneConfig]
+})

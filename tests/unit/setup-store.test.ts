@@ -17,13 +17,16 @@ const disconnected: SetupProgress = {
   next: 'whatsapp'
 }
 
+/** What stands for the readings of the cards. */
+const evidence = [() => undefined, () => undefined]
+
 type Call = { resolve: (value: SetupProgress) => void; reject: (error: unknown) => void }
 
 function fixture() {
   const reads: Call[] = []
   const confirms: Call[] = []
   const ask = (calls: Call[]) => () => new Promise<SetupProgress>((resolve, reject) => calls.push({ resolve, reject }))
-  const store = createSetupStore({ read: ask(reads), confirm: ask(confirms) })
+  const store = createSetupStore({ read: ask(reads), confirm: ask(confirms), evidence })
   return { store, reads, confirms }
 }
 const settle = async () => {
@@ -163,6 +166,27 @@ describe('the setup store', () => {
     void store.confirm()
     void store.confirm()
     expect(confirms).toHaveLength(1)
+  })
+
+  it('has every reading that the milestones come from read again when a confirmation settles', async () => {
+    for (const answer of [complete, incomplete]) {
+      const { store, confirms } = fixture()
+      const written: unknown[] = []
+      const nothing = () => undefined
+      const stop = credentialFeed.subscribe({
+        refused: nothing,
+        renewed: nothing,
+        replaced: nothing,
+        written: (read) => void written.push(read)
+      })
+      void store.confirm()
+      expect(written).toEqual([])
+      if (answer instanceof CoreError) confirms[0]!.reject(answer)
+      else confirms[0]!.resolve(answer)
+      await settle()
+      expect(written).toEqual(expect.arrayContaining(evidence))
+      stop()
+    }
   })
 
   it('reads again only while a view shows it', async () => {

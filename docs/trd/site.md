@@ -388,9 +388,12 @@ The strip and the progress list follow these rules:
 - Every view draws from one copy of the setup answers. A view shows only what was asked for since it opened.
 - Readbacks and confirmations are ordered by when they were asked for. An answer older than one already applied is
   dropped, and a confirmation is followed by a fresh read. A confirmation hides no read that started after it.
-- Completion alone is permanent: the strip stays hidden afterwards. It counts as soon as any
-  answer of the core reports it, also an overtaken or failed one or one sent under an earlier credential, and then no view offers the confirmation again. A later failed or malformed read still shows on
-  Service Health with Retry, without the milestones of the earlier answer.
+- When a confirmation settles, stored or refused, the chats, health, model and activity readings on screen are read
+  again too, so that no card contradicts the progress.
+- Completion alone is permanent: the strip stays hidden afterwards. It counts as soon as any answer of the core reports
+  it, also an overtaken or failed one or one sent under an earlier credential, and then no view offers the confirmation
+  again. A later failed or malformed read still shows on Service Health with Retry, without the milestones of the
+  earlier answer.
 - The Service Health refresh control reads progress and diagnostics together. A failed health refresh withdraws the
   model roles and the Hermes receipt of the earlier answer.
 - A 401 withdraws the standalone readbacks that came with the refused credential before the sign-in prompt waits.
@@ -404,11 +407,11 @@ The strip and the progress list follow these rules:
   after a confirmation. It never blames the owner token.
 - A failed confirmation is shown beside the setup steps, worded about the past: the core did not accept it, or it may
   not have been recorded. That stays true whatever is read later and under whichever credential, so the words go only
-  with completion or a new confirmation. They also show while the progress itself is loading or unavailable, and only the
-  last confirmation can set them.
+  with completion or a new confirmation. They also show while the progress itself is loading or unavailable, and only
+  the last confirmation can set them.
 - A sign-in in another tab answers the prompt that is open here, and the waiting requests go on with it. Every
-  credential change there also retires the milestones of the reads and confirmations that are out here and reads again. A confirmation
-  that hangs holds its button only under the credential it was sent with.
+  credential change there also retires the milestones of the reads and confirmations that are out here and reads again.
+  A confirmation that hangs holds its button only under the credential it was sent with.
 - The host commands on Service Health name `--protocol v2` for a typed route, because the host command refuses to guess.
   It shows no command while health cannot be read.
 - A settled confirmation makes every mounted view of setup progress read again, also when its own view was left.
