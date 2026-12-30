@@ -189,11 +189,26 @@ def _reading():
                         "Check the file system, then repeat the command.") from exc
 
 
+def _damaged():
+    return _conflict("A private record is damaged and cannot be one of ours.",
+                     "Restore the record from a backup, then repeat the command.")
+
+
+def _fields(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise _damaged()  # Which of the two counts is a guess.
+    return value
+
+
 def _record(text):
+    """One of our records. Text that is not JSON raises ValueError; what JSON allows and we never write is damage."""
     if text.count("[") + text.count("{") > MAX_RECORD_BRACKETS:
-        raise _conflict("A private record is nested too deeply to be one of ours.",
-                        "Restore the record from a backup, then repeat the command.")
-    return json.loads(text)
+        raise _damaged()
+    value = json.loads(text, object_pairs_hook=_fields)
+    if isinstance(value, dict) and type(value.get("schemaVersion", 0)) is not int:
+        raise _damaged()  # True and 1.0 compare equal to 1.
+    return value
 
 
 def _owned(path, kind, mode=None):
@@ -349,7 +364,9 @@ def _scan(home, manifest):
 
 
 def _delete(home, manifest, directory):
-    """The one recursive delete below <home>/whatsapp. Right before it, proves again that all of it is ours."""
+    """The one recursive delete below <home>/whatsapp. Right before it, proves again that all of it is ours and that
+    no other container reaches the session: one can have mounted it since the last look."""
+    containers(home, manifest, scan(home, manifest))
     scan(home, manifest)
     _refuse_mounts(home / "whatsapp")
     shutil.rmtree(directory)
@@ -448,7 +465,7 @@ def containers(home, manifest, receipt, preparing=False):
         # Compose names no container of a project that has just gone. Then it is no longer listed either.
         gone = code == 0 and out.strip() in ("", "[]") and all(p["Name"] != project for p in _projects())
         entries = [] if gone else _inventory(code, out, ("ID", "Service", "State"))
-        if not entries and not gone:
+        if not entries and not gone or any(e["State"] not in compose.CONTAINER_STATES for e in entries):
             raise _unverified()
         if any(e["Service"] != "whatsapp" for e in entries):
             raise _conflict()
@@ -486,7 +503,9 @@ def _mounts():
             entries = _inventory(code, out, ("id",))
             found = {e["id"]: e.get("mounts") for e in entries}
             if len(entries) != len(ids) or set(found) != set(ids) or not all(
-                    isinstance(m, list) and all(isinstance(x, dict) and isinstance(x.get("Source"), str) for x in m)
+                    # A tmpfs has no source. A bind mount without one would hide from the check of the session.
+                    isinstance(m, list) and all(isinstance(x, dict) and isinstance(x.get("Source"), str)
+                                                and (x["Source"] or x.get("Type") not in (None, "bind")) for x in m)
                     for m in found.values()):
                 raise _unverified()
             return {cid: [m["Source"] for m in value] for cid, value in found.items()}
@@ -576,6 +595,8 @@ def _mounted_bundles(home, entries, receipt):
         code, out, _ = _docker(["docker", "inspect", "--format", "{{json .Mounts}}", entry["ID"]], 20)
         sources = [m["Source"] for m in _inventory(code, out, ("Destination", "Source"), "Destination")
                    if m["Destination"] == "/bridge"]
+        if "" in sources:
+            raise _unverified()
         names = [name for name in receipt["bundles"] if sources == [str(home / "whatsapp" / "runtime" / name)]]
         if not names:
             raise _conflict("The WhatsApp runtime container uses an unknown bridge bundle.")
@@ -613,22 +634,26 @@ def render_compose(repo_root, home, manifest, bundle_id, tree, image_id):
     return re.sub(r"'@([A-Z_]+)@'(?=\n)", lambda m: json.dumps(values[m.group(1)]).replace("$", "$$"), text)
 
 
-def _guard_record(path):
+def _guard_record(path, limit):
     """The text of a record that can forbid a preparation, or None without one. A record that cannot be looked up or
-    read proves nothing, so it is a conflict and not what a readable one would say."""
+    read proves nothing, so it is a conflict and not what a readable one would say. So is a damaged one."""
     if not _present(path):
         return None
     try:
-        return install.read_owned_text(path)
+        text = install.read_owned_text(path, limit)
     except (CommandError, OSError, UnicodeDecodeError) as exc:
         raise _conflict("A record of the Hermes attachment or of an update could not be read.",
                         "Check the file system and the owner-only permissions, then repeat the command.") from exc
+    with contextlib.suppress(ValueError):
+        _record(text)  # Whoever reads the content decides what text that is not JSON means.
+    return text
 
 
 def _hermes_route(home, report):
     """Fail closed: only an absent or exactly disconnected receipt proves there is no attachment."""
     private = home / "data" / "standalone"
-    record, host = _guard_record(private / "hermes.json"), _guard_record(private / "attach-host.json")
+    # Each limit is the one of the record's own reader.
+    record, host = _guard_record(private / "hermes.json", 4096), _guard_record(private / "attach-host.json", 8192)
     if report["state"].get("hermes") == "connected" or report.get("hermesRoute"):
         return True
     if record is None:
@@ -664,6 +689,19 @@ def _credentials(home):
     return identity
 
 
+def _own_core(home, manifest):
+    """Whether the core's project runs exactly this installation's file, or None when it is not listed. A copied
+    installation reaches the original core with its own name and credentials. Only the file proves whose it is, so ask
+    before any authenticated probe."""
+    files = {p["Name"]: p["ConfigFiles"] for p in _projects()}.get(manifest.project)
+    return None if files is None else files == str(home / "compose.yml")
+
+
+def _foreign_core():
+    return conflict_error("standalone_required", "The running core does not belong to this installation.",
+                          recovery="Select the installation that runs it with --home.")
+
+
 def plan(args, home, manifest):
     """Every refusal of the contract's table, with no write."""
     required = conflict_error("standalone_required", "A healthy standalone installation is required.",
@@ -671,27 +709,27 @@ def plan(args, home, manifest):
     if not manifest or manifest.mode != "standalone" or manifest.stage != "installed":
         raise required
     install.check_native_platform()
+    own = _own_core(home, manifest)
+    if own is None:
+        raise required
+    if not own:
+        raise _foreign_core()
     report = install.observe(home, manifest, strict=True)
     if report.get("dockerUnverified"):
         raise _unverified()
     if report["state"]["service"] != "running" or report["state"]["installation"] != "installed":
         raise required
-    # A copied installation reaches the original core with its own name and credentials. Only the file proves it ours.
-    cores = {p["Name"]: p["ConfigFiles"] for p in _projects()}
-    if cores.get(manifest.project) != str(home / "compose.yml"):
-        raise conflict_error("standalone_required", "The running core does not belong to this installation.",
-                             recovery="Select the installation that runs it with --home.")
     if report["imageId"] is None:
         # The runtime must use the image that the core runs, which is not known here.
         raise _unverified()
-    if _guard_record(home / "update.json") is not None:
+    if _guard_record(home / "update.json", 8192) is not None:
         raise conflict_error("repair_required", "An unfinished update needs recovery.", recovery="Run aira update.")
     if manifest.uid != os.geteuid() or manifest.gid != os.getegid():
         raise conflict_error("path_unwritable", "The install belongs to another user.",
                              recovery="Use the installation owner.")
     code, label, _ = _docker(["docker", "image", "inspect", "--format", '{{index .Config.Labels "%s"}}' % IMAGE_LABEL,
                               manifest.imageId], 10)
-    if code != 0:
+    if code != 0 or len(label.strip().splitlines()) > 1:
         raise _unverified()
     if label.strip() != "1":
         raise prereq_error("image_unsupported", "The installed image has no managed WhatsApp runtime.",
@@ -706,6 +744,8 @@ def plan(args, home, manifest):
     if any(c in str(home) for c in ',"\r\n'):
         raise conflict_error("path_unwritable", "The install path cannot be mounted safely.")
     bundle = load_bundle(manifest.imageId)
+    # Listed before the check, so nothing can slip in between: publication compares with both.
+    found = _entries(home / "whatsapp")
     receipt = scan(home, manifest)
     entries = containers(home, manifest, receipt, preparing=True)
     root = home / "whatsapp"
@@ -733,7 +773,14 @@ def plan(args, home, manifest):
             "halfReplaced": len(entries) > 1,
             # Private: a confirmation covers it, and nothing prints it.
             "identity": (_identity(root, receipt, entries, _live(entries)), credentials),
-            "repoRoot": args.repo_root, "unchanged": unchanged}
+            "repoRoot": args.repo_root, "unchanged": unchanged, "receipt": receipt, "entries": found}
+
+
+def _entries(root):
+    """The entries of the runtime directory by name and inode."""
+    with _reading():
+        found = [(p.name, p.lstat()) for p in root.iterdir()] if _present(root) else []
+    return {name: (info.st_dev, info.st_ino) for name, info in found}
 
 
 def _receipt(manifest, bundle, daemon, bundles, stage):
@@ -900,6 +947,13 @@ def apply(home, manifest, planned):
         install.atomic_write_text(stored, json.dumps(value, sort_keys=True) + "\n")
 
     def announce(tree):
+        # The new receipt replaces what proves the directory ours, so prove it against the planned one first.
+        unchanged = scan(home, manifest) == planned["receipt"]
+        ours = ("runtime", _stage_prefix(manifest))  # Made by this preparation.
+        if not unchanged or any(planned["entries"].get(name) != found
+                                for name, found in _entries(root).items() if not name.startswith(ours)):
+            raise _conflict("The WhatsApp runtime directory changed during the preparation. Nothing was published.",
+                            "Check its content, then repeat the command.")
         if len({**bundles, bundle["id"]: tree}) > MAX_BUNDLES:
             raise _conflict("The WhatsApp runtime holds too many bundles of interrupted preparations.",
                             "Run aira whatsapp remove --apply, then prepare again.")
@@ -930,11 +984,12 @@ def apply(home, manifest, planned):
     rendered = render_compose(planned["repoRoot"], home, manifest, bundle["id"], tree, manifest.imageId)
     install.atomic_write_text(root / "compose.yml", rendered)
     _still_alone(home, manifest)
+    # Before the last look, because writing can block.
+    progress("Starting the WhatsApp runtime.")
     # A restore may have replaced a credential meanwhile. This is the last look: only the start follows.
     if _credentials(home) != planned["credentials"]:
         raise _conflict("A private credential of the core changed during the preparation. Nothing was started.",
                         "Run aira doctor, then repeat aira whatsapp prepare --apply.")
-    progress("Starting the WhatsApp runtime.")
     code, _, _ = _compose(home, project_name(manifest), ["up", "-d", "--pull", "never"])
     if code != 0 or not _container_current(containers(home, manifest, read_receipt(home, manifest)), manifest.imageId):
         raise operational_error("service_start_failed", "The WhatsApp runtime did not start.", "start",
@@ -955,8 +1010,9 @@ def _take_down(home, manifest):
                                 "Run aira doctor, then repeat.", retryable=True)
 
 
-def remove(home, manifest, entries, approved=None):
-    """`approved` is what an attended owner confirmed, as `_identity` gives it."""
+def remove(home, manifest, entries, verified, approved=None):
+    """`verified` is what `_entries` found before the check under the lock; nothing else is deleted. `approved` is what
+    an attended owner confirmed, as `_identity` gives it."""
     root = home / "whatsapp"
     if entries:
         _take_down(home, manifest)
@@ -967,12 +1023,23 @@ def remove(home, manifest, entries, approved=None):
                             "Run aira whatsapp prepare --apply to start it again, or repeat the removal.")
     if not _present(root):
         return
+    def unchanged():
+        """What is left, all of it verified."""
+        left = _entries(root)
+        if any(verified.get(name) != found for name, found in left.items()):
+            raise _conflict("The WhatsApp runtime directory changed during the removal. Nothing more was deleted.",
+                            "Check its content, then repeat the command.")
+        return left
+
     # The receipt goes last, so an interrupted removal stays provably ours.
-    for entry in sorted(root.iterdir(), key=lambda p: p.name == "runtime.json"):
-        if entry.is_dir() and not entry.is_symlink():
-            _delete(home, manifest, entry)
-        else:
-            entry.unlink()
+    for name in sorted(verified, key=lambda n: n == "runtime.json"):
+        if name in unchanged():
+            entry = root / name
+            if entry.is_dir() and not entry.is_symlink():
+                _delete(home, manifest, entry)
+            else:
+                entry.unlink()
+    unchanged()
     root.rmdir()
     install.fsync_dir(home)
 
@@ -1023,6 +1090,9 @@ def _status(home, manifest):
         if receipt is None:
             _refuse_leftovers(home / "whatsapp")
     standalone = bool(manifest and manifest.mode == "standalone")
+    # Unlisted means no container, so nothing to probe. Other files under its name are another installation's.
+    if standalone and _own_core(home, manifest) is False:
+        raise _foreign_core()
     report = install.observe(home, manifest, strict=standalone)
     if standalone and report.get("dockerUnverified"):
         raise _unverified()
@@ -1082,24 +1152,26 @@ def _run(args, home, manifest):
     def inventory():
         # Another daemon would show no container, and the files of a running one would go.
         install.check_native_platform()
+        if _own_core(home, manifest) is False:
+            raise _foreign_core()
+        # Listed before the check: removal deletes only these, and the check has seen each of them.
+        verified = _entries(root)
         receipt = scan(home, manifest)
         entries = containers(home, manifest, receipt)
         # The same names can stand for a newer runtime. Approval covers exactly these containers and directories.
-        with _reading():
-            paths = sorted(str(p) for p in root.iterdir()) if _present(root) else []
-        return entries, _identity(root, receipt, entries, _live(entries)), {
+        return entries, verified, _identity(root, receipt, entries, _live(entries)), {
             "applied": False, "directory": str(root), "project": project_name(manifest) if entries else None,
-            "paths": paths,
+            "paths": sorted(str(root / name) for name in verified),
         }
 
-    entries, shown, detail = inventory()
+    entries, _, shown, detail = inventory()
     if args.apply and (entries or _present(root)):
         _confirm(args, "Remove the WhatsApp runtime and delete its session?", detail)
         with install.DeployLock(home):
             manifest = install.read_manifest(home)
-            entries, found, detail = inventory()
+            entries, verified, found, detail = inventory()
             _still_approved(args, shown, found)
-            remove(home, manifest, entries, None if args.yes else found)
+            remove(home, manifest, entries, verified, None if args.yes else found)
     detail["applied"] = bool(args.apply)
     return install.observe(home, manifest), detail
 

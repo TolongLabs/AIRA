@@ -34,6 +34,9 @@ KNOWN_ENV_KEYS = (
     "AIRA_DASHBOARD_ENTRY",
 )
 IMAGE_REF = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._/-]*(?::[a-zA-Z0-9._-]+)?$")
+# Every state and restart policy that Docker defines. `docker inspect` leaves the policy blank when none was set.
+CONTAINER_STATES = ("created", "restarting", "running", "removing", "paused", "exited", "dead")
+RESTART_POLICIES = ("", "no", "always", "unless-stopped", "on-failure")
 ARCH_ALIASES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
 
 
@@ -219,7 +222,8 @@ def ps_entries(home, project, service="aira", strict=False):
         raise RunError("unreachable")
     if strict:
         entries = listing(out, ("ID", "State"), "ID") if out.strip() else []
-        if not all(re.fullmatch(r"[0-9a-f]{12,64}", entry["ID"]) for entry in entries):
+        if not all(re.fullmatch(r"[0-9a-f]{12,64}", entry["ID"]) and entry["State"] in CONTAINER_STATES
+                   for entry in entries):
             raise RunError("invalid_output")
         return entries
     return [entry for entry in _json_entries(out) if isinstance(entry, dict)]
@@ -233,7 +237,7 @@ def container_id(home, project, service="aira", strict=False):
     entries = ps_entries(home, project, service, strict)
     ids = [e.get("ID") or e.get("Id") for e in entries]
     ids = [i for i in ids if isinstance(i, str) and re.fullmatch(r"[0-9a-f]{12,64}", i)]
-    if len(set(ids)) != len(ids):
+    if strict and len(set(ids)) != len(ids):
         raise RunError("unreachable")  # One container named twice: the listing proves nothing.
     if len(ids) > 1:
         raise conflict_error("install_ambiguous", "Expected one AIRA container.", stage="discover",
@@ -275,7 +279,13 @@ def published_bindings(home, project, strict=False):
                 raise RunError("invalid_output")
             bindings = json.loads(out) if code == 0 else {}
             for target in (9881, 9890):
-                candidates = bindings.get(f"{target}/tcp") or []
+                candidates = bindings.get(f"{target}/tcp")
+                if strict and candidates is not None:
+                    # One binding a port. A blank host is Docker's own notation for every address.
+                    if not isinstance(candidates, list) or len(candidates) > 1 or not all(
+                            _binding(f"{e['HostIp'] or '0.0.0.0'}:{e['HostPort']}") for e in candidates):
+                        raise RunError("invalid_output")
+                candidates = candidates or []
                 if len(candidates) == 1:
                     entry = candidates[0]
                     binding = _binding(f"{entry['HostIp']}:{entry['HostPort']}")
@@ -304,11 +314,13 @@ def container_image_id(home, project, service="aira", strict=False):
     return None
 
 
-def restart_policy(home, project):
-    cid = container_id(home, project)
+def restart_policy(home, project, strict=False):
+    cid = container_id(home, project, strict=strict)
     if not cid:
         return None
     code, out, _ = run(["docker", "inspect", "--format", "{{.HostConfig.RestartPolicy.Name}}", cid], 20)
+    if strict and (code != 0 or out.strip() not in RESTART_POLICIES):
+        raise RunError("invalid_output")
     return out.strip() if code == 0 else None
 
 

@@ -384,15 +384,23 @@ def detect_hermes():
     return "not_detected", "Hermes is not installed or detected."
 
 
-def check_persistence(home=None, project=None):
+def check_persistence(home=None, project=None, **strict):
+    """With `strict`, a restart policy that cannot be inspected is a RunError, not an answer."""
+    unknown = "unknown", "Docker boot enablement cannot be checked."
     try:
         code, out, _ = compose.run(["systemctl", "is-enabled", "docker.service"], timeout_s=5)
+    except compose.RunError:
+        return unknown  # Not every host has systemd, and this says nothing about Docker's answers.
+    try:
         if code == 0 and out.strip() == "enabled":
-            if home is not None and project is not None and compose.restart_policy(home, project) != "unless-stopped":
+            if home is not None and project is not None and compose.restart_policy(
+                    home, project, **strict) != "unless-stopped":
                 return "degraded", "The observed container lacks restart: unless-stopped."
             return "verified", ""
     except compose.RunError:
-        return "unknown", "Docker boot enablement cannot be checked."
+        if strict:
+            raise
+        return unknown
     return "degraded", "Docker is not enabled at boot. Ask the administrator to enable docker.service."
 
 
@@ -537,7 +545,11 @@ def observe(home, manifest, quick=True, strict=False):
         # Authentication and state faults are visible; no credential or raw subprocess output.
         state["service"] = "unhealthy"
         warnings.append(exc.code + ": " + exc.message)
-    state["persistence"], persist_reason = check_persistence(home, project)
+    try:
+        state["persistence"], persist_reason = check_persistence(home, project, **asked)
+    except compose.RunError:
+        docker_unverified = True
+        state["persistence"], persist_reason = "unknown", "Docker boot enablement cannot be checked."
     if persist_reason:
         warnings.append(persist_reason)
     if state["configuration"] is None:
