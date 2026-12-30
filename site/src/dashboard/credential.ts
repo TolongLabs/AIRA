@@ -30,29 +30,30 @@ export const credentialFeed = {
 }
 
 /**
- * Sends a request under the credential of the moment. A refusal of a credential that has since been replaced is
- * sent once more and changes nothing. A refusal of the current one withdraws what it had read, then asks: requests
- * refused together share that one prompt.
+ * Sends a request under the credential of the moment. A refusal of a credential that has since been replaced changes
+ * nothing, and the request is sent again with the current one. A refusal of the current one withdraws what it had
+ * read, then asks once: requests refused together share that prompt.
  */
 export function signedTransport(token: () => string | null, signIn: () => Promise<void>) {
   let signIns = 0
   const current = () => `${signIns}:${token() ?? ''}`
   return async (load: () => Promise<Response>): Promise<Response> => {
-    let sent = current()
-    let result = await load()
-    if (result.status === 401 && sent !== current()) {
-      sent = current()
-      result = await load()
+    let asked = false
+    for (;;) {
+      const sent = current()
+      const result = await load()
+      if (result.status !== 401) return result
+      if (sent !== current()) continue
+      credentialFeed.refused()
+      if (asked) return result
+      asked = true
+      const prompted = signIns
+      await signIn()
+      // The first request to resume announces the sign-in for all of them.
+      if (prompted === signIns) {
+        signIns++
+        credentialFeed.renewed()
+      }
     }
-    if (result.status !== 401) return result
-    credentialFeed.refused()
-    const prompted = signIns
-    await signIn()
-    // The first request to resume announces the sign-in for all of them.
-    if (prompted === signIns) {
-      signIns++
-      credentialFeed.renewed()
-    }
-    return load()
   }
 }
