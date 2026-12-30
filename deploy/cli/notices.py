@@ -12,7 +12,6 @@ import json
 import os
 import random
 import re
-import socket
 import sys
 import threading
 import time
@@ -29,7 +28,10 @@ DOWNLOAD = "https://github.com"
 ASSET_HOSTS = ("https://release-assets.githubusercontent.com", "https://objects.githubusercontent.com")
 IMAGE = "ghcr.io/tolonglabs/aira"
 REPOSITORY = "TolongLabs/AIRA"
-TIMEOUT_S = 10
+TIMEOUT_S = 10  # one socket operation
+TOTAL_S = 20  # every request of one check together, the name lookup included
+PLATFORMS = ("linux/amd64", "linux/arm64")
+FAILURES = ("offline", "unavailable", "malformed", "withdrawn", "mismatch")
 LIMIT = 256 * 1024
 DAY = 86400
 OFFER_TTL = 7 * DAY
@@ -72,15 +74,30 @@ def _match(pattern, value):
 
 # --- Release source -------------------------------------------------------------------------------------------------
 
-def _cut(sock):
-    try:
-        sock.shutdown(socket.SHUT_RDWR)
-    except OSError:
-        pass
+def _bounded(work, deadline):
+    """Run requests in a daemon thread. A name lookup or a slow drip cannot be interrupted, so past the deadline the
+    thread is left behind: it writes nothing, and the process can still exit."""
+    box = []
+
+    def target():
+        try:
+            box.append((True, work()))
+        except BaseException as exc:
+            box.append((False, exc))
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(max(0, deadline - time.monotonic()))
+    if not box:
+        raise _Failed("offline")
+    done, value = box[0]
+    if done:
+        return value
+    raise value
 
 
 def _get(url, headers=None, redirect_to=()):
-    """One bounded GET with at most one redirect, to a listed origin only. No proxy, cookie or identifier."""
+    """One GET with at most one redirect, to a listed origin only. No proxy, cookie or identifier."""
     allowed = (REGISTRY, API, DOWNLOAD)
     for _ in range(2):
         parts = urlsplit(url)
@@ -88,12 +105,7 @@ def _get(url, headers=None, redirect_to=()):
             raise _Failed("malformed")
         kind = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
         connection = kind(parts.netloc, timeout=TIMEOUT_S)
-        watchdog = None
         try:
-            connection.connect()
-            # A socket timeout bounds one read only, so a slow drip needs a total bound as well.
-            watchdog = threading.Timer(TIMEOUT_S, _cut, [connection.sock])
-            watchdog.start()
             connection.request("GET", parts.path + ("?" + parts.query if parts.query else ""),
                                headers={"User-Agent": "aira-cli", **(headers or {})})
             response = connection.getresponse()
@@ -112,8 +124,6 @@ def _get(url, headers=None, redirect_to=()):
         except (OSError, http.client.HTTPException, ValueError):
             raise _Failed("offline") from None
         finally:
-            if watchdog:
-                watchdog.cancel()
             connection.close()
     raise _Failed("malformed")
 
@@ -134,7 +144,7 @@ def _released(url, headers=None, redirect_to=()):
 
 
 def _fetch_release(arch):
-    """The `stable` index and the latest release record must describe the same bytes."""
+    """The `stable` index and the latest release record must describe the same release everywhere they name it."""
     try:
         token = _json(_get(f"{REGISTRY}/token?service=ghcr.io&scope=repository:tolonglabs/aira:pull"))["token"]
         if not _match(TOKEN_RE, token):
@@ -143,9 +153,10 @@ def _fetch_release(arch):
                    {"Authorization": "Bearer " + token, "Accept": ", ".join(INDEX_TYPES)})
         index = _json(raw)
         digest = "sha256:" + hashlib.sha256(raw).hexdigest()
-        children = [m["digest"] for m in index["manifests"]
-                    if m["platform"]["os"] == "linux" and m["platform"]["architecture"] == arch]
-        if index["mediaType"] not in INDEX_TYPES or len(children) != 1 or not _match(DIGEST_RE, children[0]):
+        children = {f"{m['platform']['os']}/{m['platform']['architecture']}": m["digest"] for m in index["manifests"]}
+        if (index["mediaType"] not in INDEX_TYPES or len(index["manifests"]) != len(PLATFORMS)
+                or set(children) != set(PLATFORMS) or f"linux/{arch}" not in children
+                or not all(_match(DIGEST_RE, child) for child in children.values())):
             raise _Failed("malformed")
 
         latest = _released(f"{API}/repos/{REPOSITORY}/releases/latest", {"Accept": "application/vnd.github+json"})
@@ -156,14 +167,19 @@ def _fetch_release(arch):
             raise _Failed("malformed")
         record = _released(f"{DOWNLOAD}/{REPOSITORY}/releases/download/{tag}/release-record.json",
                            redirect_to=ASSET_HOSTS)
-        published = record["published"]
         commit = record["commit"]
         if not (_match(VERSION_RE, record["tag"]) and _match(VERSION_RE, "v" + record["version"])
                 and _match(COMMIT_RE, commit) and _match(DIGEST_RE, record["digest"])):
             raise _Failed("malformed")
-        if not (record["tag"] == tag and "v" + record["version"] == tag and record["digest"] == digest
-                and published["stable"] == digest and published["release"]["commit"] == commit
-                and record["platforms"][f"linux/{arch}"] == children[0]):
+        # The shape that scripts/release/promote.ts writes. `tree`, `ciRun` and `ciAttempt` are not used here.
+        minor = tag.rpartition(".")[0]
+        expected = {
+            "tag": tag, "version": tag[1:], "digest": digest, "platforms": children,
+            "channels": [tag, minor, "stable"],
+            "published": {"versionTag": digest, "release": {"tag": tag, "commit": commit},
+                          "minorTag": {"tag": minor, "digest": digest}, "stable": digest},
+        }
+        if any(record[key] != value for key, value in expected.items()):
             raise _Failed("mismatch")
     except (KeyError, TypeError, AttributeError):
         raise _Failed("malformed") from None
@@ -171,16 +187,20 @@ def _fetch_release(arch):
 
 
 def _version_of(commit, release):
-    """The image names its commit only. Ask for the tag list just when the offered release is another commit."""
+    """The image names its commit only. Ask for the tag list just when the offered release is another commit.
+    None means unknown, a failed request included."""
     if commit is None:
         return None
     if commit == release["commit"]:
         return release["version"]
     try:
         tags = _json(_get(f"{API}/repos/{REPOSITORY}/tags?per_page=100", {"Accept": "application/vnd.github+json"}))
-        found = [t["name"] for t in tags if t["commit"]["sha"] == commit and _match(VERSION_RE, t["name"])]
+        named = {t["name"]: t["commit"]["sha"] for t in tags if _match(VERSION_RE, t["name"])}
     except (_Failed, KeyError, TypeError):
         return None
+    if named.get(release["version"], release["commit"]) != release["commit"]:
+        raise _Failed("mismatch")
+    found = [name for name, sha in named.items() if sha == commit]
     return max(found, key=_order) if found else None
 
 
@@ -312,9 +332,9 @@ def _eligible(home):
 
 
 def _image_facts(manifest, local):
-    """(commit, repository digests) of the committed image, from the local daemon; unknown stays empty."""
+    """(commit or None, repository digests) of the committed image; None when the local daemon did not say."""
     if not local or not manifest.imageId:
-        return None, []
+        return None
     try:
         code, out, _ = compose.run(["docker", "image", "inspect", "--format",
                                     "{{json .RepoDigests}}\n{{json .Config.Env}}", manifest.imageId], timeout_s=10)
@@ -322,9 +342,9 @@ def _image_facts(manifest, local):
         commits = [e.partition("=")[2] for e in env if e.startswith("AIRA_BUILD_SHA=")]
         commit = commits[-1] if commits and COMMIT_RE.fullmatch(commits[-1]) else None
         digests = [d.partition("@")[2] for d in digests or [] if d.startswith(IMAGE + "@")]
-        return (commit, digests) if code == 0 else (None, [])
+        return (commit, digests) if code == 0 else None
     except (compose.RunError, ValueError, TypeError, AttributeError, RecursionError):
-        return None, []
+        return None
 
 
 # --- Check ----------------------------------------------------------------------------------------------------------
@@ -342,20 +362,64 @@ def _busy(home):
     return False
 
 
-def _check(home, expected_mode=None):
-    """Check once and record the answer. ``expected_mode`` marks an unattended run: it never raises for a refusal,
-    never waits for the deploy lock and writes nothing once the owner left that mode.
+class _CheckLock(install.DeployLock):
+    """One check at a time. Its own file, so that a check never holds up an update while it waits for the network."""
 
-    Returns False when it stood aside for another operation."""
-    background = expected_mode is not None
-    if background and _busy(home):
+    def __init__(self, home):
+        super().__init__(home)
+        self.path = home / "notices.lock"
+
+
+def _due(state, mode):
+    """Whether an unattended check of this mode should send its requests now."""
+    if state is None or state["mode"] != mode or _snoozed(state) or _delayed(state):
         return False
-    release = version = commit = manifest = None
+    last = state["lastCheck"]
+    return mode != "on-use" or not last or not 0 <= _now() - last["at"] < DAY
+
+
+def _check(home, mode=None):
+    """Check once and record the answer. ``mode`` marks an unattended run of that mode: it never raises for a refusal
+    and never waits.
+
+    Returns False when it stood aside for another operation, and then nothing was saved."""
+    background = mode is not None
+    if background:
+        if _busy(home):
+            return False
+    else:
+        _standalone(home)  # A folder that is not an eligible install gets no lock file.
+    lock = _CheckLock(home)
+    try:
+        lock.acquire(**({"timeout_s": 0} if background else {}))
+    except CommandError:
+        if background:
+            return False
+        raise _refuse("check_running", "Another check is running.", "Retry in a moment.") from None
+    try:
+        return _checked(home, mode)
+    finally:
+        lock.release()
+
+
+def _checked(home, mode):
+    background = mode is not None
+    release = version = commit = None
     try:
         manifest, local = _eligible(home)
-        commit, _ = _image_facts(manifest, local)
-        release = _fetch_release(install.normalize_native_arch())
-        version = _version_of(commit, release)
+        facts = _image_facts(manifest, local)
+        commit = facts[0] if facts else None
+        # Opting out while Docker was asked stops the run before its first request.
+        if background and not _due(_read_state(home, manifest), mode):
+            return True
+        deadline = time.monotonic() + TOTAL_S
+        arch = install.normalize_native_arch()
+        release = _bounded(lambda: _fetch_release(arch), deadline)
+        try:
+            version = _bounded(lambda: _version_of(commit, release), deadline)
+        except _Failed as exc:
+            if exc.result == "mismatch":
+                raise
         result = "ok"
     except _Failed as exc:
         result = "unavailable" if exc.result == "not_found" else exc.result
@@ -363,24 +427,27 @@ def _check(home, expected_mode=None):
         if not background:
             raise
         manifest, result = install.read_manifest(home), exc.code
+
+    if os.path.lexists(home / "update.json"):
+        return False
     lock = install.DeployLock(home)
     try:
-        lock.acquire(**({"timeout_s": 0} if background else {}))
+        lock.acquire(timeout_s=0)
     except CommandError:
-        if not background:
-            raise
         return False
     try:
         state = _read_state(home, manifest)
-        if background and (state is None or state["mode"] != expected_mode):
+        if background and (state is None or state["mode"] != mode):
             return True
         state = state or _blank(manifest)
         state["lastCheck"] = {"at": _now(), "result": result}
         if result == "ok":
+            cached = state["installed"]
+            if cached and cached["imageId"] == manifest.imageId:  # A failed request forgets nothing about one image.
+                commit, version = commit or cached["commit"], version or cached["version"]
             state.update(failures=0, notBefore=None, offer={**release, "checkedAt": _now()},
                          installed={"imageId": manifest.imageId, "commit": commit, "version": version})
-        elif release is None and result in ("offline", "unavailable", "malformed", "withdrawn", "mismatch"):
-            # A refusal of the installation asked nothing, so it delays nothing.
+        elif result in FAILURES:  # A refusal of the installation asked nothing, so it delays nothing.
             state["failures"] = min(state["failures"] + 1, 1000)
             days = min(2 ** min(state["failures"] - 1, 8), MAX_DELAY_DAYS)
             state["notBefore"] = _now() + days * DAY - random.randint(0, DAY // 2)
@@ -427,23 +494,36 @@ def _unit_home(service):
     return Path(re.sub(r"\\(.)", r"\1", home).replace("%%", "%").replace("$$", "$"))
 
 
+def _ours(service, home):
+    """A unit may be removed or replaced only when its service file was read and names this folder, or a folder that
+    is gone."""
+    named = _unit_home(service)
+    return named is not None and (named == home or not os.path.lexists(named))
+
+
 def _remove_units(home, manifest):
-    """Only units that name this folder, or this installation's when the folder they name is gone."""
+    """Remove this installation's units. Returns a warning for each one that was left in place."""
     folder = _unit_dir()
-    units = {p.stem for p in folder.glob(UNIT_PREFIX + "*") if p.suffix in (".service", ".timer")}
-    removed = False
-    for unit in sorted(units):
-        named = _unit_home(folder / (unit + ".service"))
-        mine = manifest is not None and unit == UNIT_PREFIX + manifest.installId
-        if not (named == home or (mine and (named is None or not (named / "install.json").is_file()))):
+    if manifest:
+        units = [UNIT_PREFIX + manifest.installId]
+    else:  # The id is unknown: only our exact name form, and only a service that names this very folder.
+        units = sorted(p.stem for p in folder.glob(UNIT_PREFIX + "*.service")
+                       if re.fullmatch(UNIT_PREFIX + "[0-9a-f]{32}", p.stem) and _unit_home(p) == home)
+    left, removed = [], False
+    for unit in units:
+        service, timer = folder / (unit + ".service"), folder / (unit + ".timer")
+        if not (os.path.lexists(service) or os.path.lexists(timer)):
+            continue
+        if not _ours(service, home):
+            left.append(f"The schedule {unit} was left: its service file could not be read or names another folder.")
             continue
         _systemctl("disable", "--now", unit + ".timer")
-        for path in (folder / (unit + ".timer"), folder / (unit + ".service"),
-                     folder / "timers.target.wants" / (unit + ".timer")):
+        for path in (timer, service, folder / "timers.target.wants" / timer.name):
             path.unlink(missing_ok=True)
         removed = True
     if removed:
         _systemctl("daemon-reload")
+    return left
 
 
 def _enroll(home, manifest):
@@ -460,25 +540,42 @@ def _enroll(home, manifest):
         shim = runtime / "aira"
     unit = UNIT_PREFIX + manifest.installId
     folder = _unit_dir()
-    named = _unit_home(folder / (unit + ".service"))
-    if named not in (None, home) and (named / "install.json").is_file():
-        raise _refuse("install_ambiguous", "Another install folder with this installation id has the schedule.",
-                      f"Run aira --home on that folder with update notices off first.")
+    service, timer = folder / (unit + ".service"), folder / (unit + ".timer")
+    unsafe = _refuse("install_ambiguous", "A schedule with this installation id is unreadable or names another folder.",
+                     "Run aira update notices off from the folder it names, or inspect the unit files.")
+    found = {}
+    if os.path.lexists(service) or os.path.lexists(timer):
+        if not _ours(service, home):
+            raise unsafe
+        try:
+            found = {p: install.read_owned_text(p, 8192, private=False) for p in (service, timer) if os.path.lexists(p)}
+        except (CommandError, OSError, ValueError):
+            raise unsafe from None
     command = " ".join(_quote(word) for word in (
         sys.executable, str(shim), "--home", str(home), "update", "notices", "check", "--scheduled",
         "--non-interactive", "--json"))
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    install.atomic_write_text(folder / (unit + ".service"), (
+    install.atomic_write_text(service, (
         "[Unit]\nDescription=AIRA update notice check\n\n"
         f"[Service]\nType=oneshot\nTimeoutStartSec=120\nExecStart={command}\n"))
-    install.atomic_write_text(folder / (unit + ".timer"), (
+    install.atomic_write_text(timer, (
         "[Unit]\nDescription=Daily AIRA update notice check\n\n"
         "[Timer]\nOnCalendar=daily\nRandomizedDelaySec=24h\nFixedRandomDelay=true\nPersistent=true\n\n"
         "[Install]\nWantedBy=timers.target\n"))
-    if not (_systemctl("daemon-reload")[0] and _systemctl("enable", "--now", unit + ".timer")[0]):
+    if _systemctl("daemon-reload")[0] and _systemctl("enable", "--now", unit + ".timer")[0]:
+        return
+    if not found:
         _remove_units(home, manifest)
         raise _refuse("user_manager_unavailable", "The timer could not be enabled; nothing was enrolled.",
                       "Check systemctl --user, or run aira update notices on --on-use.")
+    for path in (service, timer):
+        if path in found:
+            install.atomic_write_text(path, found[path])
+        else:
+            path.unlink(missing_ok=True)
+    _systemctl("daemon-reload")
+    raise _refuse("user_manager_unavailable", "The timer could not be reloaded; the earlier units were restored.",
+                  "Check systemctl --user, then retry.")
 
 
 # --- Report ---------------------------------------------------------------------------------------------------------
@@ -492,7 +589,8 @@ def _identity():
 def _report(home, manifest, state):
     """What the owner sees. Reads the local image and the saved answer; sends nothing."""
     state = state or (_blank(manifest) if manifest else None)
-    report = {"mode": "manual", "notice": "unknown", "launcher": _identity(), "installed": None, "offered": None,
+    report = {"mode": "manual", "notice": "unknown", "reason": "not_checked", "launcher": _identity(),
+              "installed": None, "offered": None,
               "channel": "stable", "source": f"{IMAGE}:stable and github.com/{REPOSITORY} releases",
               "lastCheck": None, "nextCheck": None, "pin": None, "snoozedUntil": None,
               "apply": "Run aira update: it backs up, restarts the service and rolls back on failure."}
@@ -500,13 +598,16 @@ def _report(home, manifest, state):
         return report
     try:
         local = _docker_local()
+        unseen = "docker_unavailable" if local else "docker_not_local"
     except compose.RunError:
-        local = False
-    commit, digests = _image_facts(manifest, local)
+        local, unseen = False, "docker_unavailable"
+    facts = _image_facts(manifest, local)
+    commit, digests = facts or (None, [])
     offer, cached = state["offer"], state["installed"]
+    same_image = bool(cached) and cached["imageId"] == manifest.imageId
     version = None
-    if cached and cached["imageId"] == manifest.imageId:
-        commit, version = commit or (cached["commit"] if local else None), cached["version"] if local else None
+    if facts and same_image:
+        commit, version = commit or cached["commit"], cached["version"]
     if offer and commit == offer["commit"]:
         version = offer["version"]
     report["installed"] = {"version": version, "commit": commit, "imageId": manifest.imageId}
@@ -525,16 +626,29 @@ def _report(home, manifest, state):
         report["nextCheck"] = {"notBefore": _iso(after) if after > _now() else None, "timer": None}
 
     if not offer:
+        if state["lastCheck"] and state["lastCheck"]["result"] != "ok":
+            report["reason"] = state["lastCheck"]["result"]
         return report
+    # Without a repository digest, nothing tells two images of one version apart.
+    other = bool(digests) and offer["digest"] not in (*digests, manifest.imageId)
     report["offered"] = {
         "version": offer["version"], "commit": offer["commit"], "digest": offer["digest"],
         "checkedAt": _iso(offer["checkedAt"]), "signature": "not_checked",
-        "sameVersionOtherImage": version == offer["version"] and offer["digest"] not in (*digests, manifest.imageId),
+        "sameVersionOtherImage": version == offer["version"] and other,
     }
+    report["reason"] = None
     if not offer["checkedAt"] - 300 <= _now() <= offer["checkedAt"] + OFFER_TTL:
         report["notice"] = "expired"
-    elif offer["digest"] in (*digests, manifest.imageId) or (version and _order(version) > _order(offer["version"])):
+    elif not facts:
+        report["reason"] = unseen
+    elif not same_image:
+        report["reason"] = "image_changed"
+    elif not version:
+        report["reason"] = "version_unknown"
+    elif offer["digest"] in (*digests, manifest.imageId) or _order(version) > _order(offer["version"]):
         report["notice"] = "none"
+    elif version == offer["version"] and not other:
+        report["reason"] = "image_unknown"
     elif state["pin"] and state["pin"] != offer["version"]:
         report["notice"] = "pinned"
     else:
@@ -558,9 +672,7 @@ def on_status(home, warnings):
         state = _read_state(home, manifest)
         if state is None:
             return
-        due = state["mode"] == "on-use" and not _snoozed(state) and not _delayed(state) and (
-            not state["lastCheck"] or not 0 <= _now() - state["lastCheck"]["at"] < DAY)
-        if due:
+        if _due(state, "on-use"):
             _check(home, "on-use")
             state = _read_state(home, manifest)
         report = _report(home, manifest, state)
@@ -593,23 +705,18 @@ def add_parser(update_parser, globals_):
 
 
 def _act(action, args, home):
-    """Run one action; False means an unattended check stood aside."""
+    """Run one action. Returns (False when a check stood aside, warnings)."""
     if action == "off":
         try:
             manifest = install.read_manifest(home)
         except CommandError:
             manifest = None
-        # A folder that is not an install gets no lock file and loses no file.
-        lock = install.DeployLock(home) if (home / "install.json").is_file() else None
-        if lock:
-            lock.acquire()
-        try:
-            _remove_units(home, manifest)
-            if lock:
-                (home / STATE_NAME).unlink(missing_ok=True)
-        finally:
-            if lock:
-                lock.release()
+        if manifest is None:  # No readable install: no lock file is made and no file in the folder is touched.
+            return True, _remove_units(home, None)
+        with install.DeployLock(home):
+            warnings = _remove_units(home, manifest)
+            (home / STATE_NAME).unlink(missing_ok=True)
+        return True, warnings
     elif action == "on":
         manifest, local = _eligible(home)
         if not local and not args.on_use:
@@ -617,15 +724,18 @@ def _act(action, args, home):
                           "Run the CLI over SSH on that host, or use aira update notices on --on-use.")
         with install.DeployLock(home):
             state = _read_state(home, manifest) or _blank(manifest)
+            warnings = []
             if args.on_use:
-                _remove_units(home, manifest)
+                warnings = _remove_units(home, manifest)
                 state["mode"] = "on-use"
             else:
                 _enroll(home, manifest)
                 state["mode"] = "timer"
             _write_state(home, state)
+        return True, warnings
     elif action in ("pin", "snooze"):
-        if action == "pin" and (bool(args.version) == args.clear or (args.version and not _match(VERSION_RE, args.version))):
+        if action == "pin" and (bool(args.version) == args.clear
+                                or (args.version and not _match(VERSION_RE, args.version))):
             raise args_error("Give one version as vX.Y.Z, or --clear.")
         manifest = _standalone(home)
         with install.DeployLock(home):
@@ -636,16 +746,12 @@ def _act(action, args, home):
                 state["snoozeUntil"] = _now() + args.days * DAY
             _write_state(home, state)
     elif action == "check" and args.scheduled:
-        if not (home / "install.json").is_file():
-            return True
-        if _busy(home):
-            return False
-        state = _read_state(home, install.read_manifest(home))
-        if state and state["mode"] == "timer" and not _snoozed(state) and not _delayed(state):
-            return _check(home, "timer")
+        # Read first: without the opt-in there is nothing to do, and no lock file is made.
+        if (home / "install.json").is_file() and _due(_read_state(home, install.read_manifest(home)), "timer"):
+            return _check(home, "timer"), []
     elif action == "check":
-        _check(home)
-    return True
+        return _check(home), []
+    return True, []
 
 
 def run(args, op):
@@ -653,7 +759,7 @@ def run(args, op):
         raise args_error("--image belongs to aira update only.")
     home, _ = install.resolve_home(args.home)
     action = args.notices_command
-    ran = _act(action, args, home)
+    ran, warnings = _act(action, args, home)
     try:
         manifest = install.read_manifest(home)
     except CommandError:
@@ -663,7 +769,8 @@ def run(args, op):
     state = _read_state(home, manifest) if manifest and manifest.mode == "standalone" else None
     report = _report(home, manifest, state)
     report["busy"] = not ran
-    warnings = []
+    if not ran:
+        warnings.append("An update or another check holds the installation; nothing was saved.")
     if report["mode"] == "timer":
         unit = UNIT_PREFIX + manifest.installId + ".timer"
         if not (_unit_dir() / unit).is_file():
@@ -683,7 +790,7 @@ def run(args, op):
     blank = dict.fromkeys(("installation", "service", "persistence", "configuration", "hermes", "chatbot"))
     blank["installation"] = "installed" if manifest else "not_installed"
     last = report["lastCheck"]
-    if action == "check" and not args.scheduled and last and last["result"] != "ok":
+    if action == "check" and not args.scheduled and ran and last and last["result"] != "ok":
         error = operational_error(
             "metadata_unavailable", f"The release could not be checked ({last['result']}); nothing changed.",
             "notices", "Retry later; aira update is not affected.", retryable=True)
