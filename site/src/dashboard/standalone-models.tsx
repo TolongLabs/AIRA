@@ -544,6 +544,7 @@ export function StandaloneModels() {
         }}
         status={{ ...status, status: cachedStatus ? boundStatus(status.status, snapshot) : { roles: [] } }}
         canRefresh={cachedStatus}
+        unavailable={snapshot.configuration === 'invalid'}
       />
       <section className="dashboard-pane core-router">
         <h2>Reply Routes</h2>

@@ -1,5 +1,5 @@
 import { ChevronDown } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { DeploymentSettings, HostSettingsSnapshot } from '../../../src/config/dashboard-types'
 import { Button, Input } from '@/components/ui'
 import { get, post } from '@/lib/api'
@@ -195,6 +195,18 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
   useEffect(() => {
     if (found && !applied) setApplied(startHostApply(host.revision, Date.now()))
   }, [found, applied, host])
+  /** The state and revision of the settings read before. Any other pair can mean an activation that this page missed. */
+  const before = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (!host) return
+    const now = host.state + ' ' + host.revision
+    const changed = before.current !== null && before.current !== now
+    before.current = now
+    if (!changed || host.state === 'applying') return
+    withdrawRunning()
+    // What an earlier Apply failed with does not describe this revision.
+    setFailure('')
+  }, [host, withdrawRunning])
   // Only once the host has said what it does now: before that, an Apply can still be on its way.
   useEffect(() => {
     if (stale && !unconfirmed && !applying && !found) void readRunning()
@@ -355,7 +367,7 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
       {stale && unconfirmed && !result.error && (
         <p role="status">Which models run now is not known. Refresh to read the host again.</p>
       )}
-      {(!data || (stale && !unconfirmed)) && !result.error && <Loading layout="metric" />}
+      {(stale ? !unconfirmed : !data) && !result.error && <Loading layout="metric" />}
       {data && (
         <>
           {!stale && (

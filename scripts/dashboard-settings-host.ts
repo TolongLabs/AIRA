@@ -90,6 +90,8 @@ function respond(res: ServerResponse, status: number, data: unknown) {
     })
     .end(JSON.stringify(data))
 }
+/** The revision of the Apply in hand. Its preparation can take minutes before the store hears of it. */
+let preparing: string | undefined
 async function handle(req: IncomingMessage, res: ServerResponse) {
   // This fixed inference path is reachable only over the owner-mode Unix socket, never from the dashboard proxy.
   if (req.method === 'POST' && req.url === '/internal/aira_router') return forwardRouter(req, res)
@@ -99,7 +101,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     throw new SettingsError(401, 'Owner token required')
   const store = new DashboardSettingsStore(root, Buffer.from(token))
   if (req.url === '/api/settings/core_config' && req.method === 'GET')
-    return respond(res, 200, store.snapshot(await routerStatus()))
+    return respond(res, 200, store.snapshot(await routerStatus(), preparing))
   if (req.method !== 'POST' || !['/api/settings/core_save', '/api/settings/core_apply'].includes(req.url ?? ''))
     throw new SettingsError(404, 'Unknown settings operation')
   const input = await readBody(req)
@@ -108,6 +110,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   let background = false
   try {
     if (req.url === '/api/settings/core_apply') {
+      if (typeof input.revision === 'string') preparing = input.revision
       const snapshot = store.snapshot(await routerStatus())
       if (input.revision !== snapshot.revision)
         throw new SettingsError(409, 'Settings changed. Refresh before applying.')
@@ -122,14 +125,20 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       void store
         .apply(input.revision, recreate)
         .catch(() => {})
-        .finally(() => lock.release())
+        .finally(() => {
+          preparing = undefined
+          return lock.release()
+        })
     } else {
       const router = await routerStatus()
       store.save(input, router)
       respond(res, 200, store.snapshot(router))
     }
   } finally {
-    if (!background) await lock.release()
+    if (!background) {
+      preparing = undefined
+      await lock.release()
+    }
   }
 }
 

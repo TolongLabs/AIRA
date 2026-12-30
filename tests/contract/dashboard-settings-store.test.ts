@@ -42,6 +42,18 @@ describe('host deployment settings', () => {
     expect(readFileSync(join(root, 'config.yml'), 'utf8')).toBe(original)
     expect(store.snapshot(down).state).toBe('restored')
   })
+  it('reports an Apply as under way from the moment it is accepted, for its own revision only', async () => {
+    const { store } = setup()
+    const { revision } = store.snapshot(down)
+    // Nothing waits for an Apply, so preparing one changes nothing.
+    expect(store.snapshot(down, revision).state).toBe('current')
+    store.save({ revision, group: 'memory', changes: { recallTokenBudget: 373 } }, down)
+    const saved = store.snapshot(down)
+    expect(store.snapshot(down, saved.revision).state).toBe('applying')
+    expect(store.snapshot(down, revision).state).toBe('pending')
+    await store.apply(saved.revision, async () => {})
+    expect(store.snapshot(down, saved.revision).state).toBe('current')
+  })
   it('replaces and clears one credential without echoing values, disturbing a multiline neighbor, or accepting arbitrary names', async () => {
     const { root, store } = setup()
     const first = store.snapshot(down)

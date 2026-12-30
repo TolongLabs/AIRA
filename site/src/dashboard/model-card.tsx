@@ -75,27 +75,43 @@ export function ModelCards({
   models,
   status,
   canRefresh = true,
+  unavailable = false,
   credential = (model) => model.credential
 }: {
   models: { main: DeploymentModel; fallback: DeploymentModel }
   status: ReturnType<typeof useModelStatus>
   canRefresh?: boolean
+  /** The targets are withheld, so nothing is said about a model or a key. */
+  unavailable?: boolean
   credential?: (model: DeploymentModel) => ReactNode
 }) {
   return (
     <>
       <div className="core-model-grid">
-        {(['main', 'fallback'] as const).map((role) => (
-          <ModelCard
-            key={role}
-            title={role === 'main' ? 'Primary Model' : 'Fallback Model'}
-            model={models[role]}
-            credential={credential(models[role])}
-            status={status.status?.roles.find((entry) => entry.role === role && entry.model === models[role].model)}
-            statusUnavailable={status.failed}
-            statusLoaded={Boolean(status.status)}
-          />
-        ))}
+        {(['main', 'fallback'] as const).map((role) => {
+          const title = role === 'main' ? 'Primary Model' : 'Fallback Model'
+          if (unavailable)
+            return (
+              <section className="dashboard-pane core-model" key={role}>
+                <div className="core-model-heading">
+                  <h2>{title}</h2>
+                  <span data-configured={false}>Unavailable</span>
+                </div>
+                <p>The stored settings of this model cannot be read.</p>
+              </section>
+            )
+          return (
+            <ModelCard
+              key={role}
+              title={title}
+              model={models[role]}
+              credential={credential(models[role])}
+              status={status.status?.roles.find((entry) => entry.role === role && entry.model === models[role].model)}
+              statusUnavailable={status.failed}
+              statusLoaded={Boolean(status.status)}
+            />
+          )
+        })}
       </div>
       <div className="core-model-status-actions">
         <Button size="sm" disabled={status.loading || !canRefresh} onClick={status.refresh}>
