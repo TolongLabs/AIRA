@@ -30,6 +30,7 @@ else:
 _LOG = logging.getLogger(__name__)
 _COMMAND = re.compile(r"/dev(?=$|\s|[.,!?;:](?=\s|$))", re.I)
 _LOGIN = re.compile(r"(?:link|yes|no)\s+(?=[a-z0-9]*[0-9])[a-z0-9]{4}", re.I | re.ASCII)
+_STYLE = str.maketrans("", "", "`*_~")  # A copied code keeps its WhatsApp style marks.
 _CONFIRM = re.compile(r"(?:send|cancel)\s+[a-z][0-9]", re.I | re.ASCII)
 _PERSON = re.compile(r"[A-Za-z0-9._+-]+(?::[0-9]+)?@(?:lid|s\.whatsapp\.net)")
 _GROUP = re.compile(r"[A-Za-z0-9._+-]+@g\.us")
@@ -82,7 +83,7 @@ def _command(m):
                     return True
         text = authored or text
     return bool(_COMMAND.match(text) or _CONFIRM.fullmatch(text)
-                or (m.get("isGroup") is False and _LOGIN.fullmatch(text)))
+                or (m.get("isGroup") is False and _LOGIN.fullmatch(text.translate(_STYLE).strip())))
 
 
 def maybe_agent(message, marks=None):

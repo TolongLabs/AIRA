@@ -113,6 +113,11 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         for text in ("send K7", "cancel F1", "yes ab2d", "link 7K4P", "no 1234", " /dev show", "/DEV!", "/dev\n"):
             self.assertTrue(agents.maybe_agent(message(text)))
             self.assertFalse(agents.maybe_agent(message(text, chat="fixture-other@lid")))
+        for text in ("`yes ab2d`", "```link 7K4P```", "*no 1234*", "_yes ab2d_", "~yes ab2d~", "yes `ab2d`"):
+            self.assertTrue(agents.maybe_agent(message(text)), text)
+            self.assertFalse(agents.maybe_agent(message(text, chat=GROUP)), text)
+        for text in ("`yes baby`", "`yes ab2d` is what I sent", "*link*"):
+            self.assertFalse(agents.maybe_agent(message(text)), text)
         self.assertFalse(agents.maybe_agent(message("yes ab2d", chat=GROUP)))
         m = message("fixture", "fixture-quote")
         self.assertFalse(agents.maybe_agent(dict(m, quotedParticipant="fixture-other@lid")))

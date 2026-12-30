@@ -113,7 +113,8 @@ export function createCommands(runtime: AgentRuntime, options: Options) {
     const group = chatType === 'group'
     // The adapter already removes verified group addresses. Never execute an example in prose.
     const command = /^\s*\/dev(?=$|\s|[.,!?;:](?=\s|$))/i.exec(event.text)
-    const auth = !group && /^(link|yes|no)\s+([a-z0-9]{4})$/i.exec(event.text.trim())
+    // A copied code keeps its WhatsApp style marks.
+    const auth = !group && /^(link|yes|no)\s+([a-z0-9]{4})$/i.exec(event.text.replace(/[`*_~]/g, '').trim())
     const code = auth && auth[2]!.toUpperCase()
     const isLogin = code && /[0-9]/.test(code)
     if (!isLogin && !command) return false
