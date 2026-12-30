@@ -427,6 +427,54 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await self.judged(), codes if released else [])
         self.assertEqual(self.bodies("ingress"), [])
 
+    async def late_verdict(self, chats, *batch):
+        """Holds ``batch`` until a poll answers at 129.99 s; its queue then wakes at 130 s."""
+        clock = SimpleNamespace(monotonic=lambda: self.now, time=agents.time.time)
+        self.enterContext(patch.object(agents, "time", clock))
+        self.now = 100.0
+        self.answers["poll"] = OSError()
+        self.assertEqual(await self.before(*batch), [])
+        await asyncio.sleep(0.01)
+        self.now = 129.99
+        self.answers["poll"] = {"chats": chats, "members": [], "deliveries": []}
+        await agents.poll_once(self.adapter)
+        self.now = 130.0
+
+    async def test_a_timely_verdict_gets_its_attempt_after_the_deadline(self):
+        await self.late_verdict(MARKS, message("link 7K4P"))
+        self.assertEqual(await self.judged(), [])
+        self.assertEqual([e["text"] for e in self.bodies("ingress")], ["link 7K4P"])
+        self.assertEqual(self.bodies("send"), [])
+
+    async def test_a_timely_off_verdict_still_looks_up_the_quote(self):
+        self.answers["quote"] = {"is": "other"}
+        reply = message("yes 10am", "fixture-card")
+        await self.late_verdict([dict(MARKS[0], on=False)], reply)
+        self.assertEqual(await self.judged(), [reply])
+        self.assertEqual(len(self.bodies("quote")), 1)
+        self.assertEqual(self.bodies("send"), [])
+
+    async def test_a_timely_verdict_reaches_a_code_behind_a_failing_one(self):
+        self.answers["ingress"] = lambda: (OSError() if self.bodies("ingress")[-1]["mid"] == "first"
+                                           else {"accepted": True})
+        await self.late_verdict(MARKS, message("link 7K4P", mid="first"), message("no 1234", mid="second"))
+        await asyncio.sleep(0.1)
+        self.assertEqual({e["mid"] for e in self.bodies("ingress")}, {"first"})
+        self.now = 135.0  # the stated limit: the first is dropped, and the second still gets its attempt
+        self.assertEqual(await self.judged(), [])
+        self.assertEqual(self.bodies("ingress")[-1]["mid"], "second")
+        self.assertEqual(len(self.bodies("send")), 1)
+
+    async def test_a_cancelled_worker_leaves_no_queue_without_a_consumer(self):
+        self.answers["ingress"] = OSError()
+        await self.before(message("link 7K4P", mid="abandoned"), message(mid="abandoned-command"))
+        await self.stop()
+        self.answers["ingress"] = {"accepted": True}
+        self.assertEqual(await self.before(message("no 1234", mid="code"), message(mid="command")), [])
+        await self.retry()
+        self.assertLessEqual({"code", "command"}, {e["mid"] for e in self.bodies("ingress")})
+        self.assertEqual(self.adapter._aira_agents.pending, {})
+
     async def test_code_never_delays_the_batch_that_brings_it(self):
         post = agents._post
 
