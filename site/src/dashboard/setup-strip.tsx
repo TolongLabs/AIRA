@@ -6,7 +6,7 @@ import { isAddressRefused, isDenied, refusalText } from './card-state'
 import { credentialFeed } from './credential'
 import { useCoreRead, useRecheck } from './core-read'
 import { dashboardHref } from './navigation'
-import { setupAction, setupSteps } from './setup-progress'
+import { confirmFailure, setupAction, setupSteps } from './setup-progress'
 
 // Completion is permanent, so once seen it outlives a later failed read. Nothing else from an old answer does.
 let completionSeen = false
@@ -23,10 +23,11 @@ export function useSetup() {
     const written = write()
     try {
       const answer = await core.confirmSetup()
-      if (written(answer) && answer.state === 'complete') completionSeen = true
+      if (written(answer).counts && answer.state === 'complete') completionSeen = true
     } catch (failure) {
-      // The refusal of a write that a newer sign-in replaced says nothing about now.
-      if (written()) toast(isAddressRefused(failure) ? refusalText(true) : reasonText(failure), false)
+      const reason = isAddressRefused(failure) ? refusalText(true) : reasonText(failure)
+      const text = confirmFailure(written(), completionSeen, reason)
+      if (text) toast(text, false)
     } finally {
       setOut((held) => (held === mine ? undefined : held))
     }

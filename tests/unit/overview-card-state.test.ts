@@ -2,8 +2,16 @@ import { describe, expect, it } from 'vitest'
 import { createAnswerGuard } from '../../site/src/dashboard/answer-guard.js'
 import { cardState, hostSummary, standaloneUnits } from '../../site/src/dashboard/card-state.js'
 import { credentialFeed, signedTransport } from '../../site/src/dashboard/credential.js'
-import { setupAction, setupSteps } from '../../site/src/dashboard/setup-progress.js'
-import { CoreError, type CoreHealth, core, type SetupProgress, useCoreTransport } from '../../site/src/lib/core.js'
+import { confirmFailure, setupAction, setupSteps } from '../../site/src/dashboard/setup-progress.js'
+import {
+  ADAPTER_VERSIONS,
+  CoreError,
+  type CoreHealth,
+  core,
+  type SetupProgress,
+  useCoreTransport
+} from '../../site/src/lib/core.js'
+import { STANDALONE_ADAPTER_VERSIONS } from '../../src/gateway/standalone.js'
 
 const isEmpty = (rows: number[]) => rows.length === 0
 
@@ -228,6 +236,8 @@ describe('checked Overview answers', () => {
       bad({ ...health, hermes: { ...health.hermes, verifiedAt: '2026-01-01' } }),
       bad({ ...health, hermes: { ...health.hermes, profile: 'two words' } }),
       bad({ ...health, hermes: { ...health.hermes, adapterVersion: ' ' } }),
+      bad({ ...health, hermes: { ...health.hermes, adapterVersion: 'hermes-v9.99.99' } }),
+      bad({ ...health, hermes: { ...health.hermes, verifiedAt: '2026-01-10T24:00:00Z' } }),
       bad({ ...health, hermes: { ...health.hermes, protocolVersion: '2' } }),
       bad({ ...health, hermes: { state: 'connected' } }),
       bad({ ...health, chatbot: 'maybe' }),
@@ -278,6 +288,10 @@ describe('checked Overview answers', () => {
       answer(body)
       await expect(core.checkedActivity(), body).rejects.toMatchObject({ code: 'invalid_answer' })
     }
+  })
+
+  it('knows the adapter versions the gateway supports', () => {
+    expect(ADAPTER_VERSIONS).toEqual(STANDALONE_ADAPTER_VERSIONS)
   })
 
   it('accepts the whole range the calendar draws', async () => {
@@ -478,6 +492,34 @@ describe('credential transport', () => {
     expect(seen).toEqual(['a', 'a', 'b', 'c'])
   })
 
+  it('keeps asking while a sign-in stores nothing, and announces only a stored credential', async () => {
+    let token: string | null = 'wrong'
+    const offered = ['', '', 'right']
+    let renewals = 0
+    const stop = credentialFeed.subscribe({
+      refused() {},
+      renewed: () => void renewals++,
+      replaced() {},
+      written() {}
+    })
+    const seen: (string | null)[] = []
+    const send = signedTransport(
+      () => token,
+      async () => {
+        token = offered.shift() || null
+      },
+      () => (token = null)
+    )
+    const answer = await send(async () => {
+      seen.push(token)
+      return new Response('{}', { status: token === 'right' ? 200 : 401 })
+    })
+    stop()
+    expect(answer.status).toBe(200)
+    expect(seen).toEqual(['wrong', 'right'])
+    expect([offered.length, renewals]).toEqual([0, 1])
+  })
+
   it('has an epoch when the browser refuses its storage', () => {
     signedTransport(
       () => {
@@ -561,5 +603,20 @@ describe('credential transport', () => {
     expect((await request.result).status).toBe(401)
     expect(t.events).toEqual(['refused', 'renewed', 'refused'])
     expect(t.prompts()).toBe(1)
+  })
+})
+
+describe('a failed confirmation', () => {
+  const reason = 'Finish the earlier setup steps first.'
+  it('gives its reason only while nothing newer was read', () => {
+    expect(confirmFailure({ counts: true, latest: true }, false, reason)).toBe(reason)
+    expect(confirmFailure({ counts: true, latest: false }, false, reason)).toBe(
+      'That confirmation may not have been recorded. Check the setup steps.'
+    )
+  })
+  it('says nothing once completion was seen or its credential is gone', () => {
+    expect(confirmFailure({ counts: true, latest: true }, true, reason)).toBeUndefined()
+    expect(confirmFailure({ counts: true, latest: false }, true, reason)).toBeUndefined()
+    expect(confirmFailure({ counts: false, latest: false }, false, reason)).toBeUndefined()
   })
 })

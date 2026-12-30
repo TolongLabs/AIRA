@@ -38,7 +38,7 @@ export function useCoreRead<T>(read: () => Promise<T>, tick = 0) {
     )
   }, [read, tick, renewals, guard])
   /** Holds back every read that a write overtakes. Once it settles, every mounted view of this read reads again.
-   *  The settling call tells whether the answer still counts. */
+   *  The settling call tells whether the answer still counts, and whether nothing newer was read since. */
   const write = useCallback(() => {
     const written = guard.write()
     const epoch = credentialFeed.epoch()
@@ -48,7 +48,7 @@ export function useCoreRead<T>(read: () => Promise<T>, tick = 0) {
       const counts = epoch === credentialFeed.epoch()
       if (data !== undefined && counts && latest) setResult({ data })
       credentialFeed.written(read)
-      return counts
+      return { counts, latest }
     }
   }, [guard, read])
   return { ...result, write }
