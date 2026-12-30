@@ -24,6 +24,7 @@ const candidates = `
 
 interface Person {
   subjectId: string
+  waId: string | null
   label: string | null
   allowed: number
   connections: number
@@ -37,7 +38,7 @@ function listPeople(db: Db, now: Date) {
   const rows = db
     .prepare<[], Person>(
       `${candidates}
-    SELECT d.subject_id AS subjectId, NULLIF(trim(d.label), d.wa_id) AS label,
+    SELECT d.subject_id AS subjectId, d.wa_id AS waId, NULLIF(trim(d.label), d.wa_id) AS label,
       p.state IS 'allowed' AS allowed, count(c.connection_id) AS connections,
       count(DISTINCT c.machine) AS machines, count(DISTINCT c.app) AS apps,
       max(c.last_used_at) AS lastUsedAt,
@@ -47,13 +48,14 @@ function listPeople(db: Db, now: Date) {
     GROUP BY d.subject_id ORDER BY d.subject_id`
     )
     .all()
-  const people = rows.map(({ label, allowed, conflicted, ...counts }) => {
+  const people = rows.map(({ waId, label, allowed, conflicted, ...counts }) => {
     const open = accessRequest(db, counts.subjectId, now)
     return {
       ...counts,
       name: displayLabel(label) ?? 'Unnamed person',
       allowed: !!allowed,
-      conflicted: !!conflicted,
+      // A request the bridge contradicts cannot be approved, so show why and offer to clear it.
+      conflicted: !!conflicted || (open?.state === 'pending' && !!waId && contested(db, waId, counts.subjectId)),
       request: open && open.state !== 'declined' ? { state: open.state, at: open.requested_at } : null
     }
   })
@@ -95,7 +97,13 @@ export function createAgentsAdmin(
         const deciding = change === 'decline' || change === 'block'
         const wanted = change === 'unblock' ? (open?.state === 'blocked' ? open : undefined) : pending
         // Bind the decision to the request the owner saw.
-        if (deciding || change === 'unblock' || (change === 'allow' && (pending || requestedAt !== undefined))) {
+        const blocked = change === 'allow' && open?.state === 'blocked'
+        if (
+          blocked ||
+          deciding ||
+          change === 'unblock' ||
+          (change === 'allow' && (pending || requestedAt !== undefined))
+        ) {
           if (!wanted || wanted.requested_at !== requestedAt)
             throw new AgentError('stale_request', 'This request has changed')
         }
@@ -151,8 +159,16 @@ export function createAgentsAdmin(
           db.prepare("DELETE FROM agent_request WHERE subject_id=? AND state='blocked'").run(subjectId)
           audit(db)
         } else if (change === 'clear_conflict') {
-          db.prepare('DELETE FROM agent_alias WHERE subject_id=? AND conflicted=1').run(subjectId)
-          db.prepare('DELETE FROM agent_member WHERE subject_id=?').run(subjectId)
+          // The bridge can also have tied this person's own id to somebody else, without a contradiction yet.
+          const own = `wa_id IN (SELECT wa_id FROM identity WHERE subject_id=@subjectId)
+            AND (conflicted=1 OR subject_id<>@subjectId)`
+          db.prepare(
+            `DELETE FROM agent_member WHERE subject_id=@subjectId
+            OR subject_id IN (SELECT subject_id FROM agent_alias WHERE ${own})`
+          ).run({ subjectId })
+          db.prepare(`DELETE FROM agent_alias WHERE (subject_id=@subjectId AND conflicted=1) OR (${own})`).run({
+            subjectId
+          })
           audit(db)
         } else if (change === 'disconnect' || change === 'remove') {
           options.endAccess({ person: subjectId }, 'operator', (writer) => {

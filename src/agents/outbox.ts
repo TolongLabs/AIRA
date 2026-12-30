@@ -405,7 +405,7 @@ export function createOutbox(
   }
 
   function ready(db: Db, row: Row, now: Date, removed: Row[]) {
-    const open = requestAnswer(db, row.reason, row.for_subject_id, now) ?? runtime.enabledHere(row.chat_id)
+    const open = requestAnswer(db, row, row.for_subject_id, now) ?? runtime.enabledHere(row.chat_id)
     if (!open || row.text_expires_at <= now.toISOString()) {
       cancel(db, row, now, removed, true)
       return false

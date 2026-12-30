@@ -52,8 +52,11 @@ function fixture() {
   const poll = () => agents.service.poll({ send: true, mentions: true, groups: true, resolveLid: true })
   /** Delivers everything that is due and returns the texts. */
   function delivered() {
-    return poll().deliveries.flatMap(({ id }) => {
+    const { chats, deliveries } = poll()
+    return deliveries.flatMap(({ id }) => {
       const claim = agents.outbox.claim(id, runtime.now())
+      // The adapter refuses to send to a chat the same poll did not mark.
+      if (claim) expect(chats.map((c) => c.id)).toContain(claim.chat)
       if (claim) agents.outbox.ack(claim.id, claim.chat, 'confirmed', ['native-' + claim.id])
       return claim ? [claim.text] : []
     })
@@ -301,4 +304,77 @@ it('detects a restored database that holds only requests', () => {
   rmSync(join(f.root, 'agents/epoch'))
   recoverEpoch(f.runtime, f.endAccess)
   expect(f.value('SELECT count(*) FROM agent_request')).toBe(0)
+})
+
+it('refuses to allow a blocked person before an unblock', async () => {
+  const f = fixture()
+  await f.send('/dev')
+  f.decide('block')
+  expect(() => f.agents.admin.setPerson('peer', 'allow', 'site')).toThrow('This request has changed')
+  expect(() => f.decide('allow')).toThrow('This request has changed')
+  expect(f.person()).toMatchObject({ allowed: false, request: { state: 'blocked' } })
+})
+
+it('consumes a retry after a lost answer, even once muted', async () => {
+  const f = fixture()
+  expect(await f.send('/dev', { mid: 'same' })).toBe(true)
+  f.mute()
+  expect(await f.send('/dev', { mid: 'same' })).toBe(true)
+  expect(await f.send('/dev', { mid: 'other' })).toBe(false)
+})
+
+it('hides a request while its DM is inactive', async () => {
+  const f = fixture()
+  await f.send('/dev')
+  const { at } = f.person().request!
+  const setStatus = (status: string) =>
+    f.storage.tx((db) => db.prepare("UPDATE chat SET status=? WHERE wa_id='peer@lid'").run(status))
+  f.storage.tx((db) => {
+    db.prepare("INSERT INTO chat VALUES ('second','second@lid','dm','Second DM','active',?)").run(at)
+    db.prepare("INSERT INTO identity (wa_id,subject_id,created_at) VALUES ('second@lid','peer',?)").run(at)
+  })
+  setStatus('pending')
+  expect(f.person()).toMatchObject({ name: 'Second DM', request: null })
+  expect(() => f.decide('allow', at)).toThrow('This request has changed')
+  setStatus('active')
+  expect(f.person().name).not.toBe('Second DM')
+  expect(f.person().request).toEqual({ state: 'pending', at })
+})
+
+it('offers a request again when access no longer works', async () => {
+  const f = fixture()
+  await f.send('/dev')
+  f.decide('allow')
+  expect(f.asks()).toBe(false)
+  f.storage.tx((db) => db.exec("UPDATE setting SET value='false' WHERE key='features.agents'"))
+  expect(f.asks()).toBe(true)
+  await f.send('/dev')
+  f.decide('allow')
+  expect(f.asks()).toBe(false)
+})
+
+it('shows and clears a tie to another person', async () => {
+  const f = fixture()
+  await f.send('/dev')
+  f.storage.tx((db) =>
+    db.prepare("INSERT INTO agent_alias VALUES ('peer@lid','owner',0,?)").run(f.runtime.now().toISOString())
+  )
+  expect(f.person().conflicted).toBe(true)
+  f.agents.admin.setPerson('peer', 'clear_conflict', 'site')
+  expect(f.person().conflicted).toBe(false)
+  f.decide('allow')
+  expect(f.person().allowed).toBe(true)
+})
+
+it('never sends an answer to an earlier request', async () => {
+  const f = fixture()
+  await f.send('/dev')
+  const { id } = f.poll().deliveries[0]!
+  f.agents.outbox.ack(id, f.agents.outbox.claim(id, f.runtime.now())!.chat, 'failed', [])
+  f.decide('block')
+  f.decide('unblock')
+  f.advance(1000)
+  await f.send('/dev')
+  f.advance(10_000)
+  expect(f.delivered()).toEqual([sent])
 })
