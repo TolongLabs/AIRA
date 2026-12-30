@@ -226,8 +226,10 @@ function answered(state: EditorState, event: Extract<EditorEvent, { type: 'answe
       const doubted = { ...state, doubt: doubtOf(state), floor: state.issued, error: replacedMidway }
       return { ...doubted, operation: { ...after, recovering: true } }
     }
+    // An answer that names the revision as applied already is no readback: what the last one confirmed stays shown.
+    if (operation.kind === 'apply' && answer.activation === 'idle')
+      return { ...state, floor: state.issued, operation: { ...after, accepted: true } }
     const shown = { ...accept(state, answer, true), floor: state.issued }
-    // Also an answer that names the revision as applied already is no readback: a later save may have overtaken it.
     if (operation.kind === 'apply') return { ...shown, operation: { ...after, accepted: true } }
     // A core that lost an offered role does not become the baseline.
     const draft = lostCapability(shown.offered, answer) ? shown.draft : seedDraft(answer)

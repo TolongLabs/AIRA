@@ -504,6 +504,8 @@ export const core = {
           state.configuration !== 'invalid' &&
           state.savedRevision !== null &&
           state.savedRevision !== body.expectedRevision &&
+          state.savedRevision !== state.appliedRevision &&
+          state.activation === 'idle' &&
           confirmsSave(body, state)
       )
     ),

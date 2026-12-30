@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { followHost, startHostApply } from '../../site/src/dashboard/host-apply.js'
+import { followHost, nextLook, startHostApply } from '../../site/src/dashboard/host-apply.js'
 
 const apply = startHostApply('b', 0)
 const host = (state: string, revision = 'b') => ({ state, revision }) as Parameters<typeof followHost>[1]
@@ -35,5 +35,10 @@ describe('following an Apply on the host', () => {
     expect(followHost(waiting, undefined, 209_999)).toBe(waiting)
     expect(followHost(waiting, undefined, 210_000)).toBe('silent')
     expect(followHost(apply, host('applying'), 60_000)).toBe('silent')
+  })
+
+  it('looks at the host again no later than the deadline', () => {
+    const apply = startHostApply('b', 0)
+    expect([0, 57_999, 59_999, 60_000, 61_000].map((now) => nextLook(apply, now))).toEqual([2000, 2000, 1, 0, 0])
   })
 })

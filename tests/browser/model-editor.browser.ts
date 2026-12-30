@@ -1624,7 +1624,8 @@ it('ends a host Apply that a newer save replaced or that the host never starts',
 
 /** Answers the settings read with this state from now on, or fails it. `hold` keeps the next answer back. */
 async function scriptedHost(page: Page) {
-  const script = { patch: {} as Record<string, unknown>, fails: false, hold: false, held: 0, release: () => {} }
+  const patch: Record<string, unknown> = {}
+  const script = { patch, fails: false, hold: false, held: 0, answers: 0, release: () => {} }
   await page.route('**/owner-api/settings/core_config', async (route) => {
     if (script.fails) return route.fulfill({ status: 503, json: { error: 'fixture' } })
     const response = await route.fetch()
@@ -1635,6 +1636,7 @@ async function scriptedHost(page: Page) {
       await new Promise<void>((done) => (script.release = done))
     }
     await route.fulfill({ response, json })
+    script.answers++
   })
   return script
 }
@@ -1673,7 +1675,12 @@ it('returns the controls when a host that was applying stops answering', () =>
     await page.getByRole('button', { name: 'Apply saved changes' }).click()
     script.patch = { state: 'applying' }
     // It is followed past a minute for as long as it reports that it applies.
-    for (let i = 0; i < 9; i++) await page.clock.runFor(10_000)
+    for (let i = 0; i < 9; i++) {
+      const { answers } = script
+      await page.clock.runFor(10_000)
+      // The clock jumps and the requests do not, so each look is waited for.
+      await expect.poll(() => script.answers).toBeGreaterThan(answers)
+    }
     expect(await state(page, 'Applying').count()).toBe(1)
     script.fails = true
     await page.clock.runFor(70_000)
@@ -1682,6 +1689,52 @@ it('returns the controls when a host that was applying stops answering', () =>
     Object.assign(script, { fails: false, patch: { state: 'current' } })
     await refreshButton(page).click()
     await state(page, 'Active').waitFor()
+  }))
+
+it('keeps every field of a host group closed while its Save is out', () =>
+  onHost('current', async (page) => {
+    let release = () => {}
+    let sent: { changes?: unknown } = {}
+    await page.route('**/owner-api/settings/core_save', async (route) => {
+      sent = route.request().postDataJSON()
+      await new Promise<void>((done) => (release = done))
+      await route.fulfill({ json: { ok: true } })
+    })
+    await page.goto(page.url().replace('#models', '#core-config'))
+    await page.locator('details').filter({ hasText: 'llm' }).first().locator('summary').click()
+    await page.getByRole('button', { name: 'Edit configuration' }).click()
+    await page.getByLabel('llm.main.effort', exact).fill('low')
+    await page.getByRole('button', { name: 'Save configuration' }).click()
+    await expect.poll(() => sent.changes).toEqual({ 'main.effort': 'low' })
+    const form = page.locator('.core-edit-form')
+    expect(await form.locator('input, textarea, [role=combobox]').count()).toBeGreaterThan(3)
+    await expect.poll(() => form.locator('input:enabled, textarea:enabled, [role=combobox]:enabled').count()).toBe(0)
+    release()
+    await page.locator('.core-edit-form').waitFor({ state: 'detached' })
+  }))
+
+it('shows no running model from before an Apply until the core is read again', () =>
+  onHost('pending', async (page) => {
+    const script = await scriptedHost(page)
+    let fails = false
+    await page.route('**/owner-api/core/deployment-settings', (route) =>
+      fails ? route.fulfill({ status: 503, json: { error: 'fixture' } }) : route.continue()
+    )
+    const cards = page.locator('.core-model')
+    expect(await cards.count()).toBe(2)
+    await page.getByRole('button', { name: 'Apply saved changes' }).click()
+    fails = true
+    script.patch = { state: 'current' }
+    await page.clock.runFor(4_000)
+    await page.getByText('Changes are active.').waitFor()
+    await page.getByText('Could not read the running core settings. Use Refresh to retry.').waitFor()
+    expect(await cards.count()).toBe(0)
+    expect(await page.getByRole('button', { name: 'Refresh status' }).count()).toBe(0)
+    // The editor of the saved settings does not depend on that read.
+    await page.getByRole('button', { name: 'Edit reply routes' }).waitFor()
+    fails = false
+    await refreshButton(page).click()
+    await expect.poll(() => cards.count()).toBe(2)
   }))
 
 it('says that changes are active only for the revision that the host confirmed', () =>

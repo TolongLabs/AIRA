@@ -1,10 +1,10 @@
 import { ChevronDown } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DeploymentSettings, HostSettingsSnapshot } from '../../../src/config/dashboard-types'
 import { Button, Input } from '@/components/ui'
 import { get, post } from '@/lib/api'
 import { createAnswerGuard } from './answer-guard'
-import { followHost, type HostApply, startHostApply } from './host-apply'
+import { followHost, type HostApply, nextLook, startHostApply } from './host-apply'
 import { CredentialEditor, GroupEditor, ModelEditor, type SaveSettings, tregHelp } from './settings-editor'
 import { useApi } from '@/lib/hooks'
 import { Loading } from './loading'
@@ -163,6 +163,11 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
   /** A Save or Apply that was refused or lost: the last read no longer speaks for the host. */
   const [unconfirmed, setUnconfirmed] = useState(false)
   const data = result.data
+  /** The running settings that were shown when an Apply ended. They describe nothing until the core is read again. */
+  const [behind, setBehind] = useState<DeploymentSettings | null>(null)
+  const stale = behind !== null && behind === data
+  const shown = useRef(data)
+  shown.current = data
   // Orders settings reads against writes: only a read that started after the last write settled speaks for the host.
   const [guard] = useState(createAnswerGuard)
   const reload = file.reload
@@ -190,11 +195,12 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
     let live = true
     let timer: ReturnType<typeof setTimeout>
     async function poll(apply: HostApply) {
-      const next = await answered(readHost(apply.until), apply.until).catch(() => undefined)
+      const late = Date.now() >= apply.until
+      const next = late ? undefined : await answered(readHost(apply.until), apply.until).catch(() => undefined)
       if (!live) return
       const now = followHost(apply, next ?? undefined, Date.now())
       if (now === apply) {
-        timer = setTimeout(() => void poll(apply), 2000)
+        timer = setTimeout(() => void poll(apply), nextLook(apply, Date.now()))
         return
       }
       if (typeof now === 'object') return setApplied(now)
@@ -203,7 +209,10 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
       if (now === 'active') setConfirmed(apply.revision)
       if (now === 'restored') setFailure('Previous settings restored after a failed health check.')
       if (now === 'failed') setFailure('Recovery needs attention on the host.')
-      if (now !== 'silent') return void result.reload()
+      if (now !== 'silent') {
+        setBehind(shown.current)
+        return void result.reload()
+      }
       setUnconfirmed(true)
       setFailure(silentHost)
     }
@@ -334,43 +343,49 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
       )}
       {host?.state === 'failed' && !failure && <p role="alert">Recovery needs attention on the host.</p>}
       {result.error && <p role="alert">Could not read the running core settings. Use Refresh to retry.</p>}
-      {!data && !result.error && <Loading layout="metric" />}
+      {(!data || stale) && !result.error && <Loading layout="metric" />}
       {data && (
         <>
-          <p className="core-activation" role="status">
-            {states[data.activation]} · Applied {new Date(data.appliedAt).toLocaleString()}
-          </p>
+          {!stale && (
+            <p className="core-activation" role="status">
+              {states[data.activation]} · Applied {new Date(data.appliedAt).toLocaleString()}
+            </p>
+          )}
           {tab === 'models' && (
             <>
-              <ModelCards
-                models={data.models}
-                status={modelStatus}
-                credential={(model) =>
-                  model.credential === 'Host Claude login' ? (
-                    model.credential
-                  ) : (
-                    <a href="#credentials">{model.credential}</a>
-                  )
-                }
-              />
+              {!stale && (
+                <ModelCards
+                  models={data.models}
+                  status={modelStatus}
+                  credential={(model) =>
+                    model.credential === 'Host Claude login' ? (
+                      model.credential
+                    ) : (
+                      <a href="#credentials">{model.credential}</a>
+                    )
+                  }
+                />
+              )}
               {host && <ModelEditor host={host} save={save} disabled={busy} />}
-              <section className="dashboard-pane">
-                <h2>Routing Limits</h2>
-                <dl className="core-limits">
-                  {[
-                    ['Turn deadline', data.groups.llm?.turnDeadlineMs + ' ms'],
-                    ['Retries', data.groups.llm?.maxRetries],
-                    ['Breaker cooldown', data.groups.llm?.breakerMs + ' ms'],
-                    ['Monthly budget', 'US$' + data.groups.llm?.monthlyBudgetUsd]
-                  ].map(([label, value]) => (
-                    <div key={String(label)}>
-                      <dt>{label}</dt>
-                      <dd>{value}</dd>
-                    </div>
-                  ))}
-                </dl>
-                <a href="#core-config">View core configuration</a>
-              </section>
+              {!stale && (
+                <section className="dashboard-pane">
+                  <h2>Routing Limits</h2>
+                  <dl className="core-limits">
+                    {[
+                      ['Turn deadline', data.groups.llm?.turnDeadlineMs + ' ms'],
+                      ['Retries', data.groups.llm?.maxRetries],
+                      ['Breaker cooldown', data.groups.llm?.breakerMs + ' ms'],
+                      ['Monthly budget', 'US$' + data.groups.llm?.monthlyBudgetUsd]
+                    ].map(([label, value]) => (
+                      <div key={String(label)}>
+                        <dt>{label}</dt>
+                        <dd>{value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  <a href="#core-config">View core configuration</a>
+                </section>
+              )}
             </>
           )}
           {tab === 'core-config' && groups && <ConfigGroups groups={groups} host={host} save={save} busy={busy} />}

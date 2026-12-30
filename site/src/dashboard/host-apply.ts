@@ -10,6 +10,9 @@ export interface HostApply {
 const LIMIT = 60_000
 export const startHostApply = (revision: string, now: number): HostApply => ({ revision, until: now + LIMIT })
 
+/** How long to wait before the next look at the host: never past the deadline. */
+export const nextLook = (apply: HostApply, now: number): number => Math.max(0, Math.min(2000, apply.until - now))
+
 /** What a settings read, or its failure, means for the Apply: how it ended, or what to wait for. */
 export function followHost(
   apply: HostApply,
