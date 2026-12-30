@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { createAnswerGuard } from '../../site/src/dashboard/answer-guard.js'
 import {
+  boundStatus,
+  capabilities,
   cardModel,
-  createAnswerGuard,
+  conflicts,
   differences,
   editMedia,
   editRole,
@@ -10,6 +13,7 @@ import {
   priceProblem,
   rebaseDraft,
   saveBody,
+  saveProblem,
   saveState,
   seedDraft
 } from '../../site/src/dashboard/standalone-model-adapter.js'
@@ -111,30 +115,117 @@ describe('standalone draft', () => {
     )
   })
 
-  it('keeps a stale draft, names the roles that differ and rebases only the changes of the owner', () => {
-    const mine = editRole(editRole(seedDraft(state()), 'main', { effort: 'low' }), 'main', {
-      model: 'fixture-model'
-    })
+  it('moves a draft onto a newer revision when the other session changed other roles only', () => {
+    const mine = editRole(seedDraft(state()), 'main', { effort: 'low' })
     const next = state({
       savedRevision: 'revision-two',
-      saved: { main: { ...target, model: 'their-model' }, fallback: { ...target, model: 'their-backup' } }
+      saved: { main: target, fallback: { ...target, model: 'their-backup' }, media: null }
     })
     expect(followDraft(mine, next)).toBe(mine)
-    expect(differences(mine, next)).toEqual([
-      { role: 'Primary Model', fields: ['Model ID', 'Normal effort'] },
-      { role: 'Fallback Model', fields: ['On or off'] }
-    ])
-    const rebased = rebaseDraft(mine, next)
-    const body = saveBody(rebased, next)
+    expect(conflicts(mine, next)).toEqual([])
+    const body = saveBody(rebaseDraft(mine, next), next)
     expect(body.expectedRevision).toBe('revision-two')
-    // The model was typed back to what was read, so it is not a change: theirs stays.
-    expect(body.main).toMatchObject({ model: 'their-model', effort: 'low' })
+    expect(body.main).toMatchObject({ effort: 'low' })
     expect(body.fallback).toMatchObject({ model: 'their-backup' })
+  })
+
+  const media = { provider: 'gemini' as const, model: 'fixture-gemini', credentialConfigured: true }
+  const both = { main: target, fallback: { ...target, model: 'backup' }, media }
+  const without = { main: target, fallback: null, media: null }
+
+  it('never recreates or removes a role that both sessions changed', () => {
+    const read = state({ saved: both })
+    const mine = editMedia(editRole(seedDraft(read), 'fallback', { effort: 'low' }), { model: 'other-gemini' })
+    const gone = state({ savedRevision: 'revision-two', saved: without })
+    expect(conflicts(mine, gone)).toEqual(['Fallback Model', 'Media Model'])
+
+    const off = editMedia(editRole(seedDraft(read), 'fallback', { enabled: false }), { enabled: false })
+    const changed = state({
+      savedRevision: 'revision-two',
+      saved: { main: target, fallback: { ...target, model: 'their-backup' }, media: { ...media, model: 'theirs' } }
+    })
+    expect(conflicts(off, changed)).toEqual(['Fallback Model', 'Media Model'])
+  })
+
+  it('never combines a typed key with a target the owner did not see', () => {
+    const next = state({
+      savedRevision: 'revision-two',
+      saved: { main: { ...target, baseUrl: 'http://127.0.0.1:9/v1' }, fallback: null, media: null }
+    })
+    expect(conflicts(seedDraft(state()), next, { main: true })).toEqual(['Primary Model'])
+    expect(differences(seedDraft(state()), next, { main: true })).toEqual([
+      { role: 'Primary Model', fields: ['API endpoint', 'New key'] }
+    ])
+  })
+
+  it('names a changed key presence without any key', () => {
+    const next = state({
+      savedRevision: 'revision-two',
+      saved: { main: { ...target, credentialConfigured: false }, fallback: null, media: null }
+    })
+    expect(differences(seedDraft(state()), next)).toEqual([{ role: 'Primary Model', fields: ['Saved key'] }])
+  })
+
+  it('keeps an explicit image choice for a new target that equals the old one', () => {
+    let mine = editRole(seedDraft(state()), 'main', { model: 'other' })
+    mine = editRole(mine, 'main', { imageInput: true })
+    const next = state({
+      savedRevision: 'revision-two',
+      saved: { main: target, fallback: { ...target, model: 'backup' }, media: null }
+    })
+    expect(saveBody(rebaseDraft(mine, next), next).main).toMatchObject({ model: 'other', imageInput: true })
+  })
+
+  it('keeps the last valid baseline and refuses to save over an invalid readback', () => {
+    const read = state({ saved: both })
+    const mine = editRole(seedDraft(read), 'main', { effort: 'low' })
+    const invalid = state({ configuration: 'invalid', saved: null, applied: null })
+    const kept = followDraft(mine, invalid)
+    expect(saveProblem(kept, invalid)).toMatch(/cannot be read/)
+    expect(saveBody(followDraft(kept, read), read)).toEqual(saveBody(mine, read))
+    expect(saveBody(kept, read).fallback).toMatchObject({ model: 'backup' })
+  })
+
+  it('refuses to save once an offered capability has disappeared', () => {
+    const offered = capabilities(state())
+    const draft = seedDraft(state())
+    expect(saveProblem(draft, state(), { offered })).toBeNull()
+    for (const older of [state({ optionalRoles: undefined }), state({ supportsImageInput: undefined })])
+      expect(saveProblem(draft, older, { offered })).toMatch(/older core/)
+  })
+
+  it('asks what happens to a saved key before it goes to another endpoint', () => {
+    const moved = editRole(seedDraft(state()), 'main', { baseUrl: 'http://127.0.0.1:9/v1' })
+    expect(saveProblem(moved, state())).toMatch(/saved key of the primary model/)
+    expect(saveProblem(moved, state(), { typed: { main: true } })).toBeNull()
+    expect(saveProblem(editRole(moved, 'main', { clearKey: true }), state())).toBeNull()
+    const kept = editRole(moved, 'main', { keepKey: true })
+    expect(saveProblem(kept, state())).toBeNull()
+    // The choice was for that endpoint only.
+    expect(saveProblem(editRole(kept, 'main', { provider: 'anthropic' }), state())).not.toBeNull()
+  })
+
+  it('clears the untouched recommended endpoint when the owner leaves Anthropic', () => {
+    const draft = editRole(seedDraft(empty), 'main', { provider: 'openai-compatible' })
+    expect(formRole(draft, 'main').baseUrl).toBe('')
+    expect(formRole(editRole(draft, 'main', { provider: 'anthropic' }), 'main').baseUrl).toBe(
+      'https://api.anthropic.com'
+    )
+    const typed = editRole(seedDraft(empty), 'main', { baseUrl: 'https://models.invalid' })
+    expect(formRole(editRole(typed, 'main', { provider: 'openai-compatible' }), 'main').baseUrl).toBe(
+      'https://models.invalid'
+    )
   })
 })
 
 describe('standalone save state', () => {
   const idle = { applying: false, timedOut: false }
+  it('shows Unknown for a timed-out retry and for a state no readback confirms', () => {
+    const failed = state({ savedRevision: 'revision-two', lastFailure: 'activation_failed' })
+    expect(saveState(failed, { ...idle, timedOut: true })?.word).toBe('Unknown')
+    expect(saveState(state(), { ...idle, unconfirmed: true })?.word).toBe('Unknown')
+  })
+
   it('claims Active only for an idle readback whose applied revision is the saved one', () => {
     expect(saveState(state(), idle)?.word).toBe('Active')
     expect(saveState(empty, idle)).toBeNull()
@@ -169,6 +260,19 @@ describe('standalone answers', () => {
 })
 
 describe('standalone card', () => {
+  it('is not Configured when the core runs no model for want of the primary key', () => {
+    expect(cardModel(target, false).configured).toBe(false)
+  })
+
+  it('shows a status only for the applied revision and the model on the card', () => {
+    const role = { role: 'main' as const, model: 'fixture-model', check: { state: 'ok' as const, checkedAt: '' } }
+    const status = { revision: 'revision-one', roles: [{ ...role, lastCall: null }] }
+    expect(boundStatus(status, state())?.roles).toHaveLength(1)
+    expect(boundStatus({ ...status, revision: 'revision-zero' }, state())?.roles).toEqual([])
+    expect(boundStatus({ ...status, roles: [{ ...role, model: 'other', lastCall: null }] }, state())?.roles).toEqual([])
+    expect(boundStatus(null, state())).toBeNull()
+  })
+
   it('shows the applied target without any key', () => {
     expect(cardModel(target)).toEqual({
       model: 'fixture-model',

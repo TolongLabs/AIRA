@@ -49,7 +49,7 @@ export function ModelRoleFields({
       <label>
         Route
         <FormSelect
-          label={role + ' route'}
+          label="Route"
           value={route.value}
           options={route.options}
           disabled={disabled}
@@ -60,7 +60,7 @@ export function ModelRoleFields({
         <label>
           API provider
           <FormSelect
-            label={role + ' API provider'}
+            label="API provider"
             id={id?.('provider')}
             value={provider.value}
             options={provider.options}
@@ -75,7 +75,7 @@ export function ModelRoleFields({
           {labels[field]}
           <Input
             id={id?.(field)}
-            aria-label={role + ' ' + field}
+            aria-label={labels[field]}
             value={value(field)}
             placeholder={placeholder?.(field)}
             disabled={disabled}

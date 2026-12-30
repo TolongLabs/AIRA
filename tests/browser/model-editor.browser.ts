@@ -82,7 +82,7 @@ async function standaloneFixture() {
 }
 
 /** A host-managed installation with the host settings middleware the route editor reads. */
-async function hostFixture() {
+async function hostFixture(settingsState: 'current' | 'pending' = 'current') {
   const field = (value: string) => ({ kind: 'string', display: value, value })
   const llm = Object.fromEntries(
     [
@@ -103,7 +103,7 @@ async function hostFixture() {
     '/api/settings': { markets: {} },
     '/api/settings/core_config': {
       revision: 'fixture-revision',
-      state: 'current',
+      state: settingsState,
       fields: { llm },
       credentials: [],
       router: { available: false, status: 'Unavailable' }
@@ -148,7 +148,21 @@ async function open(browser: Browser, origin: string, token: string, seen: strin
 
 const exact = { exact: true } as const
 const state = (page: Page, word: string) => page.locator('.core-save-state strong').getByText(word, exact)
-const field = (page: Page, name: string) => page.getByRole('textbox', { name, ...exact })
+const group = (page: Page, role: string) =>
+  page.getByRole('group', { name: role === 'main' ? 'Primary Model' : 'Fallback Model', ...exact })
+const labels: Record<string, string> = {
+  model: 'Model ID',
+  effort: 'Normal effort',
+  deepEffort: 'Deep effort',
+  baseUrl: 'API endpoint'
+}
+/** `main model` is the Model ID box of the Primary Model group. */
+const field = (page: Page, name: string) => {
+  const [role, key] = name.split(' ') as [string, string]
+  return group(page, role).getByRole('textbox', { name: labels[key]!, ...exact })
+}
+const choice = (page: Page, role: string, name: string) => group(page, role).getByRole('combobox', { name, ...exact })
+const secret = (page: Page, role: string) => group(page, role).getByLabel('API key', exact)
 const toggle = (page: Page, name: string) => page.getByRole('switch', { name })
 const save = (page: Page) => page.getByRole('button', { name: 'Save revision', ...exact })
 const apply = (page: Page) => page.getByRole('button', { name: 'Apply saved revision', ...exact })
@@ -186,8 +200,7 @@ it('shows the same cards and route editor in both installations', async () => {
         const legends = await page.locator('.core-edit-form legend').allTextContents()
         expect(legends.slice(0, 2)).toEqual(['Primary Model', 'Fallback Model'])
         for (const role of ['main', 'fallback']) {
-          for (const name of ['route', 'API provider'])
-            await page.getByRole('combobox', { name: `${role} ${name}`, ...exact }).waitFor()
+          for (const name of ['Route', 'API provider']) await choice(page, role, name).waitFor()
           for (const name of ['model', 'effort', 'deepEffort', 'baseUrl'])
             await field(page, `${role} ${name}`).waitFor()
         }
@@ -258,7 +271,7 @@ it('walks a standalone owner from the first save to a removed key without leakin
     }
 
     // First setup: the recommended provider is preselected and nothing is written.
-    const providerSelect = page.getByRole('combobox', { name: 'main API provider', ...exact })
+    const providerSelect = choice(page, 'main', 'API provider')
     await providerSelect.waitFor()
     expect(await providerSelect.textContent()).toBe('Anthropic')
     expect(await field(page, 'main baseUrl').inputValue()).toBe('https://api.anthropic.com')
@@ -278,15 +291,17 @@ it('walks a standalone owner from the first save to a removed key without leakin
     // The select hands focus back to its trigger once it has closed.
     await expect.poll(() => providerSelect.evaluate((el) => el === el.ownerDocument.activeElement)).toBe(true)
     expect(await providerSelect.textContent()).toBe('OpenAI-Compatible')
+    // Leaving Anthropic cleared the recommended endpoint the owner had not touched.
+    expect(await field(page, 'main baseUrl').inputValue()).toBe('')
     await field(page, 'main model').focus()
     await page.keyboard.type('fixture-model')
     expect(await field(page, 'main model').inputValue()).toBe('fixture-model')
     await field(page, 'main baseUrl').fill(provider.origin + '/v1')
-    await page.getByLabel('main API key', exact).fill(sentinel)
+    await secret(page, 'main').fill(sentinel)
     await field(page, 'main model').press('Enter')
     await state(page, 'Saved').waitFor()
     await page.getByText('No revision runs yet.').waitFor()
-    expect(await page.getByLabel('main API key', exact).inputValue()).toBe('')
+    expect(await secret(page, 'main').inputValue()).toBe('')
     expect(fixture.file('.credentials.json')).toContain(sentinel)
     await assertNoKey()
     await page.reload()
@@ -335,7 +350,7 @@ it('walks a standalone owner from the first save to a removed key without leakin
     await card(page, 'Fallback Model').getByText('Not configured', exact).waitFor()
 
     // The key is replaced, then removed.
-    await page.getByLabel('main API key', exact).fill(replacement)
+    await secret(page, 'main').fill(replacement)
     await save(page).click()
     await state(page, 'Saved').waitFor()
     expect(fixture.file('.credentials.json')).toContain(replacement)
@@ -384,22 +399,24 @@ it('keeps a stale draft, ignores a late readback and names what still runs after
     await state(page, 'Active').waitFor()
     await state(other, 'Active').waitFor()
 
-    // Another tab saves first: the stale save keeps the draft and names the differing roles.
-    await field(other, 'main model').fill('their-model')
+    // Another tab saves another role first: the stale save keeps the draft and can move onto it.
+    await toggle(other, 'Use a fallback model').click()
+    await field(other, 'fallback model').fill('their-model')
     await save(other).click()
     await state(other, 'Saved').waitFor()
     await field(page, 'main effort').fill('low')
     await save(page).click()
-    await page.getByText('Primary Model differs: Model ID, Normal effort').waitFor()
+    await page.getByText('Fallback Model differs: On or off').waitFor()
     expect(await field(page, 'main effort').inputValue()).toBe('low')
     await page.getByRole('button', { name: 'Save my draft over the new revision' }).click()
     await expect.poll(() => fixture.store.snapshot().saved?.main?.effort).toBe('low')
-    // Only the owner's change moved: the other tab's model stays.
-    expect(fixture.store.snapshot().saved?.main?.model).toBe('their-model')
+    // Only the owner's role moved: the other tab's fallback stays.
+    expect(fixture.store.snapshot().saved?.fallback?.model).toBe('their-model')
 
-    // The second tab is now stale and discards.
+    // The second tab now changes the same role, so it can only discard.
     await field(other, 'main deepEffort').fill('high')
     await save(other).click()
+    await other.getByText('Both sessions changed the same role.').waitFor()
     await other.getByRole('button', { name: 'Discard draft' }).click()
     expect(await field(other, 'main deepEffort').inputValue()).toBe('')
     expect(await field(other, 'main effort').inputValue()).toBe('low')
@@ -470,7 +487,7 @@ it('keeps a stale draft, ignores a late readback and names what still runs after
       await route.fulfill({ response, json: body })
     })
     await page.reload()
-    const select = page.getByRole('combobox', { name: 'main API provider', ...exact })
+    const select = choice(page, 'main', 'API provider')
     await select.getByText('fixture-provider', exact).waitFor()
     await save(page).click()
     await page.getByText(/model_config_invalid/).waitFor()
@@ -478,5 +495,205 @@ it('keeps a stale draft, ignores a late readback and names what still runs after
   } finally {
     await browser.close()
     await fixture.close()
+  }
+})
+
+const target = {
+  provider: 'openai-compatible' as const,
+  model: 'fixture-model',
+  baseUrl: 'http://127.0.0.1:12345/v1',
+  effort: '',
+  deepEffort: '',
+  usdPerMTokIn: 0,
+  usdPerMTokOut: 0,
+  usdPerMTokCached: 0
+}
+const configAddress = '**/owner-api/core/standalone-config'
+
+/** A standalone page on one applied revision, with short waits. */
+async function applied(run: (page: Page, fixture: Awaited<ReturnType<typeof standaloneFixture>>) => Promise<void>) {
+  const fixture = await standaloneFixture()
+  const first = fixture.store.save({
+    expectedRevision: null,
+    main: { ...target, apiKey: sentinel },
+    fallback: { ...target, model: 'fixture-backup', apiKey: sentinel }
+  })
+  fixture.store.requestActivation({ expectedRevision: first.savedRevision })
+  await fixture.boot()
+  const browser = await chromium.launch()
+  try {
+    const page = await open(browser, fixture.origin, fixture.token)
+    page.setDefaultTimeout(8_000)
+    await state(page, 'Active').waitFor()
+    await run(page, fixture)
+  } finally {
+    await browser.close()
+    await fixture.close()
+  }
+}
+const revisionOf = (fixture: Awaited<ReturnType<typeof standaloneFixture>>) => fixture.store.snapshot().savedRevision
+const discard = (page: Page) => page.getByRole('button', { name: 'Discard draft', ...exact })
+const overwrite = (page: Page) => page.getByRole('button', { name: 'Save my draft over the new revision', ...exact })
+const refocus = (page: Page) => page.evaluate("window.dispatchEvent(new Event('focus'))")
+
+it('offers only Discard when both sessions changed the role that holds a typed key', () =>
+  applied(async (page, fixture) => {
+    await secret(page, 'main').fill(replacement)
+    const theirs = fixture.store.save({
+      expectedRevision: revisionOf(fixture),
+      main: { ...target, baseUrl: 'http://127.0.0.1:9/v1' },
+      fallback: { ...target, model: 'fixture-backup' }
+    })
+    await save(page).click()
+    await page.getByText('Primary Model differs: API endpoint, New key').waitFor()
+    expect(await overwrite(page).count()).toBe(0)
+    expect(await secret(page, 'main').inputValue()).toBe(replacement)
+    expect(revisionOf(fixture)).toBe(theirs.savedRevision)
+    await discard(page).click()
+    expect(await secret(page, 'main').inputValue()).toBe('')
+    expect(await field(page, 'main baseUrl').inputValue()).toBe('http://127.0.0.1:9/v1')
+  }))
+
+it('asks before a saved key follows the role to another endpoint', () =>
+  applied(async (page, fixture) => {
+    const before = revisionOf(fixture)
+    await field(page, 'main baseUrl').fill('http://127.0.0.1:9/v1')
+    const main = group(page, 'main')
+    await main.getByText('The saved key will be sent to the new endpoint.').waitFor()
+    await save(page).click()
+    await page.getByText(/Choose what happens to the saved key of the primary model/).waitFor()
+    expect(revisionOf(fixture)).toBe(before)
+    await main.getByRole('switch', { name: 'Keep the saved key for the new endpoint', ...exact }).click()
+    await save(page).click()
+    await state(page, 'Saved').waitFor()
+    expect(fixture.store.snapshot().saved?.main?.baseUrl).toBe('http://127.0.0.1:9/v1')
+    await main.getByRole('switch', { name: 'Send images to the main model', ...exact }).waitFor()
+  }))
+
+it('keeps the valid baseline through an invalid or older readback and saves nothing meanwhile', () =>
+  applied(async (page, fixture) => {
+    const writes: unknown[] = []
+    let shape: 'invalid' | 'unreadable' | 'valid' | 'older' = 'invalid'
+    await page.route(configAddress, async (route) => {
+      if (route.request().method() === 'PUT') {
+        writes.push(route.request().postDataJSON())
+        return route.continue()
+      }
+      const response = await route.fetch()
+      const body = await response.json()
+      if (shape === 'invalid') Object.assign(body, { configuration: 'invalid', saved: null, applied: null })
+      if (shape === 'unreadable')
+        Object.assign(body, { configuration: 'invalid', savedRevision: null, saved: null, applied: null })
+      if (shape === 'older') delete body.optionalRoles
+      await route.fulfill({ response, json: body })
+    })
+    await refocus(page)
+    await state(page, 'Failed').waitFor()
+    expect(await save(page).isDisabled()).toBe(true)
+    expect(await field(page, 'fallback model').inputValue()).toBe('fixture-backup')
+    expect(await page.getByRole('button', { name: 'Reset to saved', ...exact }).isDisabled()).toBe(true)
+    shape = 'valid'
+    await refocus(page)
+    await state(page, 'Active').waitFor()
+    await field(page, 'main effort').fill('low')
+    await save(page).click()
+    await expect.poll(() => writes.length).toBe(1)
+    expect(writes[0]).toMatchObject({ fallback: { model: 'fixture-backup' }, main: { effort: 'low' } })
+    await state(page, 'Saved').waitFor()
+
+    // A first load that cannot read even the revision seeds nothing to go stale.
+    shape = 'unreadable'
+    await page.reload()
+    await state(page, 'Failed').waitFor()
+    shape = 'valid'
+    await refocus(page)
+    await state(page, 'Saved').waitFor()
+    expect(await page.getByText('Settings changed in another session.').count()).toBe(0)
+    expect(await field(page, 'main effort').inputValue()).toBe('low')
+
+    shape = 'older'
+    await refocus(page)
+    await page.getByRole('group', { name: 'Media Model', ...exact }).waitFor({ state: 'detached' })
+    await field(page, 'main deepEffort').fill('high')
+    await save(page).click()
+    await page.getByText(/An older core may be running/).waitFor()
+    expect(writes).toHaveLength(1)
+    expect(fixture.store.snapshot().saved?.main?.deepEffort).toBe('')
+  }))
+
+it('ends a hanging activation at the deadline and shows Unknown, not the earlier failure', () =>
+  applied(async (page, fixture) => {
+    await field(page, 'main model').fill('next-model')
+    await save(page).click()
+    await state(page, 'Saved').waitFor()
+    fixture.store.requestActivation({ expectedRevision: revisionOf(fixture) })
+    fixture.store.failActivation(fixture.store.beginBoot().revision!)
+    await page.clock.install()
+    await page.reload()
+    await state(page, 'Failed').waitFor()
+    let release = () => {}
+    await page.route(configAddress + '/activate', async (route) => {
+      await new Promise<void>((done) => (release = done))
+      await route.fulfill({ status: 500, json: { error: 'internal' } })
+    })
+    await apply(page).click()
+    await state(page, 'Applying').waitFor()
+    await page.clock.fastForward(61_000)
+    await state(page, 'Unknown').waitFor()
+    // Refresh reads again, and the answer counts.
+    fixture.store.save({ expectedRevision: revisionOf(fixture), main: { ...target, model: 'later' }, fallback: null })
+    await page.getByRole('button', { name: 'Refresh', ...exact }).click()
+    await page.getByText('openai-compatible · later · key saved', exact).waitFor()
+    release()
+    await page.waitForTimeout(500)
+    expect(await page.getByText(/internal error/).count()).toBe(0)
+  }))
+
+it('shows Unknown after a refused save that it cannot read back', () =>
+  applied(async (page) => {
+    await page.route(configAddress, (route) =>
+      route.request().method() === 'PUT'
+        ? route.fulfill({ status: 409, json: { error: 'stale_revision' } })
+        : route.abort()
+    )
+    await save(page).click()
+    await state(page, 'Unknown').waitFor()
+    expect(await state(page, 'Active').count()).toBe(0)
+  }))
+
+it('shows no status that another revision or model answered for', () =>
+  applied(async (page) => {
+    await card(page, 'Primary Model').getByText('Not checked yet', exact).waitFor()
+    await page.route('**/owner-api/core/model-status**', async (route) => {
+      const response = await route.fetch()
+      const body = await response.json()
+      body.revision = 'another-revision'
+      await route.fulfill({ response, json: body })
+    })
+    await page.reload()
+    await state(page, 'Active').waitFor()
+    await page.waitForTimeout(1_000)
+    expect(await card(page, 'Primary Model').locator('.core-model-status p').count()).toBe(0)
+  }))
+
+it('keeps the pending Apply control of the host page when the settings read fails', async () => {
+  const host = await hostFixture('pending')
+  const browser = await chromium.launch()
+  try {
+    const page = await open(browser, host.origin, host.token)
+    page.setDefaultTimeout(8_000)
+    const pending = page.getByRole('button', { name: 'Apply saved changes', ...exact })
+    await pending.waitFor()
+    await page.route('**/owner-api/settings/core_config', (route) => route.abort())
+    await page.getByRole('button', { name: 'Refresh', ...exact }).click()
+    await page.getByText('The host settings middleware is unavailable. Refresh to reconnect.').waitFor()
+    await state(page, 'Unknown').waitFor()
+    expect(await pending.count()).toBe(1)
+    await page.goto(host.origin + '/app/preview/system/settings#core-config')
+    await page.getByText('Edit the Installed config.yml, Then Apply Saved Changes to the Core.', exact).waitFor()
+  } finally {
+    await browser.close()
+    host.server.closeAllConnections()
+    host.server.close()
   }
 })

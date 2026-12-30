@@ -404,6 +404,11 @@ async function startFixture(
   }
 }
 
+const roleGroup = (page: import('playwright').Page, role: string) =>
+  page.getByRole('group', { name: role === 'main' ? 'Primary Model' : 'Fallback Model', exact: true })
+const routeOf = (page: import('playwright').Page, role: string) =>
+  roleGroup(page, role).getByRole('combobox', { name: 'Route', exact: true })
+
 async function auth(page: import('playwright').Page, origin: string): Promise<void> {
   await page.goto(origin + '/app/preview/overview')
   await page.getByPlaceholder('owner token').fill(TOKEN)
@@ -1928,7 +1933,7 @@ it('edits host configuration and write-only credentials and disables the unavail
     await page.goto(fixture.origin + '/app/preview/system/settings#models')
     await page.getByRole('button', { name: 'Edit reply routes' }).click()
     for (const role of ['main', 'fallback']) {
-      await page.getByRole('combobox', { name: role + ' route', exact: true }).click()
+      await routeOf(page, role).click()
       await expect(page.getByRole('option', { name: /AIRA router/ })).toBeDisabled()
       await page.keyboard.press('Escape')
     }
@@ -2002,23 +2007,23 @@ it('moves the available local AIRA router from primary to fallback in one saved 
     await auth(page, fixture.origin)
     await page.goto(fixture.origin + '/app/preview/system/settings#models')
     await page.getByRole('button', { name: 'Edit reply routes' }).click()
-    await page.getByRole('combobox', { name: 'main route', exact: true }).click()
+    await routeOf(page, 'main').click()
     await page.getByRole('option', { name: /AIRA router/ }).click()
     await page.getByRole('button', { name: 'Save routes' }).click()
     await expect(page.getByText('Saved on the host.', { exact: true })).toBeVisible()
     await page.reload()
     await page.getByRole('button', { name: 'Edit reply routes' }).click()
-    await expect(page.getByRole('combobox', { name: 'main route', exact: true })).toContainText('AIRA router')
-    await page.getByRole('combobox', { name: 'main route', exact: true }).click()
+    await expect(routeOf(page, 'main')).toContainText('AIRA router')
+    await routeOf(page, 'main').click()
     await page.getByRole('option', { name: 'Model API', exact: true }).click()
-    await page.getByLabel('main model', { exact: true }).fill('fixture-model')
-    await page.getByRole('combobox', { name: 'fallback route', exact: true }).click()
+    await roleGroup(page, 'main').getByRole('textbox', { name: 'Model ID', exact: true }).fill('fixture-model')
+    await routeOf(page, 'fallback').click()
     await page.getByRole('option', { name: /AIRA router/ }).click()
     await page.getByRole('button', { name: 'Save routes' }).click()
     await expect(page.getByRole('button', { name: 'Edit reply routes' })).toBeVisible()
     await page.reload()
     await page.getByRole('button', { name: 'Edit reply routes' }).click()
-    await expect(page.getByRole('combobox', { name: 'fallback route', exact: true })).toContainText('AIRA router')
+    await expect(routeOf(page, 'fallback')).toContainText('AIRA router')
   } finally {
     await browser.close()
     await fixture.close()

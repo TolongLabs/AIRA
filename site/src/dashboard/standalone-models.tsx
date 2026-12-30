@@ -6,19 +6,24 @@ import { Loading } from './loading'
 import { ModelCards } from './model-card'
 import { ModelRoleFields, providerOptions, RouteForm, type RoleField } from './model-role-fields'
 import { ModelsHead, SaveState } from './model-save-state'
+import { createAnswerGuard } from './answer-guard'
 import {
+  boundStatus,
+  capabilities,
   cardModel,
+  conflicts,
   configurationLabel,
-  createAnswerGuard,
   differences,
   editMedia,
   editRole,
   followDraft,
   formMedia,
   formRole,
-  priceProblem,
+  isComplete,
+  movesSavedKey,
   rebaseDraft,
   saveBody,
+  saveProblem,
   saveState,
   seedDraft,
   shortRevision,
@@ -26,7 +31,8 @@ import {
   type MediaValues,
   type ModelDraft,
   type ReplyRole,
-  type RoleValues
+  type RoleValues,
+  type Typed
 } from './standalone-model-adapter'
 import { useModelStatus } from './use-model-status'
 import './deployment-settings.css'
@@ -71,13 +77,11 @@ function PairSummary({ pair, title }: { pair: StandaloneModelPair | null; title:
 
 function KeyField({
   id,
-  label,
   disabled,
   keyInput,
   onInput
 }: {
   id: string
-  label: string
   disabled: boolean
   keyInput: RefObject<HTMLInputElement | null>
   onInput?: (entered: boolean) => void
@@ -87,7 +91,7 @@ function KeyField({
       API key
       <Input
         id={id}
-        aria-label={label}
+        aria-label="API key"
         type="password"
         ref={keyInput}
         disabled={disabled}
@@ -107,6 +111,8 @@ function RoleEditor({
   watcherEnabled,
   disabled,
   keyInput,
+  movesKey,
+  onKey,
   onChange
 }: {
   role: ReplyRole
@@ -116,6 +122,8 @@ function RoleEditor({
   watcherEnabled: boolean
   disabled: boolean
   keyInput: RefObject<HTMLInputElement | null>
+  movesKey: boolean
+  onKey: (entered: boolean) => void
   onChange: (patch: Partial<RoleValues>) => void
 }) {
   const id = `standalone-${role}`
@@ -149,25 +157,41 @@ function RoleEditor({
       placeholder={(field) => placeholders[field]}
       onChange={(field, next) => onChange({ [field]: next })}
     >
-      <KeyField id={id + '-key'} label={role + ' API key'} disabled={off || values.clearKey} keyInput={keyInput} />
+      <KeyField id={id + '-key'} disabled={off || values.clearKey} keyInput={keyInput} onInput={onKey} />
+      {movesKey && (
+        <>
+          <p role="status">The saved key will be sent to the new endpoint. Keep it, enter another, or remove it.</p>
+          <Toggle
+            checked={values.keepKey}
+            disabled={off}
+            onChange={(keepKey) => onChange({ keepKey })}
+            label="Keep the saved key for the new endpoint"
+          />
+        </>
+      )}
       <Toggle
         checked={values.clearKey}
         disabled={off}
         onChange={(clearKey) => {
           if (clearKey && keyInput.current) keyInput.current.value = ''
+          if (clearKey) onKey(false)
           onChange({ clearKey })
         }}
         label="Remove the saved key on save"
       />
       {supportsImageInput && (
-        <Toggle
-          // The displayed provider default is not the owner's permission for watcher-free intake.
-          checked={values.imageInput ?? (watcherEnabled && values.provider.trim() === 'anthropic')}
-          disabled={off}
-          onChange={(imageInput) => onChange({ imageInput })}
-          label={`Send images to the ${role} model`}
-          hint="Enable only if the model accepts images. When off, it receives text only. Chat permissions still apply."
-        />
+        <div>
+          <Toggle
+            // The displayed provider default is not the owner's permission for watcher-free intake.
+            checked={values.imageInput ?? (watcherEnabled && values.provider.trim() === 'anthropic')}
+            disabled={off}
+            onChange={(imageInput) => onChange({ imageInput })}
+            label={`Send images to the ${role} model`}
+          />
+          <small>
+            Enable only if the model accepts images. When off, it receives text only. Chat permissions still apply.
+          </small>
+        </div>
       )}
       {(
         [
@@ -180,7 +204,7 @@ function RoleEditor({
           {label}
           <Input
             id={`${id}-${suffix}`}
-            aria-label={`${role} ${field}`}
+            aria-label={label}
             value={values[field]}
             disabled={off}
             inputMode="decimal"
@@ -223,7 +247,7 @@ function MediaEditor({
         Model ID
         <Input
           id="standalone-media-model"
-          aria-label="media model"
+          aria-label="Model ID"
           value={values.model}
           disabled={off}
           placeholder="Gemini model ID"
@@ -232,13 +256,7 @@ function MediaEditor({
           onChange={(e) => onChange({ model: e.target.value })}
         />
       </label>
-      <KeyField
-        id="standalone-media-key"
-        label="media API key"
-        disabled={off || values.clearKey}
-        keyInput={keyInput}
-        onInput={onKey}
-      />
+      <KeyField id="standalone-media-key" disabled={off || values.clearKey} keyInput={keyInput} onInput={onKey} />
       <Toggle
         checked={values.clearKey}
         disabled={off}
@@ -259,9 +277,12 @@ export function StandaloneModels() {
   const [offline, setOffline] = useState(false)
   const [saving, setSaving] = useState(false)
   const [activation, setActivation] = useState<{ revision: string; deadline: number; accepted: boolean } | null>(null)
+  /** A refused or lost write leaves the shown state unconfirmed until the next readback. */
+  const [doubted, setDoubted] = useState(false)
   const [timedOut, setTimedOut] = useState(false)
   const [saveError, setSaveError] = useState('')
-  const [mediaKeyEntered, setMediaKeyEntered] = useState(false)
+  const [typed, setTyped] = useState<Typed>({})
+  const [offered, setOffered] = useState({ media: false, images: false })
   const [guard] = useState(createAnswerGuard)
   const mainKey = useRef<HTMLInputElement>(null)
   const fallbackKey = useRef<HTMLInputElement>(null)
@@ -275,14 +296,18 @@ export function StandaloneModels() {
   })
   const clearKeys = useCallback(() => {
     for (const input of [mainKey, fallbackKey, mediaKey]) if (input.current) input.current.value = ''
-    setMediaKeyEntered(false)
+    setTyped({})
   }, [])
   const accept = useCallback((next: StandaloneConfigState) => {
     setSnapshot(next)
     setOffline(false)
+    setDoubted(false)
+    const now = capabilities(next)
+    setOffered((seen) => ({ media: seen.media || now.media, images: seen.images || now.images }))
     // A settled readback ends the doubt an expired deadline left.
     if (next.activation === 'idle') setTimedOut(false)
-    setDraft((current) => (current ? followDraft(current, next) : seedDraft(next)))
+    // Only a complete valid readback becomes a baseline.
+    setDraft((current) => (current ? followDraft(current, next) : isComplete(next) ? seedDraft(next) : null))
   }, [])
   /** The readback, or null when it failed or a newer answer is already shown. */
   const load = useCallback(async () => {
@@ -352,7 +377,7 @@ export function StandaloneModels() {
 
   async function save(from: ModelDraft) {
     if (!snapshot || saving || activation || offline || snapshot.activation !== 'idle') return
-    const problem = priceProblem(from)
+    const problem = saveProblem(from, snapshot, { offered, typed })
     if (problem) return setSaveError(problem)
     setSaveError('')
     setSaving(true)
@@ -367,11 +392,14 @@ export function StandaloneModels() {
       toast('Saved. Apply to activate it.')
     } catch (error) {
       answered()
-      if (error instanceof CoreError && (error.code === 'stale_revision' || error.code === 'revision_required'))
-        await load()
-      else if (error instanceof CoreError && error.code === 'model_config_invalid')
+      if (error instanceof CoreError && error.code === 'model_config_invalid')
         setSaveError('The core refused the model setup (model_config_invalid). Check the fields and save again.')
-      else toast(reasonText(error), false)
+      else {
+        setDoubted(true)
+        if (!(error instanceof CoreError && (error.code === 'stale_revision' || error.code === 'revision_required')))
+          toast(reasonText(error), false)
+        await load()
+      }
     } finally {
       setSaving(false)
     }
@@ -384,20 +412,31 @@ export function StandaloneModels() {
     setTimedOut(false)
     setActivation({ revision, deadline, accepted: false })
     const answered = guard.write()
+    let timer = 0
+    const expired = new Promise<null>((done) => (timer = window.setTimeout(done, 60_000, null)))
     try {
-      const next = await core.activateStandaloneConfig(revision)
+      // A request that hangs ends here with its write guard; whatever it answers later is dropped.
+      const next = await Promise.race([core.activateStandaloneConfig(revision), expired])
       answered()
+      if (!next) {
+        setActivation(null)
+        setTimedOut(true)
+        return
+      }
       accept(next)
       setActivation({ revision, deadline, accepted: true })
     } catch (error) {
       answered()
       setActivation(null)
+      setDoubted(true)
       toast(reasonText(error), false)
       await load()
+    } finally {
+      window.clearTimeout(timer)
     }
   }
 
-  if (!snapshot || !draft) {
+  if (!snapshot) {
     if (!offline) return <Loading>Loading model settings…</Loading>
     return (
       <div role="alert">
@@ -409,14 +448,18 @@ export function StandaloneModels() {
     )
   }
 
-  const stale = draft.revision !== snapshot.savedRevision
+  // Without a baseline yet the form shows what was read, locked.
+  const shown = draft ?? seedDraft(snapshot)
+  const complete = isComplete(snapshot)
+  const stale = complete && shown.revision !== snapshot.savedRevision
+  const blocked = stale && conflicts(shown, snapshot, typed).length > 0
   const applying = Boolean(activation)
-  const locked = saving || applying || offline || snapshot.activation !== 'idle'
-  const view = saveState(snapshot, { applying, timedOut })
-  const media = formMedia(draft)
+  const locked = saving || applying || offline || !complete || snapshot.activation !== 'idle'
+  const view = saveState(snapshot, { applying, timedOut, unconfirmed: doubted || offline })
+  const media = formMedia(shown)
   const offersMedia = snapshot.optionalRoles?.includes('media')
   const watcherEnabled = Boolean(
-    media.enabled && !media.clearKey && (mediaKeyEntered || snapshot.saved?.media?.credentialConfigured)
+    media.enabled && !media.clearKey && (typed.media || snapshot.saved?.media?.credentialConfigured)
   )
   const discard = () => {
     clearKeys()
@@ -451,25 +494,28 @@ export function StandaloneModels() {
           <div>
             <p>Settings changed in another session. Your draft is kept.</p>
             <ul className="core-compare">
-              {differences(draft, snapshot).map((difference) => (
+              {differences(shown, snapshot, typed).map((difference) => (
                 <li key={difference.role}>
                   {difference.role} differs: {difference.fields.join(', ')}
                 </li>
               ))}
             </ul>
           </div>
+          {blocked && <p>Both sessions changed the same role. Copy what you need, then discard this draft.</p>}
           <div className="core-actions">
-            <Button
-              size="sm"
-              disabled={locked}
-              onClick={() => {
-                const rebased = rebaseDraft(draft, snapshot)
-                setDraft(rebased)
-                void save(rebased)
-              }}
-            >
-              Save my draft over the new revision
-            </Button>
+            {!blocked && (
+              <Button
+                size="sm"
+                disabled={locked}
+                onClick={() => {
+                  const rebased = rebaseDraft(shown, snapshot, typed)
+                  setDraft(rebased)
+                  void save(rebased)
+                }}
+              >
+                Save my draft over the new revision
+              </Button>
+            )}
             <Button size="sm" variant="outline" disabled={saving} onClick={discard}>
               Discard draft
             </Button>
@@ -477,25 +523,30 @@ export function StandaloneModels() {
         </div>
       )}
       <ModelCards
-        models={{ main: cardModel(snapshot.applied?.main), fallback: cardModel(snapshot.applied?.fallback) }}
-        status={status}
+        models={{
+          main: cardModel(snapshot.applied?.main),
+          fallback: cardModel(snapshot.applied?.fallback, Boolean(snapshot.applied?.main?.credentialConfigured))
+        }}
+        status={{ ...status, status: boundStatus(status.status, snapshot) }}
       />
       <section className="dashboard-pane core-router">
         <h2>Reply Routes</h2>
         <RouteForm
           onSubmit={() => {
-            if (!stale) void save(draft)
+            if (!stale) void save(shown)
           }}
           roles={(['main', 'fallback'] as const).map((role) => (
             <RoleEditor
               key={role}
               role={role}
-              values={formRole(draft, role)}
+              values={formRole(shown, role)}
               firstSetup={snapshot.savedRevision === null}
               supportsImageInput={snapshot.supportsImageInput === true}
               watcherEnabled={watcherEnabled}
               disabled={locked}
               keyInput={role === 'main' ? mainKey : fallbackKey}
+              movesKey={movesSavedKey(shown, role, typed)}
+              onKey={(entered) => setTyped((current) => ({ ...current, [role]: entered }))}
               onChange={(patch) => setDraft((current) => current && editRole(current, role, patch))}
             />
           ))}
@@ -504,7 +555,7 @@ export function StandaloneModels() {
               <Button type="submit" disabled={locked || stale}>
                 {saving && <Spinner />} Save revision
               </Button>
-              <Button type="button" variant="ghost" disabled={saving || applying} onClick={discard}>
+              <Button type="button" variant="ghost" disabled={saving || applying || !complete} onClick={discard}>
                 Reset to saved
               </Button>
             </>
@@ -515,10 +566,11 @@ export function StandaloneModels() {
               values={media}
               disabled={locked}
               keyInput={mediaKey}
-              onKey={setMediaKeyEntered}
+              onKey={(entered) => setTyped((current) => ({ ...current, media: entered }))}
               onChange={(patch) => setDraft((current) => current && editMedia(current, patch))}
             />
           )}
+          {!complete && <p role="alert">{saveProblem(shown, snapshot)}</p>}
           {saveError && <p role="alert">{saveError}</p>}
         </RouteForm>
       </section>

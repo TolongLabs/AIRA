@@ -211,7 +211,7 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
             ? 'The primary route handles WhatsApp replies. The fallback takes eligible failures.'
             : tab === 'credentials'
               ? 'Set or replace a credential. Existing values stay private.'
-              : 'Edit the installed config.yml, then apply saved changes to the core.'
+              : 'Edit the Installed config.yml, Then Apply Saved Changes to the Core.'
         }
         disabled={result.loading || busy}
         onRefresh={() => {
@@ -219,16 +219,18 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
           void file.reload()
         }}
       />
-      {host && (!file.error || applying) && (
+      {host && (
         <SaveState
           state={
             applying || host.state === 'applying'
               ? 'Applying'
-              : host.state === 'pending'
-                ? 'Saved'
-                : host.state === 'current'
-                  ? 'Active'
-                  : 'Failed'
+              : file.error
+                ? 'Unknown'
+                : host.state === 'pending'
+                  ? 'Saved'
+                  : host.state === 'current'
+                    ? 'Active'
+                    : 'Failed'
           }
           action={
             (host.state === 'pending' || (busy && (applying || host.state === 'applying'))) && (
@@ -243,11 +245,13 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
               ? 'Applying changes. Reconnecting to the core…'
               : host.state === 'pending'
                 ? 'Saved changes are waiting. Applying restarts the core.'
-                : host.state === 'current'
-                  ? 'The core runs the saved settings.'
-                  : host.state === 'restored'
-                    ? 'The previous settings still run.'
-                    : 'The running settings are not confirmed.'}
+                : file.error
+                  ? 'The last settings read failed.'
+                  : host.state === 'current'
+                    ? 'The core runs the saved settings.'
+                    : host.state === 'restored'
+                      ? 'The previous settings still run.'
+                      : 'The running settings are not confirmed.'}
           </span>
         </SaveState>
       )}

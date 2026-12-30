@@ -1,6 +1,6 @@
 /* The standalone side of the shared model editor (docs/trd/dashboard-state.md#shared-model-editor). Pure: the
    draft holds the values as they were read plus only the owner's changes, so a save cannot reset anything else. */
-import type { DeploymentModel } from '../../../src/config/dashboard-types.js'
+import type { DeploymentModel, ModelStatus } from '../../../src/config/dashboard-types.js'
 import type {
   StandaloneConfigState,
   StandaloneConfiguration,
@@ -25,6 +25,8 @@ export interface RoleValues {
   /** Undefined means the provider default of the saved target. */
   imageInput: boolean | undefined
   clearKey: boolean
+  /** The owner's choice to send the saved key to a changed provider or endpoint. */
+  keepKey: boolean
 }
 export interface MediaValues {
   enabled: boolean
@@ -39,6 +41,8 @@ export interface ModelDraft {
   media: Partial<MediaValues>
 }
 export type Keys = Partial<Record<ReplyRole | 'media', string>>
+/** Which key fields hold something. Never the keys themselves. */
+export type Typed = Partial<Record<ReplyRole | 'media', boolean>>
 
 const textFields = ['provider', 'model', 'baseUrl', 'effort', 'deepEffort'] as const
 const priceFields = [
@@ -53,6 +57,11 @@ const fieldNames: Record<(typeof textFields)[number], string> = {
   effort: 'Normal effort',
   deepEffort: 'Deep effort'
 }
+const roles = [
+  ['main', 'primary'],
+  ['fallback', 'fallback']
+] as const
+const roleTitles = { main: 'Primary Model', fallback: 'Fallback Model', media: 'Media Model' } as const
 /** The recommended first choice. Nothing is written until the owner saves. */
 const recommended = { provider: 'anthropic', baseUrl: 'https://api.anthropic.com' }
 
@@ -64,9 +73,13 @@ export const seedDraft = (state: StandaloneConfigState): ModelDraft => ({
   media: {}
 })
 
+/** Only a complete valid readback can be a baseline to save over. */
+export const isComplete = (state: StandaloneConfigState): boolean =>
+  state.configuration !== 'invalid' && (state.savedRevision === null || state.saved !== null)
+
 /** A readback of the same revision refreshes what was read. A newer revision leaves the draft stale. */
 export const followDraft = (draft: ModelDraft, state: StandaloneConfigState): ModelDraft =>
-  draft.revision === state.savedRevision ? { ...draft, saved: state.saved } : draft
+  isComplete(state) && draft.revision === state.savedRevision ? { ...draft, saved: state.saved } : draft
 
 function readRole(draft: ModelDraft, role: ReplyRole): RoleValues {
   const target = draft.saved?.[role]
@@ -81,7 +94,8 @@ function readRole(draft: ModelDraft, role: ReplyRole): RoleValues {
     priceOut: target ? String(target.usdPerMTokOut) : '',
     priceCached: target ? String(target.usdPerMTokCached) : '',
     imageInput: target?.imageInput,
-    clearKey: false
+    clearKey: false,
+    keepKey: false
   }
 }
 
@@ -91,6 +105,8 @@ const sameTarget = (a: RoleValues, b: { provider: string; model: string; baseUrl
 export function formRole(draft: ModelDraft, role: ReplyRole): RoleValues {
   const values = { ...readRole(draft, role), ...draft[role] }
   const target = draft.saved?.[role]
+  // The recommended endpoint goes with Anthropic. An endpoint the owner typed stays.
+  if (!target && draft[role].baseUrl === undefined && values.provider !== recommended.provider) values.baseUrl = ''
   // The saved image choice belongs to the saved target only.
   values.imageInput = draft[role].imageInput ?? (target && sameTarget(values, target) ? target.imageInput : undefined)
   return values
@@ -98,8 +114,12 @@ export function formRole(draft: ModelDraft, role: ReplyRole): RoleValues {
 
 export function editRole(draft: ModelDraft, role: ReplyRole, patch: Partial<RoleValues>): ModelDraft {
   const edit = { ...draft[role], ...patch }
-  // An explicit image choice does not carry over to another target.
-  if (!sameTarget({ ...formRole(draft, role), ...patch }, formRole(draft, role))) delete edit.imageInput
+  const before = formRole(draft, role)
+  const next = formRole({ ...draft, [role]: edit }, role)
+  // An explicit image choice and a choice about the saved key belong to one target.
+  if (!sameTarget(next, before)) delete edit.imageInput
+  if (next.provider.trim() !== before.provider.trim() || next.baseUrl.trim() !== before.baseUrl.trim())
+    delete edit.keepKey
   return { ...draft, [role]: edit }
 }
 
@@ -121,6 +141,14 @@ function parsePrice(text: string): number | null {
   if (!/^\d+(\.\d+)?$/.test(trimmed)) return null
   const value = Number(trimmed)
   return Number.isFinite(value) ? value : null
+}
+
+/** The saved key of this role would go to a provider or endpoint it was not saved for. */
+export function movesSavedKey(draft: ModelDraft, role: ReplyRole, typed: Typed = {}): boolean {
+  const values = formRole(draft, role)
+  const target = draft.saved?.[role]
+  if (!values.enabled || !target?.credentialConfigured || values.clearKey || typed[role]) return false
+  return values.provider.trim() !== target.provider || values.baseUrl.trim() !== target.baseUrl
 }
 
 export function priceProblem(draft: ModelDraft): string | null {
@@ -187,25 +215,56 @@ export function saveBody(draft: ModelDraft, state: StandaloneConfigState, keys: 
   }
 }
 
-function changes<T extends object>(edit: Partial<T>, read: T): Partial<T> {
-  return Object.fromEntries(
-    Object.entries(edit).filter(([field, value]) => value !== read[field as keyof T])
-  ) as Partial<T>
+export interface Capabilities {
+  media: boolean
+  images: boolean
+}
+export const capabilities = (state: StandaloneConfigState): Capabilities => ({
+  media: state.optionalRoles?.includes('media') === true,
+  images: state.supportsImageInput === true
+})
+
+/** Why the draft cannot be saved now, in words. */
+export function saveProblem(
+  draft: ModelDraft,
+  state: StandaloneConfigState,
+  { offered, typed = {} }: { offered?: Capabilities; typed?: Typed } = {}
+): string | null {
+  if (!isComplete(state)) return 'The stored model settings cannot be read completely, so nothing can be saved.'
+  const now = capabilities(state)
+  if ((offered?.media && !now.media) || (offered?.images && !now.images))
+    return 'An older core may be running, which could drop media or image settings. Check it, then reload this page.'
+  for (const [role, name] of roles)
+    if (movesSavedKey(draft, role, typed) && !formRole(draft, role).keepKey)
+      return `Choose what happens to the saved key of the ${name} model before saving.`
+  return priceProblem(draft)
 }
 
-/** Move the owner's changes, and only those, onto a newer saved revision. */
-export function rebaseDraft(draft: ModelDraft, state: StandaloneConfigState): ModelDraft {
-  const role = (name: ReplyRole) => {
-    const edit = changes(draft[name], readRole(draft, name))
-    // Changes to a role keep it on or off as the owner saw it.
-    return Object.keys(edit).length ? { ...edit, enabled: formRole(draft, name).enabled } : edit
-  }
-  const media = changes(draft.media, readMedia(draft))
+const differs = (a: unknown, b: unknown) => JSON.stringify(a) !== JSON.stringify(b)
+
+function ownerChanged(draft: ModelDraft, role: ReplyRole | 'media', typed: Typed): boolean {
+  if (typed[role]) return true
+  return role === 'media'
+    ? differs(formMedia(draft), readMedia(draft))
+    : differs(formRole(draft, role), readRole(draft, role))
+}
+
+/** Roles that the owner and another session both changed. The draft cannot move over those. */
+export function conflicts(draft: ModelDraft, state: StandaloneConfigState, typed: Typed = {}): string[] {
+  return ([...roles.map(([role]) => role), 'media'] as const)
+    .filter((role) => differs(draft.saved?.[role] ?? null, state.saved?.[role] ?? null))
+    .filter((role) => ownerChanged(draft, role, typed))
+    .map((role) => roleTitles[role])
+}
+
+/** Move the owner's changed roles onto a newer revision. Call only without conflicts. */
+export function rebaseDraft(draft: ModelDraft, state: StandaloneConfigState, typed: Typed = {}): ModelDraft {
+  const next = seedDraft(state)
   return {
-    ...seedDraft(state),
-    main: role('main'),
-    fallback: role('fallback'),
-    media: Object.keys(media).length ? { ...media, enabled: formMedia(draft).enabled } : media
+    ...next,
+    main: ownerChanged(draft, 'main', typed) ? draft.main : next.main,
+    fallback: ownerChanged(draft, 'fallback', typed) ? draft.fallback : next.fallback,
+    media: ownerChanged(draft, 'media', typed) ? draft.media : next.media
   }
 }
 
@@ -214,14 +273,17 @@ export interface RoleDifference {
   fields: string[]
 }
 
-/** Which roles of the draft differ from the newer saved revision, by field name only. */
-export function differences(draft: ModelDraft, state: StandaloneConfigState): RoleDifference[] {
+/** Which roles of the draft differ from the newer saved revision, by field name and key presence only. */
+export function differences(draft: ModelDraft, state: StandaloneConfigState, typed: Typed = {}): RoleDifference[] {
   const theirs = seedDraft(state)
   const result: RoleDifference[] = []
-  for (const [name, label] of [
-    ['main', 'Primary Model'],
-    ['fallback', 'Fallback Model']
-  ] as const) {
+  const keyFields = (role: ReplyRole | 'media', cleared: boolean) => [
+    ...(cleared || draft.saved?.[role]?.credentialConfigured !== state.saved?.[role]?.credentialConfigured
+      ? ['Saved key']
+      : []),
+    ...(typed[role] ? ['New key'] : [])
+  ]
+  for (const [name] of roles) {
     const mine = formRole(draft, name)
     const other = formRole(theirs, name)
     const fields: string[] = []
@@ -230,19 +292,27 @@ export function differences(draft: ModelDraft, state: StandaloneConfigState): Ro
       for (const field of textFields) if (mine[field].trim() !== other[field]) fields.push(fieldNames[field])
       for (const [field, , , title] of priceFields) if (mine[field] !== other[field]) fields.push(title)
       if (mine.imageInput !== other.imageInput) fields.push('Image input')
-      if (mine.clearKey) fields.push('Saved key')
+      fields.push(...keyFields(name, mine.clearKey))
     }
-    if (fields.length) result.push({ role: label, fields })
+    if (fields.length) result.push({ role: roleTitles[name], fields })
   }
   const mine = formMedia(draft)
   const other = formMedia(theirs)
-  const fields = [
-    ...(mine.enabled !== other.enabled ? ['On or off'] : []),
-    ...(mine.enabled && other.enabled && mine.model.trim() !== other.model ? ['Model ID'] : []),
-    ...(mine.clearKey ? ['Saved key'] : [])
-  ]
-  if (fields.length) result.push({ role: 'Media Model', fields })
+  const fields: string[] = []
+  if (mine.enabled !== other.enabled) fields.push('On or off')
+  else if (mine.enabled) {
+    if (mine.model.trim() !== other.model) fields.push('Model ID')
+    fields.push(...keyFields('media', mine.clearKey))
+  }
+  if (fields.length) result.push({ role: roleTitles.media, fields })
   return result
+}
+
+/** A status answer counts for a card only when it names the applied revision and that card's model. */
+export function boundStatus(status: ModelStatus | null, state: StandaloneConfigState): ModelStatus | null {
+  if (!status) return null
+  if (status.revision !== state.appliedRevision) return { roles: [] }
+  return { ...status, roles: status.roles.filter((entry) => entry.model === state.applied?.[entry.role]?.model) }
 }
 
 export function configurationLabel(configuration: StandaloneConfiguration | undefined): string {
@@ -270,10 +340,10 @@ export interface SaveStateView {
 
 export function saveState(
   state: StandaloneConfigState,
-  { applying, timedOut }: { applying: boolean; timedOut: boolean }
+  { applying, timedOut, unconfirmed }: { applying: boolean; timedOut: boolean; unconfirmed?: boolean }
 ): SaveStateView | null {
   const busy = applying || (state.activation !== 'idle' && !timedOut)
-  if (!busy && state.savedRevision === null) return null
+  if (!busy && !unconfirmed && state.savedRevision === null && state.configuration !== 'invalid') return null
   const applied = state.activation === 'idle' && state.savedRevision === state.appliedRevision
   const view = (word: SaveStateView['word'], message: string): SaveStateView => ({
     word,
@@ -283,14 +353,15 @@ export function saveState(
       : 'No revision runs yet.'
   })
   if (busy) return view('Applying', 'Activating… rechecking the readback for up to 60 seconds.')
+  if (unconfirmed) return view('Unknown', 'No readback confirms the current state. Refresh to read it again.')
   if (state.configuration === 'invalid') return view('Failed', 'The stored model settings are invalid.')
   if (applied && !state.lastFailure)
     return view(
       'Active',
       state.configuration === 'configured' ? 'Running the saved revision.' : 'Setup is still required.'
     )
-  if (state.lastFailure) return view('Failed', 'Activation failed. The previous applied revision is unchanged.')
   if (timedOut) return view('Unknown', 'Activation status unknown after 60 seconds. Refresh before trying again.')
+  if (state.lastFailure) return view('Failed', 'Activation failed. The previous applied revision is unchanged.')
   return view('Saved', 'The saved revision is not applied yet. Apply it, then wait for the readback to confirm.')
 }
 
@@ -302,8 +373,11 @@ function originOf(url: string): string {
   }
 }
 
-/** A model card of what runs, from the applied target. */
-export function cardModel(target: StandaloneModelTarget | null | undefined): DeploymentModel {
+/** A model card of what runs, from the applied target. Without a primary key the core runs neither role. */
+export function cardModel(
+  target: StandaloneModelTarget | null | undefined,
+  running = Boolean(target?.credentialConfigured)
+): DeploymentModel {
   const effort = target?.effort || 'Provider default'
   const connections: Record<string, string> = {
     anthropic: 'Anthropic API',
@@ -316,30 +390,6 @@ export function cardModel(target: StandaloneModelTarget | null | undefined): Dep
     effort,
     deepEffort: target?.deepEffort || effort,
     credential: target?.credentialConfigured ? 'Saved key' : 'No key',
-    configured: Boolean(target?.credentialConfigured)
-  }
-}
-
-/** Orders answers: a readback counts only while nothing newer, and no write, has been applied. */
-export function createAnswerGuard() {
-  let issued = 0
-  let floor = 0
-  let writes = 0
-  return {
-    read() {
-      const id = ++issued
-      return () => {
-        if (writes || id <= floor) return false
-        floor = id
-        return true
-      }
-    },
-    write() {
-      writes++
-      return () => {
-        writes--
-        floor = ++issued
-      }
-    }
+    configured: running && Boolean(target?.credentialConfigured)
   }
 }

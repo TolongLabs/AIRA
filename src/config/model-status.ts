@@ -14,6 +14,8 @@ export interface ModelStatusDeps {
   now?: () => number
   /** A standalone core contacts a provider only for a refresh. */
   liveOnRefreshOnly?: boolean
+  /** The standalone model revision this process runs, named in every answer. */
+  revision?: string | null
 }
 
 type Role = 'main' | 'fallback'
@@ -252,7 +254,7 @@ export function createModelStatus(deps: ModelStatusDeps): { get(refresh: boolean
             }
           })
       )
-      return { roles }
+      return { ...(deps.revision !== undefined ? { revision: deps.revision } : {}), roles }
     }
   }
 }
