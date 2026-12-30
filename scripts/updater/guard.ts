@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createHostOps } from './host-ops.js'
 import { readJournal, SETTLE_WINDOW_MS, settle } from './journal.js'
-import { waitForDeployLock } from './ops.js'
+import { commandEnv, waitForDeployLock } from './ops.js'
 import { SafeError } from './safe.js'
 
 export interface Guard {
@@ -25,19 +25,9 @@ export interface GuardArgs {
 /** Longer than a whole deploy, which holds the lock while it runs. */
 const LOCK_WAIT_MS = 60 * 60_000
 const READY_TIMEOUT_MS = 15_000
-/** What docker needs to find its daemon and interpolate compose.yml. Nothing else, so no secret is inherited, and no
+/** What the guard reads itself, beside what its commands may see. Nothing else, so no secret is inherited, and no
  * RUNNER_TRACKING_ID, so the CI runner does not reap the guard. */
-const GUARD_ENV = [
-  'PATH',
-  'HOME',
-  'XDG_RUNTIME_DIR',
-  'DOCKER_HOST',
-  'DOCKER_CONTEXT',
-  'DOCKER_CONFIG',
-  'AIRA_PORT',
-  'AIRA_CORE_URL',
-  'AIRA_GUARD_WINDOW_MS'
-]
+const GUARD_ENV = ['AIRA_CORE_URL', 'AIRA_GUARD_WINDOW_MS']
 
 /** Resolves once the guard has loaded and waits on its pipe. */
 export async function spawnGuard(
@@ -45,7 +35,7 @@ export async function spawnGuard(
   source: NodeJS.ProcessEnv,
   command: [string, ...string[]] = [process.execPath, fileURLToPath(import.meta.url)]
 ): Promise<Guard> {
-  const env: NodeJS.ProcessEnv = {}
+  const env = commandEnv(source)
   for (const key of GUARD_ENV) if (source[key] !== undefined) env[key] = source[key]
   const [program, ...rest] = command
   const child = spawn(program, [...rest, JSON.stringify(args)], {

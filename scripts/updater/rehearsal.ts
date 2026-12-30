@@ -1,6 +1,6 @@
 // The new version on a private copy, while the running core serves (docs/trd/deployment.md#deploy, steps 5 and 6).
 import { createHash, randomBytes } from 'node:crypto'
-import { cp, lstat, mkdir, readFile, realpath, rm, rmdir, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, readdir, readFile, realpath, rm, rmdir, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRealOps, execChecked, installValue, type RunFn } from './ops.js'
@@ -65,15 +65,21 @@ async function apart(installDir: string, paths: string[]): Promise<void> {
  */
 export async function sweepRehearsal(run: RunFn, installDir: string, hostPaths: string[]): Promise<void> {
   const dir = folder(installDir)
-  if (!(await lstat(dir).catch(() => undefined))) return
+  const info = await lstat(dir).catch(() => undefined)
+  if (!info) return
+  const unknown = () => new SafeError('The rehearsal folder is not one of a rehearsal')
+  // A link would lead the reading of the marker and the removal somewhere else.
+  if (!info.isDirectory() || info.uid !== process.getuid!()) throw unknown()
   await apart(installDir, hostPaths)
   const marker = await readFile(join(dir, MARKER), 'utf8').catch(() => '')
   const id = /^([a-f0-9]{8})\n?$/.exec(marker)?.[1]
-  // A run that died between making the folder and marking it leaves it empty. rmdir removes nothing else.
-  if (!id)
-    return rmdir(dir).catch(() => {
-      throw new SafeError('The rehearsal folder is not one of a rehearsal')
-    })
+  // A run that died while it marked the folder leaves nothing but the marker, whole or not, and no container.
+  if (!id) {
+    const names = await readdir(dir)
+    if (names.some((name) => name !== MARKER)) throw unknown()
+    for (const name of names) await rm(join(dir, name), { force: true })
+    return rmdir(dir)
+  }
   const docker = (args: string[]) => execChecked(run, 'docker', args)
   const filter = `label=${LABEL}=${id}`
   const containers = (await docker(['ps', '-a', '-q', '--filter', filter])).split(/\s+/).filter(Boolean)
@@ -164,8 +170,17 @@ export async function rehearse(tools: RehearsalTools, input: RehearsalInput): Pr
   async function check(): Promise<number> {
     const compose = ['compose', '-f', composeFile]
     const started = Date.now()
-    await docker([...compose, 'up', '-d', '--pull', 'never', 'aira'])
+    await docker([...compose, 'create', '--pull', 'never', 'aira'])
     const id = (await docker([...compose, 'ps', '-a', '-q', 'aira'])).trim()
+    // Before the start: what Docker resolved, not what the file asked for.
+    const mounts = JSON.parse(await docker(['inspect', '--format', '{{json .Mounts}}', id])) as {
+      Type: string
+      Source: string
+    }[]
+    const own = [dir, await real(dir)]
+    if (mounts.some((mount) => mount.Type === 'bind' && !own.some((path) => inside(mount.Source, path))))
+      throw new SafeError('The rehearsal container mounts a folder of the host')
+    await docker(['start', id])
     const url = async (port: number) => `http://${(await docker(['port', id, `${port}/tcp`])).split('\n')[0]!.trim()}`
     const core = await url(9881)
     const ready = async () => {

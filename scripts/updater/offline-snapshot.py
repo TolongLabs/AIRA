@@ -6,18 +6,34 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
 def enter(parent, name):
-    """Works inside parent/name by its descriptor. The folder itself may not be a link."""
-    above = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+    """Works inside parent/name by its descriptor. The parent is resolved once and then walked without following a
+    link, so that no later redirection leads elsewhere. The folder itself may not be a link or another user's."""
+    above = os.open("/", DIRECTORY)
     try:
+        for part in Path(os.path.realpath(parent)).parts[1:]:
+            below = os.open(part, DIRECTORY, dir_fd=above)
+            os.close(above)
+            above = below
         try:
             os.mkdir(name, 0o700, dir_fd=above)
         except FileExistsError:
             pass
-        folder = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=above)
+        folder = os.open(name, DIRECTORY, dir_fd=above)
     finally:
         os.close(above)
+    if os.fstat(folder).st_uid != os.getuid():
+        raise ValueError("The folder has another owner")
     os.fchdir(folder)
+
+
+def sweep(out):
+    """A backup that was killed leaves its partial file. Every caller holds the deploy lock, so none is in use."""
+    for left in out.glob("deploy-backup-*.partial*"):
+        left.unlink(missing_ok=True)
 
 
 def snapshot(root, copy=None):
@@ -32,9 +48,7 @@ def snapshot(root, copy=None):
         enter(root, "deploy-recovery")
     # From here every name is relative to that folder, so nothing can redirect a write or a removal.
     out = Path(".")
-    # A backup that was killed leaves its partial file. Every caller holds the deploy lock, so none is in use.
-    for left in out.glob("deploy-backup-*.partial*"):
-        left.unlink(missing_ok=True)
+    sweep(out)
     fd, path = tempfile.mkstemp(dir=out, prefix="deploy-backup-", suffix=".partial")
     os.close(fd)
     tmp = os.path.basename(path)
@@ -61,4 +75,8 @@ def snapshot(root, copy=None):
         Path(tmp).unlink(missing_ok=True)
 
 if __name__ == "__main__":
-    snapshot(*[Path(os.path.abspath(arg)) for arg in sys.argv[1:3]])
+    if sys.argv[1] == "--sweep":
+        enter(Path(os.path.abspath(sys.argv[2])), "deploy-recovery")
+        sweep(Path("."))
+    else:
+        snapshot(*[Path(os.path.abspath(arg)) for arg in sys.argv[1:3]])

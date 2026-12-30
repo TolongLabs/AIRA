@@ -262,6 +262,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     now
   })
   const closers: (() => void | Promise<void>)[] = []
+  const jobStarts: (() => void)[] = []
   try {
     if (standalone) discardInterruptedReminders(storage, now)
     const standaloneOwnerToken = standalone ? ensureStandaloneOwnerToken(paths.root) : undefined
@@ -752,7 +753,13 @@ export async function createApp(options: AppOptions): Promise<App> {
       })
     })
     // No background model work while the standalone chatbot is inactive.
-    if (!standalone && !standby) closers.push(worker.start(1000))
+    if (!standalone && !standby) {
+      let stop: (() => unknown) | undefined
+      closers.push(async () => void (await stop?.()))
+      jobStarts.push(() => {
+        stop = worker.start(1000)
+      })
+    }
     const agents = standalone
       ? undefined
       : integrateAgents({
@@ -1057,7 +1064,13 @@ export async function createApp(options: AppOptions): Promise<App> {
         now
       })
       memory = memoryWorker
-      if (!standby) closers.push(memoryWorker.start(MEMORY_TICK_MS))
+      if (!standby) {
+        let stop: (() => unknown) | undefined
+        closers.push(async () => void (await stop?.()))
+        jobStarts.push(() => {
+          stop = memoryWorker.start(MEMORY_TICK_MS)
+        })
+      }
     }
 
     // The gateway's failure helper reads the default pack's unavailable line from the data volume.
@@ -1214,6 +1227,8 @@ export async function createApp(options: AppOptions): Promise<App> {
         standaloneModels.completeActivation(modelBoot.revision)
         activationCommitted = true
       }
+      // A job worker leases only after the ports are open, so a start that never got there uses up no attempt.
+      if (serviceReady) for (const start of jobStarts.splice(0)) start()
       // Only a committed activation may decide the permanent first-run record.
       if (activationCommitted) standaloneSetup?.seed()
     }

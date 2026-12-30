@@ -1,6 +1,7 @@
 // The deploy journal, and the one way back from a switch that was not committed. The rollback, the guard and the
-// next deploy all use it (docs/trd/deployment.md#guard-and-recovery). It kills only a frozen core whose kill was
-// already due, and a target that provably never opened its port. Every start of a core goes through launch().
+// next deploy all use it (docs/trd/deployment.md#guard-and-recovery). It acts only on the containers that the journal
+// records. It kills only a frozen core whose kill was already due, and a target that provably never opened its port.
+// Every start of a core goes through launch().
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, rm } from 'node:fs/promises'
@@ -38,6 +39,10 @@ const common = {
   id: z.uuid(),
   target: z.string().regex(/^[\w][\w.+-]{0,127}$/),
   targetImageId: image,
+  /** Every container this deploy created, written before its start. No other new container is ever acted on. */
+  created: z.array(z.string().min(1)).default([]),
+  /** The first container that answered ready. No step replaces it. */
+  live: z.string().min(1).optional(),
   /** Exactly the install files, each once and in the order they are written. Names, never paths. */
   files: z.tuple([entry('compose.yml'), entry('config.yml'), entry('.env')])
 }
@@ -164,7 +169,21 @@ export async function restorePrevious(ops: HostOps, installDir: string, journal:
   if (journal.kind === 'switch') await ops.tag(journal.previous.imageId, journal.previous.ref)
 }
 
-export const runs = (core: Core) => core.status === 'running' || core.status === 'paused'
+export const STOPPED = ['exited', 'created', 'dead']
+/** Only a stopped one is known not to run. `restarting` is unresolved. */
+export const runs = (core: Core) => !STOPPED.includes(core.status)
+
+/** The previous container, or one this deploy recorded. */
+export const mine = (journal: Journal, core: Core) =>
+  (journal.kind === 'switch' && core.id === journal.previous.container) || journal.created.includes(core.id)
+
+/** Not recorded, and it runs or has run. One that was only created holds nothing: an interrupted create leaves it. */
+export const foreign = (journal: Journal, core: Core) => !mine(journal, core) && core.status !== 'created'
+
+const UNKNOWN = 'An unknown container is there'
+export function refuseForeign(journal: Journal, cores: Core[]): void {
+  if (cores.some((core) => foreign(journal, core))) throw new SafeError(UNKNOWN)
+}
 
 /** What a container must have been created from before it may start. */
 export type Expected = Pick<Core, 'imageId' | 'mounts' | 'ports'>
@@ -176,17 +195,53 @@ const same = (a: string[], b: string[]) => a.join('\n') === b.join('\n')
 
 /**
  * Create, look, start (docs/trd/deployment.md#create-look-start). Every command is awaited and nothing is retried
- * beside the caller. A container that does not match is removed and never started. `started` is false when no start
- * succeeded by the deadline; the id is then the only one a late start can still reach.
+ * beside the caller. A container that does not match is removed and never started. Its id is written to the journal
+ * before its start. A start that failed is not repeated on the same container: Docker would then run it without its
+ * port. `started` is false when no start succeeded by the deadline; the id is then the only one a late start can still
+ * reach. `current` is asked before each start.
  */
 export async function launch(
   ops: HostOps,
+  installDir: string,
+  journal: Journal,
   want: Expected,
   deadline: number,
-  last?: () => Promise<boolean>
+  current?: () => Promise<boolean>
 ): Promise<{ id: string; started: boolean }> {
   const left = () => Math.max(MIN_COMMAND_MS, deadline - ops.now().getTime())
+  while (true) {
+    const id = await create(ops, installDir, journal, want, left)
+    if (current && !(await current())) {
+      await ops.remove(id, left())
+      throw new Superseded('The head of main moved')
+    }
+    try {
+      await ops.start(id, left())
+      return { id, started: true }
+    } catch {
+      // A start that failed may have landed. Then readiness judges it.
+      const made = await ops.containers(left()).catch(() => undefined)
+      const now = made?.find((item) => item.id === id)
+      if (now && runs(now) && !now.unbound) return { id, started: false }
+    }
+    // Docker may not have released the port yet.
+    const rest = deadline - ops.now().getTime()
+    if (rest <= 0) return { id, started: false }
+    await ops.sleep(Math.min(MIN_COMMAND_MS / 5, rest))
+    await ops.remove(id, left())
+  }
+}
+
+/** The first two steps: one new container that matches, recorded in the journal. */
+async function create(
+  ops: HostOps,
+  installDir: string,
+  journal: Journal,
+  want: Expected,
+  left: () => number
+): Promise<string> {
   const cores = await ops.containers(left())
+  refuseForeign(journal, cores)
   if (cores.some(runs)) throw new SafeError('A core already runs')
   for (const old of cores) await ops.remove(old.id, left())
   await ops.create(left())
@@ -202,20 +257,9 @@ export async function launch(
     for (const item of made) if (!runs(item)) await ops.remove(item.id, left())
     throw new SafeError('The created container does not match the files')
   }
-  if (last && !(await last())) {
-    await ops.remove(core!.id, left())
-    throw new Superseded('The head of main moved')
-  }
-  while (true) {
-    try {
-      await ops.start(core!.id, left())
-      return { id: core!.id, started: true }
-    } catch {
-      // Docker may not have released the port yet.
-      if (ops.now().getTime() >= deadline) return { id: core!.id, started: false }
-      await ops.sleep(MIN_COMMAND_MS / 5)
-    }
-  }
+  journal.created.push(core!.id)
+  await writeJournal(installDir, journal)
+  return core!.id
 }
 
 /**
@@ -226,7 +270,7 @@ async function reconcile(ops: HostOps, installDir: string, journal: SwitchJourna
   const { container, ref: _ref, ...previous } = journal.previous
   const cores = await ops.containers()
   const recorded = cores.find((core) => core.id === container)
-  const held = cores.find((core) => core.status === 'paused' && core !== recorded)
+  const held = cores.find((core) => core.status === 'paused' && core !== recorded && mine(journal, core))
   if (held) {
     // Paused for the judgment below. A condemned one has a kill on the way, so it must never run again.
     if (held.id === journal.condemned) await ops.kill(held.id)
@@ -239,17 +283,23 @@ async function reconcile(ops: HostOps, installDir: string, journal: SwitchJourna
     else await ops.unpause(recorded.id)
     return followed
   }
+  refuseForeign(journal, cores)
   const running = cores.find(runs)
-  // The files follow the core that runs. With none, the previous version is the one to start.
-  const wanted = journal.phase === 'committed' ? followed : (running?.imageId ?? previous.imageId)
+  const live = cores.find((core) => core.id === journal.live)
+  // The files follow the core that runs, or the one that once answered. Else the previous version is to start.
+  const wanted = journal.phase === 'committed' ? followed : ((running ?? live)?.imageId ?? previous.imageId)
   if (wanted !== followed && wanted === previous.imageId) await restorePrevious(ops, installDir, journal)
   else if (wanted !== followed && wanted === journal.targetImageId) {
     await installFiles(installDir, journal)
     await ops.tag(journal.targetImageId, ops.ref(journal.target))
   }
   if (!running) {
-    const want = journal.phase === 'committed' ? await ops.installed() : previous
-    await launch(ops, want, ops.now().getTime() + RECOVERY_LAUNCH_MS)
+    // A core that answered once is started again, never replaced.
+    if (live) await ops.start(live.id, RECOVERY_LAUNCH_MS)
+    else {
+      const want = journal.phase === 'committed' ? await ops.installed() : previous
+      await launch(ops, installDir, journal, want, ops.now().getTime() + RECOVERY_LAUNCH_MS)
+    }
   }
   return wanted
 }
@@ -266,7 +316,8 @@ async function neverListened(ops: HostOps, id: string): Promise<boolean> {
 
 /**
  * Keeps reconciling for the whole window. True when the core that runs at the end has answered ready, the last look at
- * the files succeeded and they select that core's image. A target that ran for a whole window of successful looks,
+ * the files succeeded and they select that core's image. The first ready answer of a recorded core is written to the
+ * journal at once, and that core is never replaced. A target that ran for a whole window of successful looks,
  * never answered and never opened its port is replaced by the previous version.
  */
 export async function settle(
@@ -283,13 +334,32 @@ export async function settle(
   let streak: { life: string; since: number } | undefined
   const answered = new Set<string>()
   const life = (core: Core) => `${core.id} ${core.startedAt}`
-  const running = async () => (await ops.containers()).find((core) => core.status === 'running')
+  const running = async () => {
+    const cores = await ops.containers()
+    // Beside an unknown container, no answer on the port can be taken for one of ours.
+    if (cores.some((core) => foreign(journal, core))) return undefined
+    return cores.find((core) => core.status === 'running' && !core.unbound && mine(journal, core))
+  }
+  /** Whose answer it was: the same core in the same life, before and after. */
+  const answers = async (core: Core) => {
+    if (!(await ops.coreReady(PROBE_TIMEOUT_MS).catch(() => false))) return false
+    const after = await running().catch(() => undefined)
+    return after !== undefined && life(after) === life(core)
+  }
+  const commit = async (core: Core) => {
+    journal.live = core.id
+    // The files already follow a new core only when this look reconciled them.
+    if (reconciled && core.imageId === journal.targetImageId && core.id !== journal.previous.container)
+      journal.phase = 'committed'
+    await writeJournal(installDir, journal).catch(() => ops.alert('The deploy journal could not be marked committed'))
+  }
   while (true) {
     try {
       followed = await reconcile(ops, installDir, journal, followed)
       reconciled = true
     } catch (err) {
       reconciled = false
+      streak = undefined
       const message = errorMessage(err)
       if (message !== said) await ops.alert(`Recovery step failed: ${message}`).catch(() => {})
       said = message
@@ -298,7 +368,10 @@ export async function settle(
     if (!core) streak = undefined
     else {
       if (streak?.life !== life(core)) streak = { life: life(core), since: ops.now().getTime() }
-      if (await ops.coreReady(PROBE_TIMEOUT_MS).catch(() => false)) answered.add(life(core))
+      if (await answers(core)) {
+        answered.add(life(core))
+        if (!journal.live) await commit(core)
+      }
     }
     const now = ops.now().getTime()
     // A window that a failed look cut short starts again, but not for ever.
@@ -317,6 +390,7 @@ export async function settle(
       ))
     )
   const hung =
+    !journal.live &&
     journal.phase !== 'committed' &&
     core.imageId === journal.targetImageId &&
     core.id !== journal.previous.container &&

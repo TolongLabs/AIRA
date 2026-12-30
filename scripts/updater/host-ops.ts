@@ -1,12 +1,13 @@
 // Every effect of a CI deploy on the host. The timer updater keeps its own, smaller interface (update.ts).
 import { spawn } from 'node:child_process'
-import { readdir, realpath, rm, stat, statfs } from 'node:fs/promises'
+import { stat, statfs } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type Guard, spawnGuard } from './guard.js'
 import type { HostFiles } from './host-files.js'
 import { readOptional } from './install-files.js'
 import {
+  commandEnv,
   createRealOps,
   createSpawnRun,
   execChecked,
@@ -30,6 +31,8 @@ export interface Core {
   /** Bind mounts and published ports, to compare with the installed files. */
   mounts: string[]
   ports: string[]
+  /** It runs without a port that it was created to publish. */
+  unbound?: true
 }
 
 /** What the installed Compose files resolve to. */
@@ -95,11 +98,10 @@ export interface HostOpsOptions extends Pick<RealOpsOptions, 'image' | 'reposito
 
 const LS_REMOTE_TIMEOUT_MS = 30_000
 const INSPECT_TIMEOUT_MS = 10_000
+const SWEEP_TIMEOUT_MS = 2000
 const LIFECYCLE_TIMEOUT_MS = 30_000
 /** Docker rotates the log at 10 MB (deploy/compose.yml). Under this, nothing can have rotated away. */
 const WHOLE_LOG_BYTES = 1024 * 1024
-/** The unfinished files of offline-snapshot.py. No other file is ever removed. */
-const PARTIAL = /^deploy-backup-.*\.partial/
 const script = (name: string) => fileURLToPath(new URL(name, import.meta.url))
 
 interface Inspected {
@@ -108,13 +110,18 @@ interface Inspected {
   State: { Status: string; StartedAt: string }
   Mounts: { Type: string; Source: string; Destination: string }[]
   HostConfig: { PortBindings: Record<string, { HostIp: string; HostPort: string }[] | null> }
+  NetworkSettings?: { Ports: Record<string, unknown[] | null> | null }
 }
 
+const unbound = (item: Inspected) =>
+  item.State.Status === 'running' &&
+  Object.keys(item.HostConfig.PortBindings ?? {}).some((port) => !item.NetworkSettings?.Ports?.[port]?.length)
+
 export async function createHostOps(options: HostOpsOptions): Promise<HostOps> {
-  // In a group of its own, so that a command at its limit is ended with every process it started.
-  const run = quietRun(options.run ?? createSpawnRun(spawn, { group: true }))
   const fetchFn = options.fetch ?? fetch
   const env = options.env ?? process.env
+  // In a group of its own, so that a command at its limit is ended with every process it started.
+  const run = quietRun(options.run ?? createSpawnRun(spawn, { group: true, env: commandEnv(env) }))
   const { installDir, image } = options
   const composeFile = join(installDir, 'compose.yml')
   const envFile = join(installDir, '.env')
@@ -187,7 +194,8 @@ export async function createHostOps(options: HostOpsOptions): Promise<HostOps> {
           .sort(),
         ports: Object.entries(item.HostConfig.PortBindings ?? {})
           .flatMap(([target, list]) => (list ?? []).map((to) => port(to.HostIp, to.HostPort, parseInt(target, 10))))
-          .sort()
+          .sort(),
+        ...(unbound(item) ? { unbound: true as const } : {})
       }))
     },
 
@@ -298,14 +306,7 @@ export async function createHostOps(options: HostOpsOptions): Promise<HostOps> {
         await python('./offline-snapshot.py', [dataRoot], timeoutMs)
       } catch (err) {
         // A killed process cannot remove its own partial file.
-        const folder = join(dataRoot, 'deploy-recovery')
-        // Only in the folder itself: a link there would lead the removal somewhere else.
-        const own = await realpath(folder).then(
-          async (path) => path === join(await realpath(dataRoot), 'deploy-recovery'),
-          () => false
-        )
-        const names = own ? await readdir(folder).catch(() => []) : []
-        for (const name of names.filter((item) => PARTIAL.test(item))) await rm(join(folder, name), { force: true })
+        await python('./offline-snapshot.py', ['--sweep', dataRoot], SWEEP_TIMEOUT_MS).catch(() => {})
         throw err
       }
     },

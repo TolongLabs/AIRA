@@ -23,9 +23,8 @@ const running = (fake: Fake) => fake.world.cores.map((core) => `${core.imageId} 
 const count = (fake: Fake, label: string) => fake.calls.filter((call) => call === label).length
 const never = Number.POSITIVE_INFINITY
 
-/** The dead run's `create` and `start` that still land. */
+/** The dead run's `start` that still lands, on the container it created. */
 async function startTarget(fake: Fake) {
-  await fake.ops.create()
   await fake.ops.start(fake.world.cores[0]!.id)
 }
 
@@ -516,10 +515,9 @@ describe('closing the journal', () => {
 describe('a committed journal', () => {
   it('is kept when the files select another image than the one that answers', async () => {
     const fake = createFake()
-    await fake.dieAt(`create:${TARGET}`)
+    await fake.dieAt(`start:${TARGET}`)
     const journal = (await readJournal(fake.installDir)) as SwitchJournal
     await writeJournal(fake.installDir, { ...journal, phase: 'committed' })
-    fake.world.cores = []
     await startTarget(fake)
     fake.tags.set(fake.ops.ref(TARGET), PREVIOUS_IMAGE)
     expect(await fake.run()).toMatchObject({ action: 'rollback_failed' })
