@@ -31,6 +31,9 @@ const PUSHES = ['push', 'force_push', 'branch_creation']
 const CHANGED_DURING = 'changed_during_check'
 
 const sha = z.string().regex(/^[0-9a-f]{40}$/)
+// A name from GitHub or Git is compared as given: trimming would make `topic` and `topic\u00a0` one branch.
+const exact = z.string().min(1)
+// What a person writes in a record.
 const text = z.string().trim().min(1)
 const count = z.number().int().nonnegative()
 const prNumber = z.number().int().positive()
@@ -39,8 +42,8 @@ const factsSchema = z.strictObject({
   schemaVersion: z.literal(1),
   repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
   pr: prNumber,
-  author: text,
-  latestPusher: text,
+  author: exact,
+  latestPusher: exact,
   head: sha,
   base: sha,
   tree: sha,
@@ -50,7 +53,7 @@ const factsSchema = z.strictObject({
 export type Facts = z.infer<typeof factsSchema>
 
 const reviewerSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('person'), login: text }),
+  z.strictObject({ kind: z.literal('person'), login: exact }),
   z.strictObject({ kind: z.literal('machine'), role: text, sessionId: text, jobId: text })
 ])
 
@@ -79,17 +82,17 @@ const pullSchema = z.strictObject({
         state: z.enum(['OPEN', 'CLOSED', 'MERGED']),
         isDraft: z.boolean(),
         mergeable: z.enum(['MERGEABLE', 'CONFLICTING', 'UNKNOWN']),
-        authorAssociation: text,
-        author: z.strictObject({ __typename: text, login: text }).nullable(),
+        authorAssociation: exact,
+        author: z.strictObject({ __typename: exact, login: exact }).nullable(),
         headRefOid: sha,
-        headRefName: text,
+        headRefName: exact,
         headRepository: repositorySchema.nullable(),
-        baseRefName: text,
+        baseRefName: exact,
         baseRef: z.strictObject({ target: z.strictObject({ oid: sha }) }).nullable(),
         reviewThreads: z.strictObject({
           totalCount: count,
           pageInfo: z.strictObject({ hasNextPage: z.boolean(), endCursor: z.string().nullable() }),
-          nodes: z.array(z.strictObject({ id: text, isResolved: z.boolean() }))
+          nodes: z.array(z.strictObject({ id: exact, isResolved: z.boolean() }))
         })
       })
     })
@@ -97,7 +100,7 @@ const pullSchema = z.strictObject({
 })
 type Pull = z.infer<typeof pullSchema>['data']['repository']['pullRequest']
 
-const activitySchema = z.array(z.strictObject({ id: count, after: sha, activity_type: text, actor: text.nullable() }))
+const activitySchema = z.array(z.strictObject({ id: count, after: sha, activity_type: exact, actor: exact.nullable() }))
 const checkRunSchema = z.strictObject({
   id: count,
   name: z.string(),
@@ -129,7 +132,7 @@ const jobSchema = z.strictObject({
   status: z.string(),
   conclusion: z.string().nullable()
 })
-const userSchema = z.strictObject({ login: text, type: text })
+const userSchema = z.strictObject({ login: exact, type: exact })
 
 const PULL_QUERY = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
@@ -144,18 +147,24 @@ const PULL_QUERY = `query($owner: String!, $name: String!, $number: Int!, $curso
 /** A dependency did not answer. The message is never printed: it could carry a token. */
 class Unavailable extends Error {}
 
+// Replacing a bad byte would make two different file names equal. A leading BOM is kept, as before.
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
 export function makeRun(cwd: string): Run {
   return (command, args) => {
     const result = spawnSync(command, args, {
       cwd,
-      encoding: 'utf8',
       timeout: TIMEOUT_MS,
       maxBuffer: 64 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'ignore'],
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1', GH_PROMPT_DISABLED: '1' }
     })
     if (result.error || result.status === null) throw new Unavailable()
-    return { code: result.status, stdout: result.stdout }
+    try {
+      return { code: result.status, stdout: utf8.decode(result.stdout) }
+    } catch {
+      throw new Unavailable()
+    }
   }
 }
 
@@ -235,10 +244,15 @@ function identity({ reviewThreads, ...pull }: Pull): string {
 type Threads = [id: string, resolved: boolean][]
 
 /**
- * Reads the pull request and every page of its review threads. Every page must describe the same pull request and list
- * only threads that no earlier page listed.
+ * Reads the pull request and every page of its review threads. Every page must describe the same pull request and
+ * repeat no thread. `afterFirst` runs between the first page and the next.
  */
-function readPull(run: Run, repository: string, pr: number): { pull: Pull; threads: Threads; reasons: string[] } {
+function readPull(
+  run: Run,
+  repository: string,
+  pr: number,
+  afterFirst?: (pull: Pull) => void
+): { pull: Pull; threads: Threads; reasons: string[] } {
   const [owner, name] = repository.split('/')
   let cursor: string | null = null
   let pull: Pull | undefined
@@ -253,6 +267,7 @@ function readPull(run: Run, repository: string, pr: number): { pull: Pull; threa
     if (cursor !== null) args.push('-f', `cursor=${cursor}`)
     const next: Pull = gh(run, pullSchema, args).data.repository.pullRequest
     if (next.number !== pr) throw new Unavailable()
+    if (page === 0) afterFirst?.(next)
     pull ??= next
     changed ||= identity(next) !== identity(pull)
     const { nodes, pageInfo, totalCount } = next.reviewThreads
@@ -273,7 +288,9 @@ function readPull(run: Run, repository: string, pr: number): { pull: Pull; threa
   }
 }
 
-function latestPush(run: Run, pull: Pull): { id: number; actor: string } | null {
+type Push = { id: number; actor: string } | null
+
+function latestPush(run: Run, pull: Pull): Push {
   if (!pull.headRepository) return null
   const ref = encodeURIComponent(`refs/heads/${pull.headRefName}`)
   const entries = gh(run, activitySchema, [
@@ -358,7 +375,8 @@ function readChecks(run: Run, repository: string, pr: number, pull: Pull, before
     const source = [pull.headRepository?.nameWithOwner, null]
     const possible = started.filter((r) => branch.includes(r.head_branch) && source.includes(r.head_repository))
     const own = possible.filter((r) => r.head_branch !== null && r.head_repository !== null)
-    const suites = new Set(own.map((r) => r.check_suite_id))
+    const foreign = (r: WorkflowRun) => r.prs.some((named) => named !== pr)
+    const suites = new Set(own.filter((r) => !foreign(r)).map((r) => r.check_suite_id))
     const [newest, second] = [...own].sort((a, b) => b.run_number - a.run_number)
     const tied = newest !== undefined && second?.run_number === newest.run_number
     // A run GitHub lists without its branch or repository may be this pull request's newest one.
@@ -371,13 +389,13 @@ function readChecks(run: Run, repository: string, pr: number, pull: Pull, before
       return incomplete
     }
     if (newest) selected.push(newest)
-    read.push([newest, byId(jobs ?? [])])
+    read.push([byId(possible), byId(jobs ?? [])])
 
     for (const name of names) {
       const code = name.toLowerCase().replace(/ /g, '-')
       const named = checks.filter((c) => c.name === name)
       if (named.some((c) => !suites.has(c.suite_id))) reasons.push(`check_wrong_source:${code}`)
-      if (newest?.prs.length && !newest.prs.includes(pr)) reasons.push(`check_other_pr:${code}`)
+      if (newest && foreign(newest)) reasons.push(`check_other_pr:${code}`)
       const [job, another] = jobs?.filter((j) => j.name === name) ?? []
       if (!job) {
         reasons.push(`check_missing:${code}`)
@@ -412,8 +430,10 @@ type Live = {
 
 function collect(run: Run, pr: number): Live {
   const repository = gh(run, repositorySchema, ['repo', 'view', '--json', 'nameWithOwner']).nameWithOwner
-  const first = readPull(run, repository, pr)
+  const sample: { push: Push } = { push: null }
+  const first = readPull(run, repository, pr, (page) => (sample.push = latestPush(run, page)))
   const { pull } = first
+  const { push } = sample
   const reasons = [...first.reasons]
   if (pull.state !== 'OPEN' || pull.isDraft) reasons.push('pr_not_open')
   if (pull.baseRefName !== 'main' || !pull.baseRef) reasons.push('base_not_main')
@@ -423,7 +443,6 @@ function collect(run: Run, pr: number): Live {
   const bot = pull.author?.__typename === 'Bot'
   const author = pull.author ? `${pull.author.login}${bot ? '[bot]' : ''}` : undefined
   if (!author) reasons.push('author_unknown')
-  const push = latestPush(run, pull)
   const pusher = push?.actor
   if (!pusher) reasons.push('pusher_unknown')
   const outsider = !INSIDERS.has(pull.authorAssociation) && !(bot && author === TRUSTED_APP)
@@ -528,6 +547,16 @@ function readRecord(path: string): ReviewRecord | string {
   }
 }
 
+/** Creates a new file only: `wx` refuses whatever is already at the path, a link to anywhere included. */
+function createFile(path: string, content: string): boolean {
+  try {
+    writeFileSync(path, content, { flag: 'wx' })
+    return true
+  } catch {
+    return false
+  }
+}
+
 type Answer<Decision extends string> = {
   decision: Decision
   enforcement: 'local'
@@ -622,13 +651,13 @@ export function main(argv: string[], run: Run, print: (line: string) => void): n
       const reasons = unique([...live.reasons, ...live.confirm()])
       const facts = factsSchema.safeParse(live.facts)
       if (reasons.every((reason) => reason === 'thread_open') && facts.success) {
-        writeFileSync(values.out, `${JSON.stringify(facts.data, null, 2)}\n`)
-        print(
-          JSON.stringify({ written: true, pr, head: facts.data.head, base: facts.data.base, tree: facts.data.tree })
-        )
-        return 0
-      }
-      reply = result(reasons, live.facts)
+        if (createFile(values.out, `${JSON.stringify(facts.data, null, 2)}\n`)) {
+          const { head, base, tree } = facts.data
+          print(JSON.stringify({ written: true, pr, head, base, tree }))
+          return 0
+        }
+        reply = result(['out_not_created'], live.facts)
+      } else reply = result(reasons, live.facts)
     } else if (extra.length === 0 && command === 'check' && pr && values.record) {
       reply = check(run, pr, values.record)
     } else if (extra.length === 0 && command === 'landed' && values.record && values.commit) {
