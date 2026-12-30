@@ -20,5 +20,9 @@ export const VERIFIED_STANDALONE_PHOTO_HELPERS = [
   {
     adapterVersion: 'hermes-v0.23.4',
     helperSha256: '07dce533cfc4f362718c7a8860f6583f4690560dea9bd18a422d0c52b187ce2f'
+  },
+  {
+    adapterVersion: 'hermes-v0.23.4',
+    helperSha256: '7afc97b584abaa6aa4b2bebb83aa586550ac73a0278dc86f4159d7e3a747825d'
   }
 ] as const

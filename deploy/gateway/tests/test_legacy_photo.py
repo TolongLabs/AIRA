@@ -397,7 +397,9 @@ class LegacyPhotoTests(unittest.IsolatedAsyncioTestCase):
     async def test_ambiguous_ingress_never_passes_on_same_event_recovery(self):
         self.responses = [{"schemaVersion": 3, "disposition": "pass", "phase": "pending", "deliveries": []},
                           manifest("final", disposition="pass")]
-        self.assertTrue(await self.adapter.handle(event()))
+        with patch.object(legacy_photo, "HOLD_SECONDS", 0):  # the wait is over; only recovery remains
+            self.assertTrue(await self.adapter.handle(event()))
+            await asyncio.gather(*self.adapter.drains.values())
         await self.adapter.advance()
         self.assertTrue(await self.adapter.handle(event()))
         self.assertEqual([call[0] for call in self.calls], ["ingress", "resume"])
@@ -475,8 +477,9 @@ class LegacyPhotoTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_full_journal_preserves_fresh_ordinary_path_and_old_fence(self):
         for cap in ("MAX_EVENTS", "MAX_PENDING"):
-            with self.subTest(cap=cap), patch.object(legacy_photo, cap, 1):
+            with self.subTest(cap=cap), patch.object(legacy_photo, cap, 1), patch.object(legacy_photo, "HOLD_SECONDS", 0):
                 self.assertTrue(await self.adapter.handle(event("uncertain")))
+                await asyncio.gather(*self.adapter.drains.values())
                 self.assertFalse(await self.adapter.handle(event("fresh-ordinary", body="Hello")))
                 self.assertFalse(await self.adapter.handle(event("fresh-photo")))
                 self.adapter = legacy_photo.LegacyPhoto(self.native, self.home)
