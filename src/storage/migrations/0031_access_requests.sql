@@ -73,7 +73,9 @@ CREATE INDEX access_block_by_id ON access_block (block_id);
 -- A chat of the managed runtime. The floor hides window rows that are older than its grant.
 CREATE TABLE access_chat (
   chat_id TEXT PRIMARY KEY REFERENCES chat (chat_id),
-  history_floor INTEGER
+  history_floor INTEGER,
+  -- Every address form that was approved for it, so that the chat stays managed when access_scope cannot be read.
+  forms TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(forms))
 ) STRICT;
 
 -- Proves that the private key file is the one the hashes above were made with.

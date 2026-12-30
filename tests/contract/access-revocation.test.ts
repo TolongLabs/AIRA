@@ -74,6 +74,8 @@ describe('managed access revocation', () => {
     // The same person by a second form: the core joins it and raises the epoch.
     await f.emit([f.message('paired', { alt: '12345678@lid' })])
     await until(() => expect(f.rows('SELECT lid FROM access_scope')).toEqual([{ lid: '12345678@lid' }]))
+    // Cancelled, not only refused at its end.
+    await until(() => expect(held.signals[0]?.aborted).toBe(true))
     held.release()
     await sleep(800)
     expect(f.sent()).toEqual([])

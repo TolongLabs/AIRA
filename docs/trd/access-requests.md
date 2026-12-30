@@ -119,7 +119,11 @@ address and LID are the ones that the scope's keyed hashes were made from. An in
 admitted or claimed. The runtime passes the list to the gate after each answer; an answer without `access` passes an
 empty one. The core repeats a command until it is answered or its activation ends, and the runtime carries out each
 command once. When the gate acknowledges `open`, the runtime takes that prepared grant over at once, with its epoch and
-cutoff, so the first message does not wait for the next synchronization. The next list of the core replaces it.
+cutoff, so the first message does not wait for the next synchronization. The next list of the core replaces it, unless
+that list still repeats exactly this `open`: the core has not had the answer, so the grant stays, unless it is closed.
+
+The runtime gives the `access` of an answer only to the bridge that was running and connected when that synchronization
+was sent, while it still is. A bridge that replaced it gets an empty list until its own confirmed synchronization.
 
 | Route                    | Body after `schemaVersion`, `runtimeId` and `generation`                       |
 | ------------------------ | ------------------------------------------------------------------------------ |
@@ -151,7 +155,7 @@ These tables hold this state. Their columns are defined in the migration, and no
 | `access_seen`   | A keyed hash of each message id seen for a scope, with its server time                                |
 | `access_change` | The decision history: scope, action, actor, epoch and time. No address or name                        |
 | `access_block`  | A blocked person or group: the block key and the time                                                 |
-| `access_chat`   | Marks a chat as managed and holds its `history_floor`                                                 |
+| `access_chat`   | Marks a chat as managed; holds its `history_floor` and every address form that was approved for it    |
 | `access_meta`   | A check value that detects a replaced key                                                             |
 
 The binding key is a keyed hash of the installation id, the linked account, the generation of the binding, the kind
@@ -160,15 +164,21 @@ when WhatsApp supplied both forms in one event. A LID without a phone, or a pair
 the scope `ambiguous`. An ambiguous scope can be declined or blocked, never approved. Contradicting evidence on an open
 grant revokes it.
 
+A scope is **intact** while its stored phone address and LID are the ones that its keyed hashes were made from, and,
+once it has a chat, that chat is a direct chat whose address is one of the two, with a valid history floor. One check
+decides this for publication, admission, claim, approval and every step of an activation. A grant also needs an active
+chat.
+
 A new form for an open grant is judged before the grant is used again. A block on either form revokes it. Otherwise the
-core joins the form and raises the epoch of an active grant, which the next list holds. The ten second limit does not
-apply to this report. A running turn of the earlier epoch ends without a reply. An `activating` scope returns to
-`requested`, and the owner approves again. The message that taught the pair is not answered, and neither is another one
-that arrives before the runtime holds the new epoch, normally within two seconds. Such a report about an active grant
-writes no replay mark.
+core joins the form, raises the epoch of an active grant, which the next list holds, and cancels its running turn. The
+ten second limit does not apply to this report. A running turn of the earlier epoch ends without a reply. An
+`activating` scope returns to `requested`, and the owner approves again. The message that taught the pair is not
+answered, and neither is another one that arrives before the runtime holds the new epoch, normally within two seconds.
+Such a report about an active grant writes no replay mark.
 
 The core ends what a report must end first. Only then does it check the limits and the room for a replay mark, and only
-with both does it create or reopen a request.
+with both does it create or reopen a request. A report that ends a grant marks its message id, and a marked id never
+reopens a closed scope, so a repeat of that report changes nothing.
 
 A block outlives the link: its key is a keyed hash of the installation id, the kind and the canonical address alone. A
 new link, a new account or a new generation does not lift it. Every known form of the address is blocked together. An
@@ -176,10 +186,11 @@ expired request has lost its address, so the block then takes in a missing form 
 
 The key of these hashes is 32 random bytes in the private file `<data>/standalone/access.key`. The core creates it only
 while the access tables are empty. A missing, damaged or different key closes every managed scope and gives 503
-`access_unavailable`, whatever status its chat shows; the core still starts and replaces nothing. When the request
-records themselves cannot be read, a chat that was approved before stays closed to every other route, and other chats
-work. An unlink then cannot end the grants, so it stays open with 503 and the link stays closed until the store is
-repaired. `aira whatsapp remove` on the host still deletes the session.
+`access_unavailable`, whatever status its chat shows; the core still starts and replaces nothing. The same holds when
+any column of these tables that the core reads is missing. When the request records themselves cannot be read, a chat
+that was approved before stays closed to every other route under each of its approved forms, which `access_chat` keeps
+on its own, and other chats work. An unlink then cannot end the grants, so it stays open with 503 and the link stays
+closed until the store is repaired. `aira whatsapp remove` on the host still deletes the session.
 
 States:
 
@@ -196,7 +207,7 @@ requested -> activating -> active -> revoked
 - `requested` expires after seven days. `declined` ignores the scope for 24 hours. `blocked` stays until the owner
   unblocks it. `unblocked`, `expired` and `revoked` hold no permission; a new message makes a new request.
 - The address and the push name are stored for the owner's screen only. They are deleted when a scope expires, and the
-  keyed hash remains for a block.
+  keyed hash remains for a block. The forms that were approved for a managed chat stay with that chat.
 
 ## Owner Decisions
 
@@ -264,11 +275,11 @@ Approval opens one scope in two phases. Both the core and the bridge stay closed
    an allowance of the measured clock difference plus two seconds. It refuses with `clock_unverified` when the core and
    the runtime differ by more than five seconds, when the server time differs by more than thirty seconds, or when the
    connection has seen no server time.
-4. **Commit.** One transaction re-reads the epoch, the policy, the link generation and the character, creates the chat
-   with its character as `active`, and stores the cutoff and `history_floor`. A chat row that already exists for this
-   address keeps its history, and the floor hides it: no window, quote chain, pending claim or memory extraction of the
-   managed scope reads a row from before the floor. Memory from an earlier approved period stays: nothing
-   from a time without a grant was ever stored.
+4. **Commit.** One transaction re-reads the epoch, the policy, the link generation, the character and the stored
+   forms against the prepared grant, creates the chat with its character as `active`, and stores the cutoff and
+   `history_floor`. A chat row that already exists for this address keeps its history, and the floor hides it: no
+   window, quote chain, pending claim or memory extraction of the managed scope reads a row from before the floor.
+   Memory from an earlier approved period stays: nothing from a time without a grant was ever stored.
 5. **Open.** The runtime opens the gate for that epoch and confirms it. Only then does the owner see **Active**.
 
 If any step fails or takes longer than thirty seconds, both sides stay closed and the scope returns to `requested` with
@@ -290,7 +301,7 @@ identity write and any other work, the core requires all of the following in one
 - the current runtime, generation and epoch, and an `active` scope whose binding key matches `chat` and `kind`;
 - `sentAt` later than the cutoff, not in the future beyond the allowance, and not more than ten minutes old;
 - a message id with no mark in `access_seen`. The same transaction writes the mark.
-- a valid history floor, and a stored phone address and LID that fit the scope's keyed hashes.
+- an intact scope, as [Request Record](#request-record) defines it.
 
 A repeat of an accepted id returns the stored result of the first turn under the replay rules of
 [Standalone Typed Delivery](system.md#standalone-typed-delivery). It never starts a second turn. An id first seen
@@ -320,9 +331,9 @@ The runtime can know that a grant may no longer stand before the core does. It t
 itself, at once: it takes the grant out of the gate's list, drops what waits, and claims and sends nothing for it. A
 closed epoch stays closed until the core lists a later one. While the core has not taken the closing report, every epoch
 of that scope is closed, and the runtime sends the report again with each synchronization. Such a report is not counted
-in the 50 and is never dropped by a limit, also when an answer is lost or the bridge is replaced. Evidence about an
-epoch that the core has already replaced closes nothing newer, and is told in the same way. A new generation of the
-binding ends all closures.
+in the 50 and is never dropped by a limit, also when an answer is lost or the bridge is replaced. More than 50 go in
+several reports, and each is kept until the core has answered for it. Evidence about an epoch that the core has already
+replaced closes nothing newer, and is told in the same way. A new generation of the binding ends all closures.
 
 The store is in memory alone. When the whole runtime process restarts before the core has taken a report, the report is
 lost, and the next event with the same evidence closes the grant again.

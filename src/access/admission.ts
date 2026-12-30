@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { Db } from '../storage/database.js'
 import type { AccessContext, Current, ScopeRow } from './context.js'
+import { intact } from './intact.js'
 import { keyedHash, parseAddress } from './keys.js'
 import { MARK_TTL_MS, markCount } from './store.js'
 
@@ -49,30 +50,17 @@ export interface Grant {
   cutoff: number
 }
 
-type ScopeKeys = Pick<ScopeRow, 'kind' | 'address' | 'lid' | 'binding_key' | 'lid_key' | 'chat_id'>
-
 export function createAdmission(context: AccessContext) {
   const { now, limits } = context
   const refuse = (code: Refusal): Admission => ({ ok: false, code })
 
-  const scopeKey = ({ key, binding }: Current, kind: string, address: string) =>
-    keyedHash(key, 'scope', binding.installationId, binding.account, binding.generation, kind, address)
-
-  /** The stored addresses are the ones that the scope is keyed by, and its chat has a history floor. */
-  function intact(db: Db, current: Current, scope: ScopeKeys): boolean {
-    const fits = (address: string, expected: string | null) => scopeKey(current, scope.kind, address) === expected
-    if (!scope.address || !fits(scope.address, scope.binding_key)) return false
-    if (scope.lid !== null && !fits(scope.lid, scope.lid_key)) return false
-    const floor = db.prepare('SELECT history_floor FROM access_chat WHERE chat_id = ?').pluck().get(scope.chat_id)
-    return typeof floor === 'number' && floor >= 0
-  }
-
   function check(db: Db, current: Current, turn: z.output<typeof turnSchema>): Admission {
-    const { key, link } = current
+    const { key, binding, link } = current
     const chat = parseAddress(turn.chat)
     const sender = parseAddress(turn.sender)
     if (!chat || !sender || turn.kind !== 'dm') return refuse('not_granted')
-    const hash = (value: string) => scopeKey(current, turn.kind, value)
+    const hash = (value: string) =>
+      keyedHash(key, 'scope', binding.installationId, binding.account, binding.generation, turn.kind, value)
     const chatKey = hash(chat.value)
     const found = db
       .prepare('SELECT * FROM access_scope WHERE binding_key = ? OR lid_key = ?')
