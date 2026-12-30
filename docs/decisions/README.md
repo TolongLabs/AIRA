@@ -508,7 +508,7 @@ The SQLite store, memory and forgetting, the lessons library, backups and the sh
 
 ## Site
 
-The owner site: its front end, write protection, hosting and footer editing. 12 records, in ID order.
+The owner site: its front end, write protection, hosting and footer editing. 13 records, in ID order.
 
 | ID       | Date       | Decision                                                              | Status   |
 | -------- | ---------- | --------------------------------------------------------------------- | -------- |
@@ -524,6 +524,7 @@ The owner site: its front end, write protection, hosting and footer editing. 12 
 | ADR-0186 | 2026-11-25 | [Select Owner Authority by Installation Mode][ADR-0186]               | Accepted |
 | ADR-0218 | 2026-12-17 | [Sign In to the Dashboard With a Host CLI Link][ADR-0218]             | Accepted |
 | ADR-0253 | 2026-12-30 | [Share One Overview and Prove Setup by State][ADR-0253]               | Accepted |
+| ADR-0254 | 2026-12-30 | [Edit Models in One Shared Editor][ADR-0254]                          | Accepted |
 
 [ADR-0157]: 0157-keep-the-react-front-end-and-design-contract.md
 [ADR-0158]: 0158-require-a-literal-host-and-allowed-origin-for-site-writes.md
@@ -537,6 +538,7 @@ The owner site: its front end, write protection, hosting and footer editing. 12 
 [ADR-0218]: 0218-sign-in-to-the-dashboard-with-a-host-cli-link.md
 [ADR-0182]: 0182-enforce-site-binding-footer-and-cron-guards.md
 [ADR-0253]: 0253-share-one-overview-and-prove-setup-by-state.md
+[ADR-0254]: 0254-edit-models-in-one-shared-editor.md
 
 ## Deployment
 
