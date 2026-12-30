@@ -1496,7 +1496,9 @@ it.each([
       await expect(page.locator('.dashboard-backdrop')).toBeVisible()
       await expect(page.locator('.dashboard-view')).toBeVisible()
       if (evidence) {
-        await expect(page.locator('.dashboard-view').getByText(/^Loading[^\n]*[….]$/)).toHaveCount(0)
+        // Profile Files stays mounted, hidden and unread until its tab is opened.
+        const loading = page.locator('.dashboard-view').getByText(/^Loading[^\n]*[….]$/)
+        await expect(loading.filter({ visible: true })).toHaveCount(0)
       }
       await expect
         .poll(() => page.locator('html').evaluate((element) => element.scrollWidth), {
