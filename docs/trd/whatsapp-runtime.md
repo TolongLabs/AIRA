@@ -172,6 +172,15 @@ could otherwise act as the owner. It compares the three that it really loaded wi
 refuses to mount the link credential in both cases. Preparation recreates the container when that credential or the
 session directory has been replaced, also by one with the same content.
 
+**Unknown is not absent.** A read proves something only when it returns content, or says that the entry is not there or
+is of another kind. Any other failure proves nothing: it never ends a binding, never opens the link and is never
+answered as if it had been read. A record that the core cannot read, also while it recovers, is [damaged
+state](#recovery-and-removal). The runtime reports a session that it cannot read as `unknown`.
+
+Two results of this rule are accepted. A Hermes receipt that cannot be read counts as an attached route, so it can end
+an open pairing, never a binding; the owner starts the pairing again. An event that arrives while the core cannot read
+its record is refused for good, so a pairing whose `linked` event met such a moment expires.
+
 **Doubt closes the link.** The core may answer `run` only while all of this holds: the stored record, read again for
 that answer, equals the one in memory, the latest synchronization of this runtime was judged completely, and no
 contradiction is open. A contradiction is a wrong account or a missing session. The core notes it before any step that
@@ -267,18 +276,23 @@ forgetting one would let its late reports count again.
 
 `POST /v3/aira/link/sync` runs once a second. The body is strict: `schemaVersion: 3`, `runtimeId`, `seq`, `bundleId`,
 `buildSha`, `phase` (`idle`, `pairing`, `paired`, `running` or `stopping`), `session`, `account`, `connected`,
-`attemptId` and `generation`. `session`, `account`, `attemptId` and `generation` are null when they do not apply. `seq`
-rises with each synchronization of one runtime; one that is not higher than the highest one seen from that runtime is
-refused with 409 `stale_event` and changes nothing. The answer is `desired` (`idle`, `pair`, `run` or `unlink`),
-`attemptId` and `generation`.
+`attemptId` and `generation`. `session`, `account`, `attemptId` and `generation` are null when they do not apply. A
+synchronization that cannot be read changes nothing when it names another runtime than the holder of the lease, or a
+`seq` that the holder has passed. Any other overtakes the holder's earlier judgement. `seq` rises with each
+synchronization of one runtime; one that is not higher than the highest one seen from that runtime is refused with 409
+`stale_event` and changes nothing. The answer is `desired` (`idle`, `pair`, `run` or `unlink`), `attemptId` and
+`generation`.
 
 - `session` is the attempt id that created the stored WhatsApp session. The runtime writes it beside the session when a
   pairing starts, and reports null without usable credentials: the fields that the pinned library needs to log in again
   must be present and well formed. The runtime creates that file exclusively, so it never replaces one that appeared
   after its own deletion; a start that finds one is tried again. A running bridge rewrites its credentials in place, so
-  an unreadable session is tolerated for five seconds only; after that the session is missing. The runtime checks the
-  complete session again right before every start in `run`. The core answers `run` only when `session` equals the
-  attempt of the binding.
+  credentials that are incomplete while a bridge runs are tolerated for five seconds only; after that the session is
+  missing. When a read of the session fails instead, the runtime repeats the last attempt id that it really read, for
+  five seconds at most and only while it has not changed the directory since, and then reports `unknown`. The core ends
+  nothing on `unknown` and answers `run` only on the attempt of the binding, so a running bridge stops and a binding
+  stays. The runtime checks the complete session again right before every start in `run`. The core answers `run` only
+  when `session` equals the attempt of the binding.
 - `account` is `{ id, attemptId, generation }`: an account that a bridge in `run` has shown, with the attempt and the
   generation of that bridge. The core judges it against the binding that this bridge ran for. A linked binding takes
   only a report with its own attempt and generation. A binding that a later attempt keeps without having linked again,
@@ -308,7 +322,7 @@ refused with 409 `stale_event` and changes nothing. The answer is `desired` (`id
   tries again, for a pairing until the attempt expires. An attempt fails only when its bridge really ended, the bundle
   is proven to differ or the session directory holds something that is not a session file. An interrupted deletion, a
   failed read of the bundle or another disk error ends nothing: the bridge stays stopped, the runtime reports nothing
-  and repeats the step after the next fresh answer.
+  and repeats the step after the next fresh answer. A code that cannot be drawn because of a disk error is skipped.
 - **New bundle:** after an update, a compatible runtime with a reviewed newer bundle keeps the binding, and the core
   stores the new bundle id.
 

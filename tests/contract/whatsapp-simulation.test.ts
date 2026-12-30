@@ -17,7 +17,12 @@ const faults = vi.hoisted(() => ({
   /** Where the next pairing start stands still, and what happens meanwhile. */
   pause: undefined as { at: 'deleted' | 'writing'; during: () => void } | undefined,
   /** A change to the session directory: a marker or a removal. */
-  changed: undefined as (() => void) | undefined
+  changed: undefined as (() => void) | undefined,
+  /** How many of the next reads of a session file fail as a disk would. */
+  sessionReads: 0,
+  /** One read of the record fails, after this many more. `failed` says that it did. */
+  record: undefined as { skip: number } | undefined,
+  failed: false
 }))
 vi.mock('node:fs', async (load) => {
   const fs = await load<typeof import('node:fs')>()
@@ -29,7 +34,25 @@ vi.mock('node:fs', async (load) => {
     faults.pause = undefined
     during()
   }
+  const failure = () => Object.assign(new Error('EIO'), { code: 'EIO' })
+  const read = (path: unknown) => {
+    if (faults.sessionReads > 0 && /\/session\/(creds|aira-attempt)\.json$/.test(String(path))) {
+      faults.sessionReads--
+      throw failure()
+    }
+  }
+  const readFileSync = ((...args: Parameters<typeof fs.readFileSync>) => {
+    read(args[0])
+    return fs.readFileSync(...args)
+  }) as typeof fs.readFileSync
   const openSync = ((path: string, ...rest: [number, number?]) => {
+    const reads = typeof rest[0] === 'number' && (rest[0] & fs.constants.O_CREAT) === 0
+    if (reads) read(path)
+    if (reads && faults.record && String(path).endsWith('/whatsapp.json') && faults.record.skip-- === 0) {
+      faults.record = undefined
+      faults.failed = true
+      throw failure()
+    }
     const creates = marker(path) && typeof rest[0] === 'number' && (rest[0] & fs.constants.O_CREAT) !== 0
     if (creates) stand('writing')
     const fd = fs.openSync(path, ...rest)
@@ -55,7 +78,7 @@ vi.mock('node:fs', async (load) => {
     fs.rmSync(path, options)
     if (String(path).includes('/session/') && String(path).endsWith('.json')) faults.changed?.()
   }
-  return { ...fs, openSync, fsyncSync, renameSync, rmSync }
+  return { ...fs, openSync, readFileSync, fsyncSync, renameSync, rmSync }
 })
 
 // Seeded random faults over the real link, the real runtime loop and the real client. Time and the network are
@@ -111,11 +134,19 @@ interface FakeBridge {
   die(code: number | null): void
 }
 
+interface Identity {
+  installationId: string
+  account: string
+  generation: number
+}
+const keyOf = (binding: Identity | null | undefined): string =>
+  binding ? `${binding.installationId}:${binding.account}:${binding.generation}` : ''
+
 interface Stored {
   reason: string | null
   state: string
-  binding?: { account: string; generation: number } | null
-  account?: string | null
+  installationId: string
+  binding?: Identity | null
   attemptId: string | null
   generation: number
   cleanup: boolean
@@ -132,23 +163,16 @@ interface Report {
   generation: number | null
 }
 
-/** A binding the core stored as linked. Its identity is the account and generation it got then, until it ends. */
+/** A binding the core stored as linked, under its full identity. */
 interface Grant {
-  account: string
-  generation: number
+  binding: Identity
   generations: Set<number>
   /** What happened to this binding that may end it. */
   causes: Set<string>
-  ended?: { restarts: number }
+  ended?: boolean
 }
 
-/** The bound account and the generation of its binding, in either record shape. */
-const boundTo = (record: Stored | undefined) =>
-  record?.binding !== undefined
-    ? record.binding
-    : record?.account
-      ? { account: record.account, generation: record.generation }
-      : null
+const boundTo = (record: Stored | undefined) => record?.binding ?? null
 
 /** The account a synchronization shows about this attempt, or null. */
 const shownAbout = (report: Report, attemptId: string | null): string | null =>
@@ -174,11 +198,12 @@ async function simulate(seed: number): Promise<void> {
   const grants: Grant[] = []
   let restarts = 0
   const open = () => grants.filter((grant) => !grant.ended)
+  const openFor = (binding: Identity | null) => open().find((grant) => keyOf(grant.binding) === keyOf(binding))
+  /** Faults after which a write is uncertain, so that the core may have to ask for the same ending again. */
+  let doubts = 0
   /** Notes why exactly this binding may end. Returns how to take the note back. */
-  function blame(cause: string, binding: { account: string; generation: number } | null | undefined): () => void {
-    const hit = open().filter(
-      (g) => !g.causes.has(cause) && g.account === binding?.account && g.generation === binding.generation
-    )
+  function blame(cause: string, binding: Identity | null | undefined): () => void {
+    const hit = open().filter((g) => !g.causes.has(cause) && keyOf(g.binding) === keyOf(binding))
     for (const grant of hit) grant.causes.add(cause)
     return () => {
       for (const grant of hit) grant.causes.delete(cause)
@@ -186,7 +211,7 @@ async function simulate(seed: number): Promise<void> {
   }
   /** A fault: the grant store fails once, before it has ended anything. */
   let failGrants = false
-  /** Accounts reported as linked: one call may store such a binding and end it before anything sees it. */
+  /** Bindings reported as linked: one call may store such a binding and end it before anything sees it. */
   const reported = new Set<string>()
   /** Generations whose bridge showed another account, and those that runtime 0 saw with the restart count. */
   const wrong = new Set<number>()
@@ -195,33 +220,39 @@ async function simulate(seed: number): Promise<void> {
   const heardAccounts = new Set<string>()
   /** Generations whose report reached the core while they were current. A newer pairing voids the others. */
   const heardWrong = new Set<number>()
+  /** The bindings whose grants have ended, with the faults so far. */
+  const completed = new Map<string, number>()
   const observe = () => {
     const record = stored()
     for (const generation of keptWrong.keys())
       if (record && record.generation > generation && !heardWrong.has(generation)) keptWrong.delete(generation)
     if (record?.state !== 'ready' && record?.state !== 'linked_unapproved') return
-    const { account, generation } = boundTo(record)!
-    if (grants.some((g) => g.account === account && g.ended && g.generations.has(record.generation))) return
-    const live = grants.find((g) => g.account === account && !g.ended)
-    reported.delete(account)
+    const binding = boundTo(record)!
+    const key = keyOf(binding)
+    if (grants.some((g) => keyOf(g.binding) === key && g.ended && g.generations.has(record.generation))) return
+    reported.delete(key)
+    const live = openFor(binding)
     if (live) live.generations.add(record.generation)
-    else grants.push({ account, generation, generations: new Set([record.generation]), causes: new Set() })
+    else grants.push({ binding, generations: new Set([record.generation]), causes: new Set() })
   }
-  function invalidated({ account, generation }: { account: string; generation: number }): void {
+  function invalidated(binding: Identity): void {
     if (failGrants) {
       failGrants = false
       throw new Error('the grant store is gone')
     }
-    const live = grants.find((g) => g.account === account && !g.ended)
-    if (!live && reported.delete(account)) return
-    if (!live) {
-      // A core restart forgets that the grants already ended, when the result could not be stored.
-      if (!grants.some((g) => g.account === account && g.ended && g.ended.restarts < restarts))
-        violate('grants ended twice or without a binding: ' + account)
+    const key = keyOf(binding)
+    const live = openFor(binding)
+    const unseen = reported.delete(key)
+    if (!live && !unseen) {
+      // Only exactly the same binding again, and only when a write may not have held.
+      const before = completed.get(key)
+      if (before === undefined) violate('grants ended without a binding: ' + key)
+      else if (before === doubts + restarts && !readOnly && !unreadable && !damaged) violate('grants ended twice')
       return
     }
-    live.ended = { restarts }
-    if (generation !== live.generation) violate('grants ended under another identity')
+    completed.set(key, doubts + restarts)
+    if (!live) return
+    live.ended = true
     if (!live.causes.size) violate('grants ended without cause')
   }
   // Contradictions the core was told about, by attempt. A restart forgets them (an accepted limit).
@@ -270,6 +301,22 @@ async function simulate(seed: number): Promise<void> {
       return false
     }
   }
+
+  /** The attempt of the session that is really on disk, whatever a read would say now. */
+  function onDisk(): string | null {
+    const failing = faults.sessionReads
+    faults.sessionReads = 0
+    try {
+      const creds = JSON.parse(readFileSync(join(session, 'creds.json'), 'utf8'))
+      return creds.me ? JSON.parse(readFileSync(join(session, 'aira-attempt.json'), 'utf8')).attemptId : null
+    } catch {
+      return null
+    } finally {
+      faults.sessionReads = failing
+    }
+  }
+  /** Since when the core has answered a report without a session. */
+  let heardNoSession = false
 
   /** The last synchronization the core answered, and when. */
   let accepted: (Report & { at: number; sentAt: number }) | undefined
@@ -326,7 +373,7 @@ async function simulate(seed: number): Promise<void> {
     if (linked) {
       const account = shownAbout(body, before.attemptId)
       const bound = boundTo(before)!.account
-      const lost = body.session !== before.attemptId
+      const lost = body.session !== 'unknown' && body.session !== before.attemptId
       if (lost || (account !== null && account !== bound)) contradicted.add(before.attemptId!)
     }
     const after = stored()
@@ -354,9 +401,24 @@ async function simulate(seed: number): Promise<void> {
     if (!link) return { response: respond(500, {}), refusal }
     try {
       if (event) {
-        const bound = boundTo(before)?.account
-        if (body['type'] === 'linked' && bound && body.account !== bound) undo = blame('account', boundTo(before))
-        if (body['type'] === 'linked') reported.add(body.account as string)
+        if (body['type'] === 'linked') {
+          const kept = boundTo(before ?? lastRead)
+          const same = kept?.account === body.account
+          const made = same
+            ? kept
+            : {
+                installationId: (before ?? lastRead)!.installationId,
+                account: body.account as string,
+                generation: body['generation'] as number
+              }
+          const added = !reported.has(keyOf(made))
+          reported.add(keyOf(made))
+          const unblame = kept && !same ? blame('account', kept) : () => {}
+          undo = () => {
+            unblame()
+            if (added) reported.delete(keyOf(made))
+          }
+        }
         judgedEvent = false
         link.event(body)
         judgedEvent = true
@@ -390,10 +452,15 @@ async function simulate(seed: number): Promise<void> {
         const held = before ?? lastRead
         const linked = held?.state === 'ready' || held?.state === 'linked_unapproved'
         const kept = boundTo(held)
-        if (linked && body.session !== held.attemptId) undos.push(blame('session', kept))
+        // The core ignores a report without a bridge in its start window, and one that does not hold the lease.
+        const windowed = Date.now() - openedAt < 10_000 && !['pairing', 'running', 'stopping'].includes(body.phase)
+        const other = accepted && accepted.runtimeId !== body.runtimeId && Date.now() - accepted.at < 10_000
+        const ignored = windowed || other === true || body['schemaVersion'] !== 3
+        if (!ignored && linked && body.session !== 'unknown' && body.session !== held.attemptId)
+          undos.push(blame('session', kept))
         // Another account counts against the binding that its bridge ran for, and no other.
         const shows = typeof body.account === 'object' ? body.account : null
-        if (held && kept && shows && shows.id !== kept.account) {
+        if (!ignored && held && kept && shows && shows.id !== kept.account) {
           const current = shows.attemptId === held.attemptId && shows.generation === held.generation
           const earlier = !linked && shows.generation >= kept.generation && shows.generation < held.generation
           if (current || earlier) undos.push(blame('wrong account', kept))
@@ -407,8 +474,9 @@ async function simulate(seed: number): Promise<void> {
         if ((body['seq'] as number) <= top) violate('an overtaken report was judged')
         const seen = typeof body.account === 'object' ? body.account : null
         const current = seen && seen.generation === before?.generation && seen.id !== boundTo(before)?.account
-        if (current && own === 0) heardWrong.add(seen.generation)
-        if (seen) heardAccounts.add(seen.id)
+        if (!ignored && current && own === 0) heardWrong.add(seen.generation)
+        if (!ignored && seen) heardAccounts.add(seen.id)
+        if (!ignored && body.session === null) heardNoSession = true
         response = respond(200, answer)
         heard(body, answer.desired, before, sentAt)
       }
@@ -418,7 +486,7 @@ async function simulate(seed: number): Promise<void> {
       if (event) judgedEvent = false
       if (!(error instanceof LinkError)) return { response: respond(500, {}), refusal }
       // What was refused gives no reason to end anything: every refused event, and a report that was not looked at.
-      if (event || ['stale_event', 'runtime_conflict', 'starting'].includes(error.code)) undo()
+      if (event || ['invalid_body', 'stale_event', 'runtime_conflict', 'starting'].includes(error.code)) undo()
       if (event && error.code !== 'starting' && error.code !== 'runtime_conflict') refusal = error.code
       if (refusal) judgedEvent = true
       response = respond(error.status, { error: { code: error.code } })
@@ -443,6 +511,7 @@ async function simulate(seed: number): Promise<void> {
       const said = typeof body.account === 'object' ? body.account : null
       if (!event && body.connected && said && body.phase === 'running' && live && live.account !== said.id)
         violate('connected said of another bridge')
+      if (!event && body.session === null && onDisk() !== null) violate('a session reported missing that is there')
       if (!event && body.phase === 'pairing' && own === 0) lastPairing = body
       if (!event && body.phase === 'running' && body.connected && own === 0) lastRunning = body
       if (own === 0 && (event ? holdEvent === body['type'] : holdSyncs > 0)) {
@@ -737,6 +806,7 @@ async function simulate(seed: number): Promise<void> {
   let readOnly = false
   const writable = (value: boolean) => {
     readOnly = !value
+    if (!value) doubts++
     chmodSync(directory, value ? 0o700 : 0o500)
   }
   let damaged: { path: string; text: string } | undefined
@@ -838,6 +908,7 @@ async function simulate(seed: number): Promise<void> {
         if (bridge.mode !== 'pair' || damaged || unreadable || !existsSync(recordPath)) return
         // The record cannot be read at about the time the other runtime may take over.
         await settle(9_000 + rng.below(1_000))
+        doubts++
         unreadable = true
         chmodSync(recordPath, 0)
         await settle(rng.below(2_000))
@@ -972,6 +1043,7 @@ async function simulate(seed: number): Promise<void> {
       'the core dies while grants end',
       async () => {
         if (!coreUp || !open().length) return
+        doubts++
         failGrants = true
         unlinkNow()
         failGrants = false
@@ -1029,6 +1101,7 @@ async function simulate(seed: number): Promise<void> {
         later(repair)
         const path = rng.chance(0.5) ? recordPath : tokenPath
         if (!existsSync(path)) return
+        doubts++
         damaged = { path, text: readFileSync(path, 'utf8') }
         const restore = readOnly
         if (restore) writable(true)
@@ -1041,6 +1114,7 @@ async function simulate(seed: number): Promise<void> {
       'unreadable record',
       () => {
         if (damaged || unreadable || !existsSync(recordPath)) return
+        doubts++
         unreadable = true
         chmodSync(recordPath, 0)
         later(readable)
@@ -1095,6 +1169,63 @@ async function simulate(seed: number): Promise<void> {
       }
     ],
     [
+      4,
+      'a failed write and then no session',
+      async () => {
+        const bridge = alive().find((b) => b.mode === 'run' && b.runtime === 0 && !b.stopping)
+        const held = stored()
+        if (!bridge || nets[0]!.down || runtimes[1] || damaged || unreadable || readOnly || loseAnswer || slow) return
+        if (held?.state !== 'ready') return
+        const core = restarts
+        writable(false)
+        bridge.die(1)
+        await settle(1_500)
+        // No owner request from here on: it would finish the write first.
+        heardNoSession = false
+        faults.sessionReads = 0
+        rmSync(join(session, 'creds.json'), { force: true })
+        await settle(2_500)
+        writable(true)
+        await settle(2_500)
+        if (core === restarts && heardNoSession && openFor(boundTo(held))) violate('a missing session left the grants')
+      }
+    ],
+    [
+      4,
+      'a session read that fails',
+      () => {
+        faults.sessionReads = 1 + rng.below(4)
+      }
+    ],
+    [
+      4,
+      'a recovery that cannot read',
+      () => {
+        if (!coreUp || !link || damaged || unreadable || readOnly) return
+        const state = owner((core) => core.view())?.state
+        writable(false)
+        if (state === 'ready') unlinkNow()
+        else owner((core) => core.cancel({ attemptId: core.view().attemptId }))
+        writable(true)
+        // The integrity check reads the record once. The next read is the recovery's.
+        faults.record = { skip: 1 }
+        faults.failed = false
+        const answer = owner((core) => core.view())
+        faults.record = undefined
+        if (faults.failed && answer) violate('an answer over a recovery that could not read')
+      }
+    ],
+    [
+      4,
+      'a garbled report of another runtime',
+      () => {
+        if (!lastRunning || !owner((core) => core.view())?.online) return
+        deliver({ ...lastRunning, runtimeId: randomUUID(), schemaVersion: 2 }, false, 1)
+        if (owner((core) => core.view())?.online === false)
+          violate('a garbled report of another runtime closed the link')
+      }
+    ],
+    [
       5,
       'two handoffs around a failed pairing',
       async () => {
@@ -1126,7 +1257,7 @@ async function simulate(seed: number): Promise<void> {
         await settle(2_500)
         if (fails) writable(true)
         await settle(2_500)
-        const survived = open().some((g) => g.account === binding.account && g.generation === binding.generation)
+        const survived = openFor(binding) !== undefined
         if (core === restarts && heardAccounts.has(other) && survived) violate('a late report left the grants')
       }
     ]
@@ -1221,6 +1352,8 @@ async function simulate(seed: number): Promise<void> {
     frozen.length = 0
     spawnFails = 0
     faults.pause = undefined
+    faults.sessionReads = 0
+    faults.record = undefined
     if (!link) {
       restarts++
       openCore()
@@ -1239,9 +1372,7 @@ async function simulate(seed: number): Promise<void> {
     if (record?.cleanup) violate('session cleanup never confirmed')
     for (const grant of open()) {
       // Grants stay only with exactly the binding that the record still holds.
-      const kept = boundTo(record)
-      if (grant.account !== kept?.account || grant.generation !== kept.generation)
-        violate('grants never ended: ' + grant.account)
+      if (keyOf(grant.binding) !== keyOf(boundTo(record))) violate('grants never ended: ' + keyOf(grant.binding))
       // Unless the core restarted and could not have stored it, a wrong account that was seen ends them.
       if ([...grant.generations].some((generation) => keptWrong.get(generation) === restarts))
         violate('grants survived a wrong account')
@@ -1251,6 +1382,8 @@ async function simulate(seed: number): Promise<void> {
     faults.removals = undefined
     faults.pause = undefined
     faults.changed = undefined
+    faults.sessionReads = 0
+    faults.record = undefined
     readable()
     if (readOnly) writable(true)
     await stopRuntime(0)

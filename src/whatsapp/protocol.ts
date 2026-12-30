@@ -54,8 +54,11 @@ export const syncSchema = z.strictObject({
   bundleId: bundleIdSchema,
   buildSha: z.string().min(1).max(64),
   phase,
-  /** The attempt that created the stored session, or null without usable credentials. */
-  session: z.uuid().nullable(),
+  /**
+   * The attempt that created the stored session, or null without usable credentials. `unknown`: it could not be read,
+   * which proves nothing.
+   */
+  session: z.union([z.uuid(), z.literal('unknown')]).nullable(),
   /**
    * An account that a bridge in `run` has shown, with the attempt and generation of that bridge. It is judged against
    * that binding only, and proves nothing about a bridge that runs now.

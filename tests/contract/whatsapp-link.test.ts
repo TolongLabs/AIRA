@@ -1623,6 +1623,78 @@ describe('managed WhatsApp routes', () => {
     expect(invalidated).toEqual([bound(ACCOUNT, 1)])
   })
 
+  it('ends the stored binding when a session goes missing behind a result still to be stored', () => {
+    const { root, link, ready, send, sync, invalidated } = setup()
+    const { attemptId } = ready()
+    const directory = join(root, 'standalone')
+    chmodSync(directory, 0o500)
+    try {
+      expect(() => send({ type: 'failed', reason: 'bridge_exited' })).toThrow()
+      expect(sync({ session: null }).desired).toBe('idle')
+    } finally {
+      chmodSync(directory, 0o700)
+    }
+    sync({ session: attemptId })
+    expect(link.view()).toMatchObject({ state: 'unlinked', reason: 'session_missing', account: null })
+    expect(invalidated).toEqual([bound(ACCOUNT, 1)])
+  })
+
+  it('ends nothing and runs nothing while the runtime cannot read its session', () => {
+    const { link, ready, sync, invalidated } = setup()
+    const { attemptId } = ready()
+    expect(sync({ session: 'unknown' }).desired).toBe('idle')
+    expect(link.view()).toMatchObject({ state: 'ready', online: false, attemptId })
+    expect(invalidated).toEqual([])
+    expect(sync().desired).toBe('run')
+  })
+
+  it('refuses every answer when a recovery cannot read the record', () => {
+    const { root, link, runtimeId, linked, sync, invalidated } = setup()
+    const attemptId = linked()
+    const directory = join(root, 'standalone')
+    chmodSync(directory, 0o500)
+    try {
+      expect(() => link.cancel({ attemptId })).toThrow()
+    } finally {
+      chmodSync(directory, 0o700)
+    }
+    // The integrity check reads the record and the credential. The third open is the recovery's read.
+    const report = syncBody(runtimeId, { session: attemptId })
+    for (const run of [
+      () => link.view(),
+      () => link.code({ attemptId }),
+      () => link.confirm({ attemptId }),
+      () => link.sync(report)
+    ]) {
+      disk.failOpen = 3
+      disk.failed = false
+      expect(refusal(run)).toEqual(UNAVAILABLE)
+      expect(disk.failed).toBe(true)
+    }
+    expect(invalidated).toEqual([])
+    sync()
+    expect(link.view()).toMatchObject({ state: 'cancelled' })
+  })
+
+  it('changes nothing on a refused synchronization of another runtime', () => {
+    const { link, runtimeId, ready, connected } = setup()
+    const { attemptId } = ready()
+    const late = syncBody(runtimeId, { session: attemptId })
+    connected()
+    const other = syncBody(randomUUID(), { session: null })
+    for (const body of [
+      { ...other, schemaVersion: 2 },
+      { runtimeId: randomUUID() },
+      // An earlier report of the holder itself, garbled on its way.
+      { ...late, schemaVersion: 2 }
+    ]) {
+      expect(refusal(() => link.sync(body))).toEqual([400, 'invalid_body'])
+      expect(link.view(), JSON.stringify(body)).toMatchObject({ state: 'ready', online: true })
+    }
+    expect(refusal(() => link.sync({ ...syncBody(runtimeId), schemaVersion: 2 }))).toEqual([400, 'invalid_body'])
+    expect(link.view().online).toBe(false)
+  })
+
   it('ends the grants of every binding that one recovery overtakes', () => {
     const { root, link, runtimeId, invalidated, ready, send, pair } = setup()
     ready()
