@@ -68,6 +68,8 @@ export default function SelectionTable<T>({
   const [pendingId, setPendingId] = useState<string | null>(null)
   const [runningId, setRunningId] = useState<string | null>(null)
   const [result, setResult] = useState<ActionResult | null>(null)
+  // Checkboxes appear only when there is something to do with a selection.
+  const selectable = bulkActions.length > 0
   const statusId = useId()
   const headerBox = useRef<HTMLInputElement>(null)
   const cancelButton = useRef<HTMLButtonElement>(null)
@@ -195,29 +197,37 @@ export default function SelectionTable<T>({
   }
 
   return (
-    <section className="selection-table" data-selected={selected.size > 0} aria-label={caption} onKeyDown={onKeyDown}>
+    <section
+      className="selection-table"
+      data-selectable={selectable}
+      data-selected={selected.size > 0}
+      aria-label={caption}
+      onKeyDown={onKeyDown}
+    >
       <div className="selection-scroll">
         <table aria-describedby={statusId}>
           <caption className="sr-only">{caption}</caption>
           <thead>
             <tr>
-              <th scope="col">
-                <span className="selection-check">
-                  <input
-                    ref={headerBox}
-                    type="checkbox"
-                    checked={allVisible}
-                    disabled={!visibleKeys.length}
-                    onChange={(e) => toggleVisible(e.target.checked, e.currentTarget)}
-                    aria-label={
-                      visibleKeys.length
-                        ? `Select this page (${visibleSelected.length} of ${visibleKeys.length} selected)`
-                        : 'Select this page (no rows)'
-                    }
-                  />
-                  <span aria-hidden="true" />
-                </span>
-              </th>
+              {selectable && (
+                <th scope="col">
+                  <span className="selection-check">
+                    <input
+                      ref={headerBox}
+                      type="checkbox"
+                      checked={allVisible}
+                      disabled={!visibleKeys.length}
+                      onChange={(e) => toggleVisible(e.target.checked, e.currentTarget)}
+                      aria-label={
+                        visibleKeys.length
+                          ? `Select this page (${visibleSelected.length} of ${visibleKeys.length} selected)`
+                          : 'Select this page (no rows)'
+                      }
+                    />
+                    <span aria-hidden="true" />
+                  </span>
+                </th>
+              )}
               {columns.map((col) => (
                 <th key={col.id} scope="col" data-column={col.id}>
                   {col.header}
@@ -231,17 +241,19 @@ export default function SelectionTable<T>({
               const checked = selected.has(key)
               return (
                 <tr key={key}>
-                  <td>
-                    <span className="selection-check">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => toggleRow(key, e.target.checked, e.currentTarget)}
-                        aria-label={'Select ' + labelFor(key)}
-                      />
-                      <span aria-hidden="true" />
-                    </span>
-                  </td>
+                  {selectable && (
+                    <td>
+                      <span className="selection-check">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => toggleRow(key, e.target.checked, e.currentTarget)}
+                          aria-label={'Select ' + labelFor(key)}
+                        />
+                        <span aria-hidden="true" />
+                      </span>
+                    </td>
+                  )}
                   {columns.map((col) => (
                     <td key={col.id} data-column={col.id}>
                       {col.render(row)}

@@ -184,6 +184,10 @@
   display: block;
   color: var(--muted);
 }
+.dashboard-shell .agent-access .agent-request {
+  color: var(--accent);
+  font-weight: 600;
+}
 .dashboard-shell .agent-access .agent-actions {
   display: flex;
   flex-wrap: wrap;
@@ -198,7 +202,7 @@
   }
   .dashboard-shell .agent-access .selection-table tr {
     display: grid;
-    grid-template-columns: 44px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     align-items: center;
   }
   .dashboard-shell .agent-access .selection-table th[data-column]:not([data-column='person']) {
@@ -209,10 +213,12 @@
     overflow: hidden;
   }
   .dashboard-shell .agent-access .selection-table td[data-column] {
-    grid-column: 2;
     width: auto;
     padding: 4px;
     box-shadow: none;
+  }
+  .dashboard-shell .agent-access .selection-table td:empty {
+    display: none;
   }
   .dashboard-shell .agent-access .selection-table td[data-column='last']::before {
     content: 'Last used ';

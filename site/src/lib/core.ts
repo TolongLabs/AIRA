@@ -218,7 +218,7 @@ function post<T>(path: string, body: unknown): Promise<T> {
   })
 }
 
-export type AgentChange = 'allow' | 'remove' | 'disconnect' | 'clear_conflict'
+export type AgentChange = 'allow' | 'remove' | 'disconnect' | 'clear_conflict' | 'decline' | 'block' | 'unblock'
 export interface AgentPerson {
   subjectId: string
   name: string
@@ -228,6 +228,7 @@ export interface AgentPerson {
   apps: number
   lastUsedAt: string | null
   conflicted: boolean
+  request: { state: 'pending' | 'blocked'; at: string } | null
 }
 export interface AgentDashboard {
   status: {
@@ -239,10 +240,21 @@ export interface AgentDashboard {
   }
   people: AgentPerson[]
 }
+const requestListeners = new Set<(count: number) => void>()
+/** Reports how many people wait for agent access whenever that list is read, so the tab can show it. */
+export function onAgentRequests(listener: (count: number) => void) {
+  requestListeners.add(listener)
+  return () => void requestListeners.delete(listener)
+}
+function announceRequests(data: AgentDashboard) {
+  const count = data.people.filter((p) => p.request?.state === 'pending').length
+  for (const listener of requestListeners) listener(count)
+  return data
+}
 export const core = {
-  agents: () => call<AgentDashboard>('/api/agents'),
-  changeAgentPerson: (id: string, change: AgentChange) =>
-    put<AgentDashboard>('/api/agents/people/' + encodeURIComponent(id), { change }),
+  agents: () => call<AgentDashboard>('/api/agents').then(announceRequests),
+  changeAgentPerson: (id: string, change: AgentChange, requestedAt?: string) =>
+    put<AgentDashboard>('/api/agents/people/' + encodeURIComponent(id), { change, requestedAt }).then(announceRequests),
   health: () => call<CoreHealth>('/api/health'),
   senders: (id: string) =>
     call<{ senders: { id: string; label: string | null }[] }>('/api/chats/' + encodeURIComponent(id) + '/senders'),
@@ -302,6 +314,7 @@ export function reasonText(error: unknown): string {
     stale_revision: 'Settings changed in another session. Reload to compare before saving again.',
     revision_required: 'This form needs a fresh revision. Reload to compare before saving again.',
     pack_lines_missing: 'Add agent lines in Character Studio or choose a character that has them.',
+    stale_request: 'This request has changed. Refresh the list and decide again.',
     unknown_person: 'This person is no longer available. Refresh the list.',
     invalid_setting: 'That value is not allowed for this setting.',
     unknown_character: 'That character is not loaded.',
