@@ -1,0 +1,176 @@
+{
+  "runs": [
+    {
+      "check_suite_id": 142365220231,
+      "event": "pull_request",
+      "head_branch": "topic",
+      "head_repository": "example/repo",
+      "head_sha": "HEAD",
+      "id": 52641185885,
+      "path": ".github/workflows/pr-header.yml",
+      "prs": [],
+      "run_attempt": 1,
+      "run_number": 953
+    },
+    {
+      "check_suite_id": 142365220565,
+      "event": "pull_request",
+      "head_branch": "topic",
+      "head_repository": "example/repo",
+      "head_sha": "HEAD",
+      "id": 52641185987,
+      "path": ".github/workflows/ci.yml",
+      "prs": [],
+      "run_attempt": 1,
+      "run_number": 1257
+    }
+  ],
+  "jobs": [
+    {
+      "conclusion": "success",
+      "head_sha": "HEAD",
+      "id": 162903118115,
+      "name": "PR header",
+      "run_attempt": 1,
+      "run_id": 52641185885,
+      "status": "completed"
+    },
+    {
+      "conclusion": "success",
+      "head_sha": "HEAD",
+      "id": 162903118365,
+      "name": "image-scope",
+      "run_attempt": 1,
+      "run_id": 52641185987,
+      "status": "completed"
+    },
+    {
+      "conclusion": "success",
+      "head_sha": "HEAD",
+      "id": 162903118714,
+      "name": "site",
+      "run_attempt": 1,
+      "run_id": 52641185987,
+      "status": "completed"
+    },
+    {
+      "conclusion": "success",
+      "head_sha": "HEAD",
+      "id": 162903118753,
+      "name": "scan",
+      "run_attempt": 1,
+      "run_id": 52641185987,
+      "status": "completed"
+    },
+    {
+      "conclusion": "success",
+      "head_sha": "HEAD",
+      "id": 162903118813,
+      "name": "check",
+      "run_attempt": 1,
+      "run_id": 52641185987,
+      "status": "completed"
+    },
+    {
+      "conclusion": "success",
+      "head_sha": "HEAD",
+      "id": 162904263950,
+      "name": "image",
+      "run_attempt": 1,
+      "run_id": 52641185987,
+      "status": "completed"
+    },
+    {
+      "conclusion": "success",
+      "head_sha": "HEAD",
+      "id": 162904304825,
+      "name": "images-ok",
+      "run_attempt": 1,
+      "run_id": 52641185987,
+      "status": "completed"
+    },
+    {
+      "conclusion": "skipped",
+      "head_sha": "HEAD",
+      "id": 162905555710,
+      "name": "deploy",
+      "run_attempt": 1,
+      "run_id": 52641185987,
+      "status": "completed"
+    }
+  ],
+  "checks": [
+    {
+      "app_id": 15368,
+      "conclusion": "skipped",
+      "head_sha": "HEAD",
+      "id": 162905555710,
+      "name": "deploy",
+      "status": "completed",
+      "suite_id": 142365220565
+    },
+    {
+      "app_id": 15368,
+      "conclusion": "success",
+      "head_sha": "HEAD",
+      "id": 162904304825,
+      "name": "images-ok",
+      "status": "completed",
+      "suite_id": 142365220565
+    },
+    {
+      "app_id": 15368,
+      "conclusion": "success",
+      "head_sha": "HEAD",
+      "id": 162904263950,
+      "name": "image",
+      "status": "completed",
+      "suite_id": 142365220565
+    },
+    {
+      "app_id": 15368,
+      "conclusion": "success",
+      "head_sha": "HEAD",
+      "id": 162903118813,
+      "name": "check",
+      "status": "completed",
+      "suite_id": 142365220565
+    },
+    {
+      "app_id": 15368,
+      "conclusion": "success",
+      "head_sha": "HEAD",
+      "id": 162903118753,
+      "name": "scan",
+      "status": "completed",
+      "suite_id": 142365220565
+    },
+    {
+      "app_id": 15368,
+      "conclusion": "success",
+      "head_sha": "HEAD",
+      "id": 162903118714,
+      "name": "site",
+      "status": "completed",
+      "suite_id": 142365220565
+    },
+    {
+      "app_id": 15368,
+      "conclusion": "success",
+      "head_sha": "HEAD",
+      "id": 162903118365,
+      "name": "image-scope",
+      "status": "completed",
+      "suite_id": 142365220565
+    },
+    {
+      "app_id": 15368,
+      "conclusion": "success",
+      "head_sha": "HEAD",
+      "id": 162903118115,
+      "name": "PR header",
+      "status": "completed",
+      "suite_id": 142365220231
+    }
+  ]
+}

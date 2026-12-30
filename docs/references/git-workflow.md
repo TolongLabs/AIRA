@@ -52,19 +52,29 @@ bun scripts/review-gate.ts landed --record record.json --commit <sha on main>
 - **Facts** come from GitHub and Git, never from the reviewer: repository, number, author, latest pusher, full head
   and base commits, the tree a rebase merge would produce, the changed files, and a digest of the review policy on the
   base commit.
-- **The reviewer adds** who they are (a person, or a machine session with its role and job id), the changed interfaces, the
-  tests they relied on, the strongest counterexample they tried, open findings, and `pass` or `reject`.
+- **The reviewer adds** who they are (a person's login, or a machine session's role, session id and job id, all
+  three), the changed interfaces, the tests they relied on, the strongest counterexample they tried, open findings,
+  and `pass` or `reject`.
 - **`check` reads the live state again and holds by default.** It answers `proceed` only when every fact is unchanged, the
-  verdict is `pass` with no open finding, the reviewer is independent, all six required checks passed on that head, and
-  no conversation is open.
+  verdict is `pass` with no open finding, the reviewer is independent, all six required checks passed on that head, no
+  conversation is open and GitHub reports the pull request mergeable.
+- **One snapshot.** Head, base, draft state, mergeability, latest pusher and conversations are read at the start and
+  again immediately before the answer, and every thread page must agree. A change holds with `changed_during_check`.
+  A `proceed` is valid only while base and head are unchanged, and the merge command must pin the head
+  (`gh pr merge --match-head-commit <sha>`). The tool does not merge.
+- **A check comes from its workflow, not its name.** `check`, `site`, `scan`, `image` and `images-ok` are jobs of
+  `.github/workflows/ci.yml`; `PR header` is a job of `.github/workflows/pr-header.yml`. Each is read from the current
+  attempt of that workflow's newest `pull_request` run for the reviewed head and branch, for this pull request where
+  GitHub names one. A same-named check from anywhere else, two candidates, or an incomplete or miscounted list holds.
 - **Independent** means a person who is neither the author nor the latest pusher, or a machine session other than the ones
   that wrote or integrated the change. An outside contribution needs a person. A machine pass is a machine review. The
   owner still decides to merge.
 - **These never count:** a comment, a label, approval to run a fork's workflows, a check from an unexpected source, a
   skipped or missing check, or a record that names another pull request.
 - Release, graph, urgent and mixed changes follow the same rule. After two rejected rounds, the owner decides how to go on.
-- **`landed` compares trees.** A rebase makes new commits, so it compares contents. On a difference, stop publication and
-  deployment and keep both trees for the correction.
+- **`landed` compares trees only.** A rebase makes new commits, so it compares contents. It answers `same_tree` or
+  `different_tree`, never `proceed`, and holds for a record that is not a `pass` or has open findings. On a difference,
+  stop publication and deployment and keep both trees for the correction.
 
 The tool checks a record. It cannot prove who wrote the file, and GitHub does not run it as a required check. Until a
 separate trusted App reports it, this is a local hold, not server enforcement, and automatic merging stays off.
