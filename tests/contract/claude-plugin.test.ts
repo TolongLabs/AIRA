@@ -133,6 +133,11 @@ describe.skipIf(!posix || !has('curl') || spawnSync('openssl', ['version']).stat
     expect(seen).toEqual([expected, expected])
   })
 
+  it('takes the first session id, not a nested one', async () => {
+    await end(`{"session_id":"${id}","agent":{"session_id":"nested-session"}}`, origin(secure))
+    expect(seen).toEqual([{ ...sent, body: `{"client_session_id":"${id}"}` }])
+  })
+
   it('ignores a curl configuration file that would follow redirects', async () => {
     writeFileSync(join(dir, '.curlrc'), 'location\nverbose\n')
     answer = (res) => res.writeHead(307, { Location: origin(other) + '/sessions/leave' }).end()

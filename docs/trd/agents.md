@@ -94,7 +94,8 @@ messages, shares and numbers stay. The session's next tool call makes it active 
 
 A person with a leaked id can show that session as not active until its next call, which also replaces its “Needs You”
 or “Stopped” label, and nothing else. They cannot read it or learn whether the id exists. The seven-day expiry and the
-replacement of a session idle for a day can come at most 30 minutes sooner, and a confirmation card can warn that the
+replacement of a session idle for a day can come at most 30 minutes sooner (a server clock that is set back between two
+calls can add that step once more), and a confirmation card can warn that the
 session was last seen 30 minutes ago. A stranger who fills the total limit can stop real exit signals. Those sessions
 then move after 30 quiet minutes.
 

@@ -11,7 +11,10 @@ case $url in https://?*) ;; *) exit 0 ;; esac
 case ${url#https://} in *[!A-Za-z0-9._:-]*) exit 0 ;; esac
 
 case $input in '{'*'}') ;; *) exit 0 ;; esac
-id=$(printf '%s' "$input" | tr -d '\r\n' | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+# The first "session_id" key is Claude Code's own; a later one could belong to a nested object.
+rest=${input#*'"session_id"'}
+[ "$rest" != "$input" ] || exit 0
+id=$(printf '%s' "$rest" | tr -d '\r\n' | sed -n 's/^[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
 # The characters and length check_in accepts, so the id needs no escaping below.
 case $id in *[!A-Za-z0-9._:-]*) exit 0 ;; esac
 [ "${#id}" -ge 8 ] && [ "${#id}" -le 128 ] || exit 0
