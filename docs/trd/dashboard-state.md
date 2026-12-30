@@ -236,26 +236,41 @@ an answer that is older than the one shown, and keeps the draft of a stale save 
 adapter keeps its own save and apply behaviour. A failed host settings read shows Unknown, keeps a pending Apply
 control and reports the read error separately.
 
-The 60 seconds cover the activation request too: after them the page reads again on request and ignores a late answer.
-An activation that times out shows Unknown, also after an earlier failure. So does a refused stale save until a new
-readback arrives.
+One validator judges every standalone configuration answer, read or write: the required properties of every role, the
+credential flags, the prices and the agreement of revisions, configuration and activation. A write answer must also
+name the revision that write produced or asked for. Anything else is a failed answer. It changes no baseline, clears no
+draft and no typed key, and the page shows Unknown until a new readback. A status answer has its own validator; one that
+fails it counts as an unavailable status and leaves the editor as it is.
+
+The 60 seconds cover the write requests too. After them the page ignores their answers and every read that began
+before the deadline, and a request that was waiting for sign-in is not sent again. A timeout outranks what was read
+before it, until a new readback. An activation that times out shows Unknown, also after an earlier failure. So does
+every refused or lost write until it has been read again.
+
+A refused owner credential withdraws the configuration, status and balance from the page. It ends the writes and reads
+in flight: none is sent again and no answer of theirs counts. The draft stays in memory and returns after sign-in.
 
 A standalone draft moves onto a newer revision only when the other session changed no role that the owner changed,
 where a typed key counts as a change. Then the page offers **Save my draft over the new revision**. When both changed
-the same role, it shows the differing fields, keeps the draft visible to copy from and offers only **Discard draft**. A
+the same role, it shows the differing fields, keeps the draft visible to copy from and offers only **Discard draft**,
+without Apply or Reset. A
 key, an image choice and an on or off state are never combined with a target that the owner did not see. An image choice
 belongs to one exact provider, model and endpoint.
 
 When the owner changes the provider or endpoint of a role with a saved key and types no new key, the page says next to
 the key field that the saved key would be sent to the new endpoint. It saves only after the owner chooses to keep it,
-enters another or removes it. On a role without a saved target, leaving Anthropic clears the untouched recommended
-endpoint.
+enters another or removes it. A typed key belongs to the provider and endpoint it was typed for: on a change the page
+clears it and says so. A key that leaves the page with its field no longer counts. A typed key alone edits an empty
+role, and a role without a model and an endpoint is not sent. On a role without a saved target, leaving Anthropic clears
+the untouched recommended endpoint.
 
 The draft keeps the last complete valid readback. The page refuses to save while the newest readback is invalid or
-incomplete, and after a capability it offered earlier in the same visit (image input or the media role) disappears,
-because an older writer could drop those settings. A card is **Configured** only when the core runs that model: without
-a primary key neither role runs. A card shows a model status only when the status answer names the applied revision and
-the card's model.
+incomplete. It refuses every write, Save and Apply, while a capability that any accepted answer offered earlier in the
+same visit (image input or the media role) is missing, because an older writer could drop those settings. A card is
+**Configured** only when the core runs that model: without a primary key neither role runs. A card shows a model status
+only when the status answer names the applied revision and the card's model. A host card too shows a status only for its
+own model, and drops it when the applied settings change. The host page shows Unknown whenever the settings read fails,
+on the first load and while applying.
 
 On a standalone page the model status shows the last call only. The live check of
 [Model Status](site.md#model-status) runs when the owner presses **Refresh status**, never on opening the page or

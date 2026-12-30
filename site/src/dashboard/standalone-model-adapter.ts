@@ -99,6 +99,10 @@ function readRole(draft: ModelDraft, role: ReplyRole): RoleValues {
   }
 }
 
+/** A key belongs to the provider and endpoint it was entered for. */
+export const sameEndpoint = (a: { provider: string; baseUrl: string }, b: { provider: string; baseUrl: string }) =>
+  a.provider.trim() === b.provider.trim() && a.baseUrl.trim() === b.baseUrl.trim()
+
 const sameTarget = (a: RoleValues, b: { provider: string; model: string; baseUrl: string }) =>
   a.provider.trim() === b.provider.trim() && a.model.trim() === b.model.trim() && a.baseUrl.trim() === b.baseUrl.trim()
 
@@ -118,8 +122,7 @@ export function editRole(draft: ModelDraft, role: ReplyRole, patch: Partial<Role
   const next = formRole({ ...draft, [role]: edit }, role)
   // An explicit image choice and a choice about the saved key belong to one target.
   if (!sameTarget(next, before)) delete edit.imageInput
-  if (next.provider.trim() !== before.provider.trim() || next.baseUrl.trim() !== before.baseUrl.trim())
-    delete edit.keepKey
+  if (!sameEndpoint(next, before)) delete edit.keepKey
   return { ...draft, [role]: edit }
 }
 
@@ -148,7 +151,7 @@ export function movesSavedKey(draft: ModelDraft, role: ReplyRole, typed: Typed =
   const values = formRole(draft, role)
   const target = draft.saved?.[role]
   if (!values.enabled || !target?.credentialConfigured || values.clearKey || typed[role]) return false
-  return values.provider.trim() !== target.provider || values.baseUrl.trim() !== target.baseUrl
+  return !sameEndpoint(values, target)
 }
 
 export function priceProblem(draft: ModelDraft): string | null {
@@ -174,8 +177,8 @@ function roleInput(
   const values = formRole(draft, role)
   if (!values.enabled) return null
   const target = draft.saved?.[role]
-  // A saved revision without this role, and no edit of it: it stays disabled.
-  if (!target && draft.revision !== null && Object.keys(draft[role]).length === 0) return null
+  // A saved revision without this role, and no edit of it and no typed key: it stays disabled.
+  if (!target && draft.revision !== null && Object.keys(draft[role]).length === 0 && !key) return null
   const read = readRole(draft, role)
   const text = (field: (typeof textFields)[number]) =>
     values[field] === read[field] ? read[field] : values[field].trim()
@@ -224,6 +227,11 @@ export const capabilities = (state: StandaloneConfigState): Capabilities => ({
   images: state.supportsImageInput === true
 })
 
+export const lostCapability = (offered: Capabilities | undefined, state: StandaloneConfigState): boolean => {
+  const now = capabilities(state)
+  return Boolean((offered?.media && !now.media) || (offered?.images && !now.images))
+}
+
 /** Why the draft cannot be saved now, in words. */
 export function saveProblem(
   draft: ModelDraft,
@@ -231,9 +239,14 @@ export function saveProblem(
   { offered, typed = {} }: { offered?: Capabilities; typed?: Typed } = {}
 ): string | null {
   if (!isComplete(state)) return 'The stored model settings cannot be read completely, so nothing can be saved.'
-  const now = capabilities(state)
-  if ((offered?.media && !now.media) || (offered?.images && !now.images))
+  if (lostCapability(offered, state))
     return 'An older core may be running, which could drop media or image settings. Check it, then reload this page.'
+  for (const [role, name] of roles) {
+    // Only presence matters here, so any text stands for a typed key.
+    const input = roleInput(draft, role, false, typed[role] ? 'typed' : undefined)
+    if (input && (!input.model || !input.baseUrl))
+      return `Enter a model ID and an endpoint for the ${name} model before saving.`
+  }
   for (const [role, name] of roles)
     if (movesSavedKey(draft, role, typed) && !formRole(draft, role).keepKey)
       return `Choose what happens to the saved key of the ${name} model before saving.`
@@ -343,7 +356,8 @@ export function saveState(
   { applying, timedOut, unconfirmed }: { applying: boolean; timedOut: boolean; unconfirmed?: boolean }
 ): SaveStateView | null {
   const busy = applying || (state.activation !== 'idle' && !timedOut)
-  if (!busy && !unconfirmed && state.savedRevision === null && state.configuration !== 'invalid') return null
+  if (!busy && !unconfirmed && !timedOut && state.savedRevision === null && state.configuration !== 'invalid')
+    return null
   const applied = state.activation === 'idle' && state.savedRevision === state.appliedRevision
   const view = (word: SaveStateView['word'], message: string): SaveStateView => ({
     word,
@@ -354,13 +368,14 @@ export function saveState(
   })
   if (busy) return view('Applying', 'Activating… rechecking the readback for up to 60 seconds.')
   if (unconfirmed) return view('Unknown', 'No readback confirms the current state. Refresh to read it again.')
+  // An expired deadline outranks what was read before it.
+  if (timedOut) return view('Unknown', 'Activation status unknown after 60 seconds. Refresh before trying again.')
   if (state.configuration === 'invalid') return view('Failed', 'The stored model settings are invalid.')
   if (applied && !state.lastFailure)
     return view(
       'Active',
       state.configuration === 'configured' ? 'Running the saved revision.' : 'Setup is still required.'
     )
-  if (timedOut) return view('Unknown', 'Activation status unknown after 60 seconds. Refresh before trying again.')
   if (state.lastFailure) return view('Failed', 'Activation failed. The previous applied revision is unchanged.')
   return view('Saved', 'The saved revision is not applied yet. Apply it, then wait for the readback to confirm.')
 }

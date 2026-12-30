@@ -125,6 +125,15 @@ describe('standalone model activation through the protected listener', () => {
     expect(boot.app.storage.read((db) => db.prepare('SELECT COUNT(*) FROM turn').pluck().get())).toBe(0)
   })
 
+  it('advertises a status address that only reads the last check, which an older core does not have', async () => {
+    const boot = await start(tmpDir('aira-cached-status-'))
+    expect((await boot.request('standalone-config')).body).toMatchObject({ cachedStatus: true })
+    const status = await boot.request('model-status/cached')
+    expect(status.status).toBe(200)
+    expect(status.body).toEqual({ revision: null, roles: [] })
+    expect((await boot.request('model-status/cached', 'POST', {})).status).toBe(405)
+  })
+
   it('exposes the optional media role only after the exact configured revision is applied', async () => {
     const root = tmpDir('aira-media-activation-')
     const cold = await start(root)

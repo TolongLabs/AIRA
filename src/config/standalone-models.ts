@@ -98,6 +98,7 @@ export interface StandaloneModelSnapshot {
   schemaVersion: 1
   optionalRoles: ['media']
   supportsImageInput: true
+  cachedStatus: true
   configuration: 'setup_required' | 'configured' | 'invalid' | 'pending_activation'
   savedRevision: string | null
   appliedRevision: string | null
@@ -203,6 +204,7 @@ function invalidSnapshot(pointer = initialPointer()): StandaloneModelSnapshot {
     schemaVersion: 1,
     optionalRoles: ['media'],
     supportsImageInput: true,
+    cachedStatus: true,
     configuration: 'invalid',
     savedRevision: pointer.savedRevision,
     appliedRevision: pointer.appliedRevision,
@@ -287,6 +289,7 @@ export function createStandaloneModelStore(dataRoot: string, base: Config) {
         schemaVersion: 1,
         optionalRoles: ['media'],
         supportsImageInput: true,
+        cachedStatus: true,
         configuration:
           pointer.savedRevision !== pointer.appliedRevision
             ? 'pending_activation'

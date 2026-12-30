@@ -368,10 +368,12 @@ export function createSiteApiServer(options: SiteApiServerOptions): Server {
         const result = await agentsRoute(options.agents, path, request.method ?? '', () => readJson(request))
         return json(response, result.status, result.body)
       }
-      if (path === '/api/model-status') {
+      // The cached address never contacts a provider. An older core does not have it, so it cannot mistake it.
+      const cachedStatus = standalone && path === '/api/model-status/cached'
+      if (path === '/api/model-status' || cachedStatus) {
         if (request.method !== 'GET') return json(response, 405, { error: 'method_not_allowed' })
         if (!options.modelStatus) return json(response, 503, { error: 'model_status_unavailable' })
-        const refresh = new URLSearchParams(target.split('?')[1] ?? '').get('refresh') === '1'
+        const refresh = !cachedStatus && new URLSearchParams(target.split('?')[1] ?? '').get('refresh') === '1'
         return json(response, 200, await options.modelStatus(refresh))
       }
       if (path === '/api/deployment-settings') {

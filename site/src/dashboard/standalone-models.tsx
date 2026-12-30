@@ -20,8 +20,10 @@ import {
   formMedia,
   formRole,
   isComplete,
+  lostCapability,
   movesSavedKey,
   rebaseDraft,
+  sameEndpoint,
   saveBody,
   saveProblem,
   saveState,
@@ -34,6 +36,7 @@ import {
   type RoleValues,
   type Typed
 } from './standalone-model-adapter'
+import { credentialFeed } from './credential'
 import { useModelStatus } from './use-model-status'
 import './deployment-settings.css'
 
@@ -47,6 +50,13 @@ const placeholders: Partial<Record<RoleField, string>> = {
   effort: 'empty means the model default',
   deepEffort: 'empty means the role default',
   baseUrl: 'https://…'
+}
+
+/** A write ends with its controller: at the deadline or at a refused credential. A transport that was waiting for
+ *  sign-in then does not send it again, and whatever it answers is dropped. */
+function abandonable<T>(controller: AbortController, request: Promise<T>): Promise<T> {
+  const ended = new Promise<never>((_, reject) => controller.signal.addEventListener('abort', () => reject()))
+  return Promise.race([request, ended])
 }
 
 function PairSummary({ pair, title }: { pair: StandaloneModelPair | null; title: string }) {
@@ -84,8 +94,12 @@ function KeyField({
   id: string
   disabled: boolean
   keyInput: RefObject<HTMLInputElement | null>
-  onInput?: (entered: boolean) => void
+  onInput: (entered: boolean) => void
 }) {
+  // Presence follows the mounted input: a key that leaves the page no longer counts.
+  const report = useRef(onInput)
+  report.current = onInput
+  useEffect(() => () => report.current(false), [])
   return (
     <label>
       API key
@@ -96,7 +110,7 @@ function KeyField({
         ref={keyInput}
         disabled={disabled}
         autoComplete="new-password"
-        onChange={(event) => onInput?.(event.target.value !== '')}
+        onChange={(event) => onInput(event.target.value !== '')}
       />
       <small>Empty keeps the saved key. Never shown back.</small>
     </label>
@@ -112,6 +126,7 @@ function RoleEditor({
   disabled,
   keyInput,
   movesKey,
+  keyCleared,
   onKey,
   onChange
 }: {
@@ -123,6 +138,7 @@ function RoleEditor({
   disabled: boolean
   keyInput: RefObject<HTMLInputElement | null>
   movesKey: boolean
+  keyCleared: boolean
   onKey: (entered: boolean) => void
   onChange: (patch: Partial<RoleValues>) => void
 }) {
@@ -158,6 +174,7 @@ function RoleEditor({
       onChange={(field, next) => onChange({ [field]: next })}
     >
       <KeyField id={id + '-key'} disabled={off || values.clearKey} keyInput={keyInput} onInput={onKey} />
+      {keyCleared && <p role="status">The typed key was for the previous endpoint and was cleared.</p>}
       {movesKey && (
         <>
           <p role="status">The saved key will be sent to the new endpoint. Keep it, enter another, or remove it.</p>
@@ -283,11 +300,21 @@ export function StandaloneModels() {
   const [saveError, setSaveError] = useState('')
   const [typed, setTyped] = useState<Typed>({})
   const [offered, setOffered] = useState({ media: false, images: false })
+  const [cleared, setCleared] = useState<Typed>({})
+  const [refused, setRefused] = useState(false)
+  const write = useRef<AbortController | null>(null)
   const [guard] = useState(createAnswerGuard)
   const mainKey = useRef<HTMLInputElement>(null)
   const fallbackKey = useRef<HTMLInputElement>(null)
   const mediaKey = useRef<HTMLInputElement>(null)
-  const status = useModelStatus(Boolean(snapshot), snapshot?.appliedRevision ?? '')
+  // Only a core that serves the cached address is read without the owner asking.
+  const cachedStatus = snapshot?.cachedStatus === true
+  const status = useModelStatus({
+    read: core.modelStatus,
+    active: cachedStatus,
+    applied: snapshot ? (snapshot.appliedRevision ?? '') : undefined,
+    reload: true
+  })
 
   const keys = (): Keys => ({
     main: mainKey.current?.value,
@@ -297,6 +324,7 @@ export function StandaloneModels() {
   const clearKeys = useCallback(() => {
     for (const input of [mainKey, fallbackKey, mediaKey]) if (input.current) input.current.value = ''
     setTyped({})
+    setCleared({})
   }, [])
   const accept = useCallback((next: StandaloneConfigState) => {
     setSnapshot(next)
@@ -309,19 +337,44 @@ export function StandaloneModels() {
     // Only a complete valid readback becomes a baseline.
     setDraft((current) => (current ? followDraft(current, next) : isComplete(next) ? seedDraft(next) : null))
   }, [])
-  /** The readback, or null when it failed or a newer answer is already shown. */
-  const load = useCallback(async () => {
-    const current = guard.read()
-    try {
-      const next = await core.standaloneConfig()
-      if (!current()) return null
-      accept(next)
-      return next
-    } catch {
-      if (current()) setOffline(true)
-      return null
-    }
-  }, [guard, accept])
+  /** The readback, or null when it failed, came too late or a newer answer is already shown. */
+  const load = useCallback(
+    async (deadline = Infinity) => {
+      const current = guard.read()
+      try {
+        const next = await core.standaloneConfig()
+        if (!current() || Date.now() >= deadline) return null
+        accept(next)
+        return next
+      } catch {
+        if (current() && Date.now() < deadline) setOffline(true)
+        return null
+      }
+    },
+    [guard, accept]
+  )
+  useEffect(
+    () =>
+      credentialFeed.subscribe({
+        refused() {
+          // Nothing started under this credential counts any more. The draft stays in memory.
+          guard.withdraw()
+          write.current?.abort()
+          setRefused(true)
+          setSnapshot(null)
+          setOffline(false)
+          setActivation(null)
+          setTimedOut(false)
+          setSaveError('')
+        },
+        renewed() {
+          setRefused(false)
+          void load()
+        },
+        written: () => {}
+      }),
+    [guard, load]
+  )
 
   useEffect(() => {
     void load()
@@ -343,6 +396,8 @@ export function StandaloneModels() {
     let timer = 0
     const limit = window.setTimeout(
       () => {
+        // Reads that began before the deadline are dropped.
+        guard.write()()
         setActivation(null)
         setTimedOut(true)
       },
@@ -350,7 +405,7 @@ export function StandaloneModels() {
     )
     async function poll() {
       // A failed read is not a failed activation. Keep polling until the deadline.
-      const next = await load()
+      const next = await load(activation!.deadline)
       if (!live) return
       if (next && next.activation === 'idle') {
         if (next.appliedRevision === activation!.revision) {
@@ -373,34 +428,41 @@ export function StandaloneModels() {
       window.clearTimeout(timer)
       window.clearTimeout(limit)
     }
-  }, [activation, load])
+  }, [activation, load, guard])
 
   async function save(from: ModelDraft) {
     if (!snapshot || saving || activation || offline || snapshot.activation !== 'idle') return
     const problem = saveProblem(from, snapshot, { offered, typed })
-    if (problem) return setSaveError(problem)
+    // A lost capability is already said above the buttons.
+    if (problem) return setSaveError(lostCapability(offered, snapshot) ? '' : problem)
     setSaveError('')
     setSaving(true)
     const answered = guard.write()
+    const controller = (write.current = new AbortController())
+    const timer = window.setTimeout(() => controller.abort(), 60_000)
+    const refusals = credentialFeed.refusals()
     try {
-      const next = await core.saveStandaloneConfig(saveBody(from, snapshot, keys()))
+      const body = saveBody(from, snapshot, keys())
+      const next = await abandonable(controller, core.saveStandaloneConfig(body, controller.signal))
       answered()
-      setSnapshot(next)
+      accept(next)
       setDraft(seedDraft(next))
       setTimedOut(false)
       clearKeys()
       toast('Saved. Apply to activate it.')
     } catch (error) {
       answered()
+      // The refused page has said why. Renewal reads again.
+      if (refusals !== credentialFeed.refusals()) return
+      // Refused or lost, the write is unconfirmed until read again.
+      setDoubted(true)
       if (error instanceof CoreError && error.code === 'model_config_invalid')
         setSaveError('The core refused the model setup (model_config_invalid). Check the fields and save again.')
-      else {
-        setDoubted(true)
-        if (!(error instanceof CoreError && (error.code === 'stale_revision' || error.code === 'revision_required')))
-          toast(reasonText(error), false)
-        await load()
-      }
+      else if (!(error instanceof CoreError && (error.code === 'stale_revision' || error.code === 'revision_required')))
+        toast(reasonText(error), false)
+      await load()
     } finally {
+      window.clearTimeout(timer)
       setSaving(false)
     }
   }
@@ -408,25 +470,24 @@ export function StandaloneModels() {
   async function applyRevision() {
     const revision = snapshot?.savedRevision
     if (!revision || saving || activation || offline || snapshot.activation !== 'idle') return
+    if (lostCapability(offered, snapshot)) return
     const deadline = Date.now() + 60_000
     setTimedOut(false)
     setActivation({ revision, deadline, accepted: false })
     const answered = guard.write()
-    let timer = 0
-    const expired = new Promise<null>((done) => (timer = window.setTimeout(done, 60_000, null)))
+    const controller = (write.current = new AbortController())
+    const timer = window.setTimeout(() => controller.abort(), 60_000)
+    const refusals = credentialFeed.refusals()
     try {
-      // A request that hangs ends here with its write guard; whatever it answers later is dropped.
-      const next = await Promise.race([core.activateStandaloneConfig(revision), expired])
+      const next = await abandonable(controller, core.activateStandaloneConfig(revision, controller.signal))
       answered()
-      if (!next) {
-        setActivation(null)
-        setTimedOut(true)
-        return
-      }
+      if (Date.now() >= deadline) return expire()
       accept(next)
       setActivation({ revision, deadline, accepted: true })
     } catch (error) {
       answered()
+      if (refusals !== credentialFeed.refusals()) return
+      if (controller.signal.aborted || Date.now() >= deadline) return expire()
       setActivation(null)
       setDoubted(true)
       toast(reasonText(error), false)
@@ -436,6 +497,17 @@ export function StandaloneModels() {
     }
   }
 
+  function expire() {
+    setActivation(null)
+    setTimedOut(true)
+  }
+
+  if (refused)
+    return (
+      <div role="alert">
+        <p>The core refused the owner token. Sign in to read the model settings again.</p>
+      </div>
+    )
   if (!snapshot) {
     if (!offline) return <Loading>Loading model settings…</Loading>
     return (
@@ -454,6 +526,7 @@ export function StandaloneModels() {
   const stale = complete && shown.revision !== snapshot.savedRevision
   const blocked = stale && conflicts(shown, snapshot, typed).length > 0
   const applying = Boolean(activation)
+  const lost = lostCapability(offered, snapshot)
   const locked = saving || applying || offline || !complete || snapshot.activation !== 'idle'
   const view = saveState(snapshot, { applying, timedOut, unconfirmed: doubted || offline })
   const media = formMedia(shown)
@@ -479,8 +552,9 @@ export function StandaloneModels() {
         <SaveState
           state={view.word}
           action={
+            !blocked &&
             snapshot.savedRevision !== snapshot.appliedRevision && (
-              <Button disabled={locked} onClick={() => void applyRevision()}>
+              <Button disabled={locked || lost} onClick={() => void applyRevision()}>
                 {applying && <Spinner />} Apply saved revision
               </Button>
             )
@@ -527,7 +601,8 @@ export function StandaloneModels() {
           main: cardModel(snapshot.applied?.main),
           fallback: cardModel(snapshot.applied?.fallback, Boolean(snapshot.applied?.main?.credentialConfigured))
         }}
-        status={{ ...status, status: boundStatus(status.status, snapshot) }}
+        status={{ ...status, status: cachedStatus ? boundStatus(status.status, snapshot) : { roles: [] } }}
+        canRefresh={cachedStatus}
       />
       <section className="dashboard-pane core-router">
         <h2>Reply Routes</h2>
@@ -546,8 +621,22 @@ export function StandaloneModels() {
               disabled={locked}
               keyInput={role === 'main' ? mainKey : fallbackKey}
               movesKey={movesSavedKey(shown, role, typed)}
-              onKey={(entered) => setTyped((current) => ({ ...current, [role]: entered }))}
-              onChange={(patch) => setDraft((current) => current && editRole(current, role, patch))}
+              keyCleared={Boolean(cleared[role])}
+              onKey={(entered) => {
+                setTyped((current) => ({ ...current, [role]: entered }))
+                if (entered) setCleared((current) => ({ ...current, [role]: false }))
+              }}
+              onChange={(patch) => {
+                if (!draft) return
+                const next = editRole(draft, role, patch)
+                const input = (role === 'main' ? mainKey : fallbackKey).current
+                if (input?.value && !sameEndpoint(formRole(draft, role), formRole(next, role))) {
+                  input.value = ''
+                  setTyped((current) => ({ ...current, [role]: false }))
+                  setCleared((current) => ({ ...current, [role]: true }))
+                }
+                setDraft(next)
+              }}
             />
           ))}
           actions={
@@ -555,9 +644,11 @@ export function StandaloneModels() {
               <Button type="submit" disabled={locked || stale}>
                 {saving && <Spinner />} Save revision
               </Button>
-              <Button type="button" variant="ghost" disabled={saving || applying || !complete} onClick={discard}>
-                Reset to saved
-              </Button>
+              {!blocked && (
+                <Button type="button" variant="ghost" disabled={saving || applying || !complete} onClick={discard}>
+                  Reset to saved
+                </Button>
+              )}
             </>
           }
         >
@@ -570,7 +661,7 @@ export function StandaloneModels() {
               onChange={(patch) => setDraft((current) => current && editMedia(current, patch))}
             />
           )}
-          {!complete && <p role="alert">{saveProblem(shown, snapshot)}</p>}
+          {(!complete || lost) && <p role="alert">{saveProblem(shown, snapshot, { offered })}</p>}
           {saveError && <p role="alert">{saveError}</p>}
         </RouteForm>
       </section>

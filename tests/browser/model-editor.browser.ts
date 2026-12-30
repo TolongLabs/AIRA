@@ -101,6 +101,7 @@ async function hostFixture(settingsState: 'current' | 'pending' = 'current') {
     '/api/dashboard': { services: { Core: 'active' }, brain: {}, recent: [] },
     '/api/cron': { jobs: [] },
     '/api/settings': { markets: {} },
+    '/api/settings/core_apply': { ok: true },
     '/api/settings/core_config': {
       revision: 'fixture-revision',
       state: settingsState,
@@ -697,3 +698,322 @@ it('keeps the pending Apply control of the host page when the settings read fail
     host.server.close()
   }
 })
+
+/** Answers the readback with `change` applied to the real one, until it returns undefined. */
+interface Answer {
+  optionalRoles?: unknown
+  cachedStatus?: unknown
+  saved: { fallback?: unknown; main: { credentialConfigured?: boolean } }
+}
+async function reshape(page: Page, change: { read?: (body: Answer) => void }) {
+  const writes: unknown[] = []
+  await page.route(configAddress, async (route) => {
+    if (route.request().method() === 'PUT') {
+      writes.push(route.request().postDataJSON())
+      return route.continue()
+    }
+    const response = await route.fetch()
+    const body = await response.json()
+    change.read?.(body)
+    await route.fulfill({ response, json: body })
+  })
+  return writes
+}
+
+it('keeps the baseline, the draft and the typed key through a partial readback and an empty write answer', () =>
+  applied(async (page, fixture) => {
+    const change: { read?: (body: Answer) => void } = {
+      read: (body) => {
+        delete body.saved.fallback
+        delete body.saved.main.credentialConfigured
+      }
+    }
+    await reshape(page, change)
+    await refocus(page)
+    await state(page, 'Unknown').waitFor()
+    expect(await save(page).isDisabled()).toBe(true)
+    expect(await field(page, 'fallback model').inputValue()).toBe('fixture-backup')
+    delete change.read
+    await refocus(page)
+    await state(page, 'Active').waitFor()
+    await page.unroute(configAddress)
+
+    const before = revisionOf(fixture)
+    await field(page, 'main effort').fill('low')
+    await secret(page, 'main').fill(replacement)
+    await page.route(configAddress, (route) =>
+      route.request().method() === 'PUT' ? route.fulfill({ status: 200, json: {} }) : route.abort()
+    )
+    await save(page).click()
+    await state(page, 'Unknown').waitFor()
+    expect(await field(page, 'main effort').inputValue()).toBe('low')
+    expect(await secret(page, 'main').inputValue()).toBe(replacement)
+    expect(await page.getByText('Saved. Apply to activate it.').count()).toBe(0)
+    expect(revisionOf(fixture)).toBe(before)
+  }))
+
+it('clears a typed key when its provider or endpoint changes, and says so', () =>
+  applied(async (page) => {
+    await secret(page, 'main').fill(replacement)
+    await field(page, 'main baseUrl').fill('http://127.0.0.1:9/v1')
+    expect(await secret(page, 'main').inputValue()).toBe('')
+    await group(page, 'main').getByText('The typed key was for the previous endpoint and was cleared.').waitFor()
+    await group(page, 'main').getByText('The saved key will be sent to the new endpoint.').waitFor()
+    await secret(page, 'fallback').fill(replacement)
+    await choice(page, 'fallback', 'API provider').click()
+    await page.getByRole('option', { name: 'Anthropic', ...exact }).click()
+    await expect.poll(() => secret(page, 'fallback').inputValue()).toBe('')
+  }))
+
+it('records capabilities from write answers too and blocks writes while one is lost', () =>
+  applied(async (page) => {
+    let older = true
+    const writes = await reshape(page, {
+      read: (body) => {
+        if (older) delete body.optionalRoles
+      }
+    })
+    await page.reload()
+    await state(page, 'Active').waitFor()
+    // Only the write answer advertises the media role.
+    await field(page, 'main effort').fill('low')
+    await save(page).click()
+    await expect.poll(() => writes.length).toBe(1)
+    await state(page, 'Saved').waitFor()
+    await refocus(page)
+    await page.getByText(/An older core may be running/).waitFor()
+    expect(await apply(page).isDisabled()).toBe(true)
+    await save(page).click()
+    await page.waitForTimeout(300)
+    expect(writes).toHaveLength(1)
+
+    older = false
+    await refocus(page)
+    await page.getByText(/An older core may be running/).waitFor({ state: 'detached' })
+    expect(await apply(page).isDisabled()).toBe(false)
+  }))
+
+it('forgets a typed media key when its field leaves the page', () =>
+  applied(async (page, fixture) => {
+    await toggle(page, 'Use a media model').click()
+    const media = page.getByRole('group', { name: 'Media Model', ...exact })
+    await media.getByRole('textbox', { name: 'Model ID', ...exact }).fill('fixture-gemini')
+    await media.getByLabel('API key', exact).fill(replacement)
+    const change: { read?: (body: Answer) => void } = { read: (body) => delete body.optionalRoles }
+    await reshape(page, change)
+    await refocus(page)
+    await media.waitFor({ state: 'detached' })
+    delete change.read
+    await refocus(page)
+    await media.waitFor()
+    expect(await media.getByLabel('API key', exact).inputValue()).toBe('')
+    fixture.store.save({
+      expectedRevision: revisionOf(fixture),
+      main: { ...target, effort: 'high' },
+      fallback: null,
+      media: { provider: 'gemini', model: 'their-gemini', apiKey: sentinel }
+    })
+    await refocus(page)
+    await page.getByText(/Media Model differs/).waitFor()
+    expect(await page.getByText(/New key/).count()).toBe(0)
+  }))
+
+it('asks for a model before it submits a key for an empty role', () =>
+  applied(async (page, fixture) => {
+    const writes = await reshape(page, {})
+    fixture.store.save({ expectedRevision: revisionOf(fixture), main: null, fallback: null })
+    await page.reload()
+    await secret(page, 'main').fill(replacement)
+    await save(page).click()
+    await page.getByText(/Enter a model ID and an endpoint for the primary model/).waitFor()
+    expect(writes).toEqual([])
+    expect(await secret(page, 'main').inputValue()).toBe(replacement)
+  }))
+
+it('drops an activation readback that arrives after the deadline', () =>
+  applied(async (page, fixture) => {
+    await field(page, 'main model').fill('next-model')
+    await save(page).click()
+    await state(page, 'Saved').waitFor()
+    await page.clock.install()
+    await page.reload()
+    await state(page, 'Saved').waitFor()
+    let release = () => {}
+    let held = false
+    await page.route(configAddress, async (route) => {
+      const response = await route.fetch()
+      const body = await response.json()
+      held = true
+      await new Promise<void>((done) => (release = done))
+      // What a later commit would say.
+      Object.assign(body, {
+        configuration: 'configured',
+        activation: 'idle',
+        appliedRevision: body.savedRevision,
+        applied: body.saved
+      })
+      await route.fulfill({ response, json: body }).catch(() => {})
+    })
+    await apply(page).click()
+    await expect.poll(() => held).toBe(true)
+    expect(fixture.restart).toHaveBeenCalled()
+    await page.clock.fastForward(61_000)
+    await state(page, 'Unknown').waitFor()
+    release()
+    await page.waitForTimeout(700)
+    expect(await state(page, 'Unknown').count()).toBe(1)
+  }))
+
+it('withdraws everything on a refused credential and never repeats the write that met it', () =>
+  applied(async (page, fixture) => {
+    let posts = 0
+    await page.route(configAddress + '/activate', (route) => {
+      posts++
+      return posts === 1 ? route.fulfill({ status: 401, json: { error: 'unauthorized' } }) : route.continue()
+    })
+    await field(page, 'main model').fill('next-model')
+    await save(page).click()
+    await state(page, 'Saved').waitFor()
+    await apply(page).click()
+    await page.getByText('The core refused the owner token.').waitFor()
+    expect(await page.locator('.core-model').count()).toBe(0)
+    expect(await page.getByText('next-model').count()).toBe(0)
+    expect(await page.getByText('127.0.0.1:12345').count()).toBe(0)
+    await page.getByPlaceholder('owner token').fill(fixture.token)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    await state(page, 'Saved').waitFor()
+    await page.waitForTimeout(500)
+    expect(posts).toBe(1)
+    expect(fixture.restart).not.toHaveBeenCalled()
+  }))
+
+it('asks again when the new credential is refused as well, and keeps the draft', () =>
+  applied(async (page, fixture) => {
+    let refuse = true
+    let refusedReads = 0
+    await page.route(configAddress, (route) => {
+      if (!refuse) return route.continue()
+      refusedReads++
+      return route.fulfill({ status: 401, json: { error: 'unauthorized' } })
+    })
+    await field(page, 'main model').fill('next-model')
+    await refocus(page)
+    await page.getByPlaceholder('owner token').fill(fixture.token)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    await expect.poll(() => refusedReads).toBeGreaterThan(1)
+    await page.getByPlaceholder('owner token').waitFor()
+    refuse = false
+    await page.getByPlaceholder('owner token').fill(fixture.token)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    await expect.poll(() => field(page, 'main model').inputValue()).toBe('next-model')
+  }))
+
+it('leaves a refused write unconfirmed until it has read again', () =>
+  applied(async (page) => {
+    await page.route(configAddress, (route) =>
+      route.request().method() === 'PUT'
+        ? route.fulfill({ status: 400, json: { error: 'model_config_invalid' } })
+        : route.abort()
+    )
+    await field(page, 'main effort').fill('low')
+    await save(page).click()
+    await page.getByText(/model_config_invalid/).waitFor()
+    await state(page, 'Unknown').waitFor()
+  }))
+
+it('offers only Discard while both sessions changed the same role', () =>
+  applied(async (page, fixture) => {
+    await field(page, 'main effort').fill('low')
+    fixture.store.save({ expectedRevision: revisionOf(fixture), main: { ...target, effort: 'high' }, fallback: null })
+    await refocus(page)
+    await page.getByText('Both sessions changed the same role.').waitFor()
+    expect(await apply(page).count()).toBe(0)
+    expect(await page.getByRole('button', { name: 'Reset to saved', ...exact }).count()).toBe(0)
+    expect(await overwrite(page).count()).toBe(0)
+    await discard(page).click()
+    expect(await apply(page).isDisabled()).toBe(false)
+  }))
+
+it('never reads status automatically from a core that does not advertise the cached answer', () =>
+  applied(async (page) => {
+    const status: string[] = []
+    page.on('request', (request) => {
+      if (request.url().includes('/model-status')) status.push(new URL(request.url()).pathname)
+    })
+    await page.reload()
+    await state(page, 'Active').waitFor()
+    await expect.poll(() => status).toEqual(['/owner-api/core/model-status/cached'])
+    status.length = 0
+    // The core is rolled back under the open page.
+    await reshape(page, { read: (body) => delete body.cachedStatus })
+    await refocus(page)
+    await page.waitForTimeout(500)
+    await page.reload()
+    await state(page, 'Active').waitFor()
+    await page.waitForTimeout(500)
+    expect(status).toEqual([])
+    expect(await page.getByRole('button', { name: 'Refresh status', ...exact }).isDisabled()).toBe(true)
+  }))
+
+it('keeps the editor and the draft under a malformed status answer', () =>
+  applied(async (page, fixture) => {
+    const revision = fixture.store.snapshot().appliedRevision
+    await field(page, 'main effort').fill('low')
+    await page.route('**/owner-api/core/model-status**', (route) => route.fulfill({ json: { revision } }))
+    await page.getByRole('button', { name: 'Refresh status', ...exact }).click()
+    await card(page, 'Primary Model').getByText('Status unavailable', exact).waitFor()
+    expect(await field(page, 'main effort').inputValue()).toBe('low')
+  }))
+
+it('shows Unknown when the host settings read fails, first and while applying', async () => {
+  const host = await hostFixture('pending')
+  const browser = await chromium.launch()
+  try {
+    const page = await open(browser, host.origin, host.token)
+    page.setDefaultTimeout(8_000)
+    const address = '**/owner-api/settings/core_config'
+    const unavailable = page.getByText('The host settings middleware is unavailable. Refresh to reconnect.')
+    await page.route(address, (route) => route.abort())
+    await page.reload()
+    await unavailable.waitFor()
+    await state(page, 'Unknown').waitFor()
+    await page.unroute(address)
+    await page.getByRole('button', { name: 'Refresh', ...exact }).click()
+    const pending = page.getByRole('button', { name: 'Apply saved changes', ...exact })
+    await state(page, 'Saved').waitFor()
+    await page.route(address, (route) => route.abort())
+    await pending.click()
+    await unavailable.waitFor()
+    await state(page, 'Unknown').waitFor()
+    expect(await pending.count()).toBe(1)
+  } finally {
+    await browser.close()
+    host.server.closeAllConnections()
+    host.server.close()
+  }
+})
+
+it('ends a hanging save at the deadline and ignores what it answers later', () =>
+  applied(async (page, fixture) => {
+    await page.clock.install()
+    await page.reload()
+    await state(page, 'Active').waitFor()
+    let release = () => {}
+    let held = false
+    await page.route(configAddress, async (route) => {
+      if (route.request().method() !== 'PUT') return route.continue()
+      held = true
+      await new Promise<void>((done) => (release = done))
+      await route.fulfill({ status: 500, json: { error: 'internal' } }).catch(() => {})
+    })
+    await field(page, 'main effort').fill('low')
+    await save(page).click()
+    await expect.poll(() => held).toBe(true)
+    await page.clock.fastForward(61_000)
+    await expect.poll(() => save(page).isDisabled()).toBe(false)
+    expect(await field(page, 'main effort').inputValue()).toBe('low')
+    release()
+    await page.waitForTimeout(500)
+    expect(await page.getByText(/internal error/).count()).toBe(0)
+    expect(fixture.store.snapshot().saved?.main?.effort).toBe('')
+  }))

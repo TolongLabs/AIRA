@@ -212,6 +212,7 @@ describe('owner deployment settings', () => {
     expect((await fetch(url)).status).toBe(401)
     expect((await fetch(site + '/api/deployment-settings')).status).toBe(404)
     expect((await fetch(url, { method: 'POST', headers })).status).toBe(405)
+    expect((await fetch(url + '/cached', { headers })).status).toBe(404)
     writeConfigFile(path, (doc) => {
       ;(doc['prompt'] as { maxSystemTokens: number }).maxSystemTokens = 456789
     })

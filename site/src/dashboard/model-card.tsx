@@ -74,10 +74,12 @@ function ModelCard({
 export function ModelCards({
   models,
   status,
+  canRefresh = true,
   credential = (model) => model.credential
 }: {
   models: { main: DeploymentModel; fallback: DeploymentModel }
   status: ReturnType<typeof useModelStatus>
+  canRefresh?: boolean
   credential?: (model: DeploymentModel) => ReactNode
 }) {
   return (
@@ -89,14 +91,14 @@ export function ModelCards({
             title={role === 'main' ? 'Primary Model' : 'Fallback Model'}
             model={models[role]}
             credential={credential(models[role])}
-            status={status.status?.roles.find((entry) => entry.role === role)}
+            status={status.status?.roles.find((entry) => entry.role === role && entry.model === models[role].model)}
             statusUnavailable={status.failed}
             statusLoaded={Boolean(status.status)}
           />
         ))}
       </div>
       <div className="core-model-status-actions">
-        <Button size="sm" disabled={status.loading} onClick={status.refresh}>
+        <Button size="sm" disabled={status.loading || !canRefresh} onClick={status.refresh}>
           <RefreshCw size={15} /> Refresh status
         </Button>
       </div>

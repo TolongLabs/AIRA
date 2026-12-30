@@ -40,7 +40,7 @@ it('never leaves a missing role checking, and keeps the earlier status under a f
         roles: [
           {
             role: 'main',
-            model: 'fixture-main',
+            model: 'main-model',
             check: { state: 'auth_failed', checkedAt: now },
             lastCall: { at: now, ok: false, failureKind: 'auth' }
           }
@@ -77,6 +77,68 @@ it('never leaves a missing role checking, and keeps the earlier status under a f
       await browser.close()
     }
   } finally {
+    host.closeAllConnections()
+    await new Promise<void>((done) => host.close(() => done()))
+  }
+})
+
+it('shows a host status only for the model on the card, and drops it after an applied change', async () => {
+  const host = createServer((request, response) => {
+    const fixture: Record<string, unknown> = {
+      '/api/settings': { markets: {} },
+      '/api/dashboard': { services: { Core: 'active' }, brain: {}, recent: [] },
+      '/api/cron': { jobs: [] }
+    }
+    const value = fixture[request.url ?? '']
+    response.writeHead(value ? 200 : 404, { 'content-type': 'application/json' }).end(JSON.stringify(value ?? {}))
+  })
+  await new Promise<void>((done) => host.listen(0, '127.0.0.1', done))
+  const address = host.address()
+  if (!address || typeof address === 'string') throw new Error('Missing fixture listener')
+  const { app } = await startApp(queueModel([]), {
+    env: { AIRA_OWNER_API_ORIGIN: 'http://127.0.0.1:' + address.port, AIRA_DASHBOARD_ENTRY: 'dashboard' },
+    siteDir: resolve('site/dist')
+  })
+  const origin = 'http://127.0.0.1:' + (await app.listenSite(0, '127.0.0.1')).port
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    page.setDefaultTimeout(8_000)
+    const now = new Date().toISOString()
+    let model = 'another-model'
+    let requests = 0
+    await page.route('**/owner-api/core/model-status**', (route) => {
+      requests++
+      const role = { role: 'main', model, check: { state: 'ok', checkedAt: now }, lastCall: null }
+      return route.fulfill({ json: { roles: [role] } })
+    })
+    let appliedAt: string | undefined
+    await page.route('**/owner-api/core/deployment-settings', async (route) => {
+      const response = await route.fetch()
+      const body = await response.json()
+      if (appliedAt) body.appliedAt = appliedAt
+      await route.fulfill({ response, json: body })
+    })
+    await page.goto(origin + '/app/#token=fixture-owner')
+    await page.waitForFunction(() => localStorage.getItem('tolongai-token') === 'fixture-owner')
+    await page.goto(origin + '/system/settings#models')
+    const primary = page.locator('.core-model', { hasText: 'Primary model' })
+    await primary.getByText('main-model', { exact: true }).waitFor()
+    await expect.poll(() => requests).toBe(1)
+    await page.waitForTimeout(300)
+    expect(await primary.getByText('Working', { exact: true }).count()).toBe(0)
+
+    model = 'main-model'
+    await page.getByRole('button', { name: 'Refresh status' }).click()
+    await primary.getByText('Working', { exact: true }).waitFor()
+    const asked = requests
+    appliedAt = '2027-01-01T00:00:00.000Z'
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+    await primary.getByText('Working', { exact: true }).waitFor({ state: 'detached' })
+    // Dropping the old status asks the host for nothing new.
+    expect(requests).toBe(asked)
+  } finally {
+    await browser.close()
     host.closeAllConnections()
     await new Promise<void>((done) => host.close(() => done()))
   }
