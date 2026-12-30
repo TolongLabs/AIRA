@@ -11,11 +11,11 @@ import { setupProgress, setupStore } from './setup-store'
 export function useSetup() {
   const [tick, reload] = useRecheck()
   const state = useSyncExternalStore(setupStore.subscribe, setupStore.get)
-  // A view shows what was read since it opened, and never an older answer as if it were current.
-  const [opened] = useState(() => setupStore.get().version)
+  // A view shows what was asked for since it opened, and never an older answer as if it were current.
+  const [opened] = useState(setupStore.asked)
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new tick asks again
   useEffect(() => void setupStore.read(), [tick])
-  const fresh = state.version > opened
+  const fresh = state.from > opened
   return {
     progress: fresh ? setupProgress(state) : undefined,
     error: fresh ? state.error : undefined,
@@ -92,11 +92,11 @@ export function SetupStrip({ chats }: { chats: CoreChat[] | undefined }) {
           </strong>
           <p>{setupAction(progress, !chats?.length)}</p>
           <SetupControl setup={setup} />
-          <ConfirmFailure failure={setup.failed} />
         </>
       ) : (
         <SetupUnavailable error={error} reload={setup.reload} />
       )}
+      <ConfirmFailure failure={setup.failed} />
     </section>
   )
 }
