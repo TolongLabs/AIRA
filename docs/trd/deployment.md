@@ -1112,14 +1112,15 @@ All commands are `aira update notices <action>`, with the usual `--json` envelop
   removed or replaced only when its service file was read and names that folder, or a folder that no longer exists.
   Otherwise it is left and the output says so. The only candidates are `aira-notices-<installId>`; when `install.json`
   is gone or unreadable, a unit of that name form is removed only if it names this very folder, and no file in the
-  folder is touched. Until `off`, a timer of a removed install sends nothing.
+  folder is touched. An unreadable `install.json` beside a `notices.json` makes `off` fail with `opt_out_incomplete`. A
+  folder whose lookup fails does not count as gone. Until `off`, a timer of a removed install sends nothing.
 - **Failed reload.** A repeated `on` that cannot reload puts the units that it found back.
 - **Older launcher.** Reinstalling a launcher without notices leaves the timer, and each run of it then fails with
   `invalid_args`. Run `off` first.
 - **Concurrency.** Changes run under `deploy.lock`, and a whole check under `notices.lock`, so a second unattended check
   stands aside. An unattended check reads the mode again before its first request. No check saves anything when it finds
   an `update.json` journal or a taken deploy lock, before or after its requests; it reports `busy`. An `off` during the
-  requests lets them finish, and nothing is saved.
+  requests of any check, an explicit one included, lets them finish, and nothing is saved.
 
 **What A Notice Verifies.** The host has no Bun, Node, `gh` or cosign, and [`aira update`](#standalone-stable-update)
 checks no signature: it trusts TLS to `ghcr.io`, content digests, the contract label and the native platform. A check
