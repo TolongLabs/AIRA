@@ -1,11 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { CharacterFooterWriter } from '../../src/api/footer-writer.js'
-import { dispatchGet } from '../../src/api/routes.js'
-import { packRevision } from '../../src/api/studio-packs.js'
 import { dispatchWrite, hostAllowed, originAllowed } from '../../src/api/writes.js'
 import { type App, createApp } from '../../src/app.js'
 import { buildFooter } from '../../src/format/footer.js'
@@ -1291,21 +1289,67 @@ describe('site API characters', () => {
   })
 })
 
+// A valid static 512x512 sticker header. `seed` changes its bytes and nothing the loader checks.
+function staticWebp(seed: number): Buffer {
+  const bytes = Buffer.alloc(30)
+  bytes.write('RIFF', 0, 'ascii')
+  bytes.writeUInt32LE(22, 4)
+  bytes.write('WEBPVP8X', 8, 'ascii')
+  bytes.writeUInt32LE(10, 16)
+  bytes.writeUIntLE(511, 24, 3)
+  bytes.writeUIntLE(511, 27, 3)
+  bytes[21] = seed
+  return bytes
+}
+
 describe('activation with a character', () => {
-  async function setup(dataDir = tmpDir('aira-activation-')) {
-    addPack(dataDir, 'sample')
-    const started = await startApp(queueModel([]), { dataDir })
-    createdApps.push(started.app)
-    const address = await started.app.listenSite(0, '127.0.0.1')
-    return { ...started, dataDir, siteUrl: `http://127.0.0.1:${address.port}` }
+  // Standalone, behind its owner token and its /owner-api/core/ prefix.
+  async function setup(dataDir = tmpDir('aira-activation-'), add = true) {
+    if (add) addPack(dataDir, 'sample')
+    const app = await createApp({
+      config: testConfig((config) => {
+        config.storage.path = dataDir
+        config.storage.minFreeMb = 2
+        config.storage.criticalFreeMb = 1
+        config.gateway.hostDataDir = dataDir
+      }),
+      env: { AIRA_INSTALL_MODE: 'standalone' },
+      clients: { main: queueModel([]) },
+      logger: createLogger({ level: 'error', module: 'test', sink: () => undefined })
+    })
+    createdApps.push(app)
+    await app.listen(0, '127.0.0.1')
+    const address = await app.listenSite(0, '127.0.0.1')
+    app.completeStartup()
+    const token = readFileSync(join(dataDir, 'standalone', 'owner.token'), 'utf8').trim()
+    const siteUrl = `http://127.0.0.1:${address.port}`
+    owners.set(siteUrl, token)
+    return { app, dataDir, siteUrl }
   }
 
-  function revisionOfPack(id: string): string {
-    return packRevision(createdApps.at(-1)!.packs().packs.get(id)!)!
+  const owners = new Map<string, string>()
+
+  function ownerFetch(siteUrl: string, path: string, body?: unknown, token = owners.get(siteUrl)!) {
+    return fetch(`${siteUrl}/owner-api/core/${path}`, {
+      method: body === undefined ? 'GET' : 'PUT',
+      headers: { 'content-type': 'application/json', 'x-tolongai-token': token },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    })
   }
+
+  const activate = (siteUrl: string, chatId: string, body: unknown) =>
+    ownerFetch(siteUrl, `chats/${chatId}/status`, body)
+
+  async function listed(siteUrl: string) {
+    const response = await ownerFetch(siteUrl, 'characters')
+    return ((await response.json()) as { characters: { id: string; revision?: string }[] }).characters
+  }
+
+  const revisionOfPack = async (siteUrl: string, id: string) =>
+    (await listed(siteUrl)).find((pack) => pack.id === id)?.revision
 
   async function chatRow(siteUrl: string, chatId: string) {
-    const body = (await (await apiFetch(siteUrl, '/api/chats')).json()) as {
+    const body = (await (await ownerFetch(siteUrl, 'chats')).json()) as {
       chats: {
         chatId: string
         status: string
@@ -1320,7 +1364,7 @@ describe('activation with a character', () => {
     return {
       status: 'active',
       character,
-      characterRevision: revisionOfPack(character),
+      characterRevision: (await revisionOfPack(siteUrl, character))!,
       expectedRevision: (await chatRow(siteUrl, chatId)).settingsRevision
     }
   }
@@ -1333,29 +1377,112 @@ describe('activation with a character', () => {
     }))
   }
 
-  it('lists an opaque revision per pack in standalone only, and it follows the pack bytes', async () => {
-    const { siteUrl, dataDir, app } = await setup()
-    const list = async (installationMode: 'legacy' | 'standalone') => {
-      const deps = { storage: app.storage, packs: app.packs, registry: app.registry, paths: { root: dataDir } }
-      const answer = await dispatchGet(
-        { ...deps, installationMode } as unknown as Parameters<typeof dispatchGet>[0],
-        new URL('http://localhost/api/characters')
-      )
-      expect(JSON.stringify(answer.body)).not.toContain(dataDir)
-      return (answer.body as { characters: { id: string; revision?: string }[] }).characters
+  it('lists an opaque revision per pack in standalone only, with no path', async () => {
+    const { siteUrl, dataDir } = await setup()
+    expect(await revisionOfPack(siteUrl, 'sample')).toMatch(/^[0-9a-f]{64}$/)
+    expect(await revisionOfPack(siteUrl, 'example')).toMatch(/^[0-9a-f]{64}$/)
+    expect(await (await ownerFetch(siteUrl, 'characters')).text()).not.toContain(dataDir)
+    expect((await ownerFetch(siteUrl, 'characters', undefined, 'wrong')).status).toBe(401)
+    const legacy = await startWithSite()
+    const body = (await (await apiFetch(legacy.siteUrl, '/api/characters')).json()) as { characters: object[] }
+    expect(body.characters.every((pack) => !('revision' in pack))).toBe(true)
+  })
+
+  it('follows every byte the loader reads and ignores an unrelated file', async () => {
+    const { app, siteUrl, dataDir } = await setup()
+    const chat = ensureChat(app.storage, { waId: 'test-chat-rev', type: 'dm' })
+    const dir = join(dataDir, 'characters', 'sample')
+    mkdirSync(join(dir, 'stickers'))
+    const sticker = (seed: number) => writeFileSync(join(dir, 'stickers', 'wave.webp'), staticWebp(seed))
+    sticker(1)
+    const moods = join(dir, 'moods.yml')
+    writeFileSync(moods, readFileSync(moods, 'utf8').replace('stickers: []', 'stickers: [wave.webp]'))
+    expect(app.packs().packs.get('sample')).toBeDefined()
+    const first = await revisionOfPack(siteUrl, 'sample')
+    writeFileSync(join(dir, 'notes.txt'), 'unrelated')
+    expect(await revisionOfPack(siteUrl, 'sample')).toBe(first)
+
+    const previewed = await choice(siteUrl, chat.chatId)
+    sticker(2)
+    const before = stored(app)
+    const res = await activate(siteUrl, chat.chatId, previewed)
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: 'stale_character' })
+    expect(stored(app)).toEqual(before)
+    // The extra file does not block activation.
+    expect((await activate(siteUrl, chat.chatId, await choice(siteUrl, chat.chatId))).status).toBe(200)
+  })
+
+  it('never substitutes the bundled starter for an uploaded example removed after its preview', async () => {
+    const { app, siteUrl, dataDir } = await setup()
+    const chat = ensureChat(app.storage, { waId: 'test-chat-own-example', type: 'dm' })
+    cpSync('characters/example', join(dataDir, 'characters', 'example'), { recursive: true })
+    expect(app.packs().packs.get('example')?.source).toBe('data')
+    const previewed = await choice(siteUrl, chat.chatId, 'example')
+    rmSync(join(dataDir, 'characters', 'example'), { recursive: true })
+    expect(app.packs().packs.get('example')?.source).toBe('repository')
+    const before = stored(app)
+    const res = await activate(siteUrl, chat.chatId, previewed)
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: 'stale_character' })
+    expect(stored(app)).toEqual(before)
+  })
+
+  it('refuses a pack whose revision cannot be computed in full', async () => {
+    const { app, siteUrl, dataDir } = await setup()
+    const chat = ensureChat(app.storage, { waId: 'test-chat-unreadable', type: 'dm' })
+    const previewed = await choice(siteUrl, chat.chatId)
+    const loaded = app.packs()
+    // A file the loaded pack needs is gone by the time its bytes are read.
+    rmSync(join(dataDir, 'characters', 'sample', 'lines.yml'))
+    const before = stored(app)
+    const answer = dispatchWrite(
+      { storage: app.storage, packs: () => loaded, installationMode: 'standalone' } as unknown as Parameters<
+        typeof dispatchWrite
+      >[0],
+      'PUT',
+      `/api/chats/${chat.chatId}/status`,
+      previewed
+    )
+    expect(answer).toEqual({ status: 409, body: { error: 'unverifiable_character' } })
+    expect(stored(app)).toEqual(before)
+  })
+
+  it('leaves both values and their audit rows unchanged when the status write fails', async () => {
+    const { app, siteUrl } = await setup()
+    const chat = ensureChat(app.storage, { waId: 'test-chat-rollback', type: 'dm' })
+    const body = await choice(siteUrl, chat.chatId)
+    app.storage.tx((db) => {
+      db.exec(`
+        CREATE TRIGGER abort_status_audit
+        BEFORE INSERT ON setting_change
+        WHEN NEW.key = 'status'
+        BEGIN
+          SELECT RAISE(ABORT, 'audit insert blocked');
+        END;
+      `)
+    })
+    const before = stored(app)
+    expect((await activate(siteUrl, chat.chatId, body)).status).toBe(500)
+    expect(stored(app)).toEqual(before)
+  })
+
+  it('refuses a character choice on a host-managed installation as its strict body always did', async () => {
+    const { app, siteUrl } = await startWithSite()
+    const chat = ensureChat(app.storage, { waId: 'test-chat-legacy', type: 'dm' })
+    const body = {
+      status: 'active',
+      character: 'example',
+      characterRevision: 'a'.repeat(64),
+      expectedRevision: 'b'.repeat(64)
     }
-    const listed = async (id: string) => (await list('standalone')).find((pack) => pack.id === id)?.revision
-    // Studio replaces a data pack only without extra files, and the copied fixture brings its README.
-    rmSync(join(dataDir, 'characters', 'sample', 'README.md'))
-    const studio = (await (await apiFetch(siteUrl, '/api/characters/sample/footer')).json()) as { revision: string }
-    const first = await listed('sample')
-    expect(first).toMatch(/^[0-9a-f]{64}$/)
-    expect(first).toBe(studio.revision)
-    expect(await listed('example')).toMatch(/^[0-9a-f]{64}$/)
-    const card = join(dataDir, 'characters', 'sample', 'card.yml')
-    writeFileSync(card, readFileSync(card, 'utf8') + '# changed\n')
-    expect(await listed('sample')).not.toBe(first)
-    expect((await list('legacy')).every((pack) => !('revision' in pack))).toBe(true)
+    const before = stored(app)
+    for (const chatId of [chat.chatId, 'c_missing']) {
+      const res = await writeStatus(siteUrl, chatId, body)
+      expect(res.status).toBe(400)
+      expect(await res.json()).toEqual({ error: 'invalid_body' })
+    }
+    expect(stored(app)).toEqual(before)
   })
 
   it('writes the character and the status together, with both change rows, and only for that chat', async () => {
@@ -1363,7 +1490,7 @@ describe('activation with a character', () => {
     const chat = ensureChat(app.storage, { waId: 'test-chat-act1', type: 'dm' })
     const other = ensureChat(app.storage, { waId: 'test-chat-act2', type: 'dm' })
     const before = await chatRow(siteUrl, other.chatId)
-    const res = await writeStatus(siteUrl, chat.chatId, await choice(siteUrl, chat.chatId))
+    const res = await activate(siteUrl, chat.chatId, await choice(siteUrl, chat.chatId))
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ chatId: chat.chatId, status: 'active', changed: true })
     expect((await chatRow(siteUrl, chat.chatId)).settings.character).toEqual({ value: 'sample', level: 'chat' })
@@ -1383,7 +1510,12 @@ describe('activation with a character', () => {
     const { app, siteUrl } = await setup()
     const chat = ensureChat(app.storage, { waId: 'test-chat-act3', type: 'dm' })
     const onWrite = vi.fn()
-    const deps = { storage: app.storage, packs: app.packs, onWrite } as unknown as Parameters<typeof dispatchWrite>[0]
+    const deps = {
+      storage: app.storage,
+      packs: app.packs,
+      installationMode: 'standalone',
+      onWrite
+    } as unknown as Parameters<typeof dispatchWrite>[0]
     const write = async () =>
       dispatchWrite(deps, 'PUT', `/api/chats/${chat.chatId}/status`, await choice(siteUrl, chat.chatId))
     expect((await write()).body).toMatchObject({ changed: true })
@@ -1403,7 +1535,7 @@ describe('activation with a character', () => {
       bodies.push(partial, { status: 'active', [key]: full[key] })
     }
     for (const body of bodies) {
-      const res = await writeStatus(siteUrl, chat.chatId, body)
+      const res = await activate(siteUrl, chat.chatId, body)
       expect(res.status, JSON.stringify(body)).toBe(400)
       expect(await res.json()).toEqual({ error: 'invalid_body' })
     }
@@ -1416,7 +1548,7 @@ describe('activation with a character', () => {
     const full = await choice(siteUrl, chat.chatId)
     async function refused(body: object, status: number, code: string) {
       const before = stored(app)
-      const res = await writeStatus(siteUrl, chat.chatId, body)
+      const res = await activate(siteUrl, chat.chatId, body)
       expect(res.status, code).toBe(status)
       expect(await res.json()).toEqual({ error: code })
       expect(stored(app)).toEqual(before)
@@ -1441,7 +1573,7 @@ describe('activation with a character', () => {
     setSetting(app.storage, { level: 'chat', scope: chat.chatId, key: 'features.agents', value: true, actor: 'test' })
     const body = await choice(siteUrl, chat.chatId)
     const before = stored(app)
-    const res = await writeStatus(siteUrl, chat.chatId, body)
+    const res = await activate(siteUrl, chat.chatId, body)
     expect(res.status).toBe(400)
     expect(await res.json()).toEqual({ error: 'pack_lines_missing' })
     expect(stored(app)).toEqual(before)
@@ -1450,10 +1582,10 @@ describe('activation with a character', () => {
   it('keeps the effective character after a restart', async () => {
     const { app, siteUrl, dataDir } = await setup()
     const chat = ensureChat(app.storage, { waId: 'test-chat-act7', type: 'dm' })
-    expect((await writeStatus(siteUrl, chat.chatId, await choice(siteUrl, chat.chatId))).status).toBe(200)
+    expect((await activate(siteUrl, chat.chatId, await choice(siteUrl, chat.chatId))).status).toBe(200)
     await app.close()
     createdApps.splice(createdApps.indexOf(app), 1)
-    const again = await setup(dataDir)
+    const again = await setup(dataDir, false)
     expect(await chatRow(again.siteUrl, chat.chatId)).toMatchObject({
       status: 'active',
       settings: { character: { value: 'sample', level: 'chat' } }

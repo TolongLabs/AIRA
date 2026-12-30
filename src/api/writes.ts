@@ -16,9 +16,9 @@ const CHAT_LABEL = /^\/api\/chats\/([^/]+)\/label$/
 const CHARACTER_FOOTER = /^\/api\/characters\/([^/]+)\/footer$/
 const revision = z.string().regex(/^[0-9a-f]{64}$/)
 // The character choice is all three fields or none, and only an activation takes it.
-const statusBody = z
-  .strictObject({
-    status: z.enum(['active', 'pending']),
+const hostStatusBody = z.strictObject({ status: z.enum(['active', 'pending']) })
+const statusBody = hostStatusBody
+  .extend({
     character: z.string().min(1).max(100).optional(),
     characterRevision: z.string().min(1).max(128).optional(),
     expectedRevision: revision.optional()
@@ -179,7 +179,10 @@ export function dispatchWrite(deps: SiteApiDeps, method: string, path: string, b
   }
   const match = CHAT_STATUS.exec(path)
   if (!match?.[1]) return { status: 404, body: { error: 'not_found' } }
-  const parsed = parseChatWrite(deps, method, match[1], body, statusBody)
+  // Only a standalone installation takes a character with an activation.
+  const schema: z.ZodType<z.infer<typeof statusBody>> =
+    deps.installationMode === 'standalone' ? statusBody : hostStatusBody
+  const parsed = parseChatWrite(deps, method, match[1], body, schema)
   if (!parsed.ok) return parsed.result
   const { character, characterRevision, expectedRevision } = parsed.data
   if (character !== undefined && characterRevision !== undefined && expectedRevision !== undefined) {

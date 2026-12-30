@@ -773,20 +773,6 @@ function maybeReconcile(deps: RecoverDeps, id: string): void {
   reconcileOnePack(deps, id)
 }
 
-/** The opaque revision of a loaded pack's bytes. Like the Studio read, it covers only the documents when the folder
- *  layout is one Studio cannot replace. Undefined when the bytes cannot be read safely. */
-export function packRevision(pack: Pick<Pack, 'id' | 'dir' | 'source'>): string | undefined {
-  try {
-    return revisionOf(pack.id, readTreeBytes(pack.dir, pack.source === 'repository'), readStickerEntries(pack.dir))
-  } catch {
-    try {
-      return revisionOf(pack.id, readDocumentBytes(pack.dir), [])
-    } catch {
-      return undefined
-    }
-  }
-}
-
 /** Reads the authoritative tree and derives its opaque revision. Throws when the pack is missing or invalid. */
 export function readStudioPack(deps: ReadDeps, id: string): { documents: StudioPackRead; pack: Pack } {
   assertPackId(id)
