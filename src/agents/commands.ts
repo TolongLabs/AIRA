@@ -84,7 +84,7 @@ function listBody(
 ) {
   const clock = cardClock(timeZone)
   const missed: { session: string; moment: AgentMoment; time: string }[] = []
-  const render = (extra: typeof empty = []) => renderList({ sessions, groups, empty: extra, now, page, missed })
+  const render = () => renderList({ sessions, groups, empty, now, page, missed })
   let body = render()
   const moments = { picked_up: 'pickedUp', expired: 'expired', cancelled: 'cancelled' } as const
   const updates = db
@@ -94,7 +94,6 @@ function listBody(
     )
     .all(subject)
   let about: string | undefined
-  let shown = 0
   // The acknowledgement clears a timestamp prefix. Never split a batch with the same timestamp.
   for (const [index, update] of updates.entries()) {
     missed.push({ session: update.session, moment: moments[update.outcome], time: clock.format(new Date(update.at)) })
@@ -103,12 +102,8 @@ function listBody(
     if (candidate.length > 3900 || candidate === body) break
     body = candidate
     about = update.at
-    shown = missed.length
   }
-  // Signed-in apps are only a hint. They never push out a session or an update.
-  missed.splice(shown)
-  const full = render(empty)
-  return { body: full.length > 3900 ? body : full, about }
+  return { body, about }
 }
 
 /** The leading /dev or a whole sign-in code. The gateway adapter must hold the same texts. */

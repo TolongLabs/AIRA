@@ -153,7 +153,7 @@ describe('session lists', () => {
         '`mac-laptop` · Claude Code',
         '├ 1. *client API* · ❓ Needs You',
         '├ 2. *payroll fix* · Working',
-        '└ 3. *game map* · Last Seen 20m Ago → A',
+        '└ 3. *game map* · Seen 20m → A',
         '',
         '`spare-box` · OpenCode',
         '└ Signed In. No Session Checked In',
@@ -161,7 +161,7 @@ describe('session lists', () => {
         '*Not Active*',
         '',
         '`hp-workstation` · Codex',
-        '└ 4. *new post* · Last Seen 2h Ago',
+        '└ 4. *new post* · Seen 2h',
         '',
         '*Your Groups*',
         '├ A. Build group',
@@ -177,30 +177,67 @@ describe('session lists', () => {
   it('shows only current shared names in groups', () => {
     const sessions = [{ ...shared, name: 'other map' }, row('hidden', 'working', 2)]
     expect(renderList({ sessions, now, groups, groupId: 'build' })).toBe(
-      '*Your Sessions Here*\n└ 1. *game map* · Last Seen 20m Ago'
+      '*Your Sessions Here*\n└ 1. *game map* · Seen 20m'
     )
     expect(renderList({ sessions, now, groupId: 'friends' })).toBe('*No Sessions Shared Here*')
     const empty = [{ machine, app: 'codex' as const }]
     expect(renderList({ sessions: [], now, empty })).toBe(
       '*No Sessions Yet*\n\n`mac-laptop` · Codex\n└ Signed In. No Session Checked In\n\n' +
-        'To See A Session Here, Ask Your Agent To Check In With AIRA'
+        'Open Your Agent And Ask It To Check In With AIRA'
+    )
+    expect(renderList({ sessions: [], now })).toBe(
+      '*No Sessions Yet*\nOpen Your Agent And Ask It To Check In With AIRA'
     )
     expect(renderList({ sessions, now, empty, groupId: 'build' })).toBe(
-      '*Your Sessions Here*\n└ 1. *game map* · Last Seen 20m Ago'
+      '*Your Sessions Here*\n└ 1. *game map* · Seen 20m'
     )
     expect(renderList({ sessions: [], now, empty, groupId: 'build' })).toBe('*No Sessions Shared Here*')
   })
   it('moves a session at exactly 30 minutes and keeps its number on a mixed later page', () => {
     expect(renderList({ sessions: [row('edge', 'working', 30)], now })).toContain(
-      '*Not Active*\n\n`mac-laptop` · Claude Code\n└ 1. *edge* · Last Seen 30m Ago'
+      '*Not Active*\n\n`mac-laptop` · Claude Code\n└ 1. *edge* · Seen 30m'
     )
     const sessions = Array.from({ length: 23 }, (_, i) => row('map ' + (i + 1), 'idle', i === 21 ? 1 : 90))
     sessions[21]!.shares = [{ chatId: 'friends', shownName: 'map 22' }]
     expect(renderList({ sessions, now, groups, page: 2 })).toContain(
-      '└ 22. *map 22* · Last Seen 1m Ago → B\n\n*Not Active*\n\n`mac-laptop` · Claude Code\n' +
-        '├ 21. *map 21* · Last Seen 1h Ago\n└ 23. *map 23* · Last Seen 1h Ago'
+      '└ 22. *map 22* · Seen 1m → B\n\n*Not Active*\n\n`mac-laptop` · Claude Code\n' +
+        '├ 21. *map 21* · Seen 1h\n└ 23. *map 23* · Seen 1h'
     )
   })
+  const long = (text: string, size: number) => text.padEnd(size, 'x')
+  const crowd = (age: (i: number) => number, machineOf: (i: number) => string) =>
+    Array.from({ length: 20 }, (_, i) => ({
+      ...row('story ' + i, 'idle', age(i)),
+      name: long('story', 40),
+      project: long('project', 40),
+      machine: machineOf(i),
+      app: 'codex' as const
+    }))
+  const count = (text: string) => text.match(/\d+\. \*story/g)?.length
+
+  it('keeps the Not Active part for two alternating long machine names', () => {
+    const sessions = crowd(
+      (i) => (i === 19 ? 30 : i + 1),
+      (i) => long('box-' + (i % 2), 33)
+    )
+    const body = renderList({ sessions, now })
+    expect(body.length).toBeLessThanOrEqual(3900)
+    expect(count(body)).toBe(20)
+    expect(body).toContain('*Not Active*')
+  })
+
+  it('drops the Not Active split, not a session, when the split headers would pass the limit', () => {
+    const sessions = crowd(
+      (i) => (i % 2 ? 45 : 5),
+      (i) => long('box-' + (Math.floor(i / 2) % 2), 45)
+    )
+    const body = renderList({ sessions, now, empty: [{ machine: long('spare', 64), app: 'codex' }] })
+    expect(body.length).toBeLessThanOrEqual(3900)
+    expect(count(body)).toBe(20)
+    expect(body).not.toMatch(/Not Active|Signed In/)
+    expect(body).toContain('Seen 45m')
+  })
+
   it('keeps missed outcomes visible after the last session ends', () => {
     const missed = [{ session: 'closed project', moment: 'expired' as const, time: '10:05' }]
     expect(renderList({ sessions: [], now, missed })).toContain(
@@ -227,8 +264,7 @@ describe('session lists', () => {
       [3, 41, 45]
     ] as const) {
       const rows = []
-      for (let i: number = start; i <= end; i++)
-        rows.push(`${i === end ? '└' : '├'} ${i}. *map ${i}* · Last Seen 3d Ago`)
+      for (let i: number = start; i <= end; i++) rows.push(`${i === end ? '└' : '├'} ${i}. *map ${i}* · Seen 3d`)
       const footer = `Page ${page} Of 3` + (page === 3 ? '' : ' · Next: `' + '/dev page ' + (page + 1) + '`')
       expect(renderList({ sessions, now, page })).toBe(
         ['*Your Agents*', '', '*Not Active*', '', '`mac-laptop` · Claude Code', ...rows, '', footer].join('\n')
