@@ -142,7 +142,8 @@ scope `ambiguous`. An ambiguous scope can be declined or blocked, never approved
 grant revokes it.
 
 A block outlives the link: its key is a keyed hash of the installation id, the kind and the canonical address alone. A
-new link, a new account or a new generation does not lift it. Every known form of the address is blocked together.
+new link, a new account or a new generation does not lift it. Every known form of the address is blocked together. An
+expired request has lost its address, so the block then takes in a missing form when the same scope reports it.
 
 The key of these hashes is 32 random bytes in the private file `<data>/standalone/access.key`. The core creates it only
 while the access tables are empty. A missing, damaged or different key closes every managed scope and gives 503

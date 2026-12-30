@@ -23,13 +23,24 @@ export function findBlock(db: Db, owner: BlockOwner, forms: (Address | undefined
   }
 }
 
-/** Blocks every form together, joining any block that already holds one of them. Returns the block's id. */
-export function blockForms(db: Db, owner: BlockOwner, forms: (string | null | undefined)[], at: Date): string {
+/** Whether this block still stands. An unblock deletes it. */
+export const blockStands = (db: Db, blockId: string): boolean =>
+  Boolean(db.prepare('SELECT 1 FROM access_block WHERE block_id = ?').get(blockId))
+
+/** Blocks every form together, joining `known` and any block that already holds one of them. Returns the block's id. */
+export function blockForms(
+  db: Db,
+  owner: BlockOwner,
+  forms: (string | null | undefined)[],
+  at: Date,
+  known?: string
+): string {
   const keys = forms.flatMap((form) => (form ? [blockKey(owner.key, owner.installationId, owner.kind, form)] : []))
   const find = db.prepare('SELECT block_id FROM access_block WHERE block_key = ?').pluck()
-  const held = keys.flatMap((key) => (find.get(key) as string | undefined) ?? [])
+  const held = [...(known ? [known] : []), ...keys.flatMap((key) => (find.get(key) as string | undefined) ?? [])]
   const id = held[0] ?? 'b_' + randomBytes(12).toString('hex')
-  for (const other of held.slice(1)) {
+  for (const other of new Set(held.slice(1))) {
+    if (other === id) continue
     db.prepare('UPDATE access_block SET block_id = ? WHERE block_id = ?').run(id, other)
     db.prepare('UPDATE access_scope SET block_id = ? WHERE block_id = ?').run(id, other)
   }

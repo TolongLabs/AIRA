@@ -147,6 +147,27 @@ describe('blocks', () => {
     expect(h.access.list().requests.map((r) => r.state)).toEqual(['unblocked', 'requested'])
   })
 
+  it('holds for the phone that a request had before it expired', () => {
+    const h = harness()
+    h.report({ address: LID, twin: PHONE })
+    h.advance(8 * DAY)
+    // The address is gone, and this message names the LID alone.
+    h.report({ address: LID })
+    h.access.block(h.scope().requestId, h.decision())
+    h.advance(60_000)
+    expect(h.report({ address: PHONE })).toBe('ignored')
+    expect(h.access.list().requests.map((r) => r.state)).toEqual(['blocked'])
+    // The phone is part of the block now, so it holds on a new link too.
+    h.bind({ generation: 2 })
+    expect(h.report({ address: PHONE })).toBe('ignored')
+    expect(h.access.list().requests.map((r) => r.state)).toEqual(['blocked'])
+    // One unblock lifts all of it.
+    h.access.unblock(h.scope().requestId, h.decision())
+    expect(h.rows('SELECT * FROM access_block')).toEqual([])
+    h.advance(60_000)
+    expect(h.report({ address: PHONE })).toBe('stored')
+  })
+
   it('takes in a form that one event later names together with a blocked one', () => {
     const h = harness()
     h.report()
