@@ -56,7 +56,10 @@ printf 'docker %s\\n' "$*" >> "$CALLS"
 case "$1 $2 $3" in
   'buildx imagetools inspect')
     if [[ "$WAIT_IMAGE" == true && $(grep -c '^docker buildx imagetools inspect' "$CALLS") == 1 ]]; then exit 1; fi
-    if [[ "$4" == *:stable && "$BAD_DIGEST" == true ]]; then
+    if [[ "$*" == *'.Image}}' ]]; then
+      printf '{"linux/amd64":{"config":{"Env":["AIRA_BUILD_SHA=%s"]}},"linux/arm64":{"config":{"Env":["AIRA_BUILD_SHA=%s"]}}}\\n' \\
+        "$AMD64_SHA" "$ARM64_SHA"
+    elif [[ "$4" == *:stable && "$BAD_DIGEST" == true ]]; then
       printf '"%s"\\n' "$OTHER_DIGEST"
     else
       printf '"%s"\\n' "$SOURCE_DIGEST"
@@ -89,6 +92,8 @@ esac
       SOURCE_DIGEST: sourceDigest,
       OTHER_DIGEST: otherDigest,
       WAIT_IMAGE: 'false',
+      AMD64_SHA: sha,
+      ARM64_SHA: sha,
       ...overrides
     }
   })
@@ -149,6 +154,18 @@ describe('release promotion workflow', () => {
     const malformed = runStep('Tag the release', { SOURCE_DIGEST: 'unverified' })
     expect(malformed.exit).not.toBe(0)
     expect(malformed.calls).not.toContain('imagetools create')
+    // Another commit with the same first seven characters owns the short tag.
+    const twin = `${sha.slice(0, 7)}${'e'.repeat(33)}`
+    for (const [name, value] of [
+      ['AMD64_SHA', twin],
+      ['ARM64_SHA', twin],
+      ['AMD64_SHA', 'unknown']
+    ] as const) {
+      const foreign = runStep('Tag the release', { [name]: value })
+      expect(foreign.exit).not.toBe(0)
+      expect(foreign.calls).toContain(`inspect ${image}@${sourceDigest}`)
+      expect(foreign.calls).not.toContain('imagetools create')
+    }
     const stale = runStep('Tag the release', { LATEST_TAG: 'v1.6.2' })
     expect(stale.exit).toBe(0)
     expect(stale.calls).not.toContain('imagetools create')
