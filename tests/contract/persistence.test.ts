@@ -165,6 +165,31 @@ describe('inbound messages and turns', () => {
     expect(() => closeTurn(storage, { turnId: 't', state: 'declined', reply: 'x' })).toThrow(StorageError)
   })
 
+  it('ends a storage fault with every reply that a turn stores, however the turn closes', () => {
+    const closes: [string, (storage: Storage, turnId: string) => boolean, boolean][] = [
+      ['delivered', (s, turnId) => closeTurn(s, { turnId, state: 'delivered', reply: 'a reply' }), false],
+      ['failed', (s, turnId) => closeTurn(s, { turnId, state: 'failed', reply: 'a reply' }), false],
+      ['recovered', (s, turnId) => closeTurnAsFailed(s, { turnId, reply: 'a reply' }), false],
+      // These store no reply, so they prove nothing.
+      ['silent', (s, turnId) => closeTurnAsFailed(s, { turnId }), true],
+      ['retried', (s, turnId) => closeTurnAsFailed(s, { turnId, reply: 'a reply', closeInbound: false }), true]
+    ]
+    for (const [name, close, failing] of closes) {
+      const storage = tmpStorage()
+      receiveInbound(storage, key)
+      open(storage, 't-1')
+      expect(() =>
+        storage.tx(() => {
+          throw Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR' })
+        })
+      ).toThrow(StorageError)
+      expect(storage.writeFailing(), name).toBe(true)
+      expect(close(storage, 't-1'), name).toBe(true)
+      expect(one(storage, "SELECT count(*) FROM session_message WHERE role = 'assistant'"), name).toBe(failing ? 0 : 1)
+      expect(storage.writeFailing(), name).toBe(failing)
+    }
+  })
+
   it('closeTurnAsFailed passes reached stage and can leave inbound messages open for retry', () => {
     const storage = tmpStorage()
     expect(closeTurnAsFailed(storage, { turnId: 'missing' })).toBe(false)

@@ -153,12 +153,19 @@ export interface CloseTurnInput {
   also?: (db: Db) => void
 }
 
-function settleTurnMessages(db: Db, input: { turnId: string; reply?: string; replyMid?: string }, at: string): void {
+/** The one place that stores a reply, so the one that reports it to the storage. */
+function settleTurnMessages(
+  storage: Storage,
+  db: Db,
+  input: { turnId: string; reply?: string; replyMid?: string },
+  at: string
+): void {
   if (input.reply !== undefined) {
     db.prepare(
       `INSERT INTO session_message (chat_id, turn_id, role, content, created_at)
        SELECT chat_id, turn_id, 'assistant', ?, ? FROM turn WHERE turn_id = ?`
     ).run(input.reply, at, input.turnId)
+    storage.replyStored()
   }
   db.prepare(
     `UPDATE inbound_message
@@ -183,9 +190,8 @@ export function closeTurn(storage: Storage, input: CloseTurnInput, now: Clock = 
       .prepare("UPDATE turn SET state = ?, ended_at = ? WHERE turn_id = ? AND state = 'running'")
       .run(input.state, at, input.turnId)
     if (closed.changes !== 1) return false
-    settleTurnMessages(db, input, at)
+    settleTurnMessages(storage, db, input, at)
     input.also?.(db)
-    if (input.reply !== undefined) storage.replyStored()
     return true
   })
 }
@@ -214,7 +220,7 @@ export function closeTurnAsFailed(storage: Storage, input: FailTurnInput, now: C
       input.turnId
     )
     if (input.closeInbound ?? true) {
-      settleTurnMessages(db, input, at)
+      settleTurnMessages(storage, db, input, at)
     }
     input.also?.(db, row.stage)
     return true
