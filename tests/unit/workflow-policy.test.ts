@@ -87,7 +87,9 @@ function violations(all: Record<string, Workflow>): string[] {
     for (const banned of ['pull_request_target', 'workflow_run']) {
       if (triggers(workflow).includes(banned)) report(banned)
     }
-    if (file === 'graph.yml' && triggers(workflow).join() !== 'workflow_dispatch') report('graph-trigger')
+    if (file === 'graph.yml' && triggers(workflow).sort().join() !== 'schedule,workflow_dispatch') {
+      report('graph-trigger')
+    }
     if (/\/merge\b|gh pr merge|--auto\b/.test(JSON.stringify(workflow))) report('merge-call')
 
     for (const [name, job] of Object.entries(workflow.jobs)) {
@@ -184,6 +186,10 @@ describe('workflow privilege policy', () => {
     expect(header.permissions).toEqual({ contents: 'read' })
     expect(header.jobs['pr-header']!.permissions).toEqual({ contents: 'read', 'pull-requests': 'read' })
     expect(triggers(header)).toEqual(['pull_request'])
+  })
+
+  it('refreshes the graph once a day', () => {
+    expect(workflows['graph.yml']!.on).toEqual({ schedule: [{ cron: '0 2 * * *' }], workflow_dispatch: null })
   })
 
   it('records the version beside every pinned action', () => {
