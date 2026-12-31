@@ -24,8 +24,8 @@ Contents:
 
 - **Do not build account login for reading posts now.** On Instagram, TikTok and LinkedIn, a normal connected account
   does not open another person's post from a link. For Facebook and Threads no such route was found.
-- **X is the one strong candidate.** Its API reads a post by its id for $0.005. An API key does this; a user login is
-  not needed.
+- **X is the one strong candidate.** Its API reads a post by its id for $0.005, plus $0.005 for each picture or video
+  it lists. An API key does this; a user login is not needed.
 - **Keep the public readers as the default and the provider key as the optional second route.** This is what AIRA does
   today.
 - **The hypothesis is unproven.** No account or key was used, so nothing here measures an authenticated read.
@@ -44,21 +44,21 @@ one of these marks:
 
 "Someone else's post" means an ordinary public post, opened from a pasted link.
 
-| Platform  | Someone Else's Post With an Account                             | Account and Approval                                        | Official Cost and Limit                   | Mark        |
-| --------- | --------------------------------------------------------------- | ----------------------------------------------------------- | ----------------------------------------- | ----------- |
-| Instagram | No. Business Discovery finds an account by name, not a link     | A professional account at both ends                         | Not found                                 | Unsupported |
-| X         | Yes, by post id                                                 | An API key, or OAuth 2.0; no post ownership rule found      | $0.005 a post, prepaid; 3 million a month | Documented  |
-| Threads   | Not found. Approved apps can search public posts by keyword     | App review for every permission                             | 2,200 searches in 24 hours                | Blocked     |
-| Facebook  | Not found. A public video needs a page or user token            | Not found                                                   | Not found                                 | Blocked     |
-| TikTok    | No. The Display API checks that the video belongs to the user   | The Research API is for approved non-commercial researchers | Not found                                 | Unsupported |
-| YouTube   | Yes, details only, no video file                                | An API key is enough                                        | 1 unit a read, 10,000 units a day         | Documented  |
-| Reddit    | Likely, with OAuth                                              | OAuth token; commercial use needs written approval          | 60 requests a minute (an archived page)   | Documented  |
-| Bluesky   | Yes, and no account is needed                                   | None for public posts                                       | Not found                                 | Measured    |
-| LinkedIn  | No. Reading a member's posts is for approved users only         | Otherwise an administrator role on the organization's page  | Tokens last 60 days                       | Unsupported |
-| Bilibili  | Not found. The developer page shows only a title without script | Not found                                                   | Not found                                 | Blocked     |
-| RedNote   | Not found, same reason                                          | Not found                                                   | Not found                                 | Blocked     |
-| Douyin    | Not found, same reason                                          | Not found                                                   | Not found                                 | Blocked     |
-| Lemon8    | No official developer service found                             | Not found                                                   | Not found                                 | Blocked     |
+| Platform  | Someone Else's Post With an Account                             | Account and Approval                                        | Official Cost and Limit                        | Mark        |
+| --------- | --------------------------------------------------------------- | ----------------------------------------------------------- | ---------------------------------------------- | ----------- |
+| Instagram | No. Business Discovery finds an account by name, not a link     | A professional account at both ends                         | Not found                                      | Unsupported |
+| X         | Yes, by post id                                                 | An API key, or OAuth 2.0; no post ownership rule found      | From $0.005 a post, prepaid; 3 million a month | Documented  |
+| Threads   | Not found. Approved apps can search public posts by keyword     | App review for keyword search                               | 2,200 searches in 24 hours                     | Blocked     |
+| Facebook  | Not found. A public video needs a page or user token            | Not found                                                   | Not found                                      | Blocked     |
+| TikTok    | No. The Display API checks that the video belongs to the user   | The Research API is for approved non-commercial researchers | Not found                                      | Unsupported |
+| YouTube   | Yes, details only, no video file                                | An API key is enough                                        | 1 unit a read, 10,000 units a day              | Documented  |
+| Reddit    | Likely, with OAuth                                              | OAuth token; commercial use needs written approval          | 60 requests a minute (an archived page)        | Documented  |
+| Bluesky   | Yes, and no account is needed                                   | None for public posts                                       | Not found                                      | Measured    |
+| LinkedIn  | No. Reading a member's posts is for approved users only         | Otherwise a listed role on the organization's page          | Tokens last 60 days                            | Unsupported |
+| Bilibili  | Not found. The developer page shows only a title without script | Not found                                                   | Not found                                      | Blocked     |
+| RedNote   | Not found, same reason                                          | Not found                                                   | Not found                                      | Blocked     |
+| Douyin    | Not found, same reason                                          | Not found                                                   | Not found                                      | Blocked     |
+| Lemon8    | No official developer service found                             | Not found                                                   | Not found                                      | Blocked     |
 
 A post that the connected account owns is easier. Instagram, TikTok and LinkedIn documents all describe that case. It
 does not help a chat where people share other people's posts.
@@ -70,7 +70,7 @@ does not help a chat where people share other people's posts.
 | Instagram | Yes  | Yes, `media_url`  | Sometimes. Left out for licensed audio or when downloads are off | A count; text not found        |
 | X         | Yes  | Yes, a direct URL | Yes, `variants`, MP4 in the example                              | Not found on the pages read    |
 | Threads   | Yes  | Not found         | Not found                                                        | Not found                      |
-| Facebook  | -    | -                 | `source`, a playable file, when the token may read the video     | Not found                      |
+| Facebook  | -    | -                 | `source`, a playable file, when the token may read the video     | A `comments` edge              |
 | TikTok    | Yes  | Cover image only  | No, an embedded player                                           | A count                        |
 | YouTube   | Yes  | Thumbnail only    | No                                                               | Not checked                    |
 | Bluesky   | Yes  | Yes               | Yes, a stream playlist                                           | Yes, the thread was read       |
