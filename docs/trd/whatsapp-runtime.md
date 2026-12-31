@@ -387,7 +387,8 @@ read changes nothing.
   The runtime keeps each observation until the core has answered it, also when the bridge disconnects first, sends no
   `failed` or `linked` event of that attempt and generation before then and no `unlinked` event while any observation of
   that attempt is open, sends every observation of one bridge run before it starts the next one, and stops the bridge by
-  itself when a second account appears.
+  itself when a second account appears. It starts such a run again only when the core asks for it after the report of
+  that account is answered: a core that stored the contradiction never does, and one that forgot it in a restart does.
 - `connected` is true only while a bridge is connected now, and only about the bridge run that the `account` of the same
   sync came from. `online` needs it and the bound account. In a pairing it means that the code was scanned, and it stays
   true until the attempt ends: the runtime drops its queued codes, takes no further one and reports it at once. `online`

@@ -107,9 +107,9 @@ const RUNS = Number(process.env['AIRA_SIM_RUNS'] ?? 30)
 const FROM = Number(process.env['AIRA_SIM_FROM'] ?? 1)
 /**
  * Seeds that once failed because the simulation was wrong: about the actor, the observation that counts, or a
- * synchronization that a held request had kept back.
+ * synchronization that a held request had kept back. 21146 found a run that a forgetting core never got started again.
  */
-const PINNED = [3085, 4192, 8636, 14045, 20061, 26101]
+const PINNED = [3085, 4192, 8636, 14045, 20061, 21146, 26101]
 
 afterEach(() => {
   vi.useRealTimers()
