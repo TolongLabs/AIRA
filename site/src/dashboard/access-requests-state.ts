@@ -458,6 +458,21 @@ export function displayName(name: string | null): string {
     .trim()
 }
 
+const units: [Intl.RelativeTimeFormatUnit, number][] = [
+  ['day', 86_400_000],
+  ['hour', 3_600_000],
+  ['minute', 60_000]
+]
+const relative = new Intl.RelativeTimeFormat('en', { numeric: 'always' })
+
+/** How far a time is from now, in whole units and rounded towards now. A past time stays past on a slow clock. */
+export function relativeText(iso: string, now: number, past = false): string {
+  const distance = past ? Math.min(Date.parse(iso) - now, 0) : Date.parse(iso) - now
+  for (const [unit, length] of units)
+    if (Math.abs(distance) >= length) return relative.format(Math.trunc(distance / length), unit)
+  return distance > 0 ? 'in under a minute' : 'just now'
+}
+
 export const countText = (count: number) => (count > 99 ? '99+' : String(count))
 
 /** An attached Hermes profile keeps its own admission rules, as the pairing routes decide it. */

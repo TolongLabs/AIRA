@@ -29,6 +29,7 @@ import {
   referenceText,
   reduce,
   refusalText,
+  relativeText,
   type RequestsEvent,
   type RequestsState,
   rowRefusal,
@@ -43,6 +44,7 @@ import { credentialFeed } from './credential'
 import { Loading } from './loading'
 import { dashboardHref } from './navigation'
 import { WorkspaceTools } from './workspace-tools'
+import './access-requests.css'
 
 /* Silent chat requests of the managed WhatsApp runtime (docs/trd/access-requests.md#requests-page). Numbers and
    names stay in this page's memory and on screen: no URL, title, storage, toast or log holds one. */
@@ -178,8 +180,21 @@ function useRequests() {
 
 type Requests = ReturnType<typeof useRequests>
 
-function time(iso: string) {
-  return new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+const parts = { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' } as const
+
+/** Redraws its own words only, and only when they change, so no control moves with the clock. */
+function Time({ iso, past }: { iso: string; past: boolean }) {
+  const [, setText] = useState('')
+  const text = relativeText(iso, Date.now(), past)
+  useEffect(() => {
+    const timer = window.setInterval(() => setText(relativeText(iso, Date.now(), past)), 1000)
+    return () => window.clearInterval(timer)
+  }, [iso, past])
+  return (
+    <time dateTime={iso}>
+      {text} <small>{new Date(iso).toLocaleString([], { ...parts, timeZoneName: 'short' })}</small>
+    </time>
+  )
 }
 
 const labelOf = (row: AccessRow, action: AccessAction) =>
@@ -243,7 +258,7 @@ function CharacterChoice({
             <dt className="text-muted">Name</dt>
             <dd className="m-0 [overflow-wrap:anywhere]">{chosen.displayName}</dd>
             <dt className="text-muted">ID</dt>
-            <dd className="m-0 break-all">{chosen.id}</dd>
+            <dd className="m-0 font-mono break-all">{chosen.id}</dd>
             <dt className="text-muted">Languages</dt>
             <dd className="m-0 [overflow-wrap:anywhere]">{chosen.languages.join(', ') || 'No language set'}</dd>
             <dt className="text-muted">Source</dt>
@@ -323,7 +338,12 @@ function Identity({ row, rows }: { row: AccessRow; rows: readonly AccessRow[] })
   const reference = referenceText(row, rows)
   return (
     <>
-      {reference && <p className="m-0 font-mono">Reference: {reference}</p>}
+      {reference && (
+        <p className="m-0">
+          <span className="text-muted">Reference: </span>
+          <code>{reference}</code>
+        </p>
+      )}
       <p className="m-0 [overflow-wrap:anywhere]">
         <span className="text-muted">Name on WhatsApp: </span>
         {name ? (
@@ -426,7 +446,7 @@ function DecisionDialog({ requests }: { requests: Requests }) {
             <Dialog.Description asChild>
               <div className="flex flex-col gap-3">
                 <div>
-                  <p className="m-0 font-mono break-all">{headingText(row, state.list!.requests)}</p>
+                  <p className="request-name">{headingText(row, state.list!.requests)}</p>
                   <Identity row={row} rows={state.list!.requests} />
                 </div>
                 <p className="m-0 [overflow-wrap:anywhere]">{effectOf(dialog, group)}</p>
@@ -453,6 +473,13 @@ function offered(row: AccessRow, now: number): AccessAction[] {
   return row.state === 'blocked' ? ['unblock'] : []
 }
 
+/** The tone only repeats what the word says. */
+const tones: Record<string, 'good' | 'waiting' | undefined> = {
+  Active: 'good',
+  'Waiting for Your Decision': 'waiting',
+  Activating: 'waiting'
+}
+
 function Row({ requests, row }: { requests: Requests; row: AccessRow }) {
   const id = row.requestId
   const card = requests.state.cards[id]
@@ -461,61 +488,71 @@ function Row({ requests, row }: { requests: Requests; row: AccessRow }) {
   const can = allowed(requests.state, row, now)
   const actions = offered(row, now)
   const group = row.kind === 'group'
-  const facts = [
-    [group ? 'First Seen' : 'First Message', time(row.firstSeen)],
-    [group ? 'Last Seen' : 'Last Message', time(row.lastSeen)],
-    ...(row.expiresAt ? [['Expires', time(row.expiresAt)]] : []),
-    ['State', stateText(row, now, card)]
+  const facts: [string, string][] = [
+    [group ? 'First Seen' : 'First Message', row.firstSeen],
+    [group ? 'Last Seen' : 'Last Message', row.lastSeen],
+    ...(row.expiresAt ? [['Expires', row.expiresAt] as [string, string]] : [])
   ]
+  const state = stateText(row, now, card)
   return (
     <li>
-      <article
-        data-request={id}
-        aria-labelledby={titleId(id)}
-        className="flex min-w-0 flex-col gap-2 rounded-card border border-line bg-card p-4"
-      >
-        <h3 id={titleId(id)} tabIndex={-1} className="m-0 font-mono text-[1.05rem] break-all">
-          {headingText(row, rows)}
-        </h3>
-        <Identity row={row} rows={rows} />
-        <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-[0.92rem]">
-          {facts.map(([term, value]) => (
-            <div key={term} className="contents">
-              <dt className="text-muted">{term}</dt>
-              <dd className="m-0">{value}</dd>
+      <article data-request={id} aria-labelledby={titleId(id)} className="request">
+        <div className="request-who">
+          <h3 id={titleId(id)} tabIndex={-1} className="request-name">
+            {headingText(row, rows)}
+          </h3>
+          <Identity row={row} rows={rows} />
+        </div>
+        <dl className="request-facts">
+          {facts.map(([term, iso]) => (
+            <div key={term}>
+              <dt>{term}</dt>
+              <dd>
+                <Time iso={iso} past={term !== 'Expires'} />
+              </dd>
             </div>
           ))}
+          <div>
+            <dt>State</dt>
+            <dd>
+              <span className="state-label" data-tone={tones[state]}>
+                {state}
+              </span>
+            </dd>
+          </div>
         </dl>
-        {row.unavailable && <p className="m-0">The WhatsApp runtime does not support groups now.</p>}
-        {row.reason === 'membership_unverified' && (
-          <p className="m-0">
-            AIRA could not confirm that it is still in this group, so this approval ended. A new mention of AIRA makes a
-            new request.
-          </p>
-        )}
-        {row.state === 'activating' && <p className="m-0">Nothing can be decided until the activation ends.</p>}
-        {actions.includes('approve') && !group && !row.identity.verified && (
-          <p className="m-0">
-            Approve DM is unavailable: WhatsApp has not confirmed which number this chat belongs to.
-          </p>
-        )}
-        {card?.refusal && <p className="m-0 text-down">{rowRefusal(card, row)}</p>}
-        {card?.refusal && card.choice && !can.has('approve') && (
-          <p className="m-0 [overflow-wrap:anywhere]">Character you chose: {card.choice.displayName}</p>
-        )}
-        {card?.waiting === 'done' && <p className="m-0">{unreadText(card)}</p>}
-        {card?.sending !== undefined && <p className="m-0">Sending your decision…</p>}
-        {card?.waiting === 'unknown' && (
-          <p className="m-0 text-down">The result is not confirmed. Nothing can be decided until the list is read.</p>
-        )}
-        {card?.approved && row.state === 'active' && !row.unavailable && (
-          <p className="m-0">
-            {group ? 'Ask a member to mention AIRA in a new message.' : 'Ask the contact to send a new message.'}{' '}
-            Earlier messages stay unanswered.
-          </p>
-        )}
+        <div className="request-notes">
+          {row.unavailable && <p className="m-0">The WhatsApp runtime does not support groups now.</p>}
+          {row.reason === 'membership_unverified' && (
+            <p className="m-0">
+              AIRA could not confirm that it is still in this group, so this approval ended. A new mention of AIRA makes
+              a new request.
+            </p>
+          )}
+          {row.state === 'activating' && <p className="m-0">Nothing can be decided until the activation ends.</p>}
+          {actions.includes('approve') && !group && !row.identity.verified && (
+            <p className="m-0">
+              Approve DM is unavailable: WhatsApp has not confirmed which number this chat belongs to.
+            </p>
+          )}
+          {card?.refusal && <p className="m-0 text-down">{rowRefusal(card, row)}</p>}
+          {card?.refusal && card.choice && !can.has('approve') && (
+            <p className="m-0 [overflow-wrap:anywhere]">Character you chose: {card.choice.displayName}</p>
+          )}
+          {card?.waiting === 'done' && <p className="m-0">{unreadText(card)}</p>}
+          {card?.sending !== undefined && <p className="m-0">Sending your decision…</p>}
+          {card?.waiting === 'unknown' && (
+            <p className="m-0 text-down">The result is not confirmed. Nothing can be decided until the list is read.</p>
+          )}
+          {card?.approved && row.state === 'active' && !row.unavailable && (
+            <p className="m-0">
+              {group ? 'Ask a member to mention AIRA in a new message.' : 'Ask the contact to send a new message.'}{' '}
+              Earlier messages stay unanswered.
+            </p>
+          )}
+        </div>
         {actions.length > 0 && (
-          <div className="flex flex-wrap gap-2">
+          <div className="request-actions">
             {actions.map((action) => (
               <Button
                 key={action}
@@ -571,20 +608,24 @@ function Managed() {
         </div>
       )}
       {!state.list && !state.failed && !state.denied && <Loading>Loading requests…</Loading>}
-      {state.list &&
-        sections(state.list.requests).map((section) => (
-          <Section key={section.title} title={section.title}>
-            {section.rows.length ? (
-              <ul className="m-0 flex list-none flex-col gap-3 p-0">
-                {section.rows.map((row) => (
-                  <Row key={row.requestId} requests={requests} row={row} />
-                ))}
-              </ul>
-            ) : (
-              !state.failed && <p className="m-0 text-muted">{section.empty}</p>
-            )}
-          </Section>
-        ))}
+      {state.list && (
+        <div className="request-sections">
+          {sections(state.list.requests).map((section) => (
+            <section key={section.title} className="dashboard-pane" data-empty={!section.rows.length || undefined}>
+              <h2 className="dashboard-pane-title">{section.title}</h2>
+              {section.rows.length ? (
+                <ul>
+                  {section.rows.map((row) => (
+                    <Row key={row.requestId} requests={requests} row={row} />
+                  ))}
+                </ul>
+              ) : (
+                !state.failed && <p className="m-0 text-muted">{section.empty}</p>
+              )}
+            </section>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

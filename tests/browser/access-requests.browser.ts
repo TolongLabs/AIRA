@@ -436,6 +436,42 @@ it('fits narrow phones in both themes, with the review and a confirmation open',
   }
 }, 120_000)
 
+it('keeps a number whole on a tablet and its red action readable in the dark theme', async () => {
+  const core = await site()
+  core.report({ address: jid(PHONE), name: NAME })
+  const { page } = await open(core)
+  await signIn(page, core)
+  await row(page, PHONE).waitFor()
+  await page.evaluate(() => localStorage.setItem('tolongai-theme', 'dark'))
+  for (const width of [768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 704 })
+    await page.reload()
+    await row(page, PHONE).waitFor()
+    expect(await widest(page), `${width}`).toBeLessThanOrEqual(width)
+    const lines = (await page.evaluate(`(() => {
+      const title = document.querySelector('.request h3')
+      return title.getBoundingClientRect().height / parseFloat(getComputedStyle(title).lineHeight)
+    })()`)) as number
+    expect(lines, `${width}`).toBeLessThan(1.5)
+  }
+  const ratio = (await page.evaluate(`(() => {
+    const tile = document.querySelector('.request')
+    const probe = tile.appendChild(document.createElement('p'))
+    probe.className = 'text-down'
+    const channels = (color) => color.match(/[\\d.]+/g).map(Number)
+    const light = (color) => {
+      const [r, g, b] = channels(color).map((v) => (v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+    const ground = getComputedStyle(tile).backgroundColor
+    const text = getComputedStyle(probe).color
+    probe.remove()
+    if (channels(ground).length !== 3) return 'the tile is not solid: ' + ground
+    return (light(text) + 0.05) / (light(ground) + 0.05)
+  })()`)) as number
+  expect(ratio).toBeGreaterThanOrEqual(4.5)
+}, 120_000)
+
 it('reviews a group for mentions only, and offers nothing while groups are unsupported', async () => {
   const core = await site()
   core.join({ address: GROUP, name: NAME })
@@ -704,7 +740,8 @@ it('tells two chats without a number apart, also in the words of the dialog', as
   for (const index of [0, 1]) {
     const reference = (await rows
       .nth(index)
-      .getByText(/^Reference: /)
+      .locator('p')
+      .filter({ hasText: /^Reference: / })
       .textContent())!
     seen.add(reference)
     await press(page, button(rows.nth(index), 'Block'))

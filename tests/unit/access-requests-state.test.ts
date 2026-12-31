@@ -14,6 +14,7 @@ import {
   reduce,
   referenceText,
   refusalText,
+  relativeText,
   type Shown,
   sections,
   stateText,
@@ -556,6 +557,25 @@ describe('small points of the Requests page', () => {
     expect(state.cards.a).toMatchObject({ choice: pack, refusal: 'stale_decision' })
     state = run(state, ...reading(5, row('a', { nonce: 'n3' })), { type: 'open', id: 'a', action: 'approve' })
     expect(state.dialog?.choice).toEqual(pack)
+  })
+
+  it('says how far a time is in whole units, and never promises more time than is left', () => {
+    const at = (ms: number) => relativeText(new Date(NOW + ms).toISOString(), NOW)
+    expect([-1, -59_999, -60_000, -7_199_999, -26 * 3_600_000].map(at)).toEqual([
+      'just now',
+      'just now',
+      '1 minute ago',
+      '1 hour ago',
+      '1 day ago'
+    ])
+    expect([30_000, 119_999, 86_399_999, 7 * 86_400_000 - 1].map(at)).toEqual([
+      'in under a minute',
+      'in 1 minute',
+      'in 23 hours',
+      'in 6 days'
+    ])
+    // The browser's clock can run behind the core's.
+    expect(relativeText(new Date(NOW + 150_000).toISOString(), NOW, true)).toBe('just now')
   })
 
   it('lengthens a reference and a group id until two rows differ', () => {

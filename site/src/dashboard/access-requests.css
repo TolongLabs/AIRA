@@ -1,0 +1,101 @@
+/* The Requests page (docs/DESIGN.md#setup-and-request-screens). Waiting chats lead over the settled ones. */
+.request-sections {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.request-sections > * {
+  container: requests / inline-size;
+}
+.request-sections > :first-child {
+  grid-column: 1 / -1;
+}
+.request-sections ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.request-sections > [data-empty] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding-block: 14px;
+}
+.request-sections > [data-empty] > .dashboard-pane-title {
+  margin: 0;
+}
+.request {
+  display: grid;
+  gap: 12px 24px;
+  min-width: 0;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--tile-inset);
+}
+/* A tint would lift the tile towards its red text in the dark theme. */
+[data-theme='dark'] .request {
+  background: var(--sunk);
+}
+.request-who {
+  min-width: 0;
+}
+.request-name {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.request-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 110px), 1fr));
+  gap: 10px 16px;
+  margin: 0;
+}
+.request-facts dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.request-facts dd {
+  margin: 0;
+}
+.request-facts small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+.request-notes {
+  display: grid;
+  gap: 4px;
+}
+.request-notes:empty {
+  display: none;
+}
+.request-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+@media (max-width: 1100px) {
+  .request-sections {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container requests (min-width: 440px) {
+  .request {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .request > :is(.request-facts, .request-notes) {
+    grid-column: 1 / -1;
+  }
+  .request-actions {
+    grid-area: 1 / 2;
+    align-self: start;
+    justify-content: flex-end;
+  }
+}

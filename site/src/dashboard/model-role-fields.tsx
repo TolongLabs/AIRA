@@ -49,6 +49,9 @@ export function ModelRoleFields({
   id,
   disabled,
   before,
+  needed,
+  optional,
+  extras,
   children
 }: {
   role: ReplyRole
@@ -63,10 +66,34 @@ export function ModelRoleFields({
   id?: (field: RoleField | 'provider') => string
   disabled?: boolean
   before?: ReactNode
+  /** What must be filled besides `fields`. */
+  needed?: ReactNode
+  /** Fields that may stay empty. They come last, with `extras` among them. */
+  optional?: readonly RoleField[]
+  extras?: ReactNode
   children?: ReactNode
 }) {
   const auto = useId()
   const idOf = (field: RoleField | 'provider') => id?.(field) ?? `${auto}-${field}`
+  const input = (field: RoleField) => (
+    <label key={field}>
+      <span>
+        {labels[field]} <MarkWord id={idOf(field)} mark={mark?.(field)} />
+      </span>
+      <Input
+        id={idOf(field)}
+        aria-label={labels[field]}
+        aria-describedby={describedBy(idOf(field), mark?.(field))}
+        value={value(field)}
+        placeholder={placeholder?.(field)}
+        disabled={disabled}
+        autoComplete="off"
+        spellCheck={false}
+        onChange={(e) => onChange(field, e.target.value)}
+      />
+      <MarkHint id={idOf(field)} mark={mark?.(field)} />
+    </label>
+  )
   return (
     <fieldset>
       <legend>{role === 'main' ? 'Primary' : 'Fallback'} Model</legend>
@@ -98,25 +125,14 @@ export function ModelRoleFields({
           <MarkHint id={idOf('provider')} mark={mark?.('provider')} />
         </label>
       )}
-      {fields.map((field) => (
-        <label key={field}>
-          <span>
-            {labels[field]} <MarkWord id={idOf(field)} mark={mark?.(field)} />
-          </span>
-          <Input
-            id={idOf(field)}
-            aria-label={labels[field]}
-            aria-describedby={describedBy(idOf(field), mark?.(field))}
-            value={value(field)}
-            placeholder={placeholder?.(field)}
-            disabled={disabled}
-            autoComplete="off"
-            spellCheck={false}
-            onChange={(e) => onChange(field, e.target.value)}
-          />
-          <MarkHint id={idOf(field)} mark={mark?.(field)} />
-        </label>
-      ))}
+      {fields.map(input)}
+      {needed}
+      {optional && (
+        <div className="core-optional">
+          {optional.map(input)}
+          {extras}
+        </div>
+      )}
       {children}
     </fieldset>
   )

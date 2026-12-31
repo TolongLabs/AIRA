@@ -688,6 +688,23 @@
   text-align: end;
 }
 
+/* A state in words. Its tone only repeats them. */
+.state-label {
+  display: inline-block;
+  padding: 3px 9px;
+  border-radius: 8px;
+  background: var(--tile-inset);
+  font-size: 12px;
+  font-weight: 600;
+}
+.state-label[data-tone='good'] {
+  background: var(--active);
+  color: var(--chart-ink);
+}
+.state-label[data-tone='waiting'] {
+  background: rgb(255 202 105 / 0.22);
+}
+
 .host-settings-view {
   display: grid;
   gap: 16px;
@@ -1024,6 +1041,21 @@ html:has(.dashboard-shell) {
   background: rgb(31 42 44 / 0.96);
   color: #eff7f5;
 }
+/* A dialog is drawn outside the shell, so it takes the shell's colors here. A chosen palette sets them on the root. */
+:root:not([data-appearance-palette]) .dashboard-modal {
+  --accent: #00675c;
+  --on-accent: #fff;
+  --muted: #364f4f;
+  --faint: #43546f;
+  --line: #718985;
+}
+:root[data-theme='dark']:not([data-appearance-palette]) .dashboard-modal {
+  --accent: #80e5d2;
+  --on-accent: #0d2826;
+  --muted: #b0c7c2;
+  --faint: #9bb4af;
+  --line: #637e7a;
+}
 .dashboard-modal h2 {
   overflow-wrap: anywhere;
   margin: 0;
@@ -1205,6 +1237,7 @@ body:has(.dashboard-shell) {
   }
   .standalone-health > .health-roles {
     grid-area: 2 / 2;
+    align-self: start;
   }
   .dashboard-view .lib-dash-cols,
   .dashboard-view .automations-layout,
