@@ -589,6 +589,68 @@ describe('the other form from the session', () => {
     expect(same.of('message')).toEqual([expect.objectContaining({ chat: LID, text: 'hello' })])
   })
 
+  it.each([
+    ['the phone has another LID now', { remoteJid: LID }, { ...pair(PHONE, LID), [number(PHONE)]: number(OTHER_LID) }],
+    [
+      'the LID has another phone now',
+      { remoteJid: PHONE },
+      { ...pair(PHONE, LID), [`${number(LID)}_reverse`]: number(OTHER) }
+    ],
+    [
+      'the one record of the LID names another phone',
+      { remoteJid: LID },
+      { [`${number(LID)}_reverse`]: number(OTHER) }
+    ],
+    ['the one record of the phone names another LID', { remoteJid: PHONE }, { [number(PHONE)]: number(OTHER_LID) }]
+  ])('ends a grant that the records have overtaken: %s', async (_name, key, entries) => {
+    const h = session(records(entries))
+    h.list([grant])
+    h.emit(key)
+    h.emit(key)
+    await settle()
+    expect(h.of('message')).toEqual([])
+    // The pair of the grant, so that the core knows which approval it is about.
+    const twin = key.remoteJid === LID ? PHONE : LID
+    expect(h.of('report')[0]).toMatchObject({
+      address: key.remoteJid,
+      twin,
+      conflict: true,
+      closes: [{ address: PHONE, epoch: 3 }]
+    })
+  })
+
+  it.each([
+    ['only one record is there', { [`${number(LID)}_reverse`]: number(PHONE) }],
+    ['the grant holds no LID', { [number(PHONE)]: number(OTHER_LID) }]
+  ])('keeps a grant when %s', async (name, entries) => {
+    const h = session(records(entries))
+    const bare = name === 'the grant holds no LID'
+    h.list([bare ? { ...grant, lid: null } : grant])
+    h.emit({ remoteJid: bare ? PHONE : LID })
+    await settle()
+    expect(h.of('message')).toHaveLength(1)
+  })
+
+  it.each([
+    ['of the LID hangs', `${number(LID)}_reverse`, { [number(PHONE)]: number(OTHER_LID) }],
+    ['of the phone hangs', number(PHONE), { [`${number(LID)}_reverse`]: number(OTHER) }]
+  ])('keeps a conflict that one record proves while the record %s', async (_name, hanging, entries) => {
+    vi.useFakeTimers()
+    try {
+      const store = records(entries)
+      const get = (type: string, ids: string[]) =>
+        ids.includes(hanging) ? new Promise(() => {}) : store.keys.get(type, ids)
+      const h = session({ keys: { get } })
+      h.list([grant])
+      h.emit({ remoteJidAlt: PHONE })
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(h.of('message')).toEqual([])
+      expect(h.of('report')[0]).toMatchObject({ conflict: true, closes: [{ address: PHONE, epoch: 3 }] })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('drops a person whom the records name as the account itself', async () => {
     const own = '12345678901@s.whatsapp.net'
     const h = session(records(pair(own, LID)))

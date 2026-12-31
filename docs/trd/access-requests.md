@@ -78,11 +78,15 @@ WhatsApp's server and the account's own devices.
 
 - **One form in the event:** the other form counts only when both records exist and name each other. Then the event is
   judged and reported as if it had named both. With one record, none, or two that disagree, the event keeps its one
-  form.
+  form, and it makes no request approvable.
+- **An overtaken grant:** a grant that holds both forms ends when a record names somebody else for either of them, also
+  when the event names one form that the grant holds: the number or the LID may have moved to another person, and the
+  reply would go to them. The report then holds the pair of the grant with `conflict`. A missing record ends nothing.
 - **Both forms in the event:** the event is WhatsApp's own statement and needs no record. A record that names another
   number or LID for either form is a **conflict**: the report says so with `conflict`, the core treats it as a
   contradiction, and it is evidence against every grant that the event names.
-- **No answer:** a lookup that fails, or has no answer within one second, counts as no record. It opens nothing.
+- **No answer:** a record whose read fails, or has no answer within one second, counts as missing. That opens nothing,
+  and takes nothing from what the other record says.
 - **Order:** events are judged in the order they arrived, each after its own lookup, against the grants at that moment.
   A notice of a group is never delayed, and a mention of that group that still waits for its lookup is dropped.
 
@@ -226,7 +230,8 @@ When a LID had a scope of its own, the two become the scope of the phone, with t
 block, a grant and an activation of the phone stand. Otherwise a decline of either one keeps running until its later
 end, and without one a request that waits keeps waiting. Two that wait become one, from the earlier first message to the
 later expiry. Joining makes no new request, so neither a limit nor the ten second rule drops it. The ten second rule
-also drops no report that shows a request a form it does not hold, such as one that an expiry deleted. The report that
+also drops no report that shows a request a form it does not hold, such as one that an expiry deleted, and not the first
+one that contradicts it. The report that
 joined them leaves a mark of its own, which says nothing about its message: a repeat of the report reopens and counts
 nothing for fourteen days, also when the scope has no room for other marks.
 
