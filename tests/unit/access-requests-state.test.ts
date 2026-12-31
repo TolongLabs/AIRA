@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   allowed,
   confirmable,
@@ -16,7 +16,8 @@ import {
   refusalText,
   type Shown,
   sections,
-  stateText
+  stateText,
+  unreadText
 } from '../../site/src/dashboard/access-requests-state.js'
 import type { AccessAction, AccessList, AccessRow, AccessState } from '../../site/src/lib/access-answers.js'
 import { accessAnswer, accessList } from '../../site/src/lib/access-answers.js'
@@ -517,6 +518,79 @@ describe('a refused approval', () => {
       'The connection has not seen WhatsApp’s time yet, or the clocks differ. Nothing was approved. ' +
         'Ask the contact to send another message, then approve again.'
     )
+  })
+})
+
+describe('small points of the Requests page', () => {
+  const answered = (action: AccessAction, result: 'ok' | { refused: string }, before: AccessRow) =>
+    run(loaded(before), ...out(action, 2), { type: 'answered', id: 'a', seq: 2, result })
+
+  it('shows the result of a confirmed decision until the list is read again', () => {
+    const active = row('a', { state: 'active' })
+    const state = run(answered('revoke', 'ok', active), { type: 'readStarted', seq: 3 })
+    const failed = reduce(state, { type: 'readFailed', seq: 3, denied: false })
+    expect(stateText(active, NOW, failed.cards.a)).toBe('Revoked')
+    expect(actions(failed)).toEqual([])
+  })
+
+  it('asks for a mention after a group approval that no read has shown yet', () => {
+    const state = answered('approve', 'ok', row('a', { kind: 'group' }))
+    expect(unreadText(state.cards.a!)).toMatch(/^Approved\. Ask a member to mention AIRA in a new message\./)
+  })
+
+  it('does not ask to decide again on a row that offers no such decision, and keeps the choice', () => {
+    const declined = row('a', { state: 'declined' })
+    let state = answered('approve', { refused: 'stale_decision' }, row('a'))
+    state = run(state, ...reading(3, declined))
+    expect(state.cards.a?.choice).toEqual(pack)
+    expect(refusalText('stale_decision', false)).not.toContain('decide again')
+    expect(refusalText('clock_unverified', false)).not.toContain('approve again')
+    expect(last(state)).toBe(refusalText('stale_decision', false))
+  })
+
+  it('keeps the choice of a refused approval when the list closes its review', () => {
+    let state = answered('approve', { refused: 'stale_decision' }, row('a'))
+    state = run(state, ...reading(3, row('a', { nonce: 'n2' })), { type: 'open', id: 'a', action: 'approve' })
+    state = run(state, ...reading(4, row('a', { state: 'declined' })))
+    expect(state.dialog).toBeUndefined()
+    expect(state.cards.a).toMatchObject({ choice: pack, refusal: 'stale_decision' })
+    state = run(state, ...reading(5, row('a', { nonce: 'n3' })), { type: 'open', id: 'a', action: 'approve' })
+    expect(state.dialog?.choice).toEqual(pack)
+  })
+
+  it('lengthens a reference and a group id until two rows differ', () => {
+    const unnamed = { name: null, address: null, verified: false }
+    const chats = ['a_01230abcdef', 'a_01231abcdef'].map((id) => row(id, { identity: unnamed, state: 'blocked' }))
+    expect(chats.map((each) => referenceText(each, chats))).toEqual(['0abcdef', '1abcdef'])
+    const groups = ['111110', '111112'].map((head, index) =>
+      row(`g${index}`, { kind: 'group', identity: { name: null, address: `${head}123456@g.us`, verified: false } })
+    )
+    expect(groups.map((each) => headingText(each, groups))).toEqual(['Group …0123456', 'Group …2123456'])
+    expect(headingText(groups[0]!, [groups[0]!])).toBe('Group …123456')
+  })
+
+  it('gives up on a decision that is never answered after 45 seconds, and sends it once', async () => {
+    vi.useFakeTimers()
+    try {
+      let sent = 0
+      useCoreTransport((_path, init) => {
+        sent++
+        return new Promise((_done, fail) => init.signal?.addEventListener('abort', () => fail(init.signal!.reason)))
+      })
+      let settled: string | undefined
+      void core.decideAccess('a', 'decline', { nonce: 'n', policyRevision: 'p' }).then(
+        () => (settled = 'ok'),
+        () => (settled = 'failed')
+      )
+      await vi.advanceTimersByTimeAsync(44_999)
+      expect(settled).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(settled).toBe('failed')
+      expect(sent).toBe(1)
+    } finally {
+      vi.useRealTimers()
+      useCoreTransport((path, init) => fetch(path, init))
+    }
   })
 })
 

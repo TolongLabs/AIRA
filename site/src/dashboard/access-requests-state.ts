@@ -205,15 +205,17 @@ const characterRefusals = [
   'pack_lines_missing'
 ]
 
-export function refusalText(code: string): string {
+/** `offered`: the row still allows the refused decision. */
+export function refusalText(code: string, offered = true): string {
   // A bridge that just started has seen no time until a message arrives: a second try then succeeds.
-  if (code === 'clock_unverified')
+  if (code === 'clock_unverified' && offered)
     return (
       'The connection has not seen WhatsApp’s time yet, or the clocks differ. Nothing was approved. ' +
       'Ask the contact to send another message, then approve again.'
     )
   const late = 'The WhatsApp runtime did not confirm the approval. Nothing was approved.'
   const words: Record<string, string> = {
+    clock_unverified: 'The connection had not seen WhatsApp’s time yet. Nothing was approved.',
     stale_decision: 'This request changed elsewhere, or the review took too long.',
     stale_policy: 'The access rules or the linked account changed.',
     invalid_state: 'This request is no longer in that state.',
@@ -228,8 +230,17 @@ export function refusalText(code: string): string {
     open_failed: late,
     activation_timeout: late
   }
-  return (words[code] ?? reasonText(new CoreError(409, code))) + ' Check the row, then decide again.'
+  const next = offered ? ' Check the row, then decide again.' : ' The row does not offer that decision now.'
+  return (words[code] ?? reasonText(new CoreError(409, code))) + next
 }
+
+/** What a row says of a refused decision. */
+export function rowRefusal(card: Card, row: AccessRow): string {
+  return refusalText(card.refusal!, Boolean(card.waiting) || possible(row).has(card.action))
+}
+
+/** What a row says of a confirmed decision that no read has shown yet. */
+export const unreadText = (card: Card) => `${doneText(card)} The list has not been read again.`
 
 const say = (state: RequestsState, text: string) => ({
   said: [...state.said, { n: state.spoken + 1, text }],
@@ -250,19 +261,32 @@ export function reduce(state: RequestsState, event: RequestsEvent): RequestsStat
     case 'readDone': {
       if (event.seq <= state.floor) return state
       const dialog = state.dialog && followed(state.dialog, event.list)
-      const next = {
+      const cards = settled(state.cards, event.list)
+      // A review that the list closes keeps what its refusal had kept.
+      const closed = !dialog && state.dialog?.refusal ? state.dialog : undefined
+      if (closed && rowOf(event.list, closed.id)) {
+        const { action, choice, refusal, rechoose } = closed
+        cards[closed.id] = { action, choice, refusal, rechoose }
+      }
+      let next: RequestsState = {
         ...state,
         list: event.list,
         failed: false,
         denied: false,
         address: false,
         floor: event.seq,
-        cards: settled(state.cards, event.list),
+        cards,
         dialog
+      }
+      // The news of a refusal asked to decide again before the row was read. Take that back where it cannot be done.
+      for (const [id, card] of Object.entries(state.cards)) {
+        const row = rowOf(event.list, id)
+        if (card.waiting === 'refused' && row && !possible(row).has(card.action))
+          next = { ...next, ...say(next, refusalText(card.refusal!, false)) }
       }
       if (dialog === state.dialog) return next
       const what = dialog ? 'Review it again before you decide.' : 'Nothing was decided.'
-      return { ...next, ...say(state, 'The request changed. ' + what) }
+      return { ...next, ...say(next, 'The request changed. ' + what) }
     }
     case 'readFailed':
       if (event.seq <= state.floor) return state
@@ -285,7 +309,10 @@ export function reduce(state: RequestsState, event: RequestsEvent): RequestsStat
       const { action, choice } = card
       if (card.void) return put(answered, event.id, { action, waiting: 'unknown' })
       if (event.result === 'ok')
-        return { ...put(answered, event.id, { action, waiting: 'done' }), ...say(state, doneText(card)) }
+        return {
+          ...put(answered, event.id, { action, kind: card.kind, waiting: 'done' }),
+          ...say(state, doneText(card))
+        }
       if (refused === undefined)
         return {
           ...put(answered, event.id, { action, waiting: 'unknown' }),
@@ -364,8 +391,20 @@ export function sections(rows: readonly AccessRow[]): { title: string; empty: st
   ]
 }
 
-/** The effective state: nothing about a group is Active while groups are unsupported. */
-export function stateText(row: AccessRow, now: number): string {
+const results: Record<AccessAction, string> = {
+  approve: 'Active',
+  decline: 'Declined',
+  block: 'Blocked',
+  unblock: 'Unblocked',
+  revoke: 'Revoked'
+}
+
+/**
+ * The effective state: nothing about a group is Active while groups are unsupported. A confirmed decision stands before
+ * the next read shows it.
+ */
+export function stateText(row: AccessRow, now: number, card?: Card): string {
+  if (card?.waiting === 'done' && !(row.unavailable && card.action === 'approve')) return results[card.action]
   if (row.unavailable) return 'Unavailable'
   if (expired(row, now)) return 'Expired'
   if (row.state === 'requested') return 'Waiting for Your Decision'
@@ -380,18 +419,35 @@ export function numberText({ identity }: AccessRow): string {
   return '+' + phone[1] + (identity.verified ? '' : ' (Not Verified)')
 }
 
-/** What names a row: the number, or the end of a group's id. A name never stands in for either. */
-export function headingText(row: AccessRow): string {
-  if (row.kind !== 'group') return numberText(row)
-  const id = row.identity.address?.split('@')[0]
-  return id ? `Group …${id.slice(-6)}` : 'Group No Longer Stored'
+/** The end of a value: six characters, and more while another of the values ends in the same ones. */
+function ending(value: string, values: readonly string[]): string {
+  let length = 6
+  const same = (other: string) => other !== value && other.slice(-length) === value.slice(-length)
+  while (length < value.length && values.some(same)) length++
+  return value.slice(-length)
 }
 
+const groupId = (row: AccessRow) => (row.kind === 'group' ? row.identity.address?.split('@')[0] : undefined)
+
+/** What names a row: the number, or the end of a group's id. A name never stands in for either. */
+export function headingText(row: AccessRow, rows: readonly AccessRow[] = []): string {
+  if (row.kind !== 'group') return numberText(row)
+  const id = groupId(row)
+  if (!id) return 'Group No Longer Stored'
+  const ids = rows.flatMap((other) => groupId(other) ?? [])
+  return `Group …${ending(id, ids)}`
+}
+
+const unnamed = ({ kind, identity: { address } }: AccessRow) =>
+  !(kind === 'group' ? address : address?.endsWith('@s.whatsapp.net'))
+
 /** Tells rows apart that no number or group id names. It is the end of the request's random id. */
-export function referenceText(row: AccessRow): string | undefined {
-  const { address } = row.identity
-  const named = row.kind === 'group' ? address : address?.endsWith('@s.whatsapp.net')
-  return named ? undefined : row.requestId.slice(-6)
+export function referenceText(row: AccessRow, rows: readonly AccessRow[] = []): string | undefined {
+  if (!unnamed(row)) return undefined
+  return ending(
+    row.requestId,
+    rows.filter(unnamed).map((other) => other.requestId)
+  )
 }
 
 /** Untrusted text on one line, without the characters that reorder what surrounds them. */

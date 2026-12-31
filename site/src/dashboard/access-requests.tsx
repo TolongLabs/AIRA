@@ -31,8 +31,10 @@ import {
   refusalText,
   type RequestsEvent,
   type RequestsState,
+  rowRefusal,
   sections,
-  stateText
+  stateText,
+  unreadText
 } from './access-requests-state'
 import { isAddressRefused, isDenied } from './card-state'
 import { InstallationContext } from './context'
@@ -316,9 +318,9 @@ function DecideButton({ blocked, onPress, children }: { blocked: boolean; onPres
 const unread = 'The requests could not be read. Nothing can be decided until they are.'
 
 /** What a row and its dialog say of a chat below its number. */
-function Identity({ row }: { row: AccessRow }) {
+function Identity({ row, rows }: { row: AccessRow; rows: readonly AccessRow[] }) {
   const name = displayName(row.identity.name)
-  const reference = referenceText(row)
+  const reference = referenceText(row, rows)
   return (
     <>
       {reference && <p className="m-0 font-mono">Reference: {reference}</p>}
@@ -424,8 +426,8 @@ function DecisionDialog({ requests }: { requests: Requests }) {
             <Dialog.Description asChild>
               <div className="flex flex-col gap-3">
                 <div>
-                  <p className="m-0 font-mono break-all">{headingText(row)}</p>
-                  <Identity row={row} />
+                  <p className="m-0 font-mono break-all">{headingText(row, state.list!.requests)}</p>
+                  <Identity row={row} rows={state.list!.requests} />
                 </div>
                 <p className="m-0 [overflow-wrap:anywhere]">{effectOf(dialog, group)}</p>
               </div>
@@ -454,6 +456,7 @@ function offered(row: AccessRow, now: number): AccessAction[] {
 function Row({ requests, row }: { requests: Requests; row: AccessRow }) {
   const id = row.requestId
   const card = requests.state.cards[id]
+  const rows = requests.state.list!.requests
   const now = Date.now()
   const can = allowed(requests.state, row, now)
   const actions = offered(row, now)
@@ -462,7 +465,7 @@ function Row({ requests, row }: { requests: Requests; row: AccessRow }) {
     [group ? 'First Seen' : 'First Message', time(row.firstSeen)],
     [group ? 'Last Seen' : 'Last Message', time(row.lastSeen)],
     ...(row.expiresAt ? [['Expires', time(row.expiresAt)]] : []),
-    ['State', stateText(row, now)]
+    ['State', stateText(row, now, card)]
   ]
   return (
     <li>
@@ -472,9 +475,9 @@ function Row({ requests, row }: { requests: Requests; row: AccessRow }) {
         className="flex min-w-0 flex-col gap-2 rounded-card border border-line bg-card p-4"
       >
         <h3 id={titleId(id)} tabIndex={-1} className="m-0 font-mono text-[1.05rem] break-all">
-          {headingText(row)}
+          {headingText(row, rows)}
         </h3>
-        <Identity row={row} />
+        <Identity row={row} rows={rows} />
         <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-[0.92rem]">
           {facts.map(([term, value]) => (
             <div key={term} className="contents">
@@ -496,7 +499,11 @@ function Row({ requests, row }: { requests: Requests; row: AccessRow }) {
             Approve DM is unavailable: WhatsApp has not confirmed which number this chat belongs to.
           </p>
         )}
-        {card?.refusal && <p className="m-0 text-down">{refusalText(card.refusal)}</p>}
+        {card?.refusal && <p className="m-0 text-down">{rowRefusal(card, row)}</p>}
+        {card?.refusal && card.choice && !can.has('approve') && (
+          <p className="m-0 [overflow-wrap:anywhere]">Character you chose: {card.choice.displayName}</p>
+        )}
+        {card?.waiting === 'done' && <p className="m-0">{unreadText(card)}</p>}
         {card?.sending !== undefined && <p className="m-0">Sending your decision…</p>}
         {card?.waiting === 'unknown' && (
           <p className="m-0 text-down">The result is not confirmed. Nothing can be decided until the list is read.</p>
