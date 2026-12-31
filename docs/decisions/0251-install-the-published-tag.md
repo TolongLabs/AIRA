@@ -1,7 +1,7 @@
 # ADR-0251: Install the Published Tag
 
 - **Date:** 2026-12-30
-- **Status:** Accepted
+- **Status:** Accepted. [ADR-0284](0284-check-the-install-documents-with-a-commonmark-parser.md) adds a check of the documents
 - **Group:** [Deployment](README.md#deployment)
 
 ## Decision
