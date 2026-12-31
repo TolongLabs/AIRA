@@ -204,9 +204,9 @@ When a LID had a scope of its own, the two become the scope of the phone, with t
 block, a grant and an activation of the phone stand. Otherwise a decline of either one keeps running until its later
 end, and without one a request that waits keeps waiting. Two that wait become one, from the earlier first message to the
 later expiry. Joining makes no new request, so neither a limit nor the ten second rule drops it. The ten second rule
-also drops no report that shows a request its other form for the first time. The report that joined them leaves a mark
-of its own, which says nothing about its message: a repeat of the report reopens nothing for fourteen days, also when
-the scope has no room for other marks.
+also drops no report that shows a request a form it does not hold, such as one that an expiry deleted. The report that
+joined them leaves a mark of its own, which says nothing about its message: a repeat of the report reopens and counts
+nothing for fourteen days, also when the scope has no room for other marks.
 
 A new form for an open grant is judged before the grant is used again. A block on either form revokes it. Otherwise the
 core joins the form, raises the epoch of an active grant, which the next list holds, and cancels its running turn. The
@@ -366,8 +366,8 @@ identity write and any other work, the core requires all of the following in one
 A repeat of an accepted id returns the stored result of the first turn under the replay rules of
 [Standalone Typed Delivery](system.md#standalone-typed-delivery). It never starts a second turn. An id first seen
 before activation is refused for the life of its mark, also after a restart. Marks live for fourteen days, at most
-2 000 per scope, the mark of a join apart. When a scope is full, new traffic is refused until marks expire; an old mark
-is never dropped early.
+2 000 per scope. The mark of a join, and in a private chat that of a message whose report ended an approval, are apart.
+When a scope is full, new traffic is refused until marks expire; an old mark is never dropped early.
 
 A managed chat has no Hermes route and no attached profile. Its turns use the same pipeline and the same private
 delivery ledger as the typed route, under a route id that the core derives from the binding, so an unlink or another

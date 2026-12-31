@@ -528,6 +528,79 @@ describe('identity', () => {
     })
   }
 
+  for (const first of [PHONE, LID]) {
+    it(`learns the other form again after an expiry, ${first === LID ? 'ID' : 'phone'} first, so that a block holds both`, () => {
+      const h = harness()
+      h.report({ twin: LID })
+      h.advance(8 * DAY)
+      expect(h.access.list().requests).toEqual([])
+      expect(h.report({ address: first })).toBe('stored')
+      h.advance(1000)
+      expect(h.report({ twin: LID })).toBe('stored')
+      expect(h.rows('SELECT address, lid, ambiguity FROM access_scope')).toEqual([
+        { address: PHONE, lid: LID, ambiguity: null }
+      ])
+      // Once: the ten second rule then holds as before.
+      h.advance(1000)
+      expect(h.report({ twin: LID })).toBe('dropped')
+      h.access.block(h.scope().requestId, h.decision())
+      h.bind({ generation: 2 })
+      for (const address of [LID, PHONE]) expect(h.report({ address })).toBe('ignored')
+    })
+  }
+
+  it('refuses the message whose report ended an approval by a joined block, also with a new time', async () => {
+    const h = harness()
+    h.report()
+    await h.approve()
+    h.advance(11_000)
+    h.report({ address: LID })
+    const { requestId, decision } = lidRow(h)
+    h.access.block(requestId, decision)
+    h.advance(11_000)
+    expect(h.report({ twin: LID, mid: 'join' })).toBe('ignored')
+    h.access.unblock(h.scope().requestId, h.decision())
+    h.advance(11_000)
+    expect(h.report({ twin: LID, mid: 'fresh' })).toBe('stored')
+    await h.approve()
+    h.advance(10_000)
+    expect(h.turn({ mid: 'join' })).toMatchObject({ ok: false, code: 'seen_before_activation' })
+    expect(h.turn({ mid: 'later' })).toMatchObject({ ok: true })
+  })
+
+  it('counts and shows nothing for a repeat of the report that joined, while a new request waits', () => {
+    const h = harness()
+    h.report()
+    h.advance(11_000)
+    h.report({ address: LID })
+    const { requestId, decision } = lidRow(h)
+    h.access.decline(requestId, decision)
+    h.advance(11_000)
+    expect(h.report({ twin: LID, mid: 'join' })).toBe('ignored')
+    h.advance(DAY)
+    expect(h.report()).toBe('stored')
+    const before = [h.scope().lastSeen, h.rows('SELECT * FROM access_seen ORDER BY mid_hash')]
+    h.advance(11_000)
+    expect(h.report({ twin: LID, mid: 'join' })).toBe('ignored')
+    expect([h.scope().lastSeen, h.rows('SELECT * FROM access_seen ORDER BY mid_hash')]).toEqual(before)
+  })
+
+  it('takes no room of the marks when a block of an earlier link ends an approval', async () => {
+    const h = harness({ limits: { marks: 2 } })
+    h.report({ address: LID })
+    h.access.block(h.scope().requestId, h.decision())
+    h.bind({ generation: 2 })
+    h.report()
+    await h.approve()
+    h.advance(3_600_000)
+    expect(h.turn({ mid: 'full' })).toMatchObject({ ok: true })
+    expect(h.report({ twin: LID, mid: 'ends' })).toBe('ignored')
+    expect(h.scope().state).toBe('blocked')
+    h.access.unblock(h.scope().requestId, h.decision())
+    h.advance(14 * DAY - 3_600_000)
+    expect(h.report()).toBe('stored')
+  })
+
   it('still drops a report within ten seconds that teaches nothing', () => {
     const h = harness()
     h.report({ twin: LID })
