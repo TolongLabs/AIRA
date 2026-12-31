@@ -184,6 +184,20 @@ describe('Requests page state', () => {
     expect(reduce(open, { type: 'send', seq: 3, shown, now: NOW })).toBe(open)
   })
 
+  it('keeps the character of a refused approval while another dialog is only looked at', () => {
+    let state = run(
+      loaded(row('a')),
+      ...out('approve', 2),
+      { type: 'answered', id: 'a', seq: 2, result: { refused: 'load_failed' } },
+      ...reading(3, row('a'))
+    )
+    state = run(state, { type: 'open', id: 'a', action: 'block' }, { type: 'close' })
+    expect(state.cards.a?.refusal).toBe('load_failed')
+    state = reduce(state, { type: 'open', id: 'a', action: 'approve' })
+    expect(state.dialog).toMatchObject({ choice: pack, refusal: 'load_failed' })
+    expect(state.cards.a).toBeUndefined()
+  })
+
   it('closes the dialog of a request that has expired, and says so', () => {
     const state = run(loaded(row('a')), { type: 'open', id: 'a', action: 'decline' })
     expect(reduce(state, { type: 'expire', now: NOW + day - 1 })).toBe(state)

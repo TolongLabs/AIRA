@@ -347,12 +347,11 @@ function DecisionDialog({ requests }: { requests: Requests }) {
   const expiresAt = row?.state === 'requested' ? row.expiresAt : null
   useEffect(() => {
     if (!expiresAt) return
-    // The list of the next half minute sets it again, so a far expiry needs no timer of its own.
-    const wait = Date.parse(expiresAt) - Date.now()
-    if (wait > 2 * REFRESH_MS) return
-    const timer = window.setTimeout(() => dispatch({ type: 'expire', now: Date.now() }), Math.max(0, wait) + 1)
+    // At most a week away, and it needs no further read.
+    const wait = Math.max(0, Date.parse(expiresAt) - Date.now()) + 1
+    const timer = window.setTimeout(() => dispatch({ type: 'expire', now: Date.now() }), wait)
     return () => window.clearTimeout(timer)
-  }, [expiresAt, state.list, dispatch])
+  }, [expiresAt, dispatch])
   const actions = (characters?: CoreCharacter[], choosing = false) =>
     dialog &&
     row && (
@@ -549,7 +548,8 @@ function Managed() {
           <span key={n}>{text}</span>
         ))}
       </p>
-      {(state.failed || state.denied) && (
+      {/* An open dialog says a failed read itself. */}
+      {(state.denied || (state.failed && !state.dialog)) && (
         <div role="alert" className="flex flex-wrap items-center gap-3">
           <p className="m-0 text-down">
             {state.denied
