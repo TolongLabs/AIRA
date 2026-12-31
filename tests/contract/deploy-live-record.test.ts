@@ -1,6 +1,7 @@
 // What the journal on disk names when a core has answered (docs/trd/deployment.md#guard-and-recovery). Every path that
 // accepts a ready core saves it first, and a save that failed is made again.
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   installFiles,
@@ -148,5 +149,36 @@ describe('a core that answered while its save failed', () => {
     expect(fake.world.cores).toMatchObject([{ id, status: 'running' }])
     expect(result).toMatchObject({ action: 'recovered' })
     expect(JSON.parse(disk.removed.at(-1)!)).toMatchObject({ live: id })
+  })
+})
+
+describe('the progress lines after a first answer', () => {
+  it.each(['switch', 'provision'] as const)('come after its save, in a %s', async (kind) => {
+    const fake = createFake(kind === 'switch' ? {} : { state: 'absent', dbBytes: 0 })
+    const seen: { line: string; live: string | undefined }[] = []
+    vi.mocked(process.stdout.write).mockImplementation((line) => {
+      const journal = fake.file('deploy-journal.json')
+      seen.push({ line: String(line), live: journal && JSON.parse(journal).live })
+      return true
+    })
+    expect(await fake.run()).toMatchObject({ action: 'deployed' })
+    const [core] = fake.world.cores
+    const after = seen.filter(({ line }) => /^deploy: (start done|committed)/.test(line))
+    expect(after.map(({ live }) => live)).toEqual([core!.id, core!.id])
+  })
+})
+
+describe('a deploy that dies as soon as its start step is done', () => {
+  it.each(['switch', 'provision'] as const)('left a committed journal, in a %s', async (kind) => {
+    const fake = createFake(kind === 'switch' ? {} : { state: 'absent', dbBytes: 0 })
+    let left: string | undefined
+    vi.mocked(process.stdout.write).mockImplementation((line) => {
+      if (String(line).startsWith('deploy: start done')) left = fake.file('deploy-journal.json')
+      return true
+    })
+    await fake.run()
+    writeFileSync(join(fake.installDir, 'deploy-journal.json'), left!, { mode: 0o600 })
+    // The next deploy closes it and goes on with its own version.
+    expect(await fake.run()).toMatchObject({ action: 'deployed' })
   })
 })

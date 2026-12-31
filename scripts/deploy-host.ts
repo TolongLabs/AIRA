@@ -227,14 +227,17 @@ async function afterCommit(run: Run, keep: string | undefined): Promise<DeployHo
   return end(run, 'deployed')
 }
 
+/** One write names the new core and commits. */
+async function markCommitted(run: Run, journal: Journal, live: string): Promise<void> {
+  const committed: Journal = { ...journal, phase: 'committed', live, liveImage: journal.targetImageId }
+  await writeJournal(run.config.installDir, committed)
+}
+
 /** The first ready answer of the new core `live` makes it final. From here nothing kills it. */
 async function commit(run: Run, journal: Journal, live: string, disarm: () => Promise<void>, keep?: string) {
   const { ops, config } = run
+  await markCommitted(run, journal, live).catch(() => ops.alert('The deploy journal could not be marked committed'))
   say('committed')
-  const committed: Journal = { ...journal, phase: 'committed', live, liveImage: journal.targetImageId }
-  await writeJournal(config.installDir, committed).catch(() =>
-    ops.alert('The deploy journal could not be marked committed')
-  )
   try {
     await removeJournal(config.installDir)
   } catch {
@@ -242,6 +245,12 @@ async function commit(run: Run, journal: Journal, live: string, disarm: () => Pr
   }
   await disarm().catch(() => {})
   return afterCommit(run, keep)
+}
+
+/** Commits before the step that started the new core prints. commit() makes a failed write again. */
+async function answered(run: Run, journal: Journal, id: string): Promise<string> {
+  await markCommitted(run, journal, id).catch(() => {})
+  return id
 }
 
 /** The one container is the one the deploy first saw, in the same life, in this state. */
@@ -461,7 +470,7 @@ async function switchCore(run: Run, core: Core, journal: SwitchJournal, keep: st
   try {
     live = await step(ops, 'start', async () => {
       const made = await launch(ops, installDir, next, planned, window, fresh)
-      return made.started && (await readyFrom(ops, made.id, true, window)) ? made.id : undefined
+      return made.started && (await readyFrom(ops, made.id, true, window)) ? answered(run, next, made.id) : undefined
     })
   } catch (err) {
     if (err instanceof Superseded) return back('superseded')
@@ -549,7 +558,7 @@ async function provision(run: Run): Promise<DeployHostResult> {
     live = await step(ops, 'start', async () => {
       const current = (timeoutMs: number) => ops.targetCurrent(config.commit, Math.min(timeoutMs, FROZEN_HEAD_MS))
       const made = await launch(ops, config.installDir, switched, planned, deadline, current)
-      return (await readyFrom(ops, made.id, made.started, deadline)) ? made.id : undefined
+      return (await readyFrom(ops, made.id, made.started, deadline)) ? answered(run, switched, made.id) : undefined
     })
   } catch (err) {
     stale = err instanceof Superseded
