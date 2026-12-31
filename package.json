@@ -33,6 +33,7 @@
     "report": "tsx scripts/report.ts",
     "bench": "tsx scripts/bench.ts",
     "live": "tsx scripts/live.ts",
+    "live:social": "tsx scripts/live-social.ts",
     "chat": "tsx scripts/chat.ts",
     "sim": "tsx scripts/sim.ts",
     "pack:check": "tsx scripts/pack-check.ts",

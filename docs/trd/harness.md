@@ -171,6 +171,30 @@ in [Test Layers](#test-layers). It does not gate a commit; a failed case blocks 
   and the link request, which a real model may answer with one.
 - The runner lives in `src/live/run.ts`; the script lives in `scripts/live.ts`.
 
+## Social Link Check
+
+`bun run live:social` reads real public posts with the production reader, to show which link types still work. It runs
+on demand and, when [turned on](reliability.md#social-link-check), each week. It does not gate CI or a release: a
+platform outage would block every merge. Platforms treat addresses differently, so a result holds for one host.
+
+- `live/social.yml` is a list of 1 to 100 cases. A case has `platform`, `type`, `url`, `expect` and optional
+  `paid: true`. `expect` is `unavailable`, or a list from `text`, `author`, `photos`, `video`, `duration` and
+  `attachment`. The loader rejects other keys, a repeated URL, and a URL that is not a link of its platform.
+- Every case is a public post of an official or institutional account. It never holds a private person's post or a
+  link from a chat. An `unavailable` case names a post that does not exist.
+- `runSocialCheck` reads each case with `SocialPostViewer` with its cache off. It uses no database, so it writes no
+  `social_lookup` row. Platforms run in parallel. One platform's cases run one at a time, 60 seconds apart for Reddit.
+- A `paid` case is never run, and the check never passes a paid reader's key to the viewer.
+- `attachment` asks for what autofetch needs: an attachment the post owns, of a kind the platform may send. A YouTube
+  Short needs none.
+- A result is `pass`, `fail`, `gone` or `skipped`. `gone` means a reader answered that the post is not there
+  (`missing_post`, HTTP 404 or 410). The case needs a new link; the reader is not broken. Other empty pages are
+  `fail`, because a broken parser looks the same.
+- An `unavailable` case passes when the lookup fails with an answer, not with a timeout or a network error.
+- The script prints one row for each case: platform, type, reader, result, reason and time. It exits 1 on a `fail`
+  or a `gone`. It reads `social` from `config.yml` and needs no key.
+- The code lives in `src/live/social.ts` and `scripts/live-social.ts`.
+
 ## Manual Tools
 
 - `bun run sim` opens the WhatsApp simulator. See [WhatsApp Simulator](#whatsapp-simulator).
