@@ -442,6 +442,22 @@ def _project(home, manifest, strict=False):
     return manifest.project if manifest else name
 
 
+def unproven_home(home):
+    """The message and recovery when Docker does not list the project with exactly this home's Compose file."""
+    return (f"The Compose project must list exactly {home / 'compose.yml'}.",
+            "docker compose ls --all shows what it lists. For a copy, select the original with --home. After an extra "
+            "Compose file such as compose.override.yml, or a moved folder, recreate the containers from this folder's "
+            "compose.yml alone, or move the folder back.")
+
+
+def prove_home(home, manifest, project):
+    """Before the owner token goes to a local port: Docker must show that the project runs from this home's Compose
+    file. A RunError when Docker cannot say."""
+    if _project(home, manifest, strict=True) != project:
+        message, recovery = unproven_home(home)
+        raise operational_error("service_unverified", message, "discover", recovery)
+
+
 def _dashboard(bindings):
     if 9890 not in bindings:
         return None
@@ -512,6 +528,8 @@ def observe(home, manifest, quick=True, strict=False):
                     valid = status == 200 and isinstance(body, dict) and body.get("status") == "ready"
                     if valid and (mode != "standalone" or compose.is_standalone_health(body)):
                         owner_body = None
+                        if not strict:  # A strict observation already proved it.
+                            prove_home(home, manifest, project)
                         if mode == "standalone":
                             def still_ours():
                                 # The calls before take time: ask again right before the credential goes.
@@ -698,6 +716,7 @@ def _verify(home, manifest, mode, project, checks, warnings, timeout=60):
         code = "image_incompatible" if result == "incompatible" else "health_timeout"
         raise operational_error(code, "The service did not return compatible health.", "verify",
                                 "Use a compatible release or run aira doctor.")
+    prove_home(home, manifest, project)
     if not _owner_ready(home, mode, bindings, timeout=min(timeout, 30)):
         raise operational_error("owner_auth_failed", "Authenticated owner health failed.", "verify",
                                 "Verify the selected authority and credential.")

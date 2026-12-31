@@ -181,9 +181,14 @@ def selected_api(explicit_home=None, need_running=True):
     if need_running and not compose.service_running(entries):
         raise operational_error("service_stopped", "The service is not running.",
                                 "discover", "Run aira setup to resume, or aira doctor to diagnose.")
+    if mode == "standalone" and any(binding[0] != "127.0.0.1" for binding in bindings.values()):
+        raise conflict_error("port_conflict", "Standalone owner requests require private loopback bindings.")
+    try:
+        install.prove_home(home, manifest, project)
+    except compose.RunError as exc:
+        raise operational_error("docker_unreachable", "Docker state could not be verified.",
+                                "discover", "Run aira doctor and retry.") from exc
     if mode == "standalone":
-        if any(binding[0] != "127.0.0.1" for binding in bindings.values()):
-            raise conflict_error("port_conflict", "Standalone owner requests require private loopback bindings.")
         token = install.read_owner_token(home / "data" / "standalone" / "owner.token")
     else:
         token = install.read_owner_token(install.legacy_token_file(), standalone=False)
