@@ -33,6 +33,9 @@ IDLE_PAUSE_S = 600
 UNSENT_HELP_S = 120
 # A model apply can restart the core. Longer than that, it cannot be read.
 UNREADABLE_S = 60
+# The commands that a text of this module can name.
+COMMANDS = re.compile(r"\baira (?:start|setup|doctor|dashboard|update|login(?: --new)?|logs(?: --component \w+)?|"
+                      r"whatsapp (?:prepare|remove|status)(?: --apply)?)\b")
 NEXT = {
     "computer": "aira start", "install": "aira setup", "model": "System > Host Settings",
     "chat": "Chats > Requests", "reply": "aira start",
@@ -172,10 +175,18 @@ class Guide:
         self.changing = False
         # The command that resumes must not select another installation than the one that was chosen.
         chosen = args.home or os.environ.get("AIRA_HOME")
-        self.resume = shlex.join(["aira", "start", "--home", str(Path(chosen).expanduser().absolute())]) \
-            if chosen else "aira start"
+        self.option = " --home " + shlex.quote(str(Path(chosen).expanduser().absolute())) if chosen else ""
+        self.resume = "aira start" + self.option
+        self.proposed = None
         self.generated_since = None
         self.warnings = []
+
+    def _hint(self, text):
+        """A command that the owner is told to run selects the chosen installation too. No punctuation follows its
+        path, so a copied command cannot take any with it."""
+        if not self.option:
+            return text
+        return re.sub(f"({COMMANDS.pattern})[.,;]?", lambda found: found[1] + self.option, text)
 
     # What is observed
 
@@ -225,8 +236,7 @@ class Guide:
                 step == "reply" or progress["milestones"]["whatsapp"]):
             self.runtime = snapshot["runtime"] = self._runtime(manifest)
             view = compute(snapshot)
-        if view["next"] == "aira start":
-            view["next"] = self.resume
+        view["next"] = self._hint(view["next"])
         self.view = view
         return view
 
@@ -302,7 +312,7 @@ class Guide:
             with prompt.stop_signals():
                 return self._guide()
         except _Pause as pause:
-            return self._result(True, pause.upcoming or self.resume)
+            return self._result(True, self._hint(pause.upcoming) if pause.upcoming else self.resume)
         except (KeyboardInterrupt, prompt.Stopped):
             # A change in progress follows the rules of its own command.
             if self.changing or not interactive:
@@ -311,6 +321,7 @@ class Guide:
             prompt.say()
             return self._result(True, self.resume)
         except CommandError as err:
+            err = dataclasses.replace(err, recovery=self._hint(err.recovery))
             result = error_envelope(COMMAND, self.op, err, *self._observed())
             if self.view and err.code != "service_unavailable":
                 result["start"] = self._start(False, self.resume)
@@ -322,7 +333,8 @@ class Guide:
 
     def _observed(self):
         report = self.report or {}
-        return (report.get("state"), report.get("checks"), [*self.warnings, *report.get("warnings", [])],
+        return (report.get("state"), report.get("checks"),
+                [self._hint(warning) for warning in [*self.warnings, *report.get("warnings", [])]],
                 report.get("dashboard"))
 
     def _start(self, paused, upcoming):
@@ -428,7 +440,7 @@ class Guide:
             if "://" in line or line.lstrip().startswith("ssh "):
                 prompt.write(line + "\n")
             else:
-                prompt.say(line.lstrip(), line[:len(line) - len(line.lstrip())])
+                prompt.say(self._hint(line.lstrip()), line[:len(line) - len(line.lstrip())])
         opened = {"state": self.report["state"], "dashboard": self.report["dashboard"], "warnings": []}
         self.open_dashboard(self.args, opened)
         for warning in opened["warnings"]:
@@ -443,7 +455,7 @@ class Guide:
         manifest = install.read_manifest(self.home)
         live = self.report["state"]["service"] != "stopped" and self.report.get("bindings")
         image, site, core = install.plan_values(self.home, manifest, self.args.image, live,
-                                                self.args.site_port, self.args.core_port)
+                                                *(self.proposed or (self.args.site_port, self.args.core_port)))
         prompt.say()
         prompt.say("Plan")
         prompt.say("Directory:", "  ")
@@ -451,10 +463,10 @@ class Guide:
         prompt.say(f"Image: {image[:19] if manifest and manifest.stage == 'installed' else image}", "  ")
         prompt.say(f"Ports: dashboard {site}, gateway {core}, on this computer only", "  ")
         prompt.say(f"Disk: at least {install.MIN_DISK_BYTES // 1024 ** 3} GiB free", "  ")
-        prompt.say("AIRA does not update itself. Run aira update when you want a new release.")
+        prompt.say(self._hint("AIRA does not update itself. Run aira update when you want a new release."))
         # Under the lock only a successful listing answers: its failure ends the setup with its own error.
         return install.Reviewed(self.home, manifest.installId if manifest else None, image, site, core,
-                                lambda home, current: whatsapp._own_core(home, current) is False)
+                                lambda home, current: whatsapp._own_core(home, current) is False, self.proposed)
 
     def _install(self):
         missing = self.report["state"]["installation"] == "not_installed"
@@ -465,8 +477,8 @@ class Guide:
             try:
                 result, _ = install.run_setup(
                     argparse.Namespace(**{**vars(self.args), "home": str(reviewed.home)}), reviewed)
-            except install.PlanChanged:
-                result = None
+            except install.PlanChanged as changed:
+                result, self.proposed = None, changed.ports
             self.changing = False
         if result is None:
             prompt.say("The plan changed while you decided, so AIRA did not start. Review the new plan.")
@@ -482,6 +494,7 @@ class Guide:
                 except CommandError:
                     pass  # Without an answer the setup's own error stands.
             result["command"] = COMMAND
+            result["error"]["recovery"] = self._hint(result["error"]["recovery"])
             result["start"] = self._start(False, self.resume)
             return result
         self.warnings.extend(w for w in result["warnings"] if "launcher" in w)
@@ -498,8 +511,9 @@ class Guide:
         if not self._still(asked):
             return
         self._link()
-        prompt.say("In System, Host Settings: enter the model ID and the key, and for an OpenAI-compatible service "
-                   "also the API endpoint. Then save and apply.")
+        prompt.say("In System, Host Settings: enter the model ID, for an OpenAI-compatible service the API endpoint, "
+                   "then the key. Enter the token prices too: without them, a call with no reported cost counts as "
+                   "free under the monthly cap. Then save and apply.")
         self._wait()
 
     def _whatsapp(self):
@@ -540,7 +554,7 @@ class Guide:
                 return
         self._link()
         if said := RUNTIME_SAYS.get(self.runtime):
-            prompt.say(said)
+            prompt.say(self._hint(said))
         self._wait()
 
     def _chat(self):
@@ -555,8 +569,8 @@ class Guide:
 
     def _no_reply_help(self):
         prompt.say("To find the cause, run:")
-        prompt.say("aira doctor", "  ")
-        prompt.say("aira logs --component gateway", "  ")
+        prompt.say(self._hint("aira doctor"), "  ")
+        prompt.say(self._hint("aira logs --component gateway"), "  ")
 
     def _reply(self):
         reply = self.progress["milestones"]["reply"]

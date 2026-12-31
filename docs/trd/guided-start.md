@@ -25,8 +25,12 @@ Contents:
 - **What Was Shown Is What Is Applied.** The installation plan binds the directory, the installation's identity, the
   image and both ports. The setup applies exactly these, and compares them under the deployment lock before it uses
   them. When one differs, also a port that setup would retry because another program took it, the command says that the
-  plan changed, starts nothing and asks again with a new plan. A retried port is saved with the unfinished installation
-  and is started only after the owner chooses it. An image reference that setup would refuse is never printed: the
+  plan changed, starts nothing and asks again with a new plan. A retried port is proposed in that plan and is saved only
+  when the owner chooses it. `.env` lists under `AIRA_PICKED_PORTS` the ports that no owner chose with a flag. A later
+  plan replaces such a saved port when it is taken. A port that the owner chose with `aira setup` stays, and a plan with
+  it ends with `port_conflict` while it is taken. An unfinished installation whose service already runs is committed only when its container
+  runs the planned image; otherwise the command ends with `repair_required` and prints the recreate command below. An
+  image reference that setup would refuse is never printed: the
   command ends with `config_invalid` and a fixed text.
 - **Every Doubt Under the Lock Refuses.** Under the deployment lock, before anything is written or started, the setup
   also proves the following for a reviewed plan. A refusal changes nothing.
@@ -44,7 +48,8 @@ Contents:
   proved that the Compose project lists exactly this installation's file. Right before each request, the confirmation
   included, it proves again that the manifest is unchanged and that the same container still runs with the same
   ports, by the rule of `aira whatsapp`. An installation whose project runs another file, such as a copy, is refused
-  with `standalone_required`, and the comparison under the deployment lock refuses it too. The health checks inside an
+  with `standalone_required`, and the comparison under the deployment lock refuses it too. A direct `aira setup` on such
+  a copy ends with `service_unverified` before any request or container change. The health checks inside an
   installation that the owner chose follow [`aira setup`](deployment.md#cli-results-and-commands).
 - **Secrets Stay in the Dashboard.** The terminal never asks for, shows or stores a key, a pairing code, a phone number,
   a name or a message. The one exception is the sign-in link of [Owner Sign-In](deployment.md#owner-sign-in), under the
@@ -66,7 +71,7 @@ Contents:
 | --------------- | --------------------------------------------------------- | --------------------------------------------------------------------- |
 | Check Computer  | The checks of `aira setup` pass, read-only                | Nothing, or the remedy that the check names                           |
 | Install AIRA    | The installation is `installed` and its service `running` | Reads the plan: directory, ports, image, disk. Chooses **Install**    |
-| Choose a Model  | `milestones.model`                                        | Opens the model page, enters the model ID and the key, applies        |
+| Choose a Model  | `milestones.model`                                        | Opens the model page, enters the model ID, key and prices, applies    |
 | Link WhatsApp   | `milestones.whatsapp`, and the runtime can receive        | Reads the runtime's plan, chooses **Prepare**, scans in the dashboard |
 | Approve a Chat  | `milestones.chat`                                         | Sends a private message from another phone and lets AIRA answer it    |
 | Check the Reply | `milestones.reply` is `sent`, then `state` is `complete`  | Sends a new message, then says whether the reply arrived              |
@@ -74,7 +79,10 @@ Contents:
 - **Choose a Model** explains the choices before it opens the page: Anthropic, or a service with an
   OpenAI-compatible address. For each it says that messages go to that provider and that the provider bills them, and
   that the owner sets a spend limit with the provider, on the provider's own site. The model page takes the model ID,
-  the key and, for an OpenAI-compatible service, the API endpoint, then saves and applies. The command names these
+  for an OpenAI-compatible service the API endpoint, then the key, and the token prices, then saves and applies. The
+  command names them in that order, because a new endpoint clears the key. While the applied prices are empty and the
+  provider reports no cost, the monthly cap counts a call as free, so the command names the prices before the apply.
+  The command names these
   fields, and no control that the page does not have. It recommends the first, names no price and stores no choice.
 - **Link WhatsApp** is done without the managed runtime when an attached Hermes profile is connected. With an attached
   but disconnected profile the command prepares nothing. It sends the owner to System, Service Health, where Hermes
@@ -127,7 +135,9 @@ whether it is online, is `service_unavailable`.
 - A terminal that closes pauses too: the command writes nothing more to it and exits 0. A terminal that closes during
   the final report changes neither the result nor the exit code.
 - The command that resumes keeps an installation that was chosen with `--home` or `AIRA_HOME`: it is
-  `aira start --home <directory>`, quoted for the shell and never broken over lines.
+  `aira start --home <directory>`, quoted for the shell and never broken over lines. Every other `aira` command that
+  `aira start` tells the owner to run carries the same `--home`, also in `next`, in a warning and in a recovery text.
+  No punctuation follows such a path.
 - `SIGTERM` and `SIGHUP` pause too. `--open` and `--no-open` work as for `aira dashboard`. The command never passes the
   sign-in link to the browser opener.
 - It uses the terminal's own colors, marks the highlighted choice with a character and not by color alone, honors

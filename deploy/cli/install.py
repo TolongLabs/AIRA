@@ -28,6 +28,9 @@ TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 MIN_DISK_BYTES = 2 * 1024 ** 3
+PORT_KEYS = ("AIRA_SITE_PORT", "AIRA_PORT")
+# The keys of PORT_KEYS whose saved port the CLI picked and no owner chose with a flag.
+PICKED_PORTS = "AIRA_PICKED_PORTS"
 
 
 @dataclass
@@ -688,9 +691,10 @@ def _runtime(opts, warnings):
         warnings.extend(note for note in notes if note not in warnings)
 
 
-def _fresh_values(home, image_ref, site, core):
+def _fresh_values(home, image_ref, site, core, picked):
     repo, tag = compose.split_image_ref(image_ref)
     return {
+        **({PICKED_PORTS: " ".join(picked)} if picked else {}),
         "AIRA_INSTALL_MODE": "standalone", "AIRA_DASHBOARD_ENTRY": "dashboard",
         "AIRA_IMAGE": repo, "AIRA_VERSION": tag, "AIRA_PORT": core,
         "AIRA_SITE_PORT": site, "AIRA_SITE_BIND": "127.0.0.1",
@@ -758,14 +762,29 @@ def planned_image(known, explicit=None):
     return explicit or (_ref_from_env(known) if known else compose.default_image_ref())
 
 
-def staged_ports(known, site_port=None, core_port=None):
-    """Explicit ports, else the ones a prepared installation saved. None leaves the choice to `pick_ports`."""
-    return tuple(flag if flag is not None else int(known[key]) if known.get(key) else None
-                 for flag, key in ((site_port, "AIRA_SITE_PORT"), (core_port, "AIRA_PORT")))
+def staged_ports(known, site_port=None, core_port=None, repick=False):
+    """Explicit ports, else the ones a prepared installation saved. None leaves the choice to `pick_ports`. With
+    `repick`, for a plan that its owner sees, a saved port that no owner chose and that is taken now is chosen again."""
+    picked = known.get(PICKED_PORTS, "").split() if repick else ()
+    return tuple(flag if flag is not None else int(known[key])
+                 if known.get(key) and not (key in picked and not port_free(int(known[key]))) else None
+                 for flag, key in zip((site_port, core_port), PORT_KEYS))
+
+
+def _picked_ports(known, flags, ports):
+    """The `.env` keys of ports that no owner chose: not a flag, and not a saved port that was chosen earlier."""
+    picked = known.get(PICKED_PORTS, "").split()
+    return [key for flag, port, key in zip(flags, ports, PORT_KEYS)
+            if flag is None and (key in picked or known.get(key) != str(port))]
 
 
 class PlanChanged(Exception):
-    """What the owner reviewed is no longer what a setup would apply."""
+    """What the owner reviewed is no longer what a setup would apply. `ports` are those that a retry picked: they are
+    proposed again and saved only when their owner chooses them."""
+
+    def __init__(self, ports=None):
+        super().__init__()
+        self.ports = ports
 
 
 @dataclass(frozen=True)
@@ -778,6 +797,7 @@ class Reviewed:
     sitePort: int
     corePort: int
     foreign: object
+    proposed: tuple | None = None
 
     def identity(self, home, manifest):
         """Under the lock, before any write. A deployment without a manifest is not an empty directory."""
@@ -813,17 +833,18 @@ def plan_values(home, manifest, image=None, bindings=None, site_port=None, core_
     compose.split_image_ref(planned)
     if bindings and 9890 in bindings and 9881 in bindings:
         return planned, bindings[9890][1], bindings[9881][1]
-    return (planned, *pick_ports(*staged_ports(known, site_port, core_port)))
+    return (planned, *pick_ports(*staged_ports(known, site_port, core_port, repick=True)))
 
 
 def _fresh(home, manifest, opts, checks, warnings, operation_id, reviewed=None):
+    wanted = reviewed and reviewed.proposed or (opts.site_port, opts.core_port)
     if reviewed:
         # Before the first write.
         live = {}
         if manifest and (home / "compose.yml").exists() and compose.service_running(
                 compose.ps_entries(home, manifest.project)):
             live = compose.published_bindings(home, manifest.project)
-        reviewed.values(*plan_values(home, manifest, opts.image, live, opts.site_port, opts.core_port))
+        reviewed.values(*plan_values(home, manifest, opts.image, live, *wanted))
     known = compose.parse_env_file(home / ".env")
     image = planned_image(known, opts.image)
     management, release = management_for_ref(image)
@@ -839,10 +860,12 @@ def _fresh(home, manifest, opts, checks, warnings, operation_id, reviewed=None):
         raise conflict_error("install_ambiguous", "The prepared project differs from the observed project.")
     if existing_project and compose.service_running(compose.ps_entries(home, manifest.project)):
         # A crash after a successful Compose start: verify, not pull or recreate.
+        if reviewed:
+            _reviewed_running(home, manifest.project, reviewed)
         return _commit(home, manifest, _verify(home, manifest, "standalone", manifest.project, checks, warnings),
                        checks, warnings, opts, operation_id)
     # Do not silently move a staged port on resume, but accept an explicit pre-commit repair override.
-    explicit_site, explicit_core = staged_ports(known, opts.site_port, opts.core_port)
+    explicit_site, explicit_core = staged_ports(known, *wanted, repick=bool(reviewed))
     site, core = pick_ports(explicit_site, explicit_core)
     if reviewed:
         reviewed.values(image, site, core)
@@ -857,7 +880,8 @@ def _fresh(home, manifest, opts, checks, warnings, operation_id, reviewed=None):
         atomic_write_text(home / "config.yml", stage_config_template(config.read_text(), str(home / "data")))
     manifest.management, manifest.release = management, release
     write_manifest(home, manifest)
-    values = _fresh_values(home, image, site, core)
+    flags = (opts.site_port, opts.core_port)
+    values = _fresh_values(home, image, site, core, _picked_ports(known, flags, (site, core)))
     atomic_write_text(home / ".env", stage_env(values))
     operations.log_event("setup", operation_id, "prepare", "prepared", "ok")
     if not ((opts.image or known) and compose.local_image_present(image)):
@@ -876,10 +900,11 @@ def _fresh(home, manifest, opts, checks, warnings, operation_id, reviewed=None):
                                      recovery="Free the port or specify a fresh pre-commit port.")
             attempted.update((site, core))
             site, core = pick_ports(explicit_site, explicit_core, attempted)
-            atomic_write_text(home / ".env", stage_env(_fresh_values(home, image, site, core)))
             if reviewed:
-                # The retried ports are saved. Nothing starts on them before their owner has seen them.
-                reviewed.values(image, site, core)
+                # Nothing is saved or started on these ports before their owner has seen them.
+                raise PlanChanged((site, core))
+            values = _fresh_values(home, image, site, core, _picked_ports(known, flags, (site, core)))
+            atomic_write_text(home / ".env", stage_env(values))
     try:
         verified = _verify(home, manifest, "standalone", manifest.project, checks, warnings)
         if verified[0][9881][1] != core or verified[0][9890][1] != site:
@@ -895,7 +920,8 @@ def recreate_recovery(home, project):
     """The one repair of a container whose published ports are lost or wrong. The data stays."""
     command = shlex.join(compose.compose_base(home, project)
                          + ["up", "-d", "--force-recreate", "--pull", "never", "aira"])
-    return ("Free the ports of AIRA, recreate its container with this command, then run aira start. Your data stays.\n"
+    return ("Your data stays. Free the ports of AIRA and recreate its container with the command below, then run "
+            "aira start.\n"
             + command)
 
 
@@ -908,6 +934,20 @@ def _reviewed_container(home, project, reviewed):
     if compose.published_bindings(home, project, strict=True) != expected:
         raise conflict_error("repair_required", "The container's published ports differ from the plan.",
                              recovery=recreate_recovery(home, project))
+
+
+def _reviewed_running(home, project, reviewed):
+    """An unfinished installation that already runs is committed only when it runs the planned image."""
+    code, planned, _ = compose.run(["docker", "image", "inspect", "--format", "{{.Id}}", reviewed.image], 30)
+    if code != 0 or compose.container_image_id(home, project, strict=True) != planned.strip():
+        raise conflict_error("repair_required", "The running container's image differs from the plan.",
+                             recovery=recreate_recovery(home, project))
+
+
+def _foreign_project(home, manifest):
+    """Whether the project name of this manifest runs another directory's file, as in a copied installation."""
+    files = {p["Name"]: p["ConfigFiles"] for p in compose.projects(True)}.get(manifest.project)
+    return files is not None and files != str(home / "compose.yml")
 
 
 def _existing(home, manifest, opts, checks, warnings, operation_id, reviewed=None):
@@ -978,6 +1018,10 @@ def run_setup(opts, reviewed=None):
             manifest = read_manifest(home)
             if reviewed:
                 reviewed.identity(home, manifest)
+            elif manifest and _foreign_project(home, manifest):
+                # Stage "plan": not even a health check goes to the original.
+                message, recovery = unproven_home(home)
+                raise conflict_error("service_unverified", message, stage="plan", recovery=recovery)
             if manifest and manifest.mode == "standalone" and os.path.lexists(home / "update.json"):
                 raise conflict_error("repair_required", "An unfinished update needs recovery.",
                                      recovery="Run aira update; it recovers the prior pinned image before starting another candidate.")
