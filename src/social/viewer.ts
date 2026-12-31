@@ -344,7 +344,9 @@ export class SocialPostViewer {
           : undefined
       // A gated post shows its caption only, so its media is missing even when the caption completes the chain.
       if (gate && outcome.status !== 'failed' && !outcome.missing.includes('media')) outcome.missing.push('media')
-      const linkType = linkTypeOf(resolved)
+      // Only a Threads share is still unresolved here. Its reader follows it, so a page that opened was a post.
+      const opened = outcome.attempts.some((attempt) => attempt.ok || attempt.reason === 'unrecognised_layout')
+      const linkType = resolved.lookupKey.startsWith('threads:share:') && opened ? 'post' : linkTypeOf(resolved)
       this.reportLayout(resolved.platform, linkType, outcome.attempts)
       observe?.({
         ...resolution,

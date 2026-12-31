@@ -89,6 +89,13 @@ describe('a post page AIRA cannot read', () => {
     expect(await lookup).toMatchObject({ status: 'failed', reason: 'exit_1' })
     expect(onUnrecognisedLayout).not.toHaveBeenCalled()
   })
+
+  it('leaves a video opened by a photo link to the extractor', async () => {
+    const video = { __typename: 'Video', id: '1000000000000001' }
+    const { lookup, onUnrecognisedLayout } = read(PHOTO, page([video, { video_id: video.id }, { id: video.id }]))
+    expect(await lookup).toMatchObject({ status: 'failed', reason: 'exit_1' })
+    expect(onUnrecognisedLayout).not.toHaveBeenCalled()
+  })
 })
 
 it('alerts for each platform and link type, without one hiding another', () => {
