@@ -261,9 +261,9 @@ export function createRequestStore(context: AccessContext) {
     const marked = (hash: string) =>
       scope !== undefined &&
       db.prepare('SELECT 1 FROM access_seen WHERE scope_id = ? AND mid_hash = ?').get(scope.id, hash) !== undefined
-    // A mark says that the message was judged, not which forms its report named. So it does not stop a first join or a
-    // first learn, unless a block is on either side.
-    const fresh = joins || (learns && !teaches)
+    // A mark says that the message was judged, not which forms its report named. So it does not stop a first join, a
+    // first learn or the first contradiction of a request known by its LID alone, unless a block is on either side.
+    const fresh = joins || (learns && !teaches) || (spoils && known === 'lid_only')
     const repeat = judgedBefore || marked(joinHash) || ((!fresh || Boolean(block)) && marked(midHash))
     // A repeat ends what it must end, here, above or below, and changes nothing else.
     if (repeat && !teaches && !(block && scope && isOpen(scope.state))) {
