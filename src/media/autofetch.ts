@@ -5,6 +5,7 @@ import {
   claimAutofetchDelivery,
   completeAutofetchDelivery,
   invalidateAutofetchDelivery,
+  linkNoticeTurn,
   type MediaSkipReason,
   recordAutofetchHandoff,
   recordSocialLookup
@@ -709,6 +710,14 @@ export function createAutofetch(options: AutofetchOptions): Autofetch {
         { causes, unseen, posts, unseenPosts },
         jobDeadline
       )
+      const mid = input.mid
+      if (mid) {
+        try {
+          options.storage.tx((db) => linkNoticeTurn(db, runId, chatId, mid))
+        } catch {
+          options.logger?.warn('autofetch.record_failed', { phase: 'notice' })
+        }
+      }
       return { media, ...(deliveryKey ? { deliveryKey } : {}), ...(notice ? { notice } : {}) }
     },
     claim(key) {

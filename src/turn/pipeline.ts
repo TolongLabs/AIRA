@@ -20,7 +20,7 @@ import { forgetEpoch } from '../memory/store.js'
 import { FORGOTTEN_MESSAGE } from '../memory/types.js'
 import { createTurnToolBudget, ToolRunBudget, waitForPreparation } from '../models/tool-server.js'
 import { ModelError, type ModelImage } from '../models/types.js'
-import { recordSocialLookup } from '../records/autofetch.js'
+import { noticeMid, recordSocialLookup } from '../records/autofetch.js'
 import type { FailureKind } from '../records/kinds.js'
 import type { Logger } from '../records/logger.js'
 import type { Redactor } from '../records/redact.js'
@@ -2625,7 +2625,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     const decision = mayDeliver(deliverySettings(settings), { kind: 'media_notice', causes, deadlineAt }, now())
     if (!decision.allowed) return skipped(decision.reason)
     if (deps.hooks?.spendAllows?.() === false) return skipped('budget')
-    const mid = `notice-${request.mid}`
+    const mid = noticeMid(request.mid)
     // A WhatsApp id never reaches the window or the model, and no tag inside may close the block.
     const characterId = settings['character']?.value
     const packName = typeof characterId === 'string' ? deps.packs().packs.get(characterId)?.card.displayName : undefined

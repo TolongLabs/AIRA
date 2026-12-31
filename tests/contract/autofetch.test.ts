@@ -16,7 +16,7 @@ import {
 } from '../../src/media/autofetch.js'
 import { createLinkReader } from '../../src/media/link-intake.js'
 import { probeVideoDuration } from '../../src/media/video-compression.js'
-import { claimAutofetchDelivery } from '../../src/records/autofetch.js'
+import { claimAutofetchDelivery, noticeMid } from '../../src/records/autofetch.js'
 import { createLogger } from '../../src/records/logger.js'
 import { createRedactor } from '../../src/records/redact.js'
 import { pruneRecords } from '../../src/records/retention.js'
@@ -1566,6 +1566,47 @@ describe('transient failures and download reasons (ADR-0212)', () => {
     ])
     await limitEnv.autofetch.fetch({ chat: limitEnv.waId, text: 'https://x.com/u/status/4' })
     expect(limitEnv.lookups).toEqual(['x:1', 'x:2', 'x:3', 'x:4'])
+  })
+
+  it('names the resolved link type and leads from the job to its notice turn, sent or not', async () => {
+    const env = setup()
+    env.viewer.lookup.mockImplementation(async (target, _signal, observe) => {
+      // A share the reader resolved to a photo.
+      observe?.({ attempts: [], ...(target.needsRedirect ? { linkType: 'photo' as const } : {}) })
+      return { status: 'failed', platform: target.platform, reason: 'http_404' }
+    })
+    // The notice turn takes the inbound row, whether or not it gives text.
+    const notice = vi.fn(async (request: { mid: string }) => {
+      env.storage.tx((db) => {
+        db.prepare(
+          `INSERT INTO turn (turn_id, chat_id, sender_id, kind, state, stage, received_at, ended_at)
+           VALUES (?, ?, 'fixture', 'reply', 'delivered', 'done', '2026-11-18', '2026-11-18')`
+        ).run(`turn-${request.mid}`, env.chat.chatId)
+        db.prepare(
+          `INSERT INTO inbound_message (chat_id, mid, sender_id, state, turn_id, received_at, closed_at)
+           VALUES (?, ?, 'fixture', 'answered', ?, '2026-11-18', '2026-11-18')`
+        ).run(env.chat.chatId, noticeMid(request.mid), `turn-${request.mid}`)
+      })
+      return request.mid === 'm-1' ? 'sorry' : null
+    })
+    const fetcher = createAutofetch({ ...env.options, notice })
+    const ask = (text: string, mid: string) => fetcher.fetch({ chat: env.waId, text, mid, addressed: false })
+    await ask('https://www.facebook.com/share/p/AbC123/', 'm-1')
+    env.advance(3 * 60_000)
+    await ask('https://www.instagram.com/reel/AbCdEfGhIjK/', 'm-2')
+
+    expect(
+      env.storage.read((db) =>
+        db
+          .prepare(
+            `SELECT link_type, turn_id FROM social_lookup JOIN job_run ON job_run.id = job_run_id ORDER BY job_run_id`
+          )
+          .all()
+      )
+    ).toEqual([
+      { link_type: 'photo', turn_id: 'turn-m-1' },
+      { link_type: 'short', turn_id: 'turn-m-2' }
+    ])
   })
 
   it('asks for a failure notice only for an unaddressed group link that sent nothing, once per window', async () => {

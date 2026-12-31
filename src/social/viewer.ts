@@ -12,7 +12,7 @@ import {
 } from './readers.js'
 import { resolveShareLink } from './share.js'
 import type { GateReason, PostField, SocialLookupTrace, SocialPost, SocialPostLookup } from './types.js'
-import type { SocialPlatform, SocialPostTarget } from './urls.js'
+import { linkTypeOf, type SocialPlatform, type SocialPostTarget } from './urls.js'
 import { runYtDlp } from './yt-dlp.js'
 
 export interface SocialPostSettings {
@@ -168,7 +168,7 @@ export class SocialPostViewer {
     const cached = this.getCached(cacheKey(target))
     // The cache key ignores timestamps, so the cached post's target may carry another link's `t=`.
     if (cached) {
-      observe?.({ reason: cached.reason ?? 'cache_hit', attempts: [] })
+      observe?.({ reason: cached.reason ?? 'cache_hit', attempts: [], linkType: linkTypeOf(target) })
       if (!('post' in cached)) return failure(target.platform, cached.reason)
       return found(cached.post, cached.missing, target)
     }
@@ -278,7 +278,12 @@ export class SocialPostViewer {
       if (requested.needsRedirect) {
         const cached = this.getCached(cacheKey(resolved))
         if (cached) {
-          observe?.({ ...resolution, attempts: [], reason: cached.reason ?? 'cache_hit' })
+          observe?.({
+            ...resolution,
+            attempts: [],
+            reason: cached.reason ?? 'cache_hit',
+            linkType: linkTypeOf(resolved)
+          })
           if (!('post' in cached)) return { status: 'failed', reason: cached.reason, canonicalUrl: resolvedCanonical }
           return { status: 'found', post: cached.post, missing: cached.missing }
         }
@@ -312,7 +317,12 @@ export class SocialPostViewer {
           : undefined
       // A gated post shows its caption only, so its media is missing even when the caption completes the chain.
       if (gate && outcome.status !== 'failed' && !outcome.missing.includes('media')) outcome.missing.push('media')
-      observe?.({ ...resolution, attempts: outcome.attempts, ...(gate ? { reason: gate } : {}) })
+      observe?.({
+        ...resolution,
+        linkType: linkTypeOf(resolved),
+        attempts: outcome.attempts,
+        ...(gate ? { reason: gate } : {})
+      })
       if (outcome.status === 'failed') {
         const reason = gate ?? (controller.signal.aborted ? 'timeout' : reasonOf(outcome))
         if (reason === 'age_restricted') this.setCached(cacheKey(resolved), { reason })

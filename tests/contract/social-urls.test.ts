@@ -3,6 +3,8 @@ import {
   findSocialPostTargets,
   isFacebookPost,
   isResolvedFacebookPost,
+  linkTypeOf,
+  parseOfficialSocialPostUrl,
   parseSocialPostUrl,
   unrecognisedPostLinks
 } from '../../src/social/urls.js'
@@ -354,4 +356,22 @@ describe('unrecognisedPostLinks', () => {
     ].join(' ')
     expect(unrecognisedPostLinks(text)).toEqual(['x', 'instagram'])
   })
+})
+
+it.each([
+  ['post', 'https://www.facebook.com/FixtureMuseum/posts/1000000000000010'],
+  ['post', 'https://www.instagram.com/p/DPost00001/'],
+  ['post', 'https://x.com/fixture/status/111'],
+  ['photo', 'https://www.facebook.com/photo/?fbid=1000000000000001'],
+  ['photo', 'https://www.tiktok.com/@fixture/photo/123'],
+  ['video', 'https://www.tiktok.com/@fixture/video/123'],
+  ['video', 'https://www.facebook.com/watch/?v=123'],
+  ['video', 'https://www.youtube.com/watch?v=abcdefghijk'],
+  ['short', 'https://www.youtube.com/shorts/abcdefghijk'],
+  ['short', 'https://www.instagram.com/reel/AbCdEfGhIjK/'],
+  ['short', 'https://www.facebook.com/reel/1000000000000002'],
+  ['share', 'https://www.facebook.com/share/p/AbC123/'],
+  ['share', 'https://www.threads.com/share/AbC123']
+])('names a %s link: %s', (type, url) => {
+  expect(linkTypeOf(parseOfficialSocialPostUrl(url)!)).toBe(type)
 })

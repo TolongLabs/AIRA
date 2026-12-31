@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { pruneRecords } from '../../src/records/retention.js'
 import type { Storage } from '../../src/storage/database.js'
 import { applyMigrations, planMigrations, readMigrations } from '../../src/storage/migrate.js'
 import { photoPreparationFailureSchema } from '../../src/turn/photo-resolution-types.js'
@@ -467,6 +468,53 @@ describe('add first, remove later', () => {
       ).run()
     })
     expect(storage.read((db) => db.prepare('SELECT count(*) FROM backup_run').pluck().get())).toBe(4)
+  })
+
+  it('adds link types and the notice turn to populated rows, and lets retention delete that turn', () => {
+    const storage = tmpStorage({ migrate: false })
+    const migrations = readMigrations()
+    applyMigrations(
+      storage,
+      migrations.filter((m) => m.version <= 31)
+    )
+    storage.tx((db) =>
+      db.exec(`INSERT INTO turn (turn_id, chat_id, sender_id, kind, state, stage, received_at, ended_at)
+        VALUES ('old-turn','fixture-chat','fixture-member','reply','delivered','done','2026-01-01','2026-01-01');
+        INSERT INTO job_run (id, kind, job_id, chat_id, started_at, ended_at, outcome)
+        VALUES (5,'autofetch',NULL,'fixture-chat','2026-01-01','2026-01-01','nothing');
+        INSERT INTO social_lookup (job_run_id, ordinal, started_at, elapsed_ms, platform, input_form, outcome,
+          attempts, eligible_files, downloaded_files)
+        VALUES (5,0,'2026-01-01',2,'facebook','direct','failed','[]',0,0);
+        INSERT INTO social_turn_lookup (turn_id, ordinal, started_at, elapsed_ms, platform, input_form, outcome,
+          attempts)
+        VALUES ('old-turn',0,'2026-01-01',2,'facebook','direct','failed','[]');`)
+    )
+    expect(applyMigrations(storage, migrations)[0]).toBe(32)
+    expect(
+      storage.read((db) =>
+        db
+          .prepare(
+            `SELECT link_type FROM social_lookup UNION ALL SELECT link_type FROM social_turn_lookup
+             UNION ALL SELECT turn_id FROM job_run`
+          )
+          .pluck()
+          .all()
+      )
+    ).toEqual([null, null, null])
+
+    // A recent job row points to a turn that retention is about to delete.
+    storage.tx((db) => db.exec("UPDATE job_run SET turn_id = 'old-turn', started_at = '2026-03-01'"))
+    pruneRecords(
+      storage,
+      { retentionDays: 30, diagnosticsHours: 72, windowDays: 7 },
+      { now: () => new Date('2026-03-02T00:00:00Z') }
+    )
+    expect(storage.read((db) => db.prepare('SELECT count(*) FROM turn').pluck().get())).toBe(0)
+    expect(storage.read((db) => db.prepare('SELECT turn_id FROM job_run WHERE id = 5').all())).toEqual([
+      { turn_id: null }
+    ])
+    expect(storage.read((db) => db.prepare('PRAGMA foreign_key_check').all())).toEqual([])
+    storage.check()
   })
 
   it('upgrades the schema with 0012_think by applying exactly 0013_feedback', () => {
