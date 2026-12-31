@@ -57,7 +57,8 @@ bun scripts/review-gate.ts landed --record ~/record-<n>.json --commit <sha on ma
 - **Input is strict.** The record is a regular file of at most 1 MiB with no key repeated in any object. A repeated
   command option is a usage hold. `facts` creates its output and refuses a path that exists, a link included. Keep
   both files outside the checkout: the branch under review controls what is inside it.
-- **Names are exact.** Refs, paths, repositories and logins are compared byte for byte, and output of `gh` or `git`
+- **Names are exact.** Refs, paths, repositories and logins are compared byte for byte. The reviewer's login is the one
+  exception: GitHub ignores its case, so it is compared without regard to case. A record, or output of `gh` or `git`,
   that is not UTF-8 holds.
 - **Policy** is this document, `scripts/review-gate.ts`, `scripts/pr-header.ts` and the workflows. The three files and
   both workflows named below must be regular files on the base, and no policy file name may hold a control character.

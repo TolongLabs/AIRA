@@ -782,6 +782,13 @@ describe('strict input', () => {
     expect(check(record({ counterexample, tests: ['verdict', 'verdict'] })).code).toBe(0)
   })
 
+  it('refuses a record that is not strict UTF-8', () => {
+    const path = join(root, 'record.json')
+    const [before, after] = JSON.stringify(record({ counterexample: 'SPLIT' })).split('SPLIT') as [string, string]
+    writeFileSync(path, Buffer.concat([Buffer.from(before), Buffer.from([0xff]), Buffer.from(after)]))
+    expect(gate('check', '--pr', '7', '--record', path).out.reasons).toEqual(['record_invalid'])
+  })
+
   it('refuses a record above 1 MiB and accepts one at the limit', () => {
     const value = JSON.stringify(record())
     const padded = (size: number) => value + ' '.repeat(size - Buffer.byteLength(value))
