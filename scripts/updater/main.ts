@@ -1,5 +1,5 @@
 import { dirname, join } from 'node:path'
-import { createRealOps, deployLockPath, resolveCoreUrl, resolveSiteUrl } from './ops.js'
+import { createRealOps, deployLockPath, journalPath, resolveCoreUrl, resolveSiteUrl } from './ops.js'
 import { runUpdate } from './update.js'
 
 const composeFile = process.env['AIRA_COMPOSE_FILE']
@@ -21,7 +21,8 @@ const ops = createRealOps({
 const result = await runUpdate(ops, {
   waitForIdleMs: Number(process.env['AIRA_WAIT_FOR_IDLE_MS'] || 120000),
   healthTimeoutMs: Number(process.env['AIRA_HEALTH_TIMEOUT_MS'] || 60000),
-  lockPath: deployLockPath(composeFile)
+  lockPath: deployLockPath(composeFile),
+  journalPath: journalPath(dirname(composeFile))
 })
 
 process.stdout.write(JSON.stringify(result) + '\n')
@@ -32,5 +33,6 @@ const skipped =
     result.reason === 'main_managed' ||
     result.reason === 'up_to_date' ||
     result.reason === 'manual_release' ||
-    result.reason === 'locked')
+    result.reason === 'locked' ||
+    result.reason === 'deploy_unfinished')
 process.exit(result.action === 'deployed' || skipped ? 0 : 1)

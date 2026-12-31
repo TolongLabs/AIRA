@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { acquireDeployLock, type DeployLock } from './ops.js'
 
 export interface Release {
@@ -53,6 +54,7 @@ export type UpdateResult =
         | 'pull_failed'
         | 'version_failed'
         | 'locked'
+        | 'deploy_unfinished'
     }
   | { action: 'deployed'; from: string | undefined; to: string }
   | { action: 'rolled_back'; from: string | undefined; to: string; reason: string }
@@ -64,6 +66,8 @@ export interface UpdaterConfig {
   pollMs?: number
   /** When set, the run takes the host deploy lock first and returns locked when it is held. */
   lockPath?: string
+  /** The journal of the main-branch deploy. While it exists, that deploy's own recovery decides what runs. */
+  journalPath?: string
 }
 
 export function parseVersion(v: string): readonly [number, number, number] | undefined {
@@ -213,6 +217,10 @@ export async function runUpdate(ops: UpdaterOps, config: UpdaterConfig): Promise
 
 async function runUpdateInner(ops: UpdaterOps, config: UpdaterConfig): Promise<UpdateResult> {
   const pollMs = config.pollMs ?? 2000
+
+  if (config.journalPath !== undefined && existsSync(config.journalPath)) {
+    return { action: 'none', reason: 'deploy_unfinished' }
+  }
 
   const release = await safeCall(() => ops.newestRelease(), undefined)
   if (release === undefined) {

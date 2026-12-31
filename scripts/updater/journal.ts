@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import type { Core, HostOps } from './host-ops.js'
 import { INSTALL_FILES, type InstallName, readOptional, updateEnvContent } from './install-files.js'
-import { installValue } from './ops.js'
+import { installValue, journalPath } from './ops.js'
 import { errorMessage, SafeError, writeAtomic } from './safe.js'
 
 /** How long the guard and the next deploy keep looking: a Docker command already sent can still land. */
@@ -74,8 +74,6 @@ const schema = z.discriminatedUnion('kind', [
 export type Journal = z.infer<typeof schema>
 export type SwitchJournal = Extract<Journal, { kind: 'switch' }>
 type JournalFile = Journal['files'][number]
-
-const journalPath = (installDir: string) => join(installDir, 'deploy-journal.json')
 
 export async function journalFiles(
   installDir: string,

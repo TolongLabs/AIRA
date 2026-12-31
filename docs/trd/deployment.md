@@ -1042,7 +1042,8 @@ container is cleaned up: its containers and files are removed, and nothing is st
 - Logs name a failed command and its exit code, or a fixed category, never its output.
 - **The repository is public.** The runner takes only the `deploy` job, only on a push to `main`, inside the
   `production` environment and the `aira-deploy` concurrency group. Outside workflows need the owner's approval to run.
-- The user timer follows release tags and shares the `flock`.
+- The user timer follows release tags and shares the `flock`. It does nothing while the journal of an interrupted deploy
+  exists: with no core running it could not tell that `main` manages the host.
 
 **The rehearsal command** is `bun tests/install/host-upgrade.ts --image <running image>`. It runs the real script
 against disposable containers under constant synthetic traffic, kills it at the worst points, and fails when a message

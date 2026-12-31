@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -141,6 +141,24 @@ const defaultConfig: UpdaterConfig = {
   pollMs: 2000
 }
 
+describe('main', () => {
+  it('needs no package, because its unit runs it from a folder without node_modules', () => {
+    const files = ['main.ts']
+    const packages: string[] = []
+    // Reaches the files that are added while it runs.
+    for (const file of files) {
+      const text = readFileSync(`scripts/updater/${file}`, 'utf8')
+      for (const [, name] of text.matchAll(/^(?:import(?! type\b)[^'"]*|\} from )'([^']+)'/gm)) {
+        const next = name!.replace(/^\.\//, '').replace(/\.js$/, '.ts')
+        if (!name!.startsWith('./')) packages.push(name!)
+        else if (!files.includes(next)) files.push(next)
+      }
+    }
+    expect(files).toContain('ops.ts')
+    expect(packages.filter((name) => !name.startsWith('node:'))).toEqual([])
+  })
+})
+
 describe('isNewer', () => {
   it('compares major, minor and patch numerically including 1.10.0 against 1.9.9', () => {
     expect(isNewer('1.10.0', '1.9.9')).toBe(true)
@@ -155,6 +173,23 @@ describe('isNewer', () => {
 })
 
 describe('runUpdate', () => {
+  it('leaves an interrupted deploy of main to its own recovery', async () => {
+    // The core is gone in the middle of a switch, so nothing says that main manages this host.
+    const { ops, calls, alerts } = createFakeOps({ running: undefined })
+    const dir = tmpDir('aira-updater-')
+    const config = {
+      ...defaultConfig,
+      lockPath: join(dir, 'deploy.lock'),
+      journalPath: join(dir, 'deploy-journal.json')
+    }
+    writeFileSync(config.journalPath, '{')
+    expect(await runUpdate(ops, config)).toEqual({ action: 'none', reason: 'deploy_unfinished' })
+    expect(calls).toEqual([])
+    expect(alerts).toEqual([])
+    rmSync(config.journalPath)
+    expect(await runUpdate(ops, config)).toMatchObject({ action: 'deployed' })
+  })
+
   it('returns no_release when no release exists', async () => {
     const { ops, calls, records } = createFakeOps({ release: undefined })
     const result = await runUpdate(ops, defaultConfig)
