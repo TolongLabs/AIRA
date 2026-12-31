@@ -489,6 +489,11 @@
   flex: 1 1 14rem;
   margin: 0;
 }
+/* Once the strip has left, the page may stop overflowing. A classic scrollbar stays, so that no card widens; an
+   overlay one takes no room either way. */
+#workspace[data-page='overview']:has([data-strip-left]) {
+  overflow-y: scroll;
+}
 /* With the strip above it the board keeps the height it has without one, so no card resizes when it leaves. */
 @media (min-width: 761px) {
   .setup-strip ~ .operations-board {

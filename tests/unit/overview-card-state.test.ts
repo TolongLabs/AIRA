@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createAnswerGuard } from '../../site/src/dashboard/answer-guard.js'
 import {
   cardState,
@@ -16,6 +16,7 @@ import {
   type CoreHealth,
   core,
   type SetupProgress,
+  timed,
   useCoreTransport
 } from '../../site/src/lib/core.js'
 import { STANDALONE_ADAPTER_VERSIONS } from '../../src/gateway/standalone.js'
@@ -190,6 +191,8 @@ const answer: SetupProgress = {
   next: 'chat'
 }
 
+const openSetup = answer
+
 describe('setup progress', () => {
   it('refuses a truncated or malformed success', async () => {
     const bodies = [
@@ -278,7 +281,7 @@ describe('checked Overview answers', () => {
     routeId: '22222222-2222-4222-8222-222222222222',
     capabilities: ['text', 'document']
   }
-  const activity = { start: '2026-01-01', today: '2026-01-02', counts: [{ day: '2026-01-01', count: 2 }] }
+  const activity = { start: '2025-10-05', today: '2026-01-02', counts: [{ day: '2026-01-01', count: 2 }] }
   const answer = (body: string) => useCoreTransport(async () => new Response(body, { status: 200 }))
 
   it('passes a valid answer on unchanged', async () => {
@@ -382,7 +385,7 @@ describe('checked Overview answers', () => {
   })
 
   it('accepts the whole range the calendar draws', async () => {
-    answer(JSON.stringify({ start: '2026-01-01', today: '2026-04-01', counts: [] }))
+    answer(JSON.stringify({ start: '2026-01-04', today: '2026-04-01', counts: [] }))
     await expect(core.checkedActivity()).resolves.toMatchObject({ today: '2026-04-01' })
   })
 
@@ -396,6 +399,66 @@ describe('checked Overview answers', () => {
       answer(JSON.stringify({ chats: [{ ...chat, lastInboundAt }] }))
       await expect(core.checkedChats()).rejects.toMatchObject({ code: 'invalid_answer' })
     }
+  })
+
+  it('refuses a blank service state and a malformed library count of a host', () => {
+    for (const value of [
+      { services: { Core: ' ' } },
+      { services: {}, brain: { note: '3' } },
+      { services: {}, brain: { note: -1 } },
+      { services: {}, brain: { note: 1.5 } },
+      { services: {}, brain: [] }
+    ])
+      expect(hostSummary(value as never), JSON.stringify(value)).toBeUndefined()
+  })
+
+  it('accepts only the 13 weeks that the core calculates', async () => {
+    // 2026-04-01 is a Wednesday: the range starts on the Sunday 12 weeks before its week.
+    answer(JSON.stringify({ start: '2026-01-04', today: '2026-04-01', counts: [] }))
+    await expect(core.checkedActivity()).resolves.toMatchObject({ today: '2026-04-01' })
+    for (const start of ['2026-01-03', '2026-01-05', '2026-03-01']) {
+      answer(JSON.stringify({ start, today: '2026-04-01', counts: [] }))
+      await expect(core.checkedActivity(), start).rejects.toMatchObject({ code: 'invalid_answer' })
+    }
+  })
+
+  it('takes a confirmation only when it reports a complete setup', async () => {
+    answer(
+      JSON.stringify({
+        ...openSetup,
+        milestones: { ...openSetup.milestones, chat: true, reply: 'sent' },
+        next: 'confirm'
+      })
+    )
+    await expect(core.confirmSetup()).rejects.toMatchObject({ code: 'setup_unavailable' })
+  })
+
+  it('names the next action from what the installation reports', () => {
+    const model: SetupProgress = { ...openSetup, milestones: { ...openSetup.milestones, model: false }, next: 'model' }
+    expect(setupAction(model, false, { configuration: 'pending_activation' })).toBe('Apply the Saved Model Setup')
+    expect(setupAction(model, false, { configuration: 'configured' })).toBe(
+      'Restart AIRA to Load the Repaired Model Setup'
+    )
+    expect(setupAction(model, false, { configuration: 'setup_required' })).toBe('Configure the Main Model')
+    const reply: SetupProgress = { ...openSetup, milestones: { ...openSetup.milestones, chat: true }, next: 'reply' }
+    const chat = (status: string, value: unknown) => ({ status, settings: { allowedSenders: { value } } }) as never
+    expect(setupAction(reply, false, { chats: [chat('active', []), chat('pending', 'all')] })).toBe(
+      'Allow a Sender in an Enabled Chat'
+    )
+    expect(setupAction(reply, false, { chats: [chat('active', []), chat('active', ['one'])] })).toBe(
+      'Send a Message in the Enabled Chat'
+    )
+  })
+
+  it('names an unsupported adapter and an invalid route receipt', () => {
+    const route = (state: 'invalid' | 'unsupported') =>
+      unitLabel(
+        standaloneUnits({ status: 'ready', version: '0', activeTurns: 0, roles: {}, hermes: { state } } as never)[
+          'WhatsApp Route'
+        ]!
+      )
+    expect(route('invalid')).toBe('Invalid Route Receipt')
+    expect(route('unsupported')).toBe('Unsupported Adapter')
   })
 
   it('takes the host summary only with its services and library', () => {
@@ -451,7 +514,7 @@ describe('credential transport', () => {
       if (open) signIn(next)
       else token = next
     }
-    return { request, settle, replace, signIn: () => signIn(), prompts: () => prompts, events }
+    return { send, request, settle, replace, signIn: () => signIn(), prompts: () => prompts, events }
   }
 
   it('shares one prompt between refusals that arrive together', async () => {
@@ -467,6 +530,32 @@ describe('credential transport', () => {
     expect([(await a.result).status, (await b.result).status]).toEqual([200, 200])
     expect(t.prompts()).toBe(1)
     expect(t.events.filter((event) => event === 'renewed')).toHaveLength(1)
+  })
+
+  it('gives a request its whole time again when it waited for a sign-in', async () => {
+    const limits: AbortController[] = []
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+      limits.push(new AbortController())
+      return limits.at(-1)!.signal
+    })
+    try {
+      const t = fixture()
+      const sent: (AbortSignal | null | undefined)[] = []
+      useCoreTransport((_path, init) =>
+        t.send(async () => {
+          sent.push(timed(init).signal)
+          return new Response(null, { status: sent.length === 1 ? 401 : 503 })
+        })
+      )
+      const read = core.whatsapp().catch((error: unknown) => error)
+      await t.settle()
+      limits[0]!.abort()
+      t.signIn()
+      expect(await read).toMatchObject({ status: 503 })
+      expect(sent.map((signal) => signal?.aborted)).toEqual([true, false])
+    } finally {
+      timeout.mockRestore()
+    }
   })
 
   it('sends a late refusal of a replaced credential once more, without a prompt or a withdrawal', async () => {

@@ -34,6 +34,10 @@ export function createCapabilityStore(source: () => Promise<CoreHealth>) {
   let failed = 0
   /** Everything asked for up to here belongs to a credential that was refused or replaced. */
   let withdrawn = 0
+  /** Looks that have not settled. */
+  let out = 0
+  /** A page that never looked has nothing to read again, although its views are listening. */
+  let looked = false
 
   function draw() {
     const has = answer?.health.capabilities
@@ -54,8 +58,10 @@ export function createCapabilityStore(source: () => Promise<CoreHealth>) {
 
   async function read() {
     const from = ++asked
+    looked = true
+    out++
     try {
-      const health = await source()
+      const health = await source().finally(() => out--)
       if (from <= Math.max(withdrawn, answer?.from ?? 0)) return
       answer = { from, health }
     } catch {
@@ -70,12 +76,15 @@ export function createCapabilityStore(source: () => Promise<CoreHealth>) {
     answer = undefined
     draw()
   }
-  const again = () => void (views.size && read())
+  // A look from before the first sign-in is sent again with it.
+  const again = () => void (views.size && looked && !(credentialFeed.unsigned() && out) && read())
   const close = credentialFeed.subscribe({
-    refused: withdraw,
+    refused(unsigned) {
+      if (!unsigned) withdraw()
+    },
     renewed: again,
     replaced() {
-      withdraw()
+      if (!credentialFeed.unsigned()) withdraw()
       again()
     },
     written() {}

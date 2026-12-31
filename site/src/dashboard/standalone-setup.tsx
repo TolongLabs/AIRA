@@ -3,7 +3,7 @@ import { toast } from '@/lib/hooks'
 import { core, type CoreHealth, type StandaloneConfigState } from '@/lib/core'
 import { Loading } from './loading'
 import { dashboardHref } from './navigation'
-import { isAddressRefused, refusalText, replyStop, unitLabel } from './card-state'
+import { failureText, isAddressRefused, isSignInNeeded, refusalText, replyStop, unitLabel } from './card-state'
 import { useCoreRead, useRecheck } from './core-read'
 import { setupAction, setupSteps } from './setup-progress'
 import { ConfirmFailure, SetupControl, SetupUnavailable, useSetup } from './setup-strip'
@@ -29,7 +29,7 @@ function useStandaloneSnapshot() {
     health: health.data ?? null,
     healthError: health.error,
     config: config.data ?? null,
-    configError: Boolean(config.error),
+    configError: config.error,
     reload
   }
 }
@@ -50,6 +50,9 @@ function hermesLabel(health: CoreHealth | null): string {
 
 function chatbotLabel(health: CoreHealth | null): string {
   if (!health?.chatbot) return 'Checking…'
+  // A storage fault stops replies whether or not a route is attached.
+  if (health.chatbot !== 'ready' && health.repliesBlocked === 'storage_failing')
+    return `Not Replying · ${unitLabel(health.repliesBlocked)}`
   switch (health.chatbot) {
     case 'ready': {
       const stop = replyStop(health)
@@ -103,7 +106,7 @@ function StatusList({
 }: {
   health: CoreHealth | null
   config: StandaloneConfigState | null
-  configError: boolean
+  configError: unknown
 }) {
   return (
     <dl className="system-facts">
@@ -112,7 +115,7 @@ function StatusList({
       <dt>Models</dt>
       <dd>
         {configurationLabel(config?.configuration)}
-        {configError ? ' · readback failed' : ''}
+        {configError ? ' · ' + (isAddressRefused(configError) ? failureText(configError) : 'readback failed') : ''}
       </dd>
       <dt>Hermes</dt>
       <dd>{hermesLabel(health)}</dd>
@@ -125,7 +128,15 @@ function StatusList({
   )
 }
 
-function SetupList({ setup, refresh }: { setup: ReturnType<typeof useSetup>; refresh: () => void }) {
+function SetupList({
+  setup,
+  refresh,
+  configuration
+}: {
+  setup: ReturnType<typeof useSetup>
+  refresh: () => void
+  configuration: CoreHealth['configuration']
+}) {
   const chats = useCoreRead(core.checkedChats, setup.tick)
   return (
     <section className="dashboard-pane health-setup">
@@ -150,7 +161,9 @@ function SetupList({ setup, refresh }: { setup: ReturnType<typeof useSetup>; ref
           </p>
           {setup.progress.next && (
             <div className="flex flex-wrap items-center gap-2">
-              <p className="m-0">{setupAction(setup.progress, !chats.data?.chats.length)}</p>
+              <p className="m-0">
+                {setupAction(setup.progress, !chats.data?.chats.length, { chats: chats.data?.chats, configuration })}
+              </p>
               {/* The route step is finished on this page, with the Hermes commands below. */}
               {setup.progress.next !== 'whatsapp' && <SetupControl setup={setup} />}
             </div>
@@ -179,7 +192,7 @@ export function StandaloneHealth() {
   }
   return (
     <div className="system-health standalone-health">
-      <SetupList setup={setup} refresh={refresh} />
+      <SetupList setup={setup} refresh={refresh} configuration={health?.configuration} />
       <WhatsAppPairing />
       <section className="dashboard-pane health-diagnostics">
         <h2 className="dashboard-pane-title">Core Diagnostics</h2>
@@ -187,7 +200,12 @@ export function StandaloneHealth() {
           <Loading>Loading diagnostics…</Loading>
         ) : healthError || !health ? (
           <div role="alert">
-            <p>{isAddressRefused(healthError) ? refusalText(true) : 'Core Diagnostics Unavailable'}</p>
+            <p>
+              {isAddressRefused(healthError) || isSignInNeeded(healthError)
+                ? refusalText(isAddressRefused(healthError), isSignInNeeded(healthError))
+                : 'Core Diagnostics Unavailable'}
+            </p>
+            {isAddressRefused(healthError) && <p>{failureText(healthError)}</p>}
             <Button size="sm" onClick={refresh}>
               Retry
             </Button>

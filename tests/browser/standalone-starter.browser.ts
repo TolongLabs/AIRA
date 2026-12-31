@@ -1973,8 +1973,10 @@ for (const action of ['Assign Persona', 'Activate'] as const)
       await page.goto(at.origin + '/app/preview/chats')
       const row = page.getByRole('checkbox', { name: 'Select Fixture Chat', exact: true })
       await row.check()
-      await page.getByRole('button', { name: action, exact: true }).click()
-      if (action === 'Assign Persona') {
+      // Assign Persona is the island's own button. Activate is in the review of the selection.
+      await page.getByRole('button', { name: action === 'Activate' ? 'Review' : action, exact: true }).click()
+      if (action === 'Activate') await page.getByRole('dialog').getByRole('button', { name: action }).click()
+      else {
         await page.getByRole('combobox', { name: 'Persona to assign' }).click()
         await page.getByRole('option', { name: STARTER, exact: true }).click()
       }

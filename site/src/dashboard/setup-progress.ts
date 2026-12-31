@@ -1,4 +1,4 @@
-import type { SetupProgress } from '../lib/core.js'
+import type { CoreChat, SetupProgress, StandaloneConfiguration } from '../lib/core.js'
 
 /** The finished steps in order (docs/trd/site.md#setup-progress). Confirmation is the last one. */
 export function setupSteps({ state, completedBy, milestones }: SetupProgress) {
@@ -14,9 +14,25 @@ export function setupSteps({ state, completedBy, milestones }: SetupProgress) {
   ]
 }
 
-export function setupAction(progress: SetupProgress, noChats = false): string {
+/** What the health and chat reads add to the milestones, where they have answered. */
+export interface SetupFacts {
+  chats?: CoreChat[]
+  configuration?: StandaloneConfiguration
+}
+
+/** Enabled chats of which every one has an empty sender list. */
+function admitsNobody(chats: CoreChat[] = []): boolean {
+  const enabled = chats.filter((chat) => chat.status === 'active')
+  const nobody = (senders: unknown) => Array.isArray(senders) && senders.length === 0
+  return enabled.length > 0 && enabled.every((chat) => nobody(chat.settings?.['allowedSenders']?.value))
+}
+
+export function setupAction(progress: SetupProgress, noChats = false, facts: SetupFacts = {}): string {
   switch (progress.next) {
     case 'model':
+      if (facts.configuration === 'pending_activation') return 'Apply the Saved Model Setup'
+      // Stored and complete, yet nothing runs: the files were repaired after the start.
+      if (facts.configuration === 'configured') return 'Restart AIRA to Load the Repaired Model Setup'
       return 'Configure the Main Model'
     case 'whatsapp':
       return 'Connect WhatsApp'
@@ -24,7 +40,7 @@ export function setupAction(progress: SetupProgress, noChats = false): string {
       // There is no list to enable from until a first message creates the chat.
       return noChats ? 'Message the Bot First, Then Enable the Chat with a Character' : 'Enable a Chat with a Character'
     case 'reply':
-      return 'Send a Message in the Enabled Chat'
+      return admitsNobody(facts.chats) ? 'Allow a Sender in an Enabled Chat' : 'Send a Message in the Enabled Chat'
     case 'confirm':
       return progress.milestones.reply === 'sent'
         ? 'Check That the Sent Reply Arrived on WhatsApp'

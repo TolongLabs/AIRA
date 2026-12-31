@@ -1,7 +1,8 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Button } from '@/components/ui'
-import { type CoreChat, CoreError } from '@/lib/core'
-import { failureText, isAddressRefused, isDenied, refusalText } from './card-state'
+import { toast } from '@/lib/hooks'
+import { type CoreChat, CoreError, type StandaloneConfiguration } from '@/lib/core'
+import { failureText, isAddressRefused, isDenied, isSignInNeeded, refusalText } from './card-state'
 import { credentialFeed } from './credential'
 import { useRecheck } from './core-read'
 import { Loading } from './loading'
@@ -34,7 +35,7 @@ export function SetupUnavailable({ error, reload }: { error: unknown; reload: ()
   return (
     <>
       <div role="alert">
-        <strong>{isDenied(error) ? refusalText(address) : 'Setup Progress Unavailable'}</strong>
+        <strong>{isDenied(error) ? refusalText(address, isSignInNeeded(error)) : 'Setup Progress Unavailable'}</strong>
         {(address || !isDenied(error)) && <p>{failureText(error)}</p>}
       </div>
       <Button size="sm" variant="outline" onClick={reload}>
@@ -59,11 +60,19 @@ export function ConfirmFailure({ failure }: { failure: unknown }) {
   )
 }
 
+/** The control that was pressed leaves with the strip, so the outcome is said and the focus moves to the page. */
+async function confirmReceived(confirm: () => Promise<void>) {
+  await confirm()
+  if (!setupStore.get().completedBy) return
+  toast('Setup Is Complete.')
+  document.getElementById('workspace')?.focus({ preventScroll: true })
+}
+
 export function SetupControl({ setup }: { setup: ReturnType<typeof useSetup> }) {
   const next = setup.progress?.next
   if (next === 'confirm')
     return (
-      <Button size="sm" variant="primary" disabled={setup.busy} onClick={() => void setup.confirm()}>
+      <Button size="sm" variant="primary" disabled={setup.busy} onClick={() => void confirmReceived(setup.confirm)}>
         I received the reply
       </Button>
     )
@@ -77,12 +86,35 @@ export function SetupControl({ setup }: { setup: ReturnType<typeof useSetup> }) 
 }
 
 /** The only setup element on Overview. It leaves once the owner confirms a reply. */
-export function SetupStrip({ chats }: { chats: CoreChat[] | undefined }) {
+export function SetupStrip({
+  chats,
+  configuration
+}: {
+  chats: CoreChat[] | undefined
+  configuration: StandaloneConfiguration | undefined
+}) {
   const setup = useSetup()
-  const { progress, error, failed } = setup
-  // The mark says which answer leaves no strip, for the browser tests.
+  const { progress, error, failed, reload } = setup
+  // The progress and the chat list are read apart. When they disagree, both are read once more.
+  const disagree = !!progress && !!chats && progress.milestones.chat !== chats.some((chat) => chat.status === 'active')
+  const rechecked = useRef(false)
+  useEffect(() => {
+    if (!disagree || rechecked.current) return
+    rechecked.current = true
+    reload()
+  }, [disagree, reload])
+  // Set once this view has drawn the strip.
+  const drawn = useRef(false)
+  // The mark says which answer leaves no strip, for the browser tests, and whether a strip was there before.
   if (setup.completed || (!progress && !error && !failed))
-    return <div hidden data-setup={setup.completed ? 'complete' : 'loading'} />
+    return (
+      <div
+        hidden
+        data-setup={setup.completed ? 'complete' : 'loading'}
+        data-strip-left={drawn.current ? '' : undefined}
+      />
+    )
+  drawn.current = true
   const steps = progress ? setupSteps(progress) : []
   return (
     <section className="setup-strip" aria-label="Setup">
@@ -91,7 +123,7 @@ export function SetupStrip({ chats }: { chats: CoreChat[] | undefined }) {
           <strong>
             {steps.filter((step) => step.done).length} of {steps.length} Steps Done
           </strong>
-          <p>{setupAction(progress, !chats?.length)}</p>
+          <p>{setupAction(progress, !chats?.length, { chats, configuration })}</p>
           <SetupControl setup={setup} />
         </>
       ) : error ? (

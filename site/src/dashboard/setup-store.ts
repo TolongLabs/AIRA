@@ -19,22 +19,54 @@ export interface SetupState {
   failed?: unknown
 }
 
+const FAILED = 'aira-setup-confirm-failed'
+
+/** What holds the last failed confirmation across a page load in this tab. */
+type Memory = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+
+function recall(memory: Memory | undefined): CoreError | undefined {
+  try {
+    const { status, code } = JSON.parse(memory?.getItem(FAILED) ?? 'null') ?? {}
+    return typeof status === 'number' && typeof code === 'string' ? new CoreError(status, code) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function remember(memory: Memory | undefined, failed: unknown) {
+  try {
+    if (!failed) return memory?.removeItem(FAILED)
+    const { status, code } = failed instanceof CoreError ? failed : new CoreError(0, 'unknown')
+    memory?.setItem(FAILED, JSON.stringify({ status, code }))
+  } catch {
+    // The browser refuses its storage. The failure lasts as long as the page.
+  }
+}
+
 export function createSetupStore(source: {
   read: () => Promise<SetupProgress>
   confirm: () => Promise<SetupProgress>
   /** The reads that show what the milestones come from. A settled confirmation has the page repeat them. */
   evidence: readonly unknown[]
+  /** The chat list, which a refused confirmation proves old. */
+  chats?: unknown
+  memory?: Memory
 }) {
-  let state: SetupState = { from: 0 }
+  const kept = recall(source.memory)
+  let state: SetupState = { from: 0, ...(kept ? { failed: kept } : {}) }
   const views = new Set<() => void>()
   let asked = 0
   /** When the last confirmation was asked for. */
   let confirmed = 0
-  /** Everything asked for up to here belongs to a credential that was refused or replaced. */
+  /** Everything asked for up to here belongs to a credential that was refused or replaced, or is older than a refused
+   *  confirmation. */
   let withdrawn = 0
+  /** Reads that have not settled. */
+  let out = 0
 
   function set(change: Partial<SetupState>) {
     state = { ...state, ...change }
+    if ('failed' in change) remember(source.memory, change.failed)
     for (const changed of views) changed()
   }
 
@@ -42,13 +74,15 @@ export function createSetupStore(source: {
   function learn(from: number, { progress, error }: { progress?: SetupProgress; error?: unknown }) {
     const completedBy = progress?.completedBy ?? (error instanceof CoreError && error.completed ? 'owner' : undefined)
     if (completedBy && !state.completedBy) set({ completedBy, failed: undefined })
-    return from > Math.max(state.from, withdrawn)
+    // Equal only for a read that was out at the refusal of a request sent before any sign-in.
+    return from >= state.from && from > withdrawn
   }
 
   async function read() {
     const from = ++asked
+    out++
     try {
-      const progress = await source.read()
+      const progress = await source.read().finally(() => out--)
       if (learn(from, { progress })) set({ progress, error: undefined, from })
     } catch (error) {
       if (learn(from, { error })) set({ progress: undefined, error, from })
@@ -68,20 +102,29 @@ export function createSetupStore(source: {
       learn(from, { error })
       // An earlier confirmation that a new credential replaced says nothing about the last one.
       if (!state.completedBy && from === confirmed) set({ failed: error })
+      if (error instanceof CoreError && error.status === 409) {
+        withdrawn = Math.max(withdrawn, from)
+        credentialFeed.outdated(source.chats)
+      }
     }
-    if (state.confirming === epoch) set({ confirming: undefined })
+    if (from === confirmed) set({ confirming: undefined })
     for (const reading of [source.read, ...source.evidence]) credentialFeed.written(reading)
   }
 
-  const again = () => void (views.size && read())
+  const again = () => void (views.size && !(credentialFeed.unsigned() && out) && read())
   const close = credentialFeed.subscribe({
-    refused() {
+    refused(unsigned) {
+      if (unsigned) return set({ progress: undefined, error: new CoreError(401, 'sign_in_required'), from: asked })
       withdrawn = ++asked
       set({ progress: undefined, error: new CoreError(401, 'owner_token_required'), from: ++asked })
     },
     renewed: again,
+    resent(path) {
+      // The confirmation that is out goes again, with the credential of now: it stays busy.
+      if (path === '/api/setup/confirm' && state.confirming !== undefined) set({ confirming: credentialFeed.epoch() })
+    },
     replaced() {
-      withdrawn = ++asked
+      if (!credentialFeed.unsigned()) withdrawn = ++asked
       again()
     },
     written(changed) {
@@ -110,8 +153,19 @@ export function setupProgress({ progress, completedBy }: SetupState): SetupProgr
   return { ...progress, state: 'complete', completedBy, next: null }
 }
 
+/** None where the browser refuses its storage: reading the property alone throws there. */
+function tabMemory(): Storage | undefined {
+  try {
+    return sessionStorage
+  } catch {
+    return undefined
+  }
+}
+
 export const setupStore = createSetupStore({
   read: core.setup,
   confirm: core.confirmSetup,
-  evidence: [core.checkedChats, core.checkedHealth, core.checkedActivity, core.standaloneConfig]
+  evidence: [core.checkedChats, core.checkedHealth, core.checkedActivity, core.standaloneConfig],
+  chats: core.checkedChats,
+  memory: tabMemory()
 })

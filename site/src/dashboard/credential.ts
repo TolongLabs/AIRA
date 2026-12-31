@@ -2,15 +2,19 @@
    (docs/trd/site.md#setup-progress). Views subscribe through useCoreRead. */
 
 interface Listener {
-  refused(): void
+  /** `unsigned`: no credential had been given, so nothing was read under one. */
+  refused(unsigned: boolean): void
   renewed(): void
   replaced(): void
   written(read: unknown): void
+  outdated?(read: unknown): void
+  resent?(path: string): void
 }
 
 const listeners = new Set<Listener>()
 let refusals = 0
 let replacements = 0
+let unsigned = false
 let held = (): string | null => null
 
 export const credentialFeed = {
@@ -29,17 +33,29 @@ export const credentialFeed = {
     }
     return `${refusals}:${replacements}:${token}`
   },
+  /** From a request sent before any sign-in until that sign-in: reads that are out are sent again and stay good. */
+  unsigned: () => unsigned,
   /** Another tab changed the stored credential, even if it is the same again by now. */
   replaced() {
     replacements++
     for (const listener of listeners) listener.replaced()
   },
-  refused() {
+  refused(missing = false) {
     refusals++
-    for (const listener of listeners) listener.refused()
+    unsigned = missing
+    for (const listener of listeners) listener.refused(missing)
   },
   renewed() {
     for (const listener of listeners) listener.renewed()
+    unsigned = false
+  },
+  /** A request that was refused, or refused late, is being sent again. */
+  resent(path: string) {
+    for (const listener of listeners) listener.resent?.(path)
+  },
+  /** A later answer showed that what this read holds on screen is old. */
+  outdated(read: unknown) {
+    for (const listener of listeners) listener.outdated?.(read)
   },
   written(read: unknown) {
     for (const listener of listeners) listener.written(read)
@@ -62,16 +78,17 @@ export function signedTransport(
   // The dropped token stands for itself until the sign-in, so that requests refused with it still count as current.
   let dropped: string | null = null
   const current = () => `${signIns}:${replacements}:${token() ?? dropped ?? ''}`
-  return async (load: () => Promise<Response>, once = false): Promise<Response> => {
+  return async (load: () => Promise<Response>, once = false, again?: () => void): Promise<Response> => {
     let asked = false
-    for (;;) {
+    for (let first = true; ; first = false) {
+      if (!first) again?.()
       const sent = current()
       const result = await load()
       if (result.status !== 401) return result
       const late = sent !== current()
       if (late && once) return result
       if (!late) {
-        credentialFeed.refused()
+        credentialFeed.refused(!token() && dropped === null)
         dropped = token() ?? dropped
         forget()
       } else if (token()) continue

@@ -118,7 +118,8 @@ profile, or a disconnect using a different version from the connected receipt, i
 receipt unchanged. Invalid, unsupported or disconnected receipts can still be cleared with an accepted version.
 The readback reports the exact connected version, never a default version substituted for a supported receipt.
 A verified receipt reports connected (authenticated stateless route, not a persistent socket or proof of a
-running upstream process). Without that receipt it is disconnected. CLI doctor independently checks the
+running upstream process). Without that receipt it is disconnected, also when an earlier receipt was lost: the core
+keeps no other record of an attachment, so it cannot tell that from a first setup. CLI doctor independently checks the
 installed source, helper, marker and selected profile's service liveness using a private host attachment record.
 Hermes upgrades outside AIRA may remove the pinned insertion; the operator must verify the supported version
 and rerun dry-run before using an upgraded gateway. The effective chatbot is ready only when

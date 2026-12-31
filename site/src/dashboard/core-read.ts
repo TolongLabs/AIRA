@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { CoreError } from '@/lib/core'
 import { createAnswerGuard } from './answer-guard'
 import { credentialFeed } from './credential'
@@ -8,32 +8,47 @@ export function useCoreRead<T>(read: () => Promise<T>, tick = 0) {
   const [result, setResult] = useState<{ data?: T; error?: unknown }>({})
   const [guard] = useState(() => createAnswerGuard())
   const [renewals, setRenewals] = useState(0)
+  const out = useRef(false)
   useEffect(() => {
-    const again = () => setRenewals((n) => n + 1)
+    const again = () => {
+      // A read that is out from before the first sign-in is sent again with it, so it is read once.
+      if (credentialFeed.unsigned() && out.current) return
+      setRenewals((n) => n + 1)
+    }
     return credentialFeed.subscribe({
-      refused() {
-        guard.withdraw()
-        setResult({ error: new CoreError(401, 'owner_token_required') })
+      refused(unsigned) {
+        if (!unsigned) guard.withdraw()
+        setResult({ error: new CoreError(401, unsigned ? 'sign_in_required' : 'owner_token_required') })
       },
       renewed: again,
       /** What is out belongs to the old credential. What is shown stays until the fresh read answers or is refused. */
       replaced() {
-        guard.withdraw()
+        if (!credentialFeed.unsigned()) guard.withdraw()
         again()
       },
       written(changed) {
-        if (changed === read) again()
+        if (changed === read) setRenewals((n) => n + 1)
+      },
+      outdated(changed) {
+        if (changed !== read) return
+        guard.withdraw()
+        setResult({})
       }
     })
   }, [guard, read])
   useEffect(() => {
     const current = guard.read()
+    out.current = true
     read().then(
       (data) => {
-        if (current()) setResult({ data })
+        if (!current()) return
+        out.current = false
+        setResult({ data })
       },
       (error: unknown) => {
-        if (current()) setResult({ error })
+        if (!current()) return
+        out.current = false
+        setResult({ error })
       }
     )
   }, [read, tick, renewals, guard])
