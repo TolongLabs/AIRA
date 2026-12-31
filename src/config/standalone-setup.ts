@@ -131,7 +131,26 @@ export function createStandaloneSetup(deps: StandaloneSetupDeps) {
     }
   }
 
+  /** True while the first start's decision could not be made. A later read makes it. */
+  let undecided = false
+  const decide = (): void => {
+    const done = milestones()
+    const existing = done.model && done.whatsapp && done.chat && done.reply !== 'none'
+    completed = existing
+    unstored = serialized(
+      existing ? { state: 'complete', completedBy: 'existing' } : { state: 'open', completedBy: null }
+    )
+    undecided = false
+  }
+
   const load = (): SetupRecord => {
+    if (undecided)
+      try {
+        if (readPrivateText(path, 4096) === undefined) decide()
+        else undecided = false
+      } catch {
+        throw unavailable()
+      }
     store()
     try {
       const raw = readPrivateText(path, 4096)
@@ -179,12 +198,8 @@ export function createStandaloneSetup(deps: StandaloneSetupDeps) {
             load()
             return
           }
-          const done = milestones()
-          const existing = done.model && done.whatsapp && done.chat && done.reply !== 'none'
-          completed = existing
-          unstored = serialized(
-            existing ? { state: 'complete', completedBy: 'existing' } : { state: 'open', completedBy: null }
-          )
+          undecided = true
+          decide()
         }
         store()
       } catch {

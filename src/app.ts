@@ -1390,11 +1390,13 @@ export async function createApp(options: AppOptions): Promise<App> {
           ? null
           : !activationCommitted
             ? 'pending_activation'
-            : modelBoot?.configured
-              ? 'hermes_disconnected'
-              : snapshot?.configuration === 'invalid'
-                ? 'model_config_invalid'
-                : 'model_setup_required',
+            : !serviceReady
+              ? 'service_unavailable'
+              : modelBoot?.configured
+                ? 'hermes_disconnected'
+                : snapshot?.configuration === 'invalid'
+                  ? 'model_config_invalid'
+                  : 'model_setup_required',
         appliedRevision: snapshot?.appliedRevision ?? null,
         ...(agentsOn && !agentsHeld() ? { agentsReason: 'agents_transport_missing' as const } : {}),
         ...(hermes ? { hermes } : {})

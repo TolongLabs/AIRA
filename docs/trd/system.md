@@ -36,7 +36,8 @@ from the chatbot accepting model work. Once storage, recovery, packs and service
 gateway health endpoint returns HTTP 200 with the existing `status: ready`, `activeTurns` and snapshot fields,
 plus `schemaVersion: 1`, `installationMode: standalone`, `configuration`, `chatbot` and `chatbotReason`
 (null when ready). Initial values are `setup_required`, `inactive`, `model_setup_required`, respectively.
-If the server is draining or not initialized, health retains HTTP 503.
+If the server is draining or not initialized, health retains HTTP 503. While the core shuts down, `chatbotReason` is
+`service_unavailable`, not a Hermes disconnection.
 
 While the standalone chatbot is inactive, gateway POST entry points return HTTP 503, with
 `error.code: model_setup_required` for the chat-completions endpoint, before parsing, admission, or model calls.
