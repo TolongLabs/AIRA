@@ -364,7 +364,7 @@ setup and `aira update` pull `stable`, not the tag. `stable` points to the most 
 differ from both the tag and the latest published release.
 
 - **Commands:** the README quick start and `docs/INSTALL.md` use only what the named release has. The guide lists every
-  other command in a sentence of the form ``**Not in vX.Y.Z:** `name`.``
+  other command in a sentence of the form ``**Not in vX.Y.Z:** `name`.`` A section about such a command starts with it.
 - **Each release** changes the version in both documents.
 - **The development checkout** is for contributors and may document commands the release lacks.
 - **Upgrading:** `aira update` changes the core and never the host launcher. To upgrade the launcher, check out the newer

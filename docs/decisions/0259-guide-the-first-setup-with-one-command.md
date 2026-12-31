@@ -20,7 +20,8 @@ continue. A saved wizard state could disagree with the installation. The real st
 
 - It adds no second way to install, configure or approve anything.
 - Only the owner's own answer finishes the setup.
-- No guide names the command before a release contains it.
+- A guide that names the command before a release contains it marks it as `Not in vX.Y.Z`. Until 31 Dec 2026 this line
+  allowed no mention at all, which left a new owner without instructions.
 
 ## Source
 
