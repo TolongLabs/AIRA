@@ -178,10 +178,10 @@ on demand and, when [turned on](reliability.md#social-link-check), each week. It
 platform outage would block every merge. Platforms treat addresses differently, so a result holds for one host.
 
 - `live/social.yml` is a list of 1 to 100 cases. A case has `platform`, `type`, `url`, `expect` and optional
-  `paid: true`. `expect` is `unavailable`, or a list from `text`, `author`, `photos`, `video`, `duration` and
+  `paid: true`. `expect` is `unavailable`, `not-found`, or a list from `text`, `author`, `photos`, `video`, `duration` and
   `attachment`. The loader rejects other keys, a repeated URL, and a URL that is not a link of its platform.
 - Every case is a public post of an official or institutional account. It never holds a private person's post or a
-  link from a chat. An `unavailable` case names a post that does not exist.
+  link from a chat. An `unavailable` or `not-found` case names a post that does not exist.
 - `runSocialCheck` reads each case with `SocialPostViewer` with its cache off. It uses no database, so it writes no
   `social_lookup` row. Platforms run in parallel. One platform's cases run one at a time, 60 seconds apart for Reddit.
 - A `paid` case is never run, and the check never passes a paid reader's key to the viewer.
@@ -191,6 +191,8 @@ platform outage would block every merge. Platforms treat addresses differently, 
   (`missing_post`, HTTP 404 or 410). The case needs a new link; the reader is not broken. Other empty pages are
   `fail`, because a broken parser looks the same.
 - An `unavailable` case passes when the lookup fails with an answer, not with a timeout or a network error.
+- A `not-found` case passes only when a reader answered that the post is not there. Use it where a platform may answer a
+  challenge page: `unavailable` would pass on that page for a real post too.
 - The script prints one row for each case: platform, type, reader, result, reason and time. It exits 1 on a `fail`
   or a `gone`. It reads `social` from `config.yml` and needs no key.
 - The code lives in `src/live/social.ts` and `scripts/live-social.ts`.

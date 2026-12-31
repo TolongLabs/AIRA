@@ -163,8 +163,9 @@ cases:
     expect: [text, author, photos, attachment]
   - platform: lemon8
     type: unavailable
-    url: 'https://www.lemon8-app.com/@lemon8_us/1000000000000000001'
-    expect: unavailable
+    # Passes only on a 404. A challenge page, which a real post also gets, does not count.
+    url: 'https://www.lemon8-app.com/@lemon8_us/1000000000000000001?region=us'
+    expect: not-found
   # NASA. LinkedIn is read by a paid reader, so these never run.
   - platform: linkedin
     type: video

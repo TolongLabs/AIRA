@@ -82,6 +82,13 @@ it('wants a made-up post to fail with an answer', async () => {
   expect((await runSocialCheck([made], slow))[0]!.result).toBe('fail')
 })
 
+it('passes a not-found case only when a reader says the post is not there', async () => {
+  const made = x(8, { expect: 'not-found' })
+  expect((await runSocialCheck([made], viewer(failed, 'http_404')))[0]!.result).toBe('pass')
+  expect((await runSocialCheck([made], viewer(failed, 'no_post_data')))[0]).toMatchObject({ result: 'fail' })
+  expect((await runSocialCheck([made], viewer(post)))[0]!.result).toBe('fail')
+})
+
 it('takes only an attachment the post owns', async () => {
   const one = x(6, { expect: ['attachment'] })
   const owned = (owner: string) =>
@@ -133,7 +140,7 @@ it('rejects unknown keys, a wrong platform and a repeated link', () => {
 
 it('ships a valid case list with a made-up post for each page platform', () => {
   const cases = loadSocialCases('live/social.yml')
-  const madeUp = cases.filter((c) => c.expect === 'unavailable').map((c) => c.platform)
+  const madeUp = cases.filter((c) => c.expect === 'unavailable' || c.expect === 'not-found').map((c) => c.platform)
   expect([...new Set(madeUp)].sort()).toEqual(['facebook', 'instagram', 'lemon8', 'threads'])
   expect(cases.filter((c) => ['rednote', 'douyin', 'linkedin'].includes(c.platform) && !c.paid)).toEqual([])
 })
