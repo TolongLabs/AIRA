@@ -199,6 +199,10 @@ once it has a chat, that chat is of the scope's kind, has one of those addresses
 check decides this for publication, admission, claim, approval and every step of an activation. A grant also needs an
 active chat.
 
+When a LID had a scope of its own, the two become the scope of the phone, with the marks and the history of both. A
+block, a grant and an activation of the phone stand. Otherwise a decline of either one keeps running until its later
+end, and without one a request that waits keeps waiting. Joining makes no new request, so no limit drops it.
+
 A new form for an open grant is judged before the grant is used again. A block on either form revokes it. Otherwise the
 core joins the form, raises the epoch of an active grant, which the next list holds, and cancels its running turn. The
 ten second limit does not apply to this report. A running turn of the earlier epoch ends without a reply. An
