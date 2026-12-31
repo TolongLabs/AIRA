@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import Anthropic, { APIConnectionError, APIError, APIUserAbortError } from '@anthropic-ai/sdk'
 import { errorForStatus, protectImageErrors } from './openai-client.js'
 import {
@@ -74,10 +75,17 @@ function systemBlocks(blocks: PromptBlock[]): Anthropic.TextBlockParam[] {
   }))
 }
 
+/** A hash of what Claude binds its thinking to: the system prompt, the tools and every message before it. */
+function prefixOf(request: ModelRequest, messages: Anthropic.MessageParam[]): string {
+  const system = request.system.map((block) => block.text).filter((text) => text !== '')
+  return createHash('sha256')
+    .update(JSON.stringify([system, request.tools, messages]))
+    .digest('base64')
+}
+
 /** The request body for one ModelRequest. Pure. Sampling parameters are not sent: Claude 5 models refuse them. */
 export function toMessagesBody(request: ModelRequest, effort = ''): Params {
   const messages: Anthropic.MessageParam[] = []
-  const toolList = JSON.stringify(request.tools)
   const pushUser = (block: Anthropic.ContentBlockParam) => {
     const last = messages.at(-1)
     if (last?.role === 'user' && Array.isArray(last.content)) last.content.push(block)
@@ -97,9 +105,9 @@ export function toMessagesBody(request: ModelRequest, effort = ''): Params {
     } else {
       const ids = new Set((msg.toolCalls ?? []).map((call) => call.id))
       // Claude's own step goes back as it came, thinking included, without a call the loop dropped. Claude refuses
-      // thinking that it made with another tool list, so that is left out. Another provider's state is dropped.
+      // thinking when anything before it changed, so that is left out. Another provider's state is dropped.
       const { replay } = msg
-      const bound = replay?.provider !== 'anthropic' || replay.tools === undefined || replay.tools === toolList
+      const bound = replay?.provider !== 'anthropic' || !replay.prefix || replay.prefix === prefixOf(request, messages)
       const content: Anthropic.ContentBlockParam[] =
         replay?.provider === 'anthropic'
           ? (replay.blocks as Anthropic.ContentBlockParam[]).filter((block) =>
@@ -204,9 +212,10 @@ export function createAnthropicClient(options: AnthropicClientOptions): ModelCli
   return protectImageErrors({
     async call(request, signal) {
       if (signal?.aborted) throw new ModelError('transient', 'aborted')
+      const body = toMessagesBody(request, options.effort)
       let message: Anthropic.Message
       try {
-        message = await client.messages.create(toMessagesBody(request, options.effort), signal ? { signal } : {})
+        message = await client.messages.create(body, signal ? { signal } : {})
       } catch (err) {
         if (err instanceof APIUserAbortError || signal?.aborted) {
           throw new ModelError('transient', 'aborted', { cause: err })
@@ -220,7 +229,7 @@ export function createAnthropicClient(options: AnthropicClientOptions): ModelCli
         throw new ModelError('malformed', 'unexpected provider response')
       }
       const response = fromMessage(message, options.prices)
-      if (response.replay?.provider === 'anthropic') response.replay.tools = JSON.stringify(request.tools)
+      if (response.replay?.provider === 'anthropic') response.replay.prefix = prefixOf(request, body.messages)
       return response
     }
   })

@@ -263,6 +263,7 @@ social readers. 179 records, in ID order.
 | ADR-0261 | 2026-12-30 | [Let an Ended Session Leave Without a Login][ADR-0261]                                  | Accepted                                                      |
 | ADR-0264 | 2026-12-30 | [Offer an Optional Claude Code Plugin With Shell Hooks][ADR-0264]                       | Accepted                                                      |
 | ADR-0266 | 2026-12-31 | [Take a Person's Other Address From the Session][ADR-0266]                              | Accepted                                                      |
+| ADR-0267 | 2027-01-01 | [Leave Out Claude Thinking After Its Prefix Changed][ADR-0267]                          | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -443,6 +444,7 @@ social readers. 179 records, in ID order.
 [ADR-0256]: 0256-run-only-the-pinned-bridge-for-whatsapp-pairing.md
 [ADR-0257]: 0257-keep-unknown-whatsapp-chats-silent-until-approved.md
 [ADR-0258]: 0258-answer-approved-groups-only-when-mentioned.md
+[ADR-0267]: 0267-leave-out-claude-thinking-after-its-prefix-changed.md
 
 ## Data
 

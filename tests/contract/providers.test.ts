@@ -14,7 +14,7 @@ import { createApiRunner } from '../../src/models/api-runner.js'
 import { createBreaker } from '../../src/models/breaker.js'
 import { fromChatCompletionsBody, toChatCompletionsBody } from '../../src/models/openai-client.js'
 import { createSubscriptionRunner } from '../../src/models/subscription-runner.js'
-import type { ModelClient, ModelRequest, ModelResponse, ToolSchema } from '../../src/models/types.js'
+import type { ModelClient, ModelMessage, ModelRequest, ModelResponse } from '../../src/models/types.js'
 import { createLogger } from '../../src/records/logger.js'
 import { reportDocumentSchema } from '../../src/render/types.js'
 import type { OfferedTool, TurnContext } from '../../src/turn/types.js'
@@ -118,12 +118,10 @@ describe('the anthropic provider', () => {
     ])
   })
 
-  it('sends its thinking back only with the tools that it was made with', async () => {
+  it('sends its thinking back only while everything before it is unchanged', async () => {
     const lookup = { name: 'lookup', description: 'Looks up.', parameters: { type: 'object' } }
     const note = { ...lookup, name: 'note' }
-    const call = { type: 'tool_use', id: 'a', name: 'lookup', input: { q: 'a' } }
-    const content = [thinking, { type: 'redacted_thinking', data: 'x' }, { type: 'text', text: 'Checking.' }, call]
-    const sent: { messages: { content: unknown }[] }[] = []
+    const sent: { messages: { role: string; content: { type: string }[] }[]; tools: { name: string }[] }[] = []
     const client = createAnthropicClient({
       baseUrl: 'https://api.anthropic.com',
       apiKey: 'test',
@@ -131,26 +129,52 @@ describe('the anthropic provider', () => {
       prices,
       fetch: async (_url, init) => {
         sent.push(JSON.parse(String(init?.body)))
-        return Response.json(message(content as Anthropic.ContentBlock[], { stop_reason: 'tool_use' }))
+        const content = [
+          { ...thinking, signature: `sig-${sent.length}` },
+          { type: 'redacted_thinking', data: 'x' },
+          { type: 'text', text: 'Checking.' },
+          { type: 'tool_use', id: `call-${sent.length}`, name: 'lookup', input: {} }
+        ]
+        return Response.json(message(content, { stop_reason: 'tool_use' }))
       }
     })
-    const first = await client.call(request({ tools: [lookup, note] }))
-    const next = (tools: ToolSchema[]) =>
-      request({
-        tools,
-        messages: [
-          { role: 'assistant', content: first.text, toolCalls: first.toolCalls, replay: first.replay! },
-          { role: 'tool', toolCallId: 'a', name: 'lookup', content: 'found' }
-        ]
-      })
-    await client.call(next([lookup, note]))
-    await client.call(next([lookup]))
-    await client.call(next([{ ...lookup, description: 'Looks up more.' }, note]))
-    expect(sent.slice(1).map((body) => body.messages[0]?.content)).toEqual([
-      content,
-      content.slice(2),
-      content.slice(2)
-    ])
+    const user: ModelMessage = { role: 'user', content: 'look it up' }
+    const steps = (response: ModelResponse): ModelMessage[] => [
+      { role: 'assistant', content: response.text, toolCalls: response.toolCalls, replay: response.replay! },
+      { role: 'tool', toolCallId: response.toolCalls[0]!.id, name: 'lookup', content: 'found' }
+    ]
+    const call = (messages: ModelMessage[], over: Partial<ModelRequest> = {}) =>
+      client.call(request({ tools: [lookup, note], messages, ...over }))
+    // How many thinking blocks each assistant step of the last request held. Its call and result are always there.
+    const kept = () => {
+      const { messages } = sent.at(-1)!
+      const assistant = messages.filter(({ role }) => role === 'assistant')
+      const count = (type: string) => messages.flatMap(({ content }) => content).filter((block) => block.type === type)
+      expect(count('tool_use')).toHaveLength(assistant.length)
+      expect(count('tool_result')).toHaveLength(assistant.length)
+      return assistant.map(({ content }) => content.filter(({ type }) => type.includes('thinking')).length)
+    }
+
+    const one = steps(await call([user]))
+    const two = steps(await call([user, ...one]))
+    expect(kept()).toEqual([2])
+    await call([user, ...one, ...two])
+    expect(kept()).toEqual([2, 2])
+
+    // Fewer tools: the old steps lose their thinking, and a step made after the change keeps its own.
+    const narrowed = steps(await call([user, ...one], { tools: [lookup] }))
+    expect(kept()).toEqual([0])
+    expect(sent.at(-1)!.tools.map(({ name }) => name)).toEqual(['lookup'])
+    await call([user, ...one, ...narrowed], { tools: [lookup] })
+    expect(kept()).toEqual([0, 2])
+    // The first list again: the later step was made without the first thinking, so only the first comes back.
+    await call([user, ...one, ...narrowed])
+    expect(kept()).toEqual([2, 0])
+
+    await call([{ role: 'user', content: 'look it up\nA picture of a cat.' }, ...one])
+    expect(kept()).toEqual([0])
+    await call([user, ...one], { system: [{ name: 'core', text: 'You are another character.' }] })
+    expect(kept()).toEqual([0])
   })
 
   it("drops a call the loop dropped, and another provider's state", () => {
