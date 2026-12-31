@@ -165,22 +165,28 @@ the workstation or its Docker is off.
     credentials from the install's `.env`:
 
     ```sh
-    mkdir -p ~/aira-restore && chmod 777 ~/aira-restore
+    mkdir -m 700 ~/aira-restore-private && mkdir -m 777 ~/aira-restore-private/restore
     IMG=$(cd ~/aira && docker compose ps --format '{{.Image}}')
     docker run --rm --env-file ~/aira/.env \
-      -v ~/aira/config.yml:/app/config.yml:ro -v ~/aira-restore:/restore \
+      -v ~/aira/config.yml:/app/config.yml:ro -v ~/aira-restore-private/restore:/restore \
       -w /app --entrypoint node "$IMG" dist/scripts/restore-offsite.js --to /restore
     ```
 
-    It prints the snapshot id and time, `integrity_check: ok`, and row counts.
+    It prints the snapshot id and time, `integrity_check: ok`, and row counts. The outer folder keeps other users of
+    the host out; the inner one is open because the container writes with its own user.
 
 3.  To check it serves, copy the restored `data/snapshots/aira-*.db` to a
     scratch `data/aira.db`, start the image on that folder with no published
     ports, and send one `deploy check` request to its
     `/v1/chat/completions`.
-4.  To replace live data, stop the core, move `~/aira/data/aira.db` aside,
-    copy the restored database in as `aira.db`, start the core and check
-    `/health`.
+4.  To replace live data, let no deploy run and stop the core. **First make a private copy, readable only by you, of
+    `~/aira/data` without its `agents` folder, and of `compose.yml`, `config.yml` and `.env`.** At its start the core
+    deletes every file and snapshot that its database does not name, so an older database removes newer files for good.
+5.  Move `aira.db`, `aira.db-wal`, `aira.db-shm`, `files/` and `archive/` out of `~/aira/data`. Copy in the restored
+    database as `aira.db`, and the restored `files/` and `archive/`, all with the owner and modes of the old ones.
+    Start the core and check `/health`.
+6.  Everything written after that snapshot is only in the copy from step 4. Old reminders are back, and so is what
+    people asked AIRA to forget since then: check both.
 
 Drill, 18 Nov 2026: restore took 4 s; `integrity_check: ok`; the scratch core
 started `ready` and answered the synthetic turn.
