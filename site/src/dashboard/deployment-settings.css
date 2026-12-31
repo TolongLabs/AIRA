@@ -242,3 +242,11 @@
   font-size: 12px;
   font-weight: 400;
 }
+/* The optional fields of a role, below the ones that must be filled. */
+.core-optional {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--tile-edge);
+}

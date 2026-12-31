@@ -340,6 +340,8 @@ request.
 - **Sections:** **Waiting for Your Decision**, **Approved Chats** and **Declined and Blocked**. `expired` scopes are
   not listed, and `revoked` ones only with the reason `membership_unverified`, under **Approved Chats**. An empty
   section says so in one line, and a failed read is never shown as empty.
+- **Times:** each time is shown relative to now, as "3 minutes ago", and in full with its time zone. An expiry is
+  rounded down and kept current while the page is open.
 - **Row:** the verified number first, then the name in quotation marks with the words "Name on WhatsApp", the first and
   last message time, the expiry and the state. A chat without a verified or stored number also shows a reference, the
   last six characters of its random request id, so that two such chats differ. When two listed rows would show the same

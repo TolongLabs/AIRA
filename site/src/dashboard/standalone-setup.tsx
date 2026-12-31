@@ -1,3 +1,4 @@
+import { Check } from 'lucide-react'
 import { Button, Empty, Section } from '@/components/ui'
 import { toast } from '@/lib/hooks'
 import { core, type CoreHealth, type StandaloneConfigState } from '@/lib/core'
@@ -9,6 +10,7 @@ import { setupAction, setupSteps } from './setup-progress'
 import { ConfirmFailure, SetupControl, SetupUnavailable, useSetup } from './setup-strip'
 import { configurationLabel, shortRevision } from './standalone-model-adapter'
 import { WhatsAppPairing } from './whatsapp-pairing'
+import './setup.css'
 
 /* Standalone first-run views (docs/trd/site.md#standalone-first-run). They use
    the existing diagnostic pane, status-list and form patterns, and they only
@@ -138,35 +140,47 @@ function SetupList({
   configuration: CoreHealth['configuration']
 }) {
   const chats = useCoreRead(core.checkedChats, setup.tick)
+  const { progress } = setup
+  const steps = progress ? setupSteps(progress) : []
+  const next = progress?.next
+  const current = next ? ['model', 'whatsapp', 'chat', 'reply', 'confirm'].indexOf(next) : -1
   return (
     <section className="dashboard-pane health-setup">
       <h2 className="dashboard-pane-title">Setup Progress</h2>
-      {setup.progress ? (
+      {progress ? (
         <>
-          <ol className="m-0 flex flex-col gap-2 p-0">
-            {setupSteps(setup.progress).map((step) => (
-              <li key={step.label} className="flex flex-wrap items-baseline gap-x-2">
+          <ol className="setup-steps">
+            {steps.map((step, at) => (
+              <li
+                key={step.label}
+                aria-current={at === current ? 'step' : undefined}
+                data-next={at === current || undefined}
+                data-done={step.done || undefined}
+              >
+                <span className="setup-mark" aria-hidden="true">
+                  {step.done ? <Check size={14} /> : step.done === null ? '–' : at + 1}
+                </span>
                 <span>{step.done === null ? step.label : `${step.label}: ${step.done ? 'Done' : 'Not Done'}`}</span>
-                {step.path && (
-                  <a className="underline" href={dashboardHref(step.path)}>
-                    {step.link}
-                  </a>
+                {/* The next step has its control below. The route step is finished on this page, so it keeps its link. */}
+                {step.path && (at !== current || next === 'whatsapp') && (
+                  <a href={dashboardHref(step.path)}>{step.link}</a>
+                )}
+                {at === current && (
+                  <div className="setup-now">
+                    <p>
+                      {setupAction(progress, !chats.data?.chats.length, { chats: chats.data?.chats, configuration })}
+                    </p>
+                    {next !== 'whatsapp' && <SetupControl setup={setup} />}
+                  </div>
                 )}
               </li>
             ))}
           </ol>
-          <p className="m-0">
-            To let AIRA answer in a chat, open the chat in <a href={dashboardHref('chats')}>Chats</a> and go to Access.
-            Choose its character (Example on a new installation), check the preview and press Turn replies on.
-          </p>
-          {setup.progress.next && (
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="m-0">
-                {setupAction(setup.progress, !chats.data?.chats.length, { chats: chats.data?.chats, configuration })}
-              </p>
-              {/* The route step is finished on this page, with the Hermes commands below. */}
-              {setup.progress.next !== 'whatsapp' && <SetupControl setup={setup} />}
-            </div>
+          {!progress.milestones.chat && (
+            <p className="m-0 mt-3 text-muted">
+              To let AIRA answer in a chat, open the chat in <a href={dashboardHref('chats')}>Chats</a> and go to
+              Access. Choose its character (Example on a new installation), check the preview and press Turn replies on.
+            </p>
           )}
         </>
       ) : setup.error ? (

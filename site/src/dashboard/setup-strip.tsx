@@ -120,6 +120,11 @@ export function SetupStrip({
     <section className="setup-strip" aria-label="Setup">
       {progress ? (
         <>
+          <span className="setup-meter" aria-hidden="true">
+            {steps.map((step) => (
+              <span key={step.label} data-done={step.done || undefined} />
+            ))}
+          </span>
           <strong>
             {steps.filter((step) => step.done).length} of {steps.length} Steps Done
           </strong>

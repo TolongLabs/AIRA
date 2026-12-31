@@ -1,0 +1,109 @@
+/* Setup Progress and WhatsApp Connection (docs/DESIGN.md#setup-and-request-screens). */
+.health-setup {
+  container: setup / inline-size;
+}
+.setup-steps {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.setup-steps > li {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 44px;
+  padding: 6px 12px;
+  border-radius: 12px;
+}
+.setup-steps > [data-next] {
+  background: var(--tile-inset);
+  font-weight: 600;
+}
+.setup-steps a:not(.setup-now a) {
+  font-weight: 400;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.setup-mark {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--chart-track);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+[data-next] > .setup-mark {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+[data-done] > .setup-mark {
+  background: var(--active);
+  color: var(--chart-ink);
+}
+.setup-now {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-bottom: 6px;
+  font-weight: 400;
+}
+.setup-now p {
+  margin: 0;
+}
+@container setup (max-width: 260px) {
+  .setup-steps > li > a {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+
+.health-pairing {
+  container: pairing / inline-size;
+}
+.pairing-scan {
+  display: grid;
+  gap: 16px;
+  justify-items: center;
+}
+.pairing-side {
+  display: grid;
+  gap: 12px;
+  align-content: center;
+  justify-self: stretch;
+}
+.pairing-time {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.pairing-number {
+  margin: 0;
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.phone-steps {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-inline-start: 20px;
+  list-style: decimal;
+}
+@container pairing (min-width: 500px) {
+  .pairing-scan {
+    grid-template-columns: 288px minmax(0, 1fr);
+    gap: 20px;
+  }
+}

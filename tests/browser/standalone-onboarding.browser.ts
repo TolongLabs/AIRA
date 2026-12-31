@@ -521,6 +521,22 @@ it('keeps the shared Overview and one setup strip from first run until the owner
         .analyze()
       expect(audit.violations.map((row) => row.id)).toEqual([])
     }
+
+    // A narrow pane beside the open navigation: no link covers the words of its step.
+    await page.setViewportSize({ width: 768, height: 810 })
+    await page.goto(origin + '/app/preview/system/health')
+    await page.locator('.setup-steps > [aria-current="step"]').waitFor()
+    const covered = await page.evaluate(`[...document.querySelectorAll('.setup-steps > li')].filter((step) => {
+      const link = step.querySelector(':scope > a')?.getBoundingClientRect()
+      const words = document.createRange()
+      words.selectNodeContents(step.children[1])
+      return link && [...words.getClientRects()].some(
+        (line) => line.right > link.left && line.left < link.right && line.bottom > link.top && line.top < link.bottom
+      )
+    }).length`)
+    expect(covered).toBe(0)
+    await page.goto(origin + '/app/preview/overview')
+    await step(4, 'Check That the Generated Reply Arrived on WhatsApp')
     await page.setViewportSize({ width: 1440, height: 810 })
 
     // A silent setup route and a silent core: each says so and offers Retry without hiding the cards.

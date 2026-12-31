@@ -60,7 +60,8 @@ import './deployment-settings.css'
    calls protected core routes. Keys stay in uncontrolled inputs, never in state. */
 
 const fieldIds = { provider: 'provider', model: 'model', baseUrl: 'base', effort: 'effort', deepEffort: 'deep' }
-const roleFields: readonly RoleField[] = ['model', 'effort', 'deepEffort', 'baseUrl']
+const neededFields: readonly RoleField[] = ['model', 'baseUrl']
+const optionalFields: readonly RoleField[] = ['effort', 'deepEffort']
 const placeholders: Partial<Record<RoleField, string>> = { model: 'model id', baseUrl: 'https://…' }
 const marks: Record<RoleField | 'provider', Mark> = {
   provider: { required: true },
@@ -203,7 +204,8 @@ function RoleEditor({
         options: known ? providerOptions : [...providerOptions, { value: values.provider, label: values.provider }],
         onChange: (provider) => onChange({ provider })
       }}
-      fields={roleFields}
+      fields={neededFields}
+      optional={optionalFields}
       value={(field) => values[field]}
       placeholder={(field) => placeholders[field]}
       mark={(field) =>
@@ -214,49 +216,37 @@ function RoleEditor({
             : marks[field]
       }
       onChange={(field, next) => onChange({ [field]: next })}
-    >
-      <KeyField
-        id={id + '-key'}
-        on={values.enabled}
-        saved={savedKey}
-        disabled={off || values.clearKey}
-        keyInput={keyInput}
-        onInput={onKey}
-      />
-      {keyCleared && <p role="status">The typed key was for the previous endpoint and was cleared.</p>}
-      {movesKey && (
+      needed={
         <>
-          <p role="status">The saved key will be sent to the new endpoint. Keep it, enter another, or remove it.</p>
+          <KeyField
+            id={id + '-key'}
+            on={values.enabled}
+            saved={savedKey}
+            disabled={off || values.clearKey}
+            keyInput={keyInput}
+            onInput={onKey}
+          />
+          {keyCleared && <p role="status">The typed key was for the previous endpoint and was cleared.</p>}
+          {movesKey && (
+            <>
+              <p role="status">The saved key will be sent to the new endpoint. Keep it, enter another, or remove it.</p>
+              <Toggle
+                checked={values.keepKey}
+                disabled={off}
+                onChange={(keepKey) => onChange({ keepKey })}
+                label="Keep the saved key for the new endpoint"
+              />
+            </>
+          )}
           <Toggle
-            checked={values.keepKey}
+            checked={values.clearKey}
             disabled={off}
-            onChange={(keepKey) => onChange({ keepKey })}
-            label="Keep the saved key for the new endpoint"
+            onChange={(clearKey) => onChange({ clearKey })}
+            label="Remove the saved key on save"
           />
         </>
-      )}
-      <Toggle
-        checked={values.clearKey}
-        disabled={off}
-        onChange={(clearKey) => onChange({ clearKey })}
-        label="Remove the saved key on save"
-      />
-      {supportsImageInput && (
-        <div>
-          <Toggle
-            // The displayed provider default is not the owner's permission for watcher-free intake.
-            checked={values.imageInput ?? (watcherEnabled && values.provider.trim() === 'anthropic')}
-            disabled={off}
-            onChange={(imageInput) => onChange({ imageInput })}
-            label={`Send images to the ${role} model`}
-            describedBy={id + '-images-hint'}
-          />
-          <small id={id + '-images-hint'}>
-            Enable only if the model accepts images. When off, it receives text only. Chat permissions still apply.
-          </small>
-        </div>
-      )}
-      {(
+      }
+      extras={(
         [
           ['priceIn', 'in', 'Input price'],
           ['priceOut', 'out', 'Output price'],
@@ -281,6 +271,22 @@ function RoleEditor({
           <MarkHint id={`${id}-${suffix}`} mark={values.enabled ? priceMark : undefined} />
         </label>
       ))}
+    >
+      {supportsImageInput && (
+        <div>
+          <Toggle
+            // The displayed provider default is not the owner's permission for watcher-free intake.
+            checked={values.imageInput ?? (watcherEnabled && values.provider.trim() === 'anthropic')}
+            disabled={off}
+            onChange={(imageInput) => onChange({ imageInput })}
+            label={`Send images to the ${role} model`}
+            describedBy={id + '-images-hint'}
+          />
+          <small id={id + '-images-hint'}>
+            Enable only if the model accepts images. When off, it receives text only. Chat permissions still apply.
+          </small>
+        </div>
+      )}
     </ModelRoleFields>
   )
 }

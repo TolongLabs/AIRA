@@ -8,11 +8,15 @@ import { dashboardHref } from './navigation'
 import { countdown, isDamage, isLocked, lookEvery, noticeLines } from './whatsapp-pairing-reducer'
 import { codePath, remainingText, stateLine, stateViews, timeCue, type PairingAction } from './whatsapp-pairing-state'
 import { pairingStore } from './whatsapp-pairing-store'
+import './setup.css'
 
 // The owner pairs the managed WhatsApp runtime here (docs/trd/site.md#whatsapp-connection). This component feeds
 // events to the pairing store and draws what it holds. The code lives in that memory and in its drawing only.
 
-const commands = ['aira whatsapp prepare --dry-run', 'aira whatsapp prepare --apply']
+const commands = [
+  { title: 'See What Would Change', command: 'aira whatsapp prepare --dry-run' },
+  { title: 'Prepare the Runtime', command: 'aira whatsapp prepare --apply' }
+]
 const labels = {
   check: 'Check Again',
   show: 'Show Code',
@@ -156,8 +160,9 @@ function HostCommands() {
   return (
     <>
       <p className="m-0 text-[0.8rem] text-faint">Run these on the host. The dashboard never runs host commands.</p>
-      {commands.map((command) => (
+      {commands.map(({ title, command }) => (
         <div key={command} className="flex flex-wrap items-center gap-2">
+          <span className="basis-full font-medium">{title}</span>
           <code className="min-w-0 flex-1 basis-64 rounded-card border border-line bg-sunk px-3 py-2 font-mono text-[0.82rem] break-all select-all">
             {command}
           </code>
@@ -172,7 +177,7 @@ function HostCommands() {
 
 function PhoneSteps() {
   return (
-    <ol className="m-0 list-decimal pl-5">
+    <ol className="phone-steps">
       <li>Open WhatsApp on the bot phone.</li>
       <li>
         Open <strong>Settings</strong>, then <strong>Linked devices</strong>.
@@ -309,7 +314,7 @@ export function WhatsAppPairing() {
         )
       case 'awaiting_scan':
         return (
-          <>
+          <div className="pairing-scan">
             {codeError ? (
               <CodeUnavailable error={codeError.error} retry={retryCode} />
             ) : code ? (
@@ -317,12 +322,14 @@ export function WhatsAppPairing() {
             ) : (
               <p className="m-0">Waiting for the code…</p>
             )}
-            <p className="m-0">Time left: {remainingText(seconds ?? 0)}</p>
-            <PhoneSteps />
-          </>
+            <div className="pairing-side">
+              <p className="pairing-time">Time left: {remainingText(seconds ?? 0)}</p>
+              <PhoneSteps />
+            </div>
+          </div>
         )
       case 'linked_unapproved':
-        return <p className="m-0 font-mono text-[1.2rem] break-all">+{seen.account}</p>
+        return <p className="pairing-number">+{seen.account}</p>
       case 'ready':
         return (
           <>
@@ -330,7 +337,11 @@ export function WhatsAppPairing() {
               <dt>Linked Number</dt>
               <dd>+{seen.account}</dd>
               <dt>Connection</dt>
-              <dd>{seen.online ? 'Online' : 'Offline'}</dd>
+              <dd>
+                <span className="state-label" data-tone={seen.online ? 'good' : undefined}>
+                  {seen.online ? 'Online' : 'Offline'}
+                </span>
+              </dd>
             </dl>
             <p className="m-0">
               AIRA stays silent until you allow a chat in{' '}

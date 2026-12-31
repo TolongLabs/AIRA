@@ -81,6 +81,22 @@ Host-only destinations stay in the navigation, are clearly unavailable in standa
 existing routes and visual treatment in legacy. On phone, the tasks stack with full-width fields;
 loading, offline, error, retry and keyboard states follow the shared controls.
 
+## Setup and Request Screens
+
+These screens ask the owner for one thing at a time, so what waits for the owner leads and everything else is quieter.
+
+- **Setup strip:** five short bars show the progress beside the count. They are decoration; the count says it in words.
+- **Setup Progress:** a checklist. A finished step has a check, an open one its number, a skipped one a dash.
+  The next step alone has a tonal fill, and it holds the next action with its one control.
+- **WhatsApp Connection:** the code and the steps on the phone stand side by side where the pane is wide enough, and
+  stack on a narrow one. A number the owner has to compare is set at display size.
+- **Requests:** the waiting chats use the full width above the approved and the declined ones, which share a row. A chat
+  is one compact tile: who it is, its decisions beside it, and its facts in columns. An empty list is one line.
+- **Numbers and times:** a phone number is set in the interface typeface with tabular figures. A time says how long ago
+  it was, and below it the date, the time and the time zone.
+- **State:** a small tonal label with the state in words. Color never carries it alone.
+- **Model editor:** in each role the fields that must be filled come before the optional ones.
+
 ## Tables and bulk actions
 
 Tables with a bulk action support multi-select with pagination once the page limit is exceeded, and selection

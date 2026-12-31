@@ -315,7 +315,7 @@ export function ModelEditor({
                       }
                     : undefined
                 }
-                fields={legacy ? [] : ['model', 'effort', 'deepEffort', ...(!wrapper ? (['baseUrl'] as const) : [])]}
+                fields={legacy ? [] : ['model', ...(!wrapper ? (['baseUrl'] as const) : []), 'effort', 'deepEffort']}
                 value={(k) => get(role + '.' + k)}
                 mark={(k) => {
                   if (k === 'provider')
