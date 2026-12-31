@@ -55,7 +55,8 @@ export function parseJid(value) {
 
 /**
  * What the session's own number records say about a pair or a single form. For a pair: `conflict` as soon as one record
- * names somebody else for either form. For a single form: the other one as `twin` when both records name each other.
+ * names somebody else for either form, and `same` when both name each other. For a single form: the other one as
+ * `twin` when both records name each other.
  * It reads the library's key store itself: `getPNForLID` would fill the record of the other direction from its own
  * answer, and `getLIDForPN` can ask WhatsApp's servers. A read that fails or is late is no record, and takes nothing
  * from what the other one says.
@@ -86,7 +87,13 @@ async function lookUp(keys, { phone, lid }) {
     return { conflict: true }
   }
   try {
-    if (pn && id) return await Promise.any([against(ofPhone(pn), id), against(ofLid(id), pn)]).catch(() => undefined)
+    if (pn && id) {
+      const records = [ofPhone(pn), ofLid(id)]
+      const conflict = await Promise.any([against(records[0], id), against(records[1], pn)]).catch(() => undefined)
+      if (conflict) return conflict
+      const [byPhone, byLid] = await Promise.all(records)
+      return byPhone === id && byLid === pn ? { same: true } : undefined
+    }
     const found = pn ? await ofPhone(pn) : await ofLid(id)
     const back = found && (pn ? await ofLid(found) : await ofPhone(found))
     return back && back === (pn ?? id) ? { twin: `${found}@${pn ? 'lid' : 's.whatsapp.net'}` } : undefined
@@ -420,7 +427,8 @@ export function createGate({ send, monotonic, wall }) {
       if (heldTwin(event) !== twin) return ask(msg, event, own, session)
       if (other?.conflict) return judge(msg, { ...whole, conflict: true })
       if (own.includes(other?.twin)) return
-      judge(msg, other?.twin ? withTwin(event, other.twin) : event)
+      // A grant's pair that both records still name stays on the event: an activation may have ended without it.
+      judge(msg, other?.twin ? withTwin(event, other.twin) : other?.same ? whole : event)
     })
   }
 

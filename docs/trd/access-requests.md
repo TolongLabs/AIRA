@@ -83,7 +83,8 @@ WhatsApp's server and the account's own devices.
   the grant's own pair instead. The grant ends when either record names somebody else, also when the other one is
   missing: the number or the LID may have moved to another person, and the reply would go to them. The report then holds
   the pair of the grant with `conflict`. A missing record ends nothing. When the grant's pair changes during the lookup,
-  the gate looks again.
+  the gate looks again, before it judges any later event. When both records still name the pair, the event is judged and
+  reported with both forms, also for the pair of an activation that failed.
 - **Both forms in the event:** the event is WhatsApp's own statement and needs no record. A record that names another
   number or LID for either form is a **conflict**: the report says so with `conflict`, the core treats it as a
   contradiction, and it is evidence against every grant that the event names.
