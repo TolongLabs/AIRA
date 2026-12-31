@@ -362,6 +362,47 @@ function generator(seed: number): () => number {
   }
 }
 
+describe('restart: a newer message answers one a crash left unanswered', () => {
+  it('the later retry of the first message runs no turn and gets no second reply', async () => {
+    const dataDir = tmpDir()
+    // 1 and 2: a message is stored, its turn is running, and the core stops.
+    const doomed = await startCore(dataDir, 'after-open:1')
+    expect(await attempt(doomed, message(1))).toBeUndefined()
+    await doomed.exited
+    // 3: a newer message's turn claims both and answers.
+    const core = await startCore(dataDir)
+    expect(await attempt(core, message(2))).toMatch(/^reply to /)
+    // 4: the gateway retries the first message.
+    expect(await attempt(core, message(1))).toBe('NO_REPLY')
+    await stop(core)
+    expect(turnStates(dataDir)).toEqual(['interrupted', 'delivered'])
+  }, 60_000)
+
+  it.each([
+    ['first', [1, 2], 3],
+    ['newer', [2, 1], 2]
+  ])(
+    'a second crash in the claiming turn: the %s retry first, each message is answered once',
+    async (_, order, turnsRun) => {
+      const dataDir = tmpDir()
+      for (const n of [1, 2]) {
+        const doomed = await startCore(dataDir, 'after-open:1')
+        expect(await attempt(doomed, message(n))).toBeUndefined()
+        await doomed.exited
+      }
+      const core = await startCore(dataDir)
+      const replies = new Map<number, string | undefined>()
+      for (const n of order) replies.set(n, await attempt(core, message(n)))
+      expect(replies.get(order[0]!)).toMatch(/^reply to /)
+      if (order[0] === 1) expect(replies.get(2)).toMatch(/^reply to invented message for mid-2 /)
+      else expect(replies.get(1)).toBe('NO_REPLY')
+      await stop(core)
+      expect(turnStates(dataDir)).toHaveLength(turnsRun + 1)
+    },
+    60_000
+  )
+})
+
 const seeds = (process.env['RESTART_SEEDS'] ?? '11,23,47').split(',').map(Number)
 // One fewer than the gateway's attempts, so a message can always be answered before the gateway gives up.
 const MAX_KILLS = GATEWAY_ATTEMPTS - 1

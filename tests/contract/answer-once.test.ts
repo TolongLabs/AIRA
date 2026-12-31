@@ -1,0 +1,188 @@
+import { describe, expect, it } from 'vitest'
+import { ensureSubject, getChat } from '../../src/settings/chats.js'
+import { interruptRunningTurns } from '../../src/storage/recovery.js'
+import { closeTurnAsFailed, openTurn, receiveInbound } from '../../src/storage/turns.js'
+import type { TurnServiceDeps } from '../../src/turn/pipeline.js'
+import { claimPending, storeUserMessage } from '../../src/turn/window.js'
+import type { GatewayMessage } from '../harness/gateway.js'
+import { CHAT as APP_CHAT, msg, queueModel, startApp } from '../support/app.js'
+import { runResult, startTestCore, type TestCore } from '../support/core.js'
+
+// A turn that claimed an earlier unanswered message answers for it (docs/trd/reliability.md#repeat-requests).
+
+const CHAT = 'test-chat-g1'
+const message = (mid: string): GatewayMessage => ({
+  chat: { waId: CHAT, kind: 'group' },
+  sender: 'test-member-alice',
+  mid,
+  text: `invented text ${mid}`
+})
+
+/** Leaves a message as a crash does: stored, claimed by its turn, unanswered. */
+function store(core: Pick<TestCore, 'storage'>, chatId: string, mid: string, turnId: string): void {
+  const chat = getChat(core.storage, chatId)!
+  const senderId = ensureSubject(core.storage, 'test-member-alice')
+  receiveInbound(core.storage, {
+    chatId: chat.chatId,
+    mid,
+    senderId,
+    onNew: (db) => void storeUserMessage(db, { chatId, senderId, content: `invented text ${mid}`, mid })
+  })
+  openTurn(core.storage, {
+    turnId,
+    chatId,
+    senderId,
+    kind: 'reply',
+    mids: [mid],
+    also: (db) => void claimPending(db, chatId, turnId, mid)
+  })
+}
+
+function crashed(core: Pick<TestCore, 'storage'>, chatId: string, mid: string): void {
+  store(core, chatId, mid, `turn-${mid}`)
+  interruptRunningTurns(core.storage)
+}
+
+/** A core with `mid-1` left by a crash, and a runner that records what each turn was asked. */
+async function setup(run?: (call: number) => Promise<void>, deps?: Partial<TurnServiceDeps>) {
+  const asked: string[] = []
+  const core = await startTestCore({
+    runner: {
+      async run({ messages }) {
+        asked.push(JSON.stringify(messages.filter((entry) => entry.role === 'user')))
+        await run?.(asked.length)
+        return runResult(`reply ${asked.length}`)
+      }
+    },
+    ...(deps ? { deps } : {})
+  })
+  const chatId = core.activate(CHAT)
+  crashed(core, chatId, 'mid-1')
+  const send = async (mid: string) => (await core.gateway.send(message(mid))).content
+  return { core, chatId, asked, send }
+}
+
+/** The state of the turn that holds a message's window row: the turn that was given it to answer. */
+const claimer = (core: Pick<TestCore, 'storage'>, mid: string) =>
+  core.storage.read((db) =>
+    db
+      .prepare('SELECT t.state FROM session_message s JOIN turn t ON t.turn_id=s.turn_id WHERE s.mid=?')
+      .pluck()
+      .get(mid)
+  )
+
+/** A model call that stays open until `release` is called. */
+function held() {
+  let release = () => {}
+  let started = () => {}
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const entered = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  return {
+    release: () => release(),
+    entered,
+    run: async (call: number) => {
+      if (call !== 1) return
+      started()
+      await gate
+    }
+  }
+}
+
+describe('a message another turn claimed', () => {
+  it('delivered: the repeat gets no reply and runs no turn', async () => {
+    const { asked, send } = await setup()
+    expect(await send('mid-2')).toBe('reply 1')
+    expect(asked[0]).toContain('invented text mid-1')
+    expect(await send('mid-1')).toBe('NO_REPLY')
+    expect(asked).toHaveLength(1)
+  })
+
+  it('long after: the repeat still gets no reply once the window rows are pruned', async () => {
+    const { core, asked, send } = await setup()
+    await send('mid-2')
+    core.storage.tx((db) => db.prepare('DELETE FROM session_message').run())
+    expect(await send('mid-1')).toBe('NO_REPLY')
+    expect(asked).toHaveLength(1)
+  })
+
+  it('running: the repeat waits for the claiming turn', async () => {
+    const model = held()
+    const { asked, send } = await setup(model.run)
+    const newer = send('mid-2')
+    await model.entered
+    const repeat = send('mid-1')
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    model.release()
+    expect(await newer).toBe('reply 1')
+    expect(await repeat).toBe('NO_REPLY')
+    expect(asked).toHaveLength(1)
+  })
+
+  it('cancelled: the repeat runs and answers the message', async () => {
+    const model = held()
+    const { core, chatId, send } = await setup(model.run)
+    const newer = send('mid-2')
+    await model.entered
+    core.turns.cancel(chatId)
+    model.release()
+    expect(await newer).toBe('NO_REPLY')
+    expect(await send('mid-1')).toBe('reply 2')
+    expect(claimer(core, 'mid-1')).toBe('delivered')
+  })
+
+  it('failed with the error line: the repeat runs and answers the message', async () => {
+    const { core, send } = await setup(async (call) => {
+      if (call === 1) throw new Error('invented fault')
+    })
+    const line = await send('mid-2')
+    expect(line).not.toBe('NO_REPLY')
+    expect(await send('mid-1')).toBe('reply 2')
+    expect(claimer(core, 'mid-1')).toBe('delivered')
+  })
+
+  it('rejected with no reply: both repeats run and see their own text', async () => {
+    const { core, chatId, send } = await setup()
+    store(core, chatId, 'mid-2', 'turn-mid-2')
+    closeTurnAsFailed(core.storage, { turnId: 'turn-mid-2', closeInbound: false })
+    expect(await send('mid-1')).toBe('reply 1')
+    expect(claimer(core, 'mid-1')).toBe('delivered')
+    expect(await send('mid-2')).toBe('reply 2')
+    expect(claimer(core, 'mid-2')).toBe('delivered')
+  })
+
+  it('same batch: a repeat that joins behind a newer message answers both once', async () => {
+    const { asked, send } = await setup()
+    const newer = send('mid-2')
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    const repeat = send('mid-1')
+    expect([await newer, await repeat]).toEqual(['NO_REPLY', 'reply 1'])
+    expect(asked[0]).toContain('invented text mid-1')
+    expect(asked[0]).toContain('invented text mid-2')
+    expect(await send('mid-2')).toBe('NO_REPLY')
+    expect(asked).toHaveLength(1)
+  })
+
+  it('a reply written by code does not answer it: the repeat runs', async () => {
+    const model = queueModel([{ text: 'model reply' }])
+    const { app, gateway } = await startApp(model)
+    const chat = app.storage.read((db) => db.prepare('SELECT chat_id FROM chat WHERE wa_id=?').pluck().get(APP_CHAT))
+    crashed(app, chat as string, 'mid-1')
+    expect((await gateway.send(msg('mid-2', '/help'))).content).not.toBe('NO_REPLY')
+    expect(model.requests).toHaveLength(0)
+    expect((await gateway.send(msg('mid-1', 'invented text mid-1'))).content).toContain('Model reply')
+    const answeredBy = app.storage.read((db) =>
+      db
+        .prepare(
+          `SELECT r.content FROM session_message s JOIN session_message r ON r.turn_id=s.turn_id AND r.role='assistant'
+           WHERE s.mid='mid-1'`
+        )
+        .pluck()
+        .get()
+    )
+    expect(answeredBy).toContain('Model reply')
+  })
+})

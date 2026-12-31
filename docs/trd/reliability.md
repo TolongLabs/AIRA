@@ -68,6 +68,18 @@ inserted once. A repeat resolves like this:
 | Running      | Waits for that turn, then reads what it stored. Retried up to 3 times. |
 | Otherwise    | Runs again as a retry.                                                 |
 
+A turn can also claim an earlier stored message that no turn answered, for example one left by a crash. That
+message follows the claiming turn:
+
+- While that turn runs, a repeat of the message waits for it.
+- A member's turn that delivers a model reply answers the message. The turn's close marks it dropped in the same
+  transaction, so a repeat gets the empty reply.
+- A turn that ends any other way releases the claim, so a repeat runs: a failed, declined, cancelled or interrupted
+  turn, a scheduled turn, or a reply written by code alone. A turn that handed a confirmation to
+  [Agents](agents.md#delivery) has answered it.
+- A turn that fails with no reply and rejects its request releases its own messages too.
+- A repeat that joins a newer waiting message in one batch claims up to the latest of them.
+
 ### Owned photo turns
 
 An owned photo MID is isolated before batching, persists its isolation with receipt, and cannot be

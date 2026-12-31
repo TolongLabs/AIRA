@@ -17,7 +17,7 @@ export type InboundStatus =
   | { status: 'new' }
   /** Seen before, and its turn was interrupted or never started. Run a turn again. */
   | { status: 'retry' }
-  /** Its turn is running in this process. Wait for that turn. */
+  /** Its turn, or a turn that claimed it, is running in this process. Wait for that turn. */
   | { status: 'running'; turnId: string }
   /** Its turn returned a reply. Return the stored reply; run nothing. */
   | { status: 'answered'; turnId: string; reply: string }
@@ -66,11 +66,15 @@ export function receiveInbound(
       if (reply === undefined || row.turn_id === null) return { status: 'dropped' }
       return { status: 'answered', turnId: row.turn_id, reply }
     }
-    if (row.turn_id !== null) {
-      const state = db.prepare('SELECT state FROM turn WHERE turn_id = ?').pluck().get(row.turn_id)
-      if (state === 'running') return { status: 'running', turnId: row.turn_id }
-    }
-    return { status: 'retry' }
+    // A later turn may hold the message: it claimed it after this message's own turn stopped.
+    const running = db
+      .prepare(
+        `SELECT turn_id FROM turn WHERE state = 'running' AND turn_id IN (
+           SELECT ? UNION SELECT turn_id FROM session_message WHERE chat_id = ? AND mid = ? AND role = 'user')`
+      )
+      .pluck()
+      .get(row.turn_id, input.chatId, input.mid) as string | undefined
+    return running === undefined ? { status: 'retry' } : { status: 'running', turnId: running }
   })
 }
 
@@ -149,6 +153,8 @@ export interface CloseTurnInput {
    * closed as dropped, so a repeat of one of them returns nothing and the reply goes out once.
    */
   replyMid?: string
+  /** False when the reply does not answer earlier messages the turn claimed: a scheduled turn, or code alone. */
+  answersEarlier?: boolean
   /** Further writes that must commit with the close: window rows, records, receipts. */
   also?: (db: Db) => void
 }
@@ -158,7 +164,8 @@ function settleTurnMessages(
   storage: Storage,
   db: Db,
   input: { turnId: string; reply?: string; replyMid?: string },
-  at: string
+  at: string,
+  answersEarlier = false
 ): void {
   if (input.reply !== undefined) {
     db.prepare(
@@ -173,6 +180,22 @@ function settleTurnMessages(
          closed_at = ?
      WHERE turn_id = ? AND state = 'received'`
   ).run(input.reply === undefined ? 0 : 1, input.replyMid ?? null, input.replyMid ?? null, at, input.turnId)
+  settleEarlierMessages(db, input.turnId, answersEarlier, at)
+}
+
+/**
+ * Settles the messages the turn claimed that are still open, such as one a crash left unanswered. Answered: closed
+ * as dropped, so its repeat gets nothing. Otherwise released, so its repeat runs and can claim it.
+ */
+function settleEarlierMessages(db: Db, turnId: string, answered: boolean, at: string): void {
+  const open = `role = 'user' AND turn_id = ? AND EXISTS (SELECT 1 FROM inbound_message i
+    WHERE i.chat_id = session_message.chat_id AND i.mid = session_message.mid AND i.state = 'received')`
+  if (answered) {
+    db.prepare(
+      `UPDATE inbound_message SET state = 'dropped', closed_at = ?
+       WHERE state = 'received' AND (chat_id, mid) IN (SELECT chat_id, mid FROM session_message WHERE ${open})`
+    ).run(at, turnId)
+  } else db.prepare(`UPDATE session_message SET turn_id = NULL WHERE ${open}`).run(turnId)
 }
 
 /**
@@ -190,7 +213,10 @@ export function closeTurn(storage: Storage, input: CloseTurnInput, now: Clock = 
       .prepare("UPDATE turn SET state = ?, ended_at = ? WHERE turn_id = ? AND state = 'running'")
       .run(input.state, at, input.turnId)
     if (closed.changes !== 1) return false
-    settleTurnMessages(storage, db, input, at)
+    // A confirmation handed to Agents has answered, though the turn closes with no reply.
+    const agents = db.prepare("SELECT 1 FROM turn WHERE turn_id = ? AND source = 'agents'").get(input.turnId)
+    const answers = agents !== undefined || (input.state === 'delivered' && input.answersEarlier !== false)
+    settleTurnMessages(storage, db, input, at, answers)
     input.also?.(db)
     return true
   })
@@ -221,6 +247,9 @@ export function closeTurnAsFailed(storage: Storage, input: FailTurnInput, now: C
     )
     if (input.closeInbound ?? true) {
       settleTurnMessages(storage, db, input, at)
+    } else {
+      // The request is rejected: its messages are released for the repeats.
+      settleEarlierMessages(db, input.turnId, false, at)
     }
     input.also?.(db, row.stage)
     return true
