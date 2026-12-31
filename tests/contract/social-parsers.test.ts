@@ -94,6 +94,24 @@ describe('social post parsers', () => {
     })
   })
 
+  // Shapes of real answers of 1 Jan 2027: a link card's picture and an old player card carry no `id_str`.
+  it.each([
+    { type: 'image', url: 'https://pbs.twimg.com/card_img/1/fixture?format=jpg', size: { height: 419, width: 800 } },
+    { type: 'video', url: 'https://player.example/fixture.mp4', size: { height: 435, width: 435 } }
+  ])('takes no media from a vxTwitter card $type', (card) => {
+    const post = parseVxTwitterResponse({ ...vxFixture('text'), media_extended: [card] }, vxTarget, 300)
+    expect(post).toMatchObject({ photoCount: 0, videoCount: 0, photoUrls: [], imageUrl: null, attachments: [] })
+    expect(post.video ?? null).toBeNull()
+    expect(post.text).not.toBe('')
+  })
+
+  it.each(['photos', 'video'])('attaches no %s of a post that vxTwitter says is a repost', (kind) => {
+    const retweetURL = 'https://twitter.com/i/status/1000000000000000009'
+    expect(parseVxTwitterResponse({ ...vxFixture(kind), retweetURL }, vxTarget, 300).attachments).toEqual([])
+    const retweet = { tweetID: '1000000000000000009' }
+    expect(parseVxTwitterResponse({ ...vxFixture(kind), retweet }, vxTarget, 300).attachments).toEqual([])
+  })
+
   it('normalizes the recorded FxTwitter response without profile metadata', () => {
     expect(parseFxTwitterResponse(fxTwitterFixture, xTarget, 300)).toMatchObject({
       platform: 'x',
