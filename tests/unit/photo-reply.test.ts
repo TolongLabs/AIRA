@@ -358,3 +358,88 @@ describe('photo denials from the 9 Dec recipient test', () => {
       expect(photoFactualText(fact)).toBe(fact)
   })
 })
+
+describe('layout of a reply that makes no photo claim', () => {
+  const scopes = ['ordinary', 'switched_off', 'not_found', 'owned'] as const
+  const code = 'Try this:\n\n```python\ndef f(x):\n    if x:\n        return 1\n\n    return 2\n```'
+  const list = 'Pack these:\n\n- Clothes\n  - Socks\n    1. Wool\n- Food'
+  const prose = 'First paragraph.\n\nSecond one.\nA third line.'
+  const continued = '- Parent item\n  goes on here\n- Next'
+  const inline = '`Try ```x```, please.`'
+  const longFence = '````md\n```python\nif x:\n    y = 1, 2\n```\n    kept\n````'
+  const quoted = '```python\ns = "```"\nif s:\n    print(s)\n```'
+
+  it.each(scopes)('keeps indentation and line breaks: %s', (scope) => {
+    for (const text of [code, list, prose, continued, inline, longFence, quoted])
+      expect(photoFactualText(text, scope)).toBe(text)
+  })
+
+  it.each(['owned', 'not_found'] as const)('drops only the denial between two lines: %s', (scope) => {
+    const denial = "A photograph is something I can't hand you."
+    expect(photoFactualText(`The bridge is old.\n${denial}\nIt opened in 1932.`, scope)).toBe(
+      'The bridge is old.\nIt opened in 1932.'
+    )
+  })
+
+  it('keeps the line break after a denial that shares its line', () => {
+    const text = "It opened in 1932. A photograph is something I can't hand you.\nIt spans the harbour."
+    expect(photoFactualText(text, 'owned')).toBe('It opened in 1932.\nIt spans the harbour.')
+  })
+
+  it.each([
+    'It is old.\nI attached a\nphoto.',
+    'It is old.\nI attached a\n  photo.',
+    'It is old.\n\n我已发送\n照片。',
+    "It is old.\nI couldn't get a picture\n  in time.",
+    'It is old. I couldn’t find a good photo \nof a blue one.',
+    "It is old.\nI don't have the ability \nto attach images here.",
+    "It is old. I can't send\n a photo.",
+    "It is old.\nA photograph is something\nI can't hand you."
+  ])('removes a claim or denial that wraps over two lines: %j', (text) => {
+    expect(photoFactualText(text, 'owned')).toBe('It is old.')
+  })
+
+  it.each(['owned', 'not_found'] as const)('keeps the lines around a removed claim: %s', (scope) => {
+    const denial = 'I cannot send you a photo.'
+    for (const [text, kept] of [
+      [`Open daily\n${denial}`, 'Open daily'],
+      ['Mon 9 to 5\nTue 9 to 5\nSun closed', 'Mon 9 to 5\nTue 9 to 5\nSun closed'],
+      [`First.\n\n${denial}\n\nLast.`, 'First.\n\nLast.'],
+      [`Open:\n- Mon\n  - 9 to 5\n\n${denial}`, 'Open:\n- Mon\n  - 9 to 5']
+    ] as const)
+      expect(photoFactualText(text, scope)).toBe(kept)
+  })
+
+  it('keeps trailing spaces inside a code block', () => {
+    const text = '```python\ns = """a  \nb"""\n```'
+    expect(photoFactualText(text, 'ordinary')).toBe(text)
+  })
+
+  it('keeps code indented through the whole cleaner', () => {
+    const result = cleanReply(photoFactualText(code, 'ordinary'), {
+      toolNames: [],
+      speakerNames: [],
+      lengthBypass: true,
+      shape: {},
+      fixedBlocks: [],
+      leakCheck: false,
+      fallbackLine: 'Fallback.',
+      bubbleMaxChars: 1400,
+      maxBubbles: 4,
+      toolsOk: [],
+      footer: { labels: {} },
+      sources: []
+    })
+    expect(result.content).toContain('\n    if x:\n        return 1\n')
+  })
+
+  it('handles a long run of spaces quickly', () => {
+    const started = performance.now()
+    photoFactualText(`a${' '.repeat(60_000)}b`, 'ordinary')
+    expect(performance.now() - started).toBeLessThan(1000)
+  })
+
+  it('still strips a delivery directive inside a code block', () => {
+    expect(photoFactualText('```\nMEDIA:/tmp/a.jpg\n    kept\n```', 'ordinary')).not.toContain('MEDIA:')
+  })
+})

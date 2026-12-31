@@ -90,7 +90,7 @@ export function photoCountReply(requested: number, delivered: number, language?:
 // Keep the delimiters so removing a claim does not remove the next factual clause
 // or leave a dangling conjunction after the previous one.
 const CLAUSE_SEPARATOR =
-  /([.!?。！？\r\n]+[ \t]*|[,;，；][ \t]*(?:(?:and|but|while|so|yet|dan|tetapi|namun)\b[ \t]+|(?:以及|而且|但是|并且|並且))?|:[ \t]+|：[ \t]*|[ \t]+(?:and|but|while|so|yet|dan|tetapi|namun)[ \t]+|[ \t]+[–—][ \t]+|以及|而且|但是|并且|並且)/giu
+  /([.!?。！？\r\n]+[ \t]*|[,;，；][ \t]*(?:(?:and|but|while|so|yet|dan|tetapi|namun)\b[ \t]+|(?:以及|而且|但是|并且|並且))?|:[ \t]+|：[ \t]*|(?<![ \t])[ \t]+(?:and|but|while|so|yet|dan|tetapi|namun)[ \t]+|(?<![ \t])[ \t]+[–—][ \t]+|以及|而且|但是|并且|並且)/giu
 const SENTENCE_END = /^[.!?。！？\r\n]/u
 
 const PHOTO_CAPABILITY =
@@ -195,24 +195,28 @@ const PHOTO_DENIAL = [
   /(?:不能|无法|無法|没办法|沒辦法)(?:发|發|传|傳|给|給)/u
 ]
 
-/** Drop whole sentences in which the character denies sending, sharing or handing over photos. */
+/** Drop whole sentences in which the character denies sending, sharing or handing over photos. Other lines stay. */
 function withoutPhotoDenials(text: string): string {
   return text
-    .split(/(?<=[.!?。！？])(?=\s|$)|\n/u)
-    .filter((sentence) => !(PHOTO_NOUN.test(sentence) && PHOTO_DENIAL.some((pattern) => pattern.test(sentence))))
-    .join('')
+    .split('\n')
+    .flatMap((line) => {
+      const sentences = line.split(/(?<=[.!?。！？])(?=\s|$)/u)
+      const kept = sentences.filter(
+        (sentence) => !(PHOTO_NOUN.test(sentence) && PHOTO_DENIAL.some((pattern) => pattern.test(sentence)))
+      )
+      if (kept.length === sentences.length) return [line]
+      const rest = kept.join('')
+      return rest.trim() ? [rest] : []
+    })
+    .join('\n')
 }
 
-/** Remove only delivery directives/claims, not ordinary facts about a photo or its subject. */
-export function photoFactualText(text: string, scope: PhotoReplyScope = 'owned'): string {
-  const factual = text
-    .replace(/!\[[^\]\n]*\]\([^\n)]*\)/gu, '')
-    .replace(/^\s*MEDIA:.*$/gim, '')
-    .replaceAll(BUBBLE_BREAK, '')
+/** Drop the fixed notices that code itself writes about a photo. */
+function withoutNotices(text: string, scope: PhotoReplyScope): string {
   let withoutStatus =
     scope === 'switched_off'
-      ? factual
-      : factual.replace(/\bphoto['’]s not happening[^.!?。！？\n]*(?:[.!?。！？][ \t]*(?:\([^\n)]*\))?)?/giu, '')
+      ? text
+      : text.replace(/\bphoto['’]s not happening[^.!?。！？\n]*(?:[.!?。！？][ \t]*(?:\([^\n)]*\))?)?/giu, '')
   for (const group of [...Object.values(legacyNotices), ...Object.values(notices)]) {
     for (const [outcome, notice] of Object.entries(group)) {
       // Generic acknowledgements can be legitimate factual speech, not a status unless in photo history.
@@ -223,10 +227,81 @@ export function photoFactualText(text: string, scope: PhotoReplyScope = 'owned')
       withoutStatus = withoutStatus.replace(new RegExp(escaped, 'giu'), '')
     }
   }
-  const stripDenials = scope === 'owned' || scope === 'not_found'
-  return stripDeliveryClauses(stripDenials ? withoutPhotoDenials(withoutStatus) : withoutStatus, scope)
-    .replace(/^[ \t,;:]+|[ \t]+$/gm, '')
-    .trim()
+  return withoutStatus
+}
+
+/** Remove only delivery directives/claims, not ordinary facts about a photo or its subject. */
+export function photoFactualText(text: string, scope: PhotoReplyScope = 'owned'): string {
+  const factual = text
+    .replace(/!\[[^\]\n]*\]\([^\n)]*\)/gu, '')
+    .replace(/^\s*MEDIA:.*$/gim, '')
+    .replaceAll(BUBBLE_BREAK, '')
+  const untouched = new Set(text.split('\n'))
+  const kept: string[] = []
+  // Even parts are paragraphs, odd parts the blank lines between them.
+  const parts = factual.split(/(\n(?:[ \t\r]*\n)+)/)
+  for (let i = 0; i < parts.length; i += 2) {
+    const paragraph = cleanParagraph(parts[i]!, scope, untouched)
+    if (!paragraph.trim()) continue
+    if (kept.length) kept.push(parts[i - 1]!)
+    kept.push(paragraph)
+  }
+  return kept.join('').trim()
+}
+
+/** Lines stay as written, unless a claim runs over a line break. Only then are the lines that it touches joined. */
+function cleanParagraph(paragraph: string, scope: PhotoReplyScope, untouched: Set<string>): string {
+  const ownsPhoto = scope === 'owned' || scope === 'not_found'
+  const withoutClaims = (text: string) => {
+    const spoken = withoutNotices(text, scope)
+    return stripDeliveryClauses(ownsPhoto ? withoutPhotoDenials(spoken) : spoken, scope)
+  }
+  if (!ownsPhoto)
+    return withoutClaims(paragraph)
+      .split('\n')
+      .map((line) => (untouched.has(line) ? line : tidyLine(line)))
+      .join('\n')
+
+  const lines = sentencesOf(paragraph).flatMap((sentence) => {
+    const joined = joinLines(sentence)
+    const cleaned = withoutClaims(joined)
+    if (cleaned === joined) return sentence
+    const rest = tidyLine(cleaned)
+    return rest ? [rest] : []
+  })
+  if (lines.length < 2) return lines.join('')
+  const joined = joinLines(lines)
+  const cleaned = withoutClaims(joined)
+  return cleaned === joined ? lines.join('\n') : tidyLine(cleaned)
+}
+
+/** A line that starts in lower case, or Chinese that runs on, continues the sentence of the line before it. */
+function sentencesOf(paragraph: string): string[][] {
+  const sentences: string[][] = []
+  for (const line of paragraph.split('\n')) {
+    const before = sentences.at(-1)?.at(-1)?.trimEnd() ?? ''
+    const next = line.trimStart()
+    if (/^\p{Ll}/u.test(next) ? /[^.!?。！？:：]$/u.test(before) : runsOn(before, next)) sentences.at(-1)?.push(line)
+    else sentences.push([line])
+  }
+  return sentences
+}
+
+function runsOn(before: string, next: string): boolean {
+  return /\p{Script=Han}$/u.test(before) && /^\p{Script=Han}/u.test(next)
+}
+
+function joinLines(lines: string[]): string {
+  return lines.reduce((before, line) => {
+    const start = before.trimEnd()
+    const next = line.trimStart()
+    return start + (runsOn(start, next) ? '' : ' ') + next
+  })
+}
+
+/** Remove what a dropped clause left at the ends of a line. */
+function tidyLine(line: string): string {
+  return line.replace(/^[ \t,;:]+/u, '').trimEnd()
 }
 
 /** Keep the same factual bubbles and footer, with room for the alternate line in the last bubble. */
