@@ -878,8 +878,8 @@ that never became ready has used no attempt of a job.
     [create, look and start](#create-look-start) the new version on the public port. It has 5.5 seconds from the kill to
     answer ready.
 12. **Commit.** The first ready answer of the started container makes it live, and is written to the journal before
-    anything else. From then on no path replaces its image, in this run, the guard or a later one. The repair, provisioning,
-    recovery and a rollback's start use the same rule. See [Identity](#identity).
+    anything else, also before the progress line. From then on no path replaces its image, in this run, the guard or a
+    later one. The repair, provisioning, recovery and a rollback's start use the same rule. See [Identity](#identity).
 13. **Host files.** Install the units, launcher and bridge. A failure restores these files and is reported as
     `deployed_host_files_failed`; the new core stays. Each unit gets back the exact state word of `is-enabled`, so a
     runtime enablement stays a runtime one. The restore is read back: if a file or unit still differs, the reason is
