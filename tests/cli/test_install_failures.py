@@ -199,6 +199,8 @@ class StagedRetryTests(TempEnv):
             patch.object(install, "port_free", return_value=True),
             patch.object(install, "check_persistence", return_value=("verified", "")),
             patch.object(compose, "detect_project", side_effect=self.project(home)),
+            patch.object(compose, "projects", side_effect=lambda *_: [
+                {"Name": self.project(home)(home), "ConfigFiles": str(home / "compose.yml")}]),
             patch.object(compose, "local_image_present", return_value=True),
             patch.object(install, "verify_native_image", return_value="linux/amd64"),
             patch.object(compose, "pull_image", return_value=None),

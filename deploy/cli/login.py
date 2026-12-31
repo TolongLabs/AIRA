@@ -50,12 +50,19 @@ def _refuse_pending_settings(home: Path) -> None:
 
 def replace_owner_token(home: Path, manifest, path: Path, dashboard: dict, standalone: bool) -> str:
     """Write a new owner token and prove it. The caller holds the deploy lock."""
+    try:
+        # Before anything changes: a copy would restart the original's core and send it the new token.
+        project = install._project(home, manifest)
+        install.prove_home(home, manifest, project)
+    except compose.RunError as exc:
+        raise operational_error("docker_unreachable", "Docker state could not be verified.", "login",
+                                "Run aira doctor, then aira login --new again.") from exc
     if standalone:
         old = path.read_text(encoding="utf-8") if path.is_file() and not path.is_symlink() else None
         token = new_owner_token(path)
         # The standalone core reads its owner token at start-up.
         try:
-            code, _, _ = compose.compose_run(home, install._project(home, manifest), ["restart", "aira"],
+            code, _, _ = compose.compose_run(home, project, ["restart", "aira"],
                                              timeout_s=compose.COMPOSE_START_TIMEOUT_S)
         except compose.RunError:
             code = -1

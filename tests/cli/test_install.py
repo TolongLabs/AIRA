@@ -124,6 +124,8 @@ class InstallerTests(unittest.TestCase):
         self.legacy(home)
         with (
             patch.object(compose, "detect_project", return_value="existing-project"),
+            patch.object(compose, "projects", return_value=[
+                {"Name": "existing-project", "ConfigFiles": str(home / "compose.yml")}]),
             patch.object(compose, "ps_entries", return_value=[{"State": "running"}]),
             patch.object(compose, "published_bindings", return_value={
                 9881: ("127.0.0.1", 9885), 9890: ("127.0.0.1", 9898)
@@ -174,6 +176,8 @@ class InstallerTests(unittest.TestCase):
             patch.object(install, "port_free", return_value=True),
             patch.object(install, "verify_native_image", return_value="linux/amd64"),
             patch.object(compose, "detect_project", side_effect=current_project),
+            patch.object(compose, "projects", side_effect=lambda *_: [
+                {"Name": current_project(None), "ConfigFiles": str(home / "compose.yml")}] if running else []),
             patch.object(compose, "local_image_present", return_value=True),
             patch.object(compose, "compose_up", side_effect=start) as up,
             patch.object(compose, "ps_entries", side_effect=lambda *_: [{"State": "running"}] if running else []),
