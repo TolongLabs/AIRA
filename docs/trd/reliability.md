@@ -168,13 +168,14 @@ An alert is a durable JSON line appended to `alerts.jsonl` on the data volume, p
 The operator reads this file; direct delivery to the owner's chat is not configured. Each line contains only the
 alert kind and timestamp, never message text or identity. Alerts are rate limited per kind. `social_layout` differs
 in both, as below.
-Spend alerts are raised when a recorded call crosses 80% or 100% of the monthly budget. Unmarked gateway
-requests raise a binding alert. Start-up faults raise a deploy health alert when storage is available. Kinds: invalid pack or binding, auth failure on a model role, breaker open, memory job failed
-after its last retry, feedback sync failure, a social link type that stopped working, spend at 80% and 100%, migration or deploy health failure.
+Spend alerts are raised when a recorded call crosses 80% or 100% of the monthly budget. Unmarked gateway requests raise
+a binding alert. Start-up faults raise a deploy health alert when storage is available. Kinds: invalid pack or binding,
+auth failure on a model role, breaker open, memory job failed after its last retry, feedback sync failure, a social link
+type that stopped working, spend at 80% and 100%, migration or deploy health failure.
 
 `social_layout` reports a post page that holds the post and that AIRA could not read. It is raised from the first case,
-also when a later reader opens the post, with the failure kind `media_unreadable`. Its line also names the `platform`, `linkType` and `reader`, and never a URL,
-post ID, chat ID or text. Its rate limit is per platform and link type.
+also when a later reader opens the post, with the failure kind `media_unreadable`. Its line also names the `platform`,
+`linkType` and `reader`, and never a URL, post ID, chat ID or text. Its rate limit is per platform and link type.
 
 ## Configuration
 
