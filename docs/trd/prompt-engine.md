@@ -452,7 +452,8 @@ Keep immutable member-visible history in storage. On replay, an assistant messag
 carries a note that the character showed a photo of X with it. The cleaning chain removes that note wherever a new
 reply repeats it, and replay removes it from stored text. `photoHistoryText` strips old delivery notices and
 photo denials. `photoFactualText` removes delivery claims and denials from new replies, preserving facts about
-photographs. Seal the confirmed, unsent and uncertain variants before the image is issued; select one from native
+photographs. It also removes a claim that a line break or a blank line splits, and does not read two separate lines
+as one denial. Seal the confirmed, unsent and uncertain variants before the image is issued; select one from native
 evidence. A settled factual failure or empty cleaned prose must not discard a prepared image. Do not include a photo
 label in the member footer. Text, image and sticker order is unchanged.
 

@@ -394,9 +394,43 @@ describe('layout of a reply that makes no photo claim', () => {
     'It is old. I couldn’t find a good photo \nof a blue one.',
     "It is old.\nI don't have the ability \nto attach images here.",
     "It is old. I can't send\n a photo.",
-    "It is old.\nA photograph is something\nI can't hand you."
+    "It is old.\nA photograph is something\nI can't hand you.",
+    "It is old.\nA photograph is something\nI can't hand you here, sorry.",
+    'It is old.\ngambar tu\nsaya tak boleh hantar.',
+    'It is old.\n照片\n我不能发给你。',
+    "It is old.\nAs for the picture\nI can't give you it.",
+    'It is old.\nGambar itu ada\ntapi saya tak boleh kongsi dengan awak.'
   ])('removes a claim or denial that wraps over two lines: %j', (text) => {
     expect(photoFactualText(text, 'owned')).toBe('It is old.')
+  })
+
+  it.each([
+    ['I attached\n\nthe photo you requested.', ''],
+    ['It is old. I attached\n\nthe photo you requested.\n\nIt opened in 1932.', 'It is old.\n\nIt opened in 1932.'],
+    ['It is old. I attached\n \nthe photo you requested. It opened in 1932.', 'It is old.\n \nIt opened in 1932.'],
+    ['It is old.\n\n我已发送\n\n照片。', 'It is old.']
+  ])('removes a claim that a blank line splits: %j', (text, kept) => {
+    expect(photoFactualText(text, 'owned')).toBe(kept)
+  })
+
+  it.each([
+    "Bring a passport photo\nI can't give you a pass without it.",
+    "- Bring a photo\n- I can't give you the badge without one",
+    "Bring a photo\n\ni can't give you a pass without it.",
+    "Bring a passport photo\nI can't give you entry without it.",
+    "the photo is from 1932\ni can't give you more details than that",
+    "the photo is from 1932\n\ni can't give you more details than that",
+    "that photo was taken in 1932\n\nand i can't give you exact dates",
+    'gambar itu diambil pada 1932\n\nsaya tak boleh bagi tarikh tepat',
+    'gambar itu diambil pada 1932\nsaya tak boleh bagi tarikh tepat',
+    '这张照片拍于1932年\n\n我没办法给你更多细节',
+    '办签证需要两张照片\n\n我不能给你签证\n\n要去移民局申请',
+    '带一张护照照片\n我不能给你通行证',
+    "the museum has pictures\n\nthey don't leave the building",
+    'I attached\n\nThe bridge opened in 1932.',
+    'the bridge is old\n\nthe photo in the museum shows it'
+  ])('keeps two lines that only look like a claim or denial together: %j', (text) => {
+    expect(photoFactualText(text, 'owned')).toBe(text)
   })
 
   it.each(['owned', 'not_found'] as const)('keeps the lines around a removed claim: %s', (scope) => {

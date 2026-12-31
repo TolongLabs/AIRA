@@ -188,22 +188,37 @@ const PHOTO_NOUN = /\b(?:photo(?:graph)?s?|pictures?|pics?|images?|gambar)\b|照
 const PHOTO_DENIAL = [
   // "photographs don't leave this bench", "no image has come off it"
   /\b(?:photo(?:graph)?s?|pictures?|pics?|images?)\s+(?:\w+\s+){0,2}?(?:don['’]?t|doesn['’]?t|never|won['’]?t)\s+(?:leave|come off|go out)\b/iu,
-  /\b(?:not one|no)\s+(?:photo(?:graph)?|picture|pic|image)s?\s+(?:\w+\s+){0,2}?(?:come|came|left|gone)\b/iu,
+  /\b(?:not one|no)\s+(?:photo(?:graph)?|picture|pic|image)s?\s+(?:\w+\s+){0,2}?(?:come|came|left|gone)\b/iu
+]
+const REFUSAL = [
   // "a photograph I can't hand you": a refusal addressed to the member, not a fact about rights or a third party
   /\b(?:can['’]?t|cannot|can not|won['’]?t|unable to)\s+(?:send|hand|give|pass|share|show)\s+(?:(?:it|them|one)\s+)?(?:to\s+)?you\b/iu,
   /\btak\s+(?:boleh|dapat|bole)\s+(?:nak\s+)?(?:hantar|kongsi|bagi|tunjuk)/iu,
   /(?:不能|无法|無法|没办法|沒辦法)(?:发|發|传|傳|给|給)/u
 ]
+/** What may follow a refusal that names no object of its own. */
+const NO_OBJECT =
+  /^(?:[\s给給你您]|\b(?:here|directly|now|right|today|tonight|in|this|chat|it|one|that|them|dengan|kepada|awak|kau|di|sini)\b)*$/iu
+
+function deniesPhoto(sentence: string, acrossLines: boolean): boolean {
+  if (!PHOTO_NOUN.test(sentence)) return false
+  if (PHOTO_DENIAL.some((pattern) => pattern.test(sentence))) return true
+  return REFUSAL.some((pattern) => {
+    const refusal = pattern.exec(sentence)
+    if (!refusal || !acrossLines) return refusal !== null
+    // On another line, the photo is refused only when the refusal names it, or names nothing else.
+    const object = sentence.slice(refusal.index + refusal[0].length).split(/[.!?,;:。！？，；：]/u)[0]!
+    return PHOTO_NOUN.test(object) || NO_OBJECT.test(object)
+  })
+}
 
 /** Drop whole sentences in which the character denies sending, sharing or handing over photos. Other lines stay. */
-function withoutPhotoDenials(text: string): string {
+function withoutPhotoDenials(text: string, acrossLines: boolean): string {
   return text
     .split('\n')
     .flatMap((line) => {
       const sentences = line.split(/(?<=[.!?。！？])(?=\s|$)/u)
-      const kept = sentences.filter(
-        (sentence) => !(PHOTO_NOUN.test(sentence) && PHOTO_DENIAL.some((pattern) => pattern.test(sentence)))
-      )
+      const kept = sentences.filter((sentence) => !deniesPhoto(sentence, acrossLines))
       if (kept.length === sentences.length) return [line]
       const rest = kept.join('')
       return rest.trim() ? [rest] : []
@@ -240,6 +255,7 @@ export function photoFactualText(text: string, scope: PhotoReplyScope = 'owned')
   const kept: string[] = []
   // Even parts are paragraphs, odd parts the blank lines between them.
   const parts = factual.split(/(\n(?:[ \t\r]*\n)+)/)
+  for (let i = 2; i < parts.length; i += 2) [parts[i - 2], parts[i]] = joinSplitClaim(parts[i - 2]!, parts[i]!, scope)
   for (let i = 0; i < parts.length; i += 2) {
     const paragraph = cleanParagraph(parts[i]!, scope, untouched)
     if (!paragraph.trim()) continue
@@ -249,29 +265,56 @@ export function photoFactualText(text: string, scope: PhotoReplyScope = 'owned')
   return kept.join('').trim()
 }
 
+const showsPhoto = (scope: PhotoReplyScope) => scope === 'owned' || scope === 'not_found'
+
+function withoutClaims(text: string, scope: PhotoReplyScope, acrossLines = false): string {
+  const spoken = withoutNotices(text, scope)
+  return stripDeliveryClauses(showsPhoto(scope) ? withoutPhotoDenials(spoken, acrossLines) : spoken, scope)
+}
+
+/** Remove a claim that starts at the end of one paragraph and ends in the next. Both stay as written otherwise. */
+function joinSplitClaim(before: string, after: string, scope: PhotoReplyScope): [string, string] {
+  const start = sentencesOf(before).at(-1)!
+  const [end = [], ...others] = sentencesOf(after)
+  if (!showsPhoto(scope) || !continues(start.at(-1)!, end[0]!)) return [before, after]
+  const [first, last] = [joinLines(start), joinLines(end)]
+  if (withoutClaims(first, scope) !== first || withoutClaims(last, scope) !== last) return [before, after]
+  const joined = joinLines([first, last])
+  // A denial is not looked for here: two paragraphs are two thoughts.
+  const cleaned = stripDeliveryClauses(withoutNotices(joined, scope), scope).trim()
+  if (cleaned === joined.trim()) return [before, after]
+  // What is left goes back to the paragraph that it came from.
+  let kept = cleaned.length
+  while (kept > 0) {
+    const rest = cleaned.slice(kept)
+    if (/^(?:\s|$)/u.test(rest) && first.trimStart().startsWith(cleaned.slice(0, kept)) && last.endsWith(rest)) break
+    kept--
+  }
+  const withLines = (lines: string[]) => lines.filter(Boolean).join('\n')
+  return [
+    withLines([...sentencesOf(before).slice(0, -1).flat(), tidyLine(cleaned.slice(0, kept))]),
+    withLines([tidyLine(cleaned.slice(kept)), ...others.flat()])
+  ]
+}
+
 /** Lines stay as written, unless a claim runs over a line break. Only then are the lines that it touches joined. */
 function cleanParagraph(paragraph: string, scope: PhotoReplyScope, untouched: Set<string>): string {
-  const ownsPhoto = scope === 'owned' || scope === 'not_found'
-  const withoutClaims = (text: string) => {
-    const spoken = withoutNotices(text, scope)
-    return stripDeliveryClauses(ownsPhoto ? withoutPhotoDenials(spoken) : spoken, scope)
-  }
-  if (!ownsPhoto)
-    return withoutClaims(paragraph)
+  if (!showsPhoto(scope))
+    return withoutClaims(paragraph, scope)
       .split('\n')
       .map((line) => (untouched.has(line) ? line : tidyLine(line)))
       .join('\n')
 
   const lines = sentencesOf(paragraph).flatMap((sentence) => {
     const joined = joinLines(sentence)
-    const cleaned = withoutClaims(joined)
+    const cleaned = withoutClaims(joined, scope, sentence.length > 1)
     if (cleaned === joined) return sentence
     const rest = tidyLine(cleaned)
     return rest ? [rest] : []
   })
   if (lines.length < 2) return lines.join('')
   const joined = joinLines(lines)
-  const cleaned = withoutClaims(joined)
+  const cleaned = withoutClaims(joined, scope, true)
   return cleaned === joined ? lines.join('\n') : tidyLine(cleaned)
 }
 
@@ -279,12 +322,17 @@ function cleanParagraph(paragraph: string, scope: PhotoReplyScope, untouched: Se
 function sentencesOf(paragraph: string): string[][] {
   const sentences: string[][] = []
   for (const line of paragraph.split('\n')) {
-    const before = sentences.at(-1)?.at(-1)?.trimEnd() ?? ''
-    const next = line.trimStart()
-    if (/^\p{Ll}/u.test(next) ? /[^.!?。！？:：]$/u.test(before) : runsOn(before, next)) sentences.at(-1)?.push(line)
+    const before = sentences.at(-1)?.at(-1) ?? ''
+    if (continues(before, line)) sentences.at(-1)?.push(line)
     else sentences.push([line])
   }
   return sentences
+}
+
+function continues(before: string, line: string): boolean {
+  const start = before.trimEnd()
+  const next = line.trimStart()
+  return /^\p{Ll}/u.test(next) ? /[^.!?。！？:：]$/u.test(start) : runsOn(start, next)
 }
 
 function runsOn(before: string, next: string): boolean {
