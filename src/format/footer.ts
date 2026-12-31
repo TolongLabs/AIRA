@@ -125,10 +125,24 @@ export function capitaliseBubble(bubble: string, protectedNames?: string[]): str
   return lead + first.toUpperCase() + rest.slice(1)
 }
 
-/** Capitalises the first letter of every paragraph: text after a blank line or a bubble break line. */
+const FENCE_OPEN = /^ {0,3}(`{3,})[^`]*$/
+const FENCE_CLOSE = /^ {0,3}(`{3,})\s*$/
+
+/** Capitalises the first letter of every paragraph: text after a blank line or a bubble break line. Code stays. */
 export function capitaliseParagraphs(text: string, protectedNames?: string[]): string {
   const parts = text.split(new RegExp(`(\\n(?:[ \\t]*\\n|[ \\t]*${BUBBLE_BREAK}[ \\t]*\\n)+)`))
-  return parts.map((part, i) => (i % 2 === 1 ? part : capitaliseBubble(part, protectedNames))).join('')
+  let fence = 0
+  return parts
+    .map((part, i) => {
+      if (i % 2 === 1) return part
+      const written = fence > 0 ? part : capitaliseBubble(part, protectedNames)
+      for (const line of part.split('\n')) {
+        if (fence === 0) fence = FENCE_OPEN.exec(line)?.[1]?.length ?? 0
+        else if ((FENCE_CLOSE.exec(line)?.[1]?.length ?? 0) >= fence) fence = 0
+      }
+      return written
+    })
+    .join('')
 }
 
 /**

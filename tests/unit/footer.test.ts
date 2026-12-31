@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { loadPack } from '../../src/character/loader.js'
 import { isFace } from '../../src/character/schema.js'
 import { type CleanOptions, cleanReply, createReplyCleaner, guardFaces } from '../../src/format/clean.js'
-import { buildFooter, capitaliseBubble, forReplay } from '../../src/format/footer.js'
+import { buildFooter, capitaliseBubble, capitaliseParagraphs, forReplay } from '../../src/format/footer.js'
 import { BUBBLE_BREAK } from '../../src/gateway/response.js'
 import { createTurnSources } from '../../src/turn/sources.js'
 import type { BuiltPrompt, RunResult, TurnContext } from '../../src/turn/types.js'
@@ -346,5 +346,27 @@ describe('photo history note', () => {
 
   it('removes a stored note before replay', () => {
     expect(forReplay(echoed)).toBe('The oldest is the Series I, from 1948.')
+  })
+})
+
+describe('capital letters around code', () => {
+  it('leaves code after a blank line as written, and still capitalises the text after it', () => {
+    const text = 'try this:\n\n```python\ndef f():\n\n    return 1\n\nx = f()\n```\n\nthen run it.'
+    expect(cleanReply(text, base).content).toBe(
+      'Try this:\n\n```\ndef f():\n\n    return 1\n\nx = f()\n```\n\nThen run it.'
+    )
+  })
+
+  it.each([
+    [
+      'a longer fence that shows a shorter one',
+      '````md\n```\n\nkept\n```\n\nkept\n````\n\nafter',
+      'kept\n````\n\nAfter'
+    ],
+    ['a fence that never closes', '```\na = 1\n\nkept = 2', '\n\nkept = 2'],
+    ['code fenced on one line', '```a = 1```\n\nafter', '\n\nAfter']
+  ])('handles %s', (_name, text, end) => {
+    expect(capitaliseParagraphs(text).endsWith(end)).toBe(true)
+    expect(capitaliseParagraphs(text)).not.toContain('Kept')
   })
 })
