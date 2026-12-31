@@ -1,4 +1,4 @@
-import type { FormEvent, ReactNode } from 'react'
+import { type FormEvent, type ReactNode, useId } from 'react'
 import { Input } from '@/components/ui'
 import { FormSelect } from './form-select'
 import type { ReplyRole } from './standalone-model-adapter'
@@ -16,6 +16,26 @@ const labels: Record<RoleField, string> = {
   baseUrl: 'API endpoint'
 }
 
+/** Whether a field must be filled, in words, and what else its owner has to know. */
+export interface Mark {
+  required: boolean
+  hint?: string
+}
+
+/** The accessible description of the control `id`: the word, then the hint. */
+export const describedBy = (id: string, mark?: Mark) =>
+  mark ? `${id}-mark${mark.hint ? ` ${id}-hint` : ''}` : undefined
+
+export const MarkWord = ({ id, mark }: { id: string; mark?: Mark }) =>
+  mark ? (
+    <span className="field-mark" id={id + '-mark'}>
+      {mark.required ? 'Required' : 'Optional'}
+    </span>
+  ) : null
+
+export const MarkHint = ({ id, mark }: { id: string; mark?: Mark }) =>
+  mark?.hint ? <small id={id + '-hint'}>{mark.hint}</small> : null
+
 /** One role of the route editor. An adapter passes only what its backend supports. */
 export function ModelRoleFields({
   role,
@@ -25,6 +45,7 @@ export function ModelRoleFields({
   value,
   onChange,
   placeholder,
+  mark,
   id,
   disabled,
   before,
@@ -32,16 +53,20 @@ export function ModelRoleFields({
 }: {
   role: ReplyRole
   route: { value: string; options: { value: string; label: string; disabled?: boolean }[]; onChange(v: string): void }
-  provider?: { value: string; options: { value: string; label: string }[]; hint?: string; onChange(v: string): void }
+  provider?: { value: string; options: { value: string; label: string }[]; onChange(v: string): void }
   fields: readonly RoleField[]
   value: (field: RoleField) => string
   onChange: (field: RoleField, next: string) => void
   placeholder?: (field: RoleField) => string | undefined
+  /** No marks for a role that is off. */
+  mark?: (field: RoleField | 'provider') => Mark | undefined
   id?: (field: RoleField | 'provider') => string
   disabled?: boolean
   before?: ReactNode
   children?: ReactNode
 }) {
+  const auto = useId()
+  const idOf = (field: RoleField | 'provider') => id?.(field) ?? `${auto}-${field}`
   return (
     <fieldset>
       <legend>{role === 'main' ? 'Primary' : 'Fallback'} Model</legend>
@@ -58,24 +83,30 @@ export function ModelRoleFields({
       </label>
       {provider && (
         <label>
-          API provider
+          <span>
+            API provider <MarkWord id={idOf('provider')} mark={mark?.('provider')} />
+          </span>
           <FormSelect
             label="API provider"
-            id={id?.('provider')}
+            id={idOf('provider')}
+            describedBy={describedBy(idOf('provider'), mark?.('provider'))}
             value={provider.value}
             options={provider.options}
             disabled={disabled}
             onChange={provider.onChange}
           />
-          {provider.hint && <small>{provider.hint}</small>}
+          <MarkHint id={idOf('provider')} mark={mark?.('provider')} />
         </label>
       )}
       {fields.map((field) => (
         <label key={field}>
-          {labels[field]}
+          <span>
+            {labels[field]} <MarkWord id={idOf(field)} mark={mark?.(field)} />
+          </span>
           <Input
-            id={id?.(field)}
+            id={idOf(field)}
             aria-label={labels[field]}
+            aria-describedby={describedBy(idOf(field), mark?.(field))}
             value={value(field)}
             placeholder={placeholder?.(field)}
             disabled={disabled}
@@ -83,6 +114,7 @@ export function ModelRoleFields({
             spellCheck={false}
             onChange={(e) => onChange(field, e.target.value)}
           />
+          <MarkHint id={idOf(field)} mark={mark?.(field)} />
         </label>
       ))}
       {children}

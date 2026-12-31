@@ -236,3 +236,9 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+.field-mark {
+  margin-inline-start: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}

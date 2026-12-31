@@ -4,7 +4,16 @@ import { toast } from '@/lib/hooks'
 import { CoreError, core, reasonText, type StandaloneModelPair } from '@/lib/core'
 import { Loading } from './loading'
 import { ModelCards } from './model-card'
-import { ModelRoleFields, providerOptions, RouteForm, type RoleField } from './model-role-fields'
+import {
+  describedBy,
+  type Mark,
+  MarkHint,
+  MarkWord,
+  ModelRoleFields,
+  providerOptions,
+  RouteForm,
+  type RoleField
+} from './model-role-fields'
 import { ModelsHead, SaveState } from './model-save-state'
 import {
   boundStatus,
@@ -48,11 +57,17 @@ import './deployment-settings.css'
 
 const fieldIds = { provider: 'provider', model: 'model', baseUrl: 'base', effort: 'effort', deepEffort: 'deep' }
 const roleFields: readonly RoleField[] = ['model', 'effort', 'deepEffort', 'baseUrl']
-const placeholders: Partial<Record<RoleField, string>> = {
-  model: 'model id',
-  effort: 'empty means the model default',
-  deepEffort: 'empty means the role default',
-  baseUrl: 'https://…'
+const placeholders: Partial<Record<RoleField, string>> = { model: 'model id', baseUrl: 'https://…' }
+const marks: Record<RoleField | 'provider', Mark> = {
+  provider: { required: true },
+  model: { required: true },
+  baseUrl: { required: true },
+  effort: { required: false, hint: 'Empty uses the model default.' },
+  deepEffort: { required: false, hint: 'Empty uses the normal effort.' }
+}
+const priceMark: Mark = {
+  required: false,
+  hint: 'USD per million tokens. Empty counts as 0, so the monthly cap can miss calls.'
 }
 
 /** What the core's refusal or silence means for a write. */
@@ -92,11 +107,16 @@ function PairSummary({ pair, title }: { pair: StandaloneModelPair | null; title:
 
 function KeyField({
   id,
+  on,
+  saved,
   disabled,
   keyInput,
   onInput
 }: {
   id: string
+  /** The role that this key belongs to is on. */
+  on: boolean
+  saved: boolean
   disabled: boolean
   keyInput: RefObject<HTMLInputElement | null>
   onInput: (entered: boolean) => void
@@ -105,19 +125,24 @@ function KeyField({
   const report = useRef(onInput)
   report.current = onInput
   useEffect(() => () => report.current(false), [])
+  const hint = saved ? 'Empty keeps the saved key. Never shown back.' : 'Never shown back.'
+  const mark = on ? { required: true, hint } : undefined
   return (
     <label>
-      API key
+      <span>
+        API key <MarkWord id={id} mark={mark} />
+      </span>
       <Input
         id={id}
         aria-label="API key"
+        aria-describedby={describedBy(id, mark)}
         type="password"
         ref={keyInput}
         disabled={disabled}
         autoComplete="new-password"
         onChange={(event) => onInput(event.target.value !== '')}
       />
-      <small>Empty keeps the saved key. Never shown back.</small>
+      <MarkHint id={id} mark={mark} />
     </label>
   )
 }
@@ -126,6 +151,7 @@ function RoleEditor({
   role,
   values,
   firstSetup,
+  savedKey,
   supportsImageInput,
   watcherEnabled,
   disabled,
@@ -138,6 +164,7 @@ function RoleEditor({
   role: ReplyRole
   values: RoleValues
   firstSetup: boolean
+  savedKey: boolean
   supportsImageInput: boolean
   watcherEnabled: boolean
   disabled: boolean
@@ -170,15 +197,28 @@ function RoleEditor({
         value: values.provider,
         // A provider saved by something else stays visible and is kept.
         options: known ? providerOptions : [...providerOptions, { value: values.provider, label: values.provider }],
-        hint: firstSetup && role === 'main' ? 'Anthropic is the recommended choice.' : undefined,
         onChange: (provider) => onChange({ provider })
       }}
       fields={roleFields}
       value={(field) => values[field]}
       placeholder={(field) => placeholders[field]}
+      mark={(field) =>
+        !values.enabled
+          ? undefined
+          : field === 'provider' && firstSetup && role === 'main'
+            ? { required: true, hint: 'Anthropic is the recommended choice.' }
+            : marks[field]
+      }
       onChange={(field, next) => onChange({ [field]: next })}
     >
-      <KeyField id={id + '-key'} disabled={off || values.clearKey} keyInput={keyInput} onInput={onKey} />
+      <KeyField
+        id={id + '-key'}
+        on={values.enabled}
+        saved={savedKey}
+        disabled={off || values.clearKey}
+        keyInput={keyInput}
+        onInput={onKey}
+      />
       {keyCleared && <p role="status">The typed key was for the previous endpoint and was cleared.</p>}
       {movesKey && (
         <>
@@ -205,8 +245,9 @@ function RoleEditor({
             disabled={off}
             onChange={(imageInput) => onChange({ imageInput })}
             label={`Send images to the ${role} model`}
+            describedBy={id + '-images-hint'}
           />
-          <small>
+          <small id={id + '-images-hint'}>
             Enable only if the model accepts images. When off, it receives text only. Chat permissions still apply.
           </small>
         </div>
@@ -219,10 +260,13 @@ function RoleEditor({
         ] as const
       ).map(([field, suffix, label]) => (
         <label key={field}>
-          {label}
+          <span>
+            {label} <MarkWord id={`${id}-${suffix}`} mark={values.enabled ? priceMark : undefined} />
+          </span>
           <Input
             id={`${id}-${suffix}`}
             aria-label={label}
+            aria-describedby={describedBy(`${id}-${suffix}`, values.enabled ? priceMark : undefined)}
             value={values[field]}
             disabled={off}
             inputMode="decimal"
@@ -230,7 +274,7 @@ function RoleEditor({
             autoComplete="off"
             onChange={(e) => onChange({ [field]: e.target.value })}
           />
-          <small>USD per million tokens</small>
+          <MarkHint id={`${id}-${suffix}`} mark={values.enabled ? priceMark : undefined} />
         </label>
       ))}
     </ModelRoleFields>
@@ -239,18 +283,21 @@ function RoleEditor({
 
 function MediaEditor({
   values,
+  savedKey,
   disabled,
   keyInput,
   onKey,
   onChange
 }: {
   values: MediaValues
+  savedKey: boolean
   disabled: boolean
   keyInput: RefObject<HTMLInputElement | null>
   onKey: (entered: boolean) => void
   onChange: (patch: Partial<MediaValues>) => void
 }) {
   const off = disabled || !values.enabled
+  const mark = values.enabled ? marks.model : undefined
   return (
     <fieldset>
       <legend>Media Model</legend>
@@ -262,10 +309,13 @@ function MediaEditor({
       />
       <p>Gemini only. Saving a media model does not enable inbound media or link reading.</p>
       <label>
-        Model ID
+        <span>
+          Model ID <MarkWord id="standalone-media-model" mark={mark} />
+        </span>
         <Input
           id="standalone-media-model"
           aria-label="Model ID"
+          aria-describedby={describedBy('standalone-media-model', mark)}
           value={values.model}
           disabled={off}
           placeholder="Gemini model ID"
@@ -274,7 +324,14 @@ function MediaEditor({
           onChange={(e) => onChange({ model: e.target.value })}
         />
       </label>
-      <KeyField id="standalone-media-key" disabled={off || values.clearKey} keyInput={keyInput} onInput={onKey} />
+      <KeyField
+        id="standalone-media-key"
+        on={values.enabled}
+        saved={savedKey}
+        disabled={off || values.clearKey}
+        keyInput={keyInput}
+        onInput={onKey}
+      />
       <Toggle
         checked={values.clearKey}
         disabled={off}
@@ -558,6 +615,7 @@ export function StandaloneModels() {
               role={role}
               values={formRole(shown, role)}
               firstSetup={snapshot.savedRevision === null}
+              savedKey={snapshot.saved?.[role]?.credentialConfigured === true}
               supportsImageInput={snapshot.supportsImageInput === true}
               watcherEnabled={watcherEnabled}
               disabled={locked}
@@ -589,6 +647,7 @@ export function StandaloneModels() {
           {offersMedia && (
             <MediaEditor
               values={media}
+              savedKey={snapshot.saved?.media?.credentialConfigured === true}
               disabled={locked}
               keyInput={mediaKey}
               onKey={onKey('media')}
