@@ -13,3 +13,9 @@ it('approves the shipped agents helper pair', () => {
   expect(VERIFIED_STANDALONE_AGENTS_HELPERS).toContain(digest)
   expect(readFileSync('deploy/gateway/standalone_agents_patch.py', 'utf8')).toContain(digest)
 })
+
+it('still approves the pair of every release', () => {
+  const v190 = '5b1a9ae69948993180e591abfb4115a8e2adfc59581343d492efdfb5b80ffc06'
+  expect(VERIFIED_STANDALONE_AGENTS_HELPERS).toContain(v190)
+  expect(readFileSync('deploy/gateway/standalone_agents_patch.py', 'utf8')).toContain(v190)
+})

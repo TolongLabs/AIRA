@@ -248,9 +248,6 @@ async def _take(adapter, item):
     """True consumes, False releases, None defers. Only core can release after ingress."""
     m, mark = item.message, item.mark
     chat = m["chatId"]
-    if _login(m) and len(m["body"].encode("utf-16-le", "surrogatepass")) > 2 * _TEXT_LIMIT:
-        _LOG.warning("Dropped 1 held agent event")
-        return True
     if item.marks is not None and not item.judged:
         # A poll judged this code in time: its first attempt is due, however late its queue reaches it.
         item.judged, item.deadline = True, max(item.deadline, time.monotonic() + 5)
@@ -389,6 +386,9 @@ async def before_hermes(adapter, messages):
         chat = m.get("chatId") if isinstance(m, dict) else None
         mark = marks.get(chat) if marks and isinstance(chat, str) else None
         code = isinstance(chat, str) and _login(m)
+        if code and len(m["body"].encode("utf-16-le", "surrogatepass")) > 2 * _TEXT_LIMIT:
+            _LOG.warning("Dropped 1 held agent event")
+            continue
         approval_only = not code and not maybe_agent(m, marks if marks is not None else {chat})
         request = approval_only and isinstance(chat, str) and chat in state.requests and _request(m)
         if approval_only and not request and not _approval_candidate(m, mark):

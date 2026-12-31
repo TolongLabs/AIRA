@@ -382,6 +382,17 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all("quotedMid" not in e for e in self.bodies("ingress")))
         self.assertEqual(len(self.bodies("quote")), 1)
 
+    async def test_a_code_above_the_ingress_limit_is_never_queued(self):
+        def padded(units, mid):
+            return message("link 7K4P" + " " * (units - 9), mid=mid)
+        with self.assertLogs(agents._LOG, "WARNING") as logs:
+            self.assertEqual(await self.before(padded(16385, "long"), padded(16384, "limit")), [])
+            queued = [item.message["messageId"] for queue in self.adapter._aira_agents.pending.values() for item in queue]
+            self.assertEqual(queued, ["limit"])
+        self.assertEqual(len(logs.output), 1)
+        self.assertEqual(await self.judged(), [])
+        self.assertEqual([e["mid"] for e in self.bodies("ingress")], ["limit"])
+
     async def test_unproven_sign_in_code_is_dropped(self):
         forwarded = message("link 7K4P")
         forwarded["airaPhotoOrigin"].update(forwarded=True, provenance="forwarded")
@@ -400,12 +411,15 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_refused_code_never_holds_an_ordinary_reply(self):
         self.answers["quote"] = {"is": "other"}
-        code, reply = message("link 7K4P", "fixture-card"), message("sounds good", "fixture-card", mid="reply")
-        for refusal in (OSError(), {"accepted": False}):
+        for name, refusal in (("failed", OSError()), ("refused", {"accepted": False})):
+            code = message("link 7K4P", "fixture-card", mid=name)
+            reply = message("sounds good", "fixture-card", mid=name + "-reply")
             tried = asyncio.Event()
 
             def refuse():
-                tried.set()
+                # A retry of the first round's code must not stand in for this round's own attempt.
+                if self.bodies("ingress")[-1]["mid"] == name:
+                    tried.set()
                 return refusal
 
             self.answers["ingress"] = refuse
