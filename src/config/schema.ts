@@ -86,7 +86,8 @@ export const configSchema = z.strictObject({
     })
     .default({ maxSearches: 6, maxPages: 8, deadlineMs: 120000, offerMinutes: 30 }),
   prompt: z.strictObject({
-    maxSystemTokens: count
+    // The harness rules alone need 776 tokens: below that, no prompt of any character could be built.
+    maxSystemTokens: count.min(800)
   }),
   judge: z.strictObject({
     // The hosted judge's versioned model id. Empty means no judge: mood by rules only, and memory admits nothing.
