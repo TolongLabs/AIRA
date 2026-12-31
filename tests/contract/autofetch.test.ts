@@ -777,6 +777,18 @@ describe('autofetch', () => {
     expect(env.lookups).toHaveLength(1)
   })
 
+  it('delivers one image of the photo a Facebook share resolves to', async () => {
+    const env = setup()
+    env.viewer.lookup.mockImplementation(async (target: SocialPostTarget) => {
+      env.lookups.push(target.lookupKey)
+      const photo = parseOfficialSocialPostUrl('https://www.facebook.com/photo/?fbid=1000000000000001')!
+      return { status: 'found', post: post(photo, { photoUrls: ['https://img.example/a.jpg'] }) }
+    })
+    const media = await env.autofetch.fetch({ chat: env.waId, text: 'https://www.facebook.com/share/p/1FrDwJtBqj/' })
+    expect(media.map((item) => item.kind)).toEqual(['image'])
+    expect(env.downloads).toEqual(['https://img.example/a.jpg'])
+  })
+
   it('takes nothing from a lookup whose canonical address is itself a share link', async () => {
     const env = setup()
     env.viewer.lookup.mockImplementation(async (target: SocialPostTarget) => {

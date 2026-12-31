@@ -79,6 +79,40 @@ function pfbidStory(html: string, found: JsonObject[], target: SocialPostTarget)
   )
 }
 
+/**
+ * A photo page splits one photo over several objects, joined here on the linked id. Only a `Photo` gives the image,
+ * so a video's cover never counts.
+ */
+function photoPagePost(html: string, target: SocialPostTarget, maxTextChars: number): SocialPost | null {
+  const parts: JsonObject[] = []
+  walkPageData(html, (value) => {
+    if (value.id === target.id) parts.push(value)
+  })
+  const size = (image: JsonObject) => (nonNegativeInteger(image.width) ?? 0) * (nonNegativeInteger(image.height) ?? 0)
+  const largest = parts
+    .filter((part) => part.__typename === 'Photo' && imageUrl(object(part.image).uri))
+    .map((part) => object(part.image))
+    .sort((a, b) => size(b) - size(a))[0]
+  const photos = photoList([largest?.uri])
+  if (photos.length === 0) return null
+
+  const owner = parts.map((part) => string(object(part.owner).id)).find(Boolean)
+  const author = parts
+    .flatMap((part) => array(object(part.container_story).actors).map(object))
+    .find((actor) => owner && actor.id === owner)
+  const createdAt = parts.map((part) => nonNegativeInteger(part.created_time)).find((time) => time !== null)
+
+  const post = base(target)
+  post.authorName = string(author?.name)
+  post.createdAt = createdAt == null ? null : new Date(createdAt * 1000).toISOString().slice(0, 10)
+  post.text = capped(parts.map((part) => string(object(part.message).text)).find(Boolean), maxTextChars)
+  post.photoUrls = photos
+  post.attachments = nativePhotos(target.lookupKey, photos)
+  post.photoCount = 1
+  post.imageUrl = photos[0] ?? null
+  return post
+}
+
 /** The linked post from its logged-out page, or null when the page holds no post or the post is a video. */
 export function parseFacebookPage(
   html: string,
@@ -94,7 +128,7 @@ export function parseFacebookPage(
         ? attachmentMedia(item).some((asset) => asset.__typename === 'Photo' && asset.id === target.id)
         : item.post_id === target.id
     ) ?? (photoLink ? undefined : pfbidStory(html, found, target))
-  if (!story) return null
+  if (!story) return photoLink ? photoPagePost(html, target, maxTextChars) : null
   const media = attachmentMedia(story)
   if (target.facebookGroup && videoIds) {
     for (const asset of media) {
