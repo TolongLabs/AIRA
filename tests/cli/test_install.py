@@ -209,6 +209,9 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(before, {name: (home / name).read_bytes() for name in before})
             up.assert_called_once()
 
+    def test_a_saved_port_out_of_range_is_not_free(self):
+        self.assertFalse(install.port_free(70000))
+
     def test_deploy_lock_conflict_does_not_modify_state(self):
         home = self.root / "locked"
         home.mkdir(mode=0o700)

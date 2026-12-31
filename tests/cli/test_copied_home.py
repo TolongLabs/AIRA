@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import shutil
 import tempfile
 import unittest
@@ -35,6 +36,7 @@ class CopiedHome(unittest.TestCase):
             stage="installed"))
         shutil.copytree(self.original, self.copy)
         self.state, self.calls, self.sent = "running", [], []
+        self.files = str(self.original / "compose.yml")
         for target, name, fake in (
                 (compose, "run", self.docker), (compose, "http_get_json", self.get),
                 (compose, "http_request", lambda *a, **k: (200, b"<html>", "ok")),
@@ -48,7 +50,7 @@ class CopiedHome(unittest.TestCase):
         self.calls.append(args)
         if args[1:3] == ["compose", "ls"]:
             return 0, json.dumps([{"Name": "aira-original",
-                                   "ConfigFiles": str(self.original / "compose.yml")}]), ""
+                                   "ConfigFiles": self.files}]), ""
         if "ps" in args:
             return 0, json.dumps([{"ID": "c" * 64, "State": self.state}]), ""
         if "port" in args:
@@ -93,9 +95,24 @@ class CopiedHome(unittest.TestCase):
             configure.selected_api(str(self.copy))
         wanted = str(self.copy / "compose.yml")
         self.assertIn("exactly " + wanted, caught.exception.message)
-        for cause in ("extra Compose file", "moved", "copy", "--home"):
+        for cause in ("moved", "move it back", "copy", "--home"):
             self.assertIn(cause, caught.exception.recovery)
+        # Only a listing tells an extra file from a copy or a move, where a new container could lose the data.
+        self.assertNotIn("recreate", caught.exception.recovery)
         self.assertNotIn("aira doctor", caught.exception.recovery)
+
+    def test_an_extra_compose_file_gets_the_command_that_leaves_it_out(self):
+        self.files = f"{self.original / 'compose.yml'},{self.original / 'compose.override.yml'}"
+        with self.assertRaises(CommandError) as caught:
+            configure.selected_api(str(self.original))
+        self.assertEqual((caught.exception.code, self.sent), ("service_unverified", []))
+        text, _, command = caught.exception.recovery.partition("\n")
+        self.assertIn("compose.override.yml", text)
+        words = shlex.split(command)
+        self.assertEqual([words[i + 1] for i, word in enumerate(words) if word == "-f"],
+                         [str(self.original / "compose.yml")])
+        self.assertEqual(words[words.index("--project-name") + 1], "aira-original")
+        self.assertIn("--force-recreate", words)
 
     def test_verification_of_a_copy_sends_no_token(self):
         self.assert_refused(lambda: install._verify(
@@ -118,7 +135,8 @@ class CopiedHome(unittest.TestCase):
                 result, _ = install.run_setup(args)
             self.assertEqual(result["error"]["code"], "service_unverified", result)
             self.assertIn("exactly " + str(self.copy / "compose.yml"), result["error"]["message"])
-            self.assertIn("compose.override.yml", result["error"]["recovery"])
+            self.assertIn("move it back", result["error"]["recovery"])
+            self.assertNotIn("recreate", result["error"]["recovery"])
             self.assertEqual(self.sent, [])
             self.assertEqual([c for c in self.calls if set(c) & {"up", "start", "stop"}], [])
 

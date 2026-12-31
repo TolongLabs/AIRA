@@ -28,10 +28,10 @@ Contents:
   plan changed, starts nothing and asks again with a new plan. A retried port is proposed in that plan and is saved only
   when the owner chooses it. `.env` lists under `AIRA_PICKED_PORTS` the ports that no owner chose with a flag. A later
   plan replaces such a saved port when it is taken. A port that the owner chose with `aira setup` stays, and a plan with
-  it ends with `port_conflict` while it is taken. An unfinished installation whose service already runs is committed only when its container
-  runs the planned image; otherwise the command ends with `repair_required` and prints the recreate command below. An
-  image reference that setup would refuse is never printed: the
-  command ends with `config_invalid` and a fixed text.
+  it ends with `port_conflict` while it is taken. An unfinished installation whose service already runs is committed
+  only when its container runs the planned image; otherwise the command ends with `repair_required` and prints the
+  recreate command below. An image reference that setup would refuse is never printed: the command ends with
+  `config_invalid` and a fixed text.
 - **Every Doubt Under the Lock Refuses.** Under the deployment lock, before anything is written or started, the setup
   also proves the following for a reviewed plan. A refusal changes nothing.
   - The directory holds this standalone installation, or nothing but the lock. A deployment without a manifest is not
