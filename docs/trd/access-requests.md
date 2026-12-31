@@ -192,7 +192,9 @@ cannot be read, it answers 503 `access_unavailable` and the runtime keeps them.
 All are `POST` with a strict body and `schemaVersion: 3` in the answer. A turn that admission refuses, also a repeat,
 gets 200 with `no_reply`; without an applied model it gets 503 `model_setup_required` before admission. `claim` returns
 the grant's address as `chat`, a person's phone address or a group address. A claim or ack without an open grant for
-that epoch gets 409 `delivery_unavailable`. The core hands the runtime one activation at a time, from `load` to `open`.
+that epoch gets 409 `delivery_unavailable`. So does a claim that names another epoch than the one under which the
+delivery was made. The core keeps that epoch in memory, so after a restart of the core no earlier delivery is claimed.
+The core hands the runtime one activation at a time, from `load` to `open`.
 
 A body that breaks its shape gets 400 `invalid_body`. A runtime that is not the current one gets 409 `runtime_conflict`,
 and a closed link or another generation gets 409 `stale_binding`. No refusal says whether a chat is known. A report that
