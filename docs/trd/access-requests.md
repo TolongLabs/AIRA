@@ -79,14 +79,16 @@ WhatsApp's server and the account's own devices.
 - **One form in the event:** the other form counts only when both records exist and name each other. Then the event is
   judged and reported as if it had named both. With one record, none, or two that disagree, the event keeps its one
   form, and it makes no request approvable.
-- **An overtaken grant:** a grant that holds both forms ends when a record names somebody else for either of them, also
-  when the event names one form that the grant holds: the number or the LID may have moved to another person, and the
-  reply would go to them. The report then holds the pair of the grant with `conflict`. A missing record ends nothing.
+- **An overtaken grant:** when the event names one form of a grant that holds both, the gate reads the two records of
+  the grant's own pair instead. The grant ends when either record names somebody else, also when the other one is
+  missing: the number or the LID may have moved to another person, and the reply would go to them. The report then holds
+  the pair of the grant with `conflict`. A missing record ends nothing. When the grant's pair changes during the lookup,
+  the gate looks again.
 - **Both forms in the event:** the event is WhatsApp's own statement and needs no record. A record that names another
   number or LID for either form is a **conflict**: the report says so with `conflict`, the core treats it as a
   contradiction, and it is evidence against every grant that the event names.
 - **No answer:** a record whose read fails, or has no answer within one second, counts as missing. That opens nothing,
-  and takes nothing from what the other record says.
+  and takes nothing from what the other record says. A record that proves a conflict does not wait for the other one.
 - **Order:** events are judged in the order they arrived, each after its own lookup, against the grants at that moment.
   A notice of a group is never delayed, and a mention of that group that still waits for its lookup is dropped.
 

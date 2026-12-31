@@ -211,6 +211,7 @@ export function createRequestStore(context: AccessContext) {
         (byPhone?.lid_key && byPhone.lid_key !== lidKey) ||
         paired.some((scope) => scope.binding_key !== phoneKey))
     )
+    const known = (byPhone ?? lidOnly)?.ambiguity
     // Contradicting evidence is kept even when a limit drops the rest of the report.
     const revoked = new Set<string>()
     if (contradiction) {
@@ -243,7 +244,7 @@ export function createRequestStore(context: AccessContext) {
     const learns = !contradiction && Boolean((lid && scope && !scope.lid) || (phone && scope?.ambiguity === 'lid_only'))
     const recent = scope && at.getTime() - Date.parse(scope.last_seen) < limits.reportEveryMs
     // And the first one that contradicts it: a later pair could otherwise make it approvable.
-    const spoils = contradiction && scope?.ambiguity !== 'contradiction'
+    const spoils = contradiction && known !== 'contradiction'
     if (!block && !teaches && !joins && !learns && !spoils && recent && isOpen(scope!.state)) return 'dropped'
 
     if (phoneKey && lidKey && lidOnly && !(contradiction && byPhone)) {

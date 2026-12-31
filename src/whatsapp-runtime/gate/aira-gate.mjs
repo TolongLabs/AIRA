@@ -54,9 +54,8 @@ export function parseJid(value) {
 }
 
 /**
- * What the session's own number records say about the forms of one event. For an event with both forms: `conflict`
- * when a record contradicts them. For one with a single form: the other form as `twin` when both records name each
- * other, and else what its record names, with `moved` when that one's own record names somebody else.
+ * What the session's own number records say about a pair or a single form. For a pair: `conflict` as soon as one record
+ * names somebody else for either form. For a single form: the other one as `twin` when both records name each other.
  * It reads the library's key store itself: `getPNForLID` would fill the record of the other direction from its own
  * answer, and `getLIDForPN` can ask WhatsApp's servers. A read that fails or is late is no record, and takes nothing
  * from what the other one says.
@@ -80,16 +79,17 @@ async function lookUp(keys, { phone, lid }) {
   const ofPhone = (number) => read(number)
   const ofLid = (number) => read(`${number}_reverse`)
   const [pn, id] = [phone, lid].map((form) => form?.split('@')[0])
+  /** Resolves only for a record that names somebody else. */
+  const against = async (record, expected) => {
+    const found = await record
+    if (!found || found === expected) throw new Error('no conflict')
+    return { conflict: true }
+  }
   try {
-    if (pn && id) {
-      const [toLid, toPhone] = await Promise.all([ofPhone(pn), ofLid(id)])
-      return (toLid && toLid !== id) || (toPhone && toPhone !== pn) ? { conflict: true } : undefined
-    }
+    if (pn && id) return await Promise.any([against(ofPhone(pn), id), against(ofLid(id), pn)]).catch(() => undefined)
     const found = pn ? await ofPhone(pn) : await ofLid(id)
-    if (!found) return undefined
-    const back = pn ? await ofLid(found) : await ofPhone(found)
-    const named = `${found}@${pn ? 'lid' : 's.whatsapp.net'}`
-    return back === (pn ?? id) ? { twin: named } : { named, moved: back !== undefined }
+    const back = found && (pn ? await ofLid(found) : await ofPhone(found))
+    return back && back === (pn ?? id) ? { twin: `${found}@${pn ? 'lid' : 's.whatsapp.net'}` } : undefined
   } finally {
     clearTimeout(timer)
   }
@@ -392,23 +392,35 @@ export function createGate({ send, monotonic, wall }) {
     } else if (mayReport(address)) post({ type: 'report', kind: 'group', address, event: 'mention', mid, sentAt })
   }
 
+  /** The private grants of now, with the one that is being activated. */
+  const direct = () => (pending ? [...grants, pending] : grants).filter((grant) => grant.kind === 'dm')
+
+  /** The other form that a grant holds for an event with a single one. */
+  function heldTwin(event) {
+    if (event.twin) return undefined
+    const holder = touched(direct(), event).found.find((grant) => grant.address && grant.lid)
+    return holder && (event.phone ? holder.lid : holder.address)
+  }
+
+  const withTwin = (event, twin) => ({ ...event, twin, phone: event.phone ?? twin, lid: event.lid ?? twin })
+
   function observe(msg, account, session) {
     if (!fresh()) return
     const event = directEvent(msg, account)
-    if (!event) return
-    const own = ownForms(account)
-    withOther(session, event, (other) => {
-      const twin = event.twin ?? other?.twin
-      if (own.includes(twin)) return
-      judge(msg, {
-        ...event,
-        twin,
-        phone: event.phone ?? twin,
-        lid: event.lid ?? twin,
-        conflict: other?.conflict === true,
-        named: other?.named,
-        moved: other?.moved
-      })
+    if (event) ask(msg, event, ownForms(account), session)
+  }
+
+  /** The records are asked about the pair of the event or of the grant that it names, and else about its one form. */
+  function ask(msg, event, own, session) {
+    const twin = heldTwin(event)
+    const whole = twin ? withTwin(event, twin) : event
+    withOther(session, whole, (other) => {
+      if (!fresh()) return
+      // The records were asked about another pair than the grant holds by now.
+      if (heldTwin(event) !== twin) return ask(msg, event, own, session)
+      if (other?.conflict) return judge(msg, { ...whole, conflict: true })
+      if (own.includes(other?.twin)) return
+      judge(msg, other?.twin ? withTwin(event, other.twin) : event)
     })
   }
 
@@ -417,13 +429,7 @@ export function createGate({ send, monotonic, wall }) {
     if (!fresh()) return
     const { mid, sentAt } = event
     // A private event is judged against private grants only.
-    const direct = (pending ? [...grants, pending] : grants).filter((grant) => grant.kind === 'dm')
-    const { found, fits } = touched(direct, event)
-    // A single form can still fit a grant whose pair the session has seen come apart.
-    for (const grant of event.named ? found : []) {
-      const held = event.phone ? grant.lid : grant.address
-      if (held && (event.moved || held !== event.named)) return judge(msg, { ...withPair(event, held), conflict: true })
-    }
+    const { found, fits } = touched(direct(), event)
     if (found.length > 0 && (!fits || event.conflict)) {
       // Before anything else, and past the ten second limit: the runtime keeps this one.
       for (const grant of found) suspended.add(epochKey(grant))
@@ -442,15 +448,6 @@ export function createGate({ send, monotonic, wall }) {
     const scope = event.phone && event.lid ? `${event.phone} ${event.lid}` : (event.phone ?? event.lid)
     if (mayReport(event.conflict ? `${scope} conflict` : scope)) report(msg, event)
   }
-
-  /** The event with the other form that a grant holds for it. */
-  const withPair = (event, twin) => ({
-    ...event,
-    twin,
-    phone: event.phone ?? twin,
-    lid: event.lid ?? twin,
-    named: undefined
-  })
 
   function report(msg, event, extra = {}) {
     const pushName = msg.pushName

@@ -287,7 +287,9 @@ describe.skipIf(!fixture)('pinned bridge with the gate (set AIRA_BRIDGE_FIXTURE 
     expect(reports[0]).not.toHaveProperty('twin')
     expect(reports[1]).toMatchObject({ mid: 'after', address: LID, twin: PHONE })
     expect(stillNamed).toContain('1234567')
-    expect(reports[2]).toMatchObject({ mid: 'moved', twin: '123456789@lid', closes: [{ address: PHONE, epoch: 1 }] })
+    // The pair of the grant, which its record contradicts.
+    const closes = [{ address: PHONE, epoch: 1 }]
+    expect(reports[2]).toMatchObject({ mid: 'moved', address: PHONE, twin: LID, conflict: true, closes })
   }, 60_000)
 
   it('ends before a bridge of other bytes runs', async () => {

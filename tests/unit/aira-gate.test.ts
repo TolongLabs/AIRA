@@ -574,14 +574,17 @@ describe('the other form from the session', () => {
     expect(h.of('report')[0]).not.toHaveProperty('conflict')
   })
 
-  it('judges a grant by the form that the records add', async () => {
-    const other = session(records(pair(OTHER, LID)))
-    other.list([grant])
-    other.emit()
+  it('looks again when the grant learns its other form during the lookup', async () => {
+    const h = session(records({ [number(PHONE)]: number(OTHER_LID) }))
+    h.list([{ ...grant, lid: null }])
+    h.emit({ remoteJid: PHONE })
+    h.list([grant])
     await settle()
-    expect(other.of('message')).toEqual([])
-    expect(other.of('report')[0]).toMatchObject({ twin: OTHER, closes: [{ address: PHONE, epoch: 3 }] })
+    expect(h.of('message')).toEqual([])
+    expect(h.of('report')[0]).toMatchObject({ twin: LID, conflict: true, closes: [{ address: PHONE, epoch: 3 }] })
+  })
 
+  it('hands over the text of a grant whose records agree', async () => {
     const same = session(records(pair(PHONE, LID)))
     same.list([grant])
     same.emit()
@@ -601,7 +604,14 @@ describe('the other form from the session', () => {
       { remoteJid: LID },
       { [`${number(LID)}_reverse`]: number(OTHER) }
     ],
-    ['the one record of the phone names another LID', { remoteJid: PHONE }, { [number(PHONE)]: number(OTHER_LID) }]
+    ['the one record of the phone names another LID', { remoteJid: PHONE }, { [number(PHONE)]: number(OTHER_LID) }],
+    ['the LID has no record, the phone another LID', { remoteJid: LID }, { [number(PHONE)]: number(OTHER_LID) }],
+    [
+      'the phone has no record, the LID another phone',
+      { remoteJid: PHONE },
+      { [`${number(LID)}_reverse`]: number(OTHER) }
+    ],
+    ['both records name another person', { remoteJid: LID }, pair(OTHER, LID)]
   ])('ends a grant that the records have overtaken: %s', async (_name, key, entries) => {
     const h = session(records(entries))
     h.list([grant])
@@ -643,7 +653,9 @@ describe('the other form from the session', () => {
       const h = session({ keys: { get } })
       h.list([grant])
       h.emit({ remoteJidAlt: PHONE })
-      await vi.advanceTimersByTimeAsync(1000)
+      h.emit()
+      // At once: the hanging record cannot take the conflict back.
+      await vi.advanceTimersByTimeAsync(1)
       expect(h.of('message')).toEqual([])
       expect(h.of('report')[0]).toMatchObject({ conflict: true, closes: [{ address: PHONE, epoch: 3 }] })
     } finally {
