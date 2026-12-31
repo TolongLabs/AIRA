@@ -83,7 +83,12 @@ function pfbidStory(html: string, found: JsonObject[], target: SocialPostTarget)
  * A photo page splits one photo over several objects, joined here on the linked id. Only a `Photo` gives the image,
  * so a video's cover never counts.
  */
-function photoPagePost(html: string, target: SocialPostTarget, maxTextChars: number): SocialPost | null {
+function photoPagePost(
+  html: string,
+  target: SocialPostTarget,
+  maxTextChars: number,
+  onVideoPost?: () => void
+): SocialPost | null {
   const parts: JsonObject[] = []
   walkPageData(html, (value) => {
     if (value.id === target.id) parts.push(value)
@@ -94,7 +99,10 @@ function photoPagePost(html: string, target: SocialPostTarget, maxTextChars: num
     .map((part) => object(part.image))
     .sort((a, b) => size(b) - size(a))[0]
   const photos = photoList([largest?.uri])
-  if (photos.length === 0) return null
+  if (photos.length === 0) {
+    if (parts.some((part) => part.__typename === 'Video')) onVideoPost?.()
+    return null
+  }
 
   const owners = parts.map((part) => object(part.owner))
   const owner = owners.map((item) => string(item.id)).find(Boolean)
@@ -130,7 +138,7 @@ export function parseFacebookPage(
         ? attachmentMedia(item).some((asset) => asset.__typename === 'Photo' && asset.id === target.id)
         : item.post_id === target.id
     ) ?? (photoLink ? undefined : pfbidStory(html, found, target))
-  if (!story) return photoLink ? photoPagePost(html, target, maxTextChars) : null
+  if (!story) return photoLink ? photoPagePost(html, target, maxTextChars, onVideoPost) : null
   const media = attachmentMedia(story)
   if (target.facebookGroup && videoIds) {
     for (const asset of media) {

@@ -303,9 +303,11 @@ describe('SocialPostViewer on Threads', () => {
         : htmlResponse(PAGE)
     )
     const viewer = createSocialPostViewer(settings, { fetcher })
+    const observe = vi.fn()
 
-    const result = await viewer.lookup(share)
+    const result = await viewer.lookup(share, undefined, observe)
 
+    expect(observe.mock.calls.at(-1)![0]).toMatchObject({ linkType: 'post' })
     expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([
       'https://www.threads.com/share/BShare12x',
       'https://www.threads.com/@poster_one/post/DFixtur3abc'
