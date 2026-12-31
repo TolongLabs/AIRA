@@ -575,6 +575,11 @@ async function recoverProvision(run: Run, journal: Journal): Promise<DeployHostR
     refuseForeign(journal, cores)
     return cores.find((core) => core.status === 'running' && mine(journal, core))
   }
+  const failed = async () => {
+    // A core may have answered while its save failed. The next run must not remove it.
+    if (journal.live) await writeJournal(config.installDir, journal).catch(() => {})
+    return end(run, 'rollback_failed', 'recovery_failed')
+  }
   try {
     // A core that answered once is brought back, never removed for another image.
     const cores = await ops.containers()
@@ -592,13 +597,12 @@ async function recoverProvision(run: Run, journal: Journal): Promise<DeployHostR
         await recordLive(config.installDir, journal, core)
         return (await ops.installed()).imageId === journal.targetImageId
       }
-      if (!(await step(ops, 'recovery', () => until(ops, deadline, ready))))
-        return end(run, 'rollback_failed', 'recovery_failed')
+      if (!(await step(ops, 'recovery', () => until(ops, deadline, ready)))) return failed()
       await removeJournal(config.installDir)
-    } else if (await removeProvision(run, journal)) return end(run, 'rollback_failed', 'recovery_failed')
+    } else if (await removeProvision(run, journal)) return failed()
   } catch (err) {
     await ops.alert(`Recovery step failed: ${errorMessage(err)}`)
-    return end(run, 'rollback_failed', 'recovery_failed')
+    return failed()
   }
   return end(run, 'recovered')
 }
